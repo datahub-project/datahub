@@ -252,3 +252,5 @@ class SparkSqlPlans:
     # The page cap stopped the fetch, so later executions, often the writes,
     # are missing.
     truncated: bool = False
+    # HTTP requests the fetch made, one per page.
+    requests: int = 0

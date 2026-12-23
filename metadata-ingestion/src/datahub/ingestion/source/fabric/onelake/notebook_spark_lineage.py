@@ -1,6 +1,6 @@
 import logging
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterable, Optional, Set
 
 from datahub.ingestion.source.fabric.common.urn_generator import make_onelake_urn
@@ -29,12 +29,17 @@ _GUID_RE = re.compile(r"^[0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}$")
 # their location through FileScan/Scan nodes without a `path=` key.
 _WRITE_PATH_RE = re.compile(r"path=(?P<path>abfss://[^\s,\]\)]+)")
 
-# Spark write nodes that target a catalog table rather than a `path=` sink.
+# Spark write nodes that target a catalog table rather than a `path=` sink
+# (saveAsTable, INSERT INTO, MERGE INTO, CTAS). Physical plans name the V2
+# nodes with an `Exec`/`ExecV1` suffix, so it is optional. Their output table is
+# not mapped: these writes are counted, and they end the pending reads.
 _CATALOG_WRITE_RE = re.compile(
-    r"\b(InsertIntoHadoopFsRelationCommand|CreateDataSourceTableAsSelectCommand"
-    r"|CreateTableAsSelect|ReplaceTableAsSelect|AppendData|OverwriteByExpression"
-    r"|OverwritePartitionsDynamic|MergeIntoCommand|MergeIntoTable"
-    r"|InsertIntoStatement|WriteToDataSourceV2)\b"
+    r"\b(?:InsertIntoHadoopFsRelationCommand|CreateDataSourceTableAsSelectCommand"
+    r"|AtomicCreateTableAsSelect|CreateTableAsSelect|AtomicReplaceTableAsSelect"
+    r"|ReplaceTableAsSelect|AppendData|OverwriteByExpression"
+    r"|OverwritePartitionsDynamic|MergeIntoCommand|MergeIntoTable|DeltaMergeInto"
+    r"|InsertIntoStatement|WriteToDataSourceV2|CreateDeltaTableCommand"
+    r"|WriteIntoDeltaCommand)(?:Exec(?:V1|V2)?)?\b"
 )
 
 # Structural suffixes that are not part of the logical table name.
@@ -137,9 +142,23 @@ def _plan_table_refs(plan: str) -> Set[SparkTableRef]:
     return refs
 
 
+@dataclass
+class SparkRunLineage:
+    edges: Dict[SparkTableRef, Set[SparkTableRef]] = field(default_factory=dict)
+    # Write executions whose target is not a mapped OneLake table: catalog
+    # writes (saveAsTable, INSERT INTO, MERGE INTO), and path writes to Files/,
+    # external storage or name-form lakehouse paths.
+    unmapped_writes: int = 0
+
+
 def extract_spark_lineage(
     plan_descriptions: Iterable[str],
 ) -> Dict[SparkTableRef, Set[SparkTableRef]]:
+    """Map each written OneLake table to the tables that fed it, within a run."""
+    return analyze_spark_run(plan_descriptions).edges
+
+
+def analyze_spark_run(plan_descriptions: Iterable[str]) -> SparkRunLineage:
     """Map each written OneLake table to the tables that fed it, within a run.
 
     ``plan_descriptions`` are one Spark session's SQL executions in chronological
@@ -159,9 +178,17 @@ def extract_spark_lineage(
     commands emit; every other OneLake ``/Tables/`` path is a read. Writes that
     do not expose a OneLake table sink via ``path=`` (catalog-table writes, or
     path writes to Files/ or external storage) are not detected as outputs, but
-    still end the pending reads so those are not credited to a later write.
+    still end the pending reads so those are not credited to a later write;
+    they are counted in ``unmapped_writes``. A notebook that writes only through
+    catalog tables therefore gets no jobs or lineage.
+
+    Precision tradeoff: because the pending reads reset after each write, a
+    table read once and used by several later writes (a cached DataFrame) is
+    credited only to the first of them. Keeping the reads across writes instead
+    would credit every earlier read to every later write, which is worse.
     """
-    lineage: Dict[SparkTableRef, Set[SparkTableRef]] = {}
+    result = SparkRunLineage()
+    lineage = result.edges
     pending_reads: Set[SparkTableRef] = set()
     for plan in plan_descriptions:
         if not plan:
@@ -170,6 +197,7 @@ def extract_spark_lineage(
         reads = _plan_table_refs(plan) - outputs
         if not outputs:
             if _CATALOG_WRITE_RE.search(plan) or _WRITE_PATH_RE.search(plan):
+                result.unmapped_writes += 1
                 # A write whose sink is not a mapped OneLake table: a catalog
                 # write (saveAsTable, INSERT INTO, MERGE INTO) names no path, and
                 # a path write may target Files/, external storage or a
@@ -183,4 +211,4 @@ def extract_spark_lineage(
         for output in outputs:
             lineage.setdefault(output, set()).update(inputs - {output})
         pending_reads = set()
-    return lineage
+    return result

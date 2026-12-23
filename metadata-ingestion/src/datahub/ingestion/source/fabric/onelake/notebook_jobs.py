@@ -1,7 +1,10 @@
 import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from http import HTTPStatus
 from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple, Union
+
+import requests
 
 from datahub.api.entities.dataprocess.dataprocess_instance import (
     DataProcessInstance,
@@ -30,7 +33,7 @@ from datahub.ingestion.source.fabric.common.utils import (
 from datahub.ingestion.source.fabric.onelake.client import OneLakeClient
 from datahub.ingestion.source.fabric.onelake.notebook_spark_lineage import (
     SparkTableRef,
-    extract_spark_lineage,
+    analyze_spark_run,
 )
 from datahub.ingestion.source.fabric.onelake.report import FabricOneLakeSourceReport
 from datahub.metadata.schema_classes import (
@@ -65,6 +68,17 @@ _SUCCEEDED_SESSION_STATE = "succeeded"
 # Each session costs up to _SPARK_SQL_MAX_PAGES plan requests, so only the
 # newest sessions in the window are read; the rest keep their earlier jobs.
 MAX_SPARK_SESSIONS_PER_NOTEBOOK = 25
+
+
+_ACCESS_DENIED = frozenset({HTTPStatus.UNAUTHORIZED, HTTPStatus.FORBIDDEN})
+
+
+def _is_access_denied(e: Exception) -> bool:
+    return (
+        isinstance(e, requests.HTTPError)
+        and e.response is not None
+        and e.response.status_code in _ACCESS_DENIED
+    )
 
 
 def _iso_to_millis(iso_str: str) -> int:
@@ -120,6 +134,10 @@ class NotebookProcessEmitter:
         # Incremental lineage adds to what earlier runs wrote instead of
         # replacing it, so a job not seen in this window still holds valid edges.
         self._keep_earlier_jobs = keep_earlier_jobs
+        # A 401/403 is the same for every notebook: report it once and stop
+        # calling that API, rather than warn per notebook.
+        self._spark_access_denied = False
+        self._runs_access_denied = False
 
     def emit(
         self, pending: List[PendingNotebook]
@@ -296,14 +314,20 @@ class NotebookProcessEmitter:
         whether or not this run ingested the tables, as table URNs are built
         from workspace and item GUIDs and join up when the tables are ingested.
         """
+        if self._spark_access_denied:
+            return {}, False
         lookback_start = datetime.now(timezone.utc) - timedelta(
             days=self._execution_history_days
         )
         try:
+            self._report.notebook_execution_api_requests += 1
             sessions = self._client.list_notebook_spark_sessions(
                 nb.workspace_id, nb.notebook_id, lookback_start
             )
         except Exception as e:
+            if _is_access_denied(e):
+                self._deny_spark_access(e)
+                return {}, False
             self._report.warning(
                 title="Failed to Fetch Notebook Spark Sessions",
                 message="Could not retrieve Spark run history for lineage. Skipping.",
@@ -343,6 +367,7 @@ class NotebookProcessEmitter:
         # Accumulate output->inputs across every run in the window; each run may
         # execute only some cells, so lineage is the union over all of them.
         raw: Dict[SparkTableRef, Set[SparkTableRef]] = {}
+        unmapped_writes = 0
         for session in sessions:
             self._report.report_notebook_spark_session_scanned()
             try:
@@ -353,6 +378,11 @@ class NotebookProcessEmitter:
                     session.application_id,
                 )
             except Exception as e:
+                # Counted as one request: the failed page.
+                self._report.notebook_execution_api_requests += 1
+                if _is_access_denied(e):
+                    self._deny_spark_access(e)
+                    return {}, False
                 self._report.warning(
                     title="Failed to Fetch Spark SQL Plans",
                     message="Could not retrieve a Spark run's SQL plans. Skipping.",
@@ -362,6 +392,7 @@ class NotebookProcessEmitter:
                 )
                 complete = False
                 continue
+            self._report.notebook_execution_api_requests += plans.requests
             if plans.truncated:
                 self._report.warning(
                     title="Spark SQL Plans Truncated",
@@ -373,8 +404,15 @@ class NotebookProcessEmitter:
                     log=False,
                 )
                 complete = False
-            for output, inputs in extract_spark_lineage(plans.plans).items():
+            run_lineage = analyze_spark_run(plans.plans)
+            unmapped_writes += run_lineage.unmapped_writes
+            for output, inputs in run_lineage.edges.items():
                 raw.setdefault(output, set()).update(inputs)
+
+        if unmapped_writes:
+            self._report.report_notebook_spark_writes_unmapped(
+                f"{nb.workspace_name}/{nb.display_name}", unmapped_writes
+            )
 
         # Case/space variants of one output table normalize to a single URN and
         # job id, so merge their input sets by that URN. Otherwise each variant
@@ -400,19 +438,45 @@ class NotebookProcessEmitter:
         # must not let stale-entity removal drop those jobs.
         return lineage, complete and bool(lineage)
 
+    def _deny_spark_access(self, e: Exception) -> None:
+        self._spark_access_denied = True
+        self._report.failure(
+            title="Notebook Spark Monitoring Access Denied",
+            message=(
+                "The Spark monitoring API refused the request, so no notebook "
+                "lineage is read this run. Jobs from earlier runs are kept. "
+                "Grant the identity access to the notebooks' workspaces."
+            ),
+            exc=e,
+        )
+
     def _emit_runs(
         self, nb: PendingNotebook, dataflow: DataFlow
     ) -> Iterable[MetadataWorkUnit]:
+        if self._runs_access_denied:
+            return
         try:
             lookback_start = datetime.now(timezone.utc) - timedelta(
                 days=self._execution_history_days
             )
+            self._report.notebook_execution_api_requests += 1
             runs = self._client.get_notebook_runs(
                 nb.workspace_id,
                 nb.notebook_id,
                 lookback_start,
             )
         except Exception as e:
+            if _is_access_denied(e):
+                self._runs_access_denied = True
+                self._report.failure(
+                    title="Notebook Run History Access Denied",
+                    message=(
+                        "The Job Scheduler API refused the request, so no "
+                        "notebook run history is read this run."
+                    ),
+                    exc=e,
+                )
+                return
             self._report.warning(
                 title="Failed to Fetch Notebook Runs",
                 message="Could not retrieve notebook run history. Skipping.",

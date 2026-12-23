@@ -17,6 +17,7 @@ from datahub.ingestion.source.fabric.onelake.client import (
 )
 from datahub.ingestion.source.fabric.onelake.notebook_spark_lineage import (
     SparkTableRef,
+    analyze_spark_run,
     extract_spark_lineage,
 )
 
@@ -598,3 +599,104 @@ def test_notebook_runs_keep_going_past_an_unreadable_start_time() -> None:
     )
 
     assert [r.id for r in runs] == ["bad", "number", "recent"]
+
+
+def _scan(table: str) -> str:
+    return (
+        "(9) Scan parquet\n"
+        f"Location: PreparedDeltaFileIndex[{_onelake(f'Tables/silver/{table}')}]\n"
+    )
+
+
+def _path_write(table: str) -> str:
+    return (
+        "== Physical Plan ==\n(1) SaveIntoDataSourceCommand\n"
+        f"Arguments: [path={_onelake(f'Tables/gold/{table}')}], Overwrite\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "write",
+    [
+        pytest.param("(1) AppendDataExecV1 spark_catalog.lake.orders", id="v2_exec"),
+        pytest.param("(1) Execute CreateDeltaTableCommand", id="delta_ctas"),
+        pytest.param("(1) Execute WriteIntoDeltaCommand", id="delta_save_as_table"),
+        pytest.param("(1) Execute MergeIntoCommand", id="merge_into"),
+        pytest.param(
+            f"(1) SaveIntoDataSourceCommand\nArguments: [path={_onelake('Files/out')}]",
+            id="files_path",
+        ),
+    ],
+)
+def test_writes_that_map_to_no_table_are_counted(write: str) -> None:
+    result = analyze_spark_run([f"== Physical Plan ==\n{write}\n{_scan('a')}"])
+
+    assert result.edges == {}
+    assert result.unmapped_writes == 1
+
+
+def test_table_writes_and_reads_are_not_counted_as_unmapped() -> None:
+    result = analyze_spark_run(
+        [f"== Physical Plan ==\n{_scan('a')}", _path_write("gold_dim") + _scan("b")]
+    )
+
+    assert result.unmapped_writes == 0
+    assert set(result.edges) == {_GOLD_DIM}
+
+
+def test_a_read_reused_by_two_writes_is_credited_to_the_first_only() -> None:
+    # Documented tradeoff: pending reads reset after each write, so a cached
+    # DataFrame feeding two writes links only to the first.
+    read_a = f"== Physical Plan ==\n{_scan('a')}"
+    lineage = extract_spark_lineage(
+        [read_a, _path_write("gold_x"), _path_write("gold_y")]
+    )
+
+    silver_a = SparkTableRef(workspace_id=WS, item_id=LH, table="a", schema="silver")
+    gold_x = SparkTableRef(workspace_id=WS, item_id=LH, table="gold_x", schema="gold")
+    gold_y = SparkTableRef(workspace_id=WS, item_id=LH, table="gold_y", schema="gold")
+    assert lineage == {gold_x: {silver_a}, gold_y: set()}
+
+
+def _full_page(n: int) -> MagicMock:
+    start = n * _SPARK_SQL_PAGE_SIZE
+    return _response(
+        [
+            {"id": i, "planDescription": f"plan-{i}"}
+            for i in range(start, start + _SPARK_SQL_PAGE_SIZE)
+        ]
+    )
+
+
+@pytest.mark.parametrize(
+    "last_page_size, truncated",
+    [
+        # Exactly _SPARK_SQL_MAX_PAGES full pages (5,000 executions): more may
+        # exist beyond the cap, so the fetch is truncated.
+        pytest.param(_SPARK_SQL_PAGE_SIZE, True, id="cap_reached_with_full_pages"),
+        # The last allowed page is short: the session ended inside the cap.
+        pytest.param(_SPARK_SQL_PAGE_SIZE - 1, False, id="short_last_page"),
+    ],
+)
+def test_get_spark_sql_plans_page_cap_boundary(
+    last_page_size: int, truncated: bool
+) -> None:
+    last_start = (_SPARK_SQL_MAX_PAGES - 1) * _SPARK_SQL_PAGE_SIZE
+    last_page = _response(
+        [
+            {"id": i, "planDescription": f"plan-{i}"}
+            for i in range(last_start, last_start + last_page_size)
+        ]
+    )
+    client = OneLakeClient.__new__(OneLakeClient)
+    client.get = MagicMock(  # type: ignore[method-assign]
+        side_effect=[_full_page(n) for n in range(_SPARK_SQL_MAX_PAGES - 1)]
+        + [last_page]
+    )
+
+    result = client.get_spark_sql_plans("ws-1", "nb-1", "livy-1", "app-1")
+
+    assert result.truncated is truncated
+    assert result.requests == _SPARK_SQL_MAX_PAGES
+    assert len(result.plans) == last_start + last_page_size
+    assert client.get.call_count == _SPARK_SQL_MAX_PAGES

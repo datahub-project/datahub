@@ -4,6 +4,7 @@ from typing import Callable, List, Optional
 from unittest.mock import MagicMock
 
 import pytest
+import requests
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -561,3 +562,64 @@ def test_a_failing_notebook_is_skipped_and_kept_without_stopping_the_rest() -> N
     assert kept.matches(broken_flow)
     assert kept.matches(f"urn:li:dataJob:({broken_flow},{LH}.gold.previous)")
     assert any(w.title == "Failed to Emit Notebook Pipeline" for w in report.warnings)
+
+
+def _http_error(status: int) -> requests.HTTPError:
+    response = requests.Response()
+    response.status_code = status
+    return requests.HTTPError(response=response)
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_spark_access_denied_fails_once_and_stops_calling(status: int) -> None:
+    other_nb = "44444444-4444-4444-4444-444444444444"
+    client = MagicMock()
+    client.list_notebook_spark_sessions.side_effect = _http_error(status)
+    client.get_notebook_runs.return_value = []
+
+    emitted, report, kept = _emit_with(
+        client, pending=[_notebook(NB, "first"), _notebook(other_nb, "second")]
+    )
+
+    assert client.list_notebook_spark_sessions.call_count == 1
+    assert [f.title for f in report.failures] == [
+        "Notebook Spark Monitoring Access Denied"
+    ]
+    assert not report.warnings
+    # Both notebooks keep their earlier jobs and still get a pipeline.
+    flows = [str(e.urn) for e in emitted if isinstance(e, DataFlow)]
+    assert len(flows) == 2
+    assert all(kept.matches(f"urn:li:dataJob:({f},{LH}.gold.previous)") for f in flows)
+
+
+def test_run_history_access_denied_fails_once_and_stops_calling() -> None:
+    other_nb = "44444444-4444-4444-4444-444444444444"
+    client = MagicMock()
+    client.list_notebook_spark_sessions.return_value = []
+    client.get_notebook_runs.side_effect = _http_error(403)
+
+    _emitted, report, _kept = _emit_with(
+        client, pending=[_notebook(NB, "first"), _notebook(other_nb, "second")]
+    )
+
+    assert client.get_notebook_runs.call_count == 1
+    assert [f.title for f in report.failures] == ["Notebook Run History Access Denied"]
+
+
+def test_unmapped_writes_and_api_requests_are_reported() -> None:
+    catalog_write = (
+        "== Physical Plan ==\n(1) AppendDataExecV1 spark_catalog.lake.orders\n"
+    )
+    client = MagicMock()
+    client.list_notebook_spark_sessions.return_value = [_SUCCEEDED]
+    client.get_spark_sql_plans.return_value = SparkSqlPlans(
+        plans=[catalog_write, _PLAN_MID], requests=3
+    )
+    client.get_notebook_runs.return_value = []
+
+    _emitted, report, _kept = _emit_with(client)
+
+    assert report.notebook_spark_writes_unmapped == 1
+    assert list(report.notebooks_with_unmapped_spark_writes) == ["analytics/pipeline"]
+    # Session listing + 3 SQL pages + run listing.
+    assert report.notebook_execution_api_requests == 5

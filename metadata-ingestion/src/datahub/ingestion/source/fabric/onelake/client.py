@@ -477,8 +477,13 @@ class OneLakeClient(BaseFabricClient):
         executions: List[Tuple[int, str]] = []
         seen_ids: Set[int] = set()
         offset = 0
+        requests_made = 0
         truncated = False
-        for page in range(_SPARK_SQL_MAX_PAGES):
+        # The loop ends with `break` when the session runs out of executions.
+        # Using every page without that (exactly _SPARK_SQL_MAX_PAGES full
+        # pages) means more may exist, so the result is marked truncated.
+        for _ in range(_SPARK_SQL_MAX_PAGES):
+            requests_made += 1
             data = self.get(
                 endpoint,
                 params={
@@ -514,11 +519,14 @@ class OneLakeClient(BaseFabricClient):
             # A proxy that ignores `offset` returns the same page again.
             if len(data) < _SPARK_SQL_PAGE_SIZE or not new_ids:
                 break
-            truncated = page == _SPARK_SQL_MAX_PAGES - 1
             offset += _SPARK_SQL_PAGE_SIZE
+        else:
+            truncated = True
         executions.sort(key=lambda item: item[0])
         return SparkSqlPlans(
-            plans=[plan for _, plan in executions], truncated=truncated
+            plans=[plan for _, plan in executions],
+            truncated=truncated,
+            requests=requests_made,
         )
 
     def _is_lakehouse_schemas_enabled(
