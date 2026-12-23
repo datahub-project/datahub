@@ -519,10 +519,10 @@ public class EntityController
   public record ListCurrentVersionsResponse(
       List<ResolvedVersionResponse> results, @Nullable String nextScrollId) {}
 
-  /** What deleteVersionSet deleted; head is null when the set recorded none. */
+  /** What deleteVersionSet deleted; head may no longer exist. */
   public record DeleteVersionSetResponse(
       String versionSet,
-      @Nullable String head,
+      String head,
       List<String> deletedSnapshots,
       int deletedColumnCopies,
       boolean headDeleted) {}
@@ -627,22 +627,27 @@ public class EntityController
       summary = "Permanently delete a version set with all its snapshots",
       description =
           "Also deletes the snapshots' column copies and the assertion snapshots taken of them."
-              + " The live entity (HEAD) stays, unversioned, unless deleteHead is true. Needs"
-              + " delete rights on the version set and on HEAD. The work is synchronous and grows"
+              + " The live entity (HEAD) stays, unversioned, unless deleteHead is true, which"
+              + " hard-deletes it as the entity delete does. Needs delete rights on the version set"
+              + " and, while HEAD exists, on HEAD. Works even when version snapshots are disabled."
+              + " The work is synchronous and grows"
               + " with the number of snapshots and columns; if the call fails or times out"
               + " part-way, call it again.")
   @ApiResponse(responseCode = "200", description = "What was deleted")
-  @ApiResponse(responseCode = "400", description = "The URN is not a version set")
+  @ApiResponse(
+      responseCode = "400",
+      description = "The URN is not a version set, or the set has no HEAD")
   @ApiResponse(responseCode = "403", description = "Missing delete rights on the set or its HEAD")
   @ApiResponse(responseCode = "404", description = "The version set does not exist")
-  @ApiResponse(responseCode = "501", description = "Version snapshots are disabled")
+  @ApiResponse(
+      responseCode = "409",
+      description = "Snapshots kept being added to the set while it was deleted; call again")
   public ResponseEntity<DeleteVersionSetResponse> deleteVersionSet(
       HttpServletRequest request,
       @PathVariable("versionSetUrn") String versionSetUrnString,
       @RequestParam(value = "deleteHead", required = false, defaultValue = "false")
           Boolean deleteHead)
       throws InvalidUrnException {
-    VersionSnapshotApiSupport.requireEnabled(configurationProvider.getFeatureFlags());
     Authentication authentication = AuthenticationContext.getAuthentication();
     Urn versionSetUrn = validatedUrn(versionSetUrnString);
     OperationContext opContext =
@@ -671,7 +676,7 @@ public class EntityController
     return ResponseEntity.ok(
         new DeleteVersionSetResponse(
             result.versionSetUrn().toString(),
-            result.headUrn() == null ? null : result.headUrn().toString(),
+            result.headUrn().toString(),
             result.deletedSnapshots().stream().map(Urn::toString).collect(Collectors.toList()),
             result.deletedColumnCopies(),
             result.headDeleted()));

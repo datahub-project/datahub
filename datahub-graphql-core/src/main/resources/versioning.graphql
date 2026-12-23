@@ -379,7 +379,8 @@ input DeleteVersionSetInput {
   versionSet: String!
 
   """
-  Also delete the live entity (HEAD). Default false: HEAD stays, as an ordinary unversioned entity.
+  Also hard-delete the live entity (HEAD), with its columns and the entities that depend on it.
+  Default false: HEAD stays, as an ordinary unversioned entity.
   """
   deleteHead: Boolean
 }
@@ -394,9 +395,9 @@ type DeleteVersionSetResult {
   versionSet: String!
 
   """
-  URN of the live entity (HEAD); null when the set recorded none
+  URN of the live entity (HEAD), which may no longer exist
   """
-  head: String
+  head: String!
 
   """
   URNs of the deleted snapshots. The assertion snapshots deleted with them are not listed.
@@ -409,7 +410,7 @@ type DeleteVersionSetResult {
   deletedColumnCopies: Int!
 
   """
-  True when HEAD was deleted too
+  True when this call deleted HEAD; false when HEAD was kept or no longer existed
   """
   headDeleted: Boolean!
 }
@@ -418,7 +419,9 @@ extend type Mutation {
   """
   Permanently delete a version set with all its snapshots, their column copies and the assertion
   snapshots taken of them. HEAD stays, unversioned, unless deleteHead is true. Needs delete rights
-  on the version set and on HEAD. If the call fails or times out part-way, call it again.
+  on the version set and, while HEAD exists, on HEAD. A version set without a HEAD is refused;
+  delete it like any other entity. Works even when version snapshots are disabled. If the call fails
+  or times out part-way, call it again.
   """
   deleteVersionSet(input: DeleteVersionSetInput!): DeleteVersionSetResult!
 

@@ -162,17 +162,16 @@ public final class VersionSnapshotResolvers {
   }
 
   /**
-   * deleteVersionSet: needs DELETE on the set and on its HEAD, whether or not HEAD is deleted too.
+   * deleteVersionSet: needs DELETE on the set and, while it exists, on its HEAD, whether or not
+   * HEAD is deleted too. Not gated by the flags: a set with a HEAD can't be deleted any other way.
    */
   @RequiredArgsConstructor
   public static class DeleteVersionSetResolver
       implements DataFetcher<CompletableFuture<DeleteVersionSetResult>> {
     private final EntityVersioningService entityVersioningService;
-    private final FeatureFlags featureFlags;
 
     @Override
     public CompletableFuture<DeleteVersionSetResult> get(DataFetchingEnvironment env) {
-      VersionSnapshotApiSupport.requireEnabled(featureFlags);
       final QueryContext context = env.getContext();
       final DeleteVersionSetInput input =
           bindArgument(env.getArgument("input"), DeleteVersionSetInput.class);
@@ -195,7 +194,7 @@ public final class VersionSnapshotResolvers {
                     context.getOperationContext(), versionSetUrn, deleteHead);
             final DeleteVersionSetResult out = new DeleteVersionSetResult();
             out.setVersionSet(result.versionSetUrn().toString());
-            out.setHead(result.headUrn() == null ? null : result.headUrn().toString());
+            out.setHead(result.headUrn().toString());
             out.setDeletedSnapshots(
                 result.deletedSnapshots().stream().map(Urn::toString).collect(Collectors.toList()));
             out.setDeletedColumnCopies(result.deletedColumnCopies());

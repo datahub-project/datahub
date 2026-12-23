@@ -9,12 +9,14 @@ import javax.annotation.Nonnull;
  * snapshots taken of them. Implemented in metadata-io; {@code
  * EntityVersioningService.deleteVersionSet} delegates here.
  *
- * <p>Contract: the snapshots are removed first; then HEAD's {@code versionProperties} is stripped
- * so HEAD becomes an ordinary entity again, or HEAD is deleted with {@code deleteHead}; the set
- * goes last. Safe to re-run after a crash part-way (a second call finishes the job). Deletes run as
- * the caller, so the change log names them, except those of assertion snapshots, which run as the
- * system. Authorization is the caller's job. Throws {@link VersionSnapshotException} NOT_FOUND when
- * the set does not exist.
+ * <p>Contract: the snapshots are removed first; then HEAD's {@code versionProperties} is stripped,
+ * so HEAD becomes an ordinary entity again, and with {@code deleteHead} HEAD is hard-deleted like
+ * any other entity; the set goes last, and only if no snapshot was added to it meanwhile. Safe to
+ * re-run after a crash part-way (a second call finishes the job). Deletes run as the caller, so the
+ * change log names them, except those of assertion snapshots, which run as the system.
+ * Authorization is the caller's job. Throws {@link VersionSnapshotException} NOT_FOUND when the set
+ * does not exist, NOT_SNAPSHOT_SET when it has no HEAD, and HEAD_MODIFIED (retryable) when
+ * snapshots keep being added.
  */
 public interface VersionSetCascadeDeleter {
 

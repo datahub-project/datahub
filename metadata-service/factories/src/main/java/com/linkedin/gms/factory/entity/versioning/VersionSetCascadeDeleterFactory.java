@@ -1,6 +1,7 @@
 package com.linkedin.gms.factory.entity.versioning;
 
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.entity.versioning.VersionSetCascadeDeleter;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSetCascadeDeleterImpl;
 import com.linkedin.metadata.graph.GraphService;
@@ -19,7 +20,9 @@ public class VersionSetCascadeDeleterFactory {
   protected VersionSetCascadeDeleter createInstance(
       EntityService<?> entityService,
       @Qualifier("graphService") @Lazy GraphService graphService,
+      @Qualifier("hardDeleteService") @Lazy HardDeleteService hardDeleteService,
       @Qualifier("systemOperationContext") @Lazy OperationContext systemOperationContext) {
-    return new VersionSetCascadeDeleterImpl(entityService, graphService, systemOperationContext);
+    return new VersionSetCascadeDeleterImpl(
+        entityService, graphService, hardDeleteService, systemOperationContext);
   }
 }

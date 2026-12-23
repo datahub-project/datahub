@@ -72,9 +72,9 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
    * @param snapshotRules the per-type snapshot rules
    * @param limits size and load limits of snapshot creation
    * @param snapshottingEnabled the {@code entitySnapshotting} flag; when off, create, resolve,
-   *     batch resolve, list and deleteVersionSet fail with FEATURE_DISABLED. {@code isSnapshot} and
-   *     {@code snapshotAsOfTimestamp} answer whatever the flag, since snapshots written while it
-   *     was on still exist
+   *     batch resolve and list fail with FEATURE_DISABLED. {@code isSnapshot}, {@code
+   *     snapshotAsOfTimestamp} and {@code deleteVersionSet} work whatever the flag, since snapshots
+   *     written while it was on still exist
    * @param cascadeDeleter carries out {@link #deleteVersionSet}
    */
   public EntityVersioningServiceImpl(
@@ -144,7 +144,6 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
   @Nonnull
   public VersionSetDeleteResult deleteVersionSet(
       @Nonnull OperationContext opContext, @Nonnull Urn versionSetUrn, boolean deleteHead) {
-    requireSnapshotting();
     return cascadeDeleter.delete(opContext, versionSetUrn, deleteHead);
   }
 

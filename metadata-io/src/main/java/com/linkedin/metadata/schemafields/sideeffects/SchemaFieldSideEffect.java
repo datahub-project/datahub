@@ -165,7 +165,8 @@ public class SchemaFieldSideEffect extends MCPSideEffect {
 
   /**
    * Soft-deletes or restores a dataset snapshot's column copies along with it. Only columns that
-   * already have a copy are written: a snapshot must not gain columns.
+   * already have a copy are written: a snapshot must not gain columns. Restoring the snapshot
+   * restores every copy, also one that was soft-deleted on its own.
    */
   private static Stream<ChangeMCP> mirrorSnapshotStatus(
       @Nonnull final OperationFingerprint operationContext,

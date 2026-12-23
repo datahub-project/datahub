@@ -2155,6 +2155,10 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
     when(service.deleteVersionSet(any(), any(), eq(true)))
         .thenThrow(
             new VersionSnapshotException(VersionSnapshotException.Code.NOT_FOUND, "no such set"));
+    when(service.deleteVersionSet(any(), any(), eq(false)))
+        .thenThrow(
+            new VersionSnapshotException(
+                VersionSnapshotException.Code.NOT_SNAPSHOT_SET, "delete it directly"));
 
     withSnapshotService(
         service,
@@ -2164,6 +2168,10 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
               .perform(deleteVersionSetRequest(SNAPSHOT_SET_URN).param("deleteHead", "true"))
               .andExpect(status().isNotFound())
               .andExpect(MockMvcResultMatchers.jsonPath("$.error").value("NOT_FOUND"));
+          mockMvc
+              .perform(deleteVersionSetRequest(SNAPSHOT_SET_URN))
+              .andExpect(status().isBadRequest())
+              .andExpect(MockMvcResultMatchers.jsonPath("$.error").value("NOT_SNAPSHOT_SET"));
           mockMvc
               .perform(deleteVersionSetRequest(SNAPSHOT_LIVE_URN))
               .andExpect(status().isBadRequest());

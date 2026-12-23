@@ -1323,7 +1323,7 @@ public class VersionSnapshotManagerTest {
   // ---- feature flag ----
 
   @Test
-  public void testEveryMethodFailsWhenSnapshottingIsDisabled() {
+  public void testOnlyTheVersionSetDeleteWorksWhenSnapshottingIsDisabled() {
     final EntityVersioningServiceImpl disabled =
         new EntityVersioningServiceImpl(
             entityService, systemContext, snapshotRules, DEFAULT_LIMITS, false, cascadeDeleter);
@@ -1334,14 +1334,16 @@ public class VersionSnapshotManagerTest {
     assertEquals(
         codeOf(() -> disabled.resolveVersion(userContext, HEAD, "HEAD")), Code.FEATURE_DISABLED);
     assertEquals(
-        codeOf(() -> disabled.deleteVersionSet(userContext, SET, false)), Code.FEATURE_DISABLED);
-    assertEquals(
         codeOf(() -> disabled.listCurrentVersions(userContext, "dataset", 10, null)),
         Code.FEATURE_DISABLED);
     assertEquals(
         codeOf(() -> disabled.batchResolveVersions(userContext, List.of())), Code.FEATURE_DISABLED);
     assertTrue(disabled.snapshotAsOfTimestamp(HEAD).isEmpty());
     assertNothingWritten();
+
+    // A set with a HEAD can't be deleted any other way.
+    disabled.deleteVersionSet(userContext, SET, false);
+    verify(cascadeDeleter).delete(userContext, SET, false);
   }
 
   @Test

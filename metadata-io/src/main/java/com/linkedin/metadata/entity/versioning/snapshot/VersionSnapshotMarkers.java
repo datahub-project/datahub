@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
@@ -110,9 +111,34 @@ public final class VersionSnapshotMarkers {
         toRead.computeIfAbsent(urn.getEntityType(), k -> new HashSet<>()).add(urn);
       }
     }
-    if (toRead.isEmpty()) {
-      return result;
-    }
+    result.putAll(readMarked(ctx, toRead));
+    return result;
+  }
+
+  /**
+   * {@link #snapshotsAmong} from the stored key rows only. The cache is not told when another pod
+   * deletes a snapshot, so a URN it holds may since belong to a live entity: a caller about to
+   * delete what it finds uses this.
+   */
+  @Nonnull
+  public static Set<Urn> storedSnapshotsAmong(
+      @Nonnull OperationContext ctx, @Nonnull Collection<Urn> urns) {
+    final Map<String, Set<Urn>> toRead =
+        urns.stream()
+            .filter(urn -> VersionSnapshotMarker.mightBeSnapshot(ctx.getEntityRegistry(), urn))
+            .collect(Collectors.groupingBy(Urn::getEntityType, Collectors.toSet()));
+    return readMarked(ctx, toRead).keySet();
+  }
+
+  /**
+   * Reads the key rows of {@code toRead} (URNs by entity type) from primary storage and returns the
+   * snapshots among them with their HEAD, as {@link #lookup} does, remembering each.
+   */
+  @Nonnull
+  private static Map<Urn, String> readMarked(
+      @Nonnull OperationContext ctx, @Nonnull Map<String, Set<Urn>> toRead) {
+    final Map<Urn, String> result = new HashMap<>();
+    final EntityRegistry registry = ctx.getEntityRegistry();
     final OperationContext primary = ctx.withReadPreference(ReadPreference.PRIMARY);
     for (Map.Entry<String, Set<Urn>> entry : toRead.entrySet()) {
       final String keyAspect = registry.getEntitySpec(entry.getKey()).getKeyAspectName();

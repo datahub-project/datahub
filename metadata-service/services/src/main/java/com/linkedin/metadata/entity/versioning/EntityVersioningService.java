@@ -111,9 +111,11 @@ public interface EntityVersioningService {
    * Deletes a version set, its snapshots, their column copies and the assertion snapshots taken of
    * them. HEAD becomes an ordinary unversioned entity, or is deleted too when {@code deleteHead}.
    * The caller must be authorized to delete the set and its HEAD, whether or not HEAD is deleted.
-   * Safe to call again after a failure part-way.
+   * Safe to call again after a failure part-way. Works whatever the version snapshot flags say: a
+   * set with a HEAD can't be deleted any other way.
    *
-   * @throws VersionSnapshotException NOT_FOUND when the set does not exist
+   * @throws VersionSnapshotException NOT_FOUND when the set does not exist, NOT_SNAPSHOT_SET when
+   *     it has no HEAD, HEAD_MODIFIED (retryable) when snapshots keep being added to it
    */
   @Nonnull
   VersionSetDeleteResult deleteVersionSet(

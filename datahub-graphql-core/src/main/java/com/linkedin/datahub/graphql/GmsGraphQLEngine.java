@@ -2003,7 +2003,7 @@ public class GmsGraphQLEngine {
                     "removeBusinessAttribute",
                     new RemoveBusinessAttributeResolver(this.entityService));
           }
-          // Wired whatever the flags: the resolvers report FEATURE_DISABLED themselves.
+          // Wired whatever the flags: create reports FEATURE_DISABLED itself, and delete works.
           typeWiring
               .dataFetcher(
                   "createVersionSnapshot",
@@ -2012,7 +2012,7 @@ public class GmsGraphQLEngine {
               .dataFetcher(
                   "deleteVersionSet",
                   new VersionSnapshotResolvers.DeleteVersionSetResolver(
-                      this.entityVersioningService, this.featureFlags));
+                      this.entityVersioningService));
           if (featureFlags.isEntityVersioning()) {
             typeWiring
                 .dataFetcher(
