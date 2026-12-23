@@ -429,9 +429,23 @@ final class VersionSnapshotCreator {
           checkedLatest);
     }
     final String label = nextServerLabel(primary, liveUrn, spec, urnKeyField, live.set(), latest);
-    final String sortId =
+    final long labelNumber = Long.parseLong(label);
+    if (labelNumber > AlphanumericSortIdGenerator.MAX_NUMBER) {
+      throw new VersionSnapshotException(
+          Code.LABEL_EXISTS, "Server label " + label + " is past the largest sortId");
+    }
+    // Label N's id (base-26 of N), with no search: a set with a HEAD holds only snapshots, never
+    // mixes server and caller labels, and server labels only go up, so it sorts above every member.
+    // A regular latest (one resolve treats as HEAD) is still superseded: the id is raised to one
+    // above it. A latest sortId not in the generated form is not raised past; checkAgainstLatest
+    // refuses the create if it sorts above.
+    final String fromLabel = AlphanumericSortIdGenerator.fromNumber(labelNumber);
+    final String aboveLatest =
         AlphanumericSortIdGenerator.increment(
-            latestSortId == null ? INITIAL_VERSION_SORT_ID : latestSortId);
+            AlphanumericSortIdGenerator.isGenerated(latestSortId)
+                ? latestSortId
+                : INITIAL_VERSION_SORT_ID);
+    final String sortId = fromLabel.compareTo(aboveLatest) >= 0 ? fromLabel : aboveLatest;
     return new Target(
         false,
         versionSetUrn,

@@ -45,6 +45,7 @@ import com.linkedin.versionset.VersioningScheme;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -162,7 +163,6 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
       Urn newLatestVersion,
       VersionPropertiesInput inputProperties) {
     AspectRetriever aspectRetriever = opContext.getAspectRetriever();
-    String sortId;
     Long versionPropertiesConstraint = -1L;
     VersionSetKey versionSetKey =
         (VersionSetKey)
@@ -175,16 +175,19 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
               + " invalid type: "
               + newLatestVersion.getEntityType());
     }
-    if (!aspectRetriever.entityExists(opContext, ImmutableSet.of(versionSet)).get(versionSet)) {
-      sortId = INITIAL_VERSION_SORT_ID;
-    } else {
-      SystemAspect versionSetPropertiesAspect =
-          aspectRetriever.getLatestSystemAspect(
-              opContext, versionSet, VERSION_SET_PROPERTIES_ASPECT_NAME);
-      VersionSetProperties versionSetProperties =
-          RecordUtils.toRecordTemplate(
-              VersionSetProperties.class, versionSetPropertiesAspect.getRecordTemplate().data());
-
+    // The set may be gone (deleted while versions still name it) or lack properties; the sortId
+    // still has to sort above every version that names it.
+    final SystemAspect versionSetPropertiesAspect =
+        aspectRetriever.entityExists(opContext, ImmutableSet.of(versionSet)).get(versionSet)
+            ? aspectRetriever.getLatestSystemAspect(
+                opContext, versionSet, VERSION_SET_PROPERTIES_ASPECT_NAME)
+            : null;
+    final VersionSetProperties versionSetProperties =
+        versionSetPropertiesAspect == null
+            ? null
+            : RecordUtils.toRecordTemplate(
+                VersionSetProperties.class, versionSetPropertiesAspect.getRecordTemplate().data());
+    if (versionSetProperties != null) {
       if (handling().toleratesUnknownEnum()
           && versionSetProperties.getVersioningScheme() == VersioningScheme.$UNKNOWN) {
         // Written by a newer version (e.g. read after a rollback); say so instead of the generic
@@ -199,14 +202,6 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
         throw new IllegalArgumentException(
             "Only versioning scheme supported is ALPHANUMERIC_GENERATED_BY_DATAHUB");
       }
-
-      SystemAspect latestVersion =
-          aspectRetriever.getLatestSystemAspect(
-              opContext, versionSetProperties.getLatest(), VERSION_PROPERTIES_ASPECT_NAME);
-      VersionProperties latestVersionProperties =
-          RecordUtils.toRecordTemplate(
-              VersionProperties.class, latestVersion.getRecordTemplate().data());
-      sortId = AlphanumericSortIdGenerator.increment(latestVersionProperties.getSortId());
     }
 
     SystemAspect currentVersionPropertiesAspect =
@@ -226,6 +221,9 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
       }
     }
 
+    // After the already-linked check, so a repeated link costs no search.
+    final String sortId =
+        nextSortId(opContext, versionSet, versionSetKey.getEntityType(), versionSetProperties);
     VersionTag versionTag = new VersionTag();
     versionTag.setVersionTag(inputProperties.getVersion());
     MetadataAttribution metadataAttribution = new MetadataAttribution();
@@ -271,6 +269,66 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
         entityService.ingestProposal(
             opContext, versionPropertiesProposal, opContext.getAuditStamp(), false);
     return result != null ? List.of(result) : List.of();
+  }
+
+  /**
+   * The sortId of a version linked into {@code versionSet}: above every member of the set, hidden,
+   * soft-deleted and orphaned ones included, so no older version can tie with or shadow it once it
+   * becomes visible again. The members come from the index, confirmed in the primary store; the
+   * stored latest also counts, for when the index lags. SortIds the index still shows for the set
+   * count too, so a version deleted a moment ago isn't reused while the duplicate check (which
+   * reads the index) still sees it. SortIds not in the generated 8-letter form are ignored, except
+   * a latest that would still sort above the new version: the link is refused rather than leave the
+   * new version below it, as before (increment threw on such a latest).
+   *
+   * <p>A version linked a moment ago that is hidden (a draft, or already soft-deleted) is neither
+   * the latest nor maybe in the index yet, so a link right after it can take the same sortId. That
+   * window (about one index refresh) is accepted, as it is for unlink.
+   *
+   * @param versionSetProperties the stored set, or null when it doesn't exist or has no properties
+   * @throws IllegalArgumentException when the latest's sortId sorts at or above the new one (it is
+   *     not generated, or the generated range is used up)
+   */
+  @Nonnull
+  private static String nextSortId(
+      @Nonnull OperationContext opContext,
+      @Nonnull Urn versionSet,
+      @Nonnull String entityType,
+      @Nullable VersionSetProperties versionSetProperties) {
+    final List<String> floors = new ArrayList<>();
+    VersioningSideEffectSupport.highestSortId(
+            opContext, versionSet, entityType, opContext.getRetrieverContext())
+        .ifPresent(floors::add);
+    String latestSortId = null;
+    if (versionSetProperties != null && versionSetProperties.hasLatest()) {
+      // Null when the latest was hard-deleted.
+      final SystemAspect latest =
+          opContext
+              .getAspectRetriever()
+              .getLatestSystemAspect(
+                  opContext, versionSetProperties.getLatest(), VERSION_PROPERTIES_ASPECT_NAME);
+      if (latest != null) {
+        latestSortId =
+            RecordUtils.toRecordTemplate(VersionProperties.class, latest.getRecordTemplate().data())
+                .getSortId();
+        if (AlphanumericSortIdGenerator.isGenerated(latestSortId)) {
+          floors.add(latestSortId);
+        }
+      }
+    }
+    final String sortId =
+        floors.stream()
+            .max(Comparator.naturalOrder())
+            .map(AlphanumericSortIdGenerator::increment)
+            .orElse(INITIAL_VERSION_SORT_ID);
+    if (latestSortId != null && latestSortId.compareTo(sortId) >= 0) {
+      throw new IllegalArgumentException(
+          String.format(
+              "Can't link a new latest version into %s: its latest %s has sortId %s, which sorts"
+                  + " at or above the next generated sortId %s",
+              versionSet, versionSetProperties.getLatest(), latestSortId, sortId));
+    }
+    return sortId;
   }
 
   /**
