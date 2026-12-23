@@ -13,6 +13,7 @@ from datahub.metadata.schema_classes import (
     StatusClass,
     UpstreamLineageClass,
 )
+from datahub.specific.dataset import DatasetPatchBuilder
 
 
 def test_get_aspects_of_type_mcp():
@@ -133,3 +134,54 @@ def test_get_json_patch_aspect():
         entityUrn="urn:li:dataset:asdf", aspect=UpstreamLineageClass(upstreams=[])
     ).as_workunit()
     assert wu.get_json_patch_aspect(UpstreamLineageClass) is None
+
+
+def test_decompose_mce_into_mcps_keeps_is_primary_source():
+    urn = "urn:li:dataset:(urn:li:dataPlatform:databricks,catalog.schema.table,PROD)"
+    mce = MetadataChangeEventClass(
+        proposedSnapshot=DatasetSnapshotClass(
+            urn=urn,
+            aspects=[StatusClass(removed=False), UpstreamLineageClass(upstreams=[])],
+        ),
+    )
+    wu = MetadataWorkUnit(id="mce-test", mce=mce, is_primary_source=False)
+
+    result = list(wu.decompose_mce_into_mcps())
+
+    assert result
+    assert all(not decomposed.is_primary_source for decomposed in result)
+
+
+def test_as_workunit_copies_both_flags():
+    urn = "urn:li:dataset:(urn:li:dataPlatform:databricks,catalog.schema.table,PROD)"
+    wu = MetadataChangeProposalWrapper(
+        entityUrn=urn, aspect=StatusClass(removed=False)
+    ).as_workunit(is_primary_source=False, treat_errors_as_warnings=True)
+    mcp = MetadataChangeProposalClass(
+        entityUrn=urn,
+        entityType="dataset",
+        changeType=ChangeTypeClass.PATCH,
+        aspectName=UpstreamLineageClass.ASPECT_NAME,
+    )
+
+    derived = wu.as_workunit(mcp)
+
+    assert derived.metadata is mcp
+    assert derived.id == f"{urn}-upstreamLineage"
+    assert derived.is_primary_source is False
+    assert derived.treat_errors_as_warnings is True
+
+
+def test_patch_proposal_as_workunits_carries_flags():
+    urn = "urn:li:dataset:(urn:li:dataPlatform:databricks,catalog.schema.table,PROD)"
+    patch = DatasetPatchBuilder(urn)
+    patch.add_custom_property("key", "value")
+
+    result = list(
+        patch.as_workunits(is_primary_source=False, treat_errors_as_warnings=True)
+    )
+
+    assert len(result) == 1
+    assert result[0].is_primary_source is False
+    assert result[0].treat_errors_as_warnings is True
+    assert isinstance(result[0].metadata, MetadataChangeProposalClass)

@@ -37,6 +37,21 @@ class EntityAspectSpecs:
     # aspectName -> schemaVersion. Empty on servers that don't expose it yet.
     aspect_schema_versions: Dict[str, int] = field(default_factory=dict)
 
+    def aspects_of(self, entity_type: str) -> Optional[Set[str]]:
+        """Aspects of ``entity_type``, matched case-insensitively as GMS does.
+
+        GMS lowercases the name when it looks an entity spec up, so
+        ``urn:li:corpUser:x`` is a ``corpuser``. None if it is not registered.
+        """
+        aspects = self.entity_aspects.get(entity_type)
+        if aspects is not None:
+            return aspects
+        lowered = entity_type.lower()
+        for name, names in self.entity_aspects.items():
+            if name.lower() == lowered:
+                return names
+        return None
+
     def _all_aspects(self) -> Set[str]:
         # Not aspect_schema_versions.keys(): older servers register aspects
         # without advertising a schemaVersion, so that would be a strict subset.

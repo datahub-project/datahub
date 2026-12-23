@@ -217,6 +217,41 @@ public interface SearchClientShim<T> extends Closeable, IndexSettingsComparison 
     default String getProxyPassword() {
       return null;
     }
+
+    /**
+     * Resolved HTTP connection pool settings for dedicated read operations. When non-null on {@link
+     * #getReadPoolSettings()}, the shim opens a separate HTTP client/pool for read operations.
+     */
+    record ReadPoolSettings(
+        int threadCount, int maxConnections, int connectionRequestTimeout, int socketTimeout) {
+      public ReadPoolSettings {
+        if (threadCount <= 0) {
+          throw new IllegalArgumentException(
+              "readPool.threadCount must be positive: " + threadCount);
+        }
+        if (maxConnections <= 0) {
+          throw new IllegalArgumentException(
+              "readPool.maxConnections must be positive: " + maxConnections);
+        }
+        if (connectionRequestTimeout < 0) {
+          throw new IllegalArgumentException(
+              "readPool.connectionRequestTimeout must be non-negative: "
+                  + connectionRequestTimeout);
+        }
+        if (socketTimeout < 0) {
+          throw new IllegalArgumentException(
+              "readPool.socketTimeout must be non-negative: " + socketTimeout);
+        }
+      }
+    }
+
+    /**
+     * Dedicated read connection pool settings, or null when read/write pool separation is disabled.
+     */
+    @Nullable
+    default ReadPoolSettings getReadPoolSettings() {
+      return null;
+    }
   }
 
   @OperationContextExempt(reason = "Local accessor, no I/O.")
@@ -546,6 +581,51 @@ public interface SearchClientShim<T> extends Closeable, IndexSettingsComparison 
 
   @OperationContextExempt(reason = "Bulk processor lifecycle, not a per-event call.")
   void closeBulkProcessor();
+
+  /**
+   * Shutdown drain: flush, wait for tracked bulks, then close the native processors, all within one
+   * budget. The default runs the steps unbounded; the bulk processor shim bounds each step.
+   */
+  @OperationContextExempt(reason = "Bulk processor lifecycle, not a per-event call.")
+  default void closeBulkProcessorWithin(long timeoutMillis)
+      throws InterruptedException, java.util.concurrent.TimeoutException {
+    try {
+      flushAndAwaitBulkTransfer(timeoutMillis);
+    } finally {
+      closeBulkProcessor();
+    }
+  }
+
+  /**
+   * Claims the close of this client's bulk processors. Several bulk processor wrappers can share
+   * one client; only the first claim should drain and close. Default true for shims without state.
+   */
+  @OperationContextExempt(reason = "Bulk processor lifecycle, not a per-event call.")
+  default boolean claimBulkProcessorClose() {
+    return true;
+  }
+
+  /** Whether any write was ever added through {@link #addBulk}. Default false. */
+  @OperationContextExempt(reason = "Bulk processor lifecycle, not a per-event call.")
+  default boolean hasReceivedBulkWrites() {
+    return false;
+  }
+
+  /** Items added but without a terminal bulk outcome yet. Default 0. */
+  @OperationContextExempt(reason = "Bulk processor lifecycle, not a per-event call.")
+  default int pendingBulkWriteCount() {
+    return 0;
+  }
+
+  /**
+   * {@code index/id} of items still awaiting a bulk outcome, for diagnostics. May be a subset of
+   * {@link #pendingBulkWriteCount()}. Default empty.
+   */
+  @OperationContextExempt(reason = "Bulk processor lifecycle, not a per-event call.")
+  @Nonnull
+  default java.util.List<String> pendingBulkItems() {
+    return java.util.List.of();
+  }
 
   // -- Semantic search operations --------------------------------------------------
 

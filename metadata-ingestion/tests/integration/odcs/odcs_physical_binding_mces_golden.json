@@ -1,0 +1,412 @@
+[
+{
+    "entityType": "assertion",
+    "entityUrn": "urn:li:assertion:19f81d95da075118ef32b6de0cf0043f",
+    "changeType": "UPSERT",
+    "aspectName": "assertionInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "odcs.rule": "true",
+                "odcs.scope": "property",
+                "odcs.id": "orders-contract",
+                "odcs.rule.id": "order_id_unique",
+                "odcs.rule.metric": "duplicateValues"
+            },
+            "type": "FIELD",
+            "fieldAssertion": {
+                "type": "FIELD_METRIC",
+                "entity": "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.public.orders,PROD)",
+                "fieldMetricAssertion": {
+                    "field": {
+                        "path": "order_id",
+                        "type": "",
+                        "nativeType": ""
+                    },
+                    "metric": "UNIQUE_PERCENTAGE",
+                    "operator": "EQUAL_TO",
+                    "parameters": {
+                        "value": {
+                            "value": "100",
+                            "type": "NUMBER"
+                        }
+                    }
+                }
+            },
+            "source": {
+                "type": "EXTERNAL",
+                "created": {
+                    "time": 1705320000000,
+                    "actor": "urn:li:corpuser:__datahub_system"
+                }
+            },
+            "description": "duplicateValues on `order_id`"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_physical_binding_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "assertion",
+    "entityUrn": "urn:li:assertion:19f81d95da075118ef32b6de0cf0043f",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:odcs"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_physical_binding_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "assertion",
+    "entityUrn": "urn:li:assertion:d8e8dada6404956097e18b05d9965fc6",
+    "changeType": "UPSERT",
+    "aspectName": "assertionInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "odcs.id": "orders-contract",
+                "odcs.scope": "schema",
+                "odcs.assertion": "sla-latency",
+                "odcs.sla.element": "orders"
+            },
+            "type": "FRESHNESS",
+            "freshnessAssertion": {
+                "type": "DATASET_CHANGE",
+                "entity": "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.public.orders,PROD)",
+                "schedule": {
+                    "type": "FIXED_INTERVAL",
+                    "fixedInterval": {
+                        "unit": "DAY",
+                        "multiple": 1
+                    }
+                }
+            },
+            "source": {
+                "type": "EXTERNAL",
+                "created": {
+                    "time": 1705320000000,
+                    "actor": "urn:li:corpuser:__datahub_system"
+                }
+            },
+            "description": "Latency SLA: 1 d on `orders`"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_physical_binding_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "assertion",
+    "entityUrn": "urn:li:assertion:d8e8dada6404956097e18b05d9965fc6",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:odcs"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_physical_binding_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "assertion",
+    "entityUrn": "urn:li:assertion:6463d58296883ff670d738ce0a1a918a",
+    "changeType": "UPSERT",
+    "aspectName": "assertionInfo",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "odcs.id": "orders-contract",
+                "odcs.scope": "schema",
+                "odcs.assertion": "schema-compliance"
+            },
+            "type": "DATA_SCHEMA",
+            "schemaAssertion": {
+                "entity": "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.public.orders,PROD)",
+                "schema": {
+                    "schemaName": "orders",
+                    "platform": "urn:li:dataPlatform:odcs",
+                    "version": 0,
+                    "created": {
+                        "time": 0,
+                        "actor": "urn:li:corpuser:unknown"
+                    },
+                    "lastModified": {
+                        "time": 0,
+                        "actor": "urn:li:corpuser:unknown"
+                    },
+                    "hash": "",
+                    "platformSchema": {
+                        "com.linkedin.schema.OtherSchema": {
+                            "rawSchema": ""
+                        }
+                    },
+                    "fields": [
+                        {
+                            "fieldPath": "order_id",
+                            "nullable": true,
+                            "type": {
+                                "type": {
+                                    "com.linkedin.schema.StringType": {}
+                                }
+                            },
+                            "nativeDataType": "string",
+                            "recursive": false,
+                            "isPartOfKey": true
+                        },
+                        {
+                            "fieldPath": "customer_email",
+                            "nullable": true,
+                            "type": {
+                                "type": {
+                                    "com.linkedin.schema.StringType": {}
+                                }
+                            },
+                            "nativeDataType": "string",
+                            "recursive": false,
+                            "glossaryTerms": {
+                                "terms": [
+                                    {
+                                        "urn": "urn:li:glossaryTerm:Tier.Confidential"
+                                    }
+                                ],
+                                "auditStamp": {
+                                    "time": 0,
+                                    "actor": "urn:li:corpuser:datahub"
+                                }
+                            },
+                            "isPartOfKey": false
+                        }
+                    ]
+                },
+                "compatibility": "SUPERSET"
+            },
+            "source": {
+                "type": "EXTERNAL",
+                "created": {
+                    "time": 1705320000000,
+                    "actor": "urn:li:corpuser:__datahub_system"
+                }
+            },
+            "description": "Schema compliance with ODCS contract 'orders-contract' schema 'orders'"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_physical_binding_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "assertion",
+    "entityUrn": "urn:li:assertion:6463d58296883ff670d738ce0a1a918a",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:odcs"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_physical_binding_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.public.orders,PROD)",
+    "changeType": "PATCH",
+    "aspectName": "glossaryTerms",
+    "aspect": {
+        "json": {
+            "arrayPrimaryKeys": {
+                "terms": [
+                    "attribution\u241fsource",
+                    "urn"
+                ]
+            },
+            "patch": [
+                {
+                    "op": "add",
+                    "path": "/terms/urn:li:dataContract:acme~1contracts~1orders-contract~1orders",
+                    "value": {
+                        "urn:li:glossaryTerm:Retention.13Months": {
+                            "urn": "urn:li:glossaryTerm:Retention.13Months",
+                            "attribution": {
+                                "time": 0,
+                                "actor": "urn:li:corpuser:datahub",
+                                "source": "urn:li:dataContract:acme/contracts/orders-contract/orders",
+                                "sourceDetail": {
+                                    "odcs.id": "orders-contract",
+                                    "odcs.file": "odcs_physical_binding.odcs.yaml",
+                                    "odcs.version": "2.0.0"
+                                }
+                            }
+                        }
+                    }
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_physical_binding_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.public.orders,PROD)",
+    "changeType": "PATCH",
+    "aspectName": "documentation",
+    "aspect": {
+        "json": {
+            "arrayPrimaryKeys": {
+                "documentations": [
+                    "attribution\u241fsource"
+                ]
+            },
+            "patch": [
+                {
+                    "op": "remove",
+                    "path": "/documentations/urn:li:dataContract:acme~1contracts~1orders-contract~1orders",
+                    "value": {}
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_physical_binding_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataContract",
+    "entityUrn": "urn:li:dataContract:acme/contracts/orders-contract/orders",
+    "changeType": "UPSERT",
+    "aspectName": "dataContractProperties",
+    "aspect": {
+        "json": {
+            "entity": "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.public.orders,PROD)",
+            "schema": [
+                {
+                    "assertion": "urn:li:assertion:6463d58296883ff670d738ce0a1a918a"
+                }
+            ],
+            "freshness": [
+                {
+                    "assertion": "urn:li:assertion:d8e8dada6404956097e18b05d9965fc6"
+                }
+            ],
+            "dataQuality": [
+                {
+                    "assertion": "urn:li:assertion:19f81d95da075118ef32b6de0cf0043f"
+                }
+            ],
+            "rawContract": "apiVersion: v3.1.0\nkind: DataContract\nid: orders-contract\nversion: 2.0.0\nstatus: active\nservers:\n  - server: prod-snowflake\n    type: snowflake\n    account: acme-prod\n    database: ANALYTICS\n    schema: PUBLIC\nslaProperties:\n  - property: retention\n    value: 13\n    unit: months\n    element: orders\n  - property: latency\n    value: 1\n    unit: d\n    element: orders\nschema:\n  - name: orders\n    physicalName: orders\n    properties:\n      - name: order_id\n        physicalName: order_id\n        logicalType: string\n        primaryKey: true\n        quality:\n          - id: order_id_unique\n            metric: duplicateValues\n            mustBe: 0\n      - name: customer_email\n        physicalName: customer_email\n        logicalType: string\n        classification: confidential\n"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_physical_binding_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataContract",
+    "entityUrn": "urn:li:dataContract:acme/contracts/orders-contract/orders",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_physical_binding_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataContract",
+    "entityUrn": "urn:li:dataContract:acme/contracts/orders-contract/orders",
+    "changeType": "UPSERT",
+    "aspectName": "dataContractStatus",
+    "aspect": {
+        "json": {
+            "customProperties": {},
+            "state": "ACTIVE"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_physical_binding_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "assertion",
+    "entityUrn": "urn:li:assertion:19f81d95da075118ef32b6de0cf0043f",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_physical_binding_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "assertion",
+    "entityUrn": "urn:li:assertion:6463d58296883ff670d738ce0a1a918a",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_physical_binding_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "assertion",
+    "entityUrn": "urn:li:assertion:d8e8dada6404956097e18b05d9965fc6",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+        "json": {
+            "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1705320000000,
+        "runId": "test-odcs-odcs_physical_binding_mces.json",
+        "lastRunId": "no-run-id-provided"
+    }
+}
+]

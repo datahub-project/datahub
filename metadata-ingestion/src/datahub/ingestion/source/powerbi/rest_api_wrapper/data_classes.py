@@ -1,8 +1,9 @@
 import dataclasses
+import json
 import logging
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Dict, List, Literal, Mapping, Optional, Union
+from typing import Any, Callable, Dict, List, Literal, Mapping, Optional, Set, Union
 
 from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.source.common.subtypes import BIAssetSubTypes
@@ -40,6 +41,10 @@ class WorkspaceKey(ContainerKey):
 
 class DatasetKey(ContainerKey):
     dataset: str
+
+
+class DataflowKey(ContainerKey):
+    dataflow: str
 
 
 @dataclass
@@ -91,27 +96,15 @@ class Workspace:
     # the /groups/me alias by its owner).
     webUrl: Optional[str] = None
     # Fabric artifacts (Lakehouse, Warehouse, SQLAnalyticsEndpoint) for DirectLake lineage
-    fabric_artifacts: Dict[str, "FabricArtifact"] = dataclasses.field(
+    fabric_artifacts: Dict[str, "FabricArtifact"] = field(
         default_factory=dict
     )  # key = artifact id
-
-    def get_urn_part(self, workspace_id_as_urn_part: Optional[bool] = False) -> str:
-        # shouldn't use workspace name, as they can be the same?
-        return self.id if workspace_id_as_urn_part else self.name
-
-    def get_workspace_key(
-        self,
-        platform_name: str,
-        platform_instance: Optional[str] = None,
-        env: Optional[str] = None,
-        workspace_id_as_urn_part: Optional[bool] = False,
-    ) -> ContainerKey:
-        return WorkspaceKey(
-            workspace=self.get_urn_part(workspace_id_as_urn_part),
-            platform=platform_name,
-            instance=platform_instance,
-            env=env,
-        )
+    # Lowercased SQL analytics endpoint hosts of this workspace, read from
+    # lakehouse properties in workspace_apis mode; empty when unknown.
+    fabric_sql_endpoint_hosts: Set[str] = field(default_factory=set)
+    # Dataflow Gen2 items; populated only with extract_dataflows in
+    # workspace_apis mode.
+    dataflows: Dict[str, "Dataflow"] = field(default_factory=dict)  # key = dataflow id
 
     def format_name_for_logger(self) -> str:
         return f"{self.name} ({self.id})"
@@ -161,11 +154,125 @@ class FabricArtifact:
 
 
 @dataclass
+class FabricWorkspaceItems:
+    """The Fabric items of one workspace that lineage over a SQL analytics
+    endpoint is resolved against. Kept for the whole run, after the
+    workspace itself may have been evicted, because a semantic model shared
+    into another workspace's reports must resolve against its own."""
+
+    id: str
+    name: str
+    fabric_artifacts: Dict[str, FabricArtifact]
+    fabric_sql_endpoint_hosts: Set[str]
+
+    @classmethod
+    def from_workspace(cls, workspace: "Workspace") -> "FabricWorkspaceItems":
+        return cls(
+            id=workspace.id,
+            name=workspace.name,
+            fabric_artifacts=workspace.fabric_artifacts,
+            fabric_sql_endpoint_hosts=workspace.fabric_sql_endpoint_hosts,
+        )
+
+
+def urn_safe_name(name: str) -> str:
+    """Power BI table, query and dataset names as they appear in URNs."""
+    return name.replace(" ", "_")
+
+
+@dataclass
+class DataflowQuery:
+    """One member query of a Dataflow Gen2 mashup. Only entities (queries
+    that land in the dataflow's storage) are emitted as datasets; the others
+    are helper queries kept so that references between queries resolve for
+    lineage."""
+
+    name: str
+    expression: str
+    is_shared: bool
+    # From queryMetadata.json; None when the query has no metadata entry.
+    load_enabled: Optional[bool] = None
+
+    @property
+    def is_entity(self) -> bool:
+        """The metadata flag is authoritative; without it ``shared`` is the
+        best signal that a query is readable through PowerPlatform.Dataflows."""
+        if self.load_enabled is not None:
+            return self.load_enabled
+        return self.is_shared
+
+
+@dataclass
+class Dataflow:
+    id: str
+    name: str
+    description: Optional[str]
+    workspace_name: str
+    queries: List["DataflowQuery"]
+    webUrl: Optional[str] = None
+
+    def entities(self) -> List["DataflowQuery"]:
+        return [query for query in self.queries if query.is_entity]
+
+    def get_entity(self, name: str) -> Optional["DataflowQuery"]:
+        # Power Query identifiers are case-sensitive, so no folding here.
+        return next((q for q in self.entities() if q.name == name), None)
+
+    def get_urn_part(self) -> str:
+        return f"dataflows.{self.id}"
+
+    def get_dataflow_key(
+        self,
+        platform_name: str,
+        platform_instance: Optional[str] = None,
+        env: Optional[str] = None,
+    ) -> DataflowKey:
+        return DataflowKey(
+            dataflow=self.id,
+            platform=platform_name,
+            instance=platform_instance,
+            env=env,
+        )
+
+
+@dataclass
 class MeasureProfile:
     min: Optional[str] = None
     max: Optional[str] = None
     unique_count: Optional[int] = None
     sample_values: Optional[List[str]] = None
+
+
+@dataclass(frozen=True)
+class DaxFieldReference:
+    """A `'Table'[Field]` (or bare `[Field]`, table None) reference in DAX,
+    found in a measure's or a calculated column's expression."""
+
+    table: Optional[str]
+    field: str
+    # A bare `[Field]` whose every occurrence sits inside a row-context
+    # iterator (SUMX, FILTER, ...): it may be a column of the iterated table
+    # rather than of the table that owns the expression. Not part of the
+    # reference's identity. Qualified because this class has a `field`
+    # attribute.
+    in_row_context: bool = dataclasses.field(default=False, compare=False)
+
+
+# Earlier name, kept for callers that still import it.
+MeasureReference = DaxFieldReference
+
+
+@dataclass
+class DaxReferences:
+    """Model fields and tables a DAX expression reads, distinct and in order
+    of first appearance."""
+
+    fields: List[DaxFieldReference] = field(default_factory=list)
+    tables: List[str] = field(default_factory=list)
+    # True when the expression calls an iterator or other table function
+    # (SUMX, FILTER, RELATEDTABLE, ...); which bare `[Column]` references sit
+    # inside one is recorded on each reference (`in_row_context`).
+    has_row_context_iterators: bool = False
 
 
 @dataclass
@@ -180,17 +287,22 @@ class Column:
     expression: Optional[str] = None
     description: Optional[str] = None
     measure_profile: Optional[MeasureProfile] = None
-    # Source column name in the upstream table (TMDL `sourceColumn`). Only set for
-    # DirectLake columns parsed from the model definition.
+    # Name of the column in the M query output (TMDL `sourceColumn`); the
+    # upstream column lineage resolves against it when it differs from the
+    # Power BI display name. Only populated from TMDL definitions.
     source_column: Optional[str] = None
+    # Model fields a calculated column's DAX reads, and whether that DAX
+    # iterates other tables (see DaxReferences). Only populated from TMDL
+    # definitions (workspace_apis mode).
+    references: List[DaxFieldReference] = field(default_factory=list)
+    has_row_context_iterators: bool = False
+    # TMDL model properties, emitted with extract_model_properties; only
+    # populated from TMDL definitions (workspace_apis mode).
+    model_properties: Optional["FieldModelProperties"] = None
 
-
-@dataclass(frozen=True)
-class MeasureReference:
-    """A `'Table'[Field]` (or bare `[Measure]`, table None) reference in DAX."""
-
-    table: Optional[str]
-    field: str
+    @property
+    def is_calculated(self) -> bool:
+        return is_calculated_column(self)
 
 
 @dataclass
@@ -201,11 +313,91 @@ class Measure:
     dataType: str = "measure"
     datahubDataType: Union[
         BooleanTypeClass, DateTypeClass, NullTypeClass, NumberTypeClass, StringTypeClass
-    ] = dataclasses.field(default_factory=NullTypeClass)
+    ] = field(default_factory=NullTypeClass)
     description: Optional[str] = None
     measure_profile: Optional[MeasureProfile] = None
     # Only populated from TMDL definitions (workspace_apis mode).
-    references: List[MeasureReference] = dataclasses.field(default_factory=list)
+    references: List[DaxFieldReference] = field(default_factory=list)
+    has_row_context_iterators: bool = False
+    model_properties: Optional["FieldModelProperties"] = None
+
+
+# Power BI Desktop writes `summarizeBy: none` on most columns; it carries no
+# information, so it is neither emitted nor counted as a property.
+SUMMARIZE_BY_DEFAULT = "none"
+
+
+@dataclass(frozen=True)
+class FieldModelProperties:
+    """TMDL column / measure properties beyond the data type. `isHidden`
+    lives on the owning Column / Measure and is passed in when serializing."""
+
+    format_string: Optional[str] = None
+    display_folder: Optional[str] = None
+    data_category: Optional[str] = None
+    sort_by_column: Optional[str] = None
+    summarize_by: Optional[str] = None
+    is_key: bool = False
+    # TOM defaults isNullable to true, so TMDL only writes it when false.
+    is_nullable: Optional[bool] = None
+    has_kpi: bool = False
+
+    def _json_items(self, is_hidden: bool) -> Dict[str, Union[str, bool]]:
+        items: Dict[str, Union[str, bool]] = {}
+        if is_hidden:
+            items[Constant.IS_HIDDEN] = True
+        if self.has_kpi:
+            items[Constant.HAS_KPI] = True
+        for key, value in (
+            (Constant.FORMAT_STRING, self.format_string),
+            (Constant.DISPLAY_FOLDER, self.display_folder),
+            (Constant.DATA_CATEGORY, self.data_category),
+            (Constant.SORT_BY_COLUMN, self.sort_by_column),
+            (Constant.SUMMARIZE_BY, self.summarize_by),
+        ):
+            if value is not None and not (
+                key == Constant.SUMMARIZE_BY and value == SUMMARIZE_BY_DEFAULT
+            ):
+                items[key] = value
+        return items
+
+    def to_json_props(self, is_hidden: bool) -> Optional[str]:
+        """The properties not modelled on SchemaFieldClass (`isKey` and
+        `isNullable` are), as the field's jsonProps; None when there are none."""
+        items = self._json_items(is_hidden)
+        return json.dumps(items, sort_keys=True) if items else None
+
+    def has_non_default_properties(self, is_hidden: bool) -> bool:
+        return bool(
+            self.is_key or self.is_nullable is not None or self._json_items(is_hidden)
+        )
+
+
+def is_calculated_column(column: Column) -> bool:
+    """Computed by DAX inside the model, so it has no column in the
+    partition's source. The scanner API and TMDL do not agree on casing
+    ("Calculated", "DATA")."""
+    return (column.columnType or "").casefold() == (
+        Constant.COLUMN_TYPE_CALCULATED.casefold()
+    )
+
+
+@dataclass(frozen=True)
+class RefreshPolicy:
+    """TMDL `refreshPolicy` of a table: incremental refresh settings."""
+
+    rolling_window_granularity: Optional[str] = None
+    rolling_window_periods: Optional[str] = None
+    incremental_granularity: Optional[str] = None
+    incremental_periods: Optional[str] = None
+
+
+@dataclass(frozen=True)
+class RlsTableFilter:
+    """A row-level-security role's DAX filter on one table."""
+
+    role: str
+    filter: str
 
 
 @dataclass
@@ -223,13 +415,36 @@ class Relationship:
 
 @dataclass
 class DatasetRefresh:
-    """Latest entry of GET /groups/{ws}/datasets/{id}/refreshes."""
+    """One entry of GET /groups/{ws}/datasets/{id}/refreshes."""
 
     request_id: Optional[str]
     refresh_type: Optional[str]
     status: Optional[str]
     start_time: Optional[str]
     end_time: Optional[str]
+    # Raw error payload of a Failed refresh (a JSON string in the API).
+    service_exception_json: Optional[str] = None
+
+
+@dataclass
+class DatasetRefreshSchedule:
+    """GET /groups/{ws}/datasets/{id}/refreshSchedule."""
+
+    days: List[str]
+    times: List[str]
+    local_time_zone_id: Optional[str]
+    enabled: Optional[bool]
+
+
+@dataclass(frozen=True)
+class RemoteModelReference:
+    """Another Power BI semantic model that a composite model reads through a
+    `DirectQuery to AS` shared expression: named by workspace and model, and
+    by dataset id when the expression carries one."""
+
+    workspace_name: str
+    model_name: str
+    dataset_id: Optional[str] = None
 
 
 @dataclass
@@ -255,6 +470,16 @@ class Table:
     # tables it reads become same-platform upstreams. workspace_apis mode only.
     calculated_expression: Optional[str] = None
     description: Optional[str] = None
+    # Storage / partition metadata and RLS filters from TMDL; emitted as
+    # custom properties with extract_model_properties (workspace_apis mode).
+    partition_count: Optional[int] = None
+    refresh_policy: Optional[RefreshPolicy] = None
+    rls_filters: List[RlsTableFilter] = field(default_factory=list)
+    # A composite model's remote table (TMDL `partition ... = entity` with
+    # `mode: directQuery` over a `DirectQuery to AS` expression): the semantic
+    # model it reads and the table's name in that model. workspace_apis only.
+    remote_model: Optional[RemoteModelReference] = None
+    remote_table_name: Optional[str] = None
 
 
 @dataclass
@@ -277,10 +502,17 @@ class PowerBIDataset:
     dependent_on_artifact_id: Optional[str] = None
     # Populated only in workspace_apis mode (from TMDL / refresh history).
     relationships: List["Relationship"] = field(default_factory=list)
+    # Newest completed / newest failed refresh among the fetched history.
     last_refresh: Optional["DatasetRefresh"] = None
     # sensitivityLabel.labelId from the workspace scan. The name and
     # description are resolved from Microsoft Graph.
     sensitivity_label_id: Optional[str] = None
+    last_failed_refresh: Optional["DatasetRefresh"] = None
+    refresh_schedule: Optional["DatasetRefreshSchedule"] = None
+    # enrich_from_item_definitions: getDefinition failed transiently this run,
+    # so lineage built from the bare scan would replace richer lineage stored
+    # by an earlier enriched run.
+    definition_fetch_failed: bool = False
 
     def get_urn_part(self):
         return f"datasets.{self.id}"
@@ -297,21 +529,24 @@ class PowerBIDataset:
     def __hash__(self):
         return hash(self.__members())
 
-    def get_dataset_key(
-        self,
-        platform_name: str,
-        platform_instance: Optional[str] = None,
-        env: Optional[str] = None,
-    ) -> ContainerKey:
-        return DatasetKey(
-            dataset=self.id,
-            platform=platform_name,
-            instance=platform_instance,
-            env=env,
-        )
+
+# A "hierarchy" reference names a model hierarchy or one of its levels, which
+# need not share a name with the column behind it, so it proves only that its
+# table is read.
+FieldReferenceKind = Literal["column", "measure", "hierarchy"]
 
 
-FieldReferenceKind = Literal["column", "measure"]
+@dataclass
+class RemoteModelMatch:
+    """Outcome of resolving a RemoteModelReference against the datasets
+    ingested this run: the dataset, or none, or `ambiguous` when the
+    workspace and model name matched more than one dataset."""
+
+    dataset: Optional[PowerBIDataset] = None
+    ambiguous: bool = False
+
+
+RemoteModelLookup = Callable[[RemoteModelReference], RemoteModelMatch]
 
 
 @dataclass(frozen=True)
@@ -323,6 +558,70 @@ class PageFieldReference:
     field: str
     kind: FieldReferenceKind
 
+    @property
+    def label(self) -> str:
+        """``Table[Column]`` for a column, ``[Measure]`` for a measure (the
+        DAX spelling, so measures are not tied to their home table)."""
+        if self.kind == "measure":
+            return f"[{self.field}]"
+        return f"{self.table}[{self.field}]"
+
+
+FilterScope = Literal["report", "page", "visual"]
+
+
+@dataclass(frozen=True)
+class ReportFilter:
+    """A filter declared on a report, a page or a visual in the report
+    definition.
+
+    `target` is the field the filter is declared on (None when the definition
+    names none); `fields` is every model field the filter reads, the target
+    first, so a TopN's ordering measure counts as lineage too. `condition` is
+    a human-readable rendering when the condition's shape is simple, otherwise
+    the raw condition JSON (truncated); None when no condition is declared.
+    """
+
+    scope: FilterScope
+    name: str
+    filter_type: Optional[str]
+    target: Optional[PageFieldReference]
+    fields: List[PageFieldReference]
+    condition: Optional[str]
+
+    def to_dict(self) -> Dict[str, str]:
+        result: Dict[str, str] = {
+            Constant.FILTER_SCOPE: self.scope,
+            Constant.NAME: self.name,
+        }
+        if self.filter_type:
+            result[Constant.TYPE] = self.filter_type
+        if self.target is not None:
+            result[Constant.FILTER_TARGET] = self.target.label
+        if self.condition:
+            result[Constant.FILTER_CONDITION] = self.condition
+        return result
+
+
+@dataclass
+class Visual:
+    """One visual on a report page, from the report definition.
+
+    `name` is the visual's stable id in the definition (the folder name in
+    PBIR); `title` is its displayed title when the definition declares one.
+    """
+
+    name: str
+    # The owning page's id (`<reportId>.<pageName>`), which keys the URN.
+    page_id: str
+    title: Optional[str] = None
+    visual_type: Optional[str] = None
+    field_references: List[PageFieldReference] = field(default_factory=list)
+    filters: List[ReportFilter] = field(default_factory=list)
+
+    def get_urn_part(self) -> str:
+        return f"visuals.{self.page_id}.{self.name}"
+
 
 @dataclass
 class Page:
@@ -332,8 +631,15 @@ class Page:
     order: int
     # Populated only when extract_report_field_usage is enabled.
     field_references: List[PageFieldReference] = field(default_factory=list)
+    # True only when the page was found in a fully parsed report definition,
+    # so `field_references` lists every field its visuals and filters read.
+    # Chart inputs are only narrowed to those tables when this holds.
+    field_usage_complete: bool = False
     visual_count: Optional[int] = None
     visual_types: List[str] = field(default_factory=list)
+    filters: List[ReportFilter] = field(default_factory=list)
+    # Populated only when extract_report_visuals is enabled.
+    visuals: List[Visual] = field(default_factory=list)
 
     def get_urn_part(self):
         return f"pages.{self.id}"
@@ -447,6 +753,12 @@ class Report:
     datasources: List["ReportDatasource"] = field(default_factory=list)
     # sensitivityLabel.labelId from the workspace scan.
     sensitivity_label_id: Optional[str] = None
+    # Report-level filters; populated only when extract_report_filters is enabled.
+    filters: List[ReportFilter] = field(default_factory=list)
+    # True once this run read the report definition's filters. Stored filter
+    # properties are only replaced when they were, so an unread definition
+    # does not erase them.
+    filters_read: bool = False
 
     def get_urn_part(self):
         return Report.get_urn_part_by_id(self.id)

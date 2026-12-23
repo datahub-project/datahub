@@ -3,12 +3,16 @@ package com.linkedin.metadata.search.elasticsearch.query.request;
 import static com.linkedin.metadata.search.utils.ESUtils.NAME_SUGGESTION;
 import static com.linkedin.metadata.search.utils.ESUtils.applyDefaultSearchFilters;
 
+import com.datahub.util.RecordUtils;
 import com.datahub.util.exception.ESQueryException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Suppliers;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.hash.Hasher;
+import com.google.common.hash.Hashing;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.schema.PathSpec;
 import com.linkedin.data.template.DoubleMap;
@@ -43,6 +47,7 @@ import com.linkedin.metadata.search.SearchSuggestion;
 import com.linkedin.metadata.search.SearchSuggestionArray;
 import com.linkedin.metadata.search.api.SearchDocFieldFetchConfig;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.EntitySearchIndexResolver;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.MultiEntitySettingsBuilder;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.SearchFieldResolver;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFieldModel;
 import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriteChain;
@@ -50,6 +55,7 @@ import com.linkedin.metadata.search.elasticsearch.query.request.v3.EntityFilter;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.HighlightCarry;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.MatchEvidence;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.MatchedFields;
+import com.linkedin.metadata.search.elasticsearch.query.request.v3.RenderedQueryFields;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.SearchHighlightSelection;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.V3AggregationQueryBuilder;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.V3SearchQueryBuilder;
@@ -67,6 +73,7 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ResolvedSearchTemplate;
 import io.datahubproject.metadata.context.SearchContext;
 import io.opentelemetry.instrumentation.annotations.WithSpan;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
@@ -80,6 +87,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.function.Function;
+import java.util.function.IntSupplier;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
@@ -110,6 +119,8 @@ public class SearchRequestHandler extends BaseRequestHandler {
 
   private static final Map<SearchHandlerKey, SearchRequestHandler> REQUEST_HANDLER_BY_ENTITY_NAME =
       new ConcurrentHashMap<>();
+  private static final String RESCORE_PREFERENCE_PREFIX = "rank-";
+  private static final int RESCORE_PREFERENCE_HEX_LENGTH = 32;
   private final List<EntitySpec> entitySpecs;
   private final List<String> entityNames;
   @Getter private final Set<String> defaultQueryFieldNames;
@@ -126,6 +137,10 @@ public class SearchRequestHandler extends BaseRequestHandler {
   @Getter @Nullable private final SearchFieldResolver v3SearchFieldResolver;
   // Words shorter than this are dropped by the analyzers, so they never match on V3
   private final int v3MinWordLength;
+  // The longest word the V3 analyzers keep, from the analyzer settings this cluster's index is
+  // built with. Read on the first matched-field scan, so a handler that never scans, such as one
+  // for a count or a browse, reads no analyzer file.
+  private final IntSupplier v3MaxWordLength;
   private final AggregationQueryBuilder aggregationQueryBuilder;
   private final Map<String, Set<SearchableAnnotation.FieldType>> searchableFieldTypes;
   private final CustomizedQueryHandler customizedQueryHandler;
@@ -183,6 +198,11 @@ public class SearchRequestHandler extends BaseRequestHandler {
             : new SearchQueryBuilder(configs.getSearch(), customSearchConfiguration);
     v3MinWordLength =
         configs.getIndex() != null ? configs.getIndex().getMinSearchFilterLength() : 0;
+    final String v3AnalyzerConfig =
+        readV3 ? configs.getEntityIndex().getV3().getAnalyzerConfig() : null;
+    final Supplier<Integer> v3MaxTokenLength =
+        Suppliers.memoize(() -> MultiEntitySettingsBuilder.maxTokenLength(v3AnalyzerConfig));
+    v3MaxWordLength = v3MaxTokenLength::get;
     aggregationQueryBuilder =
         readV3
             ? new V3AggregationQueryBuilder(
@@ -204,6 +224,7 @@ public class SearchRequestHandler extends BaseRequestHandler {
             entitySpecs,
             v3SearchFieldResolver,
             v3MinWordLength,
+            v3MaxWordLength,
             v3SearchQueryBuilder);
   }
 
@@ -555,6 +576,7 @@ public class SearchRequestHandler extends BaseRequestHandler {
     if (Boolean.TRUE.equals(searchFlags.isIncludeExplain())) {
       searchSourceBuilder.explain(true);
     }
+    applyRescorePreference(searchRequest, searchSourceBuilder, opContext, input, filter);
     searchRequest.source(searchSourceBuilder);
     return new PreparedSearchRequest(searchRequest, queryPlan.template(), templateSort);
   }
@@ -604,6 +626,7 @@ public class SearchRequestHandler extends BaseRequestHandler {
     if (Boolean.TRUE.equals(searchFlags.isIncludeExplain())) {
       searchSourceBuilder.explain(true);
     }
+    applyRescorePreference(searchRequest, searchSourceBuilder, opContext, input, filter);
     searchRequest.source(searchSourceBuilder);
     searchRequest.indicesOptions(null);
     return new PreparedSearchRequest(searchRequest, queryPlan.template(), templateSort);
@@ -620,6 +643,49 @@ public class SearchRequestHandler extends BaseRequestHandler {
    */
   public static boolean scrollRequest() {
     return true;
+  }
+
+  /**
+   * A rescored request sorts by score alone, since the engines reject a tie-break sort beside a
+   * rescore. Equal scores then keep the engine's order, which can differ between shard copies. The
+   * preference sends every page of one search to the same copies, so a page boundary inside a tie
+   * does not repeat or skip a hit, while other searches still spread across copies. One search is
+   * what the search result cache keys a page by, less the page, the sort and the facets: the search
+   * context id, which holds the resolved template and the viewer, the entity types, the query and
+   * the filter. A custom preference may not start with {@code _}.
+   *
+   * <p>A custom preference turns off adaptive replica selection for that search. A popular rescored
+   * search, shared by callers with the same access, therefore always reads the same shard copies,
+   * while different searches still spread across them.
+   */
+  private void applyRescorePreference(
+      @Nonnull SearchRequest searchRequest,
+      @Nonnull SearchSourceBuilder searchSourceBuilder,
+      @Nonnull OperationContext opContext,
+      @Nonnull String input,
+      @Nullable Filter filter) {
+    if (searchSourceBuilder.rescores() == null || searchSourceBuilder.rescores().isEmpty()) {
+      return;
+    }
+    List<String> entityTypes = entityNames.stream().distinct().sorted().toList();
+    Hasher hasher = Hashing.sha256().newHasher();
+    putPreferencePart(hasher, opContext.getSearchContextId());
+    hasher.putInt(entityTypes.size());
+    entityTypes.forEach(entityType -> putPreferencePart(hasher, entityType));
+    putPreferencePart(hasher, input);
+    putPreferencePart(hasher, filter == null ? null : RecordUtils.toJsonString(filter));
+    searchRequest.preference(
+        RESCORE_PREFERENCE_PREFIX
+            + hasher.hash().toString().substring(0, RESCORE_PREFERENCE_HEX_LENGTH));
+  }
+
+  /** Length-prefixed, so no two different sequences of parts hash the same bytes. */
+  private static void putPreferencePart(@Nonnull Hasher hasher, @Nullable String part) {
+    if (part == null) {
+      hasher.putInt(-1);
+      return;
+    }
+    hasher.putInt(part.length()).putString(part, StandardCharsets.UTF_8);
   }
 
   /** The Java query builder uses {@code SearchFlags.searchType}. */
@@ -683,6 +749,31 @@ public class SearchRequestHandler extends BaseRequestHandler {
     searchRequest.source(searchSourceBuilder);
 
     return searchRequest;
+  }
+
+  /**
+   * A request with no hits for the facets of {@code urns} inside {@link #getFilterQuery}: the
+   * facets of a search template vector rung, which count only the hits it serves.
+   */
+  @Nonnull
+  public SearchRequest getUrnFacetRequest(
+      @Nonnull OperationContext opContext,
+      @Nullable Filter filter,
+      @Nonnull Collection<String> urns,
+      @Nonnull List<String> facets) {
+    final SearchSourceBuilder searchSourceBuilder =
+        new SearchSourceBuilder()
+            .size(0)
+            .query(
+                QueryBuilders.boolQuery()
+                    .filter(getFilterQuery(opContext, filter))
+                    .filter(QueryBuilders.termsQuery("urn", urns)));
+    if (Boolean.FALSE.equals(opContext.getSearchContext().getSearchFlags().isSkipAggregates())) {
+      aggregationQueryBuilder
+          .getAggregations(opContext, facets)
+          .forEach(searchSourceBuilder::aggregation);
+    }
+    return new SearchRequest().source(searchSourceBuilder);
   }
 
   /**
@@ -761,8 +852,8 @@ public class SearchRequestHandler extends BaseRequestHandler {
 
   /**
    * Source paths for the resolved highlight set on a Search V3 keyword read. Empty when that set is
-   * empty, on V2, for a count, for a structured query, and for a query with no word that could
-   * match, such as only stop words.
+   * empty, on V2, for a count, for a structured query, and for a query with no word, such as {@code
+   * *}.
    */
   @Nonnull
   private List<String> getV3MatchedFieldSources(
@@ -776,7 +867,9 @@ public class SearchRequestHandler extends BaseRequestHandler {
         || !Boolean.TRUE.equals(searchFlags.isFulltext())
         || input == null
         || input.startsWith(SearchQueryBuilder.STRUCTURED_QUERY_PREFIX)
-        || !new MatchedFields(input, v3MinWordLength).hasQueryWords()) {
+        || !new MatchedFields(
+                input, v3MinWordLength, v3MaxWordLength.getAsInt(), List.of(), Set.of())
+            .hasQueryWords()) {
       return List.of();
     }
     List<String> selected =
@@ -1099,7 +1192,8 @@ public class SearchRequestHandler extends BaseRequestHandler {
   /**
    * How the hits of one response find their matched fields: from the highlights on V2, and on V3
    * from the fetched values of the fields the query searched, which are worked out once for the
-   * response.
+   * response, on its first hit. A response with no hits, such as a count's, works out nothing and
+   * reads no analyzer settings.
    */
   @Nonnull
   private Function<SearchHit, SearchHitMatches> matchedFieldsOf(
@@ -1107,13 +1201,37 @@ public class SearchRequestHandler extends BaseRequestHandler {
     if (v3SearchQueryBuilder == null) {
       return this::extractMatchedFields;
     }
+    final Supplier<Function<SearchHit, SearchHitMatches>> v3MatchedFields =
+        Suppliers.memoize(() -> v3MatchedFieldsOf(opContext, input));
+    return hit -> v3MatchedFields.get().apply(hit);
+  }
+
+  @Nonnull
+  private Function<SearchHit, SearchHitMatches> v3MatchedFieldsOf(
+      @Nonnull OperationContext opContext, @Nullable String input) {
     final List<String> fields =
         getV3MatchedFieldSources(
             opContext, opContext.getSearchContext().getSearchFlags(), input, null);
     if (fields.isEmpty()) {
       return hit -> SearchHitMatches.EMPTY;
     }
-    final MatchedFields matcher = new MatchedFields(input, v3MinWordLength);
+    // No template body searched synonyms of its own: only the analyzers' synonym graph applies
+    final MatchedFields wordMatcher =
+        new MatchedFields(input, v3MinWordLength, v3MaxWordLength.getAsInt(), List.of(), Set.of());
+    // A query too short for the analyzers matched only on keyword clauses, so the fields those
+    // clauses compared, in the query this search built, are the ones that can hold an exact match.
+    // A search reaches this path only when the template rollout does not serve it, so the Java
+    // builder's query is the one it ran. It is built again without the rollout's shadow run, which
+    // runs once per search.
+    final MatchedFields matcher =
+        wordMatcher.comparesWholeValuesOnly()
+            ? new MatchedFields(
+                input,
+                v3MinWordLength,
+                v3MaxWordLength.getAsInt(),
+                List.of(),
+                RenderedQueryFields.keywordRoots(getQuery(opContext, input, true, false)))
+            : wordMatcher;
     final Map<String, String> labels = V3SearchFieldModel.of(entitySpecs).storedParsedNameLabels();
     SearchFlags flags = opContext.getSearchContext().getSearchFlags();
     boolean explain = flags != null && Boolean.TRUE.equals(flags.isIncludeExplain());

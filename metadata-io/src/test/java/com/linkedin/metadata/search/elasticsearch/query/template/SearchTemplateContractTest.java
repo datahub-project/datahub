@@ -2,7 +2,6 @@ package com.linkedin.metadata.search.elasticsearch.query.template;
 
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME;
-import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_SYSTEM_IDS;
 import static com.linkedin.metadata.Constants.SYSTEM_ACTOR;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -44,7 +43,7 @@ import java.util.regex.Pattern;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
-/** Contract version, declared capabilities, shipped system ids, and Mustache names. */
+/** Contract version, declared capabilities, shipped system templates, and Mustache names. */
 public class SearchTemplateContractTest {
   private static final Pattern TAG =
       Pattern.compile("\\{\\{\\s*([#/^&]*)\\s*([A-Za-z0-9_.]+)\\s*}}");
@@ -62,19 +61,21 @@ public class SearchTemplateContractTest {
   }
 
   @Test
-  public void testShippedTemplatesDeclareVersionOneAndSystemIds() {
-    Set<String> loaded = new LinkedHashSet<>();
+  public void testShippedTemplatesDeclareTheirContractAndAreSystemTemplates() {
     for (String urn : SearchTemplateBootstrap.urns()) {
-      String id = UrnUtils.getUrn(urn).getEntityKey().get(0);
-      loaded.add(id);
       SearchTemplateProperties shipped = SearchTemplateBootstrap.get(urn);
-      assertEquals(shipped.getApiVersion().intValue(), SearchTemplateCapabilities.API_VERSION);
+      // Only a template that sets a semantic field declares the semantic contract
+      assertEquals(
+          shipped.getApiVersion().intValue(),
+          shipped.hasRetrieval()
+              ? SearchTemplateCapabilities.SEMANTIC_API_VERSION
+              : SearchTemplateCapabilities.API_VERSION,
+          urn);
       assertFalse(shipped.hasCapabilities());
       collectTags(section(shipped)).forEach(this::assertDeclaredName);
-      assertTrue(!shipped.isEditable() || SEARCH_TEMPLATE_SYSTEM_IDS.contains(id), urn);
-    }
-    for (String reserved : SEARCH_TEMPLATE_SYSTEM_IDS) {
-      assertTrue(loaded.contains(reserved), reserved);
+      // No template name is reserved in code: a shipped template is a system template, which only
+      // the system changes and every caller may read, because it ships editable: false
+      assertFalse(shipped.isEditable(), urn + " must ship editable: false");
     }
   }
 
@@ -239,15 +240,35 @@ public class SearchTemplateContractTest {
 
     for (String id : List.of("search", "fulltext", "searchLight")) {
       Urn urn = UrnUtils.getUrn("urn:li:searchTemplate:" + id);
+      harness.stored.put(urn, SearchTemplateBootstrap.get(urn.toString()));
       List<AspectValidationException> rejected =
           validate(validator, retrieverContext, item(urn, USER, ChangeType.UPSERT, body(id)));
       assertFalse(rejected.isEmpty(), id);
       assertTrue(rejected.get(0).getMessage().contains("cannot be modified"), id);
       List<AspectValidationException> deleted =
-          validate(validator, retrieverContext, item(urn, SYSTEM, ChangeType.DELETE, null));
+          validate(validator, retrieverContext, item(urn, USER, ChangeType.DELETE, null));
       assertFalse(deleted.isEmpty(), id);
       assertTrue(deleted.get(0).getMessage().contains("cannot be deleted"), id);
     }
+
+    // Locked by editable: false, not by name: a template outside the shipped catalog is a system
+    // template too, and the system actor may still write one
+    Urn locked = UrnUtils.getUrn("urn:li:searchTemplate:lockedByEditable");
+    harness.stored.put(locked, body("Locked").setEditable(false));
+    List<AspectValidationException> lockedUpsert =
+        validate(validator, retrieverContext, item(locked, USER, ChangeType.UPSERT, body("x")));
+    assertFalse(lockedUpsert.isEmpty());
+    assertTrue(lockedUpsert.get(0).getMessage().contains("cannot be modified"));
+    List<AspectValidationException> lockedDelete =
+        validate(validator, retrieverContext, item(locked, USER, ChangeType.DELETE, null));
+    assertFalse(lockedDelete.isEmpty());
+    assertTrue(lockedDelete.get(0).getMessage().contains("cannot be deleted"));
+    assertTrue(
+        validate(
+                validator,
+                retrieverContext,
+                item(locked, SYSTEM, ChangeType.UPSERT, body("Locked").setEditable(false)))
+            .isEmpty());
   }
 
   private void assertDeclaredName(String name) {

@@ -207,10 +207,13 @@ def test_emitter_tag_merges_with_endorsements_and_emits_tag_once() -> None:
         [],
     )
 
-    tag_mcps = [mcp for mcp in first if isinstance(mcp.aspect, TagPropertiesClass)]
-    assert len(tag_mcps) == 1
-    assert tag_mcps[0].aspect.name == "Confidential"
-    assert tag_mcps[0].aspect.description == "Secret data"
+    tag_properties = [
+        mcp.aspect for mcp in first if isinstance(mcp.aspect, TagPropertiesClass)
+    ]
+    assert len(tag_properties) == 1
+    assert isinstance(tag_properties[0], TagPropertiesClass)
+    assert tag_properties[0].name == "Confidential"
+    assert tag_properties[0].description == "Secret data"
     tags = next(mcp.aspect for mcp in first if isinstance(mcp.aspect, GlobalTagsClass))
     assert [association.tag for association in tags.tags] == [
         "urn:li:tag:Certified",
@@ -240,9 +243,12 @@ def test_emitter_glossary_term_uses_label_description() -> None:
         "urn:li:dashboard:(powerbi,reports.2)", "label-guid", []
     )
 
-    info = next(mcp for mcp in created if isinstance(mcp.aspect, GlossaryTermInfoClass))
-    assert info.aspect.name == "Confidential"
-    assert info.aspect.definition == "Secret data"
+    info = next(
+        mcp.aspect for mcp in created if isinstance(mcp.aspect, GlossaryTermInfoClass)
+    )
+    assert isinstance(info, GlossaryTermInfoClass)
+    assert info.name == "Confidential"
+    assert info.definition == "Secret data"
     term = GlossaryTerm(
         id="label-guid", display_name="Confidential", definition="Secret data"
     )

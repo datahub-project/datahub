@@ -125,6 +125,9 @@ public class ESUtils {
   public static final String HEADER_VALUE_DELIMITER = "|";
   public static final String REMOVED = "removed";
   public static final String LIFECYCLE_STAGE = "lifecycleStage";
+  private static final String URN_FIELD = "urn";
+  private static final Set<String> URN_FILTER_FIELDS =
+      Set.of(URN_FIELD, SCHEMA_FIELD_ALIASES_ASPECT, SCHEMA_FIELD_ALIASES_ASPECT + KEYWORD_SUFFIX);
   public static final String ORIGIN_FIELD = "origin";
   public static final String ENV_FIELD = "env";
   public static final String ALIAS_FIELD_TYPE = "alias";
@@ -449,17 +452,24 @@ public class ESUtils {
       @Nonnull OperationContext opContext,
       @Nonnull QueryFilterRewriteChain queryFilterRewriteChain,
       @Nullable SearchFieldResolver v3FieldResolver) {
-    QueryBuilder qb =
+    return filterMap(
         ESUtils.buildFilterQuery(
             filter,
             isTimeseries,
             searchableFieldTypes,
             opContext,
             queryFilterRewriteChain,
-            v3FieldResolver);
+            v3FieldResolver));
+  }
 
+  /**
+   * Serializes a filter query for the low-level client the way {@link #buildFilterMap} does:
+   * optimized, with a top-level {@code bool}.
+   */
+  @Nonnull
+  public static Map<String, Object> filterMap(@Nonnull QueryBuilder filterQuery) {
     // Optimize and preserve filtering semantics (considerScore=false for filters)
-    qb = ESUtils.queryOptimize(qb, false);
+    QueryBuilder qb = ESUtils.queryOptimize(filterQuery, false);
 
     boolean wrapAsBool = !(qb instanceof BoolQueryBuilder);
 
@@ -556,10 +566,9 @@ public class ESUtils {
     }
     if (Boolean.TRUE.equals(
         opContext.getSearchContext().getSearchFlags().isFilterNonLatestVersions())) {
-      BoolQueryBuilder filterNonLatestVersions =
-          ESUtils.buildFilterNonLatestEntities(
-              opContext, queryFilterRewriteChain, searchableFieldTypes);
-      finalQueryBuilder.must(filterNonLatestVersions);
+      finalQueryBuilder.must(
+          ESUtils.buildLatestVersionClause(
+              opContext, queryFilterRewriteChain, searchableFieldTypes, filter));
     }
     if (!finalQueryBuilder.should().isEmpty()) {
       finalQueryBuilder.minimumShouldMatch(1);
@@ -1965,7 +1974,8 @@ public class ESUtils {
         filterQuery,
         opContext.getSearchContext().getSearchFlags(),
         hiddenLifecycleStageUrns,
-        entityIndexConfiguration);
+        entityIndexConfiguration,
+        admitsNamedSnapshots(opContext, filter));
     EntityFilter.applyEntityTypeFilter(filterQuery, entityNames, entityIndexConfiguration);
     return filterQuery;
   }
@@ -1979,14 +1989,16 @@ public class ESUtils {
    * <p>Lifecycle stage exclusion: driven by {@code hiddenLifecycleStageUrns} — the set of lifecycle
    * stage type URNs whose settings specify {@code hideInSearch=true}. Controlled by
    * SearchFlags.includeHiddenLifecycleStages. When the caller already filters on the {@code
-   * lifecycleStage} field, the default exclusion is bypassed.
+   * lifecycleStage} field, the default exclusion is bypassed. With {@code admitNamedSnapshots}, a
+   * version snapshot the filter names by URN is not excluded, so a pinned snapshot stays reachable.
    */
   private static void filterSoftDeletedAndHiddenStages(
       @Nullable Filter filter,
       @Nonnull BoolQueryBuilder filterQuery,
       @Nonnull SearchFlags searchFlags,
       @Nonnull Set<String> hiddenLifecycleStageUrns,
-      @Nullable EntityIndexConfiguration entityIndexConfiguration) {
+      @Nullable EntityIndexConfiguration entityIndexConfiguration,
+      boolean admitNamedSnapshots) {
     boolean removedInOrFilter = false;
     boolean lifecycleStageInOrFilter = false;
     if (filter != null) {
@@ -2017,8 +2029,17 @@ public class ESUtils {
           EntitySearchIndexResolver.shouldReadV3(entityIndexConfiguration)
               ? LIFECYCLE_STAGE
               : LIFECYCLE_STAGE + KEYWORD_SUFFIX;
-      for (String stageUrn : hiddenLifecycleStageUrns) {
-        filterQuery.mustNot(QueryBuilders.termQuery(stageField, stageUrn));
+      if (admitNamedSnapshots) {
+        // The filter limits hits to the named URNs, so sparing snapshots spares only named ones.
+        // A raw term: this path has no rewrite chain or field types to build the query with.
+        filterQuery.mustNot(
+            QueryBuilders.boolQuery()
+                .filter(QueryBuilders.termsQuery(stageField, hiddenLifecycleStageUrns))
+                .mustNot(QueryBuilders.termQuery(IS_SNAPSHOT_FIELD_NAME, true)));
+      } else {
+        for (String stageUrn : hiddenLifecycleStageUrns) {
+          filterQuery.mustNot(QueryBuilders.termQuery(stageField, stageUrn));
+        }
       }
     }
   }
@@ -2048,6 +2069,88 @@ public class ESUtils {
             opContext,
             queryFilterRewriteChain);
     return QueryBuilders.boolQuery().should(isLatest).should(isNotVersioned).minimumShouldMatch(1);
+  }
+
+  /**
+   * The {@code isSnapshot=true} query, built like the other filters so the snapshot clauses and
+   * browse stay in step with the field mapping and rewrite chain.
+   */
+  @Nonnull
+  public static QueryBuilder buildSnapshotQuery(
+      @Nonnull OperationContext opContext,
+      @Nonnull QueryFilterRewriteChain queryFilterRewriteChain,
+      Map<String, Set<SearchableAnnotation.FieldType>> searchableFieldTypes) {
+    final ConjunctiveCriterion isSnapshotCriterion = new ConjunctiveCriterion();
+    final CriterionArray isSnapshotArray = new CriterionArray();
+    isSnapshotArray.add(
+        CriterionUtils.buildCriterion(IS_SNAPSHOT_FIELD_NAME, Condition.EQUAL, "true"));
+    isSnapshotCriterion.setAnd(isSnapshotArray);
+    return buildConjunctiveFilterQuery(
+        isSnapshotCriterion, false, searchableFieldTypes, opContext, queryFilterRewriteChain);
+  }
+
+  private static boolean isPositiveUrnCriterion(@Nonnull Criterion criterion) {
+    final boolean onUrnField = URN_FILTER_FIELDS.contains(criterion.getField());
+    final boolean selectsValues =
+        criterion.getCondition() == Condition.EQUAL || criterion.getCondition() == Condition.IN;
+    // A criterion without a value list is left out of the branch, so it limits nothing.
+    return onUrnField && selectsValues && criterion.hasValues() && !criterion.isNegated();
+  }
+
+  /**
+   * Whether search returns version snapshots the filter names by URN, past the latest, snapshot and
+   * hidden-stage exclusions. Only while {@code entitySnapshotting} is on: that is also when search
+   * results authorize a snapshot as its HEAD ({@code ESAccessControlUtil}).
+   */
+  private static boolean admitsNamedSnapshots(
+      @Nonnull OperationContext opContext, @Nullable Filter filter) {
+    return namesUrnsInEveryBranch(filter)
+        && opContext.getOperationContextConfig().isEntitySnapshotting();
+  }
+
+  /**
+   * True when every OR branch of the filter carries a positive EQUAL/IN criterion on {@code urn} or
+   * {@code schemaFieldAliases}. Every hit must match one branch, so it is one of the named
+   * entities, and a clause that lets snapshots through lets through only named ones, without
+   * repeating the URNs. A criterion with an empty value list counts: it compiles to a terms query
+   * that matches nothing, so its branch matches nothing.
+   */
+  static boolean namesUrnsInEveryBranch(@Nullable Filter filter) {
+    if (filter == null || !filter.hasOr() || filter.getOr().isEmpty()) {
+      return false;
+    }
+    return filter.getOr().stream().allMatch(ESUtils::namesUrns);
+  }
+
+  private static boolean namesUrns(@Nonnull ConjunctiveCriterion branch) {
+    return branch.hasAnd() && branch.getAnd().stream().anyMatch(ESUtils::isPositiveUrnCriterion);
+  }
+
+  /**
+   * The clause applied when {@code filterNonLatestVersions} is on: superseded versions and version
+   * snapshots are hidden, so only the live HEAD of a snapshotted entity is returned. While {@code
+   * entitySnapshotting} is on, a version snapshot named by URN in every branch of the filter
+   * bypasses both, so a pinned snapshot stays reachable (for example from a data product's assets).
+   * Other named entities, such as a superseded regular version, stay hidden.
+   */
+  @Nonnull
+  public static QueryBuilder buildLatestVersionClause(
+      @Nonnull OperationContext opContext,
+      @Nonnull QueryFilterRewriteChain queryFilterRewriteChain,
+      Map<String, Set<SearchableAnnotation.FieldType>> searchableFieldTypes,
+      @Nullable Filter filter) {
+    final QueryBuilder snapshot =
+        buildSnapshotQuery(opContext, queryFilterRewriteChain, searchableFieldTypes);
+    final QueryBuilder visible =
+        QueryBuilders.boolQuery()
+            .must(
+                buildFilterNonLatestEntities(
+                    opContext, queryFilterRewriteChain, searchableFieldTypes))
+            .mustNot(snapshot);
+    if (!admitsNamedSnapshots(opContext, filter)) {
+      return visible;
+    }
+    return QueryBuilders.boolQuery().should(visible).should(snapshot).minimumShouldMatch(1);
   }
 
   public static Optional<String> getSystemModifiedAtFieldName(

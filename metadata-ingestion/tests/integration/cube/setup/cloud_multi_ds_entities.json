@@ -1,0 +1,144 @@
+{
+  "data": [
+    {
+      "type": "cube",
+      "name": "orders",
+      "title": "Orders",
+      "table_references": [
+        {
+          "data_source": "default",
+          "schema": "public",
+          "table": "orders"
+        }
+      ],
+      "cube_references": [],
+      "measures": [
+        {
+          "name": "count",
+          "title": "Count",
+          "type": "count",
+          "member_references": [],
+          "column_references": [
+            {
+              "data_source": "default",
+              "schema": "public",
+              "table": "orders",
+              "column": "id"
+            }
+          ]
+        }
+      ],
+      "dimensions": [
+        {
+          "name": "id",
+          "title": "Id",
+          "type": "number",
+          "is_primary_key": true,
+          "member_references": [],
+          "column_references": [
+            {
+              "data_source": "default",
+              "schema": "public",
+              "table": "orders",
+              "column": "id"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "cube",
+      "name": "campaigns",
+      "title": "Campaigns",
+      "table_references": [
+        {
+          "data_source": "marketing",
+          "schema": "ads",
+          "table": "campaigns"
+        }
+      ],
+      "cube_references": [],
+      "measures": [
+        {
+          "name": "count",
+          "title": "Count",
+          "type": "count",
+          "member_references": [],
+          "column_references": [
+            {
+              "data_source": "marketing",
+              "schema": "ads",
+              "table": "campaigns",
+              "column": "id"
+            }
+          ]
+        }
+      ],
+      "dimensions": [
+        {
+          "name": "id",
+          "title": "Id",
+          "type": "number",
+          "is_primary_key": true,
+          "member_references": [],
+          "column_references": [
+            {
+              "data_source": "marketing",
+              "schema": "ads",
+              "table": "campaigns",
+              "column": "id"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "cube",
+      "name": "leads",
+      "title": "Leads",
+      "table_references": [
+        {
+          "schema": "CRM",
+          "table": "LEADS"
+        }
+      ],
+      "cube_references": [],
+      "measures": [
+        {
+          "name": "count",
+          "title": "Count",
+          "type": "count",
+          "member_references": [],
+          "column_references": [
+            {
+              "schema": "CRM",
+              "table": "LEADS",
+              "column": "ID"
+            }
+          ]
+        }
+      ],
+      "dimensions": [
+        {
+          "name": "id",
+          "title": "Id",
+          "type": "number",
+          "is_primary_key": true,
+          "member_references": [],
+          "column_references": [
+            {
+              "schema": "CRM",
+              "table": "LEADS",
+              "column": "ID"
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "pagination": {
+    "offset": 0,
+    "limit": 100,
+    "total": 3
+  }
+}

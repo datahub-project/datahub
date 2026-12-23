@@ -18,6 +18,7 @@ from datahub.ingestion.source.cube.constants import (
     API_ENDPOINT_ENTITIES,
     API_ENDPOINT_ENTITIES_ALL,
     API_ENDPOINT_META,
+    API_ENDPOINT_SQL,
 )
 from datahub.ingestion.source.cube.cube_api import CubeAPIClient
 from datahub.testing import mce_helpers
@@ -164,13 +165,19 @@ def test_cube_core_ingest(
 
 
 @contextmanager
-def _mocked_cloud_apis(test_resources_dir: Path) -> Iterator[None]:
+def _mocked_cloud_apis(
+    test_resources_dir: Path,
+    fixture_prefix: str = "cloud",
+    sql_data_sources: Optional[Dict[str, str]] = None,
+) -> Iterator[None]:
     # Shared Cloud-API mocking for tests that only differ in recipe and
     # golden file: /v1/meta + Metadata API responses, and the Platform API's
     # reports/workbooks responses.
-    meta_response = _load(test_resources_dir, "cloud_meta.json")
-    entities_response = _load(test_resources_dir, "cloud_entities.json")
-    data_sources_response = _load(test_resources_dir, "cloud_data_sources.json")
+    meta_response = _load(test_resources_dir, f"{fixture_prefix}_meta.json")
+    entities_response = _load(test_resources_dir, f"{fixture_prefix}_entities.json")
+    data_sources_response = _load(
+        test_resources_dir, f"{fixture_prefix}_data_sources.json"
+    )
     reports_response = _load(test_resources_dir, "cloud_reports.json")
     workbooks_response = _load(test_resources_dir, "cloud_workbooks.json")
 
@@ -191,12 +198,20 @@ def _mocked_cloud_apis(test_resources_dir: Path) -> Iterator[None]:
             return data_sources_response
         if endpoint == API_ENDPOINT_ENTITIES:
             return {"data": []}
+        if endpoint == API_ENDPOINT_SQL and params and sql_data_sources:
+            cube = json.loads(str(params["query"]))["measures"][0].split(".")[0]
+            return {
+                "sql": {"sql": ["SELECT 1", []]},
+                "dataSource": sql_data_sources[cube],
+            }
         return {}
 
     def mock_platform_request(
         self: Any, endpoint: str, params: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         # The Platform API serves reports (charts) and workbooks (dashboards).
+        if fixture_prefix != "cloud":
+            return {}
         if endpoint.endswith("reports"):
             return reports_response
         if endpoint.endswith("workbooks"):
@@ -206,6 +221,11 @@ def _mocked_cloud_apis(test_resources_dir: Path) -> Iterator[None]:
     with (
         patch.object(CubeAPIClient, "_request", mock_request),
         patch.object(CubeAPIClient, "_platform_request", mock_platform_request),
+        # The Metadata API token is minted before the first /v1/entities/all
+        # request, outside the mocked _request.
+        patch.object(
+            CubeAPIClient, "_mint_meta_sync_token", return_value="test-meta-token"
+        ),
     ):
         yield
 
@@ -245,4 +265,28 @@ def test_cube_cloud_semantic_model_entities(
         pytestconfig=pytestconfig,
         output_path=output_path,
         golden_path=test_resources_dir / "cube_cloud_semantic_model_mces_golden.json",
+    )
+
+
+def test_cube_cloud_multiple_data_sources(
+    pytestconfig: pytest.Config, tmp_path: Any
+) -> None:
+    # orders and campaigns carry their data source on Metadata API references;
+    # leads carries none, so its data source comes from /v1/sql.
+    test_resources_dir = pytestconfig.rootpath / "tests/integration/cube"
+    output_path = tmp_path / "cube_cloud_multi_ds_mces.json"
+
+    with _mocked_cloud_apis(
+        test_resources_dir,
+        fixture_prefix="cloud_multi_ds",
+        sql_data_sources={"leads": "sales"},
+    ):
+        _run_pipeline(
+            test_resources_dir / "cube_cloud_multi_ds_to_file.yml", output_path
+        )
+
+    mce_helpers.check_golden_file(
+        pytestconfig=pytestconfig,
+        output_path=output_path,
+        golden_path=test_resources_dir / "cube_cloud_multi_ds_mces_golden.json",
     )

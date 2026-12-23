@@ -154,6 +154,7 @@ class CoreMetaResponse(BaseModel):
 class CloudColumnRef(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
+    data_source: Optional[str] = None
     schema_name: Optional[str] = Field(default=None, alias="schema")
     table: Optional[str] = None
     column: Optional[str] = None
@@ -162,6 +163,7 @@ class CloudColumnRef(BaseModel):
 class CloudTableRef(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
+    data_source: Optional[str] = None
     schema_name: Optional[str] = Field(default=None, alias="schema")
     table: str
 
@@ -259,7 +261,9 @@ class CloudPagination(BaseModel):
 
 
 class CloudEntitiesResponse(BaseModel):
-    data: List[CloudEntity] = Field(default_factory=list)
+    # Entities are validated individually in cube_api, so one the connector
+    # can't parse is skipped instead of failing the whole page.
+    data: List[object] = Field(default_factory=list)
     pagination: Optional[CloudPagination] = None
 
 
@@ -278,6 +282,28 @@ class CloudDataSourcesPayload(BaseModel):
 
 class CloudDataSourcesResponse(BaseModel):
     data: CloudDataSourcesPayload = Field(default_factory=CloudDataSourcesPayload)
+
+
+class SqlQueryResult(BaseModel):
+    model_config = ConfigDict(populate_by_name=True, extra="allow")
+
+    data_source: Optional[str] = Field(default=None, alias="dataSource")
+
+
+class SqlResponse(BaseModel):
+    """A /v1/sql response. Cube sets dataSource at the top level and, by
+    spreading the compiled query, usually inside `sql` too."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="allow")
+
+    data_source: Optional[str] = Field(default=None, alias="dataSource")
+    sql: Optional[SqlQueryResult] = None
+
+    @property
+    def resolved_data_source(self) -> Optional[str]:
+        if self.data_source:
+            return self.data_source
+        return self.sql.data_source if self.sql is not None else None
 
 
 # Cloud Platform API raw models (reports -> charts, workbooks -> dashboards)
@@ -372,6 +398,8 @@ class CloudWorkbooksResponse(BaseModel):
 
 class CubeTableReference(BaseModel):
     # A cube's upstream warehouse table (no column component).
+    # The Cube data source the table lives in, when the API reports it.
+    data_source: Optional[str] = None
     schema_name: Optional[str] = None
     table: str
 
@@ -598,6 +626,7 @@ class CubeEntity(BaseModel):
                 ],
                 column_references=[
                     CubeColumnReference(
+                        data_source=ref.data_source,
                         schema_name=ref.schema_name,
                         table=ref.table,
                         column=ref.column,
@@ -617,7 +646,11 @@ class CubeEntity(BaseModel):
             measures=[_convert(m, True) for m in entity.measures],
             dimensions=[_convert(d, False) for d in entity.dimensions],
             table_references=[
-                CubeTableReference(schema_name=ref.schema_name, table=ref.table)
+                CubeTableReference(
+                    data_source=ref.data_source,
+                    schema_name=ref.schema_name,
+                    table=ref.table,
+                )
                 for ref in entity.table_references
             ],
             cube_references=[

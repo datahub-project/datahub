@@ -2,6 +2,7 @@ import aerospikeLogo from '@images/aerospike.png';
 import airflowLogo from '@images/airflowlogo.png';
 import athenaLogo from '@images/awsathenalogo.png';
 import azureLogo from '@images/azure-ad.png';
+import azureAnalysisServicesLogo from '@images/azureanalysisserviceslogo.svg';
 import absLogo from '@images/azureblobstoragelogo.svg';
 import azureDataFactoryLogo from '@images/azuredatafactorylogo.svg';
 import bigidLogo from '@images/bigidlogo.png';
@@ -35,6 +36,7 @@ import fivetranLogo from '@images/fivetranlogo.png';
 import flinkLogo from '@images/flinklogo.svg';
 import gcsLogo from '@images/gcslogo.svg';
 import githubLogo from '@images/githublogo.png';
+import gitlabLogo from '@images/gitlablogo.png';
 import glueLogo from '@images/gluelogo.png';
 import googleDocsLogo from '@images/googledocslogo.svg';
 import grafanaLogo from '@images/grafana.png';
@@ -103,6 +105,8 @@ const AIRFLOW = 'airflow';
 const AIRFLOW_URN = `urn:li:dataPlatform:${AIRFLOW}`;
 const ATHENA = 'athena';
 const ATHENA_URN = `urn:li:dataPlatform:${ATHENA}`;
+export const AZURE_ANALYSIS_SERVICES = 'azure-analysis-services';
+const AZURE_ANALYSIS_SERVICES_URN = `urn:li:dataPlatform:${AZURE_ANALYSIS_SERVICES}`;
 export const AZURE = 'azure-ad';
 const AZURE_URN = `urn:li:dataPlatform:${AZURE}`;
 const AZURE_DATA_FACTORY = 'azure-data-factory';
@@ -185,6 +189,9 @@ export const NOTION = 'notion';
 const GITHUB = 'github';
 export const GITHUB_DOCUMENTS = 'github-documents';
 const GITHUB_URN = `urn:li:dataPlatform:${GITHUB}`;
+const GITLAB = 'gitlab';
+export const GITLAB_DOCUMENTS = 'gitlab-documents';
+const GITLAB_URN = `urn:li:dataPlatform:${GITLAB}`;
 const NOTION_URN = `urn:li:dataPlatform:${NOTION}`;
 export const OKTA = 'okta';
 const OKTA_URN = `urn:li:dataPlatform:${OKTA}`;
@@ -327,6 +334,7 @@ export const RDF = 'rdf';
 export const PLATFORM_URN_TO_LOGO = {
     [AIRFLOW_URN]: airflowLogo,
     [ATHENA_URN]: athenaLogo,
+    [AZURE_ANALYSIS_SERVICES_URN]: azureAnalysisServicesLogo,
     [AZURE_URN]: azureLogo,
     [AZURE_DATA_FACTORY_URN]: azureDataFactoryLogo,
     [BIGID_URN]: bigidLogo,
@@ -366,6 +374,7 @@ export const PLATFORM_URN_TO_LOGO = {
     [MYSQL_URN]: mysqlLogo,
     [CONFLUENCE_URN]: confluenceLogo,
     [GITHUB_URN]: githubLogo,
+    [GITLAB_URN]: gitlabLogo,
     [NOTION_URN]: notionLogo,
     [OKTA_URN]: oktaLogo,
     [ORACLE_URN]: oracleLogo,
@@ -449,6 +458,7 @@ export const SOURCE_TO_PLATFORM_URN = {
     [DATAHUB_LINEAGE_FILE]: DATAHUB_URN,
     [DATAHUB_BUSINESS_GLOSSARY]: DATAHUB_URN,
     [GITHUB_DOCUMENTS]: GITHUB_URN,
+    [GITLAB_DOCUMENTS]: GITLAB_URN,
     [POWER_BI_REPORT_SERVER]: POWER_BI_URN,
     [HIVE_METASTORE]: HIVE_URN,
     [OPENAPI_SOURCE]: OPENAPI_URN,

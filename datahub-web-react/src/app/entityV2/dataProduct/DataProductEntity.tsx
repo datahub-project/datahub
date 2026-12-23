@@ -1,6 +1,7 @@
 import { BookOpen } from '@phosphor-icons/react/dist/csr/BookOpen';
 import { Export } from '@phosphor-icons/react/dist/csr/Export';
 import { ListBullets } from '@phosphor-icons/react/dist/csr/ListBullets';
+import { LockOpen } from '@phosphor-icons/react/dist/csr/LockOpen';
 import { SquaresFour } from '@phosphor-icons/react/dist/csr/SquaresFour';
 import { Storefront } from '@phosphor-icons/react/dist/csr/Storefront';
 import { TreeStructure } from '@phosphor-icons/react/dist/csr/TreeStructure';
@@ -16,6 +17,7 @@ import { getDataForEntityType } from '@app/entityV2/shared/containers/profile/en
 import { EntityActionItem } from '@app/entityV2/shared/entity/EntityActions';
 import { lazyProfileComponent } from '@app/entityV2/shared/lazyEntityProfile';
 import {
+    AccessManagement,
     DAGTab,
     EntityProfile,
     PropertiesTab,
@@ -140,9 +142,6 @@ export class DataProductEntity implements Entity<DataProduct> {
         },
         {
             component: SidebarDomainSection,
-            properties: {
-                updateOnly: true,
-            },
         },
         {
             component: SidebarApplicationSection,
@@ -210,6 +209,16 @@ export class DataProductEntity implements Entity<DataProduct> {
                 path: EntityTabPath.PROPERTIES,
                 component: PropertiesTab,
                 icon: ListBullets,
+            },
+            {
+                name: i18next.t('entity.types:shared.accessTab'),
+                path: EntityTabPath.ACCESS,
+                component: AccessManagement,
+                icon: LockOpen,
+                display: {
+                    visible: (_, _1) => this.appconfig().config.featureFlags.showAccessManagement,
+                    enabled: (_, _2) => true,
+                },
             },
         ];
     };
@@ -290,11 +299,16 @@ export class DataProductEntity implements Entity<DataProduct> {
             domains: (data?.domain && [data?.domain?.domain]) || [],
             count: (data?.domain && 1) || 0,
         };
+        // Exposed as `children`, like domains and glossary nodes, so the entity menu can disable delete.
+        const children = data?.childDataProducts
+            ? { relationships: [], total: data.childDataProducts.total }
+            : undefined;
         return {
             name,
             externalUrl,
             entityCount,
             parentDomains,
+            children,
         };
     };
 

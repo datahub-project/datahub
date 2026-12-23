@@ -13,6 +13,7 @@ from datahub.emitter.emit_mode import EmitMode
 from datahub.ingestion.graph.client import _APPEND_MAX_ATTEMPTS, DataHubGraph
 from datahub.metadata.schema_classes import (
     AuditStampClass,
+    DatasetProfileClass,
     MetadataAttributionClass,
     MetadataChangeProposalClass,
     StructuredPropertiesClass,
@@ -315,7 +316,7 @@ class TestAddStructuredPropertyValues:
 
         (add,) = self._written(graph)
         assert add["op"] == "add"
-        assert add["path"] == f"/properties/{self._PROP}/"
+        assert add["path"] == f"/properties/{self._PROP}"
         assert add["value"]["values"] == [
             {"string": "a"},
             {"string": "b"},
@@ -343,9 +344,9 @@ class TestAddStructuredPropertyValues:
 
         graph.add_structured_property_values(self._ENTITY, self._PROP, ["c"])
 
-        remove, add = self._written(graph)
-        assert remove["op"] == "remove"
-        assert remove["path"] == f"/properties/{self._PROP}/{self._PROPAGATION}"
+        # The add replaces the attributed entry, so no remove goes with it.
+        (add,) = self._written(graph)
+        assert add["op"] == "add"
         assert "attribution" not in add["value"]
         assert add["value"]["values"] == [{"string": "a"}, {"string": "c"}]
 
@@ -361,7 +362,7 @@ class TestAddStructuredPropertyValues:
 
         graph.add_structured_property_values(self._ENTITY, self._PROP, ["c"])
 
-        _, add = self._written(graph)
+        (add,) = self._written(graph)
         assert add["value"]["created"] == {
             "time": 100,
             "actor": "urn:li:corpuser:user100",
@@ -393,8 +394,7 @@ class TestAddStructuredPropertyValues:
 
         graph.add_structured_property_values(self._ENTITY, self._PROP, ["c"])
 
-        remove, add = self._written(graph)
-        assert remove["path"] == f"/properties/{self._PROP}/{self._PROPAGATION}"
+        (add,) = self._written(graph)
         assert add["value"]["values"] == [
             {"string": "a"},
             {"string": "b"},
@@ -612,3 +612,10 @@ class TestGetStructuredPropertiesWithVersion:
 
         with pytest.raises(HTTPError):
             graph._get_structured_properties_with_version(self._ENTITY)
+
+    def test_timeseries_aspect_is_rejected(self) -> None:
+        graph = self._graph_returning({"aspects": {}})
+
+        with pytest.raises(TypeError):
+            graph.get_aspect_with_version(self._ENTITY, DatasetProfileClass)
+        graph.get_entity_raw.assert_not_called()  # type: ignore[attr-defined]

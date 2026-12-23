@@ -288,16 +288,16 @@ class TestDirectLakeLineageExtraction:
 
         mcps = mapper.extract_directlake_lineage(table, ds_urn, workspace)
 
-        fine_grained = mcps[0].aspect.fineGrainedLineages
+        lineage = mcps[0].aspect
+        assert isinstance(lineage, UpstreamLineageClass)
+        fine_grained = lineage.fineGrainedLineages
         assert fine_grained is not None
         assert len(fine_grained) == 1
         assert fine_grained[0].downstreams == [
             builder.make_schema_field_urn(ds_urn, "Fund_id")
         ]
         assert fine_grained[0].upstreams == [
-            builder.make_schema_field_urn(
-                mcps[0].aspect.upstreams[0].dataset, "fund_id"
-            )
+            builder.make_schema_field_urn(lineage.upstreams[0].dataset, "fund_id")
         ]
 
     def test_directlake_lineage_with_model_internal_keeps_column_lineage(self, mapper):
@@ -350,7 +350,10 @@ class TestDirectLakeLineageExtraction:
         upstream = mcps[0].aspect.upstreams[0]
         assert "fabric-onelake" in upstream.dataset
 
-    def test_extract_directlake_lineage_with_platform_instance(self):
+    @pytest.mark.parametrize("shared", [False, True])
+    def test_extract_directlake_lineage_with_platform_instance(
+        self, shared: bool
+    ) -> None:
         """Test DirectLake lineage extraction with platform instance mapping."""
         # Create config with server_to_platform_instance mapping
         config = PowerBiDashboardSourceConfig(
@@ -386,7 +389,14 @@ class TestDirectLakeLineageExtraction:
 
         ds_urn = "urn:li:dataset:(urn:li:dataPlatform:powerbi,TestWorkspace.TestDataset.green_tripdata_2017,PROD)"
 
-        mcps = mapper.extract_directlake_lineage(table, ds_urn, workspace)
+        if shared:
+            consumer = self.create_workspace_with_artifact()
+            consumer.id = "consumer"
+            assert mapper.extract_directlake_lineage(table, ds_urn, consumer) == []
+            with mapper.workspace_context({workspace.id: workspace}):
+                mcps = mapper.extract_directlake_lineage(table, ds_urn, consumer)
+        else:
+            mcps = mapper.extract_directlake_lineage(table, ds_urn, workspace)
 
         assert len(mcps) == 1
         assert mcps[0].entityUrn == ds_urn

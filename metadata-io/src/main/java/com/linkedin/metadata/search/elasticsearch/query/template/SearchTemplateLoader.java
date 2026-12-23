@@ -3,6 +3,7 @@ package com.linkedin.metadata.search.elasticsearch.query.template;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME;
 
 import com.datahub.context.OperationFingerprint;
+import com.fasterxml.jackson.databind.JsonNode;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringArray;
@@ -11,6 +12,9 @@ import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.config.search.SearchTemplateSource;
 import com.linkedin.metadata.search.elasticsearch.query.v3.ranking.RankingFormulaCheck;
+import com.linkedin.metadata.search.elasticsearch.query.v3.ranking.RankingSignalRules;
+import com.linkedin.metadata.search.elasticsearch.query.v3.ranking.SignalRescoreCompiler;
+import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.search.template.EntityTypeBoostArray;
 import com.linkedin.search.template.FieldFactorArray;
 import com.linkedin.search.template.FieldValueScoreArray;
@@ -25,6 +29,7 @@ import com.linkedin.search.template.SearchTemplateNormalization;
 import com.linkedin.search.template.SearchTemplateProfiles;
 import com.linkedin.search.template.SearchTemplateProperties;
 import com.linkedin.search.template.SearchTemplateRanking;
+import com.linkedin.search.template.SearchTemplateRankingRescore;
 import com.linkedin.search.template.SearchTemplateRetrieval;
 import com.linkedin.search.template.SearchTemplateRetrievalAnchor;
 import com.linkedin.search.template.SearchTemplateRetrievalBridge;
@@ -234,6 +239,12 @@ public class SearchTemplateLoader {
    */
   @Nullable
   public MergedSearchTemplate find(@Nonnull OperationContext opContext, @Nonnull String urn) {
+    Snapshot current = published;
+    MergedSearchTemplate hit = fresh(current, urn);
+    if (hit != null) {
+      SearchTemplateMetrics.cache(opContext, age(current));
+      return hit;
+    }
     if (source == SearchTemplateSource.CLASSPATH) {
       if (shipped(urn) == null) {
         return null;
@@ -241,7 +252,18 @@ public class SearchTemplateLoader {
       SearchTemplateBootstrap.note(urn);
       return load(opContext, urn);
     }
-    if (stored(opContext, urn)) {
+    boolean isStored;
+    try {
+      isStored = stored(opContext, urn);
+    } catch (RuntimeException e) {
+      Snapshot kept = published;
+      if (kept != null && kept.templates.containsKey(urn)) {
+        log.warn("Search template storage probe failed for {}; keeping the previous cache", urn, e);
+        return kept.templates.get(urn);
+      }
+      throw e;
+    }
+    if (isStored) {
       return load(opContext, urn);
     }
     if (shipped(urn) == null) {
@@ -252,8 +274,30 @@ public class SearchTemplateLoader {
   }
 
   /**
-   * Merges {@code leaf} with parents loaded from storage. The leaf is not read from storage, so a
-   * proposed write can be checked before it is committed. The result is not cached.
+   * The template's own properties, without its parents: the stored aspect, or the shipped copy when
+   * none is stored, or null when neither exists. Classpath mode reads only the shipped copy.
+   * Nothing is merged, so this cannot fail on a parent; a caller reads it to decide access before
+   * the template is merged and run.
+   */
+  @Nullable
+  public SearchTemplateProperties leaf(@Nonnull OperationContext opContext, @Nonnull String urn) {
+    if (source != SearchTemplateSource.CLASSPATH) {
+      Aspect aspect =
+          opContext
+              .getAspectRetriever()
+              .getLatestAspectObject(
+                  opContext, UrnUtils.getUrn(urn), SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME);
+      if (aspect != null && aspect.data() != null) {
+        return new SearchTemplateProperties(aspect.data());
+      }
+    }
+    return shipped(urn);
+  }
+
+  /**
+   * Merges {@code leaf} with parents loaded from storage, as a load merges it. The leaf is not read
+   * from storage, so a proposed write can be checked before it is committed. The result is not
+   * cached.
    */
   @Nonnull
   public MergedSearchTemplate preview(
@@ -268,7 +312,8 @@ public class SearchTemplateLoader {
         new TemplateCopy(leaf, 0L),
         Map.of(),
         source == SearchTemplateSource.CLASSPATH,
-        true);
+        true,
+        false);
   }
 
   /**
@@ -290,6 +335,34 @@ public class SearchTemplateLoader {
         new TemplateCopy(leaf, 0L),
         copies(overrides),
         source == SearchTemplateSource.CLASSPATH,
+        true,
+        false);
+  }
+
+  /**
+   * The merge a write of {@code leaf} itself is checked with. A load resolves the cases a ranking
+   * reference can reach through another template's edit, so that edit never fails or reorders this
+   * template; when {@code leaf} sets that reference, its write is rejected instead: a raw {@code
+   * rescore}, or a sort other than {@code _score} descending, beside a {@code ranking.template}
+   * whose target has an engine stage (a load keeps the raw rescore or the sort and drops the
+   * referenced engine stage), and a referenced engine stage, patched or not, that scores no signal
+   * over an inherited raw {@code rescore} (a load keeps the raw rescore).
+   */
+  @Nonnull
+  public MergedSearchTemplate previewWrite(
+      @Nonnull OperationFingerprint operationContext,
+      @Nonnull AspectRetriever retriever,
+      @Nonnull String urn,
+      @Nonnull SearchTemplateProperties leaf,
+      @Nonnull Map<String, SearchTemplateProperties> overrides) {
+    return compose(
+        operationContext,
+        retriever,
+        urn,
+        new TemplateCopy(leaf, 0L),
+        copies(overrides),
+        source == SearchTemplateSource.CLASSPATH,
+        true,
         true);
   }
 
@@ -307,7 +380,7 @@ public class SearchTemplateLoader {
     AspectRetriever retriever = opContext.getAspectRetriever();
     boolean bridge = source == SearchTemplateSource.CLASSPATH || !stored(opContext, urn);
     return compose(
-        opContext, retriever, urn, fetch(opContext, retriever, urn), Map.of(), bridge, true);
+        opContext, retriever, urn, fetch(opContext, retriever, urn), Map.of(), bridge, true, false);
   }
 
   @Nonnull
@@ -318,7 +391,8 @@ public class SearchTemplateLoader {
       @Nonnull TemplateCopy leaf,
       @Nonnull Map<String, TemplateCopy> overrides,
       boolean classpathBridge,
-      boolean resolveReferences) {
+      boolean resolveReferences,
+      boolean writeCheck) {
     List<TemplateCopy> chain = new ArrayList<>();
     List<String> urns = new ArrayList<>();
     chain.add(leaf);
@@ -363,6 +437,7 @@ public class SearchTemplateLoader {
     TermWeightArray termWeights = null;
     EntityTypeBoostArray entityTypeBoosts = null;
     SearchTemplateNormalization normalization = null;
+    Map<String, List<String>> lists = Map.of();
     List<SearchTemplateRoute> routes = null;
     String defaultRoute = null;
     boolean defaultRouteSet = false;
@@ -373,6 +448,32 @@ public class SearchTemplateLoader {
     boolean profilesSet = false;
     SearchTemplateScope scope = null;
     Set<String> addSatisfiedRemoves = new LinkedHashSet<>();
+    // Chain index of the template that set the merged knn and retrieval, or -1. The leaf is 0.
+    int knnLevel = -1;
+    String ownKnn = null;
+    int retrievalLevel = -1;
+    // Chain index of the template that set retrieval at all, an explicit empty reset included
+    int retrievalOwner = -1;
+    SearchTemplateRetrieval mergedRetrieval = null;
+    // ranking.rescore sections since the last reset, root first, folded after a ranking reference
+    // resolves so they can merge onto the referenced engine stage.
+    List<EngineLayer> engineLayers = new ArrayList<>();
+    boolean rawRescore = false;
+    // A ranking.rescore section replaced an inherited raw rescore, so the engine stage in effect
+    // must score signals.
+    boolean rawReplaced = false;
+    // The raw rescore in effect, and the one that section replaced, kept for a load whose
+    // referenced target stops scoring signals.
+    String rawText = null;
+    String replacedRaw = null;
+    // The template that set the ranking reference in effect also set a raw rescore.
+    boolean rawBesideReference = false;
+    // Chain index of the template that set the ranking reference in effect, or -1.
+    int referenceLevel = -1;
+    // Chain index of the template that set the sort in effect when that sort is not only _score
+    // descending, or -1. Such a sort and an engine stage set at different levels do not merge: the
+    // one nearer the served template wins.
+    int sortLevel = -1;
     // Root first so the child replaces sections it sets.
     for (int i = chain.size() - 1; i >= 0; i--) {
       TemplateCopy copy = chain.get(i);
@@ -389,14 +490,107 @@ public class SearchTemplateLoader {
         capabilities = capabilityList(props.getCapabilities());
       }
       overlay(builder, props);
+      SearchTemplateRanking ownRanking = props.hasRanking() ? props.getRanking() : null;
+      if (ownRanking != null) {
+        requireKnownRanking(ownRanking);
+      }
+      boolean ownRaw = props.hasRescore() && !blank(props.getRescore());
       if (props.hasRanking()) {
-        ranking = mergeRanking(ranking, props.getRanking(), addSatisfiedRemoves);
+        boolean inheritedReference = referencesTemplate(ranking);
+        ranking = mergeRanking(ranking, ownRanking, addSatisfiedRemoves);
+        // A new reference brings its target's engine stage. Dropping the ranking, or a ranking that
+        // stops referencing a template (an empty template, or an inline field), drops the sections
+        // that patched it, as it drops add and remove. The engine stage that replaced a raw rescore
+        // goes with them; a raw rescore still in effect stays in rawRescore.
+        if (ownRanking == null
+            || !hasRankingField(ownRanking)
+            || referencesTemplate(ownRanking)
+            || (inheritedReference && !referencesTemplate(ranking))) {
+          engineLayers.clear();
+          rawReplaced = false;
+        }
+        if (ownRanking != null && ownRanking.hasRescore() && ownRanking.getRescore() != null) {
+          engineLayers.add(new EngineLayer(ownRanking.getRescore(), capabilities));
+        }
+        if (referencesTemplate(ownRanking)) {
+          rawBesideReference = ownRaw;
+          referenceLevel = i;
+        } else if (!referencesTemplate(ranking)) {
+          rawBesideReference = false;
+          referenceLevel = -1;
+        }
+      }
+      // A raw rescore and ranking.rescore are both the engine stage. The one nearer the served
+      // template wins. An explicit empty ranking.rescore drops both inherited kinds.
+      boolean ownEngine = setsEngineStage(ownRanking);
+      boolean ownDrop =
+          ownRanking != null
+              && ownRanking.hasRescore()
+              && ownRanking.getRescore() != null
+              && !hasRescoreField(ownRanking.getRescore());
+      if (ownRaw && ownEngine) {
+        throw new SearchTemplateException(
+            "Search template rescore is not combined with ranking.rescore");
+      }
+      boolean ownSort = props.hasSort();
+      boolean ownOrderingSort =
+          ownSort && !SearchTemplatePolicyChecks.scoreOnlySort(props.getSort());
+      if (ownEngine && ownOrderingSort) {
+        throw new SearchTemplateException(
+            "Search template ranking.rescore is not combined with a sort other than _score"
+                + " descending");
+      }
+      if (props.hasRescore()) {
+        rawRescore = ownRaw;
+        rawText = ownRaw ? props.getRescore() : null;
+      }
+      if (ownRaw) {
+        engineLayers.clear();
+        engineLayers.add(new EngineLayer(new SearchTemplateRankingRescore(), capabilities));
+        rawReplaced = false;
+      } else if (ownEngine || ownDrop) {
+        if (ownEngine && rawRescore) {
+          replacedRaw = rawText;
+        }
+        rawReplaced = ownEngine && (rawReplaced || rawRescore);
+        builder.rescore(null);
+        rawRescore = false;
+      }
+      // An engine stage drops an inherited sort that orders by more than the score, and such a sort
+      // drops an inherited engine stage of both kinds, and the one its own reference brings. A
+      // template's own sort and own engine stage do not drop each other; its write checks judge
+      // that pair.
+      if (ownSort) {
+        sortLevel = ownOrderingSort ? i : -1;
+      }
+      if ((ownRaw || ownEngine) && sortLevel > i) {
+        builder.sort(null);
+        sortLevel = -1;
+      }
+      if (ownOrderingSort) {
+        if (!props.hasRescore()) {
+          builder.rescore(null);
+          rawRescore = false;
+        }
+        // An empty section drops the inherited engine stage, a referenced one included.
+        engineLayers.clear();
+        engineLayers.add(new EngineLayer(new SearchTemplateRankingRescore(), capabilities));
+        rawReplaced = false;
       }
       if (props.getRetrieval() != null) {
         SearchTemplateRetrieval retrieval = props.getRetrieval();
         requireKnownFields(retrieval, "retrieval");
         requireKnownFields(retrieval.getAnchor(), "retrieval.anchor");
         requireKnownFields(retrieval.getBridge(), "retrieval.bridge");
+      }
+      if (props.hasKnn()) {
+        knnLevel = props.getKnn().isBlank() ? -1 : i;
+        ownKnn = knnLevel < 0 ? null : props.getKnn();
+      }
+      if (props.hasRetrieval()) {
+        retrievalLevel = emptyRetrieval(props.getRetrieval()) ? -1 : i;
+        retrievalOwner = i;
+        mergedRetrieval = retrievalLevel < 0 ? null : props.getRetrieval();
       }
       if (props.getProfiles() != null) {
         requireKnownFields(props.getProfiles(), "profiles");
@@ -456,6 +650,10 @@ public class SearchTemplateLoader {
         normalization =
             SearchTemplateNormalizationPolicy.merge(normalization, props.getNormalization());
       }
+      if (props.hasLists() && props.getLists() != null) {
+        props.getLists().forEach((name, list) -> requireKnownFields(list, "lists." + name));
+        lists = SearchTemplateWordLists.merge(lists, props.getLists());
+      }
       if (props.hasParameters() && props.getParameters() != null) {
         parameters.putAll(props.getParameters());
       }
@@ -493,6 +691,28 @@ public class SearchTemplateLoader {
     queryFragmentParts.forEach((name, parts) -> queryFragments.put(name, String.join(", ", parts)));
     builder.dialect(chain.get(0).properties().getDialect().name());
     builder.apiVersion(apiVersion == null ? SearchTemplateCapabilities.API_VERSION : apiVersion);
+    builder.knnInherited(knnLevel > 0);
+    // A template that sets its own legacy knn (one that names a field), below the one that set the
+    // combine, keeps the reading that knn had before combine existed. A knn that only sets the
+    // blend
+    // still inherits the combine.
+    if (knnLevel >= 0 && retrievalLevel > knnLevel && namesField(ownKnn)) {
+      SearchTemplateRetrieval legacy =
+          GenericRecordUtils.copy(mergedRetrieval, SearchTemplateRetrieval.class);
+      legacy.removeCombine();
+      builder.retrieval(emptyRetrieval(legacy) ? null : legacy);
+    }
+    // A template whose own retrieval, or explicit empty retrieval, replaces an inherited
+    // keywordRerank does not inherit that combine's field-less blend: it reads as no knn, as it did
+    // before the parent gained the blend.
+    if (retrievalOwner >= 0
+        && retrievalOwner < knnLevel
+        && !SearchTemplateCapabilities.COMBINE_KEYWORD_RERANK.equals(
+            SearchTemplateCapabilities.combine(mergedRetrieval))
+        && !namesField(ownKnn)) {
+      builder.knn(null);
+      builder.knnInherited(false);
+    }
     builder.capabilities(capabilities == null ? List.of() : capabilities);
     builder.parameters(parameters);
     builder.queryFragments(queryFragments);
@@ -507,6 +727,10 @@ public class SearchTemplateLoader {
     builder.termWeights(termWeights);
     builder.entityTypeBoosts(entityTypeBoosts);
     builder.normalization(normalization);
+    Map<String, List<String>> mergedLists = SearchTemplateWordLists.seal(lists);
+    builder.lists(mergedLists);
+    builder.listsJson(SearchTemplateWordLists.json(mergedLists));
+    builder.synonymGroups(SearchTemplateWordLists.synonymGroups(mergedLists, normalization));
     builder.profiles(profiles);
     builder.profilesSet(profilesSet);
     builder.scope(scope);
@@ -520,6 +744,34 @@ public class SearchTemplateLoader {
       ResolvedRanking resolved =
           resolveRankingReference(
               operationContext, retriever, urn, ranking, overrides, classpathBridge, urns);
+      // A load keeps the template's own raw rescore and drops the engine stage its reference
+      // brings, so a target that gains one cannot fail it. A write that sets both is rejected.
+      if (writeCheck
+          && rawBesideReference
+          && referenceLevel == 0
+          && rankingReference != null
+          && resolved.ranking() != null
+          && resolved.ranking().hasRescore()
+          && !emptyRescore(resolved.ranking().getRescore())) {
+        throw new SearchTemplateException(
+            "Search template rescore is not combined with a ranking.template that has an engine"
+                + " stage: "
+                + rankingReference);
+      }
+      // A load keeps the template's own sort and drops the engine stage its reference brings, so
+      // a target that gains one cannot reorder it. A write that sets both is rejected.
+      if (writeCheck
+          && sortLevel == 0
+          && referenceLevel == 0
+          && rankingReference != null
+          && resolved.ranking() != null
+          && resolved.ranking().hasRescore()
+          && !emptyRescore(resolved.ranking().getRescore())) {
+        throw new SearchTemplateException(
+            "Search template sort other than _score descending is not combined with a"
+                + " ranking.template that has an engine stage: "
+                + rankingReference);
+      }
       ranking = resolved.ranking();
       if (rankingReference != null) {
         lastModified = Math.max(lastModified, resolved.lastModified());
@@ -529,6 +781,56 @@ public class SearchTemplateLoader {
     }
     if (resolveReferences || !referencesTemplate(ranking)) {
       ranking = applyRankingPatches(ranking, pendingAdds, pendingRemoves, addSatisfiedRemoves);
+      SearchTemplateRankingRescore engine =
+          foldEngineStage(
+              ranking != null && ranking.hasRescore() ? ranking.getRescore() : null, engineLayers);
+      // A section set after a raw rescore already dropped it, so a raw rescore still here was set
+      // above the reference that brought this engine stage, which is nearer and wins. One that
+      // scores no signal compiles to nothing, so a load keeps the raw rescore instead, and the
+      // target's edit cannot fail this template. A write of the template that sets the reference
+      // is rejected.
+      if (engine != null && rawRescore) {
+        if (orEmpty(engine.getSignals()).isEmpty()) {
+          if (writeCheck && referenceLevel == 0) {
+            throw new SearchTemplateException(
+                "Search template ranking.template brings an engine stage that scores no signal,"
+                    + " which cannot replace a raw rescore: "
+                    + rankingReference);
+          }
+          log.warn(
+              "Search template {} keeps its raw rescore: the engine stage {} brings scores no"
+                  + " signal",
+              urn,
+              rankingReference);
+          engine = null;
+        } else {
+          builder.rescore(null);
+        }
+      }
+      // An engine stage with no signal compiles to nothing, so it cannot stand in for a raw one.
+      // When the signals were to come from a reference, a load keeps the raw rescore instead, so
+      // the target's edit cannot fail this template. The write that set it is rejected, and a
+      // parent write is still checked against its children.
+      if (rawReplaced && engine != null && orEmpty(engine.getSignals()).isEmpty()) {
+        if (writeCheck || rankingReference == null || replacedRaw == null) {
+          throw new SearchTemplateException(
+              "Search template ranking.rescore that scores no signal cannot replace a raw"
+                  + " rescore");
+        }
+        log.warn(
+            "Search template {} keeps its raw rescore: the engine stage that replaced it, with"
+                + " the one {} brings, scores no signal",
+            urn,
+            rankingReference);
+        builder.rescore(replacedRaw);
+        engine = null;
+      }
+      // A sort level drops the engine stages above it, so an engine stage left beside a sort came
+      // from a reference set below that sort, which is nearer and wins.
+      if (engine != null && sortLevel >= 0) {
+        builder.sort(null);
+      }
+      ranking = withEngineStage(ranking, engine);
     }
     if (ranking != null) {
       boolean resolvedSignals =
@@ -542,8 +844,12 @@ public class SearchTemplateLoader {
         throw new SearchTemplateException("Search template capability is required: rankingFormula");
       }
     }
+    // Resolved once here, so the compilers read plain values as they read inline ones.
+    ranking = SearchTemplateWordLists.resolveRanking(ranking, mergedLists);
+    checkStageSignals(ranking);
     builder.ranking(ranking);
     MergedSearchTemplate merged = builder.build();
+    SearchTemplateWordLists.requireReferenced(mergedLists, SearchTemplateWordLists.bodies(merged));
     SearchTemplateCapabilities.requireContract(merged);
     SearchTemplateCapabilities.requireSemanticApiVersion(merged);
     return merged;
@@ -555,6 +861,11 @@ public class SearchTemplateLoader {
       return List.of();
     }
     return List.copyOf(declared);
+  }
+
+  private static boolean namesField(@Nullable String knn) {
+    JsonNode node = SearchTemplateGates.readKnn(knn);
+    return node != null && node.path("field").isTextual() && !node.path("field").asText().isBlank();
   }
 
   private static void overlay(
@@ -712,7 +1023,38 @@ public class SearchTemplateLoader {
         || ranking.hasSignals()
         || ranking.hasAdd()
         || ranking.hasRemove()
-        || ranking.hasFormula();
+        || ranking.hasFormula()
+        || ranking.hasRescore();
+  }
+
+  /** True when the section sets an engine-stage value, so it replaces an inherited raw rescore. */
+  private static boolean setsEngineStage(@Nullable SearchTemplateRanking ranking) {
+    return ranking != null && ranking.hasRescore() && !emptyRescore(ranking.getRescore());
+  }
+
+  private static boolean hasRescoreField(@Nonnull SearchTemplateRankingRescore rescore) {
+    return rescore.hasWindow()
+        || rescore.hasWindowSizer()
+        || rescore.hasSignals()
+        || rescore.hasAdd()
+        || rescore.hasRemove()
+        || rescore.hasFormula()
+        || rescore.hasTailWeight();
+  }
+
+  /** True when the engine stage sets no value. */
+  public static boolean emptyRescore(@Nullable SearchTemplateRankingRescore rescore) {
+    if (rescore == null) {
+      return true;
+    }
+    boolean window = !rescore.hasWindow() || rescore.getWindow() == null;
+    boolean sizer = !rescore.hasWindowSizer() || blank(rescore.getWindowSizer());
+    boolean signals = orEmpty(rescore.getSignals()).isEmpty();
+    boolean add = orEmpty(rescore.getAdd()).isEmpty();
+    boolean remove = orEmpty(rescore.getRemove()).isEmpty();
+    boolean formula = !rescore.hasFormula() || blank(rescore.getFormula());
+    boolean tailWeight = !rescore.hasTailWeight() || rescore.getTailWeight() == null;
+    return window && sizer && signals && add && remove && formula && tailWeight;
   }
 
   public static boolean emptyRanking(@Nullable SearchTemplateRanking ranking) {
@@ -733,6 +1075,7 @@ public class SearchTemplateLoader {
     boolean remove =
         !ranking.hasRemove() || ranking.getRemove() == null || ranking.getRemove().isEmpty();
     boolean formula = !ranking.hasFormula() || blank(ranking.getFormula());
+    boolean rescore = !ranking.hasRescore() || emptyRescore(ranking.getRescore());
     return preset
         && window
         && sizer
@@ -741,7 +1084,8 @@ public class SearchTemplateLoader {
         && signals
         && add
         && remove
-        && formula;
+        && formula
+        && rescore;
   }
 
   @Nullable
@@ -760,7 +1104,7 @@ public class SearchTemplateLoader {
       addSatisfiedRemoves.clear();
     }
     // A ranking is a reference or it is inline. Setting one drops the inherited other.
-    // A non-empty signal list leaves preset unset.
+    // A non-empty signal list leaves preset unset. ranking.rescore is merged by foldEngineStage.
     boolean overlayReference = referencesTemplate(overlay);
     boolean overlayInline = inlineRanking(overlay);
     boolean overlaySignals =
@@ -813,13 +1157,26 @@ public class SearchTemplateLoader {
           && !base.getSignals().isEmpty()) {
         merged.setSignals(new RankingSignalArray(base.getSignals()));
       }
-      // Patches beside a reference apply to that target. Clearing the reference drops them.
+      // Patches beside a reference apply to that target. Clearing the reference, or going inline,
+      // which drops it, drops them.
       SearchTemplateRanking patchBase = base;
-      if (clearsTemplate(overlay) && referencesTemplate(base)) {
+      if ((clearsTemplate(overlay) || overlayInline) && referencesTemplate(base)) {
         patchBase = new SearchTemplateRanking();
         addSatisfiedRemoves.clear();
       }
-      mergeSignalPatches(merged, patchBase, overlay, addSatisfiedRemoves);
+      SignalPatches patches =
+          mergeSignalPatches(
+              rankingAdds(patchBase),
+              rankingRemoves(patchBase),
+              rankingAdds(overlay),
+              rankingRemoves(overlay),
+              addSatisfiedRemoves);
+      if (!patches.adds().isEmpty()) {
+        merged.setAdd(new RankingSignalArray(patches.adds()));
+      }
+      if (!patches.removes().isEmpty()) {
+        merged.setRemove(new StringArray(patches.removes()));
+      }
     }
     putString(
         merged::setFormula,
@@ -830,14 +1187,170 @@ public class SearchTemplateLoader {
     return emptyRanking(merged) ? null : merged;
   }
 
-  private static void mergeSignalPatches(
-      @Nonnull SearchTemplateRanking merged,
-      @Nonnull SearchTemplateRanking base,
-      @Nonnull SearchTemplateRanking overlay,
+  /**
+   * Engine-stage merge, with the rules of the top-level fields. An overlay that sets no field drops
+   * the inherited engine stage. Patches stay pending until {@link #foldEngineStage} applies them.
+   */
+  @Nullable
+  private static SearchTemplateRankingRescore mergeRescore(
+      @Nullable SearchTemplateRankingRescore base,
+      @Nonnull SearchTemplateRankingRescore overlay,
       @Nonnull Set<String> addSatisfiedRemoves) {
-    List<RankingSignal> adds = new ArrayList<>(rankingAdds(base));
-    List<String> removes = new ArrayList<>(rankingRemoves(base));
-    for (String name : rankingRemoves(overlay)) {
+    if (!hasRescoreField(overlay)) {
+      addSatisfiedRemoves.clear();
+      return null;
+    }
+    if (base == null || emptyRescore(base)) {
+      base = new SearchTemplateRankingRescore();
+      addSatisfiedRemoves.clear();
+    }
+    SearchTemplateRankingRescore merged = new SearchTemplateRankingRescore();
+    if (overlay.hasWindow()) {
+      if (overlay.getWindow() != null) {
+        merged.setWindow(overlay.getWindow());
+      }
+    } else if (base.hasWindow() && base.getWindow() != null) {
+      merged.setWindow(base.getWindow());
+    }
+    putString(
+        merged::setWindowSizer,
+        overlay.hasWindowSizer(),
+        overlay.getWindowSizer(),
+        base.hasWindowSizer(),
+        base.getWindowSizer());
+    List<RankingSignal> overlaySignals = orEmpty(overlay.getSignals());
+    if (!overlaySignals.isEmpty()) {
+      merged.setSignals(new RankingSignalArray(overlaySignals));
+      addSatisfiedRemoves.clear();
+    } else {
+      List<RankingSignal> baseSignals = orEmpty(base.getSignals());
+      if (!overlay.hasSignals() && !baseSignals.isEmpty()) {
+        merged.setSignals(new RankingSignalArray(baseSignals));
+      }
+      SignalPatches patches =
+          mergeSignalPatches(
+              orEmpty(base.getAdd()),
+              orEmpty(base.getRemove()),
+              orEmpty(overlay.getAdd()),
+              orEmpty(overlay.getRemove()),
+              addSatisfiedRemoves);
+      if (!patches.adds().isEmpty()) {
+        merged.setAdd(new RankingSignalArray(patches.adds()));
+      }
+      if (!patches.removes().isEmpty()) {
+        merged.setRemove(new StringArray(patches.removes()));
+      }
+    }
+    putString(
+        merged::setFormula,
+        overlay.hasFormula(),
+        overlay.getFormula(),
+        base.hasFormula(),
+        base.getFormula());
+    if (overlay.hasTailWeight()) {
+      if (overlay.getTailWeight() != null) {
+        merged.setTailWeight(overlay.getTailWeight());
+      }
+    } else if (base.hasTailWeight() && base.getTailWeight() != null) {
+      merged.setTailWeight(base.getTailWeight());
+    }
+    return emptyRescore(merged) ? null : merged;
+  }
+
+  /**
+   * Merges the {@code ranking.rescore} sections onto the inherited engine stage, the referenced one
+   * when the ranking is a reference, then applies their patches.
+   *
+   * <p>{@code rankingRescore} is required by each template that set a value in a section since the
+   * last drop, read from the capabilities in effect at that template: a child that replaces {@code
+   * capabilities} still inherits its parent's engine stage. A referenced engine stage was checked
+   * when its target merged.
+   */
+  @Nullable
+  private static SearchTemplateRankingRescore foldEngineStage(
+      @Nullable SearchTemplateRankingRescore inherited, @Nonnull List<EngineLayer> layers) {
+    Set<String> addSatisfiedRemoves = new LinkedHashSet<>();
+    SearchTemplateRankingRescore merged = emptyRescore(inherited) ? null : inherited;
+    // False while a section since the last drop came from a template without the capability.
+    boolean allowed = true;
+    for (EngineLayer layer : layers) {
+      SearchTemplateRankingRescore overlay = layer.rescore();
+      merged = mergeRescore(merged, overlay, addSatisfiedRemoves);
+      if (merged == null) {
+        allowed = true;
+        continue;
+      }
+      if (!emptyRescore(overlay)
+          && !hasCapability(layer.capabilities(), SearchTemplateCapabilities.RANKING_RESCORE)) {
+        allowed = false;
+      }
+    }
+    if (!allowed) {
+      throw new SearchTemplateException(
+          "Search template capability is required: " + SearchTemplateCapabilities.RANKING_RESCORE);
+    }
+    if (merged == null) {
+      return null;
+    }
+    List<RankingSignal> signals =
+        applySignalPatches(
+            orEmpty(merged.getSignals()),
+            orEmpty(merged.getAdd()),
+            orEmpty(merged.getRemove()),
+            addSatisfiedRemoves);
+    SearchTemplateRankingRescore applied =
+        GenericRecordUtils.copy(merged, SearchTemplateRankingRescore.class);
+    applied.removeSignals();
+    applied.removeAdd();
+    applied.removeRemove();
+    if (!signals.isEmpty()) {
+      applied.setSignals(new RankingSignalArray(signals));
+    }
+    if (applied.hasFormula() && !blank(applied.getFormula())) {
+      checkFormulaNames(applied.getFormula(), signals);
+    }
+    // The weight and product bounds hold with or without a formula.
+    if (!signals.isEmpty()) {
+      SignalRescoreCompiler.checkFormula(
+          applied.hasFormula() && !blank(applied.getFormula()) ? applied.getFormula() : null,
+          signals);
+    }
+    return emptyRescore(applied) ? null : applied;
+  }
+
+  @Nullable
+  private static SearchTemplateRanking withEngineStage(
+      @Nullable SearchTemplateRanking ranking, @Nullable SearchTemplateRankingRescore engine) {
+    if (engine == null && (ranking == null || !ranking.hasRescore())) {
+      return ranking;
+    }
+    SearchTemplateRanking result =
+        ranking == null
+            ? new SearchTemplateRanking()
+            : GenericRecordUtils.copy(ranking, SearchTemplateRanking.class);
+    if (engine == null) {
+      result.removeRescore();
+    } else {
+      result.setRescore(engine);
+    }
+    return emptyRanking(result) ? null : result;
+  }
+
+  @Nonnull
+  private static <T> List<T> orEmpty(@Nullable List<T> values) {
+    return values == null ? List.of() : values;
+  }
+
+  @Nonnull
+  private static SignalPatches mergeSignalPatches(
+      @Nonnull List<RankingSignal> baseAdds,
+      @Nonnull List<String> baseRemoves,
+      @Nonnull List<RankingSignal> overlayAdds,
+      @Nonnull List<String> overlayRemoves,
+      @Nonnull Set<String> addSatisfiedRemoves) {
+    List<RankingSignal> adds = new ArrayList<>(baseAdds);
+    List<String> removes = new ArrayList<>(baseRemoves);
+    for (String name : overlayRemoves) {
       if (name == null || name.isBlank()) {
         throw new SearchTemplateException("Search template ranking remove name is not valid");
       }
@@ -857,7 +1370,7 @@ public class SearchTemplateLoader {
       }
     }
     Set<String> seen = new HashSet<>();
-    for (RankingSignal signal : rankingAdds(overlay)) {
+    for (RankingSignal signal : overlayAdds) {
       String name = signal.getName();
       if (name == null || !seen.add(name)) {
         throw new SearchTemplateException(
@@ -872,12 +1385,7 @@ public class SearchTemplateLoader {
         adds.add(signal);
       }
     }
-    if (!adds.isEmpty()) {
-      merged.setAdd(new RankingSignalArray(adds));
-    }
-    if (!removes.isEmpty()) {
-      merged.setRemove(new StringArray(removes));
-    }
+    return new SignalPatches(adds, removes);
   }
 
   @Nullable
@@ -889,10 +1397,69 @@ public class SearchTemplateLoader {
     if (adds.isEmpty() && removes.isEmpty()) {
       return ranking;
     }
-    List<RankingSignal> signals = new ArrayList<>();
-    if (ranking != null && ranking.hasSignals() && ranking.getSignals() != null) {
-      signals.addAll(ranking.getSignals());
+    List<RankingSignal> signals =
+        applySignalPatches(
+            ranking != null && ranking.hasSignals() && ranking.getSignals() != null
+                ? ranking.getSignals()
+                : List.of(),
+            adds,
+            removes,
+            addSatisfiedRemoves);
+    SearchTemplateRanking applied =
+        ranking == null ? new SearchTemplateRanking() : copyRankingScalars(ranking);
+    if (!signals.isEmpty()) {
+      applied.setSignals(new RankingSignalArray(signals));
     }
+    if (applied.hasFormula() && !blank(applied.getFormula())) {
+      checkFormulaNames(applied.getFormula(), signals);
+    }
+    return emptyRanking(applied) ? null : applied;
+  }
+
+  /** The formula names only signals in {@code signals}, the resolved list of its stage. */
+  private static void checkFormulaNames(
+      @Nonnull String formula, @Nonnull List<RankingSignal> signals) {
+    Set<String> names = new LinkedHashSet<>();
+    for (RankingSignal signal : signals) {
+      names.add(signal.getName());
+    }
+    RankingFormulaCheck.check(formula, names);
+  }
+
+  /** The stage rules over each resolved signal list. A referenced target's lists are included. */
+  private static void checkStageSignals(@Nullable SearchTemplateRanking ranking) {
+    if (ranking == null) {
+      return;
+    }
+    if (!orEmpty(ranking.getSignals()).isEmpty()) {
+      RankingSignalRules.checkWindowStageSignals(ranking.getSignals());
+    }
+    if (!orEmpty(ranking.getAdd()).isEmpty()) {
+      RankingSignalRules.checkWindowStageSignals(ranking.getAdd());
+    }
+    SearchTemplateRankingRescore engine = ranking.hasRescore() ? ranking.getRescore() : null;
+    if (engine == null) {
+      return;
+    }
+    if (!orEmpty(engine.getSignals()).isEmpty()) {
+      RankingSignalRules.checkEngineStageSignals(engine.getSignals());
+    }
+    if (!orEmpty(engine.getAdd()).isEmpty()) {
+      RankingSignalRules.checkEngineStageSignals(engine.getAdd());
+    }
+  }
+
+  /**
+   * Removes then adds by signal name. A remove that names no signal is rejected, unless it dropped
+   * an inherited add.
+   */
+  @Nonnull
+  private static List<RankingSignal> applySignalPatches(
+      @Nonnull List<RankingSignal> inherited,
+      @Nonnull List<RankingSignal> adds,
+      @Nonnull List<String> removes,
+      @Nonnull Set<String> addSatisfiedRemoves) {
+    List<RankingSignal> signals = new ArrayList<>(inherited);
     for (String name : removes) {
       boolean removed = false;
       Iterator<RankingSignal> present = signals.iterator();
@@ -915,19 +1482,7 @@ public class SearchTemplateLoader {
         signals.add(signal);
       }
     }
-    SearchTemplateRanking applied =
-        ranking == null ? new SearchTemplateRanking() : copyRankingScalars(ranking);
-    if (!signals.isEmpty()) {
-      applied.setSignals(new RankingSignalArray(signals));
-    }
-    if (applied.hasFormula() && applied.getFormula() != null && !applied.getFormula().isBlank()) {
-      Set<String> names = new LinkedHashSet<>();
-      for (RankingSignal signal : signals) {
-        names.add(signal.getName());
-      }
-      RankingFormulaCheck.check(applied.getFormula(), names);
-    }
-    return emptyRanking(applied) ? null : applied;
+    return signals;
   }
 
   @Nonnull
@@ -951,6 +1506,9 @@ public class SearchTemplateLoader {
     }
     if (ranking.hasFormula() && ranking.getFormula() != null && !ranking.getFormula().isBlank()) {
       copy.setFormula(ranking.getFormula());
+    }
+    if (ranking.hasRescore() && !emptyRescore(ranking.getRescore())) {
+      copy.setRescore(ranking.getRescore());
     }
     return copy;
   }
@@ -1029,7 +1587,8 @@ public class SearchTemplateLoader {
     String target = ranking.getTemplate();
     TemplateCopy copy = resolve(operationContext, retriever, target, overrides);
     MergedSearchTemplate targetMerged =
-        compose(operationContext, retriever, target, copy, overrides, classpathBridge, false);
+        compose(
+            operationContext, retriever, target, copy, overrides, classpathBridge, false, false);
     SearchTemplateRanking resolved = targetMerged.getRanking();
     if (resolved == null
         || (resolved.hasTemplate()
@@ -1160,6 +1719,25 @@ public class SearchTemplateLoader {
         throw new SearchTemplateException(
             "Search template section is not supported: " + name + "." + key);
       }
+    }
+  }
+
+  private static void requireKnownRanking(@Nonnull SearchTemplateRanking ranking) {
+    requireKnownFields(ranking, "ranking");
+    requireKnownSignals(ranking.getSignals(), "ranking.signals");
+    requireKnownSignals(ranking.getAdd(), "ranking.add");
+    if (ranking.hasRescore() && ranking.getRescore() != null) {
+      SearchTemplateRankingRescore rescore = ranking.getRescore();
+      requireKnownFields(rescore, "ranking.rescore");
+      requireKnownSignals(rescore.getSignals(), "ranking.rescore.signals");
+      requireKnownSignals(rescore.getAdd(), "ranking.rescore.add");
+    }
+  }
+
+  private static void requireKnownSignals(
+      @Nullable List<RankingSignal> signals, @Nonnull String name) {
+    for (RankingSignal signal : orEmpty(signals)) {
+      requireKnownFields(signal, name + "." + signal.getName());
     }
   }
 
@@ -1309,7 +1887,8 @@ public class SearchTemplateLoader {
                 new TemplateCopy(held.properties, held.stamp),
                 overrides,
                 held.classpathBridge,
-                true));
+                true,
+                false));
       } catch (SearchTemplateException e) {
         log.warn("Search template {} is invalid and was left out of the cache", key, e);
         rejected.put(key, e);
@@ -1413,6 +1992,15 @@ public class SearchTemplateLoader {
   }
 
   private record ResolvedRanking(@Nullable SearchTemplateRanking ranking, long lastModified) {}
+
+  private record SignalPatches(@Nonnull List<RankingSignal> adds, @Nonnull List<String> removes) {}
+
+  /**
+   * One template's {@code ranking.rescore}, with the capabilities in effect at that template. A
+   * section that sets no field drops the inherited engine stage.
+   */
+  private record EngineLayer(
+      @Nonnull SearchTemplateRankingRescore rescore, @Nullable List<String> capabilities) {}
 
   private record TemplateCopy(@Nonnull SearchTemplateProperties properties, long modifiedAt) {}
 

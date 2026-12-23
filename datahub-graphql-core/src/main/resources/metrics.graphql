@@ -187,7 +187,8 @@ type Metric implements EntityWithRelationships & Entity {
   """
   Applications associated with this Metric.
   """
-  applications: EntityRelationshipsResult @noAspects
+  applications: [ApplicationAssociation!]
+    @aspectMapping(aspects: ["applications"])
 
   """
   Privileges given to a user relevant to this entity.
@@ -209,6 +210,12 @@ type Metric implements EntityWithRelationships & Entity {
   Edges extending from this entity grouped by direction in the lineage graph.
   """
   lineage(input: LineageInput!): EntityLineageResult @noAspects
+
+  """
+  Get context documents related to this entity
+  """
+  relatedDocuments(input: RelatedDocumentsInput!): RelatedDocumentsResult
+    @noAspects
 }
 
 """
@@ -341,7 +348,8 @@ type SemanticModel implements EntityWithRelationships & Entity {
   """
   Applications associated with this SemanticModel.
   """
-  applications: EntityRelationshipsResult @noAspects
+  applications: [ApplicationAssociation!]
+    @aspectMapping(aspects: ["applications"])
 
   """
   Privileges given to a user relevant to this entity.
@@ -363,6 +371,12 @@ type SemanticModel implements EntityWithRelationships & Entity {
   Edges extending from this entity grouped by direction in the lineage graph.
   """
   lineage(input: LineageInput!): EntityLineageResult @noAspects
+
+  """
+  Get context documents related to this entity
+  """
+  relatedDocuments(input: RelatedDocumentsInput!): RelatedDocumentsResult
+    @noAspects
 }
 
 """
@@ -531,7 +545,7 @@ enum Dialect {
 }
 
 """
-AI/LLM context attached to a Metric, SemanticModel, SchemaFieldEntity, or
+AI/LLM context attached to a Dataset, Metric, SemanticModel, SchemaFieldEntity, or
 SemanticModelRelationship to improve natural-language understanding and query generation.
 """
 type AiContext {
@@ -539,6 +553,11 @@ type AiContext {
   instructions: String
   examples: [String!]
   customInstructions: String
+  """
+  Who stated this context and when, for example a data contract. Null for context
+  written without attribution.
+  """
+  attribution: MetadataAttribution
 }
 
 extend type Dataset {
@@ -548,6 +567,11 @@ extend type Dataset {
   """
   semanticModelProperties: SemanticModelProperties
     @aspectMapping(aspects: ["semanticModelProperties"])
+
+  """
+  AI-specific context for improved disambiguation, retrieval, and generation.
+  """
+  aiContext: AiContext @aspectMapping(aspects: ["aiContext"])
 }
 
 extend type SchemaFieldEntity {

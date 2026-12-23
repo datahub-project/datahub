@@ -1,0 +1,143 @@
+[
+  {
+    "entityType": "domain",
+    "entityUrn": "urn:li:domain:pw-data-product-domain",
+    "changeType": "UPSERT",
+    "aspectName": "domainProperties",
+    "aspect": {
+      "json": {
+        "name": "PW Data Product Domain",
+        "description": "Domain that owns the data products created by the data product lifecycle spec"
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hive,pw_data_product_dataset,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+      "json": {
+        "customProperties": {},
+        "name": "pw_data_product_dataset",
+        "description": "Dataset the data product lifecycle spec attaches to a data product",
+        "tags": []
+      }
+    }
+  },
+  {
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hive,pw_data_product_dataset,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "domains",
+    "aspect": {
+      "json": {
+        "domains": ["urn:li:domain:pw-data-product-domain"]
+      }
+    }
+  },
+  {
+    "entityType": "semanticModel",
+    "entityUrn": "urn:li:semanticModel:(urn:li:dataPlatform:snowflake,pw_data_product.analytics,pw_data_product_model)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+      "json": {
+        "platform": "urn:li:dataPlatform:snowflake"
+      }
+    }
+  },
+  {
+    "entityType": "semanticModel",
+    "entityUrn": "urn:li:semanticModel:(urn:li:dataPlatform:snowflake,pw_data_product.analytics,pw_data_product_model)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+      "json": {
+        "removed": false
+      }
+    }
+  },
+  {
+    "entityType": "semanticModel",
+    "entityUrn": "urn:li:semanticModel:(urn:li:dataPlatform:snowflake,pw_data_product.analytics,pw_data_product_model)",
+    "changeType": "UPSERT",
+    "aspectName": "semanticModelInfo",
+    "aspect": {
+      "json": {
+        "name": "pw_data_product_model",
+        "description": "Semantic model the data product lifecycle spec attaches to a data product"
+      }
+    }
+  },
+  {
+    "entityType": "metric",
+    "entityUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,pw_data_product.analytics,pw_data_product_metric)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+      "json": {
+        "platform": "urn:li:dataPlatform:snowflake"
+      }
+    }
+  },
+  {
+    "entityType": "metric",
+    "entityUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,pw_data_product.analytics,pw_data_product_metric)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+      "json": {
+        "removed": false
+      }
+    }
+  },
+  {
+    "entityType": "metric",
+    "entityUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,pw_data_product.analytics,pw_data_product_metric)",
+    "changeType": "UPSERT",
+    "aspectName": "metricInfo",
+    "aspect": {
+      "json": {
+        "name": "pw_data_product_metric",
+        "description": "Metric the data product lifecycle spec attaches to a data product",
+        "semanticModel": "urn:li:semanticModel:(urn:li:dataPlatform:snowflake,pw_data_product.analytics,pw_data_product_model)"
+      }
+    }
+  },
+  {
+    "entityType": "metric",
+    "entityUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,pw_data_product.analytics,pw_data_product_modal_metric)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+      "json": {
+        "platform": "urn:li:dataPlatform:snowflake"
+      }
+    }
+  },
+  {
+    "entityType": "metric",
+    "entityUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,pw_data_product.analytics,pw_data_product_modal_metric)",
+    "changeType": "UPSERT",
+    "aspectName": "status",
+    "aspect": {
+      "json": {
+        "removed": false
+      }
+    }
+  },
+  {
+    "entityType": "metric",
+    "entityUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,pw_data_product.analytics,pw_data_product_modal_metric)",
+    "changeType": "UPSERT",
+    "aspectName": "metricInfo",
+    "aspect": {
+      "json": {
+        "name": "pw_data_product_modal_metric",
+        "description": "Metric the data product lifecycle spec adds through the Add Assets modal",
+        "semanticModel": "urn:li:semanticModel:(urn:li:dataPlatform:snowflake,pw_data_product.analytics,pw_data_product_model)"
+      }
+    }
+  }
+]
