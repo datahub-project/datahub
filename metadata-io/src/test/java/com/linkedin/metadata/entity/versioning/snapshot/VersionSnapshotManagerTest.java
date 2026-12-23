@@ -1,6 +1,8 @@
 package com.linkedin.metadata.entity.versioning.snapshot;
 
 import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
@@ -30,6 +32,7 @@ import com.datahub.authentication.Authentication;
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.Status;
+import com.linkedin.common.UrnArray;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.VersionTag;
 import com.linkedin.common.urn.Urn;
@@ -444,12 +447,6 @@ public class VersionSnapshotManagerTest {
             .findFirst()
             .orElseThrow();
     return new VersionProperties(write.getRecordTemplate().data()).getSortId();
-  }
-
-  private void softDelete(Urn urn) {
-    stored
-        .computeIfAbsent(urn, k -> new HashMap<>())
-        .put(STATUS_ASPECT_NAME, new Aspect(new Status().setRemoved(true).data()));
   }
 
   // ---- create: labels ----
