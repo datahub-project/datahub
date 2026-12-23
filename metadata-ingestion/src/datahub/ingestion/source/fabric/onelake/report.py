@@ -58,7 +58,6 @@ class FabricOneLakeSourceReport(SQLSourceReport):
         default_factory=LossyList
     )
     notebook_code_unparseable: LossyList[str] = field(default_factory=LossyList)
-    entities_profiled: int = 0
     # Spark write executions whose target is not a mapped OneLake table
     # (catalog writes such as saveAsTable or MERGE INTO, or Files/ and external
     # paths), and the notebooks they came from. These get no job or lineage.

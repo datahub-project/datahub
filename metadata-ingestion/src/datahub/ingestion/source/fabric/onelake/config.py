@@ -116,8 +116,10 @@ class NotebookExecutionConfig(ConfigModel):
         default=False,
         description=(
             "Narrow Spark-plan lineage using the notebook source. Each write "
-            "keeps only the tables its dataframe actually uses, and a write that "
-            "exists only in a commented-out cell is dropped. The plans still "
+            "the Python code shows keeps only the tables its dataframe actually "
+            "uses; reads in commented-out code do not count. Outputs the code "
+            "does not show, or whose dataframe comes from `spark.sql` or a "
+            "helper's return value, keep their plan lineage. The plans still "
             "supply the resolved OneLake path. Off by default, so plan lineage "
             "is emitted unchanged. Requires `enabled=True`."
         ),

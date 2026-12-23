@@ -472,3 +472,61 @@ users.write.format("delta").save("Tables/gold/dim_user")
     assert lineage[CodeTable(table="dim_user", schema="gold")] == {
         CodeTable(table="orders", schema="silver")
     }
+
+
+@pytest.mark.parametrize(
+    "orders_read",
+    [
+        'spark.table("silver.orders")',
+        'DeltaTable.forName(spark, "silver.orders").toDF()',
+    ],
+)
+def test_catalog_and_delta_reads_are_sources(orders_read: str) -> None:
+    lineage = extract_notebook_code_lineage(
+        f"""
+orders = {orders_read}
+customers = spark.read.table("silver.customers")
+orders.join(customers, "id").write.saveAsTable("gold.dim_user")
+"""
+    )
+    assert lineage is not None
+    assert lineage[CodeTable(table="dim_user", schema="gold")] == {
+        CodeTable(table="orders", schema="silver"),
+        CodeTable(table="customers", schema="silver"),
+    }
+
+
+@pytest.mark.parametrize(
+    "orders_frame",
+    [
+        'orders = spark.sql("SELECT * FROM silver.orders")',
+        "orders = load_orders()",
+    ],
+)
+def test_write_using_an_untraced_frame_keeps_plan_sources(orders_frame: str) -> None:
+    # Narrowing to the reads the parser can see would drop orders, which the
+    # write does use. No code sources makes the reconciler keep the plan's.
+    lineage = extract_notebook_code_lineage(
+        f"""
+{orders_frame}
+customers = spark.read.table("silver.customers")
+users = customers.join(orders, "id")
+users.write.saveAsTable("gold.dim_user")
+"""
+    )
+    assert lineage is not None
+    assert lineage[CodeTable(table="dim_user", schema="gold")] == set()
+
+
+def test_function_calls_in_expressions_do_not_block_narrowing() -> None:
+    lineage = extract_notebook_code_lineage(
+        """
+orders = spark.read.table("silver.orders")
+products = spark.read.table("silver.products")
+orders.filter(col("id") > lit(0)).write.saveAsTable("gold.dim_user")
+"""
+    )
+    assert lineage is not None
+    assert lineage[CodeTable(table="dim_user", schema="gold")] == {
+        CodeTable(table="orders", schema="silver")
+    }

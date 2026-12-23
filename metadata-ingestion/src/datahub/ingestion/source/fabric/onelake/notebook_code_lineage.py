@@ -1,17 +1,7 @@
-"""Narrow Spark-plan lineage using the notebook source.
-
-A Spark plan credits every table read earlier in the run to the next write.
-Notebooks often load many tables up front and then write a result that uses
-only some of them, so the plan reports sources that do not feed that output.
-
-The source text names those tables even when the path is built at run time
-(``f"{source}orders"``), and it shows which dataframe each write actually uses.
-Commented-out cells are not real reads or writes. This module recovers that
-per-target source set. The caller keeps an edge only when the executed plans
-also saw the same source and target, so the resolved OneLake path still comes
-from the run. Outputs the source text does not account for keep their plan
-lineage.
-"""
+# A Spark plan credits every table read earlier in the run to the next write,
+# so a notebook that loads many tables up front reports sources its output
+# does not use. The source text shows which dataframe each write uses; the
+# caller keeps a narrowed edge only when the executed plans saw it too.
 
 import ast
 import logging
@@ -25,6 +15,21 @@ from datahub.ingestion.source.fabric.onelake.notebook_spark_lineage import (
 logger = logging.getLogger(__name__)
 
 _WRITE_METHODS = frozenset({"save", "saveAsTable", "insertInto"})
+_DELTA_READS = frozenset({"forName", "forPath"})
+# Methods whose arguments are dataframes feeding the result.
+_COMBINE_METHODS = frozenset(
+    {
+        "join",
+        "crossJoin",
+        "union",
+        "unionAll",
+        "unionByName",
+        "intersect",
+        "intersectAll",
+        "subtract",
+        "exceptAll",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -67,9 +72,7 @@ def extract_notebook_code_lineage(
             )
             return None
 
-    extractor = _Extractor()
-    extractor.walk(tree.body)
-    return extractor.lineage
+    return _Extractor().extract(tree.body)
 
 
 def reconcile_spark_lineage(
@@ -261,6 +264,18 @@ def _root_name(expr: Optional[ast.AST]) -> Optional[str]:
     return None
 
 
+def _chain_base(expr: ast.AST) -> ast.AST:
+    """Innermost node of an attribute / call / subscript chain."""
+    current = expr
+    while True:
+        if isinstance(current, (ast.Attribute, ast.Subscript)):
+            current = current.value
+        elif isinstance(current, ast.Call) and isinstance(current.func, ast.Attribute):
+            current = current.func.value
+        else:
+            return current
+
+
 def _write_receiver(expr: ast.AST) -> Optional[ast.expr]:
     """Dataframe expression under a ``.write`` attribute."""
     current: ast.AST = expr
@@ -276,7 +291,19 @@ def _write_receiver(expr: ast.AST) -> Optional[ast.expr]:
 
 def _read_table(call: ast.Call, env: Dict[str, str]) -> Optional[CodeTable]:
     func = call.func
-    if not isinstance(func, ast.Attribute) or func.attr not in {
+    if not isinstance(func, ast.Attribute):
+        return None
+    if func.attr in _DELTA_READS:
+        # DeltaTable.forName(spark, "lh.orders") / DeltaTable.forPath(spark, path)
+        if len(call.args) < 2:
+            return None
+        return _code_table_from_expr(call.args[1], env)
+    if func.attr == "table" and isinstance(func.value, ast.Name):
+        # spark.table("orders")
+        if not call.args:
+            return None
+        return _code_table_from_expr(call.args[0], env)
+    if func.attr not in {
         "load",
         "table",
         "csv",
@@ -311,9 +338,20 @@ class _Extractor:
         self.lineage: Dict[CodeTable, Set[CodeTable]] = {}
         self._frames: Dict[str, Set[CodeTable]] = {}
         self._produced: Dict[str, Set[CodeTable]] = {}
+        # Names whose dataframe lineage is not fully visible (spark.sql, a
+        # helper's return value). A write that uses one keeps its plan sources.
+        self._opaque: Set[str] = set()
+        self._opaque_targets: Set[CodeTable] = set()
         self._strings: Dict[str, str] = {}
         # function name -> (dataframe param, path param, dataframe index, path index)
         self._writers: Dict[str, Tuple[str, str, int, int]] = {}
+
+    def extract(self, stmts: List[ast.stmt]) -> Dict[CodeTable, Set[CodeTable]]:
+        self.walk(stmts)
+        for target in self._opaque_targets:
+            # No sources tells the reconciler to keep the plan's.
+            self.lineage[target] = set()
+        return self.lineage
 
     def walk(self, stmts: List[ast.stmt]) -> None:
         for stmt in stmts:
@@ -369,6 +407,10 @@ class _Extractor:
             self._strings[name] = tail
         else:
             self._strings.pop(name, None)
+        if self._is_opaque(value):
+            self._opaque.add(name)
+        else:
+            self._opaque.discard(name)
         if reads or produced or _rooted_in_frame(value, self._frames):
             self._frames[name] = reads
             self._produced[name] = produced
@@ -433,9 +475,38 @@ class _Extractor:
             source for source in reads | produced if not _same_table(source, target)
         }
         self.lineage.setdefault(target, set()).update(sources)
+        if self._is_opaque(df_expr):
+            self._opaque_targets.add(target)
         root = _root_name(df_expr)
         if root is not None:
             self._produced.setdefault(root, set()).add(target)
+
+    def _is_opaque(self, expr: ast.AST) -> bool:
+        """Whether part of the dataframe behind ``expr`` comes from a source
+        the parser cannot see, so its reads would be incomplete."""
+        base = _chain_base(expr)
+        if isinstance(base, ast.Call) and isinstance(base.func, ast.Name):
+            # load_orders().filter(...): a helper's dataframe has unknown reads.
+            return True
+        for node in ast.walk(expr):
+            if isinstance(node, ast.Name) and node.id in self._opaque:
+                return True
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if not isinstance(func, ast.Attribute):
+                continue
+            if func.attr == "sql":
+                return True
+            if func.attr in _COMBINE_METHODS:
+                for arg in node.args:
+                    root = _root_name(arg)
+                    if isinstance(arg, (ast.Name, ast.Attribute, ast.Call)) and (
+                        root is None or root not in self._frames
+                    ):
+                        if not self._collect(arg)[0]:
+                            return True
+        return False
 
     def _collect(self, expr: ast.AST) -> Tuple[Set[CodeTable], Set[CodeTable]]:
         reads: Set[CodeTable] = set()
