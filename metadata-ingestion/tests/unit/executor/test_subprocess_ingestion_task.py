@@ -496,41 +496,6 @@ class TestSubProcessIngestionTaskExecution:
             ingestion_task._monitor_subprocess.assert_called_once()  # type: ignore[attr-defined]
             ingestion_task._handle_subprocess_completion.assert_called_once()  # type: ignore[attr-defined]
 
-    async def test_execute_reports_the_subprocess_pid_and_survives_a_failing_callback(
-        self,
-        ingestion_task: SubProcessIngestionTask,
-        sample_args: dict[str, str],
-        mock_execution_context: Mock,
-    ) -> None:
-        mock_process = AsyncMock()
-        mock_process.returncode = 0
-        mock_process.pid = 4242
-        callback = Mock(side_effect=RuntimeError("boom"))
-        mock_execution_context.request.subprocess_started_callback = callback
-
-        with (
-            patch.multiple(
-                ingestion_task,
-                _setup_directories=Mock(
-                    return_value=("/tmp/exec", "/tmp/logs", "/tmp/report.json")
-                ),
-                _prepare_subprocess_environment=Mock(return_value={}),
-                _create_subprocess=AsyncMock(return_value=mock_process),
-                _monitor_subprocess=AsyncMock(),
-                _handle_subprocess_completion=Mock(),
-            ),
-            patch(_RESOLVE_RECIPE) as mock_resolve,
-            patch(_GET_PLUGIN) as mock_get_plugin,
-            patch("builtins.open", mock_open()),
-        ):
-            mock_resolve.return_value = ({"source": {"type": "demo-data"}}, {})
-            mock_get_plugin.return_value = "demo-data"
-
-            await ingestion_task.execute(sample_args, mock_execution_context)
-
-            callback.assert_called_once_with(4242)
-            ingestion_task._monitor_subprocess.assert_called_once()  # type: ignore[attr-defined]
-
     async def test_execute_publishes_artifact_dir_on_context(
         self,
         ingestion_task: SubProcessIngestionTask,
@@ -582,7 +547,10 @@ class TestSubProcessIngestionTaskExecution:
         the artifact directory were published anyway, a consumer that uploads artifacts
         would ship a zero-byte log for every venv or dependency-resolution failure, and
         those are common. The useful error text is in the result report instead.
+        There is no pid to report either.
         """
+        callback = Mock()
+        mock_execution_context.request.subprocess_started_callback = callback
         with (
             patch.multiple(
                 ingestion_task,
@@ -608,6 +576,7 @@ class TestSubProcessIngestionTaskExecution:
             await ingestion_task.execute(sample_args, mock_execution_context)
 
         mock_execution_context.set_artifact_dir.assert_not_called()
+        callback.assert_not_called()
 
     async def test_execute_handles_task_error_from_recipe_resolution(
         self,
@@ -1667,6 +1636,84 @@ class TestMonitorSubprocessCancellation:
         # would abandon the datahub grandchild it spawned.
         assert killpg.call_args_list == [call(4321, signal.SIGTERM)]
         proc.terminate.assert_not_called()
+
+    async def test_the_pid_is_reported_before_monitoring_and_a_failing_callback_is_ignored(
+        self,
+        ingestion_task: SubProcessIngestionTask,
+        mock_execution_context: Mock,
+        tmp_path: Path,
+        killpg: Mock,
+    ) -> None:
+        proc = self._process(wait_hangs=False)
+        calls = []
+
+        def callback(pid: int) -> None:
+            calls.append((pid, proc.stdout.readuntil.called, proc.wait.called))
+            raise RuntimeError("boom")
+
+        mock_execution_context.request.subprocess_started_callback = callback
+        log_file = (tmp_path / "ingestion-logs.log").open("w")
+
+        try:
+            monitor = asyncio.ensure_future(
+                ingestion_task._monitor_subprocess(
+                    proc,
+                    "exec-pid",
+                    mock_execution_context,
+                    LogHolder(max_log_lines=10),
+                    log_file,
+                )
+            )
+            # Let the monitoring tasks run: the callback's error must not stop them.
+            for _ in range(3):
+                await asyncio.sleep(0)
+            assert proc.stdout.readuntil.called
+            monitor.cancel()
+
+            with pytest.raises(asyncio.CancelledError):
+                await monitor
+        finally:
+            log_file.close()
+
+        # Called once, with the pid, before any monitoring task had run.
+        assert calls == [(4321, False, False)]
+
+    async def test_a_callback_raising_cancelled_error_still_stops_the_subprocess(
+        self,
+        ingestion_task: SubProcessIngestionTask,
+        mock_execution_context: Mock,
+        tmp_path: Path,
+        killpg: Mock,
+    ) -> None:
+        """CancelledError is not an Exception, so it gets past the callback's own
+        guard. The monitor must still stop the subprocess and close the log, as for
+        any other cancellation; execute() then cleans up (see
+        test_execute_cancellation_propagates_cancelled_error)."""
+        proc = self._process(wait_hangs=False)
+        mock_execution_context.request.subprocess_started_callback = Mock(
+            side_effect=asyncio.CancelledError()
+        )
+        log_file = (tmp_path / "ingestion-logs.log").open("w")
+
+        try:
+            with pytest.raises(asyncio.CancelledError):
+                # The timeout turns a monitor that never stops into a failure,
+                # not a hung test.
+                await asyncio.wait_for(
+                    ingestion_task._monitor_subprocess(
+                        proc,
+                        "exec-cancelled-callback",
+                        mock_execution_context,
+                        LogHolder(max_log_lines=10),
+                        log_file,
+                    ),
+                    timeout=5,
+                )
+            assert log_file.closed
+        finally:
+            log_file.close()
+
+        assert killpg.call_args_list == [call(4321, signal.SIGTERM)]
 
     async def test_a_monitoring_failure_is_wrapped_not_swallowed(
         self,
