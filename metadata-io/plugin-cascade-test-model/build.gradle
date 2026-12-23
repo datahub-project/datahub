@@ -1,0 +1,50 @@
+// A plugin jar used only by metadata-io tests. It is built like a customer plugin: DataHub
+// classes are compileOnly, so at runtime they come from the host's classloader. The deployed
+// zip contents are loaded through PluginEntityRegistryLoader; the classes are never put on the
+// metadata-io test classpath.
+plugins {
+  id 'java-library'
+  id 'pegasus'
+}
+
+project.version = '0.0.0-dev'
+
+dependencies {
+  implementation spec.product.pegasus.data
+  dataModel project(':metadata-models')
+
+  compileOnly project(':li-utils')
+  compileOnly project(':entity-registry')
+  compileOnly project(':metadata-models')
+  compileOnly project(':metadata-utils')
+  compileOnly project(':metadata-io:metadata-io-api')
+}
+
+pegasus.main.generationModes = [PegasusGenerationMode.PEGASUS, PegasusGenerationMode.AVRO]
+mainAvroSchemaJar.dependsOn generateAvroSchema
+
+def deployBaseDir = layout.buildDirectory.dir("plugins/models")
+
+// One plugin registry per directory under registry/. Each gets its own copy of the jars, the
+// way a customer would ship two separate plugin zips.
+def registries = ['cascade': 'cascade-test-model', 'core-only': 'cascade-core-only-model']
+
+task modelDeploy {
+  dependsOn assemble
+}
+
+registries.each { dirName, registryId ->
+  def deployTask = tasks.register("modelDeploy-${dirName}", Sync) {
+    dependsOn assemble
+    from(layout.buildDirectory.dir("libs")) {
+      include "*.jar"
+      exclude "*-test-data-template-*.jar"
+      into "libs"
+    }
+    from(layout.projectDirectory.dir("registry/${dirName}")) {
+      include "*.yml", "*.yaml"
+    }
+    into deployBaseDir.map { it.dir("${registryId}/${project.version}") }
+  }
+  modelDeploy.dependsOn deployTask
+}
