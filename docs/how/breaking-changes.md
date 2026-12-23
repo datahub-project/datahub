@@ -434,6 +434,20 @@ soft-deletes the old `@{...}` SQLMesh datasets. The warehouse-platform entries c
 stay; delete them if you want them gone. Anything added by hand to the old datasets (docs, owners, tags)
 has to be added to the new ones.
 
+### SQLMesh: environment names with special characters link to the right tables
+
+**Affected:** SQLMesh ingestion of an environment whose name has characters other than letters, digits
+and `_`, such as `dev-1` or `feature/x`.
+
+**Before:** models linked to tables named with the environment as written, such as
+`my_schema__dev-1.events`. SQLMesh replaces these characters with `_`, so it creates no such tables.
+
+**Now:** models link to the views SQLMesh creates, such as `my_schema__dev_1.events`.
+
+**What to do:** nothing for new runs. Warehouse datasets that earlier runs created under the old names
+stay in DataHub, with lineage from the SQLMesh models. Stale-metadata removal doesn't remove them; delete
+them with `datahub delete --urn "<dataset urn>"` if you want them gone.
+
 ### PATCH on aspects without a patch template ([#21463](https://github.com/datahub-project/datahub/pull/21463))
 
 Aspects without a built-in patch template now accept JSON Patch (RFC 6902) operations, where a
