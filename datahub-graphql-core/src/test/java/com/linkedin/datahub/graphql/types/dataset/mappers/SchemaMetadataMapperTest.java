@@ -68,6 +68,8 @@ public class SchemaMetadataMapperTest {
     assertEquals(fields.get(VISITS).getName(), "visits");
     assertNull(fields.get(TOTALS).getParentFieldPath());
     assertEquals(fields.get(TOTALS).getDepth(), 0);
+    assertEquals(fields.get(TOTALS).getChildFieldPaths(), java.util.List.of(VISITS));
+    assertEquals(fields.get(VISITS).getChildFieldPaths(), java.util.List.of());
   }
 
   @Test
@@ -94,5 +96,6 @@ public class SchemaMetadataMapperTest {
     assertNull(result.getParentFieldPath());
     assertNull(result.getDepth());
     assertNull(result.getName());
+    assertNull(result.getChildFieldPaths());
   }
 }

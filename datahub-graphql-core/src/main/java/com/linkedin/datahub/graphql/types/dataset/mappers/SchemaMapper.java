@@ -62,7 +62,11 @@ public class SchemaMapper {
             .map(
                 field ->
                     SchemaFieldMapper.INSTANCE.apply(
-                        context, field, entityUrn, hierarchy.entries().get(field.getFieldPath())))
+                        context,
+                        field,
+                        entityUrn,
+                        hierarchy.entries().get(field.getFieldPath()),
+                        hierarchy.childFieldPaths(field.getFieldPath())))
             .collect(Collectors.toList()));
     result.setTopLevelFieldCount(hierarchy.topLevelFieldCount());
     result.setPlatformSchema(PlatformSchemaMapper.map(context, input.getPlatformSchema()));

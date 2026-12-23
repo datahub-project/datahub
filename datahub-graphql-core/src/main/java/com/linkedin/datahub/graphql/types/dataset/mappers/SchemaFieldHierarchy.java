@@ -35,8 +35,19 @@ public final class SchemaFieldHierarchy {
    * @param entries keyed by field path
    * @param topLevelFieldCount top-level fields of the value schema, or of the key schema when there
    *     is no value schema (as the schema table shows by default)
+   * @param children direct children's field paths in schema order, keyed by parent field path
    */
-  public record Result(@Nonnull Map<String, Entry> entries, int topLevelFieldCount) {}
+  public record Result(
+      @Nonnull Map<String, Entry> entries,
+      int topLevelFieldCount,
+      @Nonnull Map<String, List<String>> children) {
+
+    /** Direct children of the field, in schema order; empty for a leaf. */
+    @Nonnull
+    public List<String> childFieldPaths(@Nonnull String fieldPath) {
+      return children.getOrDefault(fieldPath, List.of());
+    }
+  }
 
   private SchemaFieldHierarchy() {}
 
@@ -49,6 +60,7 @@ public final class SchemaFieldHierarchy {
     final boolean hasValueSchema =
         fieldPaths.stream().anyMatch(path -> !path.contains(KEY_SCHEMA_PREFIX));
     final Map<String, Entry> entries = new HashMap<>();
+    final Map<String, List<String>> children = new HashMap<>();
     int topLevelFieldCount = 0;
     for (String path : fieldPaths) {
       if (entries.containsKey(path)) {
@@ -63,12 +75,15 @@ public final class SchemaFieldHierarchy {
               ? new Entry(null, 0, name)
               : new Entry(parentPath, parent.depth() + 1, name);
       entries.put(path, entry);
+      if (parent != null) {
+        children.computeIfAbsent(parentPath, k -> new ArrayList<>()).add(path);
+      }
       final boolean shown = path.contains(KEY_SCHEMA_PREFIX) != hasValueSchema;
       if (entry.parentFieldPath() == null && shown) {
         topLevelFieldCount++;
       }
     }
-    return new Result(entries, topLevelFieldCount);
+    return new Result(entries, topLevelFieldCount, children);
   }
 
   @Nullable

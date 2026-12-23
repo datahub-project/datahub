@@ -60,6 +60,18 @@ public class SchemaFieldHierarchyTest {
   }
 
   @Test
+  public void testChildrenAreListedInSchemaOrder() {
+    String hits = TOTALS + ".[type=array].[type=struct].hits";
+    String page = hits + ".[type=struct].page";
+    String cd = TOTALS + ".[type=map].[type=struct].cd";
+    Result result = SchemaFieldHierarchy.compute(List.of(TOTALS, hits, page, cd));
+
+    assertEquals(result.childFieldPaths(TOTALS), List.of(hits, cd));
+    assertEquals(result.childFieldPaths(hits), List.of(page));
+    assertEquals(result.childFieldPaths(page), List.of());
+  }
+
+  @Test
   public void testCountsTopLevelColumnsLikeTheSchemaTable() {
     String hits = V2 + "[type=array].[type=struct].hits";
     String page = hits + ".[type=struct].page";

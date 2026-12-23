@@ -126,6 +126,7 @@ query getNestedSchema($urn: String!) {
         parentFieldPath
         depth
         name
+        childFieldPaths
         schemaFieldEntity {
           structuredProperties {
             properties {
@@ -171,6 +172,8 @@ def test_schema_returns_the_nested_field_hierarchy(auth_session, nested_dataset)
         assert by_path[idx]["parentFieldPath"] == cd
         assert by_path[idx]["depth"] == 2
         assert by_path[idx]["name"] == "idx"
+        assert by_path[cd]["childFieldPaths"] == [idx]
+        assert by_path[idx]["childFieldPaths"] == []
         assert by_path[deepest]["depth"] == DEEP_LEVELS
         assert by_path[deepest]["name"] == "l0"
 

@@ -4078,6 +4078,12 @@ type SchemaField {
   name: String
 
   """
+  fieldPaths of the field's direct children in the same schema, in schema order; empty for a leaf.
+  Computed from fieldPath; only set when the field is returned as part of a schema.
+  """
+  childFieldPaths: [String!]
+
+  """
   Flattened name of a field in JSON Path notation
   """
   jsonPath: String
