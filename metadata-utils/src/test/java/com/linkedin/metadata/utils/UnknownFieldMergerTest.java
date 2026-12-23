@@ -9,7 +9,9 @@ import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNull;
 
 import com.linkedin.common.AuditStamp;
+import com.linkedin.common.MetadataAttribution;
 import com.linkedin.common.UrnArray;
+import com.linkedin.common.VersionTag;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.DataList;
@@ -17,6 +19,7 @@ import com.linkedin.data.DataMap;
 import com.linkedin.data.schema.RecordDataSchema;
 import com.linkedin.data.template.DataTemplateUtil;
 import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.ml.metadata.MLFeatureProperties;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.StructuredProperties;
@@ -114,6 +117,20 @@ public class UnknownFieldMergerTest {
 
     assertEquals(UnknownFieldMerger.merge(request, stored), 0);
     assertNull(request.getLastModified().data().get("fromN"));
+  }
+
+  @Test
+  public void testReplacedMetadataAttributionLosesUnknownFields() {
+    MLFeatureProperties stored = featureVersion(1L, ACTOR);
+    stored.getVersion().getMetadataAttribution().data().put("fromN", 1);
+
+    MLFeatureProperties same = featureVersion(1L, ACTOR);
+    assertEquals(UnknownFieldMerger.merge(same, stored), 1);
+    assertEquals(same.getVersion().getMetadataAttribution().data().get("fromN"), 1);
+
+    MLFeatureProperties replaced = featureVersion(2L, UrnUtils.getUrn("urn:li:corpuser:other"));
+    assertEquals(UnknownFieldMerger.merge(replaced, stored), 0);
+    assertNull(replaced.getVersion().getMetadataAttribution().data().get("fromN"));
   }
 
   @Test
@@ -393,5 +410,13 @@ public class UnknownFieldMergerTest {
       list.add(value);
     }
     return list;
+  }
+
+  private static MLFeatureProperties featureVersion(long time, Urn actor) {
+    return new MLFeatureProperties()
+        .setVersion(
+            new VersionTag()
+                .setVersionTag("v1")
+                .setMetadataAttribution(new MetadataAttribution().setTime(time).setActor(actor)));
   }
 }

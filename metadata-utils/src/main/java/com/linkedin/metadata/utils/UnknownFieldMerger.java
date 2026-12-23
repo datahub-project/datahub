@@ -24,20 +24,26 @@ import javax.annotation.Nullable;
  * fields only a newer version defines: a patch or a read-modify-write would delete them, though the
  * client never saw them. Instead, a write puts back each such field it lacks, where the stored
  * aspect held it. Only fields the schema doesn't define come back, so a client can still change or
- * clear anything it can see; clearing a record that held such fields clears them too.
+ * clear anything it can see; clearing a record that held such fields clears them too. A newer
+ * client can't change or clear those fields through this version: its values for them are dropped
+ * like any field the schema doesn't define, and the stored values stay.
  *
  * <p>An element of an array is matched to a stored element by the fields this version defines; it
  * gets the stored element's unknown fields back only if those are equal. An element the write
  * changed loses them, since positions shift when elements are added or removed. Among stored
  * elements equal to it, the one at its own position is taken first, then the first in stored order.
  *
- * <p>An audit or time stamp describes one event, so it keeps the stored stamp's unknown fields only
- * if it is the same stamp: a write that sets a new stamp keeps none of the old one's.
+ * <p>An audit or time stamp, or a metadata attribution, describes one event, so it keeps the stored
+ * one's unknown fields only if it is the same: a write that sets a new one keeps none of the old
+ * one's.
  */
 public final class UnknownFieldMerger {
 
   private static final Set<String> STAMPS =
-      Set.of("com.linkedin.common.AuditStamp", "com.linkedin.common.TimeStamp");
+      Set.of(
+          "com.linkedin.common.AuditStamp",
+          "com.linkedin.common.TimeStamp",
+          "com.linkedin.common.MetadataAttribution");
 
   private UnknownFieldMerger() {}
 
