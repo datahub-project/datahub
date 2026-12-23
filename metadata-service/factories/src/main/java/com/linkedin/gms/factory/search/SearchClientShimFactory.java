@@ -10,6 +10,7 @@ import com.linkedin.metadata.config.search.HttpProxySettings;
 import com.linkedin.metadata.config.search.SearchClusterSettings;
 import com.linkedin.metadata.config.search.SearchClusterUri;
 import com.linkedin.metadata.config.search.SearchComponent;
+import com.linkedin.metadata.config.search.SearchReadPoolConfiguration;
 import com.linkedin.metadata.config.search.ShimSettings;
 import com.linkedin.metadata.config.search.SslContextSettings;
 import com.linkedin.metadata.search.elasticsearch.client.shim.SearchClientShimUtil;
@@ -229,6 +230,39 @@ public class SearchClientShimFactory {
     return result;
   }
 
+  /**
+   * Resolves dedicated read-pool settings for one cluster, or returns null when {@code
+   * elasticsearch.readPool.enabled} is false. Blank timeouts inherit {@code elasticsearch.*}
+   * without MAE timeout increases. Package-private for unit tests.
+   */
+  @Nullable
+  static SearchClientShim.ShimConfiguration.ReadPoolSettings resolveReadPoolSettings(
+      @Nonnull ElasticSearchConfiguration esConfig, @Nonnull SearchClusterSettings cluster) {
+    SearchReadPoolConfiguration readPool = esConfig.getReadPool();
+    if (readPool == null || !readPool.isEnabled()) {
+      return null;
+    }
+    readPool.validate();
+    int clusterThreadCount =
+        cluster.getThreadCount() == null ? esConfig.getThreadCount() : cluster.getThreadCount();
+    int readThreadCount =
+        readPool.getThreadCount() == null ? clusterThreadCount : readPool.getThreadCount();
+    int readMaxConnections =
+        readPool.getMaxConnections() == null
+            ? 2 * SearchClientShim.ShimConfiguration.maxConnectionsPerRoute(readThreadCount)
+            : readPool.getMaxConnections();
+    int readConnTimeoutMs =
+        readPool.getConnectionRequestTimeout() == null
+            ? esConfig.getConnectionRequestTimeout()
+            : readPool.getConnectionRequestTimeout();
+    int readSocketTimeoutMs =
+        readPool.getSocketTimeout() == null
+            ? esConfig.getSocketTimeout()
+            : readPool.getSocketTimeout();
+    return new SearchClientShim.ShimConfiguration.ReadPoolSettings(
+        readThreadCount, readMaxConnections, readConnTimeoutMs, readSocketTimeoutMs);
+  }
+
   private SearchClientShim<?> buildSearchClientShim(
       ObjectMapper objectMapper,
       ElasticSearchConfiguration esConfig,
@@ -243,6 +277,26 @@ public class SearchClientShimFactory {
     SearchClusterUri uri = cluster.parsedUri(clusterName);
     SSLContext sslContext = ElasticsearchSSLContextFactory.buildSSLContext(cluster.getSslContext());
 
+    int writeThreadCount =
+        cluster.getThreadCount() == null ? esConfig.getThreadCount() : cluster.getThreadCount();
+    SearchClientShim.ShimConfiguration.ReadPoolSettings readPoolSettings =
+        resolveReadPoolSettings(esConfig, cluster);
+    if (readPoolSettings != null) {
+      log.info(
+          "Search cluster '{}': read/write pools enabled — read(maxConnections={}, threadCount={},"
+              + " connReqTimeoutMs={}, socketTimeoutMs={}), write(maxConnections={}, threadCount={},"
+              + " connReqTimeoutMs={}, socketTimeoutMs={})",
+          clusterName,
+          readPoolSettings.maxConnections(),
+          readPoolSettings.threadCount(),
+          readPoolSettings.connectionRequestTimeout(),
+          readPoolSettings.socketTimeout(),
+          SearchClientShim.ShimConfiguration.maxConnectionsPerRoute(writeThreadCount),
+          writeThreadCount,
+          connectionRequestTimeoutMs,
+          socketTimeoutMs);
+    }
+
     ShimConfigurationBuilder configBuilder =
         new ShimConfigurationBuilder()
             .withHost(uri.getHost())
@@ -253,12 +307,10 @@ public class SearchClientShimFactory {
             .withPathPrefix(uri.getPathPrefix())
             .withAwsIamAuth(cluster.isOpensearchUseAwsIamAuth(), cluster.getRegion())
             .withAwsCredentialsProvider(defaultAwsCredentialsProvider)
-            .withThreadCount(
-                cluster.getThreadCount() == null
-                    ? esConfig.getThreadCount()
-                    : cluster.getThreadCount())
+            .withThreadCount(writeThreadCount)
             .withConnectionRequestTimeout(connectionRequestTimeoutMs)
-            .withSocketTimeout(socketTimeoutMs);
+            .withSocketTimeout(socketTimeoutMs)
+            .withReadPoolSettings(readPoolSettings);
 
     HttpProxySettings.resolve(cluster.getProxy(), uri.getHost(), uri.isUseSSL())
         .ifPresent(

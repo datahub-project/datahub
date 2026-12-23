@@ -5,9 +5,11 @@ import static com.linkedin.metadata.Constants.*;
 
 import com.linkedin.application.Applications;
 import com.linkedin.common.Access;
+import com.linkedin.common.AiContext;
 import com.linkedin.common.BrowsePathsV2;
 import com.linkedin.common.DataPlatformInstance;
 import com.linkedin.common.Deprecation;
+import com.linkedin.common.Documentation;
 import com.linkedin.common.Embed;
 import com.linkedin.common.FabricTypeNames;
 import com.linkedin.common.Forms;
@@ -32,11 +34,13 @@ import com.linkedin.datahub.graphql.generated.DatasetEditableProperties;
 import com.linkedin.datahub.graphql.generated.EditablePrimaryKeys;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.types.application.ApplicationAssociationMapper;
+import com.linkedin.datahub.graphql.types.common.mappers.AiContextMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.AssetSettingsMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.BrowsePathsV2Mapper;
 import com.linkedin.datahub.graphql.types.common.mappers.CustomPropertiesMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.DataPlatformInstanceAspectMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.DeprecationMapper;
+import com.linkedin.datahub.graphql.types.common.mappers.DocumentationMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.EmbedMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.FabricTypeMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.InstitutionalMemoryMapper;
@@ -133,11 +137,19 @@ public class DatasetMapper implements ModelMapper<EntityResponse, Dataset> {
             dataset.setSemanticModelProperties(
                 SemanticModelPropertiesMapper.map(new SemanticModelProperties(dataMap))));
     mappingHelper.mapToResult(
+        AI_CONTEXT_ASPECT_NAME,
+        (dataset, dataMap) ->
+            dataset.setAiContext(AiContextMapper.map(context, new AiContext(dataMap))));
+    mappingHelper.mapToResult(
         INSTITUTIONAL_MEMORY_ASPECT_NAME,
         (dataset, dataMap) ->
             dataset.setInstitutionalMemory(
                 InstitutionalMemoryMapper.map(
                     context, new InstitutionalMemory(dataMap), entityUrn)));
+    mappingHelper.mapToResult(
+        DOCUMENTATION_ASPECT_NAME,
+        (dataset, dataMap) ->
+            dataset.setDocumentation(DocumentationMapper.map(context, new Documentation(dataMap))));
     mappingHelper.mapToResult(
         OWNERSHIP_ASPECT_NAME,
         (dataset, dataMap) ->
@@ -219,7 +231,7 @@ public class DatasetMapper implements ModelMapper<EntityResponse, Dataset> {
         VERSION_PROPERTIES_ASPECT_NAME,
         (entity, dataMap) ->
             entity.setVersionProperties(
-                VersionPropertiesMapper.map(context, new VersionProperties(dataMap))));
+                VersionPropertiesMapper.map(context, entityUrn, new VersionProperties(dataMap))));
     mappingHelper.mapToResult(
         LOGICAL_PARENT_ASPECT_NAME,
         (entity, dataMap) ->

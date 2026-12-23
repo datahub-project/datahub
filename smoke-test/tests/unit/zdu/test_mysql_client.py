@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from contextlib import contextmanager
 from typing import Iterator
 from unittest.mock import MagicMock, patch
 
@@ -223,16 +224,22 @@ class TestFindUpgradeResultWithField:
         assert upgrade_id == "good"
 
 
+@contextmanager
+def _upsert_client() -> Iterator[tuple[MySQLClient, MagicMock, MagicMock]]:
+    _client = MySQLClient(
+        host="127.0.0.1", port=3306, user="u", password="p", database="d"
+    )
+    cursor = MagicMock()
+    conn = MagicMock()
+    conn.cursor.return_value.__enter__.return_value = cursor
+    with patch.object(MySQLClient, "_conn") as conn_ctx:
+        conn_ctx.return_value.__enter__.return_value = conn
+        yield _client, cursor, conn
+
+
 class TestUpsertAspectRaw:
     def test_inserts_row_with_default_systemmetadata(self) -> None:
-        _client = MySQLClient(
-            host="127.0.0.1", port=3306, user="u", password="p", database="d"
-        )
-        cursor = MagicMock()
-        conn = MagicMock()
-        conn.cursor.return_value.__enter__.return_value = cursor
-        with patch.object(MySQLClient, "_conn") as conn_ctx:
-            conn_ctx.return_value.__enter__.return_value = conn
+        with _upsert_client() as (_client, cursor, conn):
             _client.upsert_aspect_raw(
                 urn="urn:li:dashboard:(test,zdu-io-pool-0)",
                 aspect="embed",
@@ -252,14 +259,7 @@ class TestUpsertAspectRaw:
         assert params[6] == "urn:li:corpuser:datahub"
 
     def test_explicit_systemmetadata_passed_through(self) -> None:
-        _client = MySQLClient(
-            host="127.0.0.1", port=3306, user="u", password="p", database="d"
-        )
-        cursor = MagicMock()
-        conn = MagicMock()
-        conn.cursor.return_value.__enter__.return_value = cursor
-        with patch.object(MySQLClient, "_conn") as conn_ctx:
-            conn_ctx.return_value.__enter__.return_value = conn
+        with _upsert_client() as (_client, cursor, conn):
             _client.upsert_aspect_raw(
                 urn="urn:li:x",
                 aspect="embed",
@@ -272,14 +272,7 @@ class TestUpsertAspectRaw:
         assert params[6] == "urn:li:corpuser:zdu-test"
 
     def test_commits_after_execute(self) -> None:
-        _client = MySQLClient(
-            host="127.0.0.1", port=3306, user="u", password="p", database="d"
-        )
-        cursor = MagicMock()
-        conn = MagicMock()
-        conn.cursor.return_value.__enter__.return_value = cursor
-        with patch.object(MySQLClient, "_conn") as conn_ctx:
-            conn_ctx.return_value.__enter__.return_value = conn
+        with _upsert_client() as (_client, cursor, conn):
             _client.upsert_aspect_raw(
                 urn="urn:li:x",
                 aspect="embed",

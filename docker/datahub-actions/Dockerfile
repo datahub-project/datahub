@@ -129,7 +129,7 @@ RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \
     JAVA_MAJOR=$(grep -E '^JAVA_MAJOR=[0-9]+$' /tmp/setup_java_runtime_major.sh | head -1 | cut -d= -f2) \
     && test -n "${JAVA_MAJOR}" \
     && apk add --no-cache --update-cache \
-    "openjdk-${JAVA_MAJOR}-jre" \
+    "openjdk-${JAVA_MAJOR}-jre-headless" \
     build-base \
     && ln -sf "/usr/lib/jvm/java-${JAVA_MAJOR}-openjdk/bin/java" /usr/bin/java \
     && rm -f /tmp/setup_java_runtime_major.sh

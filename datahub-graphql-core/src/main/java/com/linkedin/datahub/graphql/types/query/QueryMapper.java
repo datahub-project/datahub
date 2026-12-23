@@ -15,9 +15,11 @@ import com.linkedin.datahub.graphql.generated.QuerySubject;
 import com.linkedin.datahub.graphql.generated.SchemaFieldEntity;
 import com.linkedin.datahub.graphql.types.common.mappers.QueryPropertiesMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.util.MappingHelper;
+import com.linkedin.datahub.graphql.types.common.mappers.util.UnknownEnumValues;
 import com.linkedin.datahub.graphql.types.mappers.ModelMapper;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspectMap;
+import com.linkedin.metadata.utils.UnknownDataGuard;
 import com.linkedin.query.QueryProperties;
 import com.linkedin.query.QuerySubjects;
 import java.util.List;
@@ -29,6 +31,9 @@ import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
 public class QueryMapper implements ModelMapper<EntityResponse, QueryEntity> {
+
+  private static final UnknownDataGuard UNREPRESENTABLE =
+      UnknownDataGuard.forSite(QueryMapper.class, "query");
 
   public static final QueryMapper INSTANCE = new QueryMapper();
 
@@ -55,7 +60,12 @@ public class QueryMapper implements ModelMapper<EntityResponse, QueryEntity> {
         QUERY_PROPERTIES_ASPECT_NAME,
         (entity, dataMap) ->
             entity.setProperties(
-                QueryPropertiesMapper.map(context, new QueryProperties(dataMap), entityUrn)));
+                UnknownEnumValues.leaveOutIfUnrepresentable(
+                    UNREPRESENTABLE,
+                    "query properties",
+                    () ->
+                        QueryPropertiesMapper.map(
+                            context, new QueryProperties(dataMap), entityUrn))));
     mappingHelper.mapToResult(QUERY_SUBJECTS_ASPECT_NAME, this::mapQuerySubjects);
     mappingHelper.mapToResult(DATA_PLATFORM_INSTANCE_ASPECT_NAME, this::mapPlatform);
     return mappingHelper.getResult();

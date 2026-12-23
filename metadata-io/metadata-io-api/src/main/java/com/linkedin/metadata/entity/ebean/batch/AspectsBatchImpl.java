@@ -1,6 +1,8 @@
 package com.linkedin.metadata.entity.ebean.batch;
 
 import com.datahub.context.OperationFingerprint;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
@@ -16,6 +18,7 @@ import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.plugins.hooks.MutationHook;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
@@ -41,6 +44,7 @@ import javax.annotation.Nullable;
 import lombok.Builder;
 import lombok.Getter;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 
 @Slf4j
 @Builder(toBuilder = true)
@@ -50,7 +54,11 @@ public class AspectsBatchImpl implements AspectsBatch {
   @Nonnull private final Collection<? extends BatchItem> nonRepeatedItems;
   @Getter @Nonnull private final RetrieverContext retrieverContext;
 
+  // Bounds one rejection's reason in an API response, in case an exception quotes a large value.
+  private static final int MAX_REJECTION_REASON_LENGTH = 512;
+  // Bounds the rejections named in an error message or log line.
   private static final int MAX_DESCRIBED_REJECTIONS = 10;
+  private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
   /**
    * Proposals left out of the batch, each with its error. Filled by the {@code mcps} builders and
@@ -70,7 +78,7 @@ public class AspectsBatchImpl implements AspectsBatch {
     return rejectedProposals == null ? List.of() : rejectedProposals;
   }
 
-  /** The rejected proposals and their errors, for an API response. */
+  /** The first rejected proposals and their errors, for an error message or a log line. */
   @Nonnull
   public String describeRejectedProposals() {
     List<Pair<MetadataChangeProposal, Exception>> rejected = getRejectedProposals();
@@ -83,11 +91,31 @@ public class AspectsBatchImpl implements AspectsBatch {
                         "%s %s: %s",
                         r.getFirst().getEntityUrn(),
                         r.getFirst().getAspectName(),
-                        r.getSecond().getMessage()))
+                        StringUtils.abbreviate(
+                            r.getSecond().getMessage(), MAX_REJECTION_REASON_LENGTH)))
             .collect(Collectors.joining("; "));
     return rejected.size() > MAX_DESCRIBED_REJECTIONS
         ? String.format("%s; and %d more", described, rejected.size() - MAX_DESCRIBED_REJECTIONS)
         : described;
+  }
+
+  /**
+   * Every rejected proposal, as a JSON list of {@code {"urn", "aspectName", "reason"}}, for an API
+   * response that clients parse to match each one to the proposal they sent. None is left out; the
+   * batch is bounded by the request, so this is too.
+   */
+  @Nonnull
+  public String rejectedProposalsJson() {
+    ArrayNode json = OBJECT_MAPPER.createArrayNode();
+    for (Pair<MetadataChangeProposal, Exception> r : getRejectedProposals()) {
+      json.addObject()
+          .put("urn", Objects.toString(r.getFirst().getEntityUrn(), null))
+          .put("aspectName", r.getFirst().getAspectName())
+          .put(
+              "reason",
+              StringUtils.abbreviate(r.getSecond().getMessage(), MAX_REJECTION_REASON_LENGTH));
+    }
+    return json.toString();
   }
 
   /**
@@ -452,17 +480,20 @@ public class AspectsBatchImpl implements AspectsBatch {
         this.items = Collections.emptyList();
       }
 
-      // A non-system writer must not keep appSource=systemUpdate, semanticApply, or
-      // aspectCreated. Auth validators no longer trust the app-source stamp, the refresh hook
-      // treats semanticApply as a system apply that already set current, and aspectCreated is
-      // server-owned.
+      // A non-system writer must not keep appSource=systemUpdate, semanticApply, aspectCreated or
+      // a version snapshot marker. Auth validators no longer trust the app-source stamp, the
+      // refresh hook treats semanticApply as a system apply that already set current,
+      // aspectCreated is server-owned, and validators and mutation hooks skip marked rows.
       if (operationContext == null || !operationContext.isSystemAuth()) {
         for (BatchItem item : this.items) {
           SystemMetadata systemMetadata = item.getSystemMetadata();
           boolean strippedAppSource = SystemMetadataUtils.stripReservedAppSource(systemMetadata);
           boolean strippedApply = SystemMetadataUtils.stripSemanticApply(systemMetadata);
           boolean strippedCreated = SystemMetadataUtils.stripAspectCreated(systemMetadata);
-          if ((strippedAppSource || strippedApply || strippedCreated) && item instanceof MCPItem) {
+          boolean strippedMarker = stripVersionSnapshotMarker(systemMetadata);
+          boolean stripped =
+              strippedAppSource || strippedApply || strippedCreated || strippedMarker;
+          if (stripped && item instanceof MCPItem) {
             ((MCPItem) item).setSystemMetadata(systemMetadata);
           }
         }
@@ -491,6 +522,20 @@ public class AspectsBatchImpl implements AspectsBatch {
           this.retrieverContext,
           this.rejectedProposals,
           this.failsOnRejection);
+    }
+
+    /** Removes the snapshot marker and HEAD pointer; true when either was present. */
+    private static boolean stripVersionSnapshotMarker(@Nullable SystemMetadata systemMetadata) {
+      final boolean hasMarker = VersionSnapshotMarker.hasMarker(systemMetadata);
+      final boolean hasHeadPointer =
+          systemMetadata != null
+              && systemMetadata.hasProperties()
+              && systemMetadata.getProperties().containsKey(VersionSnapshotMarker.HEAD_KEY);
+      if (!hasMarker && !hasHeadPointer) {
+        return false;
+      }
+      VersionSnapshotMarker.strip(systemMetadata);
+      return true;
     }
 
     private AspectsBatchImpl build() {

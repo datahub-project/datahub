@@ -132,3 +132,22 @@ def fetch_related_documents(auth_session, dataset_urn: str, expected_doc_urn: st
             f"Found: {found_urns}."
         )
     return related_docs
+
+
+def create_hierarchy_guide(auth_session, document_id: str, role: str) -> str:
+    """Create a guide without a sync wait. The final move waits for the batch."""
+    mutation = """
+            mutation CreateKA($input: CreateDocumentInput!) {
+              createDocument(input: $input)
+            }
+        """
+    variables = {
+        "input": {
+            "id": document_id,
+            "subType": "guide",
+            "title": f"{role} {document_id}",
+            "contents": {"text": f"{role} content"},
+        }
+    }
+    result = execute_graphql(auth_session, mutation, variables, no_sync_wait=True)
+    return result["data"]["createDocument"]

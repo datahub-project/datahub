@@ -16,6 +16,7 @@ from datahub.ingestion.source.fabric.onelake.config import (
     FabricUsageConfig,
     SqlEndpointConfig,
 )
+from datahub.ingestion.source.profiling.config import ProfilingConfig
 
 
 class TestFabricOneLakeSourceConfig:
@@ -155,6 +156,19 @@ class TestFabricOneLakeSourceConfig:
         assert config.extract_warehouses is False
         assert config.extract_schemas is False
 
+    def test_shortcuts_defaults(self) -> None:
+        """Shortcut detection is on by default; lineage is opt-in."""
+        config = FabricOneLakeSourceConfig(credential=AzureCredentialConfig())
+        assert config.shortcuts.enabled is True
+        assert config.shortcuts.include_lineage is False
+
+    def test_shortcut_lineage_requires_enabled(self) -> None:
+        with pytest.raises(ValidationError, match="shortcuts.enabled=True"):
+            FabricOneLakeSourceConfig(
+                credential=AzureCredentialConfig(),
+                shortcuts={"enabled": False, "include_lineage": True},
+            )
+
 
 class TestSqlEndpointDependencyValidator:
     """Tests for `validate_sql_endpoint_dependencies`.
@@ -201,6 +215,29 @@ class TestSqlEndpointDependencyValidator:
                 usage=FabricUsageConfig(include_usage_statistics=False),
                 sql_endpoint=SqlEndpointConfig(enabled=False),
             )
+
+    def test_profiling_requires_enabled_sql_endpoint(self) -> None:
+        with pytest.raises(ValidationError, match="profiling.enabled=True"):
+            FabricOneLakeSourceConfig(
+                credential=AzureCredentialConfig(),
+                extract_views=False,
+                extract_schema=ExtractSchemaConfig(enabled=False),
+                usage=FabricUsageConfig(include_usage_statistics=False),
+                sql_endpoint=SqlEndpointConfig(enabled=False),
+                profiling=ProfilingConfig(enabled=True),
+            )
+
+    @pytest.mark.parametrize("profiling_enabled", [True, False])
+    def test_profile_pattern_reaches_the_profiler(
+        self, profiling_enabled: bool
+    ) -> None:
+        config = FabricOneLakeSourceConfig.model_validate(
+            {
+                "profile_pattern": {"allow": ["dbo.orders"]},
+                "profiling": {"enabled": profiling_enabled},
+            }
+        )
+        assert config.profiling._allow_deny_patterns.allow == ["dbo.orders"]
 
     def test_usage_requires_enabled_sql_endpoint(self) -> None:
         with pytest.raises(ValidationError, match="usage.include_usage_statistics"):

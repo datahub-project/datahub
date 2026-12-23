@@ -110,6 +110,31 @@ public class RelationshipAnnotation {
   }
 
   /**
+   * Returns a copy that also accepts {@code entityType}. The existing destination types stay. When
+   * {@code entityType} is already allowed, returns this annotation.
+   */
+  @Nonnull
+  public RelationshipAnnotation withAdditionalDestinationType(@Nonnull final String entityType) {
+    if (validDestinationTypes.contains(entityType)) {
+      return this;
+    }
+    List<String> updated = new ArrayList<>(validDestinationTypes);
+    updated.add(entityType);
+    return new RelationshipAnnotation(
+        name,
+        List.copyOf(updated),
+        isUpstream,
+        isLineage,
+        createdOn,
+        createdActor,
+        updatedOn,
+        updatedActor,
+        properties,
+        via,
+        deleteWithDestination);
+  }
+
+  /**
    * Constructor for backwards compatibility
    *
    * @param name

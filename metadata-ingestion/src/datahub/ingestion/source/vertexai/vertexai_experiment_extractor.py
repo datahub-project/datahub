@@ -1,9 +1,9 @@
 import logging
-from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from functools import partial
 from typing import (
+    Any,
     Callable,
     Dict,
     Iterable,
@@ -30,6 +30,7 @@ from google.cloud.aiplatform.metadata.execution import (
     Execution as MetadataExecution,
 )
 from google.cloud.aiplatform.metadata.experiment_resources import Experiment
+from google.cloud.aiplatform_v1.types import Event
 
 import datahub.emitter.mce_builder as builder
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -47,15 +48,21 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     LEGACY_RUN_EXECUTIONS,
     LEGACY_RUN_EXECUTIONS_TITLE,
     DetailCalls,
+    MLMetadataDefaults,
     ResourceCategory,
     ResourceReads,
     ResourceTypes,
 )
 from datahub.ingestion.source.vertexai.vertexai_models import (
+    ArtifactRefKind,
     ExperimentMetadata,
     ExperimentRunMetadata,
+    HeldTaskRun,
     ModelUsageTracker,
+    PipelineTaskArtifacts,
+    RefRole,
     RunTimestamps,
+    TaskRunRef,
     YieldCommonAspectsProtocol,
 )
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
@@ -72,7 +79,11 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
 )
 from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.ingestion.source.vertexai.vertexai_utils import (
+    VertexCaller,
+    artifact_uri,
+    call_vertex,
     filter_by_update_time,
+    gen_edge_aspects,
     gen_resource_subfolder_container,
     get_actor_from_labels,
     log_checkpoint_time,
@@ -83,20 +94,16 @@ from datahub.ingestion.source.vertexai.vertexai_utils import (
 from datahub.metadata.schema_classes import (
     AuditStampClass,
     ContainerClass,
-    DataProcessInstanceInputClass,
-    DataProcessInstanceOutputClass,
     DataProcessInstancePropertiesClass,
     DataProcessInstanceRelationshipsClass,
     DataProcessInstanceRunEventClass,
     DataProcessInstanceRunResultClass,
     DataProcessRunStatusClass,
-    EdgeClass,
     MLHyperParamClass,
     MLMetricClass,
     MLTrainingRunPropertiesClass,
     RunResultTypeClass,
 )
-from datahub.utilities.ratelimiter import RateLimiter
 from datahub.utilities.time import datetime_to_ts_millis
 
 logger = logging.getLogger(__name__)
@@ -151,7 +158,7 @@ class VertexAIExperimentExtractor:
         get_scope_fn: Callable[[], Scope],
         stopped_scopes: StoppedScopes,
         carry_forward: CarryForward,
-        rate_limiter: Union[RateLimiter, AbstractContextManager[None]] = nullcontext(),
+        caller: VertexCaller,
     ):
         self.config = config
         self.urn_builder = urn_builder
@@ -164,7 +171,7 @@ class VertexAIExperimentExtractor:
         self.platform = platform
         self.report = report
         self.state_handler = state_handler
-        self.rate_limiter = rate_limiter
+        self._caller = caller
         self._legacy_warned = False
         self._get_scope = get_scope_fn
         self._stopped = stopped_scopes
@@ -189,7 +196,8 @@ class VertexAIExperimentExtractor:
         try:
             contexts = rate_limited_gapic_list(
                 MetadataContext,
-                self.rate_limiter,
+                self._caller,
+                kind=ResourceReads.EXPERIMENTS,
                 parent=self._metadata_store_parent(),
                 filter_str=filter_str,
             )
@@ -252,13 +260,15 @@ class VertexAIExperimentExtractor:
         nodes: List[Union[MetadataContext, MetadataExecution]] = [
             *rate_limited_gapic_list(
                 MetadataContext,
-                self.rate_limiter,
+                self._caller,
+                kind=ResourceReads.EXPERIMENTS,
                 parent=parent,
                 filter_str=run_context_filter,
             ),
             *rate_limited_gapic_list(
                 MetadataExecution,
-                self.rate_limiter,
+                self._caller,
+                kind=ResourceReads.EXPERIMENTS,
                 parent=parent,
                 filter_str=run_exec_filter,
             ),
@@ -276,7 +286,10 @@ class VertexAIExperimentExtractor:
             # lookup_tensorboard_run=False: otherwise, for a run with no TensorBoard
             # run, the SDK creates one in the experiment's backing TensorBoard, or
             # clears the experiment's link to it if that TensorBoard was deleted.
-            with self.rate_limiter if is_legacy else nullcontext():
+            if is_legacy:
+                self._set_run_without_metrics(run, node, experiment)
+                run._metadata_metric_artifact = self._read_legacy_metrics_artifact(run)
+            else:
                 run._initialize_experiment_run(
                     node, experiment, lookup_tensorboard_run=False
                 )
@@ -298,6 +311,30 @@ class VertexAIExperimentExtractor:
                 return None
             self._set_run_without_metrics(run, node, experiment)
         return run
+
+    def _read_legacy_metrics_artifact(self, run: ExperimentRun) -> Artifact:
+        # Not run._v1_get_metric_artifact(): no per-attempt timeout, no limiter.
+        sdk_artifact: Any = Artifact
+        artifact = sdk_artifact._empty_constructor(
+            project=run.project, location=run.location, credentials=run.credentials
+        )
+        proto = call_vertex(
+            artifact.api_client.get_artifact,
+            self._caller,
+            kind=DetailCalls.EXPERIMENT_RUN_LEGACY_METRICS,
+            name=(
+                MLMetadataDefaults.METADATA_STORE_PATH_TEMPLATE.format(
+                    project_id=run.project,
+                    region=run.location,
+                    metadata_store=MLMetadataDefaults.DEFAULT_METADATA_STORE,
+                )
+                + f"/artifacts/{run._metadata_node.name}-metrics"
+            ),
+        )
+        if proto.schema_title != metadata_constants.SYSTEM_METRICS:
+            raise NotFound("Experiment run not found.")
+        artifact._gca_resource = proto
+        return artifact
 
     @staticmethod
     def _set_run_without_metrics(
@@ -504,8 +541,74 @@ class VertexAIExperimentExtractor:
             and metadata_constants._CUSTOM_JOB_KEY not in metadata
         ):
             return []
-        with self.rate_limiter:
-            return list(run.get_logged_custom_jobs())
+        return self._get_logged_custom_jobs(run)
+
+    def _get_logged_custom_jobs(self, run: ExperimentRun) -> List[CustomJob]:
+        # Not run.get_logged_custom_jobs(), which fetches (see call_vertex).
+        sdk_job: Any = CustomJob
+        jobs: List[CustomJob] = []
+        for entry in run._metadata_node.metadata[metadata_constants._CUSTOM_JOB_KEY]:
+            name = entry[metadata_constants._CUSTOM_JOB_RESOURCE_NAME]
+            resource = sdk_job._empty_constructor(
+                credentials=run.credentials, resource_name=name
+            )
+            gapic_job = call_vertex(
+                resource.api_client.get_custom_job,
+                self._caller,
+                kind=DetailCalls.EXPERIMENT_RUN_LOGGED_JOBS,
+                name=name,
+            )
+            jobs.append(
+                sdk_job._construct_sdk_resource_from_gapic(
+                    gapic_job, credentials=run.credentials
+                )
+            )
+        return jobs
+
+    def _read_run_executions(
+        self, experiment: Experiment, run: ExperimentRun
+    ) -> List[MetadataExecution]:
+        # Not run.get_executions(), which fetches (see call_vertex).
+        return rate_limited_gapic_list(
+            MetadataExecution,
+            self._caller,
+            kind=DetailCalls.EXPERIMENT_RUN_EXECUTIONS,
+            parent=self._metadata_store_parent(experiment),
+            filter_str=metadata_utils._make_filter_string(
+                in_context=[run.resource_name]
+            ),
+        )
+
+    def _read_execution_artifacts(
+        self, execution: MetadataExecution
+    ) -> _ExecutionArtifacts:
+        # One query split by event type, not get_input_artifacts() and the like.
+        subgraph = call_vertex(
+            execution.api_client.query_execution_inputs_and_outputs,
+            self._caller,
+            kind=DetailCalls.EXPERIMENT_RUN_ARTIFACTS,
+            execution=execution.resource_name,
+        )
+        by_name = {artifact.name: artifact for artifact in subgraph.artifacts}
+        sdk_artifact: Any = Artifact
+
+        def of_type(event_type: int) -> List[Artifact]:
+            artifacts: List[Artifact] = []
+            for event in subgraph.events:
+                if event.type_ != event_type:
+                    continue
+                artifact = sdk_artifact._empty_constructor(
+                    project=execution.project,
+                    location=execution.location,
+                    credentials=execution.credentials,
+                )
+                artifact._gca_resource = by_name[event.artifact]
+                artifacts.append(artifact)
+            return artifacts
+
+        return _ExecutionArtifacts(
+            inputs=of_type(Event.Type.INPUT), outputs=of_type(Event.Type.OUTPUT)
+        )
 
     def _logged_training_job_urns(self, custom_jobs: List[CustomJob]) -> List[str]:
         """Return DataProcessInstance URNs for any CustomJobs logged to this run."""
@@ -519,7 +622,7 @@ class VertexAIExperimentExtractor:
     def _get_run_timestamps(self, executions: List[MetadataExecution]) -> RunTimestamps:
         if len(executions) == 1:
             create_time = executions[0].create_time
-            update_time = executions[0].update_time
+            update_time = executions[0].gca_resource.update_time
             if create_time and update_time:
                 duration = (
                     update_time.timestamp() * 1000 - create_time.timestamp() * 1000
@@ -554,7 +657,9 @@ class VertexAIExperimentExtractor:
         for exec in executions:
             exec_name = exec.name
             properties[f"created time ({exec_name})"] = str(exec.create_time)
-            properties[f"update time ({exec_name})"] = str(exec.update_time)
+            properties[f"update time ({exec_name})"] = str(
+                exec.gca_resource.update_time
+            )
         return properties
 
     def _make_custom_properties_for_execution(
@@ -570,28 +675,34 @@ class VertexAIExperimentExtractor:
 
         return properties
 
-    def _extract_edges_from_artifacts(
-        self, artifacts: List[Artifact], execution_urn: str, is_input: bool
-    ) -> List[EdgeClass]:
-        """Extract dataset and model URNs from artifacts and convert to edges."""
-        edges: List[EdgeClass] = []
-        for artifact in artifacts:
-            for ds_urn in self.uri_parser.dataset_urns_from_artifact_uri(artifact.uri):
-                edges.append(EdgeClass(destinationUrn=ds_urn))
-
-            model_urn = self.uri_parser.model_urn_from_artifact_uri(artifact.uri)
-            if model_urn:
-                edges.append(EdgeClass(destinationUrn=model_urn))
-                if is_input:
-                    self.model_usage_tracker.track_model_usage(model_urn, execution_urn)
-
-        return edges
+    def _collect_execution_links(
+        self, artifacts: _ExecutionArtifacts
+    ) -> PipelineTaskArtifacts:
+        """The dataset URNs of an execution's artifacts, and the models and Vertex AI
+        datasets they name, which the join resolves to what this ingestion wrote."""
+        links = PipelineTaskArtifacts()
+        for role, entries, urns in (
+            (RefRole.INPUT, artifacts.inputs, links.input_dataset_urns),
+            (RefRole.OUTPUT, artifacts.outputs, links.output_dataset_urns),
+        ):
+            for artifact in entries:
+                uri = artifact_uri(artifact)
+                if not uri:
+                    continue
+                urns.extend(self.uri_parser.dataset_urns_from_artifact_uri(uri))
+                ref = self.uri_parser.parse_artifact_ref(uri)
+                if ref.kind in (ArtifactRefKind.MODEL, ArtifactRefKind.VERTEX_DATASET):
+                    links.refs.append(
+                        TaskRunRef(ref=ref, role=role, typed_model_output=False)
+                    )
+        return links
 
     def _gen_run_execution(
         self, execution: MetadataExecution, run: ExperimentRun, exp: Experiment
     ) -> Iterable[MetadataWorkUnit]:
         create_time = execution.create_time
-        update_time = execution.update_time
+        # Listed message, not the SDK's update_time property, which fetches.
+        update_time = execution.gca_resource.update_time
         duration: Optional[int] = None
         if create_time and update_time:
             duration = datetime_to_ts_millis(update_time) - datetime_to_ts_millis(
@@ -606,35 +717,26 @@ class VertexAIExperimentExtractor:
 
         read_artifacts = self._read_detail(
             DetailCalls.EXPERIMENT_RUN_ARTIFACTS,
-            lambda: _ExecutionArtifacts(
-                inputs=list(execution.get_input_artifacts()),
-                outputs=list(execution.get_output_artifacts()),
-            ),
+            lambda: self._read_execution_artifacts(execution),
             item=f"{exp.name}/{run.name}/{execution.name}",
         )
         if read_artifacts.keep_previous:
             return
         artifacts = read_artifacts.value or _ExecutionArtifacts(inputs=[], outputs=[])
+        links = self._collect_execution_links(artifacts)
 
-        input_edges = self._extract_edges_from_artifacts(
-            artifacts.inputs, execution_urn, is_input=True
-        )
-        output_edges = self._extract_edges_from_artifacts(
-            artifacts.outputs, execution_urn, is_input=False
-        )
-
-        yield MetadataChangeProposalWrapper(
-            entityUrn=execution_urn,
-            aspect=DataProcessInstancePropertiesClass(
-                name=execution.name,
-                created=AuditStampClass(
-                    time=datetime_to_ts_millis(create_time) if create_time else 0,
-                    actor=get_actor_from_labels(getattr(execution, "labels", None))
-                    or builder.UNKNOWN_USER,
-                ),
-                externalUrl=self.url_builder.make_artifact_url(experiment=exp, run=run),
-                customProperties=self._make_custom_properties_for_execution(artifacts),
+        properties = DataProcessInstancePropertiesClass(
+            name=execution.name,
+            created=AuditStampClass(
+                time=datetime_to_ts_millis(create_time) if create_time else 0,
+                actor=get_actor_from_labels(getattr(execution, "labels", None))
+                or builder.UNKNOWN_USER,
             ),
+            externalUrl=self.url_builder.make_artifact_url(experiment=exp, run=run),
+            customProperties=self._make_custom_properties_for_execution(artifacts),
+        )
+        yield MetadataChangeProposalWrapper(
+            entityUrn=execution_urn, aspect=properties
         ).as_workunit()
 
         yield from self._yield_common_aspects(
@@ -659,31 +761,64 @@ class VertexAIExperimentExtractor:
                 ),
             ).as_workunit()
 
+        experiment_run_urn = self.urn_builder.make_experiment_run_urn(exp, run)
         yield MetadataChangeProposalWrapper(
             entityUrn=execution_urn,
             aspect=DataProcessInstanceRelationshipsClass(
-                upstreamInstances=[self.urn_builder.make_experiment_run_urn(exp, run)],
-                parentInstance=self.urn_builder.make_experiment_run_urn(exp, run),
+                upstreamInstances=[experiment_run_urn],
+                parentInstance=experiment_run_urn,
             ),
         ).as_workunit()
 
-        if input_edges:
-            yield MetadataChangeProposalWrapper(
-                entityUrn=execution_urn,
-                aspect=DataProcessInstanceInputClass(
-                    inputs=[],
-                    inputEdges=input_edges,
-                ),
-            ).as_workunit()
+        if links.refs:
+            self._hold_execution(
+                execution,
+                execution_urn,
+                experiment_run_urn,
+                datetime_to_ts_millis(create_time) if create_time else None,
+                links,
+                properties,
+            )
+            return
 
-        if output_edges:
-            yield MetadataChangeProposalWrapper(
-                entityUrn=execution_urn,
-                aspect=DataProcessInstanceOutputClass(
-                    outputs=[],
-                    outputEdges=output_edges,
-                ),
-            ).as_workunit()
+        # A lost read keeps the stored edges.
+        if read_artifacts.value is None:
+            return
+        # Written even when empty, so a stored edge the artifacts no longer name goes.
+        yield from gen_edge_aspects(
+            execution_urn,
+            set(links.input_dataset_urns),
+            set(links.output_dataset_urns),
+            write_empty=True,
+        )
+
+    def _hold_execution(
+        self,
+        execution: MetadataExecution,
+        execution_urn: str,
+        experiment_run_urn: str,
+        start_millis: Optional[int],
+        links: PipelineTaskArtifacts,
+        properties: DataProcessInstancePropertiesClass,
+    ) -> None:
+        """Its edges name model versions or Vertex AI datasets, so the join writes them
+        once the model step has written those."""
+        tracker = self.model_usage_tracker
+        tracker.scope.held.put_properties(execution_urn, properties)
+        is_new = tracker.hold(
+            HeldTaskRun(
+                run_urn=execution_urn,
+                pipeline_run_urn=experiment_run_urn,
+                start_millis=start_millis,
+                end_millis=None,
+                input_dataset_urns=tuple(links.input_dataset_urns),
+                output_dataset_urns=tuple(links.output_dataset_urns),
+                refs=tuple(links.refs),
+                execution=True,
+            ),
+            execution.resource_name,
+        )
+        self.report.report_model_links_task_run_held(is_new, tracker.scope.held.count)
 
     def _read_run(
         self, experiment: Experiment, run: ExperimentRun
@@ -702,7 +837,7 @@ class VertexAIExperimentExtractor:
         if not is_legacy:
             read = self._read_detail(
                 DetailCalls.EXPERIMENT_RUN_EXECUTIONS,
-                lambda: list(run.get_executions()),
+                lambda: self._read_run_executions(experiment, run),
                 item=item,
             )
             if read.keep_previous:

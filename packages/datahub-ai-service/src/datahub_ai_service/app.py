@@ -29,7 +29,13 @@ from .mcp.host_guard import HostGuard
 from .mcp.policy import McpSettingsGate
 from .mcp.server import build_mcp_server
 from .mcp.settings import McpPolicyCache, SettingsState
-from .mcp.telemetry import ToolCallObserver, ping_service_start, product_ping
+from .mcp.telemetry import (
+    GmsServerId,
+    ToolCallObserver,
+    ping_service_start,
+    product_ping,
+    read_server_id,
+)
 from .metrics import METRICS_PATH, ServiceMetrics
 from .usage_events import UsageEventPost, UsageEventSender
 
@@ -115,7 +121,12 @@ def create_app(
             on_token_rejected=verifier.invalidate,
             observers=observers,
             telemetry_sinks=[
-                product_ping(config, server_info, ping=telemetry_ping),
+                product_ping(
+                    config,
+                    server_info,
+                    server_id=GmsServerId(read_server_id(client_factory)),
+                    ping=telemetry_ping,
+                ),
                 *([usage_events] if usage_events is not None else []),
             ],
             metrics=metrics,

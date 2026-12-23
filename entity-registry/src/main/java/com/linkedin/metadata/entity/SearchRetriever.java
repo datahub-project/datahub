@@ -23,6 +23,11 @@ public interface SearchRetriever {
           .setIncludeSoftDeleted(false)
           .setIncludeRestricted(false);
 
+  /**
+   * Uncached search over every version, not only the latest. It returns version snapshots too;
+   * callers that must not see snapshots wrap their filter in {@code
+   * FilterUtils.excludeVersionSnapshots}.
+   */
   SearchFlags RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS =
       new SearchFlags()
           .setFulltext(false)
@@ -37,7 +42,7 @@ public interface SearchRetriever {
   /**
    * Same as {@link #RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS} but includes soft-deleted
    * entities. Used by maintenance / heal paths that must scrub stale mirrors so a later restore
-   * cannot resurrect membership.
+   * cannot resurrect membership. Like that constant, it returns version snapshots too.
    */
   SearchFlags RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS_INCLUDE_SOFT_DELETED =
       new SearchFlags()
