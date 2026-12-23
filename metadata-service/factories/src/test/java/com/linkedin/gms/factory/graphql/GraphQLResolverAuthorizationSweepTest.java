@@ -43,7 +43,9 @@ import com.linkedin.metadata.aspect.plugins.PluginFactory;
 import com.linkedin.metadata.config.DataHubAppConfiguration;
 import com.linkedin.metadata.connection.ConnectionService;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.versioning.CurrentVersionsPage;
 import com.linkedin.metadata.entity.versioning.EntityVersioningService;
+import com.linkedin.metadata.entity.versioning.ResolvedVersion;
 import com.linkedin.metadata.graph.GraphClient;
 import com.linkedin.metadata.graph.GraphService;
 import com.linkedin.metadata.graph.SiblingGraphService;
@@ -153,6 +155,7 @@ import org.testng.annotations.Test;
       "platformAnalytics.enabled=true",
       "featureFlags.businessAttributeEntityEnabled=true",
       "featureFlags.entityVersioning=true",
+      "featureFlags.entitySnapshotting=true",
       "graphQL.concurrency.separateThreadPool=true",
       "LINEAGE_DEFAULT_LAST_DAYS_FILTER=30",
       "authentication.tokenService.signingKey=test-signing-key-for-tests",
@@ -273,7 +276,11 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
               Map.entry("browse", Outcome.FAILED),
               Map.entry("browsePaths", Outcome.FAILED),
               Map.entry("browseV2", Outcome.FAILED),
-              Map.entry("getQuickFilters", Outcome.FAILED),
+              // The sweep actor has no default search entity types, so getQuickFilters returns no
+              // quick filters before searching, as searchAcrossEntities does. Otherwise it searches
+              // as the caller: see GetQuickFiltersResolverTest's
+              // testGetQuickFiltersSearchesAsTheCallingUser.
+              Map.entry("getQuickFilters", Outcome.RETURNED),
               Map.entry("getRootDataProducts", Outcome.FAILED),
               Map.entry("getRootGlossaryNodes", Outcome.FAILED),
               Map.entry("getRootGlossaryTerms", Outcome.FAILED),
@@ -858,6 +865,12 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
   private void stubExistence() throws Exception {
     when(metricUtils.getRegistry()).thenReturn(new SimpleMeterRegistry());
     when(graphService.supportsMultiHop()).thenReturn(true);
+    // One HEAD, so listCurrentVersions reaches its per-item view check.
+    final Urn listedHead = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,listed,PROD)");
+    when(entityVersioningService.listCurrentVersions(any(), any(), anyInt(), any()))
+        .thenReturn(
+            new CurrentVersionsPage(
+                List.of(new ResolvedVersion(listedHead, "HEAD", listedHead)), null));
     // Services that gate on their own existence lookup.
     when(dataProductService.verifyEntityExists(any(), any())).thenReturn(true);
     when(applicationService.verifyEntityExists(any(), any())).thenReturn(true);

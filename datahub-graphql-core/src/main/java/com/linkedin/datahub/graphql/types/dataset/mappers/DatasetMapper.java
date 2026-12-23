@@ -231,7 +231,7 @@ public class DatasetMapper implements ModelMapper<EntityResponse, Dataset> {
         VERSION_PROPERTIES_ASPECT_NAME,
         (entity, dataMap) ->
             entity.setVersionProperties(
-                VersionPropertiesMapper.map(context, new VersionProperties(dataMap))));
+                VersionPropertiesMapper.map(context, entityUrn, new VersionProperties(dataMap))));
     mappingHelper.mapToResult(
         LOGICAL_PARENT_ASPECT_NAME,
         (entity, dataMap) ->
