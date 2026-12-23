@@ -41,9 +41,6 @@ record ERModelRelationshipProperties includes CustomProperties {
      "entityTypes": [ "dataset" ]
    }
   @Searchable = {
-    "v3": {
-      "queryByDefault": true
-    },
     "fieldType": "TEXT_PARTIAL",
     "enableAutocomplete": true,
     "boostScore": 10.0
