@@ -272,6 +272,51 @@ def test_list_spark_sessions_filters_by_window_and_parses_fields() -> None:
     assert sessions[0].state == "Succeeded"
 
 
+def _sessions_response(starts: list) -> MagicMock:
+    return _response(
+        {
+            "value": [
+                {
+                    "sparkApplicationId": f"app-{start}",
+                    "livyId": f"livy-{start}",
+                    "startDateTime": f"{start}T07:00:00Z",
+                }
+                for start in starts
+            ]
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "starts, expected",
+    [
+        # Newest first: the first session before the window ends the listing.
+        pytest.param(
+            ["2026-10-12", "2026-01-01", "2026-10-11"],
+            ["2026-10-12"],
+            id="newest_first_stops_at_window_edge",
+        ),
+        # Order broken before the edge: every session is filtered instead.
+        pytest.param(
+            ["2026-10-05", "2026-10-12", "2026-01-01", "2026-10-10"],
+            ["2026-10-05", "2026-10-12", "2026-10-10"],
+            id="unordered_reads_everything",
+        ),
+    ],
+)
+def test_list_spark_sessions_stops_at_the_window_only_when_newest_first(
+    starts: list, expected: list
+) -> None:
+    client = OneLakeClient.__new__(OneLakeClient)
+    client.get = MagicMock(return_value=_sessions_response(starts))  # type: ignore[method-assign]
+
+    sessions = client.list_notebook_spark_sessions(
+        "ws-1", "nb-1", datetime(2026, 10, 1, tzinfo=timezone.utc)
+    )
+
+    assert [s.application_id for s in sessions] == [f"app-{d}" for d in expected]
+
+
 def test_get_spark_sql_plans_extracts_plan_descriptions() -> None:
     client = OneLakeClient.__new__(OneLakeClient)
     client.get = MagicMock(  # type: ignore[method-assign]
@@ -369,13 +414,35 @@ def test_list_spark_sessions_tolerates_an_item_that_is_not_an_object() -> None:
     assert [s.item_id for s in sessions] == ["nb-1"]
 
 
-def test_reads_of_a_catalog_write_are_not_credited_to_the_next_path_write() -> None:
+@pytest.mark.parametrize(
+    "unmapped_sink",
+    [
+        pytest.param("(1) AppendData", id="catalog_write"),
+        pytest.param(
+            f"(1) SaveIntoDataSourceCommand\nArguments: [path={_onelake('Files/export')}]",
+            id="files_path",
+        ),
+        pytest.param(
+            "(1) SaveIntoDataSourceCommand\n"
+            "Arguments: [path=abfss://exports@myaccount.dfs.core.windows.net/out]",
+            id="external_storage",
+        ),
+        pytest.param(
+            "(1) SaveIntoDataSourceCommand\nArguments: [path=abfss://"
+            f"{WS}@onelake.dfs.fabric.microsoft.com/sales.Lakehouse/Tables/out]",
+            id="name_form_lakehouse",
+        ),
+    ],
+)
+def test_reads_of_an_unmapped_write_are_not_credited_to_the_next_table_write(
+    unmapped_sink: str,
+) -> None:
     read_a = f"""== Physical Plan ==
 (1) Scan json
 Location: InMemoryFileIndex[{_onelake("Tables/silver/silver_a/_delta_log/0.json")}]
 """
     catalog_write = f"""== Physical Plan ==
-(1) AppendData
+{unmapped_sink}
 (2) Scan json
 Location: InMemoryFileIndex[{_onelake("Tables/silver/silver_b/_delta_log/0.json")}]
 """

@@ -157,8 +157,9 @@ def extract_spark_lineage(
     transaction log) is treated as an output only, never its own input. Writes
     are identified by the ``path=<abfss...>`` argument that datasource write
     commands emit; every other OneLake ``/Tables/`` path is a read. Writes that
-    do not expose their sink via ``path=`` (e.g. catalog-table writes) are
-    therefore not detected as outputs.
+    do not expose a OneLake table sink via ``path=`` (catalog-table writes, or
+    path writes to Files/ or external storage) are not detected as outputs, but
+    still end the pending reads so those are not credited to a later write.
     """
     lineage: Dict[SparkTableRef, Set[SparkTableRef]] = {}
     pending_reads: Set[SparkTableRef] = set()
@@ -168,10 +169,12 @@ def extract_spark_lineage(
         outputs = _plan_outputs(plan)
         reads = _plan_table_refs(plan) - outputs
         if not outputs:
-            if _CATALOG_WRITE_RE.search(plan):
-                # A catalog write (saveAsTable, INSERT INTO, MERGE INTO) names no
-                # path sink, so its output is unknown. Its reads belong to it,
-                # not to the next path write.
+            if _CATALOG_WRITE_RE.search(plan) or _WRITE_PATH_RE.search(plan):
+                # A write whose sink is not a mapped OneLake table: a catalog
+                # write (saveAsTable, INSERT INTO, MERGE INTO) names no path, and
+                # a path write may target Files/, external storage or a
+                # name-form lakehouse path. Its reads belong to it, not to the
+                # next table write.
                 pending_reads = set()
             else:
                 pending_reads |= reads

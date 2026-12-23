@@ -333,9 +333,8 @@ class FabricOneLakeSourceConfig(
             "API) - grouped per write so each output table gets its own precise "
             "upstreams, accumulated across runs (which may each execute "
             "different cells), including edges to tables this run did not "
-            "ingest; and (2) run history as DataProcessInstances of each "
-            "DataJob, or of the DataFlow when no table write was found, from the "
-            "Job Scheduler API "
+            "ingest; and (2) run history as DataProcessInstances of the "
+            "DataFlow, one per run, from the Job Scheduler API "
             "(`GET /workspaces/{id}/items/{id}/jobs/instances`). Adds API calls "
             "per notebook run. Requires `include_notebooks=True`."
         ),

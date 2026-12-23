@@ -57,6 +57,16 @@ _STATUS_TO_RESULT: Dict[str, InstanceRunResult] = {
 }
 
 
+# Livy session state of a run that finished. Any other state (failed,
+# cancelled, still running, an idle-timed-out interactive session) may have
+# stopped before some writes, so it cannot prove an earlier job is gone.
+_SUCCEEDED_SESSION_STATE = "succeeded"
+
+# Each session costs up to _SPARK_SQL_MAX_PAGES plan requests, so only the
+# newest sessions in the window are read; the rest keep their earlier jobs.
+MAX_SPARK_SESSIONS_PER_NOTEBOOK = 25
+
+
 def _iso_to_millis(iso_str: str) -> int:
     return int(parse_iso_datetime(iso_str).timestamp() * 1000)
 
@@ -193,7 +203,7 @@ class NotebookProcessEmitter:
                 output_job_urns,
             )
 
-        yield from self._emit_runs(nb, dataflow, output_job_urns)
+        yield from self._emit_runs(nb, dataflow)
 
     def _emit_output_job(
         self,
@@ -303,10 +313,36 @@ class NotebookProcessEmitter:
             )
             return {}, False
 
+        complete = True
+        if len(sessions) > MAX_SPARK_SESSIONS_PER_NOTEBOOK:
+            self._report.warning(
+                title="Notebook Spark Sessions Capped",
+                message=(
+                    "A notebook has more Spark sessions in the lookback window "
+                    "than are read, so only the newest are used for lineage. "
+                    "Jobs from earlier runs are kept."
+                ),
+                context=(
+                    f"workspace={nb.workspace_name}, notebook={nb.display_name}, "
+                    f"sessions={len(sessions)}"
+                ),
+                log=False,
+            )
+            sessions = sorted(
+                sessions, key=lambda s: s.start_time_utc or "", reverse=True
+            )[:MAX_SPARK_SESSIONS_PER_NOTEBOOK]
+            complete = False
+        # Only a run that finished can show which outputs a notebook no longer
+        # writes; partial runs still contribute the edges they did reach.
+        if not any(
+            (session.state or "").casefold() == _SUCCEEDED_SESSION_STATE
+            for session in sessions
+        ):
+            complete = False
+
         # Accumulate output->inputs across every run in the window; each run may
         # execute only some cells, so lineage is the union over all of them.
         raw: Dict[SparkTableRef, Set[SparkTableRef]] = {}
-        complete = bool(sessions)
         for session in sessions:
             self._report.report_notebook_spark_session_scanned()
             try:
@@ -365,10 +401,7 @@ class NotebookProcessEmitter:
         return lineage, complete and bool(lineage)
 
     def _emit_runs(
-        self,
-        nb: PendingNotebook,
-        dataflow: DataFlow,
-        output_job_urns: Dict[str, str],
+        self, nb: PendingNotebook, dataflow: DataFlow
     ) -> Iterable[MetadataWorkUnit]:
         try:
             lookback_start = datetime.now(timezone.utc) - timedelta(
@@ -389,12 +422,10 @@ class NotebookProcessEmitter:
             )
             return
 
-        # The run is recorded against every per-table job; fall back to the
-        # DataFlow when no per-table lineage was resolved.
-        targets: List[Union[DataJobUrn, DataFlowUrn]] = [
-            DataJobUrn.from_string(job_urn)
-            for job_urn in sorted(set(output_job_urns.values()))
-        ] or [dataflow.urn]
+        # A Fabric run executes the whole notebook and the Job Scheduler reports
+        # one status per run, not per table, so the run belongs to the DataFlow.
+        # Copying it onto every per-table job would multiply instances by the
+        # number of outputs and credit runs to jobs they never wrote.
         for run in runs:
             if run.status == ItemJobStatus.NOT_STARTED:
                 # Queued runs have no timestamps and no result mapping, so a DPI
@@ -405,7 +436,7 @@ class NotebookProcessEmitter:
                 # Materialize before yielding so a malformed run (e.g. a bad
                 # timestamp) is skipped whole, and one bad run never aborts the
                 # remaining runs or notebooks.
-                run_wus = list(self._emit_run(run, targets))
+                run_wus = list(self._emit_run(run, dataflow.urn))
             except Exception as e:
                 self._report.warning(
                     title="Failed to Emit Notebook Run",
@@ -422,9 +453,7 @@ class NotebookProcessEmitter:
             self._report.report_notebook_run_scanned()
 
     def _emit_run(
-        self,
-        run: FabricJobInstance,
-        template_urns: List[Union[DataJobUrn, DataFlowUrn]],
+        self, run: FabricJobInstance, flow_urn: DataFlowUrn
     ) -> Iterable[MetadataWorkUnit]:
         custom_properties: Dict[str, str] = {
             "run_id": run.id,
@@ -438,36 +467,27 @@ class NotebookProcessEmitter:
 
         start_ts = _iso_to_millis(run.start_time_utc) if run.start_time_utc else None
         result = _STATUS_TO_RESULT.get(run.status)
-        for template_urn in template_urns:
-            dpi = DataProcessInstance(
-                id=self._run_dpi_id(template_urn, run.id),
-                orchestrator=_PLATFORM,
-                cluster=self._env or "PROD",
-                template_urn=template_urn,
-                type=DataProcessTypeClass.BATCH_SCHEDULED,
-                properties=custom_properties,
-                data_platform_instance=self._platform_instance,
-            )
-            for mcp in dpi.generate_mcp(
-                created_ts_millis=start_ts, materialize_iolets=False
+        dpi = DataProcessInstance(
+            id=run.id,
+            orchestrator=_PLATFORM,
+            cluster=self._env or "PROD",
+            template_urn=flow_urn,
+            type=DataProcessTypeClass.BATCH_SCHEDULED,
+            properties=custom_properties,
+            data_platform_instance=self._platform_instance,
+        )
+        for mcp in dpi.generate_mcp(
+            created_ts_millis=start_ts, materialize_iolets=False
+        ):
+            yield mcp.as_workunit()
+        if start_ts:
+            for mcp in dpi.start_event_mcp(start_timestamp_millis=start_ts):
+                yield mcp.as_workunit()
+        if result is not None and run.end_time_utc:
+            for mcp in dpi.end_event_mcp(
+                end_timestamp_millis=_iso_to_millis(run.end_time_utc),
+                result=result,
+                result_type=_PLATFORM,
+                start_timestamp_millis=start_ts,
             ):
                 yield mcp.as_workunit()
-            if start_ts:
-                for mcp in dpi.start_event_mcp(start_timestamp_millis=start_ts):
-                    yield mcp.as_workunit()
-            if result is not None and run.end_time_utc:
-                for mcp in dpi.end_event_mcp(
-                    end_timestamp_millis=_iso_to_millis(run.end_time_utc),
-                    result=result,
-                    result_type=_PLATFORM,
-                    start_timestamp_millis=start_ts,
-                ):
-                    yield mcp.as_workunit()
-
-    @staticmethod
-    def _run_dpi_id(template_urn: Union[DataJobUrn, DataFlowUrn], run_id: str) -> str:
-        # The DPI urn is derived from this id, so namespace by job when the run
-        # attaches to a per-table DataJob to keep each job's instance distinct.
-        if isinstance(template_urn, DataJobUrn):
-            return f"{template_urn.job_id}.{run_id}"
-        return run_id

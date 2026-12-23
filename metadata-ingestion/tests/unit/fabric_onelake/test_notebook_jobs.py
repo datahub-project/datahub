@@ -14,6 +14,7 @@ from datahub.ingestion.source.fabric.common.models import (
     SparkSqlPlans,
 )
 from datahub.ingestion.source.fabric.onelake.notebook_jobs import (
+    MAX_SPARK_SESSIONS_PER_NOTEBOOK,
     NotebookProcessEmitter,
     PendingNotebook,
 )
@@ -181,21 +182,22 @@ def test_case_variant_outputs_merge_into_one_job_unioning_inputs() -> None:
     assert set(io.inputDatasets) == {in_a, in_b}
 
 
-def test_run_attaches_as_dpi_to_every_job_not_the_flow() -> None:
+def test_run_attaches_once_to_the_dataflow_not_each_job() -> None:
+    # A run executes the whole notebook; copying it onto each per-table job
+    # would multiply instances and credit runs to jobs they never wrote.
     emitted = _emit()
     flow = next(e for e in emitted if isinstance(e, DataFlow))
-    job_urns = {str(dj.urn) for dj in emitted if isinstance(dj, DataJob)}
+    assert len([e for e in emitted if isinstance(e, DataJob)]) == 2
 
-    templates = {
+    templates = [
         wu.metadata.aspect.parentTemplate
         for wu in emitted
         if isinstance(wu, MetadataWorkUnit)
         and isinstance(wu.metadata, MetadataChangeProposalWrapper)
         and isinstance(wu.metadata.aspect, DataProcessInstanceRelationshipsClass)
-    }
+    ]
 
-    assert templates == job_urns
-    assert str(flow.urn) not in templates
+    assert templates == [str(flow.urn)]
 
 
 class _KeptUrns:
@@ -414,7 +416,9 @@ def _flow_job_urn(emitted: list) -> str:
     return f"urn:li:dataJob:({flow.urn},{LH}.gold.previous)"
 
 
-_SESSION = FabricSparkSession(livy_id="livy-1", application_id="app-1", item_id=NB)
+_SUCCEEDED = FabricSparkSession(
+    livy_id="livy-1", application_id="app-1", item_id=NB, state="Succeeded"
+)
 
 
 @pytest.mark.parametrize(
@@ -422,19 +426,36 @@ _SESSION = FabricSparkSession(livy_id="livy-1", application_id="app-1", item_id=
     [
         pytest.param([], None, id="no_run_in_window"),
         pytest.param(
-            [_SESSION], RuntimeError("history expired"), id="plans_unreadable"
+            [_SUCCEEDED], RuntimeError("history expired"), id="plans_unreadable"
         ),
         pytest.param(
-            [_SESSION],
+            [_SUCCEEDED],
             SparkSqlPlans(plans=[_PLAN_MID], truncated=True),
             id="plans_truncated",
         ),
         pytest.param(
-            [_SESSION],
+            [_SUCCEEDED],
             SparkSqlPlans(plans=[_PLAN_READ_ONLY]),
             id="runs_wrote_no_table",
         ),
-        pytest.param([_SESSION], SparkSqlPlans(plans=[]), id="runs_had_no_plans"),
+        pytest.param([_SUCCEEDED], SparkSqlPlans(plans=[]), id="runs_had_no_plans"),
+        # The only session stopped early: it wrote gold_mid but may not have
+        # reached the outputs earlier runs found.
+        *[
+            pytest.param(
+                [
+                    FabricSparkSession(
+                        livy_id="livy-1",
+                        application_id="app-1",
+                        item_id=NB,
+                        state=state,
+                    )
+                ],
+                SparkSqlPlans(plans=[_PLAN_MID]),
+                id=f"only_session_{state or 'unknown'}",
+            )
+            for state in ("Failed", "Cancelled", "InProgress", None)
+        ],
     ],
 )
 def test_jobs_from_earlier_runs_are_kept_when_the_window_is_incomplete(
@@ -455,9 +476,7 @@ def test_jobs_from_earlier_runs_are_kept_when_the_window_is_incomplete(
 
 def test_jobs_are_not_kept_when_every_run_was_read() -> None:
     client = MagicMock()
-    client.list_notebook_spark_sessions.return_value = [
-        FabricSparkSession(livy_id="livy-1", application_id="app-1", item_id=NB)
-    ]
+    client.list_notebook_spark_sessions.return_value = [_SUCCEEDED]
     client.get_spark_sql_plans.return_value = SparkSqlPlans(plans=[_PLAN_MID])
     client.get_notebook_runs.return_value = []
 
@@ -466,11 +485,37 @@ def test_jobs_are_not_kept_when_every_run_was_read() -> None:
     assert not kept.matches(_flow_job_urn(emitted))
 
 
+def test_sessions_over_the_budget_keep_earlier_jobs_and_warn() -> None:
+    sessions = [
+        FabricSparkSession(
+            livy_id=f"livy-{i}",
+            application_id=f"app-{i}",
+            item_id=NB,
+            state="Succeeded",
+            start_time_utc=f"2026-10-{i + 1:02d}T07:00:00Z",
+        )
+        for i in range(MAX_SPARK_SESSIONS_PER_NOTEBOOK + 1)
+    ]
+    client = MagicMock()
+    client.list_notebook_spark_sessions.return_value = sessions
+    client.get_spark_sql_plans.return_value = SparkSqlPlans(plans=[_PLAN_MID])
+    client.get_notebook_runs.return_value = []
+
+    emitted, report, kept = _emit_with(client)
+
+    assert client.get_spark_sql_plans.call_count == MAX_SPARK_SESSIONS_PER_NOTEBOOK
+    # The oldest session is the one dropped.
+    read_apps = {c.args[3] for c in client.get_spark_sql_plans.call_args_list}
+    assert "app-0" not in read_apps
+    assert kept.matches(_flow_job_urn(emitted))
+    assert [w.title for w in report.warnings] == ["Notebook Spark Sessions Capped"]
+
+
 def test_jobs_are_kept_under_incremental_lineage() -> None:
     # Incremental lineage adds to earlier edges, so a job this window did not
     # see still describes a real write.
     client = MagicMock()
-    client.list_notebook_spark_sessions.return_value = [_SESSION]
+    client.list_notebook_spark_sessions.return_value = [_SUCCEEDED]
     client.get_spark_sql_plans.return_value = SparkSqlPlans(plans=[_PLAN_MID])
     client.get_notebook_runs.return_value = []
 
@@ -494,7 +539,7 @@ def _notebook(notebook_id: str, name: str) -> PendingNotebook:
 def test_a_failing_notebook_is_skipped_and_kept_without_stopping_the_rest() -> None:
     other_nb = "44444444-4444-4444-4444-444444444444"
     client = MagicMock()
-    client.list_notebook_spark_sessions.return_value = [_SESSION]
+    client.list_notebook_spark_sessions.return_value = [_SUCCEEDED]
     client.get_notebook_runs.return_value = []
 
     def plans(_ws: str, notebook_id: str, _livy: str, _app: str) -> SparkSqlPlans:

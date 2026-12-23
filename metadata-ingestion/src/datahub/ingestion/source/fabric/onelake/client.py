@@ -407,6 +407,11 @@ class OneLakeClient(BaseFabricClient):
         """
         endpoint = f"workspaces/{workspace_id}/notebooks/{notebook_id}/livySessions"
         sessions: List[FabricSparkSession] = []
+        # The API does not document its order. While the sessions seen so far
+        # come newest first, the first one before the window ends the listing;
+        # once the order is broken, every page is read and filtered instead.
+        newest_first = True
+        previous_start: Optional[datetime] = None
         for data in self._paginate(endpoint):
             application_id = data.get("sparkApplicationId")
             livy_id = data.get("livyId")
@@ -414,12 +419,20 @@ class OneLakeClient(BaseFabricClient):
                 continue
             start = data.get("startDateTime")
             try:
-                if start and parse_iso_datetime(start) < lookback_window_start:
-                    continue
+                started_at = parse_iso_datetime(start) if start else None
             except (AttributeError, TypeError, ValueError):
                 # Keep a session whose start time cannot be read rather than
                 # fail the notebook's whole run history over one bad value.
                 start = None
+                started_at = None
+            if started_at is not None:
+                if previous_start is not None and started_at > previous_start:
+                    newest_first = False
+                previous_start = started_at
+                if started_at < lookback_window_start:
+                    if newest_first:
+                        break
+                    continue
             item = data.get("item")
             item_id = item.get("itemId") if isinstance(item, dict) else None
             sessions.append(
