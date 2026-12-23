@@ -437,6 +437,17 @@ public class AssertionAuthorizationValidatorTest {
   }
 
   @Test
+  public void testRunEventStampedInLocalTimeAccepted() {
+    mockPersisted(freshnessOn(DATASET_A));
+    grantEditAssertionsOn(DATASET_A);
+    long localTimeAtLargestUtcOffset = System.currentTimeMillis() + Duration.ofHours(14).toMillis();
+
+    Assert.assertTrue(
+        validate(OperationFingerprint.EMPTY, runEventOn(DATASET_A, localTimeAtLargestUtcOffset))
+            .isEmpty());
+  }
+
+  @Test
   public void testSoftDeleteNeedsPrivilegeOnTarget() {
     mockPersisted(freshnessOn(DATASET_A));
     grantEditAssertionsOn(DATASET_B);

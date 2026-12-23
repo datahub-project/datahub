@@ -1065,7 +1065,7 @@ public class SpringStandardPluginConfiguration {
       matchIfMissing = true)
   public AspectPayloadValidator assertionAuthorizationValidator(
       @Value(
-              "${metadataChangeProposal.validation.aspectAuthorization.assertion.maxFutureSkewSeconds:300}")
+              "${metadataChangeProposal.validation.aspectAuthorization.assertion.maxFutureSkewSeconds:50400}")
           final long maxFutureSkewSeconds) {
     return new AssertionAuthorizationValidator()
         .setMaxFutureSkew(Duration.ofSeconds(maxFutureSkewSeconds))

@@ -15,6 +15,12 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Assertion results dated up to 14 hours ahead are accepted
+
+- **Affected:** clients that send assertion run results or run summaries through the APIs.
+- **Now:** a result is rejected only when it is dated more than 14 hours ahead of the server clock, instead of 5 minutes. 14 hours is the largest UTC offset, so results stamped in local time are accepted.
+- **To keep the old limit:** set `MCP_VALIDATION_ASSERTION_MAX_FUTURE_SKEW_SECONDS=300`.
+
 ### dbt: runs that can't read part of the project now fail ([#21994](https://github.com/datahub-project/datahub/pull/21994))
 
 - **Affected:** every dbt Core and dbt Cloud recipe. The new failures fire whether or not stateful ingestion is on.

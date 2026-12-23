@@ -95,7 +95,8 @@ public class AssertionAuthorizationValidator extends AbstractAspectAuthorization
 
   @Nonnull private AspectPluginConfig config;
 
-  @Nonnull private Duration maxFutureSkew = Duration.ofMinutes(5);
+  // The largest UTC offset, so results stamped in local time are accepted.
+  @Nonnull private Duration maxFutureSkew = Duration.ofHours(14);
 
   @Override
   protected List<AspectValidationException> validateItems(
