@@ -457,11 +457,12 @@ hardDelete:
   # finds none of them until restore-indices rebuilds their edges. REFUSE removes nothing and
   # fails the delete with a 400.
   graph-reference-over-limit: ${DATAHUB_HARD_DELETE_GRAPH_REFERENCE_OVER_LIMIT:SKIP}
-  # When false, hard delete never deletes an entity that depends on the deleted one (references are removed or skipped as before).
+  # When false, hard delete never deletes an entity that depends on the deleted one, nor a deleted dataset's column entities (references are removed or skipped as before).
   delete-dependents-enabled: ${DATAHUB_HARD_DELETE_DELETE_DEPENDENTS_ENABLED:true}
   # Most dependents one in-request delete may remove; above it `graph-reference-over-limit` decides
   # (SKIP: delete the entity and leave the dependents for the consistency check; REFUSE: reject the
-  # delete).
+  # delete). A dataset's column entities are counted against the same limit on their own, and SKIP
+  # leaves all of them behind.
   dependents-in-request-limit: ${DATAHUB_HARD_DELETE_DEPENDENTS_IN_REQUEST_LIMIT:100}
 
 entityService:

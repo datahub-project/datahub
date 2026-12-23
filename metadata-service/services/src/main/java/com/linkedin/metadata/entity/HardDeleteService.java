@@ -49,6 +49,11 @@ import lombok.extern.slf4j.Slf4j;
  * featureFlags.reliableHardDelete} ({@link ReliableHardDelete#isEnabled()}) picks the delete
  * bounded by the versions or today's unbounded {@code deleteUrn}. An entity that does not exist is
  * not offered; today's code handles it.
+ *
+ * <p>A dataset's column (schemaField) entities are deleted right before the dataset itself ({@link
+ * #deleteColumns}), under the same switch and limit as the entities that depend on it. This is the
+ * only place that does it for an ordinary delete: an ingestion rollback does not come through here,
+ * so it leaves the columns, and what users added to them, in place.
  */
 @Slf4j
 public class HardDeleteService {
@@ -207,6 +212,7 @@ public class HardDeleteService {
                 return nothingDeletedHere();
               }
               final List<Urn> dependents = dependentsInRequest(opContext, urn);
+              deleteColumns(opContext, urn, entityVersions, columnsInRequest(opContext, urn));
               final RollbackRunResult deleted = deleteHere(opContext, urn, entityVersions);
               deleteDependents(opContext, urn, dependents);
               return deleted;
@@ -316,11 +322,13 @@ public class HardDeleteService {
           urn, referrers.get(), graphReferenceCleanupLimit);
     }
     final List<Urn> dependents = withinLimit(opContext, urn, candidates.get());
+    final Map<Urn, Optional<DeleteCeiling>> columns = columnsInRequest(opContext, urn);
     runHere.apply(
         () -> {
           if (!skipGraphReferences) {
             deleteEntityService.deleteGraphReferences(opContext, urn);
           }
+          deleteColumns(opContext, urn, versions, columns);
           deleteHere(opContext, urn, versions);
           return noReferencesDeleted();
         });
@@ -396,11 +404,12 @@ public class HardDeleteService {
 
   /**
    * Refuses the delete of {@code urn}, as {@link #deleteEntity} would when it runs here, when more
-   * entities depend on it than {@code hardDelete.dependents-in-request-limit} and the over-limit
-   * mode is {@link GraphReferenceOverLimit#REFUSE}: for a caller that writes something else before
-   * it calls {@link #deleteEntity}, so a refused delete leaves that write undone. Reads nothing in
-   * {@link GraphReferenceOverLimit#SKIP} mode, or when there is a dispatcher, which may take the
-   * delete; a taken delete is not limited here.
+   * entities depend on it, or it has more column entities, than {@code
+   * hardDelete.dependents-in-request-limit} and the over-limit mode is {@link
+   * GraphReferenceOverLimit#REFUSE}: for a caller that writes something else before it calls {@link
+   * #deleteEntity}, so a refused delete leaves that write undone. Reads nothing in {@link
+   * GraphReferenceOverLimit#SKIP} mode, or when there is a dispatcher, which may take the delete; a
+   * taken delete is not limited here.
    *
    * @throws GraphReferenceLimitExceededException when the delete would be refused
    */
@@ -408,6 +417,7 @@ public class HardDeleteService {
       @Nonnull final OperationContext opContext, @Nonnull final Urn urn) {
     if (overLimit == GraphReferenceOverLimit.REFUSE && dispatcher == null) {
       dependentsInRequest(opContext, urn);
+      columnsInRequest(opContext, urn);
     }
   }
 
@@ -457,6 +467,7 @@ public class HardDeleteService {
     }
 
     final List<Urn> dependents = dependentsInRequest(opContext, urn);
+    deleteColumns(opContext, urn, versions, columnsInRequest(opContext, urn));
     final DeleteEntityResponse response = new DeleteEntityResponse();
     if (reliableHardDelete.isEnabled()) {
       response.setRows(reliableHardDelete.delete(opContext, urn, versions).rowsDeleted());
@@ -640,6 +651,68 @@ public class HardDeleteService {
   }
 
   /**
+   * The column entities to delete with {@code urn}, each with the versions its delete is bounded by
+   * (empty, without a read, when deletes are unbounded). Read before anything is deleted. Same
+   * switch and limit as the dependents: none with {@code hardDelete.delete-dependents-enabled} off,
+   * and above {@code hardDelete.dependents-in-request-limit} the over-limit mode decides.
+   */
+  @Nonnull
+  private Map<Urn, Optional<DeleteCeiling>> columnsInRequest(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn urn) {
+    if (!deleteEntityService.isDeleteDependentsEnabled()) {
+      return Map.of();
+    }
+    final List<Urn> columns =
+        withinLimit(
+            opContext, urn, List.copyOf(DatasetColumns.existing(entityService, opContext, urn)));
+    final Map<Urn, Optional<DeleteCeiling>> versions = new LinkedHashMap<>();
+    columns.forEach(
+        column ->
+            versions.put(
+                column,
+                reliableHardDelete.isEnabled()
+                    ? reliableHardDelete.capture(opContext, column)
+                    : Optional.empty()));
+    return versions;
+  }
+
+  /**
+   * Hard-deletes the {@code columns} of {@code urn}, which must go before {@code urn}: its stored
+   * schema is what names them, so a delete that stops part-way can be repeated. Any failure is
+   * thrown and leaves {@code urn} in place. Nothing is removed for a delete the validators refuse.
+   *
+   * <p>A column is bounded exactly as {@code urn} is. When deletes are bounded, a column written
+   * after its versions were read is kept and fails the request, and the columns of an entity that
+   * was deleted and created again since {@code versions} was captured are not touched. When they
+   * are unbounded, {@code urn} goes in whatever state it is in, and its columns with it.
+   */
+  private void deleteColumns(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final Urn urn,
+      @Nonnull final Optional<DeleteCeiling> versions,
+      @Nonnull final Map<Urn, Optional<DeleteCeiling>> columns) {
+    if (columns.isEmpty()) {
+      return;
+    }
+    validateDelete(opContext, urn);
+    if (reliableHardDelete.isEnabled() && !isStillTheEntity(opContext, urn, versions)) {
+      return;
+    }
+    columns.forEach((column, columnVersions) -> deleteHere(opContext, column, columnVersions));
+  }
+
+  /** False when {@code urn} is gone, or was created again, since {@code versions} was captured. */
+  private boolean isStillTheEntity(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final Urn urn,
+      @Nonnull final Optional<DeleteCeiling> versions) {
+    final Optional<Long> capturedKey = versions.map(DeleteCeiling::keyCreatedOnMillis);
+    final Optional<Long> storedKey =
+        reliableHardDelete.capture(opContext, urn).map(DeleteCeiling::keyCreatedOnMillis);
+    return storedKey.isPresent() && storedKey.equals(capturedKey);
+  }
+
+  /**
    * The entities that may depend on {@code urn}, read before its key delete drops the graph edges:
    * {@link DeleteEntityService#findDependents} and what each {@link DependentEntityCleanup} knows
    * of. Nothing is read with {@code hardDelete.delete-dependents-enabled} off.
@@ -682,10 +755,11 @@ public class HardDeleteService {
   }
 
   /**
-   * {@code candidates} when there are at most {@code hardDelete.dependents-in-request-limit} of
-   * them. Above it, the over-limit mode decides before anything is deleted: {@link
-   * GraphReferenceOverLimit#REFUSE} fails the delete, and {@link GraphReferenceOverLimit#SKIP}
-   * deletes none of them (warned and counted), leaving them to the consistency checks.
+   * {@code candidates}, the entities to delete with {@code urn}, when there are at most {@code
+   * hardDelete.dependents-in-request-limit} of them. Above it, the over-limit mode decides before
+   * anything is deleted: {@link GraphReferenceOverLimit#REFUSE} fails the delete, and {@link
+   * GraphReferenceOverLimit#SKIP} deletes none of them (warned and counted), leaving them to the
+   * consistency checks.
    */
   @Nonnull
   private List<Urn> withinLimit(
@@ -700,9 +774,8 @@ public class HardDeleteService {
       throw new GraphReferenceLimitExceededException(urn, candidates.size(), limit);
     }
     log.warn(
-        "Hard-deleting {} without the {} or more entities that may depend on it: over the limit"
-            + " of {} deleted in one request. They stay, still naming it, for the consistency"
-            + " checks.",
+        "Hard-deleting {} without the {} or more entities that may depend on it or are its columns:"
+            + " over the limit of {} deleted in one request. They stay, still naming it.",
         urn,
         candidates.size(),
         limit);

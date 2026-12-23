@@ -41,9 +41,6 @@ public final class VersionSnapshotWriters {
    */
   public static final String DELETE_VERSION_SET_WRITER = "deleteVersionSet";
 
-  /** The writer name of the delete of a snapshot's column copies, which follows the snapshot's. */
-  public static final String DELETE_SNAPSHOT_COLUMNS_WRITER = "deleteSnapshotColumns";
-
   private VersionSnapshotWriters() {}
 
   /**
