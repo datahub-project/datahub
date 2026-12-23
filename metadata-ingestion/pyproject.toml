@@ -860,6 +860,13 @@ openapi = [
     "requests<3.0.0",
 ]
 
+opensearch = [
+    "boto3>=1.35.0,<2.0.0",
+    "botocore!=1.23.0,<2.0.0",
+    "cachetools<6.0.0",
+    "opensearch-py>=3.0.0,<4.0.0",
+]
+
 oracle = [
     "cachetools<6.0.0",
     "greenlet<4.0.0",
@@ -1964,6 +1971,7 @@ superset = "datahub.ingestion.source.superset:SupersetSource"
 preset = "datahub.ingestion.source.preset:PresetSource"
 tableau = "datahub.ingestion.source.tableau.tableau:TableauSource"
 openapi = "datahub.ingestion.source.openapi:OpenApiSource"
+opensearch = "datahub.ingestion.source.opensearch:OpenSearchSource"
 metabase = "datahub.ingestion.source.metabase.source:MetabaseSource"
 microstrategy = "datahub.ingestion.source.microstrategy.source:MicroStrategySource"
 teradata = "datahub.ingestion.source.sql.teradata:TeradataSource"

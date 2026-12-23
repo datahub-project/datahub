@@ -4,7 +4,7 @@ OpenSearch is a DataHub utility or metadata-focused integration.
 
 The DataHub integration for OpenSearch covers metadata entities and operational objects relevant to this connector. It also captures stateful deletion detection.
 
-The `opensearch` source is the [`elasticsearch`](../elasticsearch/README.md) source emitting under the `opensearch` data platform: configuration, authentication (including AWS IAM for Amazon OpenSearch Service) and extraction are shared.
+The `opensearch` source is the [`elasticsearch`](/docs/generated/ingestion/sources/elasticsearch.md) source emitting under the `opensearch` data platform: configuration, authentication (including AWS IAM for Amazon OpenSearch Service) and extraction are shared.
 
 ## Concept Mapping
 
