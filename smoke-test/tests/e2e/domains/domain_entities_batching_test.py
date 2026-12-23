@@ -1,6 +1,4 @@
 import logging
-import os
-import tempfile
 import uuid
 from typing import Any, Dict, List
 
@@ -12,18 +10,16 @@ from datahub.emitter.mce_builder import (
     make_domain_urn,
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
-from datahub.ingestion.api.common import PipelineContext, RecordEnvelope
-from datahub.ingestion.api.sink import NoopWriteCallback
-from datahub.ingestion.sink.file import FileSink, FileSinkConfig
 from datahub.metadata.schema_classes import (
     DataProductPropertiesClass,
     DatasetPropertiesClass,
     DomainPropertiesClass,
     DomainsClass,
 )
-from tests.e2e.conftest import _ingest_cleanup_data_impl
+from tests.e2e.conftest import ingest_generated_data
 from tests.e2e.utils import execute_graphql, with_test_retry
 from utilities.domains import Domain
+from utilities.file_emitter import emit_batch
 
 logger = logging.getLogger(__name__)
 
@@ -50,23 +46,6 @@ _EXPECTED = {
     _DOMAIN_B: {"entities": _B_DATASETS, "dataProducts": 0},
     _DOMAIN_C: {"entities": 0, "dataProducts": 0},
 }
-
-
-class _FileEmitter:
-    def __init__(self, filename: str) -> None:
-        self.sink: FileSink = FileSink(
-            ctx=PipelineContext(run_id="domain_entities_batching"),
-            config=FileSinkConfig(filename=filename),
-        )
-
-    def emit(self, event) -> None:
-        self.sink.write_record_async(
-            record_envelope=RecordEnvelope(record=event, metadata={}),
-            write_callback=NoopWriteCallback(),
-        )
-
-    def close(self) -> None:
-        self.sink.close()
 
 
 def _dataset_in_domain(
@@ -118,22 +97,14 @@ def _build_test_data(filename: str) -> None:
     for i in range(_B_DATASETS):
         mcps += _dataset_in_domain(f"batching_b_{_RUN_ID}_{i}", _DOMAIN_B)
 
-    emitter = _FileEmitter(filename)
-    for mcp in mcps:
-        emitter.emit(mcp)
-    emitter.close()
+    emit_batch(filename, "domain_entities_batching", mcps)
 
 
 @pytest.fixture(scope="module", autouse=True)
 def ingest_cleanup_data(auth_session, graph_client):
-    _, filename = tempfile.mkstemp(suffix=".json")
-    try:
-        _build_test_data(filename)
-        yield from _ingest_cleanup_data_impl(
-            auth_session, graph_client, filename, "domain_entities_batching"
-        )
-    finally:
-        os.remove(filename)
+    yield from ingest_generated_data(
+        auth_session, graph_client, _build_test_data, "domain_entities_batching"
+    )
 
 
 # Mirrors the domainEntitiesFields fragment the frontend issues for a page of

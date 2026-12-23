@@ -2,6 +2,7 @@ package com.linkedin.metadata.forms.validators;
 
 import static com.linkedin.metadata.Constants.FORM_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.FORM_INFO_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.IS_SNAPSHOT_FIELD_NAME;
 
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -38,6 +39,7 @@ public class FormPromptValidatorTest {
   private static final EntityRegistry TEST_REGISTRY = new TestEntityRegistry();
   private static final Urn TEST_FORM_URN = UrnUtils.getUrn("urn:li:form:form1");
   private static final Urn TEST_FORM_URN_2 = UrnUtils.getUrn("urn:li:form:form2");
+  private static final Urn TEST_FORM_SNAPSHOT_URN = UrnUtils.getUrn("urn:li:form:form2~v1");
 
   private SearchRetriever mockSearchRetriever;
   private CachingAspectRetriever mockAspectRetriever;
@@ -148,6 +150,52 @@ public class FormPromptValidatorTest {
 
     // Assert validation exception exists
     Assert.assertFalse(validationResult.findAny().isEmpty());
+  }
+
+  @Test
+  public void testSnapshotOfOtherFormIsNotAConflict() {
+    FormPromptArray prompts = new FormPromptArray();
+    prompts.add(new FormPrompt().setId("test1"));
+    FormInfo formInfo =
+        new FormInfo().setName("test form").setType(FormType.VERIFICATION).setPrompts(prompts);
+
+    // Search returns the snapshot only to a scan that does not leave out snapshots.
+    SearchEntity snapshot = new SearchEntity().setEntity(TEST_FORM_SNAPSHOT_URN);
+    Mockito.when(
+            mockSearchRetriever.scroll(
+                Mockito.anyList(),
+                Mockito.any(Filter.class),
+                Mockito.any(),
+                Mockito.anyInt(),
+                Mockito.anyList(),
+                Mockito.any(SearchFlags.class)))
+        .thenReturn(
+            new ScrollResult().setEntities(new SearchEntityArray(ImmutableList.of(snapshot))));
+    Mockito.when(
+            mockSearchRetriever.scroll(
+                Mockito.anyList(),
+                Mockito.argThat(FormPromptValidatorTest::excludesSnapshots),
+                Mockito.any(),
+                Mockito.anyInt(),
+                Mockito.anyList(),
+                Mockito.any(SearchFlags.class)))
+        .thenReturn(new ScrollResult().setEntities(new SearchEntityArray()));
+
+    Stream<AspectValidationException> validationResult =
+        FormPromptValidator.validateFormInfoUpserts(
+            TestMCP.ofOneUpsertItem(TEST_FORM_URN, formInfo, TEST_REGISTRY), retrieverContext);
+
+    Assert.assertTrue(validationResult.findAny().isEmpty());
+  }
+
+  private static boolean excludesSnapshots(Filter filter) {
+    return filter != null
+        && filter.getOr().stream()
+            .allMatch(
+                branch ->
+                    branch.getAnd().stream()
+                        .anyMatch(
+                            c -> IS_SNAPSHOT_FIELD_NAME.equals(c.getField()) && c.isNegated()));
   }
 
   @Test

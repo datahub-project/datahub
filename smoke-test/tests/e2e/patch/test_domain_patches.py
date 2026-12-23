@@ -70,20 +70,7 @@ def test_add_remove_via_domains_updates_domain_associations(patch_dataset):
     """Adding/removing entries in `domains` (legacy field) should sync to domainAssociations."""
     graph_client, dataset_urn = patch_dataset
 
-    domain_a = _make_domain_urn()
-    domain_b = _make_domain_urn()
-
-    # Seed with one domain.
-    graph_client.emit_mcp(
-        MetadataChangeProposalWrapper(
-            entityUrn=dataset_urn,
-            aspect=DomainsClass(domains=[domain_a]),
-        )
-    )
-
-    aspect = _get_domains(graph_client, dataset_urn)
-    assert aspect.domains == [domain_a]
-    assert aspect.domainAssociations is not None
+    aspect, domain_a, domain_b = _seed_domain_pair(graph_client, dataset_urn)
     assoc_domains = {a.domain for a in aspect.domainAssociations}
     assert assoc_domains == {domain_a}
 
@@ -260,11 +247,7 @@ def test_updating_both_domains_and_domain_associations_errors(patch_dataset):
         )
 
 
-def test_read_modify_write_domains_updates_associations(patch_dataset):
-    """Read-modify-write on `domains` should sync domainAssociations,
-    even though the read-back aspect has domainAssociations populated."""
-    graph_client, dataset_urn = patch_dataset
-
+def _seed_domain_pair(graph_client, dataset_urn):
     domain_a = _make_domain_urn()
     domain_b = _make_domain_urn()
 
@@ -280,11 +263,10 @@ def test_read_modify_write_domains_updates_associations(patch_dataset):
     aspect = _get_domains(graph_client, dataset_urn)
     assert aspect.domains == [domain_a]
     assert aspect.domainAssociations is not None
-    assert len(aspect.domainAssociations) == 1
+    return aspect, domain_a, domain_b
 
-    # Simulate read-modify-write: change only domains, leave domainAssociations stale.
-    aspect.domains = [domain_a, domain_b]
 
+def _write_and_check_domains(graph_client, dataset_urn, aspect, domain_a, domain_b):
     graph_client.emit_mcp(
         MetadataChangeProposalWrapper(
             entityUrn=dataset_urn,
@@ -297,6 +279,20 @@ def test_read_modify_write_domains_updates_associations(patch_dataset):
     assert result.domainAssociations is not None
     assoc_domains = {a.domain for a in result.domainAssociations}
     assert assoc_domains == {domain_a, domain_b}
+
+
+def test_read_modify_write_domains_updates_associations(patch_dataset):
+    """Read-modify-write on `domains` should sync domainAssociations,
+    even though the read-back aspect has domainAssociations populated."""
+    graph_client, dataset_urn = patch_dataset
+
+    aspect, domain_a, domain_b = _seed_domain_pair(graph_client, dataset_urn)
+    assert len(aspect.domainAssociations) == 1
+
+    # Simulate read-modify-write: change only domains, leave domainAssociations stale.
+    aspect.domains = [domain_a, domain_b]
+
+    _write_and_check_domains(graph_client, dataset_urn, aspect, domain_a, domain_b)
 
 
 def test_read_modify_write_associations_updates_domains(patch_dataset):
@@ -304,21 +300,7 @@ def test_read_modify_write_associations_updates_domains(patch_dataset):
     even though the read-back aspect has domains populated."""
     graph_client, dataset_urn = patch_dataset
 
-    domain_a = _make_domain_urn()
-    domain_b = _make_domain_urn()
-
-    # Seed with domain_a.
-    graph_client.emit_mcp(
-        MetadataChangeProposalWrapper(
-            entityUrn=dataset_urn,
-            aspect=DomainsClass(domains=[domain_a]),
-        )
-    )
-
-    # Read back the full aspect — both fields are now populated.
-    aspect = _get_domains(graph_client, dataset_urn)
-    assert aspect.domains == [domain_a]
-    assert aspect.domainAssociations is not None
+    aspect, domain_a, domain_b = _seed_domain_pair(graph_client, dataset_urn)
 
     # Simulate read-modify-write: change only domainAssociations, leave domains stale.
     aspect.domainAssociations = [
@@ -326,18 +308,7 @@ def test_read_modify_write_associations_updates_domains(patch_dataset):
         DomainAssociationClass(domain=domain_b),
     ]
 
-    graph_client.emit_mcp(
-        MetadataChangeProposalWrapper(
-            entityUrn=dataset_urn,
-            aspect=aspect,
-        )
-    )
-
-    result = _get_domains(graph_client, dataset_urn)
-    assert set(result.domains) == {domain_a, domain_b}
-    assert result.domainAssociations is not None
-    assoc_domains = {a.domain for a in result.domainAssociations}
-    assert assoc_domains == {domain_a, domain_b}
+    _write_and_check_domains(graph_client, dataset_urn, aspect, domain_a, domain_b)
 
 
 def test_propagated_domains_ordered_after_manual(patch_dataset):

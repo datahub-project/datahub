@@ -211,7 +211,9 @@ public class UpdateIndicesV3Strategy implements UpdateIndicesStrategy {
                   .build(),
               searchClientShim,
               ESUtils.KEYWORD_MAXLENGTH,
-              List.of());
+              List.of(),
+              searchDocumentTransformer != null
+                  && searchDocumentTransformer.isV3BusinessAttributeExpansionEnabled());
     } catch (IOException e) {
       throw new RuntimeException("Failed to initialize V3 mappings builder", e);
     }

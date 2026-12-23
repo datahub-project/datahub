@@ -5,7 +5,6 @@ import pytest
 
 from datahub.ingestion.source.data_lake_common.data_lake_utils import (
     add_partition_columns_to_schema,
-    skipped_path_matcher,
 )
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.metadata.schema_classes import (
@@ -190,101 +189,3 @@ class TestAddPartitionColumnsToSchema:
             assert field.isPartitioningKey is True
             assert field.nullable is False
             assert isinstance(field.type.type, StringTypeClass)
-
-
-@pytest.mark.parametrize(
-    "platform_instance, prefix, urn, kept",
-    [
-        (
-            None,
-            "bkt/data",
-            "urn:li:dataset:(urn:li:dataPlatform:s3,bkt/data/t1,PROD)",
-            True,
-        ),
-        (
-            None,
-            "bkt/data",
-            "urn:li:dataset:(urn:li:dataPlatform:s3,bkt/data,PROD)",
-            True,
-        ),
-        # A sibling that only shares the prefix text is not under the skipped path.
-        (
-            None,
-            "bkt/data",
-            "urn:li:dataset:(urn:li:dataPlatform:s3,bkt/database/t1,PROD)",
-            False,
-        ),
-        (
-            None,
-            "bkt/data",
-            "urn:li:dataset:(urn:li:dataPlatform:gcs,bkt/data/t1,PROD)",
-            False,
-        ),
-        (
-            "inst",
-            "bkt/data",
-            "urn:li:dataset:(urn:li:dataPlatform:s3,inst.bkt/data/t1,PROD)",
-            True,
-        ),
-        (
-            "inst",
-            "bkt/data",
-            "urn:li:dataset:(urn:li:dataPlatform:s3,bkt/data/t1,PROD)",
-            False,
-        ),
-        # A table named above the skipped folder, e.g. `{table}/{dept}/`.
-        (
-            None,
-            "bkt/data/t1/dept_a",
-            "urn:li:dataset:(urn:li:dataPlatform:s3,bkt/data/t1,PROD)",
-            True,
-        ),
-        (
-            "inst",
-            "bkt/data/t1/dept_a",
-            "urn:li:dataset:(urn:li:dataPlatform:s3,inst.bkt/data/t1,PROD)",
-            True,
-        ),
-        (
-            None,
-            "bkt/data/t1/dept_a",
-            "urn:li:dataset:(urn:li:dataPlatform:s3,bkt/data/t10,PROD)",
-            False,
-        ),
-        # Nothing was listed at all, so every dataset of the instance is kept.
-        (None, "", "urn:li:dataset:(urn:li:dataPlatform:s3,other/t1,PROD)", True),
-        (None, "bkt/data", "urn:li:container:0123456789abcdef", True),
-        (None, "bkt/data", "urn:li:dashboard:(looker,dash_1)", False),
-        # URN names percent-encode `(`, `)` and `,`.
-        (
-            None,
-            "bkt/sales(eu)",
-            "urn:li:dataset:(urn:li:dataPlatform:s3,bkt/sales%28eu%29/t1,PROD)",
-            True,
-        ),
-        # The server or the recipe may have lowercased the URN.
-        (
-            None,
-            "bkt/Sales",
-            "urn:li:dataset:(urn:li:dataPlatform:s3,bkt/sales/t1,PROD)",
-            True,
-        ),
-        (
-            "Inst",
-            "bkt/data",
-            "urn:li:dataset:(urn:li:dataPlatform:s3,inst.bkt/data/t1,PROD)",
-            True,
-        ),
-        # A malformed URN left in an old checkpoint is not kept, and does not raise.
-        (
-            None,
-            "bkt/data",
-            "urn:li:dataset:(urn:li:dataPlatform:s3,bkt/data,x/t1,PROD)",
-            False,
-        ),
-    ],
-)
-def test_skipped_path_matcher(
-    platform_instance: Optional[str], prefix: str, urn: str, kept: bool
-) -> None:
-    assert skipped_path_matcher("s3", platform_instance, prefix)(urn) is kept

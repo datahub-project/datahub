@@ -208,6 +208,9 @@ jobs:
       issues: write
     steps:
       - uses: acryldata/sane-checkout-action@186e92cc5948a9c3e1cc7a96eaff9f776f3fc8e3 # v7
+      # This pin installs the kjanat/actionlint fork, 1.17.1 (see the action's
+      # scripts/install-actionlint.sh). The pre-commit hook runs the same
+      # version: on a bump, update mise.toml and run_actionlint.sh with it.
       - uses: reviewdog/action-actionlint@21b0d2b49e827194ccb5d015624c00b5a84c093b # v1.85.0
         with:
           reporter: github-pr-review
@@ -336,6 +339,14 @@ jobs:
         run: |
           python ./.github/scripts/check_python_package.py
           ./gradlew :smoke-test:pythonLint
+
+      - name: Report new smoke test duplicates
+        if: ${{ !cancelled() }}
+        uses: ./.github/actions/smoke-test-jscpd-check
+
+      - name: Test smoke duplication reporting
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/test_smoke_duplicates.sh
 
   python-lint:
     name: python-lint

@@ -9,9 +9,6 @@ from datahub.ingestion.source.qlik_sense.data_classes import (
     ChartInputs,
     SchemaField as QlikDatasetSchemaField,
 )
-from datahub.ingestion.source.qlik_sense.datahub_io import (
-    patch_workunits,
-)
 from datahub.ingestion.source.qlik_sense.script_lineage import expression_names
 from datahub.specific.chart import ChartPatchBuilder
 
@@ -28,7 +25,7 @@ def gen_chart_info_patch(
         patch.set_description(chart.visualization)
     for key, value in custom_properties.items():
         patch.add_custom_property(key, value)
-    yield from patch_workunits(patch, is_primary_source=True)
+    yield from patch.as_workunits(is_primary_source=True)
 
 
 def chart_field_names(expression: str, app_fields: AppFieldIndex) -> List[str]:
