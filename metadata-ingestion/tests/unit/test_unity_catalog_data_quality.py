@@ -38,7 +38,7 @@ SCAN_TIME = datetime(2026, 9, 11, 6, tzinfo=timezone.utc)
 
 
 def _ref() -> TableReference:
-    return TableReference(metastore=None, catalog="cat", schema="sch", table="tbl")
+    return TableReference(catalog="cat", schema="sch", table="tbl")
 
 
 def _dataset_urn(ref: TableReference) -> str:
@@ -469,7 +469,7 @@ def test_extractor_keeps_verdict_for_non_numeric_last_value() -> None:
 
 
 def test_extractor_isolates_a_failing_row() -> None:
-    bad = TableReference(metastore=None, catalog="cat", schema="sch", table="bad")
+    bad = TableReference(catalog="cat", schema="sch", table="bad")
 
     def urn_builder(ref: TableReference) -> str:
         if ref.table == "bad":

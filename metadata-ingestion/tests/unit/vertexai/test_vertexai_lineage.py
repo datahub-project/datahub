@@ -19,6 +19,7 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     TrainingJobMetadata,
 )
 from datahub.metadata.schema_classes import (
+    BaseDataClass,
     DataProcessInstancePropertiesClass,
     DataProcessInstanceRelationshipsClass,
     MLModelGroupPropertiesClass,
@@ -26,6 +27,7 @@ from datahub.metadata.schema_classes import (
     TrainingDataClass,
 )
 from tests.integration.vertexai.mock_vertexai import (
+    StoredAspectsGraph,
     gen_mock_dataset,
     gen_mock_experiment,
     gen_mock_experiment_run,
@@ -34,6 +36,7 @@ from tests.integration.vertexai.mock_vertexai import (
     gen_mock_pipeline_resource,
     gen_mock_root_task_detail,
     gen_mock_task_detail,
+    serve_task_details_from_mock,
 )
 
 PROJECT_ID = "acryl-poc"
@@ -58,7 +61,9 @@ def test_gen_run_execution_edges() -> None:
     class _Exec:
         def __init__(self):
             self.create_time = datetime.utcnow()
-            self.update_time = self.create_time + timedelta(seconds=5)
+            self.gca_resource = MagicMock(
+                update_time=self.create_time + timedelta(seconds=5)
+            )
             self.state = "COMPLETE"
             self.name = "exec1"
 
@@ -220,6 +225,7 @@ def test_model_downstream_lineage_from_pipeline_tasks(source: VertexAISource) ->
     )
 
     mock_pipeline.task_details = [task_detail, gen_mock_root_task_detail()]
+    serve_task_details_from_mock(mock_pipeline)
     gca_resource.pipeline_spec = {
         "root": {
             "dag": {
@@ -275,7 +281,9 @@ def test_model_downstream_lineage_from_experiment_executions(
     mock_execution.state = MagicMock()
     mock_execution.state.name = "COMPLETE"
     mock_execution.create_time = datetime(2024, 1, 1, tzinfo=timezone.utc)
-    mock_execution.update_time = datetime(2024, 1, 1, 1, 0, 0, tzinfo=timezone.utc)
+    mock_execution.gca_resource = MagicMock(
+        update_time=datetime(2024, 1, 1, 1, 0, 0, tzinfo=timezone.utc)
+    )
 
     model_artifact = MagicMock()
     model_artifact.uri = "projects/test-project/locations/us-central1/models/789"
@@ -372,6 +380,7 @@ def test_model_group_downstream_lineage_from_pipeline_tasks(
     gca_resource = gen_mock_pipeline_resource(mock_pipeline.update_time)
     mock_pipeline.gca_resource = gca_resource
     mock_pipeline.task_details = [mock_task_detail, gen_mock_root_task_detail()]
+    serve_task_details_from_mock(mock_pipeline)
     gca_resource.pipeline_spec = {
         "root": {
             "dag": {
@@ -590,8 +599,14 @@ def test_training_job_tracker_feeds_into_model_mcps(source: VertexAISource) -> N
     assert td_aspects[0].trainingData[0].dataset == tracked[0]
 
 
-def test_emit_pending_lineage_includes_training_data(source: VertexAISource) -> None:
-    """Training data is re-emitted for models skipped in incremental mode."""
+def test_emit_pending_lineage_includes_training_data() -> None:
+    """Training data is re-emitted for models skipped in incremental mode, added
+    to the datasets DataHub stores for the model."""
+    graph = StoredAspectsGraph()
+    source = VertexAISource(
+        ctx=PipelineContext(run_id="vertexai-source-test", graph=graph),
+        config=VertexAIConfig(project_ids=[PROJECT_ID], region=REGION),
+    )
     mock_model = gen_mock_model()
     mock_version = gen_mock_model_version(mock_model)
     model_urn = source.urn_builder.make_ml_model_urn(
@@ -603,10 +618,19 @@ def test_emit_pending_lineage_includes_training_data(source: VertexAISource) -> 
         platform_instance=source.config.platform_instance,
         env=source.config.env,
     )
+    stored_urn = "urn:li:dataset:(urn:li:dataPlatform:vertexai,stored,PROD)"
+    graph.entity_graph[model_urn] = {
+        TrainingDataClass.ASPECT_NAME: TrainingDataClass(
+            trainingData=[BaseDataClass(dataset=stored_urn)]
+        )
+    }
 
     source.model_usage_tracker.track_model_training_data(model_urn, dataset_urn)
 
-    pending_mcps = list(source.model_extractor.emit_pending_lineage_updates())
+    extractor = source.model_extractor
+    with patch.object(extractor, "_list_models", return_value=[]):
+        list(extractor.get_model_workunits())
+    pending_mcps = list(extractor.emit_pending_lineage_updates())
     td_aspects = [
         mcp.metadata.aspect
         for mcp in pending_mcps
@@ -615,4 +639,9 @@ def test_emit_pending_lineage_includes_training_data(source: VertexAISource) -> 
     ]
 
     assert len(td_aspects) == 1
-    assert td_aspects[0].trainingData[0].dataset == dataset_urn
+    assert [data.dataset for data in td_aspects[0].trainingData] == [
+        stored_urn,
+        dataset_urn,
+    ]
+    # Training data alone does not ask for a properties update.
+    assert source.report.lineage_only_writes_skipped == 0

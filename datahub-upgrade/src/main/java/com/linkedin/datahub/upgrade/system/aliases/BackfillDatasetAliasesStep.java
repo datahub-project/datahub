@@ -2,9 +2,7 @@ package com.linkedin.datahub.upgrade.system.aliases;
 
 import static com.linkedin.datahub.upgrade.system.AbstractMCLStep.LAST_URN_KEY;
 import static com.linkedin.metadata.Constants.ALIASES_ASPECT_NAME;
-import static com.linkedin.metadata.Constants.APP_SOURCE;
 import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
-import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
 import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 import static com.linkedin.metadata.utils.CriterionUtils.buildIsNullCriterion;
 
@@ -13,15 +11,16 @@ import com.linkedin.common.Aliases;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.DatasetUrn;
 import com.linkedin.common.urn.Urn;
-import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeStep;
 import com.linkedin.datahub.upgrade.UpgradeStepResult;
 import com.linkedin.datahub.upgrade.impl.DefaultUpgradeStepResult;
+import com.linkedin.datahub.upgrade.system.SystemUpdateMetadata;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.boot.BootstrapStep;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterion;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
@@ -35,7 +34,6 @@ import com.linkedin.metadata.search.SearchService;
 import com.linkedin.metadata.utils.AliasesUtils;
 import com.linkedin.metadata.utils.AuditStampUtils;
 import com.linkedin.metadata.utils.GenericRecordUtils;
-import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.upgrade.DataHubUpgradeResult;
@@ -47,6 +45,7 @@ import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Function;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -220,9 +219,13 @@ public class BackfillDatasetAliasesStep implements UpgradeStep {
 
   private void emitPage(Collection<SearchEntity> entities, AuditStamp auditStamp, RunStats stats) {
     List<MetadataChangeProposal> proposals = new ArrayList<>(entities.size());
-    for (SearchEntity entity : entities) {
-      buildProposal(entity.getEntity(), stats).ifPresent(proposals::add);
-    }
+    // Version snapshots are read-only copies, and system-update writes pass the snapshot write
+    // guard, so this scroll (which includes every version) must skip them itself.
+    final List<Urn> urns = entities.stream().map(SearchEntity::getEntity).toList();
+    final Set<Urn> snapshots = VersionSnapshotMarkers.snapshotsAmong(opContext, urns);
+    urns.stream()
+        .filter(urn -> !snapshots.contains(urn))
+        .forEach(urn -> buildProposal(urn, stats).ifPresent(proposals::add));
     if (proposals.isEmpty()) {
       return;
     }
@@ -297,11 +300,7 @@ public class BackfillDatasetAliasesStep implements UpgradeStep {
   }
 
   private SystemMetadata backfillSystemMetadata() {
-    SystemMetadata systemMetadata = SystemMetadataUtils.createDefaultSystemMetadata(id());
-    StringMap properties = new StringMap();
-    properties.put(APP_SOURCE, SYSTEM_UPDATE_SOURCE);
-    systemMetadata.setProperties(properties);
-    return systemMetadata;
+    return SystemUpdateMetadata.fresh().setRunId(id());
   }
 
   private void sleep() {

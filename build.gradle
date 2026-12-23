@@ -162,8 +162,8 @@ buildscript {
 
   ext.docker_registry = project.getProperties().getOrDefault("dockerRegistry", 'acryldata')
 
-  apply from: './repositories.gradle'
-  buildscript.repositories.addAll(project.repositories)
+  gradle.ext.configureDataHubRepositories(project.repositories)
+  gradle.ext.configureDataHubRepositories(buildscript.repositories)
 
   // Supply-chain guard: the vendor/rest-li-fork jars are Gradle plugins that run at configuration
   // time with full project access. Verify their SHA-256 BEFORE they are placed on the buildscript

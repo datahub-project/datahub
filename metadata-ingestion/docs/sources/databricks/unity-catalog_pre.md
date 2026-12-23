@@ -4,6 +4,10 @@ The `unity-catalog` module ingests metadata from Databricks into DataHub. It is 
 
 ### Prerequisites
 
+:::note Breaking Change
+`include_metastore` was removed in [#22282](https://github.com/datahub-project/datahub/pull/22282). A recipe that sets it to `true` fails validation; remove it, and every Databricks URN changes to `catalog.schema.table` with no metastore container. Set `platform_instance` if you ingest several metastores; workspaces that share a metastore must use the same `platform_instance`. See the [breaking-changes note](https://docs.datahub.com/docs/how/breaking-changes).
+:::
+
 - Get your Databricks instance's [workspace url](https://docs.databricks.com/workspace/workspace-details.html#workspace-instance-names-urls-and-ids)
 - Create a [Databricks Service Principal](https://docs.databricks.com/administration-guide/users-groups/service-principals.html#what-is-a-service-principal)
   - You can skip this step and use your own account to get things running quickly,

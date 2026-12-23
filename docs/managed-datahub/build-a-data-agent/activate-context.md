@@ -37,21 +37,21 @@ Your agent, such as Claude, ChatGPT, Copilot, or a LangChain app, gets a single 
 
 ### c. [Connect your agent to DataHub tools](./connect-to-datahub-tools.md)
 
-Your agent gets DataHub's search and context tools, decides what to look up, and runs SQL through your warehouse's MCP server.
+Your agent gets DataHub's search and context tools, decides what to look up, and runs SQL through a warehouse AI plugin exposed on the same DataHub MCP server, or through your warehouse's own MCP server.
 
 - **Pros:** Full control over how your agent reasons. No intermediate agent, so it can be faster and less costly per question.
-- **Cons:** Doesn't apply your Ask DataHub or custom agent instructions, so your agent carries that knowledge itself, guided by DataHub's open-source [skills](https://github.com/datahub-project/datahub-skills). For Claude, ChatGPT, and Codex, search for **DataHub** in each app's [plugins](../../dev-guides/agent-context/plugins.md); the plugin includes the skills. Other agents install them separately. More to set up: the skills, a warehouse MCP server, and evals reported from your own harness.
+- **Cons:** Doesn't apply your Ask DataHub or custom agent instructions, so your agent carries that knowledge itself, guided by DataHub's open-source [skills](https://github.com/datahub-project/datahub-skills). For Claude, ChatGPT, and Codex, search for **DataHub** in each app's [plugins](../../dev-guides/agent-context/plugins.md); the plugin includes the skills. Other agents install them separately. More to set up: the skills, a way to run SQL, and evals reported from your own harness.
 - **Best for:** Engineering teams that need to own the reasoning.
 
 ### At a glance
 
-|                                        | **a. Ask DataHub directly** | **b. Your agent → DataHub agent** | **c. Your agent → DataHub tools** |
-| -------------------------------------- | --------------------------- | --------------------------------- | --------------------------------- |
-| **People ask in**                      | DataHub, Slack, Teams       | Your agent                        | Your agent                        |
-| **Who does the reasoning**             | DataHub                     | DataHub                           | Your agent                        |
-| **Applies DataHub agent instructions** | Yes                         | Yes                               | No                                |
-| **Scope to a domain with**             | A custom agent              | A custom agent                    | A scoped MCP server and a View    |
-| **SQL runs through**                   | DataHub AI plugins          | DataHub AI plugins                | Your warehouse's MCP server       |
+|                                        | **a. Ask DataHub directly** | **b. Your agent → DataHub agent** | **c. Your agent → DataHub tools**                                     |
+| -------------------------------------- | --------------------------- | --------------------------------- | --------------------------------------------------------------------- |
+| **People ask in**                      | DataHub, Slack, Teams       | Your agent                        | Your agent                                                            |
+| **Who does the reasoning**             | DataHub                     | DataHub                           | Your agent                                                            |
+| **Applies DataHub agent instructions** | Yes                         | Yes                               | No                                                                    |
+| **Scope to a domain with**             | A custom agent              | A custom agent                    | A scoped MCP server and a View                                        |
+| **SQL runs through**                   | DataHub AI plugins          | DataHub AI plugins                | DataHub AI plugins on your MCP server, or your warehouse's MCP server |
 
 **We recommend a or b.** If you don't have an agent of your own, start with **a**. If you do, choose **b**. Choose **c** only when you need full control over how your agent reasons. Many teams start with **a** and add **b** as people move into other tools.
 
