@@ -10,6 +10,7 @@ from datahub.ingestion.api.workunit_processor import (
     WorkunitProcessorReport,
 )
 from datahub.metadata.schema_classes import (
+    ChangeTypeClass,
     MetadataChangeEventClass,
     MetadataChangeProposalClass,
     StatusClass,
@@ -43,12 +44,48 @@ def _gms_supports_status_patch() -> bool:
         return service_config.is_version_at_least(1, 7, 0)
 
 
+# Entity types whose lifecycle stage a user sets in DataHub. Data contracts and
+# documents are left out: their sources manage the stage themselves, and a plain
+# removed=False from them clears it on purpose.
+_USER_STAGED_ENTITY_TYPES = frozenset({"dataset", "dataProduct", "glossaryTerm"})
+
+
+def _clears_user_set_stage(wu: MetadataWorkUnit) -> bool:
+    """Whether the workunit writes a whole status aspect that only says removed=False,
+    which would drop a lifecycle stage a user set."""
+    mcp = wu.metadata
+    if not isinstance(mcp, MetadataChangeProposalWrapper):
+        return False
+    is_upsert = mcp.changeType == ChangeTypeClass.UPSERT
+    # Equal to the default aspect, so the source sets no lifecycle field itself.
+    is_plain_not_removed = isinstance(
+        mcp.aspect, StatusClass
+    ) and mcp.aspect == StatusClass(removed=False)
+    return (
+        is_upsert
+        and is_plain_not_removed
+        and guess_entity_type(wu.get_urn()) in _USER_STAGED_ENTITY_TYPES
+    )
+
+
+def _as_removed_patch(wu: MetadataWorkUnit) -> Iterable[MetadataWorkUnit]:
+    """The same write as a patch of ``/removed`` only."""
+    assert isinstance(wu.metadata, MetadataChangeProposalWrapper)
+    patch_builder = StatusPatchBuilder(
+        wu.get_urn(), system_metadata=wu.metadata.systemMetadata
+    ).set_removed(False)
+    for mcp in patch_builder.build():
+        mcp.headers = wu.metadata.headers
+        yield wu.as_workunit(mcp)
+
+
 @dataclass
 class AutoStatusAspectProcessorReport(WorkunitProcessorReport):
     """Report for AutoStatusAspectProcessor metrics."""
 
     num_errors: int = 0  # Unexpected metadata types
     num_status_aspects_emitted: int = 0  # Status aspects added to entities
+    num_status_upserts_converted_to_patch: int = 0  # Source-emitted removed=False
     status_patch_mode: Optional[bool] = None  # True if using PATCH, False if UPSERT
 
 
@@ -58,13 +95,17 @@ class AutoStatusAspectProcessor(WorkunitProcessor[AutoStatusAspectProcessorRepor
     When the connected GMS supports PATCH on the status aspect (v1.7.0+ /
     Cloud v2.1.0+), emits a JSON Patch MCP that only sets ``/removed=false``
     without overwriting other fields like lifecycleStage. Falls back to a
-    full UPSERT on older servers.
+    full UPSERT on older servers. A plain ``removed=False`` upsert that a source
+    emits itself is turned into the same patch for entity types whose stage a
+    user can set.
     """
 
     def process(self, stream: Iterable[MetadataWorkUnit]) -> Iterable[MetadataWorkUnit]:
         """
         For all entities that don't have a status aspect, add one with removed set to false.
         """
+        use_patch = _gms_supports_status_patch()
+        self.report.status_patch_mode = use_patch
         all_urns: Set[str] = set()
         status_urns: Set[str] = set()
         for wu in stream:
@@ -90,10 +131,11 @@ class AutoStatusAspectProcessor(WorkunitProcessor[AutoStatusAspectProcessorRepor
                 self.report.num_errors += 1
                 raise ValueError(f"Unexpected type {type(wu.metadata)}")
 
-            yield wu
-
-        use_patch = _gms_supports_status_patch()
-        self.report.status_patch_mode = use_patch
+            if use_patch and _clears_user_set_stage(wu):
+                self.report.num_status_upserts_converted_to_patch += 1
+                yield from _as_removed_patch(wu)
+            else:
+                yield wu
 
         for urn in sorted(all_urns - status_urns):
             entity_type = guess_entity_type(urn)

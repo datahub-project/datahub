@@ -46,13 +46,16 @@
     name: Draft
     description: >-
       Entity is being drafted and is not yet ready for review.
-      Users may assign this stage to glossary terms; document drafts are internal
-      working copies and cannot be assigned or proposed through lifecycle APIs.
+      Users may assign this stage to glossary terms, datasets, and data products;
+      document drafts are internal working copies and cannot be assigned or proposed
+      through lifecycle APIs.
       Hidden from default searches but discoverable via explicit lifecycle stage filter.
     entityTypes:
       - document
       - glossaryTerm
       - dataContract
+      - dataset
+      - dataProduct
     settings:
       hideInSearch: true
     created: {{&auditStamp}}
