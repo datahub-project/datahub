@@ -4,6 +4,7 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 
 from datahub.configuration.common import AllowDenyPattern, ConfigModel, HiddenFromDocs
 from datahub.configuration.source_common import (
+    Env,
     EnvConfigMixin,
     PlatformInstanceConfigMixin,
 )
@@ -57,7 +58,7 @@ class ConnectionPlatformConfig(ConfigModel):
         default=None,
         description="The platform instance the warehouse was ingested under.",
     )
-    env: Optional[str] = Field(
+    env: Optional[Env] = Field(
         default=None,
         description="The environment the warehouse was ingested under. Defaults to "
         "this connector's `env` when unset.",

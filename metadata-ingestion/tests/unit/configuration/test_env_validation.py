@@ -63,15 +63,6 @@ NOT_AN_UNCHECKED_ENV = {
     "environment",
 }
 
-# Still unchecked. Annotate the field with `Env` rather than adding to this list.
-UNCHECKED_ENVS = {
-    "ingestion/source/airbyte/config.py PlatformDetail.env",
-    "ingestion/source/bigid/config.py ConnectionPlatformConfig.env",
-    "ingestion/source/cube/config.py CubeSourceConfig.warehouse_env",
-    "ingestion/source/matillion_dpc/config.py NamespacePlatformMapping.env",
-    "ingestion/source/microstrategy/config.py ConnectionPlatformConfig.env",
-}
-
 
 def _checks_env(config: ast.ClassDef, field: str) -> bool:
     """Whether the class has a validator for the field that calls the shared check."""
@@ -166,7 +157,7 @@ def test_every_env_config_field_is_checked() -> None:
                 ):
                     unchecked.add(f"{name} {config.name}.{field.target.id}")
 
-    assert unchecked == UNCHECKED_ENVS | set(NOT_AN_UNCHECKED_ENV), (
+    assert unchecked == set(NOT_AN_UNCHECKED_ENV), (
         "Annotate the env field of a new config class with `Env` from source_common"
     )
     # A copy of the rule refuses the custom environments that validate_env accepts.

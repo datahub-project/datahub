@@ -5,6 +5,7 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 
 from datahub.configuration.common import AllowDenyPattern, ConfigModel
 from datahub.configuration.source_common import (
+    Env,
     EnvConfigMixin,
     PlatformInstanceConfigMixin,
 )
@@ -39,7 +40,7 @@ class ConnectionPlatformConfig(ConfigModel):
     platform: str = Field(
         description="DataHub platform name (e.g. 'snowflake', 'mysql')."
     )
-    env: Optional[str] = Field(
+    env: Optional[Env] = Field(
         default=None,
         description="Environment override for this connection (e.g. 'PROD', 'DEV'). "
         "Falls back to top-level env if not set.",
