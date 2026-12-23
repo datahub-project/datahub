@@ -63,6 +63,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -328,7 +329,8 @@ public class DeleteEntityServiceFormCleanupTest {
   @Test(dataProvider = "passEndingFailures")
   public void passEndingFailureEndsPassAtOnce(@Nullable final ValidationSubType subType) {
     // Regression: a failed precondition, a missing privilege or a transient failure of the forms
-    // write is caught per asset and the pass reports success.
+    // write is caught per asset and the pass reports success; and a rejection that ends the pass
+    // is thrown as is, naming the asset to a caller that may not be allowed to see it.
     assign(D1, FORM);
     assign(D2, FORM);
     assign(D3, FORM);
@@ -342,9 +344,51 @@ public class DeleteEntityServiceFormCleanupTest {
             RuntimeException.class,
             () -> service(scripted()).deleteReferencesTo(opContext, FORM, List.of(), true));
 
-    assertSame(thrown, expected);
+    if (subType == null) {
+      assertSame(thrown, expected);
+    } else {
+      assertTrue(thrown instanceof ValidationException);
+      final ValidationExceptionCollection collection =
+          ((ValidationException) thrown).getValidationExceptionCollection();
+      assertNotNull(collection);
+      assertEquals(collection.getSubTypes(), Set.of(subType));
+      assertFalse(thrown.getMessage().contains(D2.toString()));
+      assertTrue(thrown.getMessage().contains(FORM.toString()));
+    }
     assertFalse(hasForm(D1, FORM));
     assertTrue(hasForm(D3, FORM));
+  }
+
+  @Test
+  public void recreateBetweenCheckAndReadKeepsAssignment() {
+    // Regression: the recreate check runs before the asset's forms are read, so when the form is
+    // recreated and assigned to D1 between that check and the read, the read already holds the new
+    // assignment at the version the write expects, and the write strips it.
+    assign(D1, FORM);
+    formAssets = List.of(D1);
+    final EntityServiceImpl entityService = scripted();
+    final AtomicBoolean checked = new AtomicBoolean();
+    doAnswer(
+            invocation -> {
+              if (FORM.equals(invocation.getArgument(1)) && !checked.getAndSet(true)) {
+                putKey(FORM);
+                write(
+                    D1,
+                    "forms",
+                    new Forms()
+                        .setIncompleteForms(new FormAssociationArray())
+                        .setCompletedForms(
+                            new FormAssociationArray(List.of(new FormAssociation().setUrn(FORM)))));
+                return false;
+              }
+              return invocation.callRealMethod();
+            })
+        .when(entityService)
+        .exists(any(OperationContext.class), any(Urn.class), anyBoolean());
+
+    service(entityService).deleteReferencesTo(opContext, FORM, List.of(), true);
+
+    assertTrue(hasForm(D1, FORM));
   }
 
   private DeleteEntityService service(@Nonnull EntityService<?> entityService) {
@@ -441,9 +485,11 @@ public class DeleteEntityServiceFormCleanupTest {
     when(item.getAspectName()).thenReturn("forms");
     final AspectValidationException exception =
         switch (subType) {
-          case PRECONDITION -> AspectValidationException.forPrecondition(item, "version mismatch");
-          case AUTHORIZATION -> AspectValidationException.forAuth(item, "not authorized");
-          default -> AspectValidationException.forItem(item, "rejected by a validator");
+          case PRECONDITION ->
+              AspectValidationException.forPrecondition(item, "version mismatch on " + asset);
+          case AUTHORIZATION ->
+              AspectValidationException.forAuth(item, "not authorized to change " + asset);
+          default -> AspectValidationException.forItem(item, "rejected by a validator: " + asset);
         };
     final ValidationExceptionCollection collection = ValidationExceptionCollection.newCollection();
     collection.addException(exception);

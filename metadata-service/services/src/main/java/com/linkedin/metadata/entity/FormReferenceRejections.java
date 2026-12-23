@@ -20,6 +20,14 @@ public interface FormReferenceRejections {
   boolean endsPass(@Nonnull RuntimeException rejection);
 
   /**
+   * The failure a pass ends with on a rejection {@link #endsPass} accepts: same subtype, so the
+   * same HTTP status, with a message naming only the deleted form. The rejection's own message
+   * names the asset, which the caller may not be allowed to see.
+   */
+  @Nonnull
+  RuntimeException passEnded(@Nonnull Urn deletedUrn, @Nonnull RuntimeException rejection);
+
+  /**
    * One ValidationException (VALIDATION subtype only, HTTP 422, non-retryable) for every asset that
    * rejected the removal.
    *

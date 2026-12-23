@@ -501,7 +501,8 @@ public class DeleteEntityService {
    * @param afterKeyDelete this pass runs after the key of {@code urn} was deleted. For a form, each
    *     asset is then left alone when the form exists again: it was recreated. Once that happens,
    *     every remaining asset is left alone, including ones that still carry the old assignment.
-   *     The check runs right before the asset's write, and again when that write conflicts.
+   *     The check runs before the asset's forms are read, again right before its write, and again
+   *     when that write conflicts.
    * @return A {@link DeleteReferencesResponse} instance detailing the response of deleting
    *     references to the provided urn.
    */
@@ -939,9 +940,10 @@ public class DeleteEntityService {
    *     aspect could not be copied (already reported)
    * @param formsPass set only for the removal of a deleted form from an asset's {@code forms}: a
    *     rejection is counted there and the pass goes on, unless it must end the pass ({@link
-   *     FormReferenceRejections#endsPass}), when it is thrown. A write that leaves the form in
-   *     place without a rejection (dropped with no exception, or the aspect kept changing past the
-   *     write limit) is reported as a failed write and counted the same way.
+   *     FormReferenceRejections#endsPass}), when {@link FormReferenceRejections#passEnded} is
+   *     thrown. A write that leaves the form in place without a rejection (dropped with no
+   *     exception, or the aspect kept changing past the write limit) is reported as a failed write
+   *     and counted the same way.
    * @param deletedUrn the deleted urn; set with {@code formsPass}, null otherwise
    */
   private void writeIfUnchanged(
@@ -1003,7 +1005,15 @@ public class DeleteEntityService {
         if (rejection instanceof WriteRejectedException) {
           if (formsPass != null) {
             if (_formReferenceRejections.endsPass(rejection)) {
-              throw rejection;
+              // The rejection names the asset, which the caller may not be allowed to see: log it
+              // and fail naming only the form.
+              log.warn(
+                  "Removing {} from {} of {} was rejected; ending the cleanup pass",
+                  deletedUrn,
+                  aspectName,
+                  relatedUrn,
+                  rejection);
+              throw _formReferenceRejections.passEnded(deletedUrn, rejection);
             }
             if (updated != null) {
               formsPass.recordRejected(formsProposal(relatedUrn, aspectName, updated));
@@ -1453,9 +1463,9 @@ public class DeleteEntityService {
   }
 
   /**
-   * Whether the deleted form exists again, read from the primary right before an asset's writes and
-   * again when its forms write conflicts, on a pass that runs after the form's key delete. Never
-   * read for other deletes, such as a structured property's.
+   * Whether the deleted form exists again, read from the primary right before an asset's writes,
+   * again after its forms are read and again when its forms write conflicts, on a pass that runs
+   * after the form's key delete. Never read for other deletes, such as a structured property's.
    */
   private boolean formExistsAgain(
       @Nonnull OperationContext opContext,
@@ -1669,6 +1679,13 @@ public class DeleteEntityService {
         };
     final AtomicReference<Aspect> updated = removeForm.apply(read.getValue());
     if (updated == null) {
+      return;
+    }
+    if (formsPass != null && formExistsAgain(opContext, deletedUrn, formsPass)) {
+      // Checked again after the read: a recreate that assigned the form between the check before
+      // this asset and the read is in what was read, at the version read, so the write would
+      // strip it.
+      cascade.recordOutcome("referencing_asset_kept_form_exists");
       return;
     }
     writeIfUnchanged(

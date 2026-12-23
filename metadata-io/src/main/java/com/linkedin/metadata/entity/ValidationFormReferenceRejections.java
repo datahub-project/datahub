@@ -32,6 +32,42 @@ public class ValidationFormReferenceRejections implements FormReferenceRejection
 
   @Nonnull
   @Override
+  public RuntimeException passEnded(@Nonnull Urn deletedUrn, @Nonnull RuntimeException rejection) {
+    if (!(rejection instanceof ValidationException validation)
+        || validation.getValidationExceptionCollection() == null) {
+      return rejection;
+    }
+    final ValidationExceptionCollection original = validation.getValidationExceptionCollection();
+    // AUTHORIZATION first: it decides the status when both are present.
+    final ValidationSubType subType =
+        original.getSubTypes().contains(ValidationSubType.AUTHORIZATION)
+            ? ValidationSubType.AUTHORIZATION
+            : ValidationSubType.PRECONDITION;
+    final AspectValidationException cause =
+        original
+            .streamAllExceptions()
+            .filter(exception -> exception.getSubType() == subType)
+            .findFirst()
+            .orElse(null);
+    if (cause == null) {
+      return rejection;
+    }
+    final String reason =
+        subType == ValidationSubType.AUTHORIZATION
+            ? "not authorized to change an asset's forms"
+            : "an asset's forms failed a precondition";
+    final ValidationExceptionCollection collection = ValidationExceptionCollection.newCollection();
+    collection.addException(
+        new AspectValidationException(
+            cause.getItem(),
+            "Could not remove " + deletedUrn + " from forms: " + reason,
+            subType,
+            null));
+    return new ValidationException(collection);
+  }
+
+  @Nonnull
+  @Override
   public RuntimeException rejected(
       @Nonnull OperationContext opContext,
       @Nonnull Urn deletedUrn,

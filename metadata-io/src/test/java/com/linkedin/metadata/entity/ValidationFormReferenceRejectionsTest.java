@@ -56,6 +56,24 @@ public class ValidationFormReferenceRejectionsTest {
   }
 
   @Test
+  public void passEndedKeepsTheSubtypeAndNamesOnlyTheForm() {
+    // Regression: the rejection is rethrown as is, so the 403 or 412 body names an asset the caller
+    // may not be allowed to see.
+    for (ValidationSubType subType :
+        List.of(ValidationSubType.PRECONDITION, ValidationSubType.AUTHORIZATION)) {
+      final RuntimeException failure = rejections.passEnded(FORM, rejection(subType));
+
+      assertTrue(failure instanceof ValidationException);
+      final ValidationExceptionCollection collection =
+          ((ValidationException) failure).getValidationExceptionCollection();
+      assertNotNull(collection);
+      assertEquals(collection.getSubTypes(), Set.of(subType));
+      assertFalse(failure.getMessage().contains(D1.toString()));
+      assertTrue(failure.getMessage().contains(FORM.toString()));
+    }
+  }
+
+  @Test
   public void rejectedIsOneNonRetryableValidationFailureNamingTheSample() {
     // Regression: a message-only exception carries no subtype and is retried as transient.
     final RuntimeException failure =
@@ -77,9 +95,11 @@ public class ValidationFormReferenceRejectionsTest {
     when(item.getAspectName()).thenReturn("forms");
     final AspectValidationException exception =
         switch (subType) {
-          case PRECONDITION -> AspectValidationException.forPrecondition(item, "version mismatch");
-          case AUTHORIZATION -> AspectValidationException.forAuth(item, "not authorized");
-          default -> AspectValidationException.forItem(item, "rejected by a validator");
+          case PRECONDITION ->
+              AspectValidationException.forPrecondition(item, "version mismatch on " + D1);
+          case AUTHORIZATION ->
+              AspectValidationException.forAuth(item, "not authorized to change " + D1);
+          default -> AspectValidationException.forItem(item, "rejected by a validator: " + D1);
         };
     final ValidationExceptionCollection collection = ValidationExceptionCollection.newCollection();
     collection.addException(exception);
