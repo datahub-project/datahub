@@ -107,8 +107,11 @@ public class DomainReferenceDetachSideEffect extends MCPSideEffect {
       return Stream.empty();
     }
 
+    // The scan sees every version, so it must leave out version snapshots itself.
     Filter filter =
-        FilterUtils.createValuesFilter(DOMAINS_SEARCH_FIELD, List.of(missingDomain.toString()));
+        FilterUtils.excludeVersionSnapshots(
+            FilterUtils.createValuesFilter(
+                DOMAINS_SEARCH_FIELD, List.of(missingDomain.toString())));
     List<MCPItem> patches = new ArrayList<>();
     String scrollId = null;
     do {

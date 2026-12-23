@@ -2,6 +2,8 @@ name: documentation
 
 on:
   pull_request:
+    # ready_for_review: draft PRs skip the jobs below, so run them once the PR is ready.
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - "**"
     paths:
@@ -28,6 +30,11 @@ concurrency:
 
 jobs:
   gh-pages:
+    # Draft PRs skip the docs build until the PR is marked ready for review (see the
+    # ready_for_review trigger). The ci:run-on-draft label opts a draft in.
+    if: >-
+      ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft
+        || contains(github.event.pull_request.labels.*.name, 'ci:run-on-draft') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write

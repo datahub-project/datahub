@@ -2,10 +2,12 @@ package com.linkedin.metadata.aspect.validation;
 
 import static com.linkedin.metadata.Constants.DATA_PRODUCT_KEY_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.IS_SNAPSHOT_FIELD_NAME;
 import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
@@ -30,6 +32,7 @@ import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.entity.SearchRetriever;
+import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
@@ -46,6 +49,7 @@ public class DataProductDeleteValidatorTest {
   private static final Urn CHILD_URN = UrnUtils.getUrn("urn:li:dataProduct:child");
   private static final Urn STALE_CHILD_URN = UrnUtils.getUrn("urn:li:dataProduct:stale_child");
   private static final Urn OTHER_PARENT_URN = UrnUtils.getUrn("urn:li:dataProduct:other_parent");
+  private static final Urn CHILD_SNAPSHOT_URN = UrnUtils.getUrn("urn:li:dataProduct:child~v1");
 
   private DataProductDeleteValidator validator;
   private SearchRetriever searchRetriever;
@@ -183,6 +187,26 @@ public class DataProductDeleteValidatorTest {
   }
 
   @Test
+  public void snapshotOfChildDoesNotBlockDelete() {
+    // Search returns the snapshot only to a scan that does not leave out snapshots.
+    SearchEntityArray snapshot = new SearchEntityArray();
+    snapshot.add(new SearchEntity().setEntity(CHILD_SNAPSHOT_URN));
+    when(searchRetriever.scroll(anyList(), any(), any(), anyInt(), anyList(), any()))
+        .thenReturn(new ScrollResult().setEntities(snapshot).setNumEntities(1));
+    when(searchRetriever.scroll(
+            anyList(),
+            argThat(DataProductDeleteValidatorTest::excludesSnapshots),
+            any(),
+            anyInt(),
+            anyList(),
+            any()))
+        .thenReturn(new ScrollResult().setEntities(new SearchEntityArray()).setNumEntities(0));
+    pointsAt(CHILD_SNAPSHOT_URN, PARENT_URN);
+
+    assertTrue(validateDelete(DATA_PRODUCT_KEY_ASPECT_NAME, OperationFingerprint.EMPTY).isEmpty());
+  }
+
+  @Test
   public void allowsRollbackDeletes() {
     mockChildren(CHILD_URN);
     OperationContext rollback = mock(OperationContext.class);
@@ -239,6 +263,16 @@ public class DataProductDeleteValidatorTest {
 
   private void verifyNoChildLookup() {
     verify(searchRetriever, never()).scroll(anyList(), any(), any(), anyInt(), anyList(), any());
+  }
+
+  private static boolean excludesSnapshots(@Nullable Filter filter) {
+    return filter != null
+        && filter.getOr().stream()
+            .allMatch(
+                branch ->
+                    branch.getAnd().stream()
+                        .anyMatch(
+                            c -> IS_SNAPSHOT_FIELD_NAME.equals(c.getField()) && c.isNegated()));
   }
 
   private static Status removed(boolean removed) {

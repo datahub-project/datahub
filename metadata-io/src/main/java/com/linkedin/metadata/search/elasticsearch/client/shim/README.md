@@ -26,6 +26,7 @@ Elasticsearch 7.x is not supported. OpenSearch Elasticsearch compatibility mode 
 - **Auto-detection**: Automatically detect the search engine type by connecting to the cluster
 - **Configuration-driven**: Select specific client implementations via configuration
 - **Feature detection**: Query support for engine-specific features
+- **Optional read/write pool separation**: Set `elasticsearch.readPool.enabled=true` (`ELASTICSEARCH_READ_POOL_ENABLED=true`) to isolate read HTTP connections (`pool=read`) from bulk/admin writes (`pool=write`) inside each shim instance
 
 ## Configuration
 

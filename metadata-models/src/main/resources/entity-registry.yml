@@ -411,6 +411,7 @@ entities:
       - globalTags
       - ownership
       - structuredProperties
+      - versionProperties
   - name: dataHubRetention
     viewUnrestricted: true
     category: internal
@@ -620,6 +621,7 @@ entities:
       - aiContext
       - ownership
       - domains
+      - snapshotProperties
   - name: globalSettings
     viewUnrestricted: true
     doc: Global settings for an the platform
@@ -632,6 +634,12 @@ entities:
     keyAspect: versionSetKey
     aspects:
       - versionSetProperties
+  - name: versionSnapshotPolicy
+    doc: How createVersionSnapshot names and copies snapshots of one entity type, or of every type for the global policy (no entityType).
+    category: core
+    keyAspect: versionSnapshotPolicyKey
+    aspects:
+      - versionSnapshotPolicyInfo
   - name: incident
     doc: An incident for an asset.
     category: core
@@ -705,6 +713,7 @@ entities:
       - subTypes
       - assetSettings
       - access
+      - versionProperties
   - name: application
     category: core
     keyAspect: applicationKey
