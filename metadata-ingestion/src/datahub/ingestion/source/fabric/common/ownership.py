@@ -12,10 +12,13 @@ class FabricOwnershipConfig(ConfigModel):
     """Ingest a Fabric item's default identity as a DataHub owner."""
 
     enabled: bool = Field(
-        default=True,
+        default=False,
         description=(
-            "Ingest each item's default identity as a DataHub owner. "
-            "When false, the default-identity lookup is skipped."
+            "Ingest each item's default identity as a DataHub owner. The list "
+            "APIs do not return it, so each item costs an extra item GET, plus an "
+            "admin item API call when the item has no default identity. The "
+            "connector writes the whole ownership aspect, which replaces owners "
+            "added in the DataHub UI on the same entities."
         ),
     )
     ownership_type: str = Field(

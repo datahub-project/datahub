@@ -491,6 +491,25 @@ describe('useLoadAggregationOptions', () => {
         expect(result.current.options).toEqual([]);
     });
 
+    it('requests the given number of values per facet', () => {
+        (useAggregateAcrossEntitiesQuery as any).mockReturnValue({ data: null, loading: false });
+
+        renderHook(() =>
+            useLoadAggregationOptions({
+                field: mockField,
+                visible: true,
+                includeCounts: true,
+                maxAggValues: 60,
+            }),
+        );
+
+        expect(useAggregateAcrossEntitiesQuery).toHaveBeenCalledWith(
+            expect.objectContaining({
+                variables: { input: expect.objectContaining({ searchFlags: { maxAggValues: 60 } }) },
+            }),
+        );
+    });
+
     it('counts with the search template the URL names, once app config says whether to', () => {
         (useAggregateAcrossEntitiesQuery as any).mockReturnValue({ data: null, loading: false });
         (useSearchTemplateOverride as any).mockReturnValue({ searchTemplate: undefined, searchTemplateReady: false });

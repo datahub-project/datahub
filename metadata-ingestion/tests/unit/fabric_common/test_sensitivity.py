@@ -7,6 +7,7 @@ import requests
 from pydantic import ValidationError
 
 from datahub.ingestion.api.source import SourceReport
+from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.azure.azure_auth import AzureCredentialConfig
 from datahub.ingestion.source.fabric.common.auth import GRAPH_API_SCOPE
 from datahub.ingestion.source.fabric.common.models import (
@@ -14,6 +15,7 @@ from datahub.ingestion.source.fabric.common.models import (
     sensitivity_label_id,
 )
 from datahub.ingestion.source.fabric.common.sensitivity import (
+    GRAPH_MAX_CONSECUTIVE_TRANSIENT_FAILURES,
     GRAPH_SENSITIVITY_LABELS_URL,
     SensitivityLabel,
     SensitivityLabelEmitter,
@@ -27,6 +29,7 @@ from datahub.ingestion.source.fabric.onelake.client import OneLakeClient
 from datahub.ingestion.source.fabric.onelake.config import FabricOneLakeSourceConfig
 from datahub.ingestion.source.fabric.onelake.models import FabricLakehouse
 from datahub.ingestion.source.fabric.onelake.source import FabricOneLakeSource
+from datahub.metadata.schema_classes import GlossaryTermInfoClass
 from datahub.sdk.container import Container
 from datahub.sdk.dataset import Dataset
 from datahub.sdk.glossary_term import GlossaryTerm
@@ -68,8 +71,9 @@ def test_resolver_requests_graph_filter_and_caches() -> None:
         }
     )
 
-    with patch(
-        "datahub.ingestion.source.fabric.common.sensitivity.requests.get",
+    with patch.object(
+        requests.Session,
+        "get",
         return_value=response,
     ) as get:
         first = resolver.resolve("label-guid")
@@ -90,8 +94,9 @@ def test_failed_graph_lookup_is_reported() -> None:
     report = SourceReport()
     resolver = SensitivityLabelResolver(MagicMock(), timeout=30, report=report)
 
-    with patch(
-        "datahub.ingestion.source.fabric.common.sensitivity.requests.get",
+    with patch.object(
+        requests.Session,
+        "get",
         side_effect=requests.ConnectionError("graph down"),
     ):
         assert resolver.resolve("label-guid") is None
@@ -108,8 +113,9 @@ def _http_error(status: int) -> requests.HTTPError:
 def test_permanent_graph_failure_is_not_retried_for_every_item() -> None:
     resolver = SensitivityLabelResolver(MagicMock(), timeout=30, report=SourceReport())
 
-    with patch(
-        "datahub.ingestion.source.fabric.common.sensitivity.requests.get",
+    with patch.object(
+        requests.Session,
+        "get",
         side_effect=_http_error(403),
     ) as get:
         assert resolver.resolve("label-guid") is None
@@ -121,8 +127,9 @@ def test_permanent_graph_failure_is_not_retried_for_every_item() -> None:
 def test_transient_graph_failure_is_retried_for_the_next_item() -> None:
     resolver = SensitivityLabelResolver(MagicMock(), timeout=30, report=SourceReport())
 
-    with patch(
-        "datahub.ingestion.source.fabric.common.sensitivity.requests.get",
+    with patch.object(
+        requests.Session,
+        "get",
         side_effect=[
             _http_error(429),
             _json_response({"value": [{"id": "label-guid", "name": "Confidential"}]}),
@@ -150,8 +157,9 @@ def test_label_graph_cannot_name_is_cached_and_not_attached(payload: dict) -> No
     )
     entity = MagicMock(spec=Dataset)
 
-    with patch(
-        "datahub.ingestion.source.fabric.common.sensitivity.requests.get",
+    with patch.object(
+        requests.Session,
+        "get",
         return_value=_json_response(payload),
     ) as get:
         assert emitter.attach(entity, "label-guid") == []
@@ -338,11 +346,36 @@ def test_lakehouse_glossary_term_description_comes_from_the_label() -> None:
         )
     )
 
-    term = emitted[0]
-    container = emitted[1]
-    assert isinstance(term, GlossaryTerm)
-    assert term.definition == "Secret data"
-    assert term.display_name == "Confidential"
-    assert isinstance(container, Container)
+    term_workunits = [e for e in emitted if isinstance(e, MetadataWorkUnit)]
+    [container] = [e for e in emitted if isinstance(e, Container)]
+    assert {wu.get_urn() for wu in term_workunits} == {"urn:li:glossaryTerm:label-guid"}
+    # Non-primary keeps the shared term out of the stale-entity state, so a
+    # run that misses the label cannot soft-delete it.
+    assert all(not wu.is_primary_source for wu in term_workunits)
+    [info] = [
+        wu.get_aspect_of_type(GlossaryTermInfoClass)
+        for wu in term_workunits
+        if wu.get_aspect_of_type(GlossaryTermInfoClass)
+    ]
+    assert info is not None
+    assert info.definition == "Secret data"
+    assert info.name == "Confidential"
     assert container.terms is not None
-    assert container.terms[0].urn == str(term.urn)
+    assert container.terms[0].urn == "urn:li:glossaryTerm:label-guid"
+
+
+def test_graph_lookups_stop_after_repeated_transient_failures() -> None:
+    report = SourceReport()
+    resolver = SensitivityLabelResolver(MagicMock(), timeout=30, report=report)
+
+    with patch.object(
+        requests.Session, "get", side_effect=requests.Timeout("slow")
+    ) as get:
+        for i in range(GRAPH_MAX_CONSECUTIVE_TRANSIENT_FAILURES + 5):
+            assert resolver.resolve(f"label-{i}") is None
+
+    # Each call was already retried by the session; once Graph looks down the
+    # remaining items skip it instead of each waiting out a timeout.
+    assert get.call_count == GRAPH_MAX_CONSECUTIVE_TRANSIENT_FAILURES
+    assert resolver.graph_unavailable
+    assert "Sensitivity Label Lookup Stopped" in [w.title for w in report.warnings]

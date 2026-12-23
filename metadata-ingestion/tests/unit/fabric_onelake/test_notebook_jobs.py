@@ -1,6 +1,6 @@
 """Notebook process emission: per-table jobs, job->job chaining, run DPIs."""
 
-from typing import List, Optional
+from typing import Callable, List, Optional
 from unittest.mock import MagicMock
 
 import pytest
@@ -191,12 +191,26 @@ def test_run_attaches_as_dpi_to_every_job_not_the_flow() -> None:
     assert str(flow.urn) not in templates
 
 
+class _KeptUrns:
+    """Records the predicates the emitter asks to keep from stale removal."""
+
+    def __init__(self) -> None:
+        self._matchers: List[Callable[[str], bool]] = []
+
+    def __call__(self, matches: Callable[[str], bool]) -> None:
+        self._matchers.append(matches)
+
+    def matches(self, urn: str) -> bool:
+        return any(m(urn) for m in self._matchers)
+
+
 def _emit_with(
     client: MagicMock,
     keep_earlier_jobs: bool = False,
     pending: Optional[List[PendingNotebook]] = None,
 ) -> tuple:
     report = FabricOneLakeSourceReport()
+    kept = _KeptUrns()
     emitter = NotebookProcessEmitter(
         platform_instance=None,
         env="PROD",
@@ -206,6 +220,7 @@ def _emit_with(
         normalize_name=lambda name: name,
         owners_fn=lambda _upn: None,
         keep_earlier_jobs=keep_earlier_jobs,
+        keep_urns=kept,
     )
     nb = PendingNotebook(
         workspace_id=WS,
@@ -216,7 +231,7 @@ def _emit_with(
         owner_user_principal_name=None,
         language="python",
     )
-    return list(emitter.emit(pending or [nb])), report
+    return list(emitter.emit(pending or [nb])), report, kept
 
 
 def test_output_and_input_this_run_did_not_ingest_still_get_a_job() -> None:
@@ -239,7 +254,7 @@ Location: InMemoryFileIndex[{_onelake("Tables/gold/gold_mid/_delta_log/0.json")}
     )
     client.get_notebook_runs.return_value = []
 
-    emitted, _report = _emit_with(client)
+    emitted, _report, _kept = _emit_with(client)
     [job] = [e for e in emitted if isinstance(e, DataJob)]
     io = job._get_aspect(DataJobInputOutputClass)
     assert io is not None
@@ -266,7 +281,7 @@ Location: InMemoryFileIndex[{_onelake("Tables/gold/gold_mid/_delta_log/0.json")}
     )
     client.get_notebook_runs.return_value = []
 
-    emitted, _report = _emit_with(client)
+    emitted, _report, _kept = _emit_with(client)
     assert not [e for e in emitted if isinstance(e, DataJob)]
 
 
@@ -290,7 +305,7 @@ def test_schemaless_output_job_id_matches_the_dbo_dataset_urn() -> None:
     client.get_spark_sql_plans.return_value = SparkSqlPlans(plans=[_PLAN_SCHEMALESS])
     client.get_notebook_runs.return_value = []
 
-    emitted, _report = _emit_with(client)
+    emitted, _report, _kept = _emit_with(client)
     jobs = [dj for dj in emitted if isinstance(dj, DataJob)]
     assert len(jobs) == 1
     assert jobs[0].urn.job_id == f"{LH}.dbo.orders"
@@ -326,7 +341,7 @@ def test_queued_and_malformed_runs_are_skipped_without_aborting() -> None:
         ),
     ]
 
-    emitted, report = _emit_with(client)
+    emitted, report, kept = _emit_with(client)
     rel_mcps = [
         wu
         for wu in emitted
@@ -347,7 +362,7 @@ def test_spark_api_failure_still_emits_the_dataflow() -> None:
     client.list_notebook_spark_sessions.side_effect = RuntimeError("spark down")
     client.get_notebook_runs.side_effect = RuntimeError("scheduler down")
 
-    emitted, report = _emit_with(client)
+    emitted, report, kept = _emit_with(client)
 
     assert [e for e in emitted if isinstance(e, DataFlow)]
     assert not [e for e in emitted if isinstance(e, DataJob)]
@@ -373,7 +388,7 @@ def test_runs_fall_back_to_the_dataflow_when_no_lineage_resolves() -> None:
         )
     ]
 
-    emitted, _report = _emit_with(client)
+    emitted, _report, _kept = _emit_with(client)
     flow = next(e for e in emitted if isinstance(e, DataFlow))
 
     assert not [e for e in emitted if isinstance(e, DataJob)]
@@ -420,9 +435,9 @@ def test_jobs_from_earlier_runs_are_kept_when_the_window_is_incomplete(
         client.get_spark_sql_plans.return_value = plans
     client.get_notebook_runs.return_value = []
 
-    emitted, report = _emit_with(client)
+    emitted, report, kept = _emit_with(client)
 
-    assert report.is_kept_from_stale_removal(_flow_job_urn(emitted))
+    assert kept.matches(_flow_job_urn(emitted))
 
 
 def test_jobs_are_not_kept_when_every_run_was_read() -> None:
@@ -433,9 +448,9 @@ def test_jobs_are_not_kept_when_every_run_was_read() -> None:
     client.get_spark_sql_plans.return_value = SparkSqlPlans(plans=[_PLAN_MID])
     client.get_notebook_runs.return_value = []
 
-    emitted, report = _emit_with(client)
+    emitted, report, kept = _emit_with(client)
 
-    assert not report.is_kept_from_stale_removal(_flow_job_urn(emitted))
+    assert not kept.matches(_flow_job_urn(emitted))
 
 
 def test_jobs_are_kept_under_incremental_lineage() -> None:
@@ -446,9 +461,9 @@ def test_jobs_are_kept_under_incremental_lineage() -> None:
     client.get_spark_sql_plans.return_value = SparkSqlPlans(plans=[_PLAN_MID])
     client.get_notebook_runs.return_value = []
 
-    emitted, report = _emit_with(client, keep_earlier_jobs=True)
+    emitted, report, kept = _emit_with(client, keep_earlier_jobs=True)
 
-    assert report.is_kept_from_stale_removal(_flow_job_urn(emitted))
+    assert kept.matches(_flow_job_urn(emitted))
 
 
 def _notebook(notebook_id: str, name: str) -> PendingNotebook:
@@ -477,7 +492,7 @@ def test_a_failing_notebook_is_skipped_and_kept_without_stopping_the_rest() -> N
 
     client.get_spark_sql_plans.side_effect = plans
 
-    emitted, report = _emit_with(
+    emitted, report, kept = _emit_with(
         client, pending=[_notebook(NB, "broken"), _notebook(other_nb, "fine")]
     )
 
@@ -485,8 +500,6 @@ def test_a_failing_notebook_is_skipped_and_kept_without_stopping_the_rest() -> N
     assert [f.urn.flow_id for f in flows] == [f"{WS}.{other_nb}"]
     assert [e for e in emitted if isinstance(e, DataJob)]
     broken_flow = str(flows[0].urn).replace(other_nb, NB)
-    assert report.is_kept_from_stale_removal(broken_flow)
-    assert report.is_kept_from_stale_removal(
-        f"urn:li:dataJob:({broken_flow},{LH}.gold.previous)"
-    )
+    assert kept.matches(broken_flow)
+    assert kept.matches(f"urn:li:dataJob:({broken_flow},{LH}.gold.previous)")
     assert any(w.title == "Failed to Emit Notebook Pipeline" for w in report.warnings)

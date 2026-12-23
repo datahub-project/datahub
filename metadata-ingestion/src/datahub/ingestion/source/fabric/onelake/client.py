@@ -88,7 +88,7 @@ class OneLakeClient(BaseFabricClient):
         auth_helper: FabricAuthHelper,
         timeout: int = 30,
         report: Optional[FabricOneLakeClientReport] = None,
-        include_owners: bool = True,
+        include_owners: bool = False,
         include_sensitivity_labels: bool = False,
     ):
         """Initialize OneLake client.
@@ -164,7 +164,7 @@ class OneLakeClient(BaseFabricClient):
                     f"Processing {item_type}: {item_data.get('displayName', 'Unknown')}"
                 )
                 item_id = item_data.get("id", "")
-                include_labels = getattr(self, "include_sensitivity_labels", False)
+                include_labels = self.include_sensitivity_labels
                 owner = (
                     item_owner_user_principal_name(item_data)
                     if self.include_owners
@@ -719,16 +719,14 @@ class OneLakeClient(BaseFabricClient):
                     )
 
         except requests.exceptions.HTTPError as e:
-            if e.response is None:
-                self.report.report_error()
-                logger.error(
-                    f"Failed to list tables in schema {schema_name} for {item_label} {item_id}: {e}"
-                )
+            if (
+                e.response is not None
+                and e.response.status_code in _SCHEMA_SKIP_STATUS_CODES
+            ):
+                # The caller decides whether this schema is skipped or the whole
+                # listing fails, and reports it accordingly.
                 raise
-            self.report.report_error()
-            logger.error(
-                f"HTTP error {e.response.status_code} listing tables in schema {schema_name} for {item_label} {item_id}"
-            )
+            self._report_schema_listing_error(e, schema_name, item_label, item_id)
             raise
         except Exception as e:
             self.report.report_error()
@@ -736,6 +734,23 @@ class OneLakeClient(BaseFabricClient):
                 f"Failed to list tables in schema {schema_name} for {item_label} {item_id}: {e}"
             )
             raise
+
+    def _report_schema_listing_error(
+        self,
+        e: requests.exceptions.HTTPError,
+        schema_name: str,
+        item_label: str,
+        item_id: str,
+    ) -> None:
+        self.report.report_error()
+        if e.response is None:
+            logger.error(
+                f"Failed to list tables in schema {schema_name} for {item_label} {item_id}: {e}"
+            )
+        else:
+            logger.error(
+                f"HTTP error {e.response.status_code} listing tables in schema {schema_name} for {item_label} {item_id}"
+            )
 
     def _list_tables_of_schemas_enabled_lakehouse(
         self,
@@ -756,12 +771,17 @@ class OneLakeClient(BaseFabricClient):
                     )
                 )
             except requests.exceptions.HTTPError as e:
-                # Auth, throttling and server errors are not confined to this schema.
+                # Auth, throttling and server errors are not confined to this
+                # schema, and were already reported by the per-schema listing.
                 if (
                     e.response is None
                     or e.response.status_code not in _SCHEMA_SKIP_STATUS_CODES
-                    or on_schema_refused is None
                 ):
+                    raise
+                if on_schema_refused is None:
+                    self._report_schema_listing_error(
+                        e, schema_name, "lakehouse", lakehouse_id
+                    )
                     raise
                 logger.warning(
                     f"Skipping schema {schema_name} of lakehouse {lakehouse_id}: "
@@ -1035,12 +1055,24 @@ class OneLakeClient(BaseFabricClient):
                         f"Skipping system schema {schema_name} in warehouse {warehouse_id}"
                     )
                     continue
-                yield from self._list_tables_per_schema_via_onelake_api(
-                    workspace_id,
-                    warehouse_id,
-                    schema_name,
-                    item_label="warehouse",
-                )
+                try:
+                    yield from self._list_tables_per_schema_via_onelake_api(
+                        workspace_id,
+                        warehouse_id,
+                        schema_name,
+                        item_label="warehouse",
+                    )
+                except requests.exceptions.HTTPError as e:
+                    # A warehouse skips no schema, so a 403/404 the per-schema
+                    # listing left to its caller is reported here.
+                    if (
+                        e.response is not None
+                        and e.response.status_code in _SCHEMA_SKIP_STATUS_CODES
+                    ):
+                        self._report_schema_listing_error(
+                            e, schema_name, "warehouse", warehouse_id
+                        )
+                    raise
         except Exception as e:
             logger.error(
                 f"Failed to list tables for warehouse {warehouse_id} ({type(e).__name__})"

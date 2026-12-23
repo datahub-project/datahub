@@ -107,8 +107,11 @@ public class DomainReferenceDetachSideEffect extends MCPSideEffect {
       return Stream.empty();
     }
 
+    // The scan sees every version, so it must leave out version snapshots itself.
     Filter filter =
-        FilterUtils.createValuesFilter(DOMAINS_SEARCH_FIELD, List.of(missingDomain.toString()));
+        FilterUtils.excludeVersionSnapshots(
+            FilterUtils.createValuesFilter(
+                DOMAINS_SEARCH_FIELD, List.of(missingDomain.toString())));
     List<MCPItem> patches = new ArrayList<>();
     String scrollId = null;
     do {
@@ -269,14 +272,20 @@ public class DomainReferenceDetachSideEffect extends MCPSideEffect {
     patchOp.setOp(PatchOperationType.REMOVE.getValue());
     patchOp.setPath("/domains/" + encoded);
 
-    return PatchItemImpl.builder()
-        .urn(entityUrn)
-        .entitySpec(entitySpec)
-        .aspectName(DOMAINS_ASPECT_NAME)
-        .aspectSpec(entitySpec.getAspectSpec(DOMAINS_ASPECT_NAME))
-        .patch(GenericJsonPatch.builder().patch(List.of(patchOp)).build().getJsonPatch())
-        .auditStamp(source.getAuditStamp())
-        .systemMetadata(source.getSystemMetadata())
-        .build(retrieverContext.getAspectRetriever().getEntityRegistry());
+    // Default system metadata, not the source's: in CDC mode a DELETE MCL carries the deleted row's
+    // system metadata, whose run id would make this write to a surviving entity part of the run
+    // being rolled back. If-Entity-Exists stops the patch re-creating an entity that the same
+    // rollback hard-deleted before the patch was applied.
+    PatchItemImpl patchItem =
+        PatchItemImpl.builder()
+            .urn(entityUrn)
+            .entitySpec(entitySpec)
+            .aspectName(DOMAINS_ASPECT_NAME)
+            .aspectSpec(entitySpec.getAspectSpec(DOMAINS_ASPECT_NAME))
+            .patch(GenericJsonPatch.builder().patch(List.of(patchOp)).build().getJsonPatch())
+            .auditStamp(source.getAuditStamp())
+            .build(retrieverContext.getAspectRetriever().getEntityRegistry());
+    return PatchItemImpl.withIfEntityExists(
+        patchItem, retrieverContext.getAspectRetriever().getEntityRegistry());
   }
 }

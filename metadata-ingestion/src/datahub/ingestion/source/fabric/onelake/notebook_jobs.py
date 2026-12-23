@@ -73,6 +73,10 @@ class PendingNotebook:
     language: Optional[str]
 
 
+# Called with a URN predicate; keeps the last run's matching URNs.
+KeepUrnsFn = Callable[[Callable[[str], bool]], None]
+
+
 class NotebookProcessEmitter:
     """Builds notebook DataFlow/DataJob/DPI workunits from deferred notebooks."""
 
@@ -87,12 +91,16 @@ class NotebookProcessEmitter:
         normalize_name: Callable[[str], str],
         owners_fn: OwnersFn,
         keep_earlier_jobs: bool = False,
+        keep_urns: Optional[KeepUrnsFn] = None,
     ) -> None:
         self._platform_instance = platform_instance
         self._env = env
         self._execution_history_days = execution_history_days
         self._report = report
         self._client = client
+        # Copies matching URNs from the last checkpoint into this run's state,
+        # so stale-entity removal does not soft-delete them.
+        self._keep_urns = keep_urns
         # Same name normalization the source applies to ingested tables, so
         # Spark-plan URNs match the table URNs regardless of case.
         self._normalize_name = normalize_name
@@ -263,10 +271,8 @@ class NotebookProcessEmitter:
         # lose the jobs earlier runs emitted.
         # The flow is matched too, for a notebook that failed before emitting it.
         prefix = f"urn:li:dataJob:({flow_urn},"
-        self._report.keep_from_stale_removal(
-            f"notebook-jobs:{flow_urn}",
-            lambda urn: urn == flow_urn or urn.startswith(prefix),
-        )
+        if self._keep_urns is not None:
+            self._keep_urns(lambda urn: urn == flow_urn or urn.startswith(prefix))
 
     def _spark_lineage(
         self, nb: PendingNotebook

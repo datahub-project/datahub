@@ -8,12 +8,14 @@ import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 
 public class DefaultEntitySpecResolver implements ContextualEntitySpecResolver {
   private final List<EntityFieldResolverProvider> _entityFieldResolverProviders;
   private final OperationContext systemOperationContext;
+  private final VersionHeadSpecResolver versionHeadSpecResolver;
 
   public DefaultEntitySpecResolver(
       @Nonnull OperationContext systemOperationContext,
@@ -32,6 +34,7 @@ public class DefaultEntitySpecResolver implements ContextualEntitySpecResolver {
             new GlossaryFieldResolverProvider(entityClient),
             new StructuredPropertyFieldResolverProvider(entityClient));
     this.systemOperationContext = systemOperationContext;
+    this.versionHeadSpecResolver = new VersionHeadSpecResolver(entityClient);
   }
 
   @Override
@@ -43,7 +46,14 @@ public class DefaultEntitySpecResolver implements ContextualEntitySpecResolver {
   @Nonnull
   public ResolvedEntitySpec resolve(
       @Nonnull EntitySpec entitySpec, @Nonnull OperationContext opContext) {
-    return new ResolvedEntitySpec(entitySpec, getFieldResolvers(opContext, entitySpec));
+    final boolean snapshotsEnabled = opContext.getOperationContextConfig().isEntitySnapshotting();
+    final Optional<ResolvedEntitySpec> asHead =
+        snapshotsEnabled
+            ? versionHeadSpecResolver.resolve(
+                opContext, entitySpec, spec -> getFieldResolvers(opContext, spec))
+            : Optional.empty();
+    return asHead.orElseGet(
+        () -> new ResolvedEntitySpec(entitySpec, getFieldResolvers(opContext, entitySpec)));
   }
 
   private Map<EntityFieldType, FieldResolver> getFieldResolvers(

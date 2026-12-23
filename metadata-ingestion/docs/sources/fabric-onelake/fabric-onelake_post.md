@@ -369,7 +369,9 @@ Notebook ingestion is off by default. Set `include_notebooks: true` to ingest ea
 
 `notebook_pattern` filters on the notebook path. The path is `/<folder>/.../<name>`, built from the workspace folder listing and the notebook display name. A notebook in the workspace root is `/<name>`. Example: `^/Shared/.*`.
 
-For each notebook that passes the pattern, the connector calls `POST /workspaces/{workspaceId}/notebooks/{notebookId}/getDefinition?format=fabricGitSource`. The decoded source is stored in the `content` custom property, and the language (`python`, `sql`, `scala`, or `r`) is stored in `language` when the content file suffix identifies it. `path` is always set. If the definition request fails, the notebook is still ingested without contents.
+Each notebook that passes the pattern gets the `path` custom property. If the folder listing fails, the paths cannot be built, so that workspace's notebooks are not ingested in this run and the ones from the last run are kept from stale-entity removal.
+
+The connector also stores each notebook's source. Notebook code can contain credentials, and anyone who can see the dataset in DataHub can read it, so enable `include_notebooks` only when that is acceptable. For each notebook the connector calls `POST /workspaces/{workspaceId}/notebooks/{notebookId}/getDefinition?format=fabricGitSource`. The decoded source is stored in the `content` custom property, cut at 100,000 characters (cut notebooks are listed under `notebooks_content_truncated` in the report), and the language (`python`, `sql`, `scala`, or `r`) is stored in `language` when the content file suffix identifies it. If the definition request fails, the notebook is emitted without properties, so the properties from the last run stay. After a definition request times out, the rest of that workspace's notebooks skip the request. Both cases are listed under `notebooks_definition_skipped`.
 
 The caller needs `Workspace.Read.All` or `Workspace.ReadWrite.All`.
 
@@ -461,7 +463,7 @@ Module behavior is constrained by source APIs, permissions, and metadata exposed
   - Unsupported data types
   - Permission issues
   - Table count limits in very large databases
-- **Unreadable Schemas**: In a schemas-enabled lakehouse, a schema whose table listing returns HTTP 403 or 404 (typically a schema shortcut to a workspace the ingestion identity cannot read, or to a deleted target) is skipped with a warning. Its tables from earlier runs are kept from stale-entity removal until the schema can be read again or is denied with `schema_pattern`.
+- **Unreadable Schemas**: In a schemas-enabled lakehouse, a schema whose table listing returns HTTP 403 or 404 (typically a schema shortcut to a workspace the ingestion identity cannot read, or to a deleted target) is skipped with a warning, and the rest of the lakehouse is still ingested. That schema's tables from earlier runs are left in place, while stale-entity removal still runs for everything else. Restore access, or deny the schema with `schema_pattern` to let its tables be removed. If every schema of a lakehouse is refused, the identity likely lacks `Lakehouse.Read.All`.
 - **Graceful Degradation**: If schema extraction fails for a table, the table will still be ingested without column metadata (no ingestion failure)
 - **View Extraction Requires SQL Endpoint**: Views are only discovered through the SQL Analytics Endpoint. If `sql_endpoint.enabled` is `false`, or if the endpoint is unreachable for a given Lakehouse/Warehouse, views in that item will not be ingested.
 - **Usage Statistics Retention**: Fabric `queryinsights` retains query history for only **30 days**. Older usage cannot be backfilled, regardless of the configured `usage.start_time`.

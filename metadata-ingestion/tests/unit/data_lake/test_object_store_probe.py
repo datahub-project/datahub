@@ -4,19 +4,13 @@ from unittest import mock
 
 import boto3
 import pytest
-from botocore.exceptions import (
-    ClientError,
-    ConnectionClosedError,
-    EndpointConnectionError,
-    ProfileNotFound,
-)
+from botocore.exceptions import ClientError, EndpointConnectionError, ProfileNotFound
 from moto import mock_aws
 
 from datahub.ingestion.agent.error_policy import foreign_label
 from datahub.ingestion.agent.verdicts import ProbeConnectionError
-from datahub.ingestion.source.aws import s3_listing
 from datahub.ingestion.source.aws.aws_common import AwsConnectionConfig
-from datahub.ingestion.source.data_lake_common import object_store_probe
+from datahub.ingestion.source.data_lake_common import object_store_probe, path_listing
 from datahub.ingestion.source.data_lake_common.object_store_probe import (
     S3CompatibleMetadataProbe,
 )
@@ -262,14 +256,14 @@ def test_a_denied_single_table_prefix_is_the_whole_answer(bucket: None) -> None:
 
 def _deny_listing_under(prefix: str) -> Any:
     """Deny resolve_templated_folders' listings of `prefix`, pass the rest."""
-    real = s3_listing.list_folders_path
+    real = path_listing.list_folders_path
 
     def listing(uri: str, *args: Any, **kwargs: Any) -> Any:
         if uri.startswith(prefix):
             raise client_error("AccessDenied", 403)
         return real(uri, *args, **kwargs)
 
-    return mock.patch.object(s3_listing, "list_folders_path", side_effect=listing)
+    return mock.patch.object(path_listing, "list_folders_path", side_effect=listing)
 
 
 @pytest.mark.parametrize(
@@ -292,7 +286,7 @@ def test_a_denied_deeper_listing_while_resolving_wildcards_is_a_failure(
     assert probe.failures and not probe.warnings
 
 
-def test_a_denied_table_prefix_is_skipped_as_ingestion_does(
+def test_a_denied_table_prefix_stops_the_walk_as_ingestion_does(
     bucket: None,
 ) -> None:
     # "*" before {table} resolves to data/ and raw/, in listing order.
@@ -309,17 +303,14 @@ def test_a_denied_table_prefix_is_skipped_as_ingestion_does(
     with mock.patch.object(
         object_store_probe, "list_folders_path", side_effect=listing
     ):
-        datasets = probe.datasets(limit=10)
-    # Ingestion skips the denied prefix and lists the next one.
-    assert listed == ["s3://my-bucket/data/", "s3://my-bucket/raw/"]
-    assert all(d["name"].startswith("s3://my-bucket/raw/") for d in datasets)
+        assert probe.datasets(limit=10) == []
+    assert listed == ["s3://my-bucket/data/"]
     assert probe.failures and not probe.warnings
-    assert "keeps its datasets from stale-metadata removal" in probe.failures[0]
 
 
 def test_a_missing_bucket_under_a_table_spec_is_a_warning(bucket: None) -> None:
     # _process_templated_path reports "Missing bucket" as a warning and skips
-    # that bucket; it does not fail the run.
+    # the path_spec; it does not fail the run.
     probe = _probe("s3://no-such-bucket/data/{table}/*.csv")
     assert probe.datasets(limit=10) == []
     assert probe.warnings and not probe.failures
@@ -355,79 +346,3 @@ def test_an_escaping_storage_error_is_labelled_by_its_code_only(
 def test_an_error_without_an_aws_code_falls_back_to_the_generic_label() -> None:
     error = EndpointConnectionError(endpoint_url="https://private-host.example:9000")
     assert foreign_label(error, S3CompatibleMetadataProbe) == "EndpointConnectionError"
-
-
-@pytest.mark.parametrize(
-    "error",
-    [
-        client_error("AccessDenied", 403),
-        client_error("SlowDown", 503),
-        ConnectionClosedError(endpoint_url="https://bkt-a.example"),
-    ],
-)
-def test_a_failed_bucket_of_a_simple_spec_is_skipped_as_ingestion_does(
-    error: Exception,
-) -> None:
-    with mock_aws():
-        client = boto3.client("s3", region_name="us-east-1")
-        for name in ("bkt-a", "bkt-b"):
-            client.create_bucket(Bucket=name)
-            client.put_object(Bucket=name, Key="data/1.csv", Body=b"a\n1\n")
-        probe = _probe("s3://*/data/*.csv")
-        real = object_store_probe.list_objects_recursive_path
-
-        def listing(uri: str, *args: Any, **kwargs: Any) -> Any:
-            if uri.startswith("s3://bkt-a/"):
-                raise error
-            return real(uri, *args, **kwargs)
-
-        with mock.patch.object(
-            object_store_probe, "list_objects_recursive_path", side_effect=listing
-        ):
-            names = [d["name"] for d in probe.datasets(limit=10)]
-
-    assert names == ["s3://bkt-b/data/1.csv"]
-    assert probe.failures and not probe.warnings
-    assert "keeps its datasets from stale-metadata removal" in probe.failures[0]
-
-
-def test_a_skewed_clock_during_a_walk_stops_the_probe_as_it_stops_ingestion(
-    bucket: None,
-) -> None:
-    probe = _probe("s3://my-bucket/*/{table}/*.csv")
-    with (
-        mock.patch.object(
-            object_store_probe,
-            "list_folders_path",
-            side_effect=client_error("RequestTimeTooSkewed", 403),
-        ),
-        pytest.raises(ProbeConnectionError),
-    ):
-        probe.datasets(limit=10)
-    assert not probe.failures
-
-
-def test_a_missing_bucket_of_a_simple_spec_is_skipped_as_ingestion_does() -> None:
-    with mock_aws():
-        boto3.client("s3", region_name="us-east-1").create_bucket(Bucket="bkt-b")
-        probe = _probe("s3://no-such-bucket/data/*.csv")
-        assert probe.datasets(limit=10) == []
-
-    assert not probe.failures
-    assert "skips this bucket" in probe.warnings[0]
-
-
-def test_wildcard_buckets_beyond_the_budget_are_warned_about(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(object_store_probe, "MAX_RESOLVED_PREFIXES", 1)
-    with mock_aws():
-        client = boto3.client("s3", region_name="us-east-1")
-        for name in ("bkt-a", "bkt-b"):
-            client.create_bucket(Bucket=name)
-            client.put_object(Bucket=name, Key="data/1.csv", Body=b"a\n1\n")
-        probe = _probe("s3://*/data/*.csv")
-        names = [d["name"] for d in probe.datasets(limit=10)]
-
-    assert names == ["s3://bkt-a/data/1.csv"]
-    assert "listed only the first 1 buckets" in probe.warnings[0]

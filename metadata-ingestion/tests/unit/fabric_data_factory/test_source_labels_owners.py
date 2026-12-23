@@ -16,9 +16,6 @@ from datahub.ingestion.source.fabric.data_factory.report import (
 from datahub.ingestion.source.fabric.data_factory.source import FabricDataFactorySource
 from datahub.sdk.dataflow import DataFlow
 from datahub.sdk.entity import Entity
-from datahub.sdk.tag import Tag
-
-_GRAPH_GET = "datahub.ingestion.source.fabric.common.sensitivity.requests.get"
 
 
 def _source(*, owners: bool) -> FabricDataFactorySource:
@@ -68,20 +65,26 @@ def _graph_label(name: str) -> MagicMock:
 def test_pipeline_gets_its_label_and_owner() -> None:
     source = _source(owners=True)
 
-    with patch(_GRAPH_GET, return_value=_graph_label("Confidential")):
+    with patch.object(
+        requests.Session, "get", return_value=_graph_label("Confidential")
+    ):
         emitted = _emit(source)
 
-    [tag] = [e for e in emitted if isinstance(e, Tag)]
+    tag_workunits = [e for e in emitted if isinstance(e, MetadataWorkUnit)]
     [flow] = [e for e in emitted if isinstance(e, DataFlow)]
+    assert {wu.get_urn() for wu in tag_workunits} == {"urn:li:tag:Confidential"}
+    assert all(not wu.is_primary_source for wu in tag_workunits)
     assert flow.tags is not None
-    assert [t.tag for t in flow.tags] == [str(tag.urn)]
+    assert [t.tag for t in flow.tags] == ["urn:li:tag:Confidential"]
     assert flow.owners is not None
 
 
 def test_pipeline_has_no_owner_when_owners_are_disabled() -> None:
     source = _source(owners=False)
 
-    with patch(_GRAPH_GET, return_value=_graph_label("Confidential")):
+    with patch.object(
+        requests.Session, "get", return_value=_graph_label("Confidential")
+    ):
         emitted = _emit(source)
 
     [flow] = [e for e in emitted if isinstance(e, DataFlow)]
@@ -91,12 +94,14 @@ def test_pipeline_has_no_owner_when_owners_are_disabled() -> None:
 def test_failed_label_lookup_still_emits_the_pipeline() -> None:
     source = _source(owners=True)
 
-    with patch(_GRAPH_GET, side_effect=requests.ConnectionError("graph down")):
+    with patch.object(
+        requests.Session, "get", side_effect=requests.ConnectionError("graph down")
+    ):
         emitted = _emit(source)
 
     [flow] = [e for e in emitted if isinstance(e, DataFlow)]
     assert flow.tags is None
-    assert not [e for e in emitted if isinstance(e, Tag)]
+    assert not [e for e in emitted if isinstance(e, MetadataWorkUnit)]
     assert [w.title for w in source.report.warnings] == [
         "Sensitivity Label Lookup Failed"
     ]
