@@ -25,6 +25,7 @@ interface Props {
     children?: any;
     menuStyle?: CSSProperties;
     manuallyUpdateFilters?: (newValues: FacetFilterInput[]) => void;
+    activeFilters?: FacetFilterInput[];
     aggregationsEntityTypes?: Array<EntityType>;
     isRenderedInSubMenu?: boolean;
     showDefaultOptions?: boolean;
@@ -40,6 +41,7 @@ export default function ValueSelector({
     children,
     menuStyle,
     manuallyUpdateFilters,
+    activeFilters,
     aggregationsEntityTypes,
     isRenderedInSubMenu,
     showDefaultOptions,
@@ -76,7 +78,8 @@ export default function ValueSelector({
                 defaultOptions={defaultOptions}
                 onChangeValues={onUpdateValues}
                 includeCount
-                manuallyUpdateFilters={onManuallyUpdateFilters}
+                manuallyUpdateFilters={manuallyUpdateFilters ? onManuallyUpdateFilters : undefined}
+                activeFilters={activeFilters}
                 aggregationsEntityTypes={aggregationsEntityTypes}
                 isRenderedInSubMenu
             />
@@ -101,7 +104,8 @@ export default function ValueSelector({
                     defaultOptions={defaultOptions}
                     onChangeValues={onUpdateValues}
                     includeCount
-                    manuallyUpdateFilters={onManuallyUpdateFilters}
+                    manuallyUpdateFilters={manuallyUpdateFilters ? onManuallyUpdateFilters : undefined}
+                    activeFilters={activeFilters}
                     aggregationsEntityTypes={aggregationsEntityTypes}
                     showDefaultOptions={showDefaultOptions}
                 />
