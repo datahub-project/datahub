@@ -287,9 +287,14 @@ class HeldRuns:
 
     def close(self) -> None:
         with self._lock:
-            if self._tables is not None:
-                self._tables.db.close()
-                self._tables = None
+            tables, self._tables = self._tables, None
+        if tables is not None:
+            try:
+                tables.db.close()
+            except Exception:
+                logger.warning(
+                    "Could not remove the held task runs file", exc_info=True
+                )
 
 
 @dataclass

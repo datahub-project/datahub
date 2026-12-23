@@ -1,4 +1,6 @@
 import dataclasses
+import shutil
+import tempfile
 import threading
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -3518,27 +3520,30 @@ def test_pipeline_lookup_not_found_writes_flow_from_list_and_warns() -> None:
     _mock(source._carry.keep_flow).assert_not_called()
 
 
+_START_SCOPE = ModelUsageTracker.start_scope
+
+
+def _start_scope_holding_a_run(
+    self: ModelUsageTracker, project_id: str, region: str
+) -> None:
+    _START_SCOPE(self, project_id, region)
+    self.hold_task_run(
+        HeldTaskRun(
+            run_urn=builder.make_data_process_instance_urn("task-run"),
+            pipeline_run_urn=builder.make_data_process_instance_urn("run"),
+            start_millis=None,
+            end_millis=None,
+            input_dataset_urns=(),
+            output_dataset_urns=(),
+            refs=(),
+        )
+    )
+
+
 def test_join_error_warns_and_releases_held_runs() -> None:
     source = _make_source(project_ids=["proj-one"])
     tracker = source.model_usage_tracker
     held_at_join: List[int] = []
-    start_scope = ModelUsageTracker.start_scope
-
-    def start_scope_holding_a_run(
-        self: ModelUsageTracker, project_id: str, region: str
-    ) -> None:
-        start_scope(self, project_id, region)
-        self.hold_task_run(
-            HeldTaskRun(
-                run_urn=builder.make_data_process_instance_urn("task-run"),
-                pipeline_run_urn=builder.make_data_process_instance_urn("run"),
-                start_millis=None,
-                end_millis=None,
-                input_dataset_urns=(),
-                output_dataset_urns=(),
-                refs=(),
-            )
-        )
 
     def join_failing_partway(
         scope: ScopeLinks, write: bool, datasets_lost_for_now: bool
@@ -3548,7 +3553,7 @@ def test_join_error_warns_and_releases_held_runs() -> None:
         raise RuntimeError("join broke partway")
 
     with (
-        patch.object(ModelUsageTracker, "start_scope", start_scope_holding_a_run),
+        patch.object(ModelUsageTracker, "start_scope", _start_scope_holding_a_run),
         patch.object(
             source.pipeline_extractor,
             "gen_held_task_run_aspects",
@@ -3566,6 +3571,48 @@ def test_join_error_warns_and_releases_held_runs() -> None:
     assert "task_runs_not_written=1" in context
     assert source.report.model_links_task_runs_dropped == 1
     assert tracker.scope.held.count == 0
+
+
+def test_held_runs_file_that_cannot_be_removed_fails_no_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    source = _make_source()
+
+    with (
+        patch.object(ModelUsageTracker, "start_scope", _start_scope_holding_a_run),
+        patch.object(shutil, "rmtree", side_effect=OSError("cannot remove")) as rmtree,
+    ):
+        workunits, healthy_wu = _run_projects(source, {})
+
+    assert rmtree.called
+    assert workunits.count(healthy_wu) == 2
+    assert not source.report.failures
+
+
+def test_run_stopped_partway_removes_the_held_runs_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    source = _make_source(project_ids=["proj-one"])
+
+    with (
+        patch.object(ModelUsageTracker, "start_scope", _start_scope_holding_a_run),
+        patch("datahub.ingestion.source.vertexai.vertexai.aiplatform.init"),
+        patch.object(source, "_gen_project_workunits", return_value=iter([])),
+        patch.object(
+            source, "_fetch_phase1_resource", return_value=[_wu(_PIPELINE_URN)]
+        ),
+        # A preview or an interrupt closes the source with its stream unfinished.
+        source,
+    ):
+        workunits = iter(source.get_workunits_internal())
+        next(workunits)
+        tables = source.model_usage_tracker.scope.held._tables
+        assert tables is not None
+        assert tables.db.filename.exists()
+
+    assert not tables.db.filename.exists()
 
 
 _COUNTER_NAMES = (
