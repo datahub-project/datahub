@@ -4106,8 +4106,7 @@ public class ESIndexBuilderTest {
             any(),
             argThat(
                 (GetIndexRequest request) ->
-                    request != null
-                        && Arrays.asList(request.indices()).contains(goneDestination)),
+                    request != null && Arrays.asList(request.indices()).contains(goneDestination)),
             any()))
         .thenReturn(false);
 
