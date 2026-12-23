@@ -25,12 +25,14 @@ import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
+import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCLItem;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.DeleteItemImpl;
 import com.linkedin.metadata.key.SchemaFieldKey;
@@ -38,6 +40,7 @@ import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.SchemaFieldUtils;
+import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.schema.SchemaField;
 import com.linkedin.schema.SchemaFieldArray;
@@ -129,14 +132,116 @@ public class SchemaFieldSideEffect extends MCPSideEffect {
       Collection<MCLItem> mclItems,
       @Nonnull RetrieverContext retrieverContext) {
 
+    final Map<Boolean, List<MCLItem>> bySnapshot =
+        mclItems.stream().collect(Collectors.partitioningBy(SchemaFieldSideEffect::isSnapshotItem));
+    final List<MCLItem> liveItems = bySnapshot.get(false);
+
     // fetch existing aspects, if not already in the batch just committed
     Map<Urn, Map<String, Aspect>> aspectData =
         fetchRequiredAspects(
-            operationContext, mclItems, requiredAspects(), retrieverContext.getAspectRetriever());
+            operationContext, liveItems, requiredAspects(), retrieverContext.getAspectRetriever());
 
-    return Stream.concat(
-        processUpserts(mclItems, aspectData, retrieverContext),
-        processDelete(mclItems, aspectData, retrieverContext));
+    return Stream.of(
+            processUpserts(liveItems, aspectData, retrieverContext),
+            processDelete(liveItems, aspectData, retrieverContext),
+            mirrorSnapshotStatus(
+                operationContext, bySnapshot.get(true), retrieverContext.getAspectRetriever()))
+        .flatMap(s -> s);
+  }
+
+  /**
+   * Version snapshots opt in for {@code status} only (see {@link #mirrorSnapshotStatus}): the other
+   * aspects of a snapshot's columns were copied when it was created and never change.
+   */
+  @Override
+  protected boolean appliesToVersionSnapshots() {
+    return true;
+  }
+
+  private static boolean isSnapshotItem(@Nonnull final MCLItem item) {
+    return VersionSnapshotMarker.isSnapshotEvent(
+        item.getUrn(), item.getSystemMetadata(), item.getPreviousSystemMetadata());
+  }
+
+  /**
+   * Soft-deletes or restores a dataset snapshot's column copies along with it. Only columns that
+   * already have a copy are written: a snapshot must not gain columns.
+   */
+  private static Stream<ChangeMCP> mirrorSnapshotStatus(
+      @Nonnull final OperationFingerprint operationContext,
+      @Nonnull final List<MCLItem> snapshotItems,
+      @Nonnull final AspectRetriever aspectRetriever) {
+    return snapshotItems.stream()
+        .filter(SchemaFieldSideEffect::changesSnapshotStatus)
+        .flatMap(
+            item ->
+                columnCopies(operationContext, item.getUrn(), aspectRetriever).stream()
+                    .map(
+                        columnCopy ->
+                            buildSchemaFieldStatusMCPs(
+                                columnCopy,
+                                isRemoved(item),
+                                item.getAuditStamp(),
+                                withoutMarker(item.getSystemMetadata()),
+                                aspectRetriever)));
+  }
+
+  /** False for the first, live status of a new snapshot: its column copies are live already. */
+  private static boolean changesSnapshotStatus(@Nonnull final MCLItem item) {
+    final boolean isDatasetStatus =
+        DATASET_ENTITY_NAME.equals(item.getUrn().getEntityType())
+            && STATUS_ASPECT_NAME.equals(item.getAspectName());
+    return isDatasetStatus && (isRemoved(item) || item.getPreviousRecordTemplate() != null);
+  }
+
+  /** A deleted status aspect means the dataset is live again. */
+  private static boolean isRemoved(@Nonnull final MCLItem statusItem) {
+    return statusItem.getRecordTemplate() != null && statusItem.getAspect(Status.class).isRemoved();
+  }
+
+  /**
+   * The dataset snapshot's system metadata for a write to one of its columns. A marker names the
+   * URN of its own row, so the snapshot's would be rejected on a column; the column's own marker is
+   * put back from its key row when the write is applied.
+   */
+  @Nonnull
+  private static SystemMetadata withoutMarker(@Nullable final SystemMetadata snapshotMetadata) {
+    if (snapshotMetadata == null) {
+      return SystemMetadataUtils.createDefaultSystemMetadata();
+    }
+    return VersionSnapshotMarker.strip(
+        GenericRecordUtils.copy(snapshotMetadata, SystemMetadata.class));
+  }
+
+  /** The columns of a dataset snapshot that have a copy, told by the marker on their key row. */
+  @Nonnull
+  private static Set<Urn> columnCopies(
+      @Nonnull final OperationFingerprint operationContext,
+      @Nonnull final Urn snapshotUrn,
+      @Nonnull final AspectRetriever aspectRetriever) {
+    final Aspect schemaMetadata =
+        aspectRetriever.getLatestAspectObject(
+            operationContext, snapshotUrn, SCHEMA_METADATA_ASPECT_NAME);
+    if (schemaMetadata == null) {
+      return Set.of();
+    }
+    final Map<Urn, Set<String>> keyRows =
+        SchemaFieldUtils.namedSchemaFieldUrns(snapshotUrn, schemaMetadata.data()).stream()
+            .collect(Collectors.toMap(column -> column, column -> Set.of(SCHEMA_FIELD_KEY_ASPECT)));
+    if (keyRows.isEmpty()) {
+      return Set.of();
+    }
+    final Map<Urn, Map<String, SystemAspect>> stored =
+        aspectRetriever.getLatestSystemAspects(operationContext, keyRows);
+    return keyRows.keySet().stream()
+        .filter(
+            column -> {
+              final SystemAspect key =
+                  stored.getOrDefault(column, Map.of()).get(SCHEMA_FIELD_KEY_ASPECT);
+              return key != null
+                  && VersionSnapshotMarker.isSnapshotWrite(column, key.getSystemMetadata());
+            })
+        .collect(Collectors.toSet());
   }
 
   @Nonnull
