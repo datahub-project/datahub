@@ -7,6 +7,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
@@ -127,7 +128,9 @@ public class GraphCacheRebuilderTest {
 
     queued.get(0).run();
 
-    verify(snapshotBuilder).buildPartial(any(), any(), any(), any(), any(), any(), any(), any());
+    // The stale snapshot covered both directions, so both are re-walked.
+    verify(snapshotBuilder, times(2))
+        .buildPartial(any(), any(), any(), any(), any(), any(), any(), any());
     verify(fullRebuildStrategy, never()).executeRebuild(any(), any(), any(), any(), any());
   }
 
@@ -178,7 +181,10 @@ public class GraphCacheRebuilderTest {
     ExecutorService executor = mock(ExecutorService.class);
     when(distributedStore.getStatus("component-key")).thenReturn(CacheStatus.COOLDOWN);
     when(distributedStore.getSnapshot("component-key"))
-        .thenReturn(componentSnapshot("component-key", System.currentTimeMillis() - 120_000L));
+        .thenReturn(
+            componentSnapshot("component-key", System.currentTimeMillis() - 120_000L).toBuilder()
+                .cacheStatus(CacheStatus.COOLDOWN.name())
+                .build());
     when(distributedStore.hasServableSnapshot("component-key")).thenReturn(false);
     when(distributedStore.tryClaimRebuild(eq("component-key"), anyLong())).thenReturn(true);
     when(snapshotBuilder.buildPartial(any(), any(), any(), any(), any(), any(), any(), any()))
@@ -478,6 +484,116 @@ public class GraphCacheRebuilderTest {
         definition, componentSnapshot(cacheKey, 1_000L), TraversalDirection.FORWARD, null);
 
     verify(distributedStore).releaseRebuildClaim(cacheKey);
+  }
+
+  @Test
+  public void emptyComponentOnStalePartialKeyDropsComponentAndMarksSeedFailureCooldown() {
+    EntityGraphDistributedStore distributedStore = mock(EntityGraphDistributedStore.class);
+    EntityGraphLocalViewCache localViews = mock(EntityGraphLocalViewCache.class);
+    EntityGraphSnapshotBuilder snapshotBuilder = mock(EntityGraphSnapshotBuilder.class);
+    ExecutorService executor = mock(ExecutorService.class);
+    List<Runnable> queued = new java.util.ArrayList<>();
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              queued.add(invocation.getArgument(0));
+              return null;
+            })
+        .when(executor)
+        .execute(any(Runnable.class));
+
+    when(distributedStore.getStatus("component-key")).thenReturn(CacheStatus.ACTIVE);
+    when(distributedStore.getSnapshot("component-key"))
+        .thenReturn(componentSnapshot("component-key", System.currentTimeMillis() - 120_000L));
+    when(distributedStore.hasServableSnapshot("component-key")).thenReturn(true);
+    when(distributedStore.tryClaimRebuild(eq("component-key"), anyLong())).thenReturn(true);
+    when(snapshotBuilder.buildPartial(any(), any(), any(), any(), any(), any(), any(), any()))
+        .thenReturn(
+            BuildResult.builder()
+                .status(CacheStatus.COOLDOWN)
+                .failureReason("empty_component")
+                .build());
+
+    GraphCacheRebuilder rebuilder =
+        new GraphCacheRebuilder(
+            distributedStore,
+            localViews,
+            snapshotBuilder,
+            mock(OperationContext.class),
+            executor,
+            mock(SnapshotFreshnessEvaluator.class),
+            mock(GraphScopeRebuildStrategy.class),
+            new PartialGraphRebuildStrategy(
+                distributedStore, snapshotBuilder, mock(OperationContext.class)));
+
+    rebuilder.ensureFreshKey(
+        partialContainerDefinition(),
+        GraphSnapshotSource.GRAPH,
+        "component-key",
+        Set.of("urn:li:container:root"),
+        TraversalDirection.FORWARD);
+    assertEquals(queued.size(), 1);
+    queued.get(0).run();
+
+    verify(distributedStore).dropCacheKey("component-key");
+    verify(distributedStore).clearRebuildSuppression("component-key");
+    verify(localViews).evict("component-key");
+    verify(distributedStore)
+        .markCooldown(
+            PartialGraphRebuildStrategy.failureMarkerKey(
+                "container", GraphSnapshotSource.GRAPH, "urn:li:container:root"));
+    verify(distributedStore, never()).suppressRebuildKeepingSnapshot(any(), any());
+    verify(distributedStore, never()).markCooldown("component-key");
+  }
+
+  @Test
+  public void scrollIncompleteOnStalePartialKeyKeepsServableSnapshot() {
+    EntityGraphDistributedStore distributedStore = mock(EntityGraphDistributedStore.class);
+    EntityGraphSnapshotBuilder snapshotBuilder = mock(EntityGraphSnapshotBuilder.class);
+    ExecutorService executor = mock(ExecutorService.class);
+    List<Runnable> queued = new java.util.ArrayList<>();
+    org.mockito.Mockito.doAnswer(
+            invocation -> {
+              queued.add(invocation.getArgument(0));
+              return null;
+            })
+        .when(executor)
+        .execute(any(Runnable.class));
+
+    when(distributedStore.getStatus("component-key")).thenReturn(CacheStatus.ACTIVE);
+    when(distributedStore.getSnapshot("component-key"))
+        .thenReturn(componentSnapshot("component-key", System.currentTimeMillis() - 120_000L));
+    when(distributedStore.hasServableSnapshot("component-key")).thenReturn(true);
+    when(distributedStore.tryClaimRebuild(eq("component-key"), anyLong())).thenReturn(true);
+    when(snapshotBuilder.buildPartial(any(), any(), any(), any(), any(), any(), any(), any()))
+        .thenReturn(
+            BuildResult.builder()
+                .status(CacheStatus.COOLDOWN)
+                .failureReason("scroll_incomplete")
+                .build());
+
+    GraphCacheRebuilder rebuilder =
+        new GraphCacheRebuilder(
+            distributedStore,
+            mock(EntityGraphLocalViewCache.class),
+            snapshotBuilder,
+            mock(OperationContext.class),
+            executor,
+            mock(SnapshotFreshnessEvaluator.class),
+            mock(GraphScopeRebuildStrategy.class),
+            new PartialGraphRebuildStrategy(
+                distributedStore, snapshotBuilder, mock(OperationContext.class)));
+
+    rebuilder.ensureFreshKey(
+        partialContainerDefinition(),
+        GraphSnapshotSource.GRAPH,
+        "component-key",
+        Set.of("urn:li:container:root"),
+        TraversalDirection.FORWARD);
+    assertEquals(queued.size(), 1);
+    queued.get(0).run();
+
+    verify(distributedStore).suppressRebuildKeepingSnapshot("component-key", CacheStatus.COOLDOWN);
+    verify(distributedStore, never()).dropCacheKey(any());
   }
 
   private static EntityGraphDefinition partialContainerDefinition() {

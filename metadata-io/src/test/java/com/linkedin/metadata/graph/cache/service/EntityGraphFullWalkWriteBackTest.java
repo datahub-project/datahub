@@ -309,7 +309,10 @@ public class EntityGraphFullWalkWriteBackTest {
         service.publishFullWalk(
             writeBack(TIGHT, Set.of(SEED), List.of(walkEdge(CHILD, SEED)), false, 0L));
     assertEquals(atCap, FullWalkPublishResult.PUBLISHED);
-    String cacheKey = store.findCacheKeyForSeeds(TIGHT, SOURCE, Set.of(SEED)).orElseThrow();
+    String cacheKey =
+        store
+            .findCacheKeyForSeeds(TIGHT, SOURCE, Set.of(SEED), TraversalDirection.REVERSE)
+            .orElseThrow();
     EntityGraphSnapshot published = store.getSnapshot(cacheKey);
     assertEquals(published.getVertexCount(), 2);
     assertEquals(published.getEdgeCount(), 1);
@@ -386,7 +389,11 @@ public class EntityGraphFullWalkWriteBackTest {
         service.publishFullWalk(
             writeBack(GLOSSARY, Set.of(SEED), List.of(walkEdge(CHILD, SEED)), false, generation)),
         FullWalkPublishResult.REJECTED_GENERATION);
-    assertEquals(store.findCacheKeyForSeeds(GLOSSARY, SOURCE, Set.of(SEED)).isPresent(), false);
+    assertEquals(
+        store
+            .findCacheKeyForSeeds(GLOSSARY, SOURCE, Set.of(SEED), TraversalDirection.REVERSE)
+            .isPresent(),
+        false);
   }
 
   @Test
@@ -846,13 +853,16 @@ public class EntityGraphFullWalkWriteBackTest {
             writeBack(GLOSSARY, Set.of(other), List.of(walkEdge(CHILD, other)), false, 0L)),
         FullWalkPublishResult.PUBLISHED);
     assertEquals(
-        store.findCacheKeyForSeeds(GLOSSARY, SOURCE, Set.of(other)).orElseThrow(), cacheKey);
+        store
+            .findCacheKeyForSeeds(GLOSSARY, SOURCE, Set.of(other), TraversalDirection.REVERSE)
+            .orElseThrow(),
+        cacheKey);
     assertTrue(hasEdge(store.getSnapshot(cacheKey), CHILD, other));
     assertEquals(store.getSnapshot(cacheKey).getGeneration(), 2L);
   }
 
   @Test
-  public void disconnectedOrCrossComponentWalkIsRejected() {
+  public void disconnectedWalkIsRejectedAndOverlappingWalkJoinsItsSeedSnapshot() {
     assertEquals(
         service.publishFullWalk(
             writeBack(
@@ -862,7 +872,10 @@ public class EntityGraphFullWalkWriteBackTest {
                 false,
                 0L)),
         FullWalkPublishResult.REJECTED_SPLIT_COMPONENTS);
-    assertTrue(store.findCacheKeyForSeeds(GLOSSARY, SOURCE, Set.of(SEED)).isEmpty());
+    assertTrue(
+        store
+            .findCacheKeyForSeeds(GLOSSARY, SOURCE, Set.of(SEED), TraversalDirection.REVERSE)
+            .isEmpty());
 
     String left = EntityGraphCacheKeys.componentCacheKey(GLOSSARY, SOURCE, "edge-left");
     String right = EntityGraphCacheKeys.componentCacheKey(GLOSSARY, SOURCE, "edge-right");
@@ -890,8 +903,11 @@ public class EntityGraphFullWalkWriteBackTest {
                 List.of(walkEdge(CHILD, SEED), walkEdge(GRANDCHILD, SEED)),
                 false,
                 0L)),
-        FullWalkPublishResult.REJECTED_SPLIT_COMPONENTS);
-    assertEquals(store.getSnapshot(left).getGeneration(), 1L);
+        FullWalkPublishResult.PUBLISHED);
+    // The walk joins the snapshot holding its seed even though one walked vertex is also held by
+    // another snapshot, which is left unchanged.
+    assertTrue(hasEdge(store.getSnapshot(left), GRANDCHILD, SEED));
+    assertEquals(store.getSnapshot(left).getGeneration(), 2L);
     assertEquals(store.getSnapshot(right).getGeneration(), 1L);
   }
 
@@ -1103,6 +1119,46 @@ public class EntityGraphFullWalkWriteBackTest {
         service.publishFullWalk(
             writeBack(GLOSSARY, Set.of(SEED), List.of(walkEdge(CHILD, SEED)), false, 0L)),
         FullWalkPublishResult.PUBLISHED);
+  }
+
+  @Test
+  public void publishFullWalkOntoWatermarkSupersededSnapshotDropsStaleEdgesOutsideWalkedClosure() {
+    useDeferredGlossary();
+    String cacheKey = EntityGraphCacheKeys.componentCacheKey(GLOSSARY, SOURCE, "fp-initial");
+    long now = System.currentTimeMillis();
+    store.publish(initialSnapshot(cacheKey, now - 5_000L), CacheStatus.ACTIVE);
+    store.recordVisibilityWatermark(GLOSSARY, now - 1_000L);
+
+    assertEquals(
+        service.publishFullWalk(
+            writeBackStartedAt(Set.of(SEED), List.of(walkEdge(CHILD, SEED)), now)),
+        FullWalkPublishResult.PUBLISHED);
+
+    EntityGraphSnapshot updated = store.getSnapshot(cacheKey);
+    assertTrue(hasEdge(updated, CHILD, SEED));
+    assertFalse(hasEdge(updated, GRANDCHILD, SEED));
+    assertFalse(hasEdge(updated, SEED, PARENT));
+    assertFalse(hasEdge(updated, BRANCH, PARENT));
+    assertFalse(updated.getTraversalCoverage().canSatisfy(TraversalDirection.FORWARD));
+  }
+
+  @Test
+  public void zeroEdgeFullWalkOntoWatermarkSupersededSnapshotEvictsStaleEntry() {
+    useDeferredGlossary();
+    String cacheKey = EntityGraphCacheKeys.componentCacheKey(GLOSSARY, SOURCE, "fp-initial");
+    long now = System.currentTimeMillis();
+    store.publish(initialSnapshot(cacheKey, now - 5_000L), CacheStatus.ACTIVE);
+    store.recordVisibilityWatermark(GLOSSARY, now - 1_000L);
+
+    assertEquals(
+        service.publishFullWalk(writeBackStartedAt(Set.of(SEED), List.of(), now)),
+        FullWalkPublishResult.REJECTED_EMPTY_CREATE);
+
+    assertEquals(store.getStatus(cacheKey), CacheStatus.ABSENT);
+    assertTrue(
+        store
+            .findCacheKeyForSeeds(GLOSSARY, SOURCE, Set.of(SEED), TraversalDirection.REVERSE)
+            .isEmpty());
   }
 
   private void useDeferredGlossary() {

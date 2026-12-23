@@ -35,6 +35,8 @@ base_requirements = {
     # vulnerability), but Airflow 2.x constraints pin jaraco.context to older versions (e.g., 5.3.0).
     # This constraint is NOT included here to maintain Airflow compatibility.
     # Security is enforced for Docker image builds via docker/snippets/ingestion/constraints.txt.
+    # sentry-sdk 3.0 rejects include_local_variables, which telemetry relies on to keep
+    # frame locals out of events. Find its replacement before raising the ceiling.
     "sentry-sdk>=1.33.1,<3.0.0",
     # For JSON logging support via DATAHUB_LOG_CONFIG_FILE
     "python-json-logger>=2.0.0,<5.0.0",
@@ -155,9 +157,10 @@ kafka_protobuf = {
 
 usage_common = {
     # 0.6.0 fixes CVE-2026-59893, CVE-2026-54284, CVE-2026-71491, CVE-2026-59894 and a
-    # quadratic-CPU DoS in format(reindent=...). Airflow constraints pin sqlparse lower,
-    # but the airflow-plugin pulls no sqlparse-bearing extra, so it is unaffected.
-    "sqlparse>=0.6.0,<1.0.0",
+    # quadratic-CPU DoS in format(reindent=...); 0.6.1 fixes CVE-2026-112307. Airflow
+    # constraints pin sqlparse lower, but the airflow-plugin pulls no sqlparse-bearing
+    # extra, so it is unaffected.
+    "sqlparse>=0.6.1,<1.0.0",
 }
 
 sqlglot_lib = {
@@ -190,9 +193,12 @@ cachetools_lib = {
 }
 
 # Skip pyarrow 0.14.0-14.0.0 due to CVE-2023-47248: https://avd.aquasec.com/nvd/cve-2023-47248
-# Note: feast<=0.47.0 (constrained by numpy<2) requires pyarrow<18.1.0, resolved automatically
+# The cap allows pyarrow 26.0.1, the first release whose bundled Brotli has the decoder
+# out-of-bounds write fix (CVE-2026-111497). pyarrow 26 needs Python >=3.11 and NumPy >=2.0
+# at import time; its metadata does not declare the NumPy floor.
+# Note: feast<=0.47.0 needs numpy<2 and pyarrow<18.1.0; Python 3.10 still resolves it.
 pyarrow_common = {
-    "pyarrow>14.0.0,<24.0.0",
+    "pyarrow>14.0.0,<27.0.0",
 }
 
 sqlalchemy_lib = {
@@ -461,6 +467,10 @@ delta_lake = {
     "deltalake>=0.6.3, != 0.6.4, <1.0.0; platform_system != 'Darwin' or platform_machine != 'arm64'",
 }
 
+# Dependencies of the shared M-Query lineage engine (source/common/m_query),
+# kept apart so every connector that parses M-Query pulls the same set.
+m_query_common = {"sqlparse>=0.6.1,<1.0.0", "mini-racer==0.14.1"} | sqlglot_lib
+
 powerbi_report_server = {"requests<3.0.0", "requests_ntlm<2.0.0"}
 
 slack = {
@@ -663,6 +673,8 @@ plugins: Dict[str, Set[str]] = {
     },
     "fabric-onelake": {
         "sqlalchemy>=1.4,<3.0",
+        # query_combiner, used by the SQLAlchemy profiler, imports greenlet.
+        "greenlet<4.0.0",
         "pyodbc>=4.0,<6.0.0",
         # upper bound added to pass check-python-deps.yml github workflow
         "azure-identity>=1.21.0,<2.0",
@@ -670,7 +682,10 @@ plugins: Dict[str, Set[str]] = {
         "requests>=2.28.0,<3.0",
     }
     | sqlglot_lib
-    | usage_common,
+    | usage_common
+    # operation_config, imported by the profiling config, requires cachetools
+    # at module import. Without it the source is disabled as a missing extra.
+    | cachetools_lib,
     "bigid": {"requests>=2.28.0,<3.0"},
     "bigquery": sql_common
     | bigquery_common
@@ -720,37 +735,33 @@ plugins: Dict[str, Set[str]] = {
         # interpreter shutdown -- intermittently segfaulting the process (exit 139)
         # after ingestion had already succeeded.
         "cassandra-driver>=3.30.1,<4.0.0",
-        # We were seeing an error like this `numpy.dtype size changed, may indicate binary incompatibility. Expected 96 from C header, got 88 from PyObject`
-        # with numpy 2.0. This likely indicates a mismatch between scikit-learn and numpy versions.
-        # https://stackoverflow.com/questions/40845304/runtimewarning-numpy-dtype-size-changed-may-indicate-binary-incompatibility
-        # Scoped below 3.13: numpy 1.x has no 3.13 wheels and does not build there.
-        # On 3.13, cap at the next major for the same binary-compatibility reason.
-        'numpy<2; python_version < "3.13"',
-        'numpy<3; python_version >= "3.13"',
+        # The profiler uses only np.mean/std/median/percentile, which behave the same on
+        # NumPy 2. The earlier numpy<2 pin worked around a "numpy.dtype size changed"
+        # error from old compiled wheels; current wheels build against NumPy 2. It also
+        # held "all" on NumPy 1, which blocks pyarrow 26.
+        "numpy<3",
         *cachetools_lib,
     },
     "feast": {
         # 0.47 declares fastapi>=0.68 with no upper bound, so starlette>=1.3.1
         # can resolve. 0.34–0.46 pin a FastAPI that cannot take Starlette 1.3.
-        # feast>=0.48 requires numpy>=2, so numpy<2 below still caps feast at 0.47 on Python < 3.13.
+        # feast>=0.48 requires numpy>=2. Python 3.13 already resolved a NumPy 2 feast; 3.11
+        # and 3.12 now do too. Keeping feast on NumPy 1 held the universal lock, and the
+        # constraints.txt exported from it, on pyarrow 18 for every extra.
         "feast>=0.47.0,<1",
         # feast pulls starlette via fastapi; same CVE floor as datahub-lite.
         "starlette>=1.3.1,<2.0.0",
         "flask-openid>=1.3.0,<2.0.0",
         "dask[dataframe]<2024.7.0",
-        # We were seeing an error like this `numpy.dtype size changed, may indicate binary incompatibility. Expected 96 from C header, got 88 from PyObject`
-        # with numpy 2.0. This likely indicates a mismatch between scikit-learn and numpy versions.
-        # https://stackoverflow.com/questions/40845304/runtimewarning-numpy-dtype-size-changed-may-indicate-binary-incompatibility
-        # Scoped below 3.13: numpy 1.x has no 3.13 wheels and does not build there.
-        # On 3.13, cap at the next major for the same binary-compatibility reason.
-        'numpy<2; python_version < "3.13"',
-        'numpy<3; python_version >= "3.13"',
+        "numpy<3",
     },
     "flink": {"requests<3.0.0", "tenacity>=8.0.1,<9.0.0"},
     "grafana": {"requests<3.0.0", *sqlglot_lib},
     "omni": {"requests<3.0.0", "tenacity>=8.0.1,<9.0.0"},
     # usage_common (sqlparse) is required by SqlParsingAggregator, used for view lineage.
-    "glue": aws_common | cachetools_lib | sqlglot_lib | usage_common,
+    # path_spec_common: storage lineage folds S3 table Locations with the data lake
+    # sources' PathSpec model (datalake_lineage_config).
+    "glue": aws_common | cachetools_lib | sqlglot_lib | usage_common | path_spec_common,
     # hdbcli is supported officially by SAP, sqlalchemy-hana is built on top but not officially supported
     "hana": sql_common
     | {
@@ -783,13 +794,13 @@ plugins: Dict[str, Set[str]] = {
     },
     # sqlglot_lib: view lineage reuses datahub.sql_parsing (sqlglot), which is not
     # in the base install; JPype1/jdk4py bridge to the JDBC driver (no SQLAlchemy).
-    "informix": sqlglot_lib | {"JPype1<2.0.0", "jdk4py>=21.0,<22.0"},
+    "informix": sqlglot_lib | {"JPype1<2.0.0", "jdk4py>=21.0.13.1,<22.0"},
     "json-schema": {"requests<3.0.0"},
     # sqlglot_lib: Flink stream-processing lineage parses transform SQL for
     # best-effort column-level lineage via datahub.sql_parsing.
     "kafka": kafka_common | kafka_protobuf | sqlglot_lib,
     "kafka-connect": sql_common
-    | {"requests<3.0.0", "JPype1<2.0.0", "jdk4py>=21.0,<22.0"},
+    | {"requests<3.0.0", "JPype1<2.0.0", "jdk4py>=21.0.13.1,<22.0"},
     # kafka_protobuf reused for Glue Schema Registry PROTOBUF support
     # (kinesis_schema_registry imports protobuf_util at module load).
     "kinesis": aws_common | kafka_protobuf,
@@ -910,12 +921,16 @@ plugins: Dict[str, Set[str]] = {
     "starburst-trino-usage": sql_common | usage_common | trino,
     "starrocks": sql_common | {"starrocks>=1.3.3,<2.0", "lark>=1.3.1,<2.0"},
     "nifi": {"requests<3.0.0", "packaging<26.0.0", "requests-gssapi<2.0.0"},
-    "powerbi": (
-        microsoft_common
-        | {"sqlparse>=0.6.0,<1.0.0", "more-itertools<11.0.0", "mini-racer==0.14.1"}
-        | sqlglot_lib
-    ),
+    "powerbi": microsoft_common | m_query_common | {"more-itertools<11.0.0"},
     "powerbi-report-server": powerbi_report_server,
+    # Shares the Power BI M-query lineage engine, plus azure-identity for
+    # XMLA-over-HTTP auth and defusedxml for safe rowset parsing.
+    "azure-analysis-services": m_query_common
+    | {
+        "azure-identity>=1.21.0,<2.0.0",
+        "requests<3.0.0",
+        "defusedxml>=0.7.1,<0.8.0",
+    },
     "vertica": sql_common | {"sqlalchemy-vertica-python>=0.6.3,<0.7.0"},
     "unity-catalog": databricks_common | databricks | sql_common,
     # databricks is alias for unity-catalog and needs to be kept in sync
@@ -1108,6 +1123,7 @@ base_dev_requirements = {
             "aerospike",
             "airbyte",
             "athena",
+            "azure-analysis-services",
             "bigquery",
             "clickhouse",
             "clickhouse-usage",
@@ -1272,6 +1288,7 @@ entry_points = {
         "sqlalchemy = datahub.ingestion.source.sql.sql_generic:SQLAlchemyGenericSource",
         "airbyte = datahub.ingestion.source.airbyte.source:AirbyteSource",
         "athena = datahub.ingestion.source.sql.athena:AthenaSource",
+        "azure-analysis-services = datahub.ingestion.source.azure_analysis_services.source:AzureAnalysisServicesSource",
         "azure-ad = datahub.ingestion.source.identity.azure_ad:AzureADSource",
         "azure-data-factory = datahub.ingestion.source.azure_data_factory.adf_source:AzureDataFactorySource",
         "fabric-onelake = datahub.ingestion.source.fabric.onelake.source:FabricOneLakeSource",
@@ -1434,6 +1451,7 @@ entry_points = {
         "domain_mapping_based_on_tags = datahub.ingestion.transformer.dataset_domain_based_on_tags:DatasetTagDomainMapper",
         "tags_to_term = datahub.ingestion.transformer.tags_to_terms:TagsToTermMapper",
         "tags_to_structured_properties = datahub.ingestion.transformer.tags_to_structured_properties:TagsToStructuredPropertiesTransformer",
+        "rewrite_upstream_urns = datahub.ingestion.transformer.rewrite_upstream_urns:RewriteUpstreamUrns",
     ],
     "datahub.ingestion.sink.plugins": [
         "file = datahub.ingestion.sink.file:FileSink",
@@ -1502,7 +1520,7 @@ setuptools.setup(
         "datahub": ["py.typed", "constraints.txt"],
         "datahub.metadata": ["schema.avsc"],
         "datahub.metadata.schemas": ["*.avsc"],
-        "datahub.ingestion.source.powerbi.m_query.mquery_bridge": ["bundle.js.gz"],
+        "datahub.ingestion.source.common.m_query.mquery_bridge": ["bundle.js.gz"],
         "datahub.ingestion.autogenerated": ["*.json"],
         # Read at runtime by montecarlo/constants.py:get_known_data_platforms().
         "datahub.ingestion.autogenerated.connector_registry": ["datahub.json"],

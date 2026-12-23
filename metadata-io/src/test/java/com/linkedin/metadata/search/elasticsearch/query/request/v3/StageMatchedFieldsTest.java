@@ -10,6 +10,7 @@ import com.linkedin.metadata.search.MatchedFieldArray;
 import com.linkedin.metadata.search.SearchEntity;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -33,7 +34,7 @@ public class StageMatchedFieldsTest {
     StageMatchedFields.stash(
         URN,
         Map.of("name", "orders", "description", "orders catalog", "notes", "orders"),
-        new MatchedFields("orders", 3),
+        new MatchedFields("orders", 3, Integer.MAX_VALUE, List.of(), Set.of()),
         Map.of());
     SearchEntity hit = entity(URN);
 
@@ -47,7 +48,7 @@ public class StageMatchedFieldsTest {
     StageMatchedFields.stash(
         URN,
         Map.of("_aspects.doc.name", "orders"),
-        new MatchedFields("orders", 3),
+        new MatchedFields("orders", 3, Integer.MAX_VALUE, List.of(), Set.of()),
         Map.of("_aspects.doc.name", "name"));
     SearchEntity hit = entity(URN);
 
@@ -62,7 +63,7 @@ public class StageMatchedFieldsTest {
     StageMatchedFields.stash(
         URN,
         Map.of("name", "orders", "_aspects.doc.name", "orders catalog"),
-        new MatchedFields("orders", 3),
+        new MatchedFields("orders", 3, Integer.MAX_VALUE, List.of(), Set.of()),
         Map.of("_aspects.doc.name", "name"));
     SearchEntity hit = entity(URN);
 
@@ -77,13 +78,45 @@ public class StageMatchedFieldsTest {
     StageMatchedFields.stash(
         URN,
         Map.of("_aspects.doc.name", "orders"),
-        new MatchedFields("orders", 3),
+        new MatchedFields("orders", 3, Integer.MAX_VALUE, List.of(), Set.of()),
         Map.of("_aspects.doc.name", "name"));
     SearchEntity hit = entity(URN);
 
     StageMatchedFields.fill(List.of(hit), List.of("_aspects.doc.name", "name"));
 
     assertEquals(names(hit), List.of("_aspects.doc.name"));
+  }
+
+  /** stg and staging are one equivalence line: the copied path holds the typed word, so it wins. */
+  @Test
+  public void aTypedCopiedPathWinsOverASynonymOnTheKey() {
+    StageMatchedFields.stash(
+        URN,
+        Map.of("name", "stg_orders", "_aspects.doc.name", "Staging Orders"),
+        new MatchedFields("staging", 3, Integer.MAX_VALUE, List.of(), Set.of()),
+        Map.of("_aspects.doc.name", "name"));
+    SearchEntity hit = entity(URN);
+
+    StageMatchedFields.fill(List.of(hit), List.of("name"));
+
+    assertEquals(names(hit), List.of("name"));
+    assertEquals(hit.getMatchedFields().get(0).getValue(), "Staging Orders");
+  }
+
+  /** A key that holds the query only inside a camelCase word does not hide its display name. */
+  @Test
+  public void aWholeWordWinsOverACamelCasePart() {
+    StageMatchedFields.stash(
+        URN,
+        Map.of("name", "DataEngineering", "_aspects.doc.name", "Data Engineering"),
+        new MatchedFields("data engineering", 3, Integer.MAX_VALUE, List.of(), Set.of()),
+        Map.of("_aspects.doc.name", "name"));
+    SearchEntity hit = entity(URN);
+
+    StageMatchedFields.fill(List.of(hit), List.of("name"));
+
+    assertEquals(names(hit), List.of("name"));
+    assertEquals(hit.getMatchedFields().get(0).getValue(), "Data Engineering");
   }
 
   @Test
@@ -99,7 +132,10 @@ public class StageMatchedFieldsTest {
   @Test
   public void anEmptyFieldListDoesNotScan() {
     StageMatchedFields.stash(
-        URN, Map.of("name", "orders"), new MatchedFields("orders", 3), Map.of());
+        URN,
+        Map.of("name", "orders"),
+        new MatchedFields("orders", 3, Integer.MAX_VALUE, List.of(), Set.of()),
+        Map.of());
     SearchEntity hit = entity(URN);
 
     StageMatchedFields.fill(List.of(hit), List.of());

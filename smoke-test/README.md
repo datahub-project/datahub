@@ -38,6 +38,13 @@ export DATAHUB_VERSION=v1.0.0rc3-SNAPSHOT  # or current version
 export TEST_STRATEGY=pytests
 ```
 
+On the Docker-free stack (`scripts/dev/datahub-dev.sh start --local`), `datahub-dev.sh test <path>`
+takes the test env from the stack's `stack.json`:
+GMS, frontend, OpenSearch and running-service URLs, the index prefix and usage index, the admin
+login (no `DATAHUB_GMS_TOKEN`; tests log in as `datahub`/`datahub`) and `SMOKE_BACKEND=local`.
+To run pytest or Playwright directly, first run
+`eval "$(scripts/dev/datahub-dev.sh shell-env --tests)"` from the repo root.
+
 ### Running Tests
 
 ```bash
@@ -58,7 +65,7 @@ pytest tests/e2e/test_system_info.py -vv
 pytest tests/e2e/test_system_info.py::test_system_info_main_endpoint -vv
 
 # Run multiple specific tests
-pytest tests/e2e/test_e2e.py::test_healthchecks tests/e2e/test_e2e.py::test_gms_usage_fetch -v
+pytest tests/e2e/test_e2e.py::test_frontend_auth tests/e2e/test_e2e.py::test_gms_usage_fetch -v
 
 # CPU tests (no DataHub stack)
 ./gradlew :smoke-test:stackFreePytest
@@ -132,7 +139,7 @@ Tests the system info API endpoints:
 
 ```bash
 # Run all system info tests (takes ~30 seconds)
-pytest test_system_info.py -vv
+pytest tests/e2e/test_system_info.py -vv
 ```
 
 ### Core E2E Tests (`test_e2e.py`)
@@ -142,14 +149,11 @@ pytest test_system_info.py -vv
 Tests that require data ingestion and full DataHub functionality. Many tests depend on the initial ingestion fixture which can fail if Kafka/Schema Registry aren't properly configured.
 
 ```bash
-# Run health checks only (fast)
-pytest test_e2e.py::test_healthchecks -v
-
 # Run authentication tests (fast)
-pytest test_e2e.py::test_frontend_auth -v
+pytest tests/e2e/test_e2e.py::test_frontend_auth -v
 
 # Run full e2e tests (slow, requires full setup)
-pytest test_e2e.py -vv
+pytest tests/e2e/test_e2e.py -vv
 ```
 
 ## Development Workflow
@@ -176,7 +180,7 @@ After making changes to system info APIs:
    export DATAHUB_VERSION=v1.0.0rc3-SNAPSHOT
    export TEST_STRATEGY=pytests
 
-   pytest test_system_info.py -vv
+   pytest tests/e2e/test_system_info.py -vv
    ```
 
 ### Quick API Verification
@@ -244,6 +248,21 @@ echo "TEST_STRATEGY: $TEST_STRATEGY"
 - **Local**: Uses direct pytest - faster, uses locally running DataHub instance
 - **Recommendation**: Use local for development, CI for final validation
 
+### Pointing the tests at a non-default stack
+
+The tests read service addresses and index names from these variables. Each defaults to the
+Docker quickstart value, so set them only when you run against another stack, such as a
+Docker-free one:
+
+| Variable               | Docker default                            |
+| ---------------------- | ----------------------------------------- |
+| `DATAHUB_GMS_URL`      | `http://localhost:8080`                   |
+| `DATAHUB_FRONTEND_URL` | `http://localhost:9002`                   |
+| `ELASTICSEARCH_URL`    | `http://localhost:9200`                   |
+| `INDEX_PREFIX`         | none                                      |
+| `ELASTICSEARCH_INDEX`  | `datahub_usage_event`                     |
+| `SMOKE_BACKEND`        | `docker` (`local` skips Kafka-only waits) |
+
 ### Simulate batch packing without running tests
 
 CI splits pytests with `BATCH_COUNT` (5 on forks, 3 for the `p0` tier, 5 for the full suite) and `PYTEST_XDIST_WORKERS=3`. To dump the predicted pack plan for one of those counts without executing tests, load the opt-in plugin with `-p` (it is not registered in `conftest.py`):
@@ -290,13 +309,83 @@ SMOKE_BATCH_PLAN=/tmp/plan.json BATCH_NUMBER=0 \
   pytest --collect-only -q
 ```
 
+### Env parity with the Docker-free stack
+
+Both stacks read the smoke job layer in `smoke-test/env/` and the shared values in `env/common/`
+(see [env/README.md](../env/README.md)): the Docker quickstart through the job slot that
+`run-quickstart.sh` selects, the Docker-free stack (`datahub-dev.sh start --local --job smoke-test`)
+directly. Values only Docker reads are in `smoke-test/env/docker/`; `run-quickstart.sh` still sets
+a few inline and says why. After changing a smoke value, run:
+
+```shell
+python3 smoke-test/check_env_parity.py
+```
+
+It fails on a difference not listed in `env-parity-allowlist.txt`, and on an allowlist line that
+no longer matches a difference. A failing check blocks the GMS-lite Local Stack workflow.
+
+### The Docker-free pytest lane in CI
+
+`.github/workflows/docker-free-e2e.yml` runs the pytest suite on the Docker-free stack. One job
+builds the jars, the embedded OpenSearch node and the frontend bundle; each batch boots its own
+stack with the `.github/actions/docker-free-stack` action and runs `smoke.sh` with
+`SMOKE_BACKEND=local`, which deselects the tests marked `requires(...)` for what that stack lacks.
+
+`.github/workflows/e2e-tests.yml` (`E2E Tests`) owns the pull request, push, release, schedule and
+dispatch triggers. It classifies the PR once for smart testing and calls each lane as a reusable
+workflow, so lane jobs show as `docker / …` and `docker-free / …`.
+
+- **When it runs:** daily at 02:30 UTC on `master`, on each published release and on a dispatch of
+  `E2E Tests` (input `lane`: `both`, `docker` or `docker-free`), always the full suite in 5
+  batches. Not on pushes. On a pull request into `master` or a `releases/` branch it runs only
+  with the `docker-free:pytests` label. Adding the label restarts the PR's
+  `E2E Tests` run with both lanes; other labels start nothing. A labelled PR runs the lane as the
+  Docker lane runs pytest: the same tier and smart-testing tags, with batches planned on
+  `pytest_test_weights_docker_free.json` (at most 5; 2 for the fixed `p0` matrix), and its own
+  sticky comment, "Smart test selection (docker-free lane)". Fork PRs run it on GitHub-hosted
+  runners with no Depot cache, smart testing off and no sticky comment. The weekly weights
+  refresh reads the daily runs.
+- **Run a lane alone:** dispatch `E2E Tests` with one `lane`, or dispatch `docker-free-e2e.yml`
+  (full tier, 5 batches, smart testing off) or `docker-unified.yml` from the Actions tab for their
+  own inputs. A dispatch of `E2E Tests` never publishes images; one of `docker-unified.yml` on
+  `master` does.
+- **Results:** each batch uploads `Test Results (docker-free smoke tests) pytests <N>` and, on failure,
+  `logs-docker-free-pytests-<N>` (launcher, GMS, system-update, frontend and OpenSearch logs). The
+  Boot stack step writes the boot timings to the job summary.
+- **Batching:** `SMOKE_BACKEND=local` packs batches on `pytest_test_weights_docker_free.json`, the
+  lane's own durations, instead of the Docker lane's `pytest_test_weights.json`. Tests run at
+  different speeds on the two stacks. `update-test-weights.yml` refreshes both files weekly from
+  each lane's `master` runs.
+- **Retry:** "Re-run failed jobs" runs only the failed modules of each failed batch, as on the
+  Docker lane. The build artifact lives one day, so re-run within that.
+
 ## Test Organization
 
-- `test_e2e.py` - Main test suite (1387 lines)
-- `test_system_info.py` - System info API tests (169 lines)
-- `conftest.py` - Test configuration and fixtures
-- `tests/utils.py` - Test utilities and helpers
+- `tests/e2e/test_e2e.py` - Main test suite (1378 lines)
+- `tests/e2e/test_system_info.py` - System info API tests (393 lines)
+- `tests/e2e/conftest.py` - Test configuration and fixtures
+- `tests/e2e/utils.py` - Test utilities and helpers
 
 ---
 
-💡 **Pro Tip**: For rapid development, use `pytest test_system_info.py -vv` which runs in ~30 seconds vs the full test suite which can take 30+ minutes.
+💡 **Pro Tip**: For rapid development, use `pytest tests/e2e/test_system_info.py -vv` which runs in ~30 seconds vs the full test suite which can take 30+ minutes.
+
+## Check for duplicated Python code
+
+From the repository root with Git, Python 3 and [uv](https://docs.astral.sh/uv/) installed, run the same jscpd 5.4.4 comparison as PR lint.
+
+```bash
+bash .github/scripts/check_smoke_duplicates.sh
+BASE=$(git merge-base origin/master HEAD) bash .github/scripts/check_smoke_duplicates.sh
+bash .github/scripts/check_smoke_duplicates.sh --inventory > /tmp/smoke-clones.json
+```
+
+The default compares the working tree (including untracked files) with HEAD. Set BASE to a locally available commit to compare a branch. Inventory writes the full JSON report, including source snippets, to stdout.
+
+PR lint compares the merge checkout with its first parent, falling back to the event base for a non-merge checkout. New pairs produce warnings at both locations. **Same-repository PRs fail on new pairs. Fork PRs remain informational.** If the head repository is unavailable, the check stays informational because it cannot confirm a same-repository PR. A broken scan, missing base or empty scope fails in either mode.
+
+If blocked, extract the shared code or update both copies where appropriate, then run the comparison command in the summary. Local scans report findings without failing. Locally, set `REPORT_DIR` to keep the JSON and HTML reports.
+
+The run's Summary tab shows the totals and the base, a table of new pairs with their line ranges, lines and tokens, the 20 largest existing pairs, and the command to reproduce the comparison locally. The `smoke-test-duplication-report` artifact holds jscpd's HTML report, which shows the code of every pair.
+
+The scan covers Python under smoke-test, skipping virtual environments, generated and build directories and import statements. Editing part of an existing copy can produce a new fingerprint. Inspect both locations before extracting shared setup or making a consistent change in both places. Preserve each test's assertions.

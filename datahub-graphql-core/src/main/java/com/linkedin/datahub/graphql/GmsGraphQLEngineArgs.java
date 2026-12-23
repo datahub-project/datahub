@@ -40,6 +40,7 @@ import com.linkedin.metadata.service.OwnershipTypeService;
 import com.linkedin.metadata.service.PageModuleService;
 import com.linkedin.metadata.service.PageTemplateService;
 import com.linkedin.metadata.service.QueryService;
+import com.linkedin.metadata.service.SearchTemplateService;
 import com.linkedin.metadata.service.SettingsService;
 import com.linkedin.metadata.service.ViewService;
 import com.linkedin.metadata.service.docimport.DocumentImportService;
@@ -85,6 +86,8 @@ public class GmsGraphQLEngineArgs {
   SearchBarConfiguration searchBarConfiguration;
   SearchCardConfiguration searchCardConfiguration;
   SearchFlagsConfiguration searchFlagsConfiguration;
+  SearchQuickFiltersConfiguration searchQuickFiltersConfiguration;
+  Integer searchDefaultMaxAggValues;
   HomePageConfiguration homePageConfiguration;
   SiblingGraphService siblingGraphService;
   GroupService groupService;
@@ -92,6 +95,7 @@ public class GmsGraphQLEngineArgs {
   InviteTokenService inviteTokenService;
   PostService postService;
   ViewService viewService;
+  SearchTemplateService searchTemplateService;
   OwnershipTypeService ownershipTypeService;
   SettingsService settingsService;
   LineageService lineageService;
@@ -120,5 +124,8 @@ public class GmsGraphQLEngineArgs {
   SemanticSearchConfiguration semanticSearchConfiguration;
   boolean entityIndexV3Enabled;
   EntityIndexConfiguration entityIndexConfiguration;
+
+  /** Search V3 templates serve searches: the templates switch is on and keyword reads use V3. */
+  boolean searchTemplatesEnabled;
   // any fork specific args should go below this line
 }

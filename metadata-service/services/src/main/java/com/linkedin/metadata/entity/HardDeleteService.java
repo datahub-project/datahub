@@ -2,6 +2,7 @@ package com.linkedin.metadata.entity;
 
 import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntity;
+import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.Criterion;
 import com.linkedin.metadata.query.filter.Filter;
@@ -19,10 +20,12 @@ import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
@@ -115,6 +118,8 @@ public class HardDeleteService {
   static final String GRAPH_REFERENCES_SKIPPED_METRIC =
       "datahub.hard_delete.graph_references_skipped";
 
+  static final String DEPENDENTS_SKIPPED_METRIC = "datahub.hard_delete.dependents_skipped";
+
   /** Referrers a skipped delete names in its warning, so a repair can start from them. */
   static final int SKIPPED_REFERRERS_LOGGED = 10;
 
@@ -125,6 +130,7 @@ public class HardDeleteService {
   @Nullable private final HardDeleteDispatcher dispatcher;
   private final int graphReferenceCleanupLimit;
   private final GraphReferenceOverLimit overLimit;
+  private final Supplier<List<DependentEntityCleanup>> dependentCleanups;
 
   /**
    * @param dispatcher null runs every delete here
@@ -133,7 +139,12 @@ public class HardDeleteService {
    *     Negative is rejected.
    * @param overLimit what {@link #deleteReferencesThenEntity} does above the limit: {@link
    *     GraphReferenceOverLimit#SKIP} deletes the entity without the graph references, and {@link
-   *     GraphReferenceOverLimit#REFUSE} removes nothing and fails the delete
+   *     GraphReferenceOverLimit#REFUSE} removes nothing and fails the delete; it decides the same
+   *     way when more entities depend on the entity than {@code
+   *     hardDelete.dependents-in-request-limit}
+   * @param dependentCleanups what else knows of the entities that depend on a deleted entity, and
+   *     what goes before each is deleted; read at each delete, so a cleanup may itself use this
+   *     service
    */
   public HardDeleteService(
       @Nonnull final EntityService<?> entityService,
@@ -142,7 +153,8 @@ public class HardDeleteService {
       @Nonnull final ReliableHardDelete reliableHardDelete,
       @Nullable final HardDeleteDispatcher dispatcher,
       final int graphReferenceCleanupLimit,
-      @Nonnull final GraphReferenceOverLimit overLimit) {
+      @Nonnull final GraphReferenceOverLimit overLimit,
+      @Nonnull final Supplier<List<DependentEntityCleanup>> dependentCleanups) {
     this.entityService = Objects.requireNonNull(entityService, "entityService");
     this.deleteEntityService = Objects.requireNonNull(deleteEntityService, "deleteEntityService");
     this.timeseriesAspectService =
@@ -155,10 +167,11 @@ public class HardDeleteService {
     }
     this.graphReferenceCleanupLimit = graphReferenceCleanupLimit;
     this.overLimit = Objects.requireNonNull(overLimit, "overLimit");
+    this.dependentCleanups = Objects.requireNonNull(dependentCleanups, "dependentCleanups");
   }
 
   /**
-   * Hard-deletes the entity.
+   * Hard-deletes the entity, then the entities that depend on it ({@link #deleteDependents}).
    *
    * @return what {@code deleteUrn} returned; empty when the delete was taken elsewhere
    * @throws IllegalStateException when the bounded delete left the entity, as {@link
@@ -193,7 +206,10 @@ public class HardDeleteService {
                       opContext, HardDeleteRequest.entity(urn, entityVersions.get()), oneOfMany)) {
                 return nothingDeletedHere();
               }
-              return deleteHere(opContext, urn, entityVersions);
+              final List<Urn> dependents = dependentsInRequest(opContext, urn);
+              final RollbackRunResult deleted = deleteHere(opContext, urn, entityVersions);
+              deleteDependents(opContext, urn, dependents);
+              return deleted;
             })
         .collect(Collectors.toList());
   }
@@ -220,6 +236,11 @@ public class HardDeleteService {
    * not count again, and the refusal is never retried. A failure of the validation, the count, the
    * page loop or the delete is thrown here and leaves the entity in place. When the entity does not
    * exist, only its references are offered, and the cleanup only cleans those, without a count.
+   * Referrers that depend on the entity ({@code deleteWithDestination}) keep their reference and
+   * are hard-deleted once the entity is gone, in a step of their own ({@link #deleteDependents}),
+   * also when the entity was already gone; more of them than {@code
+   * hardDelete.dependents-in-request-limit} follow the over-limit mode, decided before anything is
+   * removed.
    *
    * @param runHere runs a step that stays in this process, the way the caller runs reference
    *     cleanup today
@@ -250,15 +271,19 @@ public class HardDeleteService {
         return new ReferenceCleanup(ReferenceCleanup.Choice.REFERENCES_THEN_ENTITY, () -> {});
       }
     }
-    if (versions.isEmpty() && offered(opContext, HardDeleteRequest.references(urn))) {
-      // The entity was already gone here; only its references were taken.
-      return ReferenceCleanup.pending(() -> {});
-    }
     // capture() is empty both when the entity is gone and when nothing needed the versions. Only
     // the first is an absent entity: with no dispatcher and the bounded delete off, the entity was
     // not read and is deleted unbounded below. The service cannot tell an absent entity from a live
     // one there, so stale edges to an absent entity above the limit are handled like any other.
     if (versions.isEmpty() && (dispatcher != null || reliableHardDelete.isEnabled())) {
+      // Read, and over the limit decided, before the references are offered.
+      final List<Urn> dependents = dependentsInRequest(opContext, urn);
+      if (offered(opContext, HardDeleteRequest.references(urn))) {
+        // The entity was already gone here; only its references were taken.
+        deleteDependentsStep(opContext, urn, dependents, runHere);
+        return ReferenceCleanup.pending(() -> {});
+      }
+      deleteDependentsStep(opContext, urn, dependents, runHere);
       return ReferenceCleanup.pending(
           () -> runHere.apply(() -> deleteEntityService.deleteReferencesTo(opContext, urn, false)));
     }
@@ -271,6 +296,8 @@ public class HardDeleteService {
     // the graph edges the count reads.
     final AtomicInteger referrers = new AtomicInteger();
     final AtomicReference<List<RelatedEntity>> skippedSample = new AtomicReference<>(List.of());
+    // The entities deleted with this one, read with the count: the graph removal below skips them.
+    final AtomicReference<List<Urn>> candidates = new AtomicReference<>(List.of());
     runHere.apply(
         () -> {
           referrers.set(deleteEntityService.countGraphReferrers(opContext, urn));
@@ -278,6 +305,7 @@ public class HardDeleteService {
               && overLimit == GraphReferenceOverLimit.SKIP) {
             skippedSample.set(sampleSkippedReferrers(opContext, urn));
           }
+          candidates.set(dependentCandidates(opContext, urn, overRequestLimit()));
           return noReferencesDeleted();
         });
     final boolean skipGraphReferences = referrers.get() > graphReferenceCleanupLimit;
@@ -287,6 +315,7 @@ public class HardDeleteService {
       throw new GraphReferenceLimitExceededException(
           urn, referrers.get(), graphReferenceCleanupLimit);
     }
+    final List<Urn> dependents = withinLimit(opContext, urn, candidates.get());
     runHere.apply(
         () -> {
           if (!skipGraphReferences) {
@@ -299,6 +328,9 @@ public class HardDeleteService {
       // Recorded only once the entity is gone, so a delete that failed is not counted as skipped.
       recordSkippedGraphReferences(opContext, urn, referrers.get(), skippedSample.get());
     }
+    // Its own step, after the entity is gone, so a retry of the step above does not repeat them. A
+    // failure fails the request; a new one finds the entity gone and deletes what is left.
+    deleteDependentsStep(opContext, urn, dependents, runHere);
     // The graph edges are gone with the entity (removed above, or dropped by the key delete): an
     // empty list leaves only the references that are not graph edges.
     return new ReferenceCleanup(
@@ -363,6 +395,23 @@ public class HardDeleteService {
   }
 
   /**
+   * Refuses the delete of {@code urn}, as {@link #deleteEntity} would when it runs here, when more
+   * entities depend on it than {@code hardDelete.dependents-in-request-limit} and the over-limit
+   * mode is {@link GraphReferenceOverLimit#REFUSE}: for a caller that writes something else before
+   * it calls {@link #deleteEntity}, so a refused delete leaves that write undone. Reads nothing in
+   * {@link GraphReferenceOverLimit#SKIP} mode, or when there is a dispatcher, which may take the
+   * delete; a taken delete is not limited here.
+   *
+   * @throws GraphReferenceLimitExceededException when the delete would be refused
+   */
+  public void refuseIfDependentsOverLimit(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn urn) {
+    if (overLimit == GraphReferenceOverLimit.REFUSE && dispatcher == null) {
+      dependentsInRequest(opContext, urn);
+    }
+  }
+
+  /**
    * Hard-deletes the entity, then its values of the timeseries aspects {@code timeseriesAspects} in
    * the window, as the Rest.li {@code delete} action does; the caller has already authorized both.
    *
@@ -407,6 +456,7 @@ public class HardDeleteService {
       }
     }
 
+    final List<Urn> dependents = dependentsInRequest(opContext, urn);
     final DeleteEntityResponse response = new DeleteEntityResponse();
     if (reliableHardDelete.isEnabled()) {
       response.setRows(reliableHardDelete.delete(opContext, urn, versions).rowsDeleted());
@@ -419,6 +469,7 @@ public class HardDeleteService {
         deleteTimeseriesAspects(
             timeseriesContext, urn, timeseriesAspects, startTimeMillis, endTimeMillis);
     log.info("Total number of timeseries aspect docs deleted: {}", numTimeseriesDocsDeleted);
+    deleteDependents(opContext, urn, dependents);
     return response.setTimeseriesRows(numTimeseriesDocsDeleted);
   }
 
@@ -586,6 +637,168 @@ public class HardDeleteService {
     return reliableHardDelete.isEnabled()
         ? reliableHardDelete.delete(opContext, urn, versions).rollbackRunResult()
         : entityService.deleteUrn(opContext, urn);
+  }
+
+  /**
+   * The entities that may depend on {@code urn}, read before its key delete drops the graph edges:
+   * {@link DeleteEntityService#findDependents} and what each {@link DependentEntityCleanup} knows
+   * of. Nothing is read with {@code hardDelete.delete-dependents-enabled} off.
+   *
+   * @param atLeast the graph is read until this many are found ({@link #overRequestLimit()} inside
+   *     a request, which only needs to know whether there are more than its limit); {@link
+   *     Integer#MAX_VALUE} reads every page; once the graph and index give this many, no cleanup is
+   *     asked
+   */
+  @Nonnull
+  private List<Urn> dependentCandidates(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn urn, final int atLeast) {
+    if (!deleteEntityService.isDeleteDependentsEnabled()) {
+      return List.of();
+    }
+    final Set<Urn> candidates =
+        new LinkedHashSet<>(deleteEntityService.findDependents(opContext, urn, atLeast));
+    if (candidates.size() >= atLeast) {
+      // Already over the request's limit: the over-limit mode decides on these, so no cleanup's
+      // list is read.
+      return List.copyOf(candidates);
+    }
+    dependentCleanups
+        .get()
+        .forEach(cleanup -> candidates.addAll(cleanup.knownDependents(opContext, urn)));
+    return List.copyOf(candidates);
+  }
+
+  /** One more than {@code hardDelete.dependents-in-request-limit}: enough to tell it is over. */
+  private int overRequestLimit() {
+    final int limit = deleteEntityService.getDependentDeleteLimit();
+    return limit == Integer.MAX_VALUE ? limit : limit + 1;
+  }
+
+  /** {@link #dependentCandidates}, within the limit of one request. */
+  @Nonnull
+  private List<Urn> dependentsInRequest(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn urn) {
+    return withinLimit(opContext, urn, dependentCandidates(opContext, urn, overRequestLimit()));
+  }
+
+  /**
+   * {@code candidates} when there are at most {@code hardDelete.dependents-in-request-limit} of
+   * them. Above it, the over-limit mode decides before anything is deleted: {@link
+   * GraphReferenceOverLimit#REFUSE} fails the delete, and {@link GraphReferenceOverLimit#SKIP}
+   * deletes none of them (warned and counted), leaving them to the consistency checks.
+   */
+  @Nonnull
+  private List<Urn> withinLimit(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final Urn urn,
+      @Nonnull final List<Urn> candidates) {
+    final int limit = deleteEntityService.getDependentDeleteLimit();
+    if (candidates.size() <= limit) {
+      return candidates;
+    }
+    if (overLimit == GraphReferenceOverLimit.REFUSE) {
+      throw new GraphReferenceLimitExceededException(urn, candidates.size(), limit);
+    }
+    log.warn(
+        "Hard-deleting {} without the {} or more entities that may depend on it: over the limit"
+            + " of {} deleted in one request. They stay, still naming it, for the consistency"
+            + " checks.",
+        urn,
+        candidates.size(),
+        limit);
+    opContext
+        .getMetricUtils()
+        .ifPresent(
+            metricUtils ->
+                metricUtils.incrementMicrometer(
+                    DEPENDENTS_SKIPPED_METRIC, 1, "reason", "over_limit"));
+    return List.of();
+  }
+
+  // Privilege: Delete Entity on the target is enough to delete its dependents (product
+  // decision); no check per dependent.
+  /**
+   * Hard-deletes the {@code candidates} that depend on {@code target} ({@link
+   * DeleteEntityService#isDependent}), once {@code target} is deleted or found already gone. Each
+   * one: every {@link DependentEntityCleanup#beforeDelete}, the references to it, its timeseries
+   * values, then its key, as the entity delete here does (bounded when {@code reliableHardDelete}
+   * is on). One that is already gone is skipped. Any failure is thrown, so the request fails and a
+   * new one deletes what is left. When {@code target} exists again before a dependent is deleted
+   * (ingestion re-creates an entity, and its assertions, under the same urn), the pass stops: the
+   * rest belong to the new entity. That is not a failure.
+   */
+  private void deleteDependents(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final Urn target,
+      @Nonnull final List<Urn> candidates) {
+    int deleted = 0;
+    for (final Urn candidate : candidates) {
+      if (!deleteEntityService.isDependent(opContext, target, candidate)) {
+        continue;
+      }
+      // Read again per dependent: a pass can take long enough for the target to be re-created.
+      if (reliableHardDelete.capture(opContext, target).isPresent()) {
+        log.warn(
+            "Stopped deleting the entities that depended on {}: it exists again. Deleted {} of {}"
+                + " found; the rest stay with it.",
+            target,
+            deleted,
+            candidates.size());
+        return;
+      }
+      // A dependent whose delete is refused keeps what goes before its key.
+      validateDelete(opContext, candidate);
+      for (final DependentEntityCleanup cleanup : dependentCleanups.get()) {
+        cleanup.beforeDelete(opContext, candidate, target);
+      }
+      deleteEntityService.deleteReferencesTo(opContext, candidate, false);
+      deleteTimeseriesAspects(
+          opContext, candidate, timeseriesAspectNames(opContext, candidate), null, null);
+      deleteHere(
+          opContext,
+          candidate,
+          reliableHardDelete.isEnabled()
+              ? reliableHardDelete.capture(opContext, candidate)
+              : Optional.empty());
+      deleted++;
+    }
+    if (!candidates.isEmpty()) {
+      log.info(
+          "Deleted {} entities that depended on {}, of {} found",
+          deleted,
+          target,
+          candidates.size());
+    }
+  }
+
+  @Nonnull
+  private static List<String> timeseriesAspectNames(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn urn) {
+    return opContext
+        .getEntityRegistry()
+        // A type this registry doesn't know has no timeseries aspects to delete.
+        .findEntitySpec(urn.getEntityType())
+        .stream()
+        .flatMap(spec -> spec.getAspectSpecs().stream())
+        .filter(AspectSpec::isTimeseries)
+        .map(AspectSpec::getName)
+        .collect(Collectors.toList());
+  }
+
+  /** {@link #deleteDependents} as a step of its own under {@code runHere}, when there are any. */
+  private void deleteDependentsStep(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final Urn urn,
+      @Nonnull final List<Urn> dependents,
+      @Nonnull
+          final Function<Supplier<DeleteReferencesResponse>, DeleteReferencesResponse> runHere) {
+    if (!dependents.isEmpty()) {
+      runHere.apply(
+          () -> {
+            deleteDependents(opContext, urn, dependents);
+            return noReferencesDeleted();
+          });
+    }
   }
 
   private boolean offered(

@@ -295,6 +295,24 @@ public class GraphCacheRebuilder {
       releaseOrphanedRebuildClaim(definition.getGraphId(), source, publishKeyHint, seeds);
       return;
     }
+    if (definition.getScope().getMode() == ScopeMode.PARTIAL
+        && publishKeyHint != null
+        && !EntityGraphCacheKeys.isFailureMarkerKey(publishKeyHint)
+        && "empty_component".equals(failureReason)) {
+      // A clean zero-edge scroll on a stale or superseded partial key means the root no longer has
+      // edges in the source index; drop the old component and record cooldown on per-seed markers
+      // instead of keeping pre-delete edges or leaving an unreachable tombstone at publishKeyHint.
+      distributedStore.dropCacheKey(publishKeyHint);
+      distributedStore.clearRebuildSuppression(publishKeyHint);
+      localViews.evict(publishKeyHint);
+      if (seeds != null) {
+        for (String seed : seeds) {
+          distributedStore.markCooldown(
+              PartialGraphRebuildStrategy.failureMarkerKey(definition.getGraphId(), source, seed));
+        }
+      }
+      return;
+    }
     CacheStatus status = GraphBuildFailure.statusForFailedBuild(failureReason);
     // A refresh that serves the previous snapshot must not replace it with an empty tombstone.
     // Suppression stops the retry loop; reads still see the embedded ACTIVE snapshot.

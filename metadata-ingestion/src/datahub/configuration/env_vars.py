@@ -1,9 +1,10 @@
 # ABOUTME: Central registry for all environment variables used in metadata-ingestion.
 # ABOUTME: All environment variable reads should go through this module for discoverability and maintainability.
 
+import functools
 import logging
 import os
-from typing import Optional
+from typing import Literal, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -270,6 +271,14 @@ def get_rest_emitter_batch_max_payload_length() -> int:
     return int(os.getenv("DATAHUB_REST_EMITTER_BATCH_MAX_PAYLOAD_LENGTH", "200"))
 
 
+def get_rest_emitter_fail_on_rejected_proposals() -> bool:
+    """Raise, rather than warn, when GMS writes a Rest.li batch without some of its proposals."""
+    return (
+        os.getenv("DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS", "").lower()
+        == "true"
+    )
+
+
 def get_emit_mode() -> Optional[str]:
     """Emission mode (SYNC_PRIMARY, SYNC_WAIT, ASYNC, ASYNC_WAIT)."""
     return os.getenv("DATAHUB_EMIT_MODE")
@@ -478,9 +487,50 @@ def get_probe_verbose_logs() -> bool:
 # ============================================================================
 
 
+def get_disable_executor_task_secret_scope() -> bool:
+    """Turn off per-task secret scopes in the executor (on by default).
+
+    An operational rollback, not a tuning knob. With scopes off, every task's
+    secrets go to the one process-global registry, as they did before scopes
+    existed: masking then over-masks across tasks -- a later task's output
+    redacted against an earlier task's secret, with that task's variable
+    name in the marker -- but never under-masks. Read per task, so a
+    restart with the variable set is enough to switch.
+    """
+    return os.getenv("DATAHUB_DISABLE_EXECUTOR_TASK_SECRET_SCOPE", "").lower() in (
+        "true",
+        "1",
+    )
+
+
 def get_sql_agg_query_log() -> str:
     """SQL aggregator query logging level."""
     return os.getenv("DATAHUB_SQL_AGG_QUERY_LOG", "DISABLED")
+
+
+# "shadow": v2 runs alongside v1, and v1 answers.
+LookupVersion = Literal["v1", "v2", "shadow"]
+
+
+def get_configured_lookup_version() -> LookupVersion:
+    """SchemaResolver lookup version set by DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2; v1 by default."""
+    value = os.getenv("DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2", "").strip().lower()
+    if value == "true":
+        return "v2"
+    if value == "shadow":
+        return "shadow"
+    if value not in ("", "false"):
+        _warn_unrecognized_lookup_version(value)
+    return "v1"
+
+
+@functools.lru_cache(maxsize=None)
+def _warn_unrecognized_lookup_version(value: str) -> None:
+    logger.warning(
+        "Unrecognized DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2=%r; running SchemaResolver "
+        "lookup v1. Accepted values: true, false, shadow.",
+        value,
+    )
 
 
 def get_sql_agg_skip_joins() -> bool:

@@ -1,6 +1,9 @@
 import io
+import json
 import ssl
+from datetime import datetime
 from functools import partial
+from types import SimpleNamespace
 from typing import Callable, Dict, List, Optional
 from unittest.mock import MagicMock, patch
 
@@ -12,7 +15,9 @@ from urllib3.connectionpool import HTTPConnectionPool
 from urllib3.exceptions import NewConnectionError, ProtocolError
 from urllib3.response import HTTPResponse
 from urllib3.util.retry import Retry
+from websocket import WebSocketConnectionClosedException
 
+from datahub.emitter.mce_builder import UNKNOWN_USER, make_user_urn
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.qlik_sense.app_state import AppCheckpoint
 from datahub.ingestion.source.qlik_sense.config import Constant, QlikSourceConfig
@@ -31,6 +36,7 @@ from datahub.ingestion.source.qlik_sense.script_lineage import (
 )
 from datahub.ingestion.source.qlik_sense.websocket_connection import (
     CONNECT_ATTEMPTS,
+    MAX_RECONNECTS,
     EngineError,
     WebsocketConnection,
 )
@@ -113,7 +119,7 @@ def test_failed_request_is_recorded_as_unread(
 
     list(getattr(api, call)(*([["space-1"]] if call == "get_items" else [])))
 
-    assert api.unread_items == [UnreadItem(name=unread, cause="down")]
+    assert api.unread_items == [UnreadItem(name=unread, cause="ConnectionError: down")]
 
 
 @patch("datahub.ingestion.source.qlik_sense.qlik_api.App")
@@ -305,6 +311,25 @@ def _cloud_app(**extra: object) -> App:
     )
 
 
+@pytest.mark.parametrize(
+    "user_name, actor",
+    [("jane", make_user_urn("jane")), (None, UNKNOWN_USER)],
+)
+@patch("datahub.ingestion.source.qlik_sense.qlik_sense.QlikAPI")
+def test_audit_stamp_actor_is_the_user_the_owner_aspect_names(
+    mock_api_cls: MagicMock, user_name: Optional[str], actor: str
+) -> None:
+    mock_api_cls.return_value.get_user_name.return_value = user_name
+    source = QlikSenseSource(
+        QlikSourceConfig.model_validate(CLOUD_CONFIG),
+        PipelineContext(run_id="test-cloud"),
+    )
+
+    stamp = source._get_audit_stamp(datetime(2024, 1, 9), "qlik-user-id")
+
+    assert stamp.actor == actor
+
+
 @patch("datahub.ingestion.source.qlik_sense.qlik_sense.QlikAPI")
 def test_denied_load_script_is_a_warning(mock_api_cls: MagicMock) -> None:
     space = MagicMock(id="space-1")
@@ -314,6 +339,7 @@ def test_denied_load_script_is_a_warning(mock_api_cls: MagicMock) -> None:
         _cloud_app(script_read_failed=True)
     ]
     mock_api_cls.return_value.unread_items = []
+    mock_api_cls.return_value.get_user_name.return_value = None
     mock_api_cls.return_value.failed_user_lookups = {}
     mock_api_cls.return_value.lineage_read_failures = []
     mock_api_cls.return_value.field_lineage_failures = []
@@ -568,6 +594,30 @@ def test_data_connections_are_keyed_by_space(
         "Sales:Warehouse": "postgres",
         "Orders": "mssql",
     }
+
+
+def test_bare_connection_names_are_dropped_when_the_listing_is_partial(
+    requests_mock: requests_mock_module.Mocker,
+) -> None:
+    base_url = "https://tenant.example.com/api/v1"
+    url = f"{base_url}/data-connections"
+    requests_mock.get(f"{base_url}/api-keys", json={})
+    requests_mock.get(
+        url,
+        complete_qs=True,
+        json={
+            "data": [_data_connection("Warehouse", "space-1", "snowflake")],
+            "links": {"next": {"href": f"{url}?next=2"}},
+        },
+    )
+    # The next page may hold a second `Warehouse`, so the first is not unique.
+    requests_mock.get(f"{url}?next=2", status_code=500)
+    api = QlikAPI(QlikSourceConfig.model_validate(CLOUD_CONFIG))
+    api.spaces = {"space-1": "Finance"}
+
+    connections = api.get_data_connections()
+
+    assert list(connections) == ["Finance:Warehouse"]
 
 
 def test_data_connections_page_without_data_is_empty(
@@ -1211,3 +1261,134 @@ def test_engine_reply_without_result_names_the_request(
 
     with pytest.raises(EngineError, match="OpenDoc.*OnSessionTimedOut"):
         connection.websocket_send_request(method="OpenDoc")
+
+
+def _reply(request_id: int, result: Dict) -> str:
+    return json.dumps({"jsonrpc": "2.0", "id": request_id, "result": result})
+
+
+def _sent(socket: MagicMock) -> List[Dict]:
+    return [json.loads(call.args[0]) for call in socket.send.call_args_list]
+
+
+@pytest.mark.parametrize(
+    "drop",
+    [
+        pytest.param({"recv": ""}, id="close frame"),
+        pytest.param({"recv": ConnectionResetError(104, "reset")}, id="reset"),
+        pytest.param({"send": BrokenPipeError(32, "broken pipe")}, id="broken pipe"),
+    ],
+)
+@patch("datahub.ingestion.source.qlik_sense.websocket_connection.create_connection")
+def test_engine_session_lost_mid_read_is_reopened(
+    mock_connect: MagicMock, drop: Dict[str, object]
+) -> None:
+    lost, reopened = MagicMock(), MagicMock()
+    lost.recv.side_effect = [
+        _reply(1, {"qReturn": {"qHandle": 1}}),
+        _reply(2, {"qReturn": {"qHandle": 2}}),
+        drop.get("recv", ""),
+    ]
+    if "send" in drop:
+        lost.send.side_effect = [None, None, drop["send"]]
+    reopened.recv.side_effect = [
+        _reply(4, {"qReturn": {"qHandle": 1}}),
+        _reply(5, {"qReturn": {"qHandle": 7}}),
+        _reply(6, {"qScript": "LOAD 1 AS a AUTOGENERATE 1;"}),
+    ]
+    mock_connect.side_effect = [lost, reopened]
+    connection = WebsocketConnection.for_cloud("tenant.example.com", "key", "app-1")
+    connection.websocket_send_request(method="OpenDoc", params={"qDocName": "app-1"})
+    connection.websocket_send_request(method="GetObject", params={"qId": "sheet-1"})
+
+    script = connection.get_script()
+
+    assert script == "LOAD 1 AS a AUTOGENERATE 1;"
+    assert [(r["method"], r["handle"], r["params"]) for r in _sent(reopened)] == [
+        ("OpenDoc", -1, {"qDocName": "app-1"}),
+        ("GetObject", 1, {"qId": "sheet-1"}),
+        ("GetScript", 7, {}),
+    ]
+    assert connection.handles == [-1, 1, 7]
+    assert len(connection.reconnect_reasons) == 1
+
+
+@patch("datahub.ingestion.source.qlik_sense.websocket_connection.create_connection")
+def test_engine_session_lost_while_reopening_keeps_the_app_handles(
+    mock_connect: MagicMock,
+) -> None:
+    lost, lost_while_reopening, reopened = MagicMock(), MagicMock(), MagicMock()
+    lost.recv.side_effect = [
+        _reply(1, {"qReturn": {"qHandle": 1}}),
+        _reply(2, {"qReturn": {"qHandle": 2}}),
+        "",
+    ]
+    lost_while_reopening.recv.side_effect = [_reply(4, {"qReturn": {"qHandle": 1}}), ""]
+    lost_while_reopening.send.side_effect = [
+        None,
+        None,
+        WebSocketConnectionClosedException("socket is already closed."),
+    ]
+    reopened.recv.side_effect = [
+        _reply(7, {"qReturn": {"qHandle": 1}}),
+        _reply(8, {"qReturn": {"qHandle": 9}}),
+        _reply(9, {"qLayout": {"title": "a"}}),
+    ]
+    mock_connect.side_effect = [lost, lost_while_reopening, reopened]
+    connection = WebsocketConnection.for_cloud("tenant.example.com", "key", "app-1")
+    connection.websocket_send_request(method="OpenDoc", params={"qDocName": "app-1"})
+    connection.websocket_send_request(method="GetObject", params={"qId": "sheet-1"})
+
+    with pytest.raises(WebSocketConnectionClosedException):
+        connection.get_script()
+    assert connection.handles == [-1, 1, 2]
+    layout = connection.websocket_send_request(method="GetLayout")
+
+    assert layout == {"qLayout": {"title": "a"}}
+    assert [(r["method"], r["handle"]) for r in _sent(reopened)] == [
+        ("OpenDoc", -1),
+        ("GetObject", 1),
+        ("GetLayout", 9),
+    ]
+    assert len(connection.reconnect_reasons) == 2
+
+
+@patch("datahub.ingestion.source.qlik_sense.websocket_connection.create_connection")
+def test_engine_session_that_keeps_closing_stops_being_reopened(
+    mock_connect: MagicMock,
+) -> None:
+    mock_connect.return_value.recv.return_value = ""
+    connection = WebsocketConnection.for_cloud("tenant.example.com", "key", "app-1")
+
+    for _ in range(MAX_RECONNECTS):
+        with pytest.raises(WebSocketConnectionClosedException):
+            connection.websocket_send_request(method="OpenDoc")
+
+    assert len(connection.reconnect_reasons) == MAX_RECONNECTS
+    assert mock_connect.call_count == MAX_RECONNECTS + 1
+
+
+def test_reopened_engine_sessions_are_kept_for_the_report() -> None:
+    api = SimpleNamespace(engine_reconnects=[])
+    connection = MagicMock(
+        reconnect_reasons=["WebSocketConnectionClosedException: closed"]
+    )
+
+    QlikAPI._close_engine(api, connection, "app-1")  # type: ignore[arg-type]
+
+    assert api.engine_reconnects == [
+        "app-1: WebSocketConnectionClosedException: closed"
+    ]
+    connection.close_websocket.assert_called_once()
+
+
+def test_source_raises_when_it_cannot_connect(
+    requests_mock: requests_mock_module.Mocker,
+) -> None:
+    requests_mock.get("https://tenant.example.com/api/v1/api-keys", status_code=401)
+    # The pipeline reports the cause instead of the process exiting.
+    with pytest.raises(requests.HTTPError):
+        QlikSenseSource(
+            QlikSourceConfig.model_validate(CLOUD_CONFIG),
+            PipelineContext(run_id="test-cloud"),
+        )

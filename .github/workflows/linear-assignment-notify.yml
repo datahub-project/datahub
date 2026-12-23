@@ -103,11 +103,11 @@ jobs:
                 echo "⚠️  Skipping malformed candidate: $CANDIDATE"
                 continue
               fi
-              if ! echo "$PR_NUMBER" | grep -qE '^[0-9]+$'; then
+              if ! grep -qE '^[0-9]+$' <<< "$PR_NUMBER"; then
                 echo "⚠️  PR_NUMBER '$PR_NUMBER' is not numeric, skipping"
                 continue
               fi
-              if ! echo "$TICKET_ID" | grep -qE '^[A-Z]+-[0-9]+$'; then
+              if ! grep -qE '^[A-Z]+-[0-9]+$' <<< "$TICKET_ID"; then
                 echo "⚠️  TICKET_ID '$TICKET_ID' has unexpected format, skipping"
                 continue
               fi

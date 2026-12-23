@@ -732,7 +732,8 @@ public class EntityGraphCacheServiceTest {
     EntityGraphDefinition partialDefinition = partialDefinition();
     when(registry.getDefinition(GRAPH_ID)).thenReturn(partialDefinition);
 
-    when(distributedStore.findCacheKeyForSeeds(eq(GRAPH_ID), eq(SOURCE), eq(Set.of(root)), any()))
+    when(distributedStore.findCacheKeyForSeeds(
+            eq(GRAPH_ID), eq(SOURCE), eq(Set.of(root)), any(), any()))
         .thenReturn(Optional.empty());
     when(distributedStore.getStatus(markerKey)).thenReturn(CacheStatus.ABSENT);
 
@@ -797,7 +798,8 @@ public class EntityGraphCacheServiceTest {
             .traversalCoverage(null)
             .build();
 
-    when(distributedStore.findCacheKeyForSeeds(eq(GRAPH_ID), eq(SOURCE), eq(Set.of(root)), any()))
+    when(distributedStore.findCacheKeyForSeeds(
+            eq(GRAPH_ID), eq(SOURCE), eq(Set.of(root)), any(), any()))
         .thenReturn(Optional.of(componentKey));
     when(distributedStore.getStatus(componentKey)).thenReturn(CacheStatus.ACTIVE);
     when(distributedStore.getSnapshot(componentKey)).thenReturn(snapshot);
@@ -871,7 +873,8 @@ public class EntityGraphCacheServiceTest {
             .traversalCoverage(ancestorsOnly)
             .build();
 
-    when(distributedStore.findCacheKeyForSeeds(eq(GRAPH_ID), eq(SOURCE), eq(Set.of(root)), any()))
+    when(distributedStore.findCacheKeyForSeeds(
+            eq(GRAPH_ID), eq(SOURCE), eq(Set.of(root)), any(), any()))
         .thenReturn(Optional.of(componentKey));
     when(distributedStore.getStatus(componentKey)).thenReturn(CacheStatus.ACTIVE);
     when(distributedStore.getSnapshot(componentKey)).thenReturn(snapshot);
@@ -914,7 +917,8 @@ public class EntityGraphCacheServiceTest {
     EntityGraphDefinition partialDefinition = partialDefinition();
     when(registry.getDefinition(GRAPH_ID)).thenReturn(partialDefinition);
 
-    when(distributedStore.findCacheKeyForSeeds(eq(GRAPH_ID), eq(SOURCE), eq(Set.of(root)), any()))
+    when(distributedStore.findCacheKeyForSeeds(
+            eq(GRAPH_ID), eq(SOURCE), eq(Set.of(root)), any(), any()))
         .thenReturn(Optional.empty());
     when(distributedStore.getStatus(markerKey)).thenReturn(CacheStatus.BUILDING);
 
@@ -1419,7 +1423,7 @@ public class EntityGraphCacheServiceTest {
             .build();
 
     when(distributedStore.findCacheKeyForSeeds(
-            eq(GRAPH_ID), eq(graphSource), eq(Set.of(root)), any()))
+            eq(GRAPH_ID), eq(graphSource), eq(Set.of(root)), any(), any()))
         .thenReturn(Optional.of(componentKey));
     when(distributedStore.getStatus(componentKey)).thenReturn(CacheStatus.ACTIVE);
     when(distributedStore.getSnapshot(componentKey)).thenReturn(snapshot);
@@ -1436,7 +1440,7 @@ public class EntityGraphCacheServiceTest {
   }
 
   @Test
-  public void stalePartialRebuildMergesExistingSnapshotAtSameKey() {
+  public void stalePartialRebuildDropsPriorEdgesAtSameKey() {
     String root = "urn:li:domain:root";
     String componentKey = "domain@graph:componentfp";
     GraphSnapshotSource graphSource = GraphSnapshotSource.GRAPH;
@@ -1480,6 +1484,7 @@ public class EntityGraphCacheServiceTest {
         EntityGraphSnapshot.builder()
             .graphId(GRAPH_ID)
             .cacheKey(componentKey)
+            .cacheStatus(CacheStatus.ACTIVE.name())
             .edges(List.of(edge))
             .vertexCount(2)
             .edgeCount(1)
@@ -1491,6 +1496,7 @@ public class EntityGraphCacheServiceTest {
         EntityGraphSnapshot.builder()
             .graphId(GRAPH_ID)
             .cacheKey(componentKey)
+            .cacheStatus(CacheStatus.ACTIVE.name())
             .edges(staleSnapshot.getEdges())
             .vertexCount(staleSnapshot.getVertexCount())
             .edgeCount(staleSnapshot.getEdgeCount())
@@ -1500,7 +1506,7 @@ public class EntityGraphCacheServiceTest {
             .build();
 
     when(distributedStore.findCacheKeyForSeeds(
-            eq(GRAPH_ID), eq(graphSource), eq(Set.of(root)), any()))
+            eq(GRAPH_ID), eq(graphSource), eq(Set.of(root)), any(), any()))
         .thenReturn(Optional.of(componentKey));
     when(distributedStore.getStatus(componentKey)).thenReturn(CacheStatus.ACTIVE);
     when(distributedStore.getSnapshot(componentKey)).thenReturn(staleSnapshot);
@@ -1511,8 +1517,8 @@ public class EntityGraphCacheServiceTest {
             eq(graphSource),
             eq(Set.of(root)),
             eq(TraversalDirection.FORWARD),
-            eq(staleSnapshot.getEdges()),
-            eq(forwardOnly),
+            org.mockito.ArgumentMatchers.isNull(),
+            org.mockito.ArgumentMatchers.isNull(),
             eq(componentKey)))
         .thenReturn(
             BuildResult.builder().status(CacheStatus.ACTIVE).snapshot(refreshedSnapshot).build());
@@ -1529,7 +1535,109 @@ public class EntityGraphCacheServiceTest {
             eq(graphSource),
             eq(Set.of(root)),
             eq(TraversalDirection.FORWARD),
-            eq(staleSnapshot.getEdges()),
+            org.mockito.ArgumentMatchers.isNull(),
+            org.mockito.ArgumentMatchers.isNull(),
+            eq(componentKey));
+  }
+
+  @Test
+  public void freshPartialRebuildExtendsExistingSnapshotAtSameKey() {
+    String root = "urn:li:domain:root";
+    String componentKey = "domain@graph:componentfp";
+    GraphSnapshotSource graphSource = GraphSnapshotSource.GRAPH;
+    EntityGraphDefinition partialGraphDefinition =
+        EntityGraphDefinition.builder()
+            .graphId(GRAPH_ID)
+            .resolvedEdges(List.of(mock(ResolvedGraphEdge.class)))
+            .scope(EntityGraphScope.builder().mode(ScopeMode.PARTIAL).maxDepth(15).build())
+            .bindings(GraphBindings.builder().build())
+            .bounds(GraphBounds.builder().maxVertices(100).maxEdges(OptionalInt.of(150)).build())
+            .populationIntervalSeconds(300)
+            .localEviction(
+                LocalEvictionLimits.builder()
+                    .enabled(true)
+                    .maxViews(8)
+                    .maxEstimatedBytes(1024)
+                    .build())
+            .buildSource(graphSource)
+            .enabled(true)
+            .build();
+    when(registry.getDefinition(GRAPH_ID)).thenReturn(partialGraphDefinition);
+
+    DirectedEdge edge =
+        DirectedEdge.builder()
+            .sourceUrn("urn:li:domain:child")
+            .destinationUrn(root)
+            .relationshipType("IsPartOf")
+            .build();
+    TraversalCoverage forwardOnly =
+        TraversalCoverage.builder()
+            .direction(
+                DirectionCoverage.builder()
+                    .direction(TraversalDirection.FORWARD)
+                    .explored(true)
+                    .exploredDepth(1)
+                    .configuredMaxDepth(15)
+                    .complete(true)
+                    .build())
+            .build();
+    long now = System.currentTimeMillis();
+    EntityGraphSnapshot freshSnapshot =
+        EntityGraphSnapshot.builder()
+            .graphId(GRAPH_ID)
+            .cacheKey(componentKey)
+            .cacheStatus(CacheStatus.ACTIVE.name())
+            .edges(List.of(edge))
+            .vertexCount(2)
+            .edgeCount(1)
+            .topologyFingerprint("fp")
+            .builtAtMillis(now)
+            .traversalCoverage(forwardOnly)
+            .build();
+    EntityGraphSnapshot extendedSnapshot =
+        EntityGraphSnapshot.builder()
+            .graphId(GRAPH_ID)
+            .cacheKey(componentKey)
+            .cacheStatus(CacheStatus.ACTIVE.name())
+            .edges(freshSnapshot.getEdges())
+            .vertexCount(freshSnapshot.getVertexCount())
+            .edgeCount(freshSnapshot.getEdgeCount())
+            .topologyFingerprint(freshSnapshot.getTopologyFingerprint())
+            .builtAtMillis(now)
+            .traversalCoverage(TraversalCoverage.fullComplete())
+            .build();
+
+    when(distributedStore.findCacheKeyForSeeds(
+            eq(GRAPH_ID), eq(graphSource), eq(Set.of(root)), any(), any()))
+        .thenReturn(Optional.of(componentKey));
+    when(distributedStore.getStatus(componentKey)).thenReturn(CacheStatus.ACTIVE);
+    when(distributedStore.getSnapshot(componentKey)).thenReturn(freshSnapshot);
+    when(distributedStore.getGeneration(componentKey)).thenReturn(1L);
+    when(snapshotBuilder.buildPartial(
+            eq(systemOperationContext),
+            eq(partialGraphDefinition),
+            eq(graphSource),
+            eq(Set.of(root)),
+            eq(TraversalDirection.REVERSE),
+            eq(freshSnapshot.getEdges()),
+            eq(forwardOnly),
+            eq(componentKey)))
+        .thenReturn(
+            BuildResult.builder().status(CacheStatus.ACTIVE).snapshot(extendedSnapshot).build());
+    when(distributedStore.shouldSkipPublish(componentKey, extendedSnapshot)).thenReturn(false);
+    when(localViews.get(componentKey, 1L))
+        .thenReturn(Optional.of(new EntityGraphView(extendedSnapshot.getEdges())));
+
+    expandCached(service, GRAPH_ID, graphSource, TraversalDirection.REVERSE, Set.of(root), 10);
+
+    verify(snapshotBuilder)
+        .buildPartial(
+            eq(systemOperationContext),
+            eq(partialGraphDefinition),
+            eq(graphSource),
+            eq(Set.of(root)),
+            eq(TraversalDirection.REVERSE),
+            eq(freshSnapshot.getEdges()),
             eq(forwardOnly),
             eq(componentKey));
   }
@@ -1627,10 +1735,10 @@ public class EntityGraphCacheServiceTest {
             .build();
 
     when(distributedStore.findCacheKeyForSeeds(
-            eq(GRAPH_ID), eq(graphSource), eq(Set.of(root1)), any()))
+            eq(GRAPH_ID), eq(graphSource), eq(Set.of(root1)), any(), any()))
         .thenReturn(Optional.of(key1));
     when(distributedStore.findCacheKeyForSeeds(
-            eq(GRAPH_ID), eq(graphSource), eq(Set.of(root2)), any()))
+            eq(GRAPH_ID), eq(graphSource), eq(Set.of(root2)), any(), any()))
         .thenReturn(Optional.of(key2));
     when(distributedStore.getStatus(key1)).thenReturn(CacheStatus.ACTIVE);
     when(distributedStore.getStatus(key2)).thenReturn(CacheStatus.ACTIVE);

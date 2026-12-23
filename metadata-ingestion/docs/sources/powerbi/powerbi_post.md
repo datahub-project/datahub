@@ -76,28 +76,77 @@ When the fallback engages, the ingestion report includes a **Report Scan Fallbac
 | Paginated report to dataset binding    | `/reports/{id}/datasources`                         | The report's `.rdl` definition, falling back to `/reports/{id}/datasources`                          |
 | Endorsements, apps, `modified_since`   | Supported                                           | Not available; the options are rejected                                                              |
 
-`getDefinition` is a long-running operation: the connector polls it and gives up after `scan_timeout` seconds per item. A semantic model whose definition is not fetched is reported as a failure under **Semantic Model Definition Not Fetched** (or **Fabric API Permission Denied** when it was refused); a report as a warning under **Report Definition Not Fetched** (or **Report Definition Permission Denied**). Push and streaming semantic models have no definition to fetch: they are ingested without tables, schema or lineage, reported as a warning under **Semantic Model Definition Not Supported**, and counted in `semantic_model_definitions_unsupported`. The report also carries `fabric_definitions_fetched`, `fabric_definitions_failed`, `semantic_model_definitions_fetched` and `semantic_model_definitions_failed` (the run fails as **No Item Definitions Fetched** when every semantic model definition failed, that is when the second is non-zero and the first is zero), `fabric_lro_timeouts`, `tmdl_tables_parsed` and related counters.
-
 Call volume replaces one scan per `scan_batch_size` workspaces with per-item requests:
 
-- per workspace: the Fabric item listing and the Power BI dataset listing, the report and dashboard listings when `extract_reports` and `extract_dashboards` are enabled, and the workspace users when `extract_ownership` is enabled;
-- per semantic model: one `getDefinition` (a long-running operation, so also its status polls and result fetch) and its parameters, plus its refresh history when `extract_refresh_history` is enabled;
-- per report: its pages, plus one `getDefinition` when `extract_report_field_usage` is enabled; a paginated report instead fetches its `.rdl` definition, and its data sources when that definition yields no dataset binding;
-- per dashboard: its tiles.
+- **Per workspace:** the item and dataset listings, plus the report, dashboard and user listings when `extract_reports`, `extract_dashboards` and `extract_ownership` are on.
+- **Per semantic model:** one `getDefinition` (a long-running operation, polled for up to `scan_timeout` seconds) and its parameters, plus its refresh history and schedule with `extract_refresh_history`.
+- **Per report:** its pages, plus its definition with `extract_report_field_usage`. A paginated report fetches its `.rdl` definition instead, and its data sources when that gives no binding.
+- **Per dashboard:** its tiles.
+- **Per Lakehouse:** one call to resolve its SQL analytics endpoint (with `extract_fabric_endpoint_lineage`, also a Warehouse call when no host is found).
+- **Per dataflow:** one `getDefinition`, with `extract_dataflows`.
 
 Fabric throttles at 500 calls per minute per principal; throttled calls are retried.
 
-##### Enrichment from item definitions
+Push and streaming semantic models have no definition: they are ingested without tables, schema or lineage, with a warning.
 
-These options are off by default and, except for `extract_refresh_history`, require `workspace_apis` mode:
+##### Options that read item definitions
 
-- `extract_model_relationships`: semantic-model relationships become foreign-key constraints on the `from` table's schema, pointing at the `to` table and column. Inactive relationships are included and marked `(inactive)` in the constraint name.
-- `extract_report_field_usage`: each report's definition is read to find the columns and measures its visuals use. Every report page chart gets an `inputFields` aspect pointing at those schema fields, and the `visualCount` and `visualTypes` custom properties. Fields that reference tables outside the report's dataset are counted under `report_field_references_unresolved`.
-- `extract_refresh_history`: the dataset's most recent refresh (`GET /groups/{id}/datasets/{id}/refreshes`) is emitted as an `Operation` aspect (`customOperationType: REFRESH`) on each of its tables when the refresh completed. Works in both modes and needs only the `Viewer` role.
+These options are off by default. Unless noted, they need `metadata_api_mode: workspace_apis` or `enrich_from_item_definitions: true`.
 
-In `workspace_apis` mode the connector also emits lineage inside a semantic model: DAX calculated tables depend on the model tables they read, and, when `extract_column_level_lineage` is enabled, each measure gets fine-grained lineage from the columns of _other_ model tables its DAX references. References to columns of the measure's own table and to other measures (`[Total Premium]`) are not emitted as edges; the measure's DAX is kept in its schema-field description instead.
+| Option                            | What it adds                                                                                                                                                                                                          |
+| --------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `extract_model_relationships`     | Semantic-model relationships as foreign-key constraints on the `from` table. Inactive relationships are marked `(inactive)`.                                                                                          |
+| `extract_report_field_usage`      | On each report page chart, `inputFields` for the columns and measures its visuals and filters read, plus `visualCount` and `visualTypes`. Charts and tiles list only the tables they read as inputs.                  |
+| `extract_report_filters`          | Report- and page-level filters as `filters` / `filterCount` properties (a truncated summary). Requires `extract_report_field_usage`.                                                                                  |
+| `extract_report_visuals`          | Each visual on a report page as its own chart (subtype `PowerBI Visual`) with its own `inputFields`. Requires `extract_report_field_usage`.                                                                           |
+| `extract_dax_reference_lineage`   | Lineage from DAX references: into calculated columns, and between measures. Requires `extract_column_level_lineage`.                                                                                                  |
+| `extract_model_properties`        | Column and measure properties (key, nullable, hidden, format, display folder) and table properties (storage mode, partitions, incremental refresh, RLS roles, dataset parameters). Requires `extract_dataset_schema`. |
+| `extract_composite_model_lineage` | Lineage from a composite model's remote tables to the source semantic model's tables, when that model is ingested in the same run. Requires `extract_lineage`.                                                        |
+| `extract_dataflows`               | Dataflow Gen2 items as containers, their load-enabled queries as datasets with lineage, and edges from semantic-model tables that read them. `workspace_apis` only.                                                   |
 
-Permission problems are reported as failures rather than warnings, because the missing entities would otherwise be soft-deleted by stale-entity removal on a green run: a `401`/`403` from a semantic model's `getDefinition` removes that model's tables and lineage from the run, and a `401`/`403` from the dataset listing (`GET /groups/{id}/datasets`) removes the tables and lineage of every semantic model in that workspace.
+Paginated reports get neither field usage, filters nor visuals.
+
+Without any of these options, `workspace_apis` mode (or enrichment) still follows each column's TMDL `sourceColumn` for column lineage, gives calculated tables lineage from the model tables their DAX reads, and, with `extract_column_level_lineage`, gives measures lineage from the columns of other tables they reference.
+
+:::caution Sensitive values
+`extract_report_filters` records the literal values filters compare against, and `extract_model_properties` records RLS filters exactly as authored, which can contain user names or emails. Dataset parameters whose names look like secrets are masked as `***`, and role members are never ingested.
+:::
+
+Things to know before enabling them:
+
+- **`extract_report_visuals` adds one chart per visual**, keyed by the visual's name in the report definition. With `patch_metadata: true` a removed visual stays listed on its report; run once with `patch_metadata: false` to rewrite the list.
+- **`extract_dax_reference_lineage` writes `upstreamLineage` on tables that had none** (for example a measures-only table), replacing upstreams authored for them in the UI.
+- **`extract_dataflows` lineage is table-level only.** Dataflow datasets have no schema. Mashup parameters are not resolved, so a source that takes its server or database from a parameter gets no upstream edge, or one that skips `server_to_platform_instance`.
+- **Lineage is withheld, not wiped, on partial failures.** When a table's M source or composite-model source does not resolve in a run, or its upstream dataflow failed for a reason other than a 401/403, the connector writes no `upstreamLineage` for it, so the lineage stored by earlier runs is kept. With `enrich_from_item_definitions`, the same applies when a model's definition fetch fails for a reason other than a 401/403; a 401/403 there keeps emitting the scan's lineage.
+
+##### Other options
+
+These work in both metadata modes:
+
+- `extract_refresh_history`: the latest completed and the latest failed refresh of each dataset as `Operation` aspects (`customOperationType: REFRESH`) on its tables, and its import refresh schedule as `refreshSchedule.*` custom properties. A failed refresh carries Power BI's error code and description, which can include data-source host and login names. The refresh-history call needs write permission on the dataset (for example `Contributor`).
+- `extract_report_page_urls`: each page chart links to its URL in the Power BI service.
+- `name_untitled_tiles`: a tile without a title is named `Tile <n>` after its position on the dashboard. The name can change when tiles are reordered; the URN does not.
+- `extract_fabric_endpoint_lineage`: see below.
+
+##### Fabric Lakehouse and Warehouse lineage
+
+A semantic-model table that reads a Fabric Lakehouse or Warehouse in DirectLake mode always gets lineage to the OneLake table. With `extract_fabric_endpoint_lineage: true`, a table that reads one through its SQL analytics endpoint (`Sql.Database`, `Value.NativeQuery` or ODBC against a `*.datawarehouse.fabric.microsoft.com` host) also gets lineage to the OneLake table (`fabric-onelake` platform) instead of a generic `mssql` one. Map the workspace id in `server_to_platform_instance` to set the OneLake `platform_instance` and `env`.
+
+Power BI lowercases lineage URNs while the OneLake connector keeps the source casing, so mixed-case names only join once the casing is reconciled. Set the pipeline-level `flags.auto_resolve_lineage_urns` with `platform: fabric-onelake` in this recipe (see [Lineage URN casing](https://docs.datahub.com/docs/metadata-ingestion/docs/dev_guides/lineage_urn_casing), which also covers the lowercasing alternatives and their trade-offs).
+
+An endpoint that is not among the ingested workspaces' items keeps the generic `mssql` edge, with a warning. Datamarts, mirrored databases and SQL databases are never mapped to OneLake, because the OneLake connector does not ingest their tables; they keep the generic `mssql` edge too.
+
+##### Failures
+
+In `workspace_apis` mode, anything that would leave entities missing from a run is a failure rather than a warning, because stale-entity removal would otherwise soft-delete them on a green run. The main cases:
+
+- A semantic model's or dataflow's `getDefinition` failing for any reason: refused (`Fabric API Permission Denied`), timed out or a server error (`Semantic Model Definition Not Fetched`, `Dataflow Definition Not Fetched`). Increase `scan_timeout` if the long-running operation times out.
+- A dataset listing that fails (`GET /groups/{id}/datasets`), refused or otherwise, which removes the tables and lineage of every semantic model in that workspace.
+- A report's pages that cannot be fetched (`Report Pages Not Fetched`), or, with `extract_report_visuals`, visual charts that cannot be built (`Report Visuals Not Emitted`), including when the report definition cannot be fetched.
+- A dataflow mashup member that cannot be split out of the mashup (`Dataflow Query Not Parsed`), since it may define a load-enabled entity. A query whose M expression does not parse is only a warning.
+- Every semantic-model definition in the run failing (`No Item Definitions Fetched`).
+
+Other problems, such as a report definition that cannot be fetched (outside the visuals case above), a DAX reference or Fabric endpoint that does not resolve, or a dataflow outside `workspace_id_pattern`, are warnings in the ingestion report, each with a title naming the cause. With `enrich_from_item_definitions`, definition failures are warnings too, since the scan already provided the entities; only the visuals case above stays a failure.
 
 #### Lineage
 
@@ -106,6 +155,10 @@ This source extracts table lineage for tables present in PowerBI Datasets. Lets 
 Consider `SALES_REPORT` PowerBI Dataset has a table `SALES_ANALYSIS` which is backed by `SALES_ANALYSIS_VIEW` of PostgreSQL Database then in this case `SALES_ANALYSIS_VIEW` will appear as upstream dataset for `SALES_ANALYSIS` table.
 
 You can control table lineage ingestion using `extract_lineage` configuration parameter, by default it is set to `true`.
+
+Column-level lineage keeps the warehouse column's original casing. Set `convert_column_urns_to_lowercase: true` when the upstream source was ingested with `convert_column_urns_to_lowercase`, so the upstream `schemaField` path is lowercased and the edge resolves. PowerBI's own fields stay in their original casing.
+
+With `emit_report_dataset_edges: false`, the next ingestion run removes all direct report-to-table edges on non-paginated reports, including edges added manually or by other sources. This option defaults to `true`. Page lineage is unchanged, and paginated reports keep their direct edges because they have no pages.
 
 PowerBI Source extracts the lineage information by parsing PowerBI M-Query expressions and from dataset data returned by the PowerBI API.
 
@@ -125,6 +178,56 @@ PowerBI Source will extract lineage for the below listed PowerBI Data Sources:
 10. Starburst / Trino
 
 Native SQL query parsing is supported for `Snowflake`, `Amazon Redshift`, `Oracle`, and ODBC data sources.
+
+#### ODBC Hierarchical Navigation
+
+When a table navigates an ODBC source (`Odbc.DataSource(..., [HierarchicalNavigation=true])`), the upstream URN is built from the navigation levels in the shape that platform's own source plugin emits:
+
+| Platform                                                                  | URN shape               |
+| ------------------------------------------------------------------------- | ----------------------- |
+| Oracle, Hive                                                              | `schema.table`          |
+| BigQuery, Snowflake, Postgres, MSSQL, Redshift, Databricks, Db2, Informix | `database.schema.table` |
+| Athena                                                                    | `database.table`        |
+| MySQL, Teradata                                                           | `database.table`        |
+| Other platforms (Sybase, Elasticsearch, Excel, ...)                       | not emitted             |
+
+Db2, Informix and Teradata have no `dataset_type_mapping` key of their own, so their ODBC lineage is emitted while `dataset_type_mapping` includes `Odbc` (the default), and takes that entry's `platform_instance` when platform instances are resolved from `dataset_type_mapping`. Db2 lineage comes from navigation only: the SQL parser has no Db2 dialect, so `Odbc.Query` on Db2 reports a SQL parsing failure and emits no lineage. The other platforms in the table follow their own key, for example `Sql` for MSSQL, `MySQL` or `Snowflake`. ODBC lineage to the platforms in the last row is not emitted: their DataHub sources, where one exists, name datasets differently, so the URNs would not join.
+
+Upstream URNs are lowercased while `convert_lineage_urns_to_lowercase` is on (the default). The Informix and Oracle sources emit lower-case names for unquoted identifiers, so their ODBC lineage joins with the default. The Db2 source keeps the case Db2 stores, usually upper case (`TESTDB.SALES.ORDERS`), so Db2 lineage joins only with `convert_lineage_urns_to_lowercase: false`. The Teradata source keeps the case each object was created with unless it runs with `convert_urns_to_lowercase: true`, so Teradata lineage joins with the default only for lower-case names or with that option on. That flag applies to every upstream in the recipe, so with it off the other platforms' URNs also keep the case Power BI reports.
+
+For MySQL and Teradata, navigation with a Schema but no Database level emits `schema.table`: the schema is the database. Navigation with both levels is skipped with a warning unless the two names match, since `database.table` cannot keep a second level without merging tables from different schemas.
+
+If navigation does not expose every level, for example a driver that reports no catalog so the navigation starts at the schema, supply the missing levels per DSN with `dsn_to_database_schema`. Navigation always wins: the mapping only fills levels that navigation did not supply, and only levels the platform's URN shape uses. Three-tier platforms use both parts. MySQL, Teradata and the other platforms in the last table row use only the database part. Hive uses a one-part value as the schema, Athena uses the second part (or a one-part value) as its database, and Oracle never uses a one-part value as the schema.
+
+```yaml
+source:
+  type: powerbi
+  config:
+    dsn_to_database_schema:
+      bq_analytics: my_project # BigQuery: supplies the project
+      snow_dsn: ANALYTICS.PUBLIC # Snowflake: database.schema
+      hive_prod: product_analytics # Hive: a one-part value is the schema
+      oracle_dsn: ORCL.HR # Oracle: database.schema; the database is used only with default_database (below)
+```
+
+If a required level still cannot be resolved (for other platforms, the database), lineage for that table is skipped with a `Can not determine qualified table name` warning (`Cannot build two-tier ODBC table name` for Oracle and Hive) that names the DSN. A navigation step without a `Kind` of `Database`, `Schema`, `Table` or `View`, such as `Source{[Name="sales"]}`, names a level that cannot be placed, so the table is skipped with an `ODBC navigation level not recognised` warning instead of filling that level from `dsn_to_database_schema`.
+
+Oracle over ODBC emits `schema.table` by default. If your Oracle ingestion uses `add_database_name_to_urn: true`, set `default_database` under `server_to_platform_instance`. For a DSN-only connection string the key is the DSN name, not a TNS alias. The database then comes from navigation, then the `dsn_to_database_schema` value, then `default_database`:
+
+```yaml
+source:
+  type: powerbi
+  config:
+    server_to_platform_instance:
+      oracle_dsn:
+        default_database: ORCL # emits orcl.hr.employees instead of hr.employees
+```
+
+Databricks navigation through the constant `SPARK` catalog of the Simba Spark driver treats the catalog as missing, because `spark.<schema>.<table>` never matches a Databricks catalog. Supply the real catalog with `dsn_to_database_schema`, for example `spark_dsn: hive_metastore`; without it the table is skipped with a warning.
+
+DSN names in `dsn_to_platform_name` and `dsn_to_database_schema` are matched case-insensitively, and braces around a DSN name are ignored, so `dsn={My DSN}` matches the key `My DSN` or `{My DSN}` in every mapping. A recipe may list the same DSN under keys that differ only in case or braces, but they must map to the same target (the same platform, or the same database and schema, compared case-insensitively unless `convert_lineage_urns_to_lowercase` is off); conflicting values fail config validation.
+
+ODBC SQL queries (`Odbc.Query`) are parsed as SQL and keep their own URN shapes: the per-platform rules above apply only to hierarchical navigation, with these exceptions. Oracle queries follow the same `default_database` rule as navigation and fall back to `default_schema` for unqualified tables, so both paths emit the same URN. A one-part `dsn_to_database_schema` value is not used as the schema here either: if neither the value nor `default_schema` gives a schema, unqualified tables are emitted as `table` with an `Oracle ODBC query lineage missing schema` warning, as for native Oracle queries, instead of being skipped. For MySQL and Teradata, the `dsn_to_database_schema` part that navigation uses (the database) fills only unqualified table names, so both paths emit `database.table`. For Hive, the schema (or a one-part value) fills only unqualified table names, so both paths emit `schema.table`. For Athena both paths drop the leading catalog, keep the server's `platform_instance`, and apply `athena_table_platform_override`.
 
 #### Oracle TNS Aliases and Inline Native Queries
 
@@ -230,7 +333,9 @@ and empty resolutions are reported as warnings under `SQL Parsing Failure`.
 
 #### Athena Federated Query Platform Override
 
-When using Amazon Athena via ODBC that queries federated data sources (e.g., Athena querying MySQL or PostgreSQL via federated connectors), the lineage URNs will default to the Athena platform. Use `athena_table_platform_override` to point lineage to the actual source platform instead of Athena.
+When using Amazon Athena via ODBC that queries federated data sources (e.g., Athena querying MySQL via a federated connector), the lineage URNs will default to the Athena platform. Use `athena_table_platform_override` to point lineage to the actual source platform instead of Athena.
+
+The rewritten URN keeps Athena's `database.table` name, so it only matches a target whose own source plugin emits two-part names, such as MySQL. A three-tier target such as Postgres emits `database.schema.table`, so an override to it never connects.
 
 **Configuration:**
 
@@ -242,18 +347,27 @@ source:
     dsn_to_platform_name:
       MyAthenaDSN: athena
     athena_table_platform_override:
-      # DSN-scoped key (takes precedence)
-      "MyAthenaDSN:analytics.users": mysql
-      # Global key (fallback for any DSN)
-      "reporting.orders": postgres
+      # DSN-scoped entry (takes precedence)
+      - dsn: MyAthenaDSN
+        database: analytics
+        table: users
+        platform: mysql
+        platform_instance: mysql_prod # optional; see below
+      # Global entry (fallback for any DSN)
+      - database: reporting
+        table: orders
+        platform: mysql
 ```
 
-**Key format:**
+**Fields:**
 
-- **DSN-scoped**: `"DSN_NAME:database.table"` - applies only to specific DSN
-- **Global**: `"database.table"` - applies to all DSNs
+- `database`, `table`: the Athena `database.table` after the catalog is stripped. Matched case-insensitively.
+- `platform`: the DataHub platform of the federated source.
+- `dsn` (optional): limits the entry to one DSN. DSN-scoped entries take precedence over global ones, so the same table name can map differently across Athena data sources.
+- `platform_instance` (optional): set this when the federated source is ingested under a platform instance, so the URN matches that source's entities. Athena's own platform instance is never carried over.
+- `env` (optional): the env the federated source is ingested under, such as `PROD`. Defaults to the Athena server's env.
 
-DSN-scoped keys take precedence over global keys, allowing different overrides for the same table name across different Athena data sources.
+An entry that matches no Athena upstream during a run is reported as `Athena table platform override never matched` at info level. It is not a warning because a correct entry's table may not be processed in every run, for example with `modified_since` or workspace filters.
 
 **Note:** This override only applies to Athena ODBC connections. For other ODBC platforms, lineage will use the platform determined from the DSN configuration.
 

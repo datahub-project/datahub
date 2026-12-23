@@ -1,5 +1,6 @@
 package com.linkedin.metadata.structuredproperties.hooks;
 
+import static com.linkedin.metadata.Constants.IF_ENTITY_EXISTS_HEADER_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_KEY_ASPECT_NAME;
 import static com.linkedin.metadata.utils.CriterionUtils.buildExistsCriterion;
@@ -12,6 +13,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertTrue;
 
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.UrnArray;
@@ -36,6 +38,7 @@ import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
+import com.linkedin.metadata.utils.metrics.CascadeOperationContext;
 import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.test.metadata.aspect.TestEntityRegistry;
 import com.linkedin.test.metadata.aspect.batch.TestMCL;
@@ -43,6 +46,7 @@ import io.datahubproject.metadata.context.RetrieverContext;
 import jakarta.json.Json;
 import jakarta.json.JsonPatch;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.testng.annotations.AfterMethod;
@@ -157,6 +161,14 @@ public class PropertyDefinitionDeleteSideEffectTest {
     JsonPatch expectedPatch =
         Json.createPatchBuilder().remove("/properties/" + TEST_PROPERTY_URN).build();
     assertEquals(((PatchMCP) result.get(0)).getPatch(), expectedPatch);
+    assertEquals(result.get(0).getHeader(IF_ENTITY_EXISTS_HEADER_NAME), Optional.of("true"));
+    assertTrue(
+        result
+            .get(0)
+            .getMetadataChangeProposal()
+            .getSystemMetadata()
+            .getProperties()
+            .containsKey(CascadeOperationContext.SYSTEM_METADATA_CASCADE_ID_KEY));
   }
 
   @Test
@@ -224,6 +236,8 @@ public class PropertyDefinitionDeleteSideEffectTest {
     JsonPatch expectedPatch =
         Json.createPatchBuilder().remove("/properties/" + TEST_PROPERTY_URN).build();
     assertEquals(((PatchMCP) result.get(0)).getPatch(), expectedPatch);
+    // Search can still list a carrier deleted since; the patch must not re-create it.
+    assertEquals(result.get(0).getHeader(IF_ENTITY_EXISTS_HEADER_NAME), Optional.of("true"));
   }
 
   @Test
@@ -259,6 +273,39 @@ public class PropertyDefinitionDeleteSideEffectTest {
   }
 
   @Test
+  public void testDeletePropertyDefinitionSkipsHitsWhoseKeyNestsAnUnknownEntityType()
+      throws Exception {
+    // A schema field keyed on an entity only a newer build registered can't be patched here; its
+    // patch would fail the whole cleanup, leaving the property on the known carriers too.
+    Urn knownField = UrnUtils.getUrn("urn:li:schemaField:(" + TEST_DATASET_URN + ",col_known)");
+    Urn newerField =
+        UrnUtils.getUrn("urn:li:schemaField:(urn:li:entityFromNewerBuild:abc,col_newer)");
+    StructuredPropertyDefinition definition =
+        new StructuredPropertyDefinition(TEST_PROPERTY_DEFINITION.data().copy())
+            .setEntityTypes(
+                new UrnArray(
+                    List.of(
+                        UrnUtils.getUrn("urn:li:entityType:datahub.dataset"),
+                        UrnUtils.getUrn("urn:li:entityType:datahub.schemaField"))));
+    ScrollResult scrollResult = new ScrollResult();
+    scrollResult.setPageSize(3);
+    scrollResult.setNumEntities(3);
+    scrollResult.setEntities(
+        new SearchEntityArray(
+            List.of(
+                new SearchEntity().setEntity(TEST_DATASET_URN),
+                new SearchEntity().setEntity(newerField),
+                new SearchEntity().setEntity(knownField))));
+    when(mockSearchRetriever.scroll(any(), eq(expectedFilter()), nullable(String.class), anyInt()))
+        .thenReturn(scrollResult);
+
+    List<MCPItem> result = runDefinitionDelete(definition);
+
+    assertEquals(
+        result.stream().map(MCPItem::getUrn).toList(), List.of(TEST_DATASET_URN, knownField));
+  }
+
+  @Test
   public void testDeletePropertyDefinitionWithOnlyUnknownEntityTypesDoesNotScroll()
       throws Exception {
     // An empty type list must not reach the scroll, where it would search every entity type.
@@ -272,6 +319,41 @@ public class PropertyDefinitionDeleteSideEffectTest {
 
     assertEquals(result.size(), 0);
     verify(mockSearchRetriever, times(0)).scroll(any(), any(), nullable(String.class), anyInt());
+  }
+
+  @Test
+  public void testPatchPathEscapesSlashAndTildeInPropertyUrn() {
+    Urn awkwardUrn = UrnUtils.getUrn("urn:li:structuredProperty:io.acryl.privacy/retention~Time");
+    when(mockAspectRetriever.getLatestAspectObject(
+            any(OperationFingerprint.class),
+            eq(awkwardUrn),
+            eq(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME)))
+        .thenReturn(new Aspect(TEST_PROPERTY_DEFINITION.data()));
+    PropertyDefinitionDeleteSideEffect test = new PropertyDefinitionDeleteSideEffect();
+    test.setConfig(TEST_PLUGIN_CONFIG);
+
+    List<MCPItem> result =
+        test.postMCPSideEffect(
+                OperationFingerprint.EMPTY,
+                Set.of(
+                    TestMCL.builder()
+                        .changeType(ChangeType.DELETE)
+                        .urn(awkwardUrn)
+                        .entitySpec(TEST_REGISTRY.getEntitySpec("structuredProperty"))
+                        .aspectSpec(
+                            TEST_REGISTRY
+                                .getEntitySpec("structuredProperty")
+                                .getAspectSpec(STRUCTURED_PROPERTY_KEY_ASPECT_NAME))
+                        .build()),
+                retrieverContext)
+            .collect(Collectors.toList());
+
+    assertEquals(result.size(), 1);
+    JsonPatch expectedPatch =
+        Json.createPatchBuilder()
+            .remove("/properties/urn:li:structuredProperty:io.acryl.privacy~1retention~0Time")
+            .build();
+    assertEquals(((PatchMCP) result.get(0)).getPatch(), expectedPatch);
   }
 
   private List<MCPItem> runDefinitionDelete(StructuredPropertyDefinition definition) {

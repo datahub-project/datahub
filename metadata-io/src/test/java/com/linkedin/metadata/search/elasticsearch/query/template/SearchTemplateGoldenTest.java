@@ -69,6 +69,15 @@ public class SearchTemplateGoldenTest {
     harness.installShippedTemplates();
   }
 
+  /** The plain rung renders the fulltext body with no fuzzy suffix on any word. */
+  @Test
+  public void testPlainRungRendersNoFuzzySuffix() {
+    EntitySpec dataset = harness.registry.getEntitySpec("dataset");
+    String query = "customer orders by region report";
+    assertTrue(render(SEARCH_TEMPLATE_FULLTEXT_URN, query, dataset).contains("~"));
+    assertFalse(render("urn:li:searchTemplate:fulltext-plain", query, dataset).contains("~"));
+  }
+
   @Test
   public void testRenderedQueriesAndFieldManifest() throws Exception {
     EntitySpec dataset = harness.registry.getEntitySpec("dataset");
@@ -90,6 +99,12 @@ public class SearchTemplateGoldenTest {
     rendered.put("fulltext/name-and-value.json", nameAndValue);
     rendered.put("structured/dataset.json", structured);
     rendered.put("light/dataset.json", render("urn:li:searchTemplate:light", "orders", dataset));
+    rendered.put(
+        "fulltext-plain/dataset.json",
+        render(
+            "urn:li:searchTemplate:fulltext-plain",
+            SearchTemplateFixtures.FULLTEXT_QUERY,
+            dataset));
     rendered.put(
         "exact/dataset.json", render("urn:li:searchTemplate:exact", "\"orders\"", dataset));
     rendered.put(
@@ -501,7 +516,7 @@ public class SearchTemplateGoldenTest {
     EntityIndexConfiguration index = harness.elastic().getEntityIndex();
     index.getV3().setMappingConfig("search_entity_mapping_config.yaml");
     Map<String, Object> generated =
-        new MultiEntityMappingsBuilder(index, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(index, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(harness.registry, dataset);
     Map<String, Object> merged =
         MultiEntityMappingsUtils.mergeMappings(
@@ -578,7 +593,7 @@ public class SearchTemplateGoldenTest {
     EntityIndexConfiguration index = harness.elastic().getEntityIndex();
     index.getV3().setMappingConfig("search_entity_mapping_config.yaml");
     for (MappingsBuilder.IndexMapping mapping :
-        new MultiEntityMappingsBuilder(index, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(index, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(harness.opContext, List.of())) {
       Object properties = mapping.getMappings().get("properties");
       if (properties instanceof Map<?, ?> map && map.containsKey("qualifiedName")) {

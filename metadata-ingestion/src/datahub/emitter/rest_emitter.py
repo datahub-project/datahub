@@ -7,10 +7,11 @@ import os
 import re
 import socket
 import time
+import warnings
 from collections import defaultdict
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
-from enum import auto
+from datetime import datetime, timedelta, timezone
+from enum import IntEnum, auto
 from json.decoder import JSONDecodeError
 from typing import (
     TYPE_CHECKING,
@@ -18,9 +19,11 @@ from typing import (
     Callable,
     Dict,
     List,
+    Mapping,
     Optional,
     Sequence,
     Tuple,
+    Type,
     Union,
     cast,
     overload,
@@ -40,6 +43,7 @@ from datahub.cli.cli_utils import (
     fixup_gms_url,
     get_or_else,
     is_same_gms_origin,
+    resolve_env_auth_config,
 )
 from datahub.configuration.common import (
     ConfigEnum,
@@ -59,6 +63,7 @@ from datahub.configuration.env_vars import (
     get_rest_emitter_default_pool_connections,
     get_rest_emitter_default_pool_maxsize,
     get_rest_emitter_default_retry_max_times,
+    get_rest_emitter_fail_on_rejected_proposals,
     get_rest_sink_default_tcp_keepalive,
 )
 
@@ -66,22 +71,32 @@ from datahub.configuration.env_vars import (
 # EmitMode` imports keep working; the class now lives in its own leaf module so
 # graph.config can reference it for the default_emit_mode field without a cycle.
 from datahub.emitter.emit_mode import EmitMode as EmitMode
-from datahub.emitter.generic_emitter import Emitter
-from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.generic_emitter import (
+    MCE_DEPRECATION_MESSAGE,
+    Emitter,
+    warn_mce_deprecated,
+)
+from datahub.emitter.mcp import (
+    MetadataChangeProposalWrapper,
+    mcps_from_mce,
+    validate_emitted_mcp,
+)
 from datahub.emitter.request_helper import (
     OpenApiRequest,
     has_sync_emit_marker,
     make_curl_command,
 )
 from datahub.emitter.response_helper import (
+    RejectedProposal,
     TraceData,
     extract_trace_data,
     extract_trace_data_from_mcps,
+    parse_rejected_proposals,
 )
 from datahub.emitter.serialization_helper import pre_json_transform
 from datahub.emitter.token_provider import TokenProviderAuth
+from datahub.errors import DataHubDeprecationWarning
 from datahub.ingestion.api.closeable import Closeable
-from datahub.ingestion.auth.env import build_auth_config_from_env
 from datahub.ingestion.auth.registry import build_token_provider
 from datahub.ingestion.graph.config import (
     DATAHUB_COMPONENT_ENV,
@@ -97,6 +112,7 @@ from datahub.metadata.schema_classes import (
     ChangeTypeClass,
 )
 from datahub.utilities.caller_context import identify_caller
+from datahub.utilities.deprecation import find_stack_level
 from datahub.utilities.server_config_util import RestServiceConfig, ServiceFeature
 
 if TYPE_CHECKING:
@@ -136,9 +152,25 @@ TRACE_PENDING_STATUS = "PENDING"
 # UNKNOWN is reported with success=true when no consumer offset is visible yet.
 # That is not a primary-storage write; wait_for_completion must keep polling.
 _TRACE_PRIMARY_UNRESOLVED_STATUSES = frozenset({TRACE_PENDING_STATUS, "UNKNOWN"})
+# Older servers report a search-index ERROR with this message when the search consumer
+# has committed past the write but the indexed document is not visible yet. It turns
+# into a confirmed write within seconds, so it is waited out for a bounded time
+# (newer servers report PENDING themselves for this case) before it counts as a failure.
+# The same servers also send it when no MCL message was found for the aspect, a real
+# failure that the grace delays too; newer servers make the same trade-off.
+TRACE_SEARCH_PROCESSED_PAST_MESSAGE = "Consumer has processed past the offset"
+TRACE_SEARCH_VISIBILITY_GRACE = timedelta(seconds=30)
+# A trace id whose embedded time is older than this is not a recent DataHub write
+# (a random or external id decodes to an arbitrary time), so it is not trusted.
+_TRACE_WRITE_TIME_MAX_AGE = timedelta(hours=1)
+_TRACE_PRIMARY_WRITTEN_STATUSES = frozenset({"ACTIVE_STATE", "HISTORIC_STATE", "NO_OP"})
 TRACE_INITIAL_BACKOFF = 1.0  # Start with 1 second
 TRACE_MAX_BACKOFF = 300.0  # Cap at 5 minutes
 TRACE_BACKOFF_FACTOR = 2.0  # Double the wait time each attempt
+# The server finds a write whose trace ID has no DataHub timestamp only by an exact ID match, and
+# cannot report its failure. Bound the wait so a failed write does not hold the caller for the full
+# wait_timeout; an hour leaves room for a slow queue.
+TRACE_UNTIMESTAMPED_MAX_WAIT = timedelta(hours=1)
 
 # The limit is 16,000,000 bytes. We will use a max of 15mb to have some space
 # for overhead like request headers.
@@ -452,6 +484,112 @@ class RequestsSessionConfig(ConfigModel):
         return f"DataHub-Client/1.0 ({client_mode.name.lower()}; {component}/{caller}; {version}){requests_user_agent}"
 
 
+class RejectedProposalsError(OperationalError):
+    """GMS left proposals out of a Rest.li request it wrote.
+
+    emit_mcps raises it when failing on rejected proposals is switched on, after
+    every chunk of the call has been sent. The datahub-rest sink also uses it to
+    report a record's rejected proposals, or the proposals of a request GMS
+    refused as a whole, with no trace data.
+    """
+
+    def __init__(
+        self,
+        message: str,
+        rejected: List[RejectedProposal],
+        trace_data: List[TraceData],
+    ):
+        super().__init__(
+            message, {"message": message, "rejected": [str(r) for r in rejected]}
+        )
+        self.rejected = rejected
+        self.trace_data = trace_data
+
+
+def resolve_fail_on_rejected_proposals(configured: Optional[bool]) -> bool:
+    """A client's fail_on_rejected_proposals, or the environment variable when unset."""
+    if configured is not None:
+        return configured
+    return get_rest_emitter_fail_on_rejected_proposals()
+
+
+# Start of the 400 GMS answers when it rejects every proposal of a request
+# (Constants.ALL_PROPOSALS_REJECTED_MESSAGE).
+_ALL_PROPOSALS_REJECTED_MESSAGE = "Every proposal was rejected"
+
+
+def is_all_proposals_rejected_error(e: BaseException) -> bool:
+    """Whether e is GMS refusing a request because it rejected every proposal of it."""
+    return (
+        isinstance(e, OperationalError)
+        and e.info.get("status") == 400
+        and _ALL_PROPOSALS_REJECTED_MESSAGE in str(e.info.get("message") or "")
+    )
+
+
+# The reason given to each proposal of a request GMS refused as a whole. The
+# server's message names the errors of up to ten proposals, so it is logged once
+# rather than repeated as every proposal's reason.
+REFUSED_REQUEST_REASON = (
+    "GMS refused the request it was sent in, because it rejected every proposal "
+    "of it; the log names their errors"
+)
+
+
+class ProposalOutcome(IntEnum):
+    """What GMS did with one proposal; a higher value is worse."""
+
+    WRITTEN = 0
+    # Its request had a rejection that names none of its proposals.
+    UNCONFIRMED = 1
+    # GMS left it out of a request it wrote.
+    REJECTED = 2
+    # GMS refused its request as a whole (a 400), so nothing of it was written.
+    REFUSED = 3
+
+
+@dataclass
+class RestliBatchResult:
+    trace_data: List[TraceData]
+    # One per proposal sent, in order.
+    outcomes: List[ProposalOutcome] = field(default_factory=list)
+    # Proposals GMS left out of requests it wrote; one naming no proposal (urn
+    # None) leaves its request's proposals unconfirmed.
+    rejected: List[RejectedProposal] = field(default_factory=list)
+    # Proposals of requests GMS refused as a whole; such a request has always
+    # failed the call.
+    refused: List[RejectedProposal] = field(default_factory=list)
+    # The error of each refused request, in order.
+    refused_errors: List[OperationalError] = field(default_factory=list)
+
+
+def _restli_response_value(response: requests.Response) -> object:
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    value = body.get("value") if isinstance(body, dict) else None
+    if not isinstance(value, str):
+        # Rejected proposals are read from this value; without it none can be seen.
+        logger.warning(
+            "GMS answered a batch with status %s and content type %s but no "
+            "response value; rejected proposals, if any, can't be reported",
+            response.status_code,
+            response.headers.get("Content-Type"),
+        )
+    return value
+
+
+def _log_rejected_before_failure(rejected: List[RejectedProposal]) -> None:
+    # A later chunk failed, so the call raises without returning these; don't lose them.
+    if rejected:
+        logger.warning(
+            "GMS rejected %d proposal(s) of earlier chunks before the batch failed: %s",
+            len(rejected),
+            "; ".join(str(r) for r in rejected),
+        )
+
+
 @dataclass
 class _ChunkItem:
     """A single serialized item in a batch chunk."""
@@ -483,6 +621,77 @@ class _Chunk:
     @staticmethod
     def join(chunk: "_Chunk") -> str:
         return "[" + ",".join(item.payload for item in chunk.items) + "]"
+
+
+def _is_search_visibility_lag(aspect_status: Mapping[str, object]) -> bool:
+    """A trace status whose only problem is a search document not visible yet.
+
+    The primary store holds the write; only the search index reports the
+    "processed past the offset" error that a lagging index refresh produces.
+    """
+    primary = aspect_status.get("primaryStorage")
+    search = aspect_status.get("searchStorage")
+    if not isinstance(primary, dict) or not isinstance(search, dict):
+        return False
+    return (
+        primary.get("writeStatus") in _TRACE_PRIMARY_WRITTEN_STATUSES
+        and search.get("writeStatus") == "ERROR"
+        and str(search.get("writeMessage") or "").startswith(
+            TRACE_SEARCH_PROCESSED_PAST_MESSAGE
+        )
+    )
+
+
+def _trace_write_time(trace: TraceData, now: datetime) -> Optional[datetime]:
+    """When the server accepted the write, in UTC, if the trace id says so."""
+    try:
+        extracted = trace.extract_timestamp()
+        if extracted is None:
+            return None
+        write_time = extracted.astimezone(timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        return None
+    if write_time < now - _TRACE_WRITE_TIME_MAX_AGE:
+        return None
+    return write_time
+
+
+def _search_lag_deadline(
+    deadlines: Dict[Tuple[str, str], datetime],
+    key: Tuple[str, str],
+    now: datetime,
+    write_time: Optional[datetime],
+    await_start: datetime,
+) -> datetime:
+    """When the search-visibility grace for an aspect runs out.
+
+    Like the server, the grace counts from the write. It never runs past the grace
+    from when the lag was first seen, so a server clock ahead of this one can't
+    stretch it, and never starts before this client began waiting, so a server
+    clock behind this one can't use it up before the first poll.
+    """
+    if key not in deadlines:
+        start = now if write_time is None else min(now, write_time)
+        start = max(start, await_start)
+        deadlines[key] = start + TRACE_SEARCH_VISIBILITY_GRACE
+        logger.debug(
+            "search index not showing %s %s yet; waiting up to %.0fs",
+            key[0],
+            key[1],
+            max((deadlines[key] - now).total_seconds(), 0.0),
+        )
+    return deadlines[key]
+
+
+class ServerConfigFetchError(ConfigurationError):
+    """The GMS `/config` endpoint answered with a non-200 HTTP status."""
+
+    def __init__(self, message: str, status_code: int) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+    def __reduce__(self) -> Tuple[Type["ServerConfigFetchError"], Tuple[str, int]]:
+        return (type(self), (self.args[0], self.status_code))
 
 
 class DataHubRestEmitter(Closeable, Emitter):
@@ -517,30 +726,30 @@ class DataHubRestEmitter(Closeable, Emitter):
         server_config_refresh_interval: Optional[int] = None,
         tcp_keepalive: Optional[bool] = None,
         default_emit_mode: Optional[EmitMode] = None,
+        resolve_env_auth: bool = True,
+        fail_on_rejected_proposals: Optional[bool] = None,
     ):
         if not gms_server:
             raise ConfigurationError("gms server is required")
+        # Truthiness, not `is not None`: an empty-string token (a blank password
+        # from a URI/env-defined Airflow connection) is not a credential and must
+        # not suppress env-OAuth resolution. Matches the `elif token:` check below.
+        caller_supplied_creds = bool(token) or auth is not None
         if gms_server == "__from_env__":
-            # HACK: similar to what we do with system auth, we transparently
-            # inject the config in here. TODO(oauth): relocate this into the
-            # planned shared credential-resolution helper so the emitter stops
-            # reading env vars itself (tracked follow-up; see PR #18144).
-            #
-            # The server always resolves from env — a caller passing explicit
-            # credentials (e.g. a sink that already resolved env OAuth) must not
-            # leave the literal sentinel to hit fixup_gms_url. Env credentials
-            # apply only when the caller supplied none.
+            # The sentinel resolves the server (and, when the caller gave no
+            # credentials, the token) from the environment. The server always
+            # resolves here so an explicit-credential caller does not leave the
+            # sentinel string to reach fixup_gms_url.
             gms_server, env_token = config_utils.require_config_from_env()
-            if token is None and auth is None:
-                token = env_token
-                # Env-based OAuth (DATAHUB_AUTH_TYPE) must work on this path too —
-                # it is the same "resolve everything from env vars" contract as
-                # load_client_config, and takes the same precedence over a static
-                # DATAHUB_GMS_TOKEN.
-                env_auth_config = build_auth_config_from_env()
-                if env_auth_config is not None:
-                    auth = TokenProviderAuth(build_token_provider(env_auth_config))
-                    token = None
+            if not caller_supplied_creds:
+                token = env_token  # may be overridden by env OAuth below
+        # Env OAuth for a credential-free client of the env-configured GMS.
+        # It wins over DATAHUB_SYSTEM_CLIENT_* below, as in load_client_config.
+        if not caller_supplied_creds and resolve_env_auth:
+            env_auth_config = resolve_env_auth_config(gms_server)
+            if env_auth_config is not None:
+                auth = TokenProviderAuth(build_token_provider(env_auth_config))
+                token = None
 
         self._gms_server = fixup_gms_url(gms_server)
         self._token = token
@@ -562,6 +771,12 @@ class DataHubRestEmitter(Closeable, Emitter):
         # the MCPs that must remain synchronous (e.g. via a custom aspect
         # mutator/validator, or an upstream processing step).
         self.respect_mcp_sync_marker = respect_mcp_sync_marker is True
+        # GMS can write a Rest.li batch without the proposals it rejects (for example
+        # an invalid urn) and name them in the response. Warn by default for now;
+        # DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS=true raises instead.
+        self._fail_on_rejected_proposals = resolve_fail_on_rejected_proposals(
+            fail_on_rejected_proposals
+        )
         self._server_config_refresh_interval = server_config_refresh_interval
         self._server_config: Optional[RestServiceConfig] = None
         self._config_fetch_time: Optional[float] = None
@@ -677,6 +892,7 @@ class DataHubRestEmitter(Closeable, Emitter):
 
         Raises:
             ConfigurationError: If there's an error fetching or validating the configuration
+            ServerConfigFetchError: If the server answers with a non-200 status
         """
 
         if self._server_config is None or (
@@ -719,7 +935,7 @@ class DataHubRestEmitter(Closeable, Emitter):
                     message = f"Unable to connect to {url} with status_code: {response.status_code}."
 
                 message += "\nPlease check your configuration and make sure you are talking to the DataHub GMS (usually <datahub-gms-host>:8080) or Frontend GMS API (usually <frontend>:9002/api/gms)."
-                raise ConfigurationError(message)
+                raise ServerConfigFetchError(message, response.status_code)
 
         return self._server_config
 
@@ -730,7 +946,9 @@ class DataHubRestEmitter(Closeable, Emitter):
             # No constructor parameter
             if (
                 not get_rest_emitter_default_endpoint()
-                and self._session_config.client_mode == ClientMode.SDK
+                # MCP servers are SDK clients that report a distinct mode for usage
+                # attribution, so they get the same OpenAPI default.
+                and self._session_config.client_mode in (ClientMode.SDK, ClientMode.MCP)
                 and self._server_config.supports_feature(ServiceFeature.OPEN_API_SDK)
             ):
                 # Enable if SDK client and no environment variable specified
@@ -833,7 +1051,12 @@ class DataHubRestEmitter(Closeable, Emitter):
             ):
                 self.emit_mcp(item, emit_mode=emit_mode)
             else:
-                self.emit_mce(item)
+                warnings.warn(
+                    MCE_DEPRECATION_MESSAGE,
+                    DataHubDeprecationWarning,
+                    stacklevel=find_stack_level(),
+                )
+                self._emit_mce(item, emit_mode)
         except Exception as e:
             if callback:
                 callback(e, str(e))
@@ -842,35 +1065,19 @@ class DataHubRestEmitter(Closeable, Emitter):
             if callback:
                 callback(None, "success")  # type: ignore
 
+    @deprecated(MCE_DEPRECATION_MESSAGE, category=DataHubDeprecationWarning)
     def emit_mce(self, mce: MetadataChangeEvent) -> None:
-        url = f"{self._gms_server}/entities?action=ingest"
+        """Emit an MCE as one MCP per aspect, with the default emit mode."""
+        self._emit_mce(mce, self._default_emit_mode)
 
-        raw_mce_obj = mce.proposedSnapshot.to_obj()
-        mce_obj = pre_json_transform(raw_mce_obj)
-        snapshot_fqn = (
-            f"com.linkedin.metadata.snapshot.{mce.proposedSnapshot.RECORD_SCHEMA.name}"
-        )
-        ensure_has_system_metadata(mce)
-        # To make lint happy
-        assert mce.systemMetadata is not None
-        system_metadata_obj = mce.systemMetadata.to_obj()
-        snapshot = {
-            "entity": {"value": {snapshot_fqn: mce_obj}},
-            "systemMetadata": system_metadata_obj,
-        }
-        payload = json.dumps(snapshot)
-        if len(payload) > INGEST_MAX_PAYLOAD_BYTES:
-            logger.warning(
-                f"MCE object has size {len(payload)} that exceeds the max payload size of {INGEST_MAX_PAYLOAD_BYTES}, "
-                "so this metadata will likely fail to be emitted."
-            )
-
-        response = self._emit_generic(url, payload)
-        logger.debug(
-            "Sent MCE successfully urn=%s status=%d",
-            mce.proposedSnapshot.urn,
-            response.status_code,
-        )
+    def _emit_mce(self, mce: MetadataChangeEvent, emit_mode: EmitMode) -> None:
+        """Sends the MCE's aspects in one batch, which GMS stamps as one change unless an oversized MCE is split across requests."""
+        warn_mce_deprecated()
+        mcps = list(mcps_from_mce(mce))
+        if not mcps:
+            logger.warning(f"MCE for {mce.proposedSnapshot.urn} produced zero MCPs")
+            return
+        self.emit_mcps(mcps, emit_mode=emit_mode)
 
     @overload
     @deprecated("Use emit_mode instead of async_flag")
@@ -907,6 +1114,7 @@ class DataHubRestEmitter(Closeable, Emitter):
         elif emit_mode is None:
             emit_mode = self._default_emit_mode
 
+        validate_emitted_mcp(mcp)
         ensure_has_system_metadata(mcp)
         effective_async = self._is_batch_async([mcp], emit_mode)
 
@@ -997,13 +1205,56 @@ class DataHubRestEmitter(Closeable, Emitter):
         if _DATAHUB_EMITTER_TRACE:
             logger.debug(f"Attempting to emit MCP batch of size {len(mcps)}")
 
-        for mcp in mcps:
-            ensure_has_system_metadata(mcp)
+        result = self._emit_mcps_with_rejections(mcps, emit_mode, wait_timeout)
+        if result.refused_errors:
+            # A request GMS refused as a whole has always failed the call, whatever
+            # the setting. Raise its error either way, so callers handle one type,
+            # with the other requests' rejections attached.
+            error = result.refused_errors[0]
+            if result.rejected:
+                _log_rejected_before_failure(result.rejected)
+                error.info["rejected"] = [str(r) for r in result.rejected]
+            raise error
+        if result.rejected:
+            message = (
+                f"GMS rejected {len(result.rejected)} proposal(s) and wrote the rest "
+                f"of their requests: {'; '.join(str(r) for r in result.rejected)}"
+            )
+            if self._fail_on_rejected_proposals:
+                raise RejectedProposalsError(
+                    message, result.rejected, result.trace_data
+                )
+            logger.warning(
+                "%s. Pass fail_on_rejected_proposals=True or set "
+                "DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS=true to raise an "
+                "error instead.",
+                message,
+            )
+        return result.trace_data
 
+    def _emit_mcps_with_rejections(
+        self,
+        mcps: Sequence[Union[MetadataChangeProposal, MetadataChangeProposalWrapper]],
+        emit_mode: Optional[EmitMode] = None,
+        wait_timeout: Optional[timedelta] = timedelta(seconds=3600),
+    ) -> RestliBatchResult:
+        """emit_mcps without its rejected-proposal policy: return what GMS did with
+        each proposal, and the proposals it rejected or refused.
+
+        For callers that report rejections per proposal (the datahub-rest sink).
+        OpenAPI rejects a batch with an invalid proposal as a whole, so it raises.
+        """
+        if emit_mode is None:
+            emit_mode = self._default_emit_mode
+        for mcp in mcps:
+            validate_emitted_mcp(mcp)
+            ensure_has_system_metadata(mcp)
         if self._openapi_ingestion:
-            return self._emit_openapi_mcps(mcps, emit_mode, wait_timeout)
-        else:
-            return self._emit_restli_mcps(mcps, emit_mode)
+            return RestliBatchResult(
+                trace_data=self._emit_openapi_mcps(mcps, emit_mode, wait_timeout),
+                outcomes=[ProposalOutcome.WRITTEN] * len(mcps),
+            )
+        return self._emit_restli_mcps(mcps, emit_mode)
 
     def _emit_openapi_mcps(
         self,
@@ -1107,11 +1358,18 @@ class DataHubRestEmitter(Closeable, Emitter):
         self,
         mcps: Sequence[Union[MetadataChangeProposal, MetadataChangeProposalWrapper]],
         emit_mode: EmitMode,
-    ) -> List[TraceData]:
+    ) -> RestliBatchResult:
+        """Send mcps to ingestProposalBatch and collect what GMS rejected.
+
+        Unlike emit_mcps this raises nothing for rejected proposals, so callers that
+        report them per proposal (the datahub-rest sink) apply their own policy. A
+        chunk GMS refuses as a whole has its proposals listed as refused, and the
+        later chunks are still sent.
+        """
         url = f"{self._gms_server}/aspects?action=ingestProposalBatch"
 
         if len(mcps) == 0:
-            return []
+            return RestliBatchResult(trace_data=[])
 
         # As a safety mechanism, we need to make sure we don't exceed the max payload size for GMS.
         # If we will exceed the limit, we need to break it up into chunks.
@@ -1155,8 +1413,10 @@ class DataHubRestEmitter(Closeable, Emitter):
                 f"Decided to send {len(mcps)} MCP batch in {len(chunks)} chunks"
             )
 
-        trace_data: List[TraceData] = []
+        result = RestliBatchResult(trace_data=[])
         for chunk_index, (mcp_obj_chunk, mcp_chunk) in enumerate(chunks, start=1):
+            # Chunks hold consecutive mcps, so this chunk's outcomes are appended next.
+            outcomes = [ProposalOutcome.WRITTEN] * len(mcp_chunk)
             # TODO: We're calling json.dumps on each MCP object twice, once to estimate
             # the size when chunking, and again for the actual request.
             payload_dict: dict = {
@@ -1167,7 +1427,36 @@ class DataHubRestEmitter(Closeable, Emitter):
             }
 
             payload = json.dumps(payload_dict)
-            response = self._emit_generic(url, payload)
+            try:
+                response = self._emit_generic(url, payload)
+            except OperationalError as e:
+                if not is_all_proposals_rejected_error(e):
+                    _log_rejected_before_failure(result.rejected)
+                    raise
+                logger.warning(
+                    "GMS refused a request of %d proposal(s): %s",
+                    len(mcp_chunk),
+                    e.info.get("message"),
+                )
+                result.refused_errors.append(e)
+                result.outcomes.extend([ProposalOutcome.REFUSED] * len(mcp_chunk))
+                result.refused.extend(
+                    RejectedProposal(
+                        urn=mcp.entityUrn,
+                        aspect_name=mcp.aspectName,
+                        reason=REFUSED_REQUEST_REASON,
+                    )
+                    if mcp.entityUrn is not None and mcp.aspectName is not None
+                    # A proposal sent without a urn, identified by its key aspect.
+                    else RejectedProposal(
+                        urn=None, aspect_name=None, reason=REFUSED_REQUEST_REASON
+                    )
+                    for mcp in mcp_chunk
+                )
+                continue
+            except Exception:
+                _log_rejected_before_failure(result.rejected)
+                raise
             data = (
                 extract_trace_data_from_mcps(
                     response, mcp_chunk, warn_on_missing=self._should_trace(emit_mode)
@@ -1185,9 +1474,29 @@ class DataHubRestEmitter(Closeable, Emitter):
                 [(mcp.entityUrn, mcp.aspectName) for mcp in mcp_chunk],
             )
             if data is not None:
-                trace_data.append(data)
+                result.trace_data.append(data)
+            for r in parse_rejected_proposals(_restli_response_value(response)):
+                named = [
+                    i
+                    for i, mcp in enumerate(mcp_chunk)
+                    if r.urn is not None
+                    and (mcp.entityUrn, mcp.aspectName) == (r.urn, r.aspect_name)
+                ]
+                if not named:
+                    # Names no proposal this request sent (say, a urn GMS spells
+                    # differently), so it could be any of them.
+                    r = RejectedProposal(urn=None, aspect_name=None, reason=str(r))
+                    named = list(range(len(mcp_chunk)))
+                    outcome = ProposalOutcome.UNCONFIRMED
+                else:
+                    # Two proposals with the same urn and aspect both match.
+                    outcome = ProposalOutcome.REJECTED
+                for i in named:
+                    outcomes[i] = max(outcomes[i], outcome)
+                result.rejected.append(r)
+            result.outcomes.extend(outcomes)
 
-        return trace_data
+        return result
 
     @deprecated("Use emit with a datasetUsageStatistics aspect instead")
     def emit_usage(self, usageStats: UsageAggregation) -> None:
@@ -1300,7 +1609,7 @@ class DataHubRestEmitter(Closeable, Emitter):
                 logger.debug("No trace data to verify")
                 return
 
-            start_time = datetime.now()
+            start_time = datetime.now(timezone.utc)
 
             for trace in trace_data:
                 logger.debug(
@@ -1309,11 +1618,35 @@ class DataHubRestEmitter(Closeable, Emitter):
                     len(trace.data),
                 )
                 current_backoff = TRACE_INITIAL_BACKOFF
+                # (urn, aspect) -> when its search-visibility grace runs out
+                search_lag_deadlines: Dict[Tuple[str, str], datetime] = {}
+                write_time = _trace_write_time(trace, datetime.now(timezone.utc))
+
+                trace_wait_limit: Optional[timedelta] = None
+                trace_started = datetime.now(timezone.utc)
+                if trace.extract_timestamp() is None:
+                    trace_wait_limit = min(wait_timeout, TRACE_UNTIMESTAMPED_MAX_WAIT)
+                    logger.warning(
+                        "Trace ID %s has no DataHub timestamp, so DataHub cannot report "
+                        "failures for this write. Waiting at most %g seconds for it.",
+                        trace.trace_id,
+                        trace_wait_limit.total_seconds(),
+                    )
 
                 while trace.data:
-                    if datetime.now() - start_time > wait_timeout:
+                    if datetime.now(timezone.utc) - start_time > wait_timeout:
                         raise TraceTimeoutError(
                             f"Timeout waiting for async write completion after {wait_timeout.total_seconds()} seconds"
+                        )
+                    if (
+                        trace_wait_limit is not None
+                        and datetime.now(timezone.utc) - trace_started
+                        > trace_wait_limit
+                    ):
+                        raise TraceTimeoutError(
+                            f"Timeout waiting for async write {trace.trace_id} after "
+                            f"{trace_wait_limit.total_seconds()} seconds: its trace ID has no "
+                            "DataHub timestamp, so a failed write cannot be told from a pending one"
                         )
 
                     base_url = f"{self._gms_server}/openapi/v1/trace/write"
@@ -1322,13 +1655,39 @@ class DataHubRestEmitter(Closeable, Emitter):
                     response = self._emit_generic(url, payload=trace.data)
                     json_data = response.json()
 
+                    lagging_deadlines: List[datetime] = []
                     for urn, aspects in json_data.items():
                         for aspect_name, aspect_status in aspects.items():
+                            lag_note = ""
+                            if not aspect_status[
+                                "success"
+                            ] and _is_search_visibility_lag(aspect_status):
+                                now = datetime.now(timezone.utc)
+                                deadline = _search_lag_deadline(
+                                    search_lag_deadlines,
+                                    (urn, aspect_name),
+                                    now,
+                                    write_time,
+                                    start_time,
+                                )
+                                if now < deadline:
+                                    lagging_deadlines.append(deadline)
+                                    continue  # still in the grace window: poll again
+                                waited = now - (
+                                    deadline - TRACE_SEARCH_VISIBILITY_GRACE
+                                )
+                                lag_note = f" (search index still lagging after {waited.total_seconds():.0f}s)"
                             if not aspect_status["success"]:
+                                trace_time = trace.extract_timestamp()
+                                trace_label = (
+                                    f"{trace.trace_id} ({trace_time})"
+                                    if trace_time
+                                    else trace.trace_id
+                                )
                                 error_msg = (
-                                    f"Unable to validate async write {trace.trace_id} ({trace.extract_timestamp()}) to DataHub GMS: "
+                                    f"Unable to validate async write {trace_label} to DataHub GMS: "
                                     f"Persistence failure for URN '{urn}' aspect '{aspect_name}'. "
-                                    f"Status: {aspect_status}"
+                                    f"Status: {aspect_status}{lag_note}"
                                 )
                                 raise TraceValidationError(error_msg, aspect_status)
 
@@ -1348,6 +1707,7 @@ class DataHubRestEmitter(Closeable, Emitter):
                                 and search_storage != TRACE_PENDING_STATUS
                             ):
                                 trace.data[urn].remove(aspect_name)
+                                search_lag_deadlines.pop((urn, aspect_name), None)
 
                         # Remove urns with all statuses resolved
                         if not trace.data[urn]:
@@ -1359,10 +1719,18 @@ class DataHubRestEmitter(Closeable, Emitter):
                         current_backoff = min(
                             current_backoff * TRACE_BACKOFF_FACTOR, TRACE_MAX_BACKOFF
                         )
+                        sleep_seconds = current_backoff
+                        # Without this cap the doubling backoff would stretch the
+                        # grace to the next power of two, e.g. 30s to 60s.
+                        if lagging_deadlines:
+                            grace_left = (
+                                min(lagging_deadlines) - datetime.now(timezone.utc)
+                            ).total_seconds()
+                            sleep_seconds = min(current_backoff, max(grace_left, 0.0))
                         logger.debug(
-                            f"Waiting {current_backoff} seconds before next check"
+                            f"Waiting {sleep_seconds} seconds before next check"
                         )
-                        time.sleep(current_backoff)
+                        time.sleep(sleep_seconds)
 
         except Exception as e:
             logger.error(f"Error during status verification: {str(e)}")

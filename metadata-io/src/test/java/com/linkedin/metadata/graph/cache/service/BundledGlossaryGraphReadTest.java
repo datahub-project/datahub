@@ -187,7 +187,7 @@ public class BundledGlossaryGraphReadTest {
             .cacheStatus(CacheStatus.ACTIVE.name())
             .build();
 
-    when(distributedStore.findCacheKeyForSeeds(any(), any(), any(), any()))
+    when(distributedStore.findCacheKeyForSeeds(any(), any(), any(), any(), any()))
         .thenReturn(Optional.of(CACHE_KEY));
     when(distributedStore.getStatus(CACHE_KEY)).thenReturn(CacheStatus.ACTIVE);
     when(distributedStore.getSnapshot(CACHE_KEY)).thenReturn(snapshot);

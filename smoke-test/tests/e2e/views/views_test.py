@@ -46,6 +46,41 @@ def _ensure_less_views(
     assert after_count == before_count - 1
 
 
+def _create_view_request(view_type: str):
+    new_view_name = "Test View"
+    new_view_description = "Test Description"
+    new_view_definition = {
+        "entityTypes": ["DATASET", "DASHBOARD"],
+        "filter": {
+            "operator": "AND",
+            "filters": [
+                {
+                    "field": "tags",
+                    "values": ["urn:li:tag:test"],
+                    "negated": False,
+                    "condition": "EQUAL",
+                }
+            ],
+        },
+    }
+
+    # Create new View
+    create_view_mutation = """mutation createView($input: CreateViewInput!) {
+        createView(input: $input) {
+          urn
+        }
+    }"""
+    create_view_variables: Dict[str, Any] = {
+        "input": {
+            "viewType": view_type,
+            "name": new_view_name,
+            "description": new_view_description,
+            "definition": new_view_definition,
+        }
+    }
+    return create_view_mutation, create_view_variables
+
+
 @pytest.mark.p0
 @pytest.mark.dependency()
 def test_create_list_delete_global_view(auth_session):
@@ -83,37 +118,7 @@ def test_create_list_delete_global_view(auth_session):
 
     before_count = res_data["data"]["listGlobalViews"]["total"]
 
-    new_view_name = "Test View"
-    new_view_description = "Test Description"
-    new_view_definition = {
-        "entityTypes": ["DATASET", "DASHBOARD"],
-        "filter": {
-            "operator": "AND",
-            "filters": [
-                {
-                    "field": "tags",
-                    "values": ["urn:li:tag:test"],
-                    "negated": False,
-                    "condition": "EQUAL",
-                }
-            ],
-        },
-    }
-
-    # Create new View
-    create_view_mutation = """mutation createView($input: CreateViewInput!) {
-        createView(input: $input) {
-          urn
-        }
-    }"""
-    create_view_variables: Dict[str, Any] = {
-        "input": {
-            "viewType": "GLOBAL",
-            "name": new_view_name,
-            "description": new_view_description,
-            "definition": new_view_definition,
-        }
-    }
+    create_view_mutation, create_view_variables = _create_view_request("GLOBAL")
     res_data = execute_graphql(
         auth_session, create_view_mutation, create_view_variables
     )
@@ -182,37 +187,7 @@ def test_create_list_delete_personal_view(auth_session):
 
     before_count = res_data["data"]["listMyViews"]["total"]
 
-    new_view_name = "Test View"
-    new_view_description = "Test Description"
-    new_view_definition = {
-        "entityTypes": ["DATASET", "DASHBOARD"],
-        "filter": {
-            "operator": "AND",
-            "filters": [
-                {
-                    "field": "tags",
-                    "values": ["urn:li:tag:test"],
-                    "negated": False,
-                    "condition": "EQUAL",
-                }
-            ],
-        },
-    }
-
-    # Create new View
-    create_view_mutation = """mutation createView($input: CreateViewInput!) {
-        createView(input: $input) {
-          urn
-        }
-    }"""
-    create_view_variables: Dict[str, Any] = {
-        "input": {
-            "viewType": "PERSONAL",
-            "name": new_view_name,
-            "description": new_view_description,
-            "definition": new_view_definition,
-        }
-    }
+    create_view_mutation, create_view_variables = _create_view_request("PERSONAL")
     res_data = execute_graphql(
         auth_session, create_view_mutation, create_view_variables
     )
@@ -247,37 +222,7 @@ def test_create_list_delete_personal_view(auth_session):
 @pytest.mark.dependency(depends=["test_create_list_delete_personal_view"])
 def test_update_global_view(auth_session):
     # First create a view
-    new_view_name = "Test View"
-    new_view_description = "Test Description"
-    new_view_definition = {
-        "entityTypes": ["DATASET", "DASHBOARD"],
-        "filter": {
-            "operator": "AND",
-            "filters": [
-                {
-                    "field": "tags",
-                    "values": ["urn:li:tag:test"],
-                    "negated": False,
-                    "condition": "EQUAL",
-                }
-            ],
-        },
-    }
-
-    # Create new View
-    create_view_mutation = """mutation createView($input: CreateViewInput!) {
-        createView(input: $input) {
-          urn
-        }
-    }"""
-    create_view_variables: Dict[str, Any] = {
-        "input": {
-            "viewType": "PERSONAL",
-            "name": new_view_name,
-            "description": new_view_description,
-            "definition": new_view_definition,
-        }
-    }
+    create_view_mutation, create_view_variables = _create_view_request("PERSONAL")
     # No read of this view's state happens until after the update+delete below,
     # so skip the sync wait on this create.
     res_data = execute_graphql(

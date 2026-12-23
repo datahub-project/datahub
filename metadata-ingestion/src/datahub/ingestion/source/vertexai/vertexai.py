@@ -1,6 +1,6 @@
 import logging
-from contextlib import AbstractContextManager, nullcontext
-from typing import Dict, Iterable, List, Literal, Optional, Tuple, Union
+from contextlib import nullcontext
+from typing import Dict, Iterable, List, Literal, Optional, Tuple
 
 from google.api_core.exceptions import GoogleAPICallError
 from google.cloud import aiplatform, aiplatform_v1
@@ -42,10 +42,21 @@ from datahub.ingestion.source.vertexai.vertexai_builder import (
 )
 from datahub.ingestion.source.vertexai.vertexai_config import VertexAIConfig
 from datahub.ingestion.source.vertexai.vertexai_constants import (
+    BACKING_JOBS_NOT_LINKED,
+    BACKING_JOBS_NOT_LINKED_TITLE,
+    BACKING_JOBS_SKIPPED,
+    BACKING_JOBS_SKIPPED_TITLE,
     GLOBAL_LOCATION,
+    INCREMENTAL_LINEAGE_IGNORED,
+    INCREMENTAL_LINEAGE_IGNORED_TITLE,
     LOCATIONS_SKIPPED,
     LOCATIONS_SKIPPED_TITLE,
+    MODEL_LINKS_NOT_WRITTEN,
+    MODEL_LINKS_NOT_WRITTEN_TITLE,
     PLATFORM,
+    QUOTA_WAITS_RATE_LIMIT_OFF,
+    QUOTA_WAITS_RATE_LIMIT_ON,
+    QUOTA_WAITS_TITLE,
     REGION_DISCOVERY_FAILED,
     REGION_UNCHECKED,
     REGION_UNCHECKED_AFTER_DISCOVERY,
@@ -56,6 +67,9 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     SKIPPED_MULTI_REGIONS,
     SKIPPED_NEWER_REGIONS,
     SKIPPED_UNSUPPORTED,
+    TEMPORARY_RETRIES_MESSAGE,
+    TEMPORARY_RETRIES_TITLE,
+    UNMATCHED_SAMPLE_SIZE,
     DetailCalls,
     ExternalURLs,
     MLMetadataDefaults,
@@ -102,10 +116,12 @@ from datahub.ingestion.source.vertexai.vertexai_training_extractor import (
     VertexAITrainingExtractor,
 )
 from datahub.ingestion.source.vertexai.vertexai_utils import (
-    create_vertex_retry_without_429,
+    QuotaKey,
+    QuotaRetryBudget,
+    VertexCaller,
+    call_vertex,
     get_project_container,
     get_resource_category_container,
-    patch_vertex_sdk_retry,
 )
 from datahub.metadata.schema_classes import (
     ContainerClass,
@@ -113,6 +129,7 @@ from datahub.metadata.schema_classes import (
     SubTypesClass,
 )
 from datahub.metadata.urns import DataPlatformUrn, VersionSetUrn
+from datahub.utilities.guarded_collections import GuardedSet
 from datahub.utilities.ratelimiter import RateLimiter
 from datahub.utilities.threaded_iterator_executor import ThreadedIteratorExecutor
 
@@ -124,6 +141,10 @@ _MODEL_STEP_KINDS = [
     ResourceKinds.ENDPOINT,
     ResourceKinds.MODEL_EVALUATION,
 ]
+
+
+def _quota_context(key: QuotaKey) -> str:
+    return Scope(project=key.project_id, region=key.region, kind=key.kind).context()
 
 
 def _sdk_reads(region: str) -> bool:
@@ -185,6 +206,11 @@ class VertexAISource(StatefulIngestionSourceBase):
         super().__init__(config, ctx)
         self.config = config
         self.report: VertexAISourceReport = VertexAISourceReport()
+        if "incremental_lineage" in config.model_fields_set:
+            self.report.info(
+                title=INCREMENTAL_LINEAGE_IGNORED_TITLE,
+                message=INCREMENTAL_LINEAGE_IGNORED,
+            )
         self.model_usage_tracker = ModelUsageTracker()
 
         # Initialize state handler for incremental ingestion
@@ -216,14 +242,16 @@ class VertexAISource(StatefulIngestionSourceBase):
         self._metadata_client: Optional[MetadataServiceClient] = None
         self._ml_metadata_helper: Optional[MLMetadataHelper] = None
 
-        self._rate_limiter: Union[RateLimiter, AbstractContextManager[None]] = (
-            RateLimiter(max_calls=config.requests_per_min, period=60)
+        self._quota_budget = QuotaRetryBudget()
+        self._retried_kinds: GuardedSet[str] = GuardedSet()
+        self._caller = VertexCaller(
+            rate_limiter=RateLimiter(max_calls=config.requests_per_min, period=60)
             if config.rate_limit
-            else nullcontext()
+            else nullcontext(),
+            budget=self._quota_budget,
+            quota_key=lambda kind: self._current_scope().quota_key(kind),
+            on_retry=self._count_temporary_error_retries,
         )
-
-        self._custom_retry = create_vertex_retry_without_429()
-        patch_vertex_sdk_retry(self._custom_retry)
 
         self._initialize_builders_and_extractors()
 
@@ -359,7 +387,6 @@ class VertexAISource(StatefulIngestionSourceBase):
             context = f"{scope_context(Scope(project=project_id), exc)}, regions={regions}{checked}"
             self.report.report_lost_read(project_id, context, temporary=temporary)
             emit(title=title, message=message, context=context, exc=exc)
-            self._report_pipeline_links_elsewhere(context)
             if keep_entities:
                 self._keep_project_entities(Scope(project=project_id), cause=exc)
 
@@ -397,12 +424,11 @@ class VertexAISource(StatefulIngestionSourceBase):
             yield_common_aspects_fn=self._yield_common_aspects,
             model_usage_tracker=self.model_usage_tracker,
             platform=self.platform,
-            state_handler=self.state_handler,
             report=self.report,
             get_scope_fn=self._current_scope,
             stopped_scopes=self._stopped,
             carry_forward=self._carry,
-            rate_limiter=self._rate_limiter,
+            caller=self._caller,
         )
         self.experiment_extractor = VertexAIExperimentExtractor(
             config=self.config,
@@ -419,7 +445,7 @@ class VertexAISource(StatefulIngestionSourceBase):
             get_scope_fn=self._current_scope,
             stopped_scopes=self._stopped,
             carry_forward=self._carry,
-            rate_limiter=self._rate_limiter,
+            caller=self._caller,
         )
         self.training_extractor = VertexAITrainingExtractor(
             config=self.config,
@@ -430,7 +456,6 @@ class VertexAISource(StatefulIngestionSourceBase):
             uri_parser=self.uri_parser,
             get_project_id_fn=self._get_project_id,
             yield_common_aspects_fn=self._yield_common_aspects,
-            gen_ml_model_mcps_fn=self._gen_ml_model_mcps,
             get_job_lineage_from_ml_metadata_fn=self._get_job_lineage_from_ml_metadata,
             get_scope_fn=self._current_scope,
             platform=self.platform,
@@ -439,7 +464,7 @@ class VertexAISource(StatefulIngestionSourceBase):
             model_usage_tracker=self.model_usage_tracker,
             stopped_scopes=self._stopped,
             carry_forward=self._carry,
-            rate_limiter=self._rate_limiter,
+            caller=self._caller,
         )
         self.model_extractor = VertexAIModelExtractor(
             config=self.config,
@@ -456,8 +481,14 @@ class VertexAISource(StatefulIngestionSourceBase):
             get_scope_fn=self._current_scope,
             stopped_scopes=self._stopped,
             carry_forward=self._carry,
-            rate_limiter=self._rate_limiter,
+            caller=self._caller,
+            graph=self.ctx.graph,
+            sink_type=self._sink_type(),
         )
+
+    def _sink_type(self) -> Optional[str]:
+        config = self.ctx.pipeline_config
+        return config.sink.type if config is not None and config.sink else None
 
     def get_report(self) -> VertexAISourceReport:
         return self.report
@@ -530,12 +561,12 @@ class VertexAISource(StatefulIngestionSourceBase):
         if flows:
             self._carry.keep_all_flows(lost, cause=cause)
 
-    def _report_pipeline_links_elsewhere(self, context: str) -> None:
-        if self.config.include_pipelines:
-            self.report.report_pipeline_links_elsewhere(context)
-
     def _handle_project_error(
-        self, project_id: str, exc: Exception, keep_cause: Optional[Exception] = None
+        self,
+        project_id: str,
+        exc: Exception,
+        keep_cause: Optional[Exception] = None,
+        task_runs_not_written: int = 0,
     ) -> None:
         # Discovery returns every project the account can see, with no check
         # that the API is on or that a Vertex AI role is held, so nobody chose
@@ -543,6 +574,8 @@ class VertexAISource(StatefulIngestionSourceBase):
         kind = classify_error(exc)
         listed = bool(self.config.project_ids)
         context = scope_context(Scope(project=project_id), exc)
+        if task_runs_not_written:
+            context += f", task_runs_not_written={task_runs_not_written}"
         self.report.report_lost_read(
             project_id, context, temporary=kind is ErrorKind.TRANSIENT
         )
@@ -566,7 +599,6 @@ class VertexAISource(StatefulIngestionSourceBase):
                 context=context,
                 exc=exc,
             )
-        self._report_pipeline_links_elsewhere(context)
         self._keep_project_entities(Scope(project=project_id), cause=keep_cause or exc)
 
     def _keep_phase1_kind(self, lost: Scope, cause: Optional[BaseException]) -> None:
@@ -609,19 +641,56 @@ class VertexAISource(StatefulIngestionSourceBase):
         self._keep_unscoped_entities(lost, cause=cause, flows=False, experiments=False)
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
-        self._project_to_regions = self._resolve_project_regions()
-        for project_id in self._projects:
-            if not self._project_to_regions.get(project_id):
-                continue
-            self._current_project_id = project_id
-            try:
-                yield from self._gen_workunits_for_project(project_id)
-            except Exception as e:
-                self._handle_project_error(project_id, e)
-                self._ledger.record_lost_reads(project_id)
-        # Flushing runs on this thread and a pass costs every earlier URN, so it
-        # runs once, before the stale-removal diff that follows the stream.
-        self._carry.flush()
+        # The waits are reported even when the run raises or is closed early.
+        try:
+            self._project_to_regions = self._resolve_project_regions()
+            for project_id in self._projects:
+                if not self._project_to_regions.get(project_id):
+                    continue
+                self._current_project_id = project_id
+                try:
+                    yield from self._gen_workunits_for_project(project_id)
+                except Exception as e:
+                    dropped = self.model_usage_tracker.unjoined_runs()
+                    self.model_usage_tracker.end_scope()
+                    self.report.report_model_links_task_runs_dropped(dropped)
+                    self._handle_project_error(
+                        project_id, e, task_runs_not_written=dropped
+                    )
+                    self._ledger.record_lost_reads(project_id)
+            # Flushing runs on this thread and a pass costs every earlier URN, so it
+            # runs once, before the stale-removal diff that follows the stream.
+            self._carry.flush()
+        finally:
+            self._report_quota_waits()
+            self._report_temporary_error_retries()
+            self.pipeline_extractor.report_model_outputs_without_version()
+
+    def _report_quota_waits(self) -> None:
+        waited = sorted(self._quota_budget)
+        if not waited:
+            return
+        self.report.quota_retry_waits = [_quota_context(key) for key in waited]
+        self.report.info(
+            title=QUOTA_WAITS_TITLE,
+            message=QUOTA_WAITS_RATE_LIMIT_ON
+            if self.config.rate_limit
+            else QUOTA_WAITS_RATE_LIMIT_OFF,
+            context=f"call kinds: {', '.join(sorted({key.kind for key in waited}))}",
+        )
+
+    def _count_temporary_error_retries(self, quota: QuotaKey, count: int) -> None:
+        self._retried_kinds.add(quota.kind)
+        self.report.report_temporary_error_retries(_quota_context(quota), count)
+
+    def _report_temporary_error_retries(self) -> None:
+        if not self._retried_kinds:
+            return
+        self.report.info(
+            title=TEMPORARY_RETRIES_TITLE,
+            message=TEMPORARY_RETRIES_MESSAGE,
+            context=f"call kinds: {', '.join(sorted(self._retried_kinds))}",
+        )
 
     def _gen_workunits_for_project(self, project_id: str) -> Iterable[MetadataWorkUnit]:
         """Emit all workunits for a single project across its configured regions.
@@ -645,7 +714,9 @@ class VertexAISource(StatefulIngestionSourceBase):
             )
         else:
             self._ledger.report_lost_reads(
-                project_id, listed=bool(self.config.project_ids)
+                project_id,
+                listed=bool(self.config.project_ids),
+                job_records=self.config.links_pipeline_backed_jobs,
             )
         self._ledger.record_lost_reads(project_id)
 
@@ -698,7 +769,7 @@ class VertexAISource(StatefulIngestionSourceBase):
                         report=self.report,
                         stopped_scopes=self._stopped,
                         scope=self._current_scope,
-                        rate_limiter=self._rate_limiter,
+                        caller=self._caller,
                     )
                 except (GoogleAPICallError, ValueError) as e:
                     ml_scope = Scope(
@@ -713,6 +784,8 @@ class VertexAISource(StatefulIngestionSourceBase):
                     self._stopped.lost(ml_scope, classify_error(e), e)
                     self._metadata_client = None
                     self._ml_metadata_helper = None
+
+            self.model_usage_tracker.start_scope(project_id, region)
 
             # Phase 1: Fetch training jobs, pipelines, and experiments first.
             # These write to model_usage_tracker; models read from it in Phase 2.
@@ -745,15 +818,23 @@ class VertexAISource(StatefulIngestionSourceBase):
             else:
                 for args in phase1_args:
                     yield from self._read_phase1_resource(*args)
+            if self.config.links_pipeline_backed_jobs:
+                # Before the model step, which reads the edges the job records track.
+                yield from self._join_backing_jobs(project_id, region)
+            # The map must not outlive its project and region, joined or not.
+            self.pipeline_extractor.clear_backing_job_parents()
             self._keep_lost_phase1(project_id, region)
 
             # Phase 2: Models must come AFTER Phase 1 (reads model_usage_tracker).
             if self.config.include_models or self.config.include_evaluations:
                 held_back_by = self._ledger.hold_back_error(project_id, region)
                 if held_back_by is not None:
-                    self._lose_model_step(project_id, region, held_back_by)
+                    self._lose_model_step(
+                        project_id, region, held_back_by, held_back=True
+                    )
                 else:
                     yield from self._gen_model_step_workunits(project_id, region)
+            yield from self._join_model_links(project_id, region)
 
             project_wide = self._ledger.project_wide_error(project_id)
             if project_wide is not None:
@@ -789,8 +870,12 @@ class VertexAISource(StatefulIngestionSourceBase):
                 Scope(project=project_id, kind=ResourceReads.MODELS), cause=cause
             )
 
-    def _lose_model_step(self, project_id: str, region: str, exc: Exception) -> None:
-        self._ledger.record_read(project_id, region, ResourceReads.MODELS, error=exc)
+    def _lose_model_step(
+        self, project_id: str, region: str, exc: Exception, held_back: bool = False
+    ) -> None:
+        self._ledger.record_read(
+            project_id, region, ResourceReads.MODELS, error=exc, held_back=held_back
+        )
         self._hold_back_pending_lineage(project_id)
         self._keep_model_step(
             Scope(project=project_id, region=region, kind=ResourceReads.MODELS),
@@ -830,6 +915,34 @@ class VertexAISource(StatefulIngestionSourceBase):
         else:
             self._ledger.record_read(project_id, region, ResourceReads.MODELS)
 
+    def _join_model_links(
+        self, project_id: str, region: str
+    ) -> Iterable[MetadataWorkUnit]:
+        """Writes the held task runs' aspects once the model step has written its
+        versions, and releases the scope's held records on every path."""
+        tracker = self.model_usage_tracker
+        try:
+            yield from auto_workunit(
+                self.pipeline_extractor.gen_held_task_run_aspects(
+                    tracker.scope,
+                    write=not self._ledger.model_step_lost_for_now(project_id, region),
+                    datasets_lost_for_now=self._ledger.datasets_lost_for_now(
+                        project_id, region
+                    ),
+                )
+            )
+        except Exception as e:
+            dropped = tracker.unjoined_runs()
+            self.report.report_model_links_task_runs_dropped(dropped)
+            self.report.warning(
+                title=MODEL_LINKS_NOT_WRITTEN_TITLE,
+                message=MODEL_LINKS_NOT_WRITTEN,
+                context=f"{scope_context(Scope(project=project_id, region=region))}, task_runs_not_written={dropped}",
+                exc=e,
+            )
+        finally:
+            tracker.end_scope()
+
     def _record_model_output(
         self, project_id: str, region: str, workunits: Iterable[MetadataWorkUnit]
     ) -> Iterable[MetadataWorkUnit]:
@@ -850,6 +963,65 @@ class VertexAISource(StatefulIngestionSourceBase):
             self._ledger.record_read(project_id, region, resource_type, error=e)
         else:
             self._ledger.record_read(project_id, region, resource_type)
+
+    def _join_backing_jobs(
+        self, project_id: str, region: str
+    ) -> Iterable[MetadataWorkUnit]:
+        # No exception may escape, as in _read_phase1_resource. A success records no
+        # read: it would clear an error the training job read itself recorded.
+        run_not_read: List[str] = []
+        task_not_found: List[str] = []
+        try:
+            for workunit in auto_workunit(
+                self.training_extractor.gen_backing_job_records(
+                    self.pipeline_extractor.backing_job_parents,
+                    run_not_read=run_not_read,
+                    task_not_found=task_not_found,
+                )
+            ):
+                self._ledger.record_wrote_output(
+                    project_id, region, ResourceReads.TRAINING_JOBS
+                )
+                yield workunit
+        except Exception as e:
+            # Never replace the error the listing recorded: it may be the
+            # project-wide one that stops the other regions.
+            if ResourceReads.TRAINING_JOBS not in self._ledger.lost_phase1_kinds(
+                project_id, region
+            ):
+                self._ledger.record_read(
+                    project_id, region, ResourceReads.TRAINING_JOBS, error=e
+                )
+            else:
+                self.report.warning(
+                    title=BACKING_JOBS_NOT_LINKED_TITLE,
+                    message=BACKING_JOBS_NOT_LINKED,
+                    context=f"project={project_id}, region={region}",
+                    exc=e,
+                )
+        else:
+            # Unless the whole project failed, a lost pipeline list is reported with a
+            # note that jobs of unread runs get no record, so those are left out here.
+            if ResourceReads.PIPELINES in self._ledger.lost_phase1_kinds(
+                project_id, region
+            ):
+                counts = f"task_not_found={len(task_not_found)}"
+                skipped = task_not_found
+            else:
+                counts = (
+                    f"run_not_read={len(run_not_read)}, "
+                    f"task_not_found={len(task_not_found)}"
+                )
+                skipped = task_not_found + run_not_read
+            if skipped:
+                self.report.warning(
+                    title=BACKING_JOBS_SKIPPED_TITLE,
+                    message=BACKING_JOBS_SKIPPED,
+                    context=(
+                        f"project={project_id}, region={region}, {counts}, "
+                        f"sample={skipped[:UNMATCHED_SAMPLE_SIZE]}"
+                    ),
+                )
 
     def _fetch_phase1_resource(self, resource_type: str) -> Iterable[MetadataWorkUnit]:
         """Fetch a single Phase 1 resource type (training jobs, experiments, or pipelines).
@@ -928,7 +1100,13 @@ class VertexAISource(StatefulIngestionSourceBase):
             client_options={"api_endpoint": "aiplatform.googleapis.com"},
             credentials=self._credentials,
         )
-        response = client.list_locations(request={"name": f"projects/{project_id}"})
+        response = call_vertex(
+            client.list_locations,
+            self._caller,
+            kind=DetailCalls.REGION_DISCOVERY,
+            quota=QuotaKey(DetailCalls.REGION_DISCOVERY, project_id, ""),
+            request={"name": f"projects/{project_id}"},
+        )
         locations: List[str] = []
         for loc in response.locations:
             # loc.name like projects/{project}/locations/{region}
@@ -1008,3 +1186,8 @@ class VertexAISource(StatefulIngestionSourceBase):
         if not self._ml_metadata_helper:
             return None
         return self._ml_metadata_helper.get_job_lineage_metadata(job)
+
+    def close(self) -> None:
+        # A run stopped part-way, such as a preview, never reaches the end of its region.
+        self.model_usage_tracker.end_scope()
+        super().close()

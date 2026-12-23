@@ -4,6 +4,7 @@ import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.bindArgument;
 import static com.linkedin.datahub.graphql.resolvers.search.SearchUtils.getSortCriteria;
 import static com.linkedin.datahub.graphql.resolvers.search.SearchUtils.mapInputFlags;
 import static com.linkedin.datahub.graphql.resolvers.search.SearchUtils.resolveView;
+import static com.linkedin.datahub.graphql.resolvers.search.SearchUtils.viewSearchTemplate;
 import static com.linkedin.metadata.utils.elasticsearch.FilterUtils.combineFilters;
 
 import com.linkedin.common.urn.Urn;
@@ -132,15 +133,15 @@ public class SearchDocumentsResolver
                 DocumentSearchFilterUtils.buildCombinedFilter(
                     Collections.emptyList(), userAndGroupUrns, true, canManageDocuments);
 
-            if (input.getViewUrn() != null) {
-              final DataHubViewInfo resolvedView =
-                  resolveView(
-                      context.getOperationContext(),
-                      _viewService,
-                      UrnUtils.getUrn(input.getViewUrn()));
-              if (resolvedView != null) {
-                filter = combineFilters(filter, resolvedView.getDefinition().getFilter());
-              }
+            final DataHubViewInfo resolvedView =
+                input.getViewUrn() != null
+                    ? resolveView(
+                        context.getOperationContext(),
+                        _viewService,
+                        UrnUtils.getUrn(input.getViewUrn()))
+                    : null;
+            if (resolvedView != null) {
+              filter = combineFilters(filter, resolvedView.getDefinition().getFilter());
             }
 
             final List<SortCriterion> sortCriteria = getSortCriteria(input.getSortInput());
@@ -160,38 +161,47 @@ public class SearchDocumentsResolver
                     ? mapInputFlags(context, input.getSearchFlags())
                     : null;
 
-            // A template the caller names may embed the query, which fails typed or, with the
-            // caller's flag, falls back to the same search without that template. The fallback
-            // reads the flag off the context it is given and drops the template from that
+            // A template the caller or its View names may embed the query, which fails typed or,
+            // with the caller's flag, falls back to the same search without that template. The
+            // fallback reads the flag off the context it is given and drops the template from that
             // context's flags, so each attempt hands the service its context's flags; the service
             // runs on the anchored context and applies only the flags it copies.
             final OperationContext anchored =
                 context.getOperationContext().withAnchorFilter(anchorFilter);
+            final Urn viewTemplate = viewSearchTemplate(resolvedView);
+            final OperationContext searching =
+                (searchFlags == null ? anchored : anchored.withSearchFlags(flags -> searchFlags))
+                    .withViewSearchTemplate(viewTemplate);
+            final boolean templateFromView =
+                searching.getSearchContext().isSearchTemplateFromView();
+            final OperationContext serviceContext =
+                templateFromView ? anchored.withViewSearchTemplate(viewTemplate) : anchored;
+            final boolean passFlags = searchFlags != null || templateFromView;
             final Filter searchFilter = filter;
             final FailableFunction<OperationContext, SearchResult, RemoteInvocationException>
                 search =
                     attempt -> {
                       try {
                         return _documentService.searchDocuments(
-                            anchored,
+                            serviceContext,
                             query,
                             searchFilter,
                             sortCriterion,
                             start,
                             count,
                             facets,
-                            searchFlags == null
-                                ? null
-                                : attempt.getSearchContext().getSearchFlags());
+                            passFlags ? attempt.getSearchContext().getSearchFlags() : null);
                       } catch (Exception e) {
                         throw new RuntimeException("Failed to search documents", e);
                       }
                     };
             final SearchResult gmsResult =
                 QueryEmbeddingFailures.searchWithKeywordFallback(
-                    searchFlags == null ? anchored : anchored.withSearchFlags(flags -> searchFlags),
+                    searching,
                     search,
-                    searchFlags != null && searchFlags.hasSearchTemplate() ? search : null);
+                    searching.getSearchContext().getSearchFlags().hasSearchTemplate()
+                        ? search
+                        : null);
 
             final List<Urn> documentUrns =
                 gmsResult.getEntities().stream()

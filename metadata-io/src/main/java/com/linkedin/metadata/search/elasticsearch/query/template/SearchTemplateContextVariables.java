@@ -12,7 +12,8 @@ import javax.annotation.Nullable;
  * SearchTemplateCapabilities#API_VERSION}. {@link #STABLE} is the public context. {@link #INTERNAL}
  * names are still filled so older bodies keep rendering, and {@code synonymPriority} is set only in
  * the write-time sample. {@link #NESTED} names are fields of a list element, not top-level keys.
- * {@link #PATHS} are dotted lookups under a stable object.
+ * {@link #PATHS} are dotted lookups under a stable object. {@code lists} maps each template word
+ * list to its words and {@code listsJson} to the words as an encoded JSON array.
  */
 public final class SearchTemplateContextVariables {
   public static final String QUERY = "query";
@@ -90,6 +91,13 @@ public final class SearchTemplateContextVariables {
    * nested section must use this name, because it replaces the current element.
    */
   public static final String SYNONYM = "synonym";
+
+  /**
+   * Synonyms of the whole query only, as {@link #SYNONYM} elements. {@link #SYNONYMS} also holds
+   * each word's synonyms, which are not synonyms of a longer query, so a clause that must not treat
+   * them as the query's, such as an exact-name term, can read this list.
+   */
+  public static final String EXACT_SYNONYMS = "exactSynonyms";
 
   public static final String MULTI_WORD = "multiWord";
   public static final String NAME_ONLY = "nameOnly";
@@ -203,6 +211,7 @@ public final class SearchTemplateContextVariables {
           STRUCTURED_QUERY,
           FLAGS,
           SYNONYMS,
+          EXACT_SYNONYMS,
           MULTI_WORD,
           NAME_ONLY,
           LONG_QUERY,
@@ -230,7 +239,9 @@ public final class SearchTemplateContextVariables {
           SearchTemplateViewer.URN,
           SearchTemplateViewer.GROUPS,
           SearchTemplateViewer.DOMAINS,
-          SearchTemplateViewer.DOMAIN_LIST);
+          SearchTemplateViewer.DOMAIN_LIST,
+          SearchTemplateWordLists.LISTS,
+          SearchTemplateWordLists.LISTS_JSON);
 
   /**
    * Aliases of a stable name, plus {@code synonymPriority}, which the write-time sample sets and
@@ -251,7 +262,11 @@ public final class SearchTemplateContextVariables {
   public static final Set<String> NESTED =
       names(FIELD, VALUE_JSON, WEIGHT, FACTOR, MISSING, MODIFIER, BOOST, SYNONYM);
 
-  /** Dotted paths a template may branch on. The parent object is a stable top-level name. */
+  /**
+   * Dotted paths a template may branch on. The parent object is a stable top-level name. A list is
+   * read by its own path, {@code lists.<name>} or {@code listsJson.<name>}, so those are not
+   * listed.
+   */
   public static final Set<String> PATHS =
       names(FLAGS_ALPHANUMERIC_SPLIT, FLAGS_EXACT_NAME_LETTER_DIGIT);
 
@@ -264,7 +279,8 @@ public final class SearchTemplateContextVariables {
     return STABLE.contains(name)
         || INTERNAL.contains(name)
         || NESTED.contains(name)
-        || PATHS.contains(name);
+        || PATHS.contains(name)
+        || SearchTemplateWordLists.isListPath(name);
   }
 
   /**

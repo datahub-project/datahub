@@ -1,12 +1,17 @@
+import dataclasses
+import shutil
+import tempfile
 import threading
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import partial
+from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 from unittest.mock import MagicMock, PropertyMock, call, patch
 
 import pytest
+import requests
 from google.api_core.exceptions import (
     Aborted,
     Cancelled,
@@ -33,6 +38,7 @@ from google.auth.exceptions import (
 )
 from google.cloud import aiplatform
 from google.cloud.aiplatform import ExperimentRun, ModelEvaluation
+from google.cloud.aiplatform_v1.types import PipelineTaskDetail
 from google.cloud.location import locations_pb2
 from google.protobuf.struct_pb2 import Value
 from google.rpc.error_details_pb2 import ErrorInfo
@@ -41,6 +47,7 @@ import datahub.emitter.mce_builder as builder
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import ExperimentKey
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.source import StructuredLogEntry
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
@@ -53,7 +60,10 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     LEGACY_RUN_EXECUTIONS,
     LOCATIONS_SKIPPED,
     LOCATIONS_SKIPPED_TITLE,
-    PIPELINE_LINKS_ELSEWHERE,
+    MODEL_LINKS_NOT_WRITTEN_TITLE,
+    MODEL_STEP_HELD_BACK_BY_BUG,
+    MODEL_STEP_SKIPPED_TITLE,
+    PIPELINE_LIST_LOST_JOBS,
     PLATFORM,
     REGION_DISCOVERY_FAILED,
     REGION_UNCHECKED,
@@ -61,10 +71,12 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     REGION_UNCHECKED_TITLE,
     REGION_UNKNOWN,
     REGION_UNKNOWN_TITLE,
+    STORED_MODEL_LINKS_NO_CONNECTION,
     UNEXPECTED_DETAIL_ERROR,
     UNEXPECTED_ERROR,
     UNEXPECTED_ERROR_TITLE,
     UNSCOPED_KEPT,
+    UNSCOPED_KEPT_DATAHUB,
     UNSCOPED_KEPT_DISCOVERED,
     UNSCOPED_KEPT_TITLE,
     UNSCOPED_REMOVED,
@@ -72,16 +84,25 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     DetailCalls,
     ResourceCategory,
     ResourceKinds,
+    ResourceReads,
 )
 from datahub.ingestion.source.vertexai.vertexai_ml_metadata_helper import (
     MLMetadataHelper,
 )
 from datahub.ingestion.source.vertexai.vertexai_models import (
+    ArtifactRefKind,
+    HeldTaskRun,
     MLMetadataConfig,
     ModelGroupKey,
     ModelUsageTracker,
     PipelineContainerKey,
+    PipelineTaskArtifacts,
+    ScopeLinks,
+    StepKind,
     model_version_base,
+)
+from datahub.ingestion.source.vertexai.vertexai_pipeline_extractor import (
+    VertexAIPipelineExtractor,
 )
 from datahub.ingestion.source.vertexai.vertexai_read_ledger import ReadLedger
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
@@ -95,6 +116,7 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
     ErrorKind,
     Scope,
     StoppedScopes,
+    StoredLinksReadError,
     classify_error,
     urn_entity_name,
 )
@@ -115,6 +137,9 @@ from datahub.metadata.urns import DataFlowUrn, DataJobUrn
 from datahub.utilities.urns.urn import guess_entity_type
 from tests.integration.vertexai.mock_vertexai import (
     MOCK_CREATE_TIME,
+    OnePagePager,
+    StoredAspectsGraph,
+    datahub_http_error,
     gen_mock_dataset,
     gen_mock_endpoint,
     gen_mock_experiment,
@@ -124,6 +149,15 @@ from tests.integration.vertexai.mock_vertexai import (
     gen_mock_training_automl_job,
     gen_mock_training_custom_job,
     get_mock_pipeline_job,
+    run_model_links_world,
+    sdk_model_class,
+    serve_listings,
+    vertex_caller,
+)
+from tests.unit.vertexai.test_vertexai_model_links import (
+    OUTCOME_COUNTERS,
+    _edit_misses,
+    _throttled,
 )
 
 ENV = "PROD"
@@ -400,10 +434,6 @@ def _service_disabled() -> PermissionDenied:
         "API disabled",
         error_info=ErrorInfo(reason="SERVICE_DISABLED", metadata={"service": _SERVICE}),
     )
-
-
-def _throttled() -> RetryError:
-    return RetryError("retries exhausted", cause=ServiceUnavailable("busy"))
 
 
 def _iam_denied() -> PermissionDenied:
@@ -885,13 +915,13 @@ def test_region_item_loss_does_not_hold_back_models() -> None:
 
     run = _run_source(
         source,
-        patch(
-            "datahub.ingestion.source.vertexai.vertexai_training_extractor.rate_limited_gapic_list",
+        serve_listings(
+            _TRAINING_MODULE,
             side_effect=gapic_list,
         ),
         patch(
             "datahub.ingestion.source.vertexai.vertexai_training_extractor.Model",
-            side_effect=NotFound("model gone"),
+            new=sdk_model_class(error=NotFound("model gone")),
         ),
     )
 
@@ -1032,6 +1062,27 @@ def test_region_models_written_before_the_model_step_failed_keep_the_project_rea
     assert "Project could not be read" not in [f.title for f in source.report.failures]
 
 
+def test_every_list_lost_to_a_temporary_error_fails_a_listed_project() -> None:
+    source = _region_source()
+    errors: Dict[Tuple[str, str], Exception] = {
+        (region, kind): _throttled()
+        for region in REGIONS
+        for kind in ("training_jobs", "experiments", "pipelines")
+    }
+    stored_links_lost = StoredLinksReadError(
+        requests.exceptions.ConnectionError("DataHub is down"), ErrorKind.TRANSIENT
+    )
+
+    run = _run_regions(
+        source, errors, model_errors={region: stored_links_lost for region in REGIONS}
+    )
+
+    # The lost lists hold the model step back, so DataHub is never read and the
+    # model step's exemption from every_read_failed never applies.
+    assert run.model_step_regions == []
+    assert "Project could not be read" in [f.title for f in source.report.failures]
+
+
 def test_region_every_kind_refused_discovered_project_is_warning() -> None:
     source = _region_source()
     source.config.project_ids = []
@@ -1065,18 +1116,25 @@ def test_region_one_kind_succeeds_project_not_unreadable() -> None:
 def test_region_held_back_model_gets_no_lineage_only_write() -> None:
     source = _region_source()
     held_back = _model_urn("proj-one.model.m1_1")
-    source.model_usage_tracker.track_model_usage(
-        held_back, _job_urn(_flow_urn("f"), "t")
-    )
-    run = _run_regions(
-        source,
-        {(REGIONS[0], "training_jobs"): _throttled()},
-        real_pending_lineage=True,
-    )
+    job = _job_urn(_flow_urn("f"), "t")
+    source.model_usage_tracker.track_model_training_job(held_back, job)
+    stored = MLModelPropertiesClass(name="stored")
+    # The stubbed model step reads nothing from DataHub. Stored without the job,
+    # only the hold-back keeps the update out.
+    with patch.object(
+        source.model_extractor,
+        "_stored_properties",
+        side_effect=lambda urn, _kind: stored if urn == held_back else None,
+    ):
+        run = _run_regions(
+            source,
+            {(REGIONS[0], "training_jobs"): _throttled()},
+            real_pending_lineage=True,
+        )
 
     assert run.model_step_regions == [REGIONS[1]]
     assert held_back not in {wu.get_urn() for wu in run.workunits}
-    assert source.model_usage_tracker.get_model_usage(held_back)
+    assert source.model_usage_tracker.get_model_training_job(held_back) == job
 
 
 def test_region_partly_readable_project_warns_once_per_lost_read() -> None:
@@ -1188,6 +1246,7 @@ def _attach_ml_metadata(source: VertexAISource, client: MagicMock) -> None:
         report=source.report,
         stopped_scopes=source._stopped,
         scope=source._current_scope,
+        caller=source._caller,
     )
 
 
@@ -1205,11 +1264,11 @@ def _read_training(
         return listed
 
     with ExitStack() as stack:
-        stack.enter_context(
-            patch(f"{_TRAINING_MODULE}.rate_limited_gapic_list", side_effect=gapic_list)
-        )
+        stack.enter_context(serve_listings(_TRAINING_MODULE, side_effect=gapic_list))
         if model is not None:
-            stack.enter_context(patch(f"{_TRAINING_MODULE}.Model", side_effect=model))
+            stack.enter_context(
+                patch(f"{_TRAINING_MODULE}.Model", new=sdk_model_class(error=model))
+            )
         return list(source.training_extractor.get_workunits())
 
 
@@ -1344,7 +1403,7 @@ def test_training_list_not_found_is_whole_kind_loss() -> None:
 
     run = _run_source(
         source,
-        patch(f"{_TRAINING_MODULE}.rate_limited_gapic_list", side_effect=gapic_list),
+        serve_listings(_TRAINING_MODULE, side_effect=gapic_list),
     )
 
     # A lasting loss writes the models and fails the listed project.
@@ -1438,7 +1497,7 @@ def _run_training_regions(
         if region in mlmd_errors:
             client.list_executions.side_effect = mlmd_errors[region]
         else:
-            client.list_executions.return_value = []
+            client.list_executions.return_value = OnePagePager([])
         clients[region] = client
         return client
 
@@ -1451,7 +1510,7 @@ def _run_training_regions(
             "datahub.ingestion.source.vertexai.vertexai.MetadataServiceClient",
             side_effect=make_client,
         ),
-        patch(f"{_TRAINING_MODULE}.rate_limited_gapic_list", side_effect=gapic_list),
+        serve_listings(_TRAINING_MODULE, side_effect=gapic_list),
     )
     return run.model_step_regions, clients
 
@@ -1547,6 +1606,7 @@ def _ml_metadata(client: MagicMock, **config: object) -> VertexAISource:
         report=source.report,
         stopped_scopes=source._stopped,
         scope=source._current_scope,
+        caller=source._caller,
     )
     helper.get_job_lineage_metadata(MagicMock(display_name="job"))
     return source
@@ -1561,7 +1621,7 @@ def _lose_executions() -> VertexAISource:
 def _hit_the_execution_cache_cap() -> VertexAISource:
     source = _training_source()
     client = MagicMock()
-    client.list_executions.return_value = [_m1_execution()]
+    client.list_executions.return_value = OnePagePager([_m1_execution()])
     MLMetadataHelper(
         metadata_client=client,
         config=MLMetadataConfig(
@@ -1571,12 +1631,14 @@ def _hit_the_execution_cache_cap() -> VertexAISource:
         report=source.report,
         stopped_scopes=source._stopped,
         scope=source._current_scope,
+        caller=source._caller,
     )._load_execution_cache()
     return source
 
 
 def _break_an_automl_config() -> VertexAISource:
     source = _training_source()
+    source.training_extractor.datasets = {}
     job = MagicMock()
     job.name = "job-1"
     job.to_dict.return_value = {"inputDataConfig": "not-an-object"}
@@ -1872,9 +1934,7 @@ def _model_source(**config: object) -> VertexAISource:
 
 
 def _endpoint_serving(model: Any) -> Any:
-    endpoint = gen_mock_endpoint()
-    _mock(endpoint.list_models).return_value = [MagicMock(model=model.resource_name)]
-    return endpoint
+    return gen_mock_endpoint([model.resource_name])
 
 
 def _read_models(
@@ -1945,38 +2005,6 @@ def test_model_endpoint_list_refused_writes_models_without_deployments() -> None
     )
     contexts = [c for w in source.report.warnings for c in w.context]
     assert len([c for c in contexts if "resource=endpoint_list" in c]) == 1
-
-
-@pytest.mark.parametrize(
-    "error", [_iam_denied(), _throttled()], ids=["refused", "throttled"]
-)
-def test_model_one_endpoint_losing_its_models_costs_only_that_endpoint(
-    error: Exception,
-) -> None:
-    source = _model_source()
-    model = gen_mock_model(1)
-    serving = _endpoint_serving(model)
-    _mock(serving).name = "serving-endpoint"
-    failing = gen_mock_endpoint()
-    _mock(failing.list_models).side_effect = error
-
-    workunits = _read_models(source, [model], endpoints=[serving, failing])
-
-    assert not source.report.failures
-    assert any(
-        "resource=endpoint_list" in c and "item=test-endpoint" in c
-        for c in _warning_contexts(source)
-    )
-    assert any(
-        s.kind == "endpoint_list" for s, _, _ in source._stopped.lost_in("proj-one")
-    )
-    if classify_error(error) is ErrorKind.TRANSIENT:
-        # The models keep their previous deployments for this run.
-        assert not _model_properties(workunits)
-    else:
-        # Only the refusing endpoint is lost; the model keeps the one serving it.
-        (properties,) = _model_properties(workunits).values()
-        assert properties.deployments
 
 
 def test_model_endpoint_list_transient_keeps_models_and_deployments() -> None:
@@ -2064,16 +2092,25 @@ def test_model_kept_version_keeps_its_group_and_blocks_lineage_only_write() -> N
     model.versioning_registry.client.list_model_versions.side_effect = _throttled()
     group_urn = source.urn_builder.make_ml_model_group_urn(model)
     model_urn = _model_urn("proj-one.model.mock_prediction_model_1_1")
-    source.model_usage_tracker.track_model_usage(
-        model_urn, _job_urn(_flow_urn("f"), "t")
+    job = _job_urn(_flow_urn("f"), "t")
+    # Stored without the job: only the kept version keeps the update out.
+    source.model_extractor._graph = StoredAspectsGraph(
+        {
+            model_urn: {
+                MLModelPropertiesClass.ASPECT_NAME: MLModelPropertiesClass(
+                    name="stored"
+                )
+            }
+        }
     )
+    source.model_usage_tracker.track_model_training_job(model_urn, job)
 
     _read_models(source, [model])
     pending = list(source.model_extractor.emit_pending_lineage_updates())
 
     assert group_urn in _kept_urns(source)
     assert pending == []
-    assert source.model_usage_tracker.get_model_usage(model_urn)
+    assert source.model_usage_tracker.get_model_training_job(model_urn) == job
 
 
 _SERVED = _deployment_urn("test-endpoint")
@@ -2177,7 +2214,7 @@ def test_model_list_failure_keeps_that_regions_model_step() -> None:
     assert sorted(run.kept.urns) == sorted(
         [*_MODEL_STEP_URNS, _CONTAINER_URN, _PROJECT_CONTAINER_URN]
     )
-    skipped = [w for w in source.report.warnings if w.title == "Model step skipped"]
+    skipped = [w for w in source.report.warnings if w.title == MODEL_STEP_SKIPPED_TITLE]
     contexts = [c for w in skipped for c in w.context]
     assert len(contexts) == 1
     assert contexts[0].startswith(f"project=proj-one, region={REGIONS[0]}")
@@ -2200,31 +2237,13 @@ def test_model_held_back_step_warning_names_the_phase1_error() -> None:
     quota = RetryError("retries exhausted", cause=ResourceExhausted("quota"))
     _run_regions(source, {(REGIONS[0], "training_jobs"): quota})
 
-    skipped = [w for w in source.report.warnings if w.title == "Model step skipped"]
+    assert not source.report.failures
+    skipped = [w for w in source.report.warnings if w.title == MODEL_STEP_SKIPPED_TITLE]
+    assert all(w.message != MODEL_STEP_HELD_BACK_BY_BUG for w in skipped)
     contexts = [c for w in skipped for c in w.context]
     assert len(contexts) == 1
     assert f"region={REGIONS[0]}" in contexts[0]
     assert "switch=rate_limit" in contexts[0]
-
-
-def test_model_endpoint_not_found_on_one_endpoint_loses_only_that_endpoint() -> None:
-    source = _model_source()
-    models = [gen_mock_model(1), gen_mock_model(2)]
-    serving = _endpoint_serving(models[0])
-    gone = gen_mock_endpoint()
-    _mock(gone).name = "gone-endpoint"
-    _mock(gone.list_models).side_effect = NotFound("endpoint deleted")
-
-    workunits = _read_models(source, models, endpoints=[serving, gone])
-
-    properties = _model_properties(workunits)
-    assert len(properties) == 2
-    assert sorted(len(p.deployments) for p in properties.values()) == [0, 1]
-    carry = source.model_extractor._carry
-    _mock(carry.keep_kind).assert_not_called()
-    _mock(carry.keep_urn).assert_any_call(_deployment_urn("gone-endpoint"))
-    (context,) = _warning_contexts(source)
-    assert "resource=endpoint_list, item=gone-endpoint" in context
 
 
 def test_model_list_not_found_is_a_failed_list() -> None:
@@ -2628,6 +2647,7 @@ def _m1_helper(client: MagicMock, **config: object) -> MLMetadataHelper:
         report=VertexAISourceReport(),
         stopped_scopes=StoppedScopes(),
         scope=lambda: Scope(project="proj-one", region=REGION),
+        caller=vertex_caller(),
     )
 
 
@@ -2640,7 +2660,7 @@ def _m1_execution() -> MagicMock:
 
 def test_m1_ml_metadata_filter_escapes_the_display_name() -> None:
     client = MagicMock()
-    client.list_executions.return_value = [_m1_execution()]
+    client.list_executions.return_value = OnePagePager([_m1_execution()])
     helper = _m1_helper(client, enable_lineage_extraction=False)
     job = MagicMock(display_name='my "job" back\\slash')
 
@@ -2652,7 +2672,7 @@ def test_m1_ml_metadata_filter_escapes_the_display_name() -> None:
 
 def test_m1_lineage_off_reads_no_artifacts() -> None:
     client = MagicMock()
-    client.list_executions.return_value = [_m1_execution()]
+    client.list_executions.return_value = OnePagePager([_m1_execution()])
     helper = _m1_helper(client, enable_lineage_extraction=False)
 
     result = helper.get_job_lineage_metadata(MagicMock(display_name="job"))
@@ -2674,7 +2694,7 @@ def test_m1_ml_metadata_lost_artifacts_cost_only_the_links(error: Exception) -> 
         "learning_rate": Value(string_value="0.001"),
         "accuracy": Value(number_value=0.9),
     }
-    client.list_executions.return_value = [execution]
+    client.list_executions.return_value = OnePagePager([execution])
     client.query_execution_inputs_and_outputs.side_effect = error
     helper = _m1_helper(client)
 
@@ -2692,7 +2712,7 @@ def test_m1_ml_metadata_lost_artifacts_cost_only_the_links(error: Exception) -> 
 
 def test_m1_ml_metadata_artifact_without_a_uri_gives_no_link() -> None:
     client = MagicMock()
-    client.list_executions.return_value = [_m1_execution()]
+    client.list_executions.return_value = OnePagePager([_m1_execution()])
     events, artifacts = [], []
     for name, uri in (("a-1", ""), ("a-2", "gs://bucket/data")):
         event = MagicMock(artifact=name)
@@ -2711,6 +2731,7 @@ def test_m1_ml_metadata_artifact_without_a_uri_gives_no_link() -> None:
         report=VertexAISourceReport(),
         stopped_scopes=StoppedScopes(),
         scope=lambda: Scope("proj-one", REGION),
+        caller=vertex_caller(),
     )
 
     result = helper.get_job_lineage_metadata(MagicMock(display_name="job"))
@@ -2723,7 +2744,7 @@ def test_m1_ml_metadata_artifact_without_a_uri_gives_no_link() -> None:
 
 def test_m1_ml_metadata_throttled_artifacts_keep_the_job() -> None:
     client = MagicMock()
-    client.list_executions.return_value = [_m1_execution()]
+    client.list_executions.return_value = OnePagePager([_m1_execution()])
     client.query_execution_inputs_and_outputs.side_effect = _throttled()
     helper = _m1_helper(client)
 
@@ -2735,7 +2756,7 @@ def test_m1_ml_metadata_throttled_artifacts_keep_the_job() -> None:
 
 def test_m1_ml_metadata_execution_cache_cap_is_a_warning() -> None:
     client = MagicMock()
-    client.list_executions.return_value = [_m1_execution()]
+    client.list_executions.return_value = OnePagePager([_m1_execution()])
     helper = _m1_helper(client, max_execution_search_limit=1)
 
     helper._load_execution_cache()
@@ -2775,6 +2796,7 @@ def test_m1_ml_metadata_client_init_failure_is_a_warning() -> None:
 
 def test_m1_automl_config_parse_failure_is_a_warning_for_the_item() -> None:
     source = _training_source()
+    source.training_extractor.datasets = {}
     job = MagicMock()
     job.name = "job-1"
     job.to_dict.return_value = {"inputDataConfig": "not-an-object"}
@@ -2787,22 +2809,55 @@ def test_m1_automl_config_parse_failure_is_a_warning_for_the_item() -> None:
     assert "item=job-1" in source.report.warnings[0].context[0]
 
 
-def test_m1_automl_job_with_unreadable_config_is_written_without_links() -> None:
+def _named_dataset(name: str) -> MagicMock:
+    dataset = _mock(gen_mock_dataset())
+    dataset.name = name
+    return dataset
+
+
+@pytest.mark.parametrize(
+    "listing, kept_ids, list_warnings",
+    [
+        pytest.param(
+            [_named_dataset(i) for i in ("listed-1", "listed-2", "never-ingested")],
+            ["listed-1", "listed-2"],
+            [],
+            id="list_read",
+        ),
+        pytest.param([], [], [], id="list_empty"),
+        pytest.param(
+            _iam_denied(),
+            ["listed-1", "listed-2", "not-listed"],
+            ["Detail read refused"],
+            id="list_refused",
+        ),
+    ],
+)
+def test_automl_config_parse_error_keeps_listed_datasets(
+    listing: object, kept_ids: List[str], list_warnings: List[str]
+) -> None:
     source = _training_source()
+    dataset_urn = source.urn_builder.make_dataset_urn
+    kept = _real_carry(
+        source, [dataset_urn(i) for i in ("listed-1", "listed-2", "not-listed")]
+    )
     job = gen_mock_training_automl_job()
     _mock(job.to_dict).return_value = {"inputDataConfig": "not-an-object"}
 
-    workunits = _read_training(
-        source,
-        {"AutoMLTabularTrainingJob": [job], "TabularDataset": [gen_mock_dataset()]},
+    urns = _written(
+        _read_training(
+            source, {"AutoMLTabularTrainingJob": [job], "TabularDataset": listing}
+        )
     )
+    source._carry.flush()
 
-    urns = _written(workunits)
+    assert sorted(kept.urns) == [dataset_urn(i) for i in kept_ids]
+    assert not [urn for urn in urns if urn.startswith("urn:li:dataset:")]
+    # The job is still written.
     assert any(urn.startswith("urn:li:dataProcessInstance:") for urn in urns)
-    assert not any(urn.startswith("urn:li:dataset:") for urn in urns)
-    assert not source.model_usage_tracker.relationships
     assert [w.title for w in source.report.warnings] == [
-        "AutoML job config could not be parsed"
+        "AutoML job config could not be parsed",
+        *list_warnings,
     ]
 
 
@@ -2858,7 +2913,11 @@ def _warnings_but_notes(source: VertexAISource) -> List[Any]:
     return [
         w
         for w in source.report.warnings
-        if w.message not in (PIPELINE_LINKS_ELSEWHERE, EVALUATIONS_KEPT_PROJECT_WIDE)
+        if w.message
+        not in (
+            EVALUATIONS_KEPT_PROJECT_WIDE,
+            STORED_MODEL_LINKS_NO_CONNECTION,
+        )
     ]
 
 
@@ -3119,7 +3178,7 @@ def test_experiment_throttled_run_detail_with_output_is_warning_not_failure() ->
     titles = [w.title for w in source.report.warnings]
     assert "Detail read stopped after a temporary failure" in titles
     # Experiment links never reach the written models, so the models are written.
-    assert "Model step skipped" not in titles
+    assert MODEL_STEP_SKIPPED_TITLE not in titles
     assert kept.urns == []
 
 
@@ -3138,7 +3197,7 @@ def test_experiment_run_list_failure_after_output_is_not_a_project_failure(
     assert not source.report.failures
     # Experiment links never reach written models, so the models are written.
     # The run list costs only its experiment, so no container is kept either.
-    assert "Model step skipped" not in {w.title for w in source.report.warnings}
+    assert MODEL_STEP_SKIPPED_TITLE not in {w.title for w in source.report.warnings}
     assert kept.urns == []
     assert any("resource=experiments" in c for c in _warning_contexts(source))
 
@@ -3339,12 +3398,11 @@ def test_pipeline_task_dataset_artifacts_become_its_inputs_and_outputs() -> None
     task.inputs = {"data": MagicMock(artifacts=[MagicMock(uri="gs://bucket/in")])}
     task.outputs = {"table": MagicMock(artifacts=[MagicMock(uri="bq://p.ds.out")])}
 
-    artifacts = source.pipeline_extractor._extract_pipeline_task_artifacts(
-        task, "urn:li:dataProcessInstance:task-1"
-    )
+    artifacts = source.pipeline_extractor._collect_task_run_refs(task, StepKind.LEAF)
 
     (input_urn,) = artifacts.input_dataset_urns
     (output_urn,) = artifacts.output_dataset_urns
+    assert not artifacts.refs
     assert "gcs,bucket/in" in input_urn
     assert "bigquery,p.ds.out" in output_urn
 
@@ -3412,11 +3470,13 @@ def test_pipeline_list_not_found_is_a_failed_list() -> None:
 def test_pipeline_task_artifact_error_warns_once_and_writes_task() -> None:
     source = _pipeline_source()
     job = get_mock_pipeline_job()
-    task_detail = job.task_details[0]
-    task_detail.inputs = MagicMock()
-    task_detail.inputs.values.side_effect = TypeError("bad artifact")
 
-    workunits = _read_pipelines(source, [job])
+    with patch.object(
+        source.pipeline_extractor,
+        "_collect_task_run_refs",
+        side_effect=TypeError("bad artifact"),
+    ):
+        workunits = _read_pipelines(source, [job])
 
     assert any(wu.get_urn() == _MOCK_JOB_URN for wu in workunits)
     assert _aspects(workunits, DataProcessInstanceRelationshipsClass)
@@ -3481,48 +3541,169 @@ def test_pipeline_lookup_not_found_writes_flow_from_list_and_warns() -> None:
     _mock(source._carry.keep_flow).assert_not_called()
 
 
-def _links_elsewhere_contexts(report: VertexAISourceReport) -> List[str]:
-    return [
-        context
-        for entry in report.warnings
-        if entry.message == PIPELINE_LINKS_ELSEWHERE
-        for context in entry.context
+_START_SCOPE = ModelUsageTracker.start_scope
+
+
+def _start_scope_holding_a_run(
+    self: ModelUsageTracker, project_id: str, region: str
+) -> None:
+    _START_SCOPE(self, project_id, region)
+    self.hold_task_run(
+        HeldTaskRun(
+            run_urn=builder.make_data_process_instance_urn("task-run"),
+            pipeline_run_urn=builder.make_data_process_instance_urn("run"),
+            start_millis=None,
+            end_millis=None,
+            input_dataset_urns=(),
+            output_dataset_urns=(),
+            refs=(),
+        )
+    )
+
+
+def test_join_error_warns_and_releases_held_runs() -> None:
+    source = _make_source(project_ids=["proj-one"])
+    tracker = source.model_usage_tracker
+    held_at_join: List[int] = []
+
+    def join_failing_partway(
+        scope: ScopeLinks, write: bool, datasets_lost_for_now: bool
+    ) -> Iterator[MetadataWorkUnit]:
+        held_at_join.append(scope.held.count)
+        yield _wu(_PIPELINE_URN)
+        raise RuntimeError("join broke partway")
+
+    with (
+        patch.object(ModelUsageTracker, "start_scope", _start_scope_holding_a_run),
+        patch.object(
+            source.pipeline_extractor,
+            "gen_held_task_run_aspects",
+            join_failing_partway,
+        ),
+    ):
+        _run_regions(source, {})
+
+    assert held_at_join == [1]
+    (warning,) = [
+        w for w in source.report.warnings if w.title == MODEL_LINKS_NOT_WRITTEN_TITLE
     ]
+    (context,) = warning.context
+    assert context.startswith(f"project=proj-one, region={REGION}")
+    assert "task_runs_not_written=1" in context
+    assert source.report.model_links_task_runs_dropped == 1
+    assert tracker.scope.held.count == 0
 
 
-def test_temporary_pipeline_loss_warns_that_models_elsewhere_may_lose_links() -> None:
-    # Only the pipeline's own region holds its models back, so a model in
-    # another region or project that it uses is written without that link.
-    lookup_source, _ = _read_failed_lookup(_throttled())
-    list_report = VertexAISourceReport()
-    ledger = ReadLedger(report=list_report, stopped=StoppedScopes())
-    ledger.record_read("proj-one", REGION, "pipelines", error=_throttled())
-    ledger.record_read("proj-one", REGION, "training_jobs", error=_throttled())
+def test_held_runs_file_that_cannot_be_removed_fails_no_project(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    source = _make_source()
 
-    ledger.report_lost_reads("proj-one", listed=True)
-    # A whole project lost, discovered or listed, and a project-wide error on the
-    # pipeline list, which holds the region's models back without a stop.
-    whole_loss_reports = []
-    for project_ids in ([], ["proj-one"]):
-        project_source = _make_source(include_pipelines=True)
-        project_source.config.project_ids = project_ids
-        project_source._handle_project_error("proj-one", _service_disabled())
-        whole_loss_reports.append(project_source.report)
-    disabled_report = VertexAISourceReport()
-    disabled_ledger = ReadLedger(report=disabled_report, stopped=StoppedScopes())
-    disabled_ledger.record_read(
-        "proj-one", REGION, "pipelines", error=_service_disabled()
+    with (
+        patch.object(ModelUsageTracker, "start_scope", _start_scope_holding_a_run),
+        patch.object(shutil, "rmtree", side_effect=OSError("cannot remove")) as rmtree,
+    ):
+        workunits, healthy_wu = _run_projects(source, {})
+
+    assert rmtree.called
+    assert workunits.count(healthy_wu) == 2
+    assert not source.report.failures
+
+
+def test_run_stopped_partway_removes_the_held_runs_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path))
+    source = _make_source(project_ids=["proj-one"])
+
+    with (
+        patch.object(ModelUsageTracker, "start_scope", _start_scope_holding_a_run),
+        patch("datahub.ingestion.source.vertexai.vertexai.aiplatform.init"),
+        patch.object(source, "_gen_project_workunits", return_value=iter([])),
+        patch.object(
+            source, "_fetch_phase1_resource", return_value=[_wu(_PIPELINE_URN)]
+        ),
+        # A preview or an interrupt closes the source with its stream unfinished.
+        source,
+    ):
+        workunits = iter(source.get_workunits_internal())
+        next(workunits)
+        tables = source.model_usage_tracker.scope.held._tables
+        assert tables is not None
+        assert tables.db.filename.exists()
+
+    assert not tables.db.filename.exists()
+
+
+_COUNTER_NAMES = (
+    "model_links_producer_task_run",
+    "model_links_producer_pipeline_run",
+    "model_links_user",
+    "model_refs_not_written_this_run",
+    "model_refs_version_list_lost",
+    "model_refs_alias_not_held",
+    "model_refs_alias_newer_than_step",
+    "model_refs_untyped_output_unresolved",
+    "model_refs_typed_output_unresolved",
+    "model_links_experiment_output",
+    "model_refs_experiment_output_unpinned",
+    "external_dataset_refs_not_written_this_run",
+    "model_producer_run_not_read",
+    "model_producer_ambiguous",
+    "model_producer_stored_step_dropped",
+    "pipeline_tasks_model_output_without_version",
+    "vertex_dataset_refs_linked",
+    "vertex_dataset_refs_not_written_this_run",
+    "artifact_refs_not_a_model",
+    "artifact_refs_unparseable",
+    "model_versions_without_producer",
+    "model_links_task_runs_held",
+    "model_links_task_runs_dropped",
+)
+
+
+def test_every_outcome_counter_has_a_description() -> None:
+    fields = {f.name for f in dataclasses.fields(VertexAISourceReport)}
+    description = VertexAISourceReport.__doc__ or ""
+
+    assert set(_COUNTER_NAMES) <= fields
+    assert [name for name in _COUNTER_NAMES if name not in description] == []
+
+
+def test_each_reference_increments_exactly_one_outcome_counter(
+    tmp_path: Path,
+) -> None:
+    kinds = (
+        ArtifactRefKind.MODEL,
+        ArtifactRefKind.VERTEX_DATASET,
+        ArtifactRefKind.NOT_A_MODEL,
+        ArtifactRefKind.UNPARSEABLE,
     )
-    disabled_ledger.report_lost_reads("proj-one", listed=True)
+    original = VertexAIPipelineExtractor._collect_task_run_refs
+    seen: List[ArtifactRefKind] = []
 
-    (lookup,) = _links_elsewhere_contexts(lookup_source.report)
-    assert "resource=pipeline_lookup" in lookup
-    (pipeline_list,) = _links_elsewhere_contexts(list_report)
-    assert "resource=pipelines" in pipeline_list
-    assert all(
-        _links_elsewhere_contexts(report)
-        for report in (*whole_loss_reports, disabled_report)
-    )
+    def record(
+        extractor: VertexAIPipelineExtractor,
+        task_detail: PipelineTaskDetail,
+        step_kind: StepKind,
+    ) -> PipelineTaskArtifacts:
+        result = original(extractor, task_detail, step_kind)
+        seen.extend(held.ref.kind for held in result.refs if held.ref.kind in kinds)
+        return result
+
+    with patch.object(
+        VertexAIPipelineExtractor,
+        "_collect_task_run_refs",
+        autospec=True,
+        side_effect=record,
+    ):
+        report = run_model_links_world(
+            str(tmp_path / "mcps.json"), edit_run=_edit_misses
+        )
+
+    assert set(seen) == set(kinds)
+    assert sum(getattr(report, name) for name in OUTCOME_COUNTERS) == len(seen)
 
 
 @pytest.mark.parametrize(
@@ -3540,11 +3721,30 @@ def test_lost_list_read_title_names_an_unexpected_error(
     ledger = ReadLedger(report=report, stopped=StoppedScopes())
     ledger.record_read("proj-one", REGION, "training_jobs", error=error)
 
-    ledger.report_lost_reads("proj-one", listed=False)
+    ledger.report_lost_reads("proj-one", listed=False, job_records=True)
 
     assert [(w.title, w.message == UNEXPECTED_ERROR) for w in report.warnings] == [
         (title, title == UNEXPECTED_ERROR_TITLE)
     ]
+
+
+@pytest.mark.parametrize(
+    "error", [_iam_denied(), _throttled()], ids=["refused", "temporary"]
+)
+def test_lost_pipeline_list_says_held_jobs_get_no_record(error: Exception) -> None:
+    report = VertexAISourceReport()
+    ledger = ReadLedger(report=report, stopped=StoppedScopes())
+    for kind in (ResourceReads.PIPELINES, ResourceReads.TRAINING_JOBS):
+        ledger.record_read("proj-one", REGION, kind, error=error)
+
+    ledger.report_lost_reads("proj-one", listed=True, job_records=True)
+
+    (entry,) = [
+        e
+        for e in [*report.failures, *report.warnings]
+        if e.message.endswith(PIPELINE_LIST_LOST_JOBS)
+    ]
+    assert [f"resource={ResourceReads.PIPELINES}" in c for c in entry.context] == [True]
 
 
 @pytest.mark.parametrize("lasting_first", [True, False])
@@ -3561,29 +3761,6 @@ def test_ledger_keep_cause_of_an_unreadable_project_ignores_read_order(
     bug = TypeError("bad")
     ledger.record_read("proj-one", REGION, "training_jobs", error=bug)
     assert ledger.keep_cause("proj-one") is bug
-
-
-def test_pipeline_checkpoint_early_stop_reads_listed_update_time() -> None:
-    source = _pipeline_source()
-    newer, older = get_mock_pipeline_job(), get_mock_pipeline_job()
-    _mock(newer).name = "mock_pipeline_job_newer"
-    _mock(older).name = "mock_pipeline_job_older"
-    checkpoint = newer.gca_resource.update_time
-    newer.gca_resource.update_time = checkpoint + timedelta(days=1)
-    for job in (newer, older):
-        type(_mock(job)).update_time = PropertyMock(side_effect=_throttled())
-
-    with patch.object(
-        source.pipeline_extractor.state_handler,
-        "get_last_update_time",
-        return_value=int(checkpoint.timestamp() * 1000),
-    ):
-        workunits = _read_pipelines(source, [newer, older])
-
-    urns = {wu.get_urn() for wu in workunits}
-    assert any(urn.endswith("mock_pipeline_job_newer") for urn in urns)
-    assert not any(urn.endswith("mock_pipeline_job_older") for urn in urns)
-    assert not source.report.warnings
 
 
 def test_retry_budget_other_region_still_asked() -> None:
@@ -3784,13 +3961,14 @@ def test_kept_model_does_not_rescan_tracked_links() -> None:
     ]
     other = _model_urn("proj-one.model.mock_prediction_model_2_1")
     other_versioned = _model_urn("proj-one.model.mock_prediction_model_1_v2_1")
-    for urn in [*kept_urns, other, other_versioned]:
-        tracker.track_model_usage(urn, job)
+    for urn in [*kept_urns[:2], other, other_versioned]:
+        tracker.track_model_training_job(urn, job)
+    tracker.track_model_group_training_job(kept_urns[2], job)
 
     with patch.object(
         ModelUsageTracker, "get_pending_lineage_urns", autospec=True
     ) as scan:
-        source.model_extractor._keep_model(kept)
+        source.model_extractor._keep_model(kept, lost_for_good=False)
 
     scan.assert_not_called()
     assert sorted(tracker.get_pending_lineage_urns()) == sorted(
@@ -4266,7 +4444,7 @@ def test_configured_region_google_does_not_list_fails_every_project(
 
     assert regions == {}
     assert client_cls.return_value.list_locations.call_args_list == [
-        call(request={"name": f"projects/{p}"})
+        call(request={"name": f"projects/{p}"}, retry=None, timeout=60.0)
         for p in ["proj-one", "proj-two"][: len(responses)]
     ]
     assert not [w for w in source.report.warnings if w.title == title]
@@ -4410,3 +4588,149 @@ def test_a_skipped_location_never_reaches_aiplatform_init() -> None:
 
     assert initialised == ["us-central1"]
     assert run.model_step_regions == ["us-central1"]
+
+
+def _skipped_warnings(source: VertexAISource) -> List[StructuredLogEntry]:
+    return [w for w in source.report.warnings if w.title == MODEL_STEP_SKIPPED_TITLE]
+
+
+@pytest.mark.parametrize("listed", [True, False], ids=["listed", "discovered"])
+def test_connector_bug_hold_back_reports_model_step_skipped(listed: bool) -> None:
+    source = _region_source(regions=[REGIONS[0]])
+    if not listed:
+        source.config.project_ids = []
+    source._stopped.lost(
+        Scope("proj-one", REGIONS[0], DetailCalls.PIPELINE_LOOKUP),
+        ErrorKind.ITEM_LASTING,
+        RuntimeError("bug"),
+    )
+
+    run = _run_regions(source, {}, previous=_EVERY_URN)
+
+    assert run.model_step_regions == []
+    assert not source.report.failures
+    (skipped,) = _skipped_warnings(source)
+    assert skipped.title == "Model step skipped"
+    assert skipped.message == MODEL_STEP_HELD_BACK_BY_BUG
+    assert "switch=" not in skipped.context[0]
+    (summary,) = [
+        e for e in source.report.lost_reads["proj-one"] if "resource=models" in e
+    ]
+    assert "switch=" not in summary
+    # The carry keeps the region's models.
+    assert set(_MODEL_STEP_URNS) <= set(run.kept.urns)
+
+
+def test_connector_bug_in_pipeline_list_fails_only_through_the_list_entry() -> None:
+    source = _region_source(regions=[REGIONS[0]])
+
+    run = _run_regions(
+        source,
+        {(REGIONS[0], "pipelines"): RuntimeError("bug")},
+        previous=_EVERY_URN,
+    )
+
+    (failure,) = source.report.failures
+    assert "resource=pipelines" in failure.context[0]
+    (skipped,) = _skipped_warnings(source)
+    assert skipped.message == MODEL_STEP_HELD_BACK_BY_BUG
+    assert set(_MODEL_STEP_URNS) <= set(run.kept.urns)
+
+
+def test_model_step_own_connector_bug_still_fails_listed_project() -> None:
+    source = _region_source(regions=[REGIONS[0]])
+
+    _run_regions(source, {}, model_errors={REGIONS[0]: RuntimeError("bug")})
+
+    (failure,) = source.report.failures
+    assert failure.title == UNEXPECTED_ERROR_TITLE
+    assert "resource=models" in failure.context[0]
+    assert "switch=include_models" in failure.context[0]
+    assert not _skipped_warnings(source)
+
+
+def test_google_hold_back_reporting_unchanged() -> None:
+    project_wide = _region_source(regions=[REGIONS[0]])
+    _run_regions(project_wide, {(REGIONS[0], "training_jobs"): _service_disabled()})
+
+    assert not _skipped_warnings(project_wide)
+    (entry,) = [c for c in _failure_contexts(project_wide) if "resource=models" in c]
+    assert "switch=include_models" in entry
+
+
+def _datahub_model_step_source() -> VertexAISource:
+    """A project whose only read is the model step."""
+    return _region_source(
+        regions=[REGION],
+        include_training_jobs=False,
+        include_pipelines=False,
+        include_experiments=False,
+    )
+
+
+def test_a_temporary_datahub_error_in_the_only_read_does_not_fail_the_project() -> None:
+    source = _datahub_model_step_source()
+    error = StoredLinksReadError(
+        requests.exceptions.ConnectionError("down"), ErrorKind.TRANSIENT
+    )
+
+    _run_regions(source, {}, model_errors={REGION: error})
+
+    titles = [e.title for e in (*source.report.warnings, *source.report.failures)]
+    assert "Model step skipped" in titles
+    assert UNEXPECTED_ERROR_TITLE not in titles
+    assert not source.report.failures
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_message"),
+    [
+        pytest.param(
+            StoredLinksReadError(
+                requests.exceptions.ConnectionError("down"), ErrorKind.TRANSIENT
+            ),
+            UNSCOPED_KEPT_DATAHUB,
+            id="connection",
+        ),
+        pytest.param(
+            StoredLinksReadError(datahub_http_error(401), ErrorKind.REFUSED),
+            UNSCOPED_KEPT_DATAHUB,
+            id="http_401",
+        ),
+        pytest.param(RuntimeError("bug"), UNEXPECTED_ERROR, id="connector_bug"),
+    ],
+)
+def test_only_a_connector_error_gets_the_unexpected_error_text_on_every_site(
+    error: Exception, expected_message: str
+) -> None:
+    """The ledger's report and the carry-forward's flush are real here: the
+    model step raises the error, as a failed DataHub read does."""
+    source = _datahub_model_step_source()
+
+    run = _run_regions(source, {}, model_errors={REGION: error}, previous=_M1_PREVIOUS)
+
+    assert _M1_CONTAINER in run.kept.urns
+    assert _unscoped_warnings(source) == [(UNSCOPED_KEPT_TITLE, expected_message)]
+    entries = [*source.report.warnings, *source.report.failures]
+    is_bug = isinstance(error, RuntimeError)
+    assert (UNEXPECTED_ERROR_TITLE in [e.title for e in entries]) is is_bug
+    assert (UNEXPECTED_ERROR in [e.message for e in entries]) is is_bug
+
+
+def test_a_kept_read_lost_to_datahub_in_a_discovered_project_points_at_the_token() -> (
+    None
+):
+    source = _datahub_model_step_source()
+    source.config.project_ids = []
+
+    run = _run_regions(
+        source,
+        {},
+        model_errors={
+            REGION: StoredLinksReadError(datahub_http_error(401), ErrorKind.REFUSED)
+        },
+        previous=_M1_PREVIOUS,
+    )
+
+    assert _M1_CONTAINER in run.kept.urns
+    assert _unscoped_warnings(source) == [(UNSCOPED_KEPT_TITLE, UNSCOPED_KEPT_DATAHUB)]

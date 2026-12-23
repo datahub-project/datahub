@@ -10,11 +10,14 @@ from typing import Any, Iterable, Iterator, List, Optional, Tuple, Type, Union
 import ijson
 from pydantic import field_validator
 from pydantic.fields import Field
+from typing_extensions import deprecated
 
 from datahub.configuration.common import ConfigEnum
 from datahub.configuration.validate_field_deprecation import pydantic_field_deprecated
 from datahub.configuration.validate_field_rename import pydantic_renamed_field
-from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.aspect import JSON_CONTENT_TYPE, JSON_PATCH_CONTENT_TYPE
+from datahub.emitter.mcp import MetadataChangeProposalWrapper, mcps_from_mce
+from datahub.errors import DataHubDeprecationWarning
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
     SourceCapability,
@@ -54,9 +57,24 @@ from datahub.metadata.com.linkedin.pegasus2avro.mxe import (
     MetadataChangeEvent,
     MetadataChangeProposal,
 )
-from datahub.metadata.schema_classes import UsageAggregationClass
+from datahub.metadata.schema_classes import ChangeTypeClass, UsageAggregationClass
+from datahub.utilities.deprecation import (
+    called_from_datahub,
+    deprecation_message,
+    log_deprecation_once,
+    warn_deprecated_once,
+)
 
 logger = logging.getLogger(__name__)
+
+_ITERATE_GENERIC_FILE_MCE_DEPRECATION_MESSAGE = (
+    "Reading MetadataChangeEvents with GenericFileSource.iterate_generic_file is deprecated "
+    "and will be removed no earlier than June 2027. Use a file of MCPs instead."
+)
+_READ_MCE_FILE_DEPRECATION_MESSAGE = (
+    "Reading MetadataChangeEvents with read_metadata_file is deprecated and will be removed "
+    "no earlier than June 2027. Use a file of MCPs instead."
+)
 
 
 class FileReadMode(ConfigEnum):
@@ -86,7 +104,17 @@ class FileSourceConfig(StatefulIngestionConfigBase):
     read_mode: FileReadMode = FileReadMode.AUTO
     aspect: Optional[str] = Field(
         default=None,
-        description="Set to an aspect to only read this aspect for ingestion.",
+        description="Set to an aspect to only read this aspect for ingestion. Also applies to the aspects of MetadataChangeEvents in the file.",
+    )
+    parse_aspects: bool = Field(
+        default=True,
+        description=(
+            "Parse each MCP's aspect into the SDK's aspect classes. When disabled, "
+            "aspects are sent exactly as written in the file, including fields "
+            "and aspects this SDK version does not define; the server validates "
+            "them. MCE (proposedSnapshot) records are always parsed and converted to "
+            "MCPs, with a deprecation warning."
+        ),
     )
     count_all_before_starting: bool = Field(
         default=True,
@@ -199,6 +227,7 @@ class GenericFileSource(StatefulIngestionSourceBase, TestableSource):
     This plugin pulls metadata from a previously generated file.
     The [metadata file sink](../../../../metadata-ingestion/sink_docs/metadata-file.md) can produce such files, and a number of
     samples are included in the [examples/mce_files](../../../../metadata-ingestion/examples/mce_files) directory.
+    MetadataChangeEvents in the file are deprecated; they are read as one MCP per aspect.
     """
 
     def __init__(self, ctx: PipelineContext, config: FileSourceConfig):
@@ -237,6 +266,7 @@ class GenericFileSource(StatefulIngestionSourceBase, TestableSource):
         self,
     ) -> Iterable[MetadataWorkUnit]:
         for f in self.get_filenames():
+            warned_mce = False
             for i, obj in self.iterate_generic_file(f):
                 id = f"{f.path}:{i}"
                 if isinstance(
@@ -254,7 +284,38 @@ class GenericFileSource(StatefulIngestionSourceBase, TestableSource):
                     else:
                         yield MetadataWorkUnit(id, mcp_raw=obj)
                 else:
-                    yield MetadataWorkUnit(id, mce=obj)
+                    if not warned_mce:
+                        warned_mce = True
+                        self.report.warning(
+                            title="MetadataChangeEvents are deprecated",
+                            message="The file contains MetadataChangeEvents. They are converted to MCPs; "
+                            "reading MetadataChangeEvents will be removed no earlier than June 2027. "
+                            "Rewrite the file as MCPs.",
+                            context=f.path,
+                        )
+                    if not obj.proposedSnapshot.aspects:
+                        self.report.warning(
+                            title="Skipped empty MetadataChangeEvent",
+                            message="Skipped a MetadataChangeEvent with no aspects",
+                            context=f"{id} {obj.proposedSnapshot.urn}",
+                        )
+                        continue
+                    try:
+                        mcps = list(mcps_from_mce(obj))
+                    except Exception as e:
+                        self.report.failure(
+                            title="Failed to convert MetadataChangeEvent",
+                            message="Failed to convert MetadataChangeEvent to MCPs",
+                            context=id,
+                            exc=e,
+                        )
+                        continue
+                    for mcp in mcps:
+                        if (
+                            self.config.aspect is None
+                            or mcp.aspectName == self.config.aspect
+                        ):
+                            yield MetadataWorkUnit(f"{id}-{mcp.aspectName}", mcp=mcp)
             self.report.total_num_files += 1
             self.report.append_total_bytes_on_disk(f.size)
 
@@ -325,8 +386,15 @@ class GenericFileSource(StatefulIngestionSourceBase, TestableSource):
         else:
             yield contents
 
+    @deprecated(
+        (
+            "GenericFileSource.iterate_mce_file is deprecated and will be removed no earlier than "
+            "June 2027. Use read_metadata_file on a file of MCPs instead."
+        ),
+        category=DataHubDeprecationWarning,
+    )
     def iterate_mce_file(self, path: str) -> Iterator[MetadataChangeEvent]:
-        # TODO: Remove this method, as it appears to be unused.
+        log_deprecation_once(deprecation_message(GenericFileSource.iterate_mce_file))
         schema = get_path_schema(path)
         fs_class = fs_registry.get(schema)
         fs = fs_class.create()
@@ -347,22 +415,33 @@ class GenericFileSource(StatefulIngestionSourceBase, TestableSource):
             ],
         ]
     ]:
+        warned = False
         for i, obj in enumerate(self._iterate_file(file_status)):
             try:
                 deserialize_start_time = datetime.datetime.now()
-                item = _from_obj_for_file(obj)
-                if item is not None:
-                    deserialize_duration = (
-                        datetime.datetime.now() - deserialize_start_time
-                    )
-                    self.report.add_deserialize_time(deserialize_duration)
-                    yield i, item
+                item = from_obj_for_file(obj, parse_aspects=self.config.parse_aspects)
+                if item is None:
+                    continue
+                self.report.add_deserialize_time(
+                    datetime.datetime.now() - deserialize_start_time
+                )
             except Exception as e:
                 self.report.failure(
                     message="Failed to deserialize metadata",
                     context=f"{file_status.path}-{i}",
                     exc=e,
                 )
+                continue
+            # Checked at each yield, so the caller is the frame iterating this generator;
+            # get_workunits_internal reports MCEs itself.
+            if (
+                not warned
+                and isinstance(item, MetadataChangeEvent)
+                and not called_from_datahub()
+            ):
+                warned = True
+                warn_deprecated_once(_ITERATE_GENERIC_FILE_MCE_DEPRECATION_MESSAGE)
+            yield i, item
 
     @staticmethod
     def test_connection(config_dict: dict) -> TestConnectionReport:
@@ -402,8 +481,9 @@ class GenericFileSource(StatefulIngestionSourceBase, TestableSource):
             stream.close()
 
 
-def _from_obj_for_file(
+def from_obj_for_file(
     obj: dict,
+    parse_aspects: bool = True,
 ) -> Union[
     MetadataChangeEvent,
     MetadataChangeProposal,
@@ -419,6 +499,8 @@ def _from_obj_for_file(
 
     if "proposedSnapshot" in obj:
         item = MetadataChangeEvent.from_obj(obj)
+    elif "aspect" in obj and not parse_aspects:
+        item = _raw_mcp_from_obj(obj)
     elif "aspect" in obj:
         item = MetadataChangeProposalWrapper.from_obj(obj)
     elif "bucket" in obj:
@@ -436,6 +518,26 @@ def _from_obj_for_file(
         return item
 
 
+def _raw_mcp_from_obj(obj: dict) -> MetadataChangeProposal:
+    """An MCP whose aspect stays the JSON the file holds, with no typed round trip."""
+    aspect = obj.get("aspect")
+    if isinstance(aspect, dict) and "json" in aspect:
+        # The emitter sends a PATCH only with the JSON Patch content type.
+        content_type = (
+            JSON_PATCH_CONTENT_TYPE
+            if obj.get("changeType") == ChangeTypeClass.PATCH
+            else JSON_CONTENT_TYPE
+        )
+        obj = {
+            **obj,
+            "aspect": {
+                "contentType": content_type,
+                "value": json.dumps(aspect["json"]),
+            },
+        }
+    return MetadataChangeProposal.from_obj(obj)
+
+
 def read_metadata_file(
     file: pathlib.Path,
 ) -> Iterable[
@@ -446,8 +548,25 @@ def read_metadata_file(
     ]
 ]:
     # This simplified version of the FileSource can be used for testing purposes.
+    # Decided here, not in the generator: a generator only sees the frame that iterates it.
+    return _read_metadata_file(file, warn_on_mce=not called_from_datahub())
+
+
+def _read_metadata_file(
+    file: pathlib.Path, warn_on_mce: bool
+) -> Iterator[
+    Union[
+        MetadataChangeEvent,
+        MetadataChangeProposal,
+        MetadataChangeProposalWrapper,
+    ]
+]:
     with file.open("r") as f:
         for obj in json.load(f):
-            item = _from_obj_for_file(obj)
-            if item:
-                yield item
+            item = from_obj_for_file(obj)
+            if not item:
+                continue
+            if warn_on_mce and isinstance(item, MetadataChangeEvent):
+                warn_on_mce = False
+                warn_deprecated_once(_READ_MCE_FILE_DEPRECATION_MESSAGE)
+            yield item

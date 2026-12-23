@@ -1,9 +1,12 @@
 package com.linkedin.metadata.graph.cache.store;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.hazelcast.core.EntryEvent;
 import com.hazelcast.core.HazelcastInstance;
 import com.hazelcast.map.IMap;
 import com.hazelcast.map.listener.EntryAddedListener;
+import com.hazelcast.map.listener.EntryEvictedListener;
+import com.hazelcast.map.listener.EntryExpiredListener;
 import com.hazelcast.map.listener.EntryRemovedListener;
 import com.hazelcast.map.listener.EntryUpdatedListener;
 import com.linkedin.metadata.config.entitygraph.EntityGraphCacheProperties;
@@ -13,6 +16,7 @@ import com.linkedin.metadata.graph.cache.FullWalkEdge;
 import com.linkedin.metadata.graph.cache.FullWalkPublishResult;
 import com.linkedin.metadata.graph.cache.FullWalkWriteBack;
 import com.linkedin.metadata.graph.cache.GraphSnapshotSource;
+import com.linkedin.metadata.graph.cache.TraversalDirection;
 import com.linkedin.metadata.graph.cache.config.EntityGraphModel.EntityGraphDefinition;
 import com.linkedin.metadata.graph.cache.config.EntityGraphModel.GraphBounds;
 import com.linkedin.metadata.graph.cache.config.EntityGraphRegistry;
@@ -28,7 +32,9 @@ import com.linkedin.metadata.graph.cache.snapshot.TraversalCoverage;
 import com.linkedin.metadata.graph.cache.snapshot.TraversalCoverage.DirectionCoverage;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -62,13 +68,15 @@ public class EntityGraphDistributedStore {
   private final IMap<String, Long> invalidationGenerations;
   private final IMap<String, long[]> visibilityWatermarks;
   private final Map<String, CachedWatermarks> watermarkCache = new ConcurrentHashMap<>();
-  private final PartialSeedIndex partialSeedIndex = new PartialSeedIndex();
+  @VisibleForTesting final PartialSeedIndex partialSeedIndex = new PartialSeedIndex();
+  private final Consumer<String> onSnapshotUpdated;
 
   public EntityGraphDistributedStore(
       @Nonnull HazelcastInstance hazelcastInstance,
       @Nonnull EntityGraphRegistry registry,
       @Nonnull Consumer<String> onSnapshotUpdated) {
     this.registry = registry;
+    this.onSnapshotUpdated = onSnapshotUpdated;
     if (registry.hasFullScopeGraphs()) {
       this.fullSnapshots = hazelcastInstance.getMap(EntityGraphCacheProperties.FULL_SNAPSHOTS_MAP);
       registerSnapshotListeners(fullSnapshots, onSnapshotUpdated);
@@ -102,7 +110,9 @@ public class EntityGraphDistributedStore {
   private static final class SnapshotChangeListener
       implements EntryAddedListener<String, EntityGraphSnapshot>,
           EntryUpdatedListener<String, EntityGraphSnapshot>,
-          EntryRemovedListener<String, EntityGraphSnapshot> {
+          EntryRemovedListener<String, EntityGraphSnapshot>,
+          EntryEvictedListener<String, EntityGraphSnapshot>,
+          EntryExpiredListener<String, EntityGraphSnapshot> {
 
     private final Consumer<String> onSnapshotUpdated;
 
@@ -124,10 +134,40 @@ public class EntityGraphDistributedStore {
     public void entryRemoved(@Nonnull EntryEvent<String, EntityGraphSnapshot> event) {
       onSnapshotUpdated.accept(event.getKey());
     }
+
+    // Partial maps evict at their per-node cap and may expire by TTL; without these the seed index
+    // keeps pointing at snapshots that are gone.
+    @Override
+    public void entryEvicted(@Nonnull EntryEvent<String, EntityGraphSnapshot> event) {
+      onSnapshotUpdated.accept(event.getKey());
+    }
+
+    @Override
+    public void entryExpired(@Nonnull EntryEvent<String, EntityGraphSnapshot> event) {
+      onSnapshotUpdated.accept(event.getKey());
+    }
   }
 
+  /**
+   * Makes the seed index match the map's current copy of {@code cacheKey}. Each step is followed by
+   * a re-read, and the loop repeats until the copy just applied is still current. A publish that
+   * lands between the read and the index or removal is therefore indexed here instead of being
+   * rolled back or dropped. Every writer refreshes after its write, so the last refresh sees the
+   * latest copy.
+   */
   public void refreshPartialSeedIndex(@Nonnull String cacheKey) {
     EntityGraphSnapshot snapshot = getSnapshot(cacheKey);
+    while (true) {
+      applyToSeedIndex(cacheKey, snapshot);
+      EntityGraphSnapshot current = getSnapshot(cacheKey);
+      if (sameVersion(snapshot, current)) {
+        return;
+      }
+      snapshot = current;
+    }
+  }
+
+  private void applyToSeedIndex(@Nonnull String cacheKey, @Nullable EntityGraphSnapshot snapshot) {
     if (snapshot == null
         || snapshot.getEdges() == null
         || snapshot.getEdges().isEmpty()
@@ -139,6 +179,16 @@ public class EntityGraphDistributedStore {
     if (definition != null && definition.getScope().getMode() == ScopeMode.PARTIAL) {
       partialSeedIndex.indexSnapshot(snapshot);
     }
+  }
+
+  private static boolean sameVersion(
+      @Nullable EntityGraphSnapshot a, @Nullable EntityGraphSnapshot b) {
+    if (a == null || b == null) {
+      return a == b;
+    }
+    return a.getGeneration() == b.getGeneration()
+        && a.getBuiltAtMillis() == b.getBuiltAtMillis()
+        && Objects.equals(a.getTopologyFingerprint(), b.getTopologyFingerprint());
   }
 
   @Nullable
@@ -445,7 +495,7 @@ public class EntityGraphDistributedStore {
                     : existing);
   }
 
-  private static boolean isServable(@Nonnull EntityGraphSnapshot snapshot) {
+  public static boolean isServable(@Nonnull EntityGraphSnapshot snapshot) {
     if (TOMBSTONE_FINGERPRINT.equals(snapshot.getTopologyFingerprint())) {
       return false;
     }
@@ -575,15 +625,27 @@ public class EntityGraphDistributedStore {
     if (definition.getBuildSource() != writeBack.getSource()) {
       return FullWalkPublishResult.REJECTED_SOURCE;
     }
-    List<DirectedEdge> walkedEdges = toDirectedEdges(writeBack.getEdges());
-    Set<String> resolvedKeys = new LinkedHashSet<>();
-    for (String vertex : closureVertices(writeBack.getSeeds(), walkedEdges)) {
-      findCacheKeyForSeeds(writeBack.getGraphId(), writeBack.getSource(), Set.of(vertex))
-          .ifPresent(resolvedKeys::add);
+    // Without a start time the walk may have read the index before a write that has since become
+    // searchable. A walk is bounded by invalidation.maxWalkSeconds (the rebuild lease when unset),
+    // so only writes that became searchable within that window can be missed. A write still
+    // pending is handled by the build time alone: the walk finishes before it and is superseded
+    // when it lands.
+    if (writeBack.getWalkStartedAtMillis() <= 0
+        && definition.usesInvalidationVisibility()
+        && visibilityRecentlyPassed(definition.getGraphId(), maxWalkMillis(definition))) {
+      return FullWalkPublishResult.REJECTED_START_UNKNOWN;
     }
-    if (resolvedKeys.size() > 1) {
+    // Checked again inside compute below; rejecting here first skips the key resolution.
+    if (getInvalidationGeneration(writeBack.getGraphId())
+        != writeBack.getInvalidationGenerationAtStart()) {
+      return FullWalkPublishResult.REJECTED_GENERATION;
+    }
+    List<DirectedEdge> walkedEdges = toDirectedEdges(writeBack.getEdges());
+    WalkKeys walkKeys = resolveWalkKeys(writeBack, walkedEdges);
+    if (walkKeys.splitSeeds()) {
       return FullWalkPublishResult.REJECTED_SPLIT_COMPONENTS;
     }
+    final Set<String> resolvedKeys = walkKeys.keys();
     boolean create = resolvedKeys.isEmpty();
     if (create && walkedEdges.isEmpty()) {
       return FullWalkPublishResult.REJECTED_EMPTY_CREATE;
@@ -608,17 +670,12 @@ public class EntityGraphDistributedStore {
     int maxVertices = definition.getBounds().getMaxVertices();
     int maxEdges = definition.getBounds().getMaxEdges().orElse(Integer.MAX_VALUE);
     int configuredMaxDepth = definition.getScope().getMaxDepth();
-    // Without a start time the walk may have read the index before a write that has since become
-    // searchable. A walk is bounded by invalidation.maxWalkSeconds (the rebuild lease when unset),
-    // so only writes that became searchable within that window can be missed. A write still
-    // pending is handled by the build time alone: the walk finishes before it and is superseded
-    // when it lands.
-    if (writeBack.getWalkStartedAtMillis() <= 0
-        && definition.usesInvalidationVisibility()
-        && visibilityRecentlyPassed(definition.getGraphId(), maxWalkMillis(definition))) {
-      return FullWalkPublishResult.REJECTED_START_UNKNOWN;
-    }
+    long[] watermarks =
+        definition.usesInvalidationVisibility()
+            ? getVisibilityWatermarks(definition.getGraphId())
+            : null;
     FullWalkPublishResult[] outcome = {FullWalkPublishResult.PUBLISHED};
+    boolean[] evictedStale = {false};
     snapshotsForKey(cacheKey)
         .compute(
             cacheKey,
@@ -638,6 +695,12 @@ public class EntityGraphDistributedStore {
                 outcome[0] = FullWalkPublishResult.REJECTED_OUTDATED;
                 return existing;
               }
+              boolean staleExisting =
+                  existing != null
+                      && (!isServable(existing)
+                          || SnapshotFreshnessEvaluator.isStale(existing, definition)
+                          || (watermarks != null
+                              && SnapshotFreshnessEvaluator.isSuperseded(existing, watermarks)));
               long generation = existing == null ? 1L : existing.getGeneration() + 1L;
               String buildSource =
                   existing != null && existing.getBuildSource() != null
@@ -645,7 +708,7 @@ public class EntityGraphDistributedStore {
                       : writeBack.getSource().name().toLowerCase(java.util.Locale.ROOT);
               FullWalkEdit edit =
                   EntityGraphSnapshotEditor.applyFullWalk(
-                      existing,
+                      staleExisting ? null : existing,
                       writeBack.getGraphId(),
                       key,
                       buildSource,
@@ -657,6 +720,10 @@ public class EntityGraphDistributedStore {
                       configuredMaxDepth);
               if (!edit.isContainsAllSeeds() || edit.getSnapshot() == null) {
                 outcome[0] = FullWalkPublishResult.REJECTED_EMPTY_CREATE;
+                if (staleExisting) {
+                  evictedStale[0] = true;
+                  return null;
+                }
                 return existing;
               }
               EntityGraphSnapshot updated = edit.getSnapshot();
@@ -674,12 +741,26 @@ public class EntityGraphDistributedStore {
     if (outcome[0] == FullWalkPublishResult.PUBLISHED) {
       status.remove(cacheKey);
       refreshPartialSeedIndex(cacheKey);
+    } else if (evictedStale[0]) {
+      status.remove(cacheKey);
+      clearRebuildSuppression(cacheKey);
+      refreshPartialSeedIndex(cacheKey);
+      onSnapshotUpdated.accept(cacheKey);
     }
     return outcome[0];
   }
 
+  /** A snapshot that holds a lookup's seeds, with the view that shows it. */
+  private record SeedHolder(String cacheKey, EntityGraphSnapshot snapshot, EntityGraphView view) {}
+
+  /**
+   * Keys a full walk publishes into; {@code splitSeeds} when its seeds sit in different snapshots.
+   */
+  private record WalkKeys(Set<String> keys, boolean splitSeeds) {}
+
+  /** Seeds first, then the walked vertices, so seeds resolve before any other vertex. */
   @Nonnull
-  private static Set<String> closureVertices(
+  private static Set<String> canonicalVertices(
       @Nonnull Set<String> seeds, @Nonnull List<DirectedEdge> walkedEdges) {
     Set<String> vertices = new LinkedHashSet<>();
     for (String seed : seeds) {
@@ -751,29 +832,40 @@ public class EntityGraphDistributedStore {
     return new EntityGraphView(snapshot.getEdges());
   }
 
-  @Nonnull
-  public Optional<String> findCacheKeyForSeeds(
-      @Nonnull String graphId, @Nonnull GraphSnapshotSource source, @Nonnull Set<String> seeds) {
-    return findCacheKeyForSeeds(graphId, source, seeds, null);
-  }
-
   /**
-   * When {@code localViewLookup} returns a view for a snapshot, reuses the in-memory graph view
-   * instead of deserializing edges into a new {@link EntityGraphView}.
+   * Cache key of the snapshot that serves {@code seeds} for {@code direction}, or empty when none
+   * holds them all in one component.
    */
   @Nonnull
   public Optional<String> findCacheKeyForSeeds(
       @Nonnull String graphId,
       @Nonnull GraphSnapshotSource source,
       @Nonnull Set<String> seeds,
+      @Nonnull TraversalDirection direction) {
+    return findCacheKeyForSeeds(graphId, source, seeds, direction, null);
+  }
+
+  /**
+   * Among the snapshots holding {@code seeds} in one component, picks the one {@link
+   * #preferredHolder} ranks first for {@code direction}. When {@code localViewLookup} returns a
+   * view for a snapshot, reuses the in-memory graph view instead of deserializing edges into a new
+   * {@link EntityGraphView}.
+   */
+  @Nonnull
+  public Optional<String> findCacheKeyForSeeds(
+      @Nonnull String graphId,
+      @Nonnull GraphSnapshotSource source,
+      @Nonnull Set<String> seeds,
+      @Nonnull TraversalDirection direction,
       @Nullable Function<EntityGraphSnapshot, Optional<EntityGraphView>> localViewLookup) {
-    Set<String> candidateKeys = partialSeedIndex.candidateKeysForSeeds(graphId, source, seeds);
-    if (!candidateKeys.isEmpty()) {
-      Optional<String> indexed = findCacheKeyAmongCandidates(candidateKeys, seeds, localViewLookup);
-      if (indexed.isPresent()) {
-        return indexed;
-      }
+    List<SeedHolder> indexed =
+        holdersAmong(
+            partialSeedIndex.candidateKeysForSeeds(graphId, source, seeds), seeds, localViewLookup);
+    Optional<SeedHolder> preferred = preferredHolder(indexed, seeds, direction);
+    if (preferred.isPresent()) {
+      return preferred.map(SeedHolder::cacheKey);
     }
+    List<SeedHolder> scanned = new ArrayList<>();
     for (Map.Entry<String, EntityGraphSnapshot> entry : snapshotEntriesForGraph(graphId)) {
       if (!EntityGraphCacheKeys.cacheKeyMatchesSource(entry.getKey(), graphId, source)) {
         continue;
@@ -784,18 +876,122 @@ public class EntityGraphDistributedStore {
       }
       EntityGraphView view = resolveViewForVertexLookup(snapshot, localViewLookup);
       if (view != null && view.seedsInSameWeakComponent(seeds)) {
-        partialSeedIndex.indexSnapshot(snapshot);
-        return Optional.of(entry.getKey());
+        scanned.add(new SeedHolder(entry.getKey(), snapshot, view));
       }
     }
-    return Optional.empty();
+    Optional<SeedHolder> chosen = preferredHolder(scanned, seeds, direction);
+    chosen.ifPresent(
+        holder -> {
+          if (!partialSeedIndex.indexScannedSnapshot(holder.snapshot())) {
+            refreshPartialSeedIndex(holder.cacheKey());
+          }
+        });
+    return chosen.map(SeedHolder::cacheKey);
+  }
+
+  /**
+   * The snapshot a full walk publishes into, decided by its seeds first. A snapshot holding all
+   * seeds wins; otherwise each seed's holder is used, and holders that differ reject the walk. With
+   * no seed held, the walked vertices decide: exactly one holder joins it, and several holders (or
+   * none) leave the walk to create a snapshot of its own.
+   */
+  @Nonnull
+  private WalkKeys resolveWalkKeys(
+      @Nonnull FullWalkWriteBack writeBack, @Nonnull List<DirectedEdge> walkedEdges) {
+    Set<String> seeds = canonicalVertices(writeBack.getSeeds(), List.of());
+    SeedKeyResolver resolver = new SeedKeyResolver(writeBack);
+    Set<String> seedKeys = new LinkedHashSet<>();
+    Optional<String> together = resolver.resolve(seeds);
+    if (together.isPresent()) {
+      seedKeys.add(together.get());
+    } else if (seeds.size() > 1) {
+      for (String seed : seeds) {
+        resolver.resolve(Set.of(seed)).ifPresent(seedKeys::add);
+      }
+    }
+    if (seedKeys.size() > 1) {
+      return new WalkKeys(Set.of(), true);
+    }
+    if (!seedKeys.isEmpty()) {
+      return new WalkKeys(seedKeys, false);
+    }
+    Set<String> vertexKeys = new LinkedHashSet<>();
+    for (String vertex : canonicalVertices(Set.of(), walkedEdges)) {
+      if (seeds.contains(vertex)) {
+        continue;
+      }
+      resolver.resolve(Set.of(vertex)).ifPresent(vertexKeys::add);
+      if (vertexKeys.size() > 1) {
+        return new WalkKeys(Set.of(), false);
+      }
+    }
+    return new WalkKeys(vertexKeys, false);
+  }
+
+  /**
+   * Holders for a publish, read through the seed index. {@code loaded} reads each candidate at most
+   * once per publish. The first miss indexes every snapshot once, since another pod may have
+   * published one, and the second lookup then runs against the refreshed index.
+   */
+  private final class SeedKeyResolver {
+    private final FullWalkWriteBack writeBack;
+    private final Map<String, Optional<SeedHolder>> loaded = new HashMap<>();
+    private boolean scanned;
+
+    private SeedKeyResolver(@Nonnull FullWalkWriteBack writeBack) {
+      this.writeBack = writeBack;
+    }
+
+    @Nonnull
+    private Optional<String> resolve(@Nonnull Set<String> seeds) {
+      Optional<String> key =
+          preferredHolder(holdersFor(seeds), seeds, writeBack.getDirection())
+              .map(SeedHolder::cacheKey);
+      if (key.isEmpty() && !scanned) {
+        indexSnapshotsForSource(writeBack.getGraphId(), writeBack.getSource());
+        scanned = true;
+        // Snapshots read before the scan may since have been published again.
+        loaded.clear();
+        key =
+            preferredHolder(holdersFor(seeds), seeds, writeBack.getDirection())
+                .map(SeedHolder::cacheKey);
+      }
+      return key;
+    }
+
+    @Nonnull
+    private List<SeedHolder> holdersFor(@Nonnull Set<String> seeds) {
+      List<SeedHolder> holders = new ArrayList<>();
+      for (String cacheKey :
+          partialSeedIndex.candidateKeysForSeeds(
+              writeBack.getGraphId(), writeBack.getSource(), seeds)) {
+        loaded
+            .computeIfAbsent(cacheKey, this::load)
+            .filter(holder -> holder.view().seedsInSameWeakComponent(seeds))
+            .ifPresent(holders::add);
+      }
+      return holders;
+    }
+
+    @Nonnull
+    private Optional<SeedHolder> load(@Nonnull String cacheKey) {
+      EntityGraphSnapshot snapshot = getSnapshot(cacheKey);
+      if (snapshot == null) {
+        return Optional.empty();
+      }
+      EntityGraphView view = resolveViewForVertexLookup(snapshot, null);
+      return view == null
+          ? Optional.empty()
+          : Optional.of(new SeedHolder(cacheKey, snapshot, view));
+    }
   }
 
   @Nonnull
-  private Optional<String> findCacheKeyAmongCandidates(
+  private List<SeedHolder> holdersAmong(
       @Nonnull Set<String> candidateKeys,
       @Nonnull Set<String> seeds,
       @Nullable Function<EntityGraphSnapshot, Optional<EntityGraphView>> localViewLookup) {
+    List<SeedHolder> holders = new ArrayList<>();
     for (String cacheKey : candidateKeys) {
       EntityGraphSnapshot snapshot = getSnapshot(cacheKey);
       if (snapshot == null) {
@@ -803,10 +999,77 @@ public class EntityGraphDistributedStore {
       }
       EntityGraphView view = resolveViewForVertexLookup(snapshot, localViewLookup);
       if (view != null && view.seedsInSameWeakComponent(seeds)) {
-        return Optional.of(cacheKey);
+        holders.add(new SeedHolder(cacheKey, snapshot, view));
       }
     }
-    return Optional.empty();
+    return holders;
+  }
+
+  /**
+   * The holder reads and publishes for {@code seeds} and {@code direction} share: a snapshot whose
+   * trusted seeds for that direction include all of {@code seeds} first, then one with any trusted
+   * full walk for the direction, then the most recently built, then the smallest cache key. Using
+   * one order keeps a walk stored where readers for the same seeds look.
+   */
+  @Nonnull
+  private static Optional<SeedHolder> preferredHolder(
+      @Nonnull List<SeedHolder> holders,
+      @Nonnull Set<String> seeds,
+      @Nonnull TraversalDirection direction) {
+    return holders.stream()
+        .max(
+            Comparator.comparing(
+                    (SeedHolder holder) -> trustsSeeds(holder.snapshot(), seeds, direction))
+                .thenComparing(holder -> isTrustedFor(holder.snapshot(), direction))
+                .thenComparingLong(holder -> holder.snapshot().getBuiltAtMillis())
+                .thenComparing(SeedHolder::cacheKey, Comparator.reverseOrder()));
+  }
+
+  private static boolean trustsSeeds(
+      @Nonnull EntityGraphSnapshot snapshot,
+      @Nonnull Set<String> seeds,
+      @Nonnull TraversalDirection direction) {
+    TraversalCoverage coverage = snapshot.getTraversalCoverage();
+    if (coverage == null) {
+      return false;
+    }
+    TraversalCoverage.DirectionCoverage directional = coverage.getDirection(direction);
+    return directional != null && directional.getTrustedSeeds().containsAll(seeds);
+  }
+
+  private static boolean isTrustedFor(
+      @Nonnull EntityGraphSnapshot snapshot, @Nonnull TraversalDirection direction) {
+    TraversalCoverage coverage = snapshot.getTraversalCoverage();
+    return coverage != null && coverage.isTrustedFullWalk(direction);
+  }
+
+  /**
+   * Indexes every snapshot of {@code graphId} and {@code source}, and drops indexed keys whose
+   * snapshot is gone. Eviction and expiry listeners fire only on the member that owns the entry, so
+   * on other pods this is where evicted and expired keys leave the index.
+   */
+  private void indexSnapshotsForSource(
+      @Nonnull String graphId, @Nonnull GraphSnapshotSource source) {
+    final Set<String> seen = new HashSet<>();
+    for (Map.Entry<String, EntityGraphSnapshot> entry : snapshotEntriesForGraph(graphId)) {
+      if (entry.getValue() != null
+          && EntityGraphCacheKeys.cacheKeyMatchesSource(entry.getKey(), graphId, source)) {
+        seen.add(entry.getKey());
+        if (!partialSeedIndex.indexScannedSnapshot(entry.getValue())) {
+          refreshPartialSeedIndex(entry.getKey());
+        }
+      }
+    }
+    for (String cacheKey : partialSeedIndex.indexedCacheKeys(graphId, source)) {
+      // A key missing from the scan may have been published since it started.
+      if (!seen.contains(cacheKey) && !snapshotsForKey(cacheKey).containsKey(cacheKey)) {
+        partialSeedIndex.removeCacheKey(cacheKey);
+        // Re-read after removing: a snapshot republished since the check is indexed again. One
+        // republished after this read is indexed by its own publish, which refreshes the index
+        // after its write.
+        refreshPartialSeedIndex(cacheKey);
+      }
+    }
   }
 
   public void dropCacheKey(@Nonnull String cacheKey) {
