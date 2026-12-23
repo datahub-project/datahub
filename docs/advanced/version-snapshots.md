@@ -87,9 +87,9 @@ mutation {
 
 This permanently deletes every snapshot with its column copies, the assertion snapshots that target those snapshots, and then the set. HEAD stays as an ordinary, unversioned entity unless you pass `deleteHead: true`.
 
-The call is synchronous, so it takes longer the more snapshots and columns there are. If it fails or times out partway, call it again. It finds snapshots partly through search and the graph, so a snapshot created moments earlier can be missed. Don't create snapshots of the entity while the delete runs.
+The call is synchronous, so it takes longer the more snapshots and columns there are. If it fails, times out partway or reports `HEAD_MODIFIED`, call it again. It finds snapshots partly through search and the graph, so a snapshot with your own label that was created moments earlier can be missed and left behind. Don't create snapshots of the entity while the delete runs. The call also works when the flags are off.
 
-A version set that has a HEAD can't be hard deleted directly, because that would strand its snapshots. The request is refused, and `deleteVersionSet` is the way to do it.
+A version set that has a HEAD can't be hard deleted directly, because that would strand its snapshots. The request is refused, and `deleteVersionSet` is the way to do it. That still holds after all its snapshots are gone. A version set without a HEAD has no snapshots, so `deleteVersionSet` refuses it; delete it like any other entity.
 
 You can hard delete a single snapshot like any other entity. If it was the latest one, `latest` resolves to nothing until the next snapshot is created.
 
@@ -247,7 +247,7 @@ Where GraphQL `resolveVersion` returns null, the OpenAPI call returns 404.
 
 ### Permissions
 
-Creating a snapshot needs edit rights on HEAD and, once it exists, on its version set. Resolving and listing need view rights. Deleting a version set needs delete rights on the set and on HEAD.
+Creating a snapshot needs edit rights on HEAD and, once it exists, on its version set. Resolving and listing need view rights. Deleting a version set needs delete rights on the set and, while it exists, on HEAD.
 
 ### Errors
 
@@ -259,6 +259,7 @@ A GraphQL error carries the code below in `extensions.versionSnapshotCode` and s
 | `STALE_LATEST`, `HEAD_MODIFIED`                                                                                              | 409  | Read HEAD or the latest version again, then retry                       |
 | `LABEL_EXISTS`, `SORT_ID_NOT_ABOVE_LATEST`                                                                                   | 409  | Choose another label or a higher `sortId`                               |
 | `HEAD_REMOVED`                                                                                                               | 409  | Restore the soft-deleted entity first                                   |
+| `NOT_SNAPSHOT_SET`                                                                                                           | 400  | The version set has no HEAD. Delete it like any other entity            |
 | `NOT_FOUND`                                                                                                                  | 404  | The entity does not exist                                               |
 | `SNAPSHOT_TOO_LARGE`                                                                                                         | 413  | Raise the limits under [Rolling out](#rolling-out)                      |
 | `INVALID_LABEL`, `RESERVED_LABEL`, `INVALID_SORT_ID`, `LABEL_MODE_MISMATCH`, `NOT_LIVE`, `NOT_SNAPSHOTTABLE`, `URN_TOO_LONG` | 400  | Fix the request                                                         |
