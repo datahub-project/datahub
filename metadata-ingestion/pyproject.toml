@@ -102,7 +102,7 @@ abs = [
     "smart-open[azure]>=5.2.1,<8.0.0",
     "tableschema>=1.20.2,<2.0.0",
     "tzdata>=2022.7,<2030",
-    "ujson>=5.12.1,<6.0.0",
+    "ujson>=5.12.1,<7.0.0",
     "wcmatch>=10.1,<13.0.0",
 ]
 
@@ -116,7 +116,7 @@ abs-slim = [
     "pyarrow>14.0.0,<27.0.0",
     "smart-open[azure]>=5.2.1,<8.0.0",
     "tableschema>=1.20.2,<2.0.0",
-    "ujson>=5.12.1,<6.0.0",
+    "ujson>=5.12.1,<7.0.0",
     "wcmatch>=10.1,<13.0.0",
 ]
 
@@ -405,7 +405,7 @@ delta-lake = [
     "pyarrow>14.0.0,<27.0.0",
     "smart-open[azure,s3]>=5.2.1,<8.0.0",
     "tableschema>=1.20.2,<2.0.0",
-    "ujson>=5.12.1,<6.0.0",
+    "ujson>=5.12.1,<7.0.0",
     "wcmatch>=10.1,<13.0.0",
 ]
 
@@ -473,7 +473,7 @@ excel = [
     "pyarrow>14.0.0,<27.0.0",
     "smart-open[azure]>=5.2.1,<8.0.0",
     "tableschema>=1.20.2,<2.0.0",
-    "ujson>=5.12.1,<6.0.0",
+    "ujson>=5.12.1,<7.0.0",
     "wcmatch>=10.1,<13.0.0",
 ]
 
@@ -549,7 +549,7 @@ gcs = [
     "smart-open[gcs,s3]>=5.2.1,<8.0.0",
     "tableschema>=1.20.2,<2.0.0",
     "tzdata>=2022.7,<2030",
-    "ujson>=5.12.1,<6.0.0",
+    "ujson>=5.12.1,<7.0.0",
     "wcmatch>=10.1,<13.0.0",
 ]
 
@@ -565,7 +565,7 @@ gcs-slim = [
     "smart-open[gcs,s3]>=5.2.1,<8.0.0",
     "tableschema>=1.20.2,<2.0.0",
     "tzdata>=2022.7,<2030",
-    "ujson>=5.12.1,<6.0.0",
+    "ujson>=5.12.1,<7.0.0",
     "wcmatch>=10.1,<13.0.0",
 ]
 
@@ -995,7 +995,7 @@ s3 = [
     "smart-open[s3]>=5.2.1,<8.0.0",
     "tableschema>=1.20.2,<2.0.0",
     "tzdata>=2022.7,<2030",
-    "ujson>=5.12.1,<6.0.0",
+    "ujson>=5.12.1,<7.0.0",
     "wcmatch>=10.1,<13.0.0",
 ]
 
@@ -1011,7 +1011,7 @@ s3-slim = [
     "smart-open[s3]>=5.2.1,<8.0.0",
     "tableschema>=1.20.2,<2.0.0",
     "tzdata>=2022.7,<2030",
-    "ujson>=5.12.1,<6.0.0",
+    "ujson>=5.12.1,<7.0.0",
     "wcmatch>=10.1,<13.0.0",
 ]
 
@@ -1377,7 +1377,7 @@ all = [
     "thrift-sasl>=0.4.3,<1.0.0",
     "trino[sqlalchemy]>=0.308,<=0.336.0",
     "tzdata>=2022.7,<2030",
-    "ujson>=5.12.1,<6.0.0",
+    "ujson>=5.12.1,<7.0.0",
     "wcmatch>=10.1,<13.0.0",
     "websocket-client<2.0.0",
     "zstd<1.5.6.8",
@@ -1571,7 +1571,7 @@ dev = [
     "typing-inspect<0.10.0",
     "typing_extensions>=4.8.0,<5.0.0",
     "tzdata>=2022.7,<2030",
-    "ujson>=5.12.1,<6.0.0",
+    "ujson>=5.12.1,<7.0.0",
     "unstructured-ingest[confluence,notion]==1.4.28",
     "unstructured[md]==0.27.37",
     "urllib3>=2.5.0,<3.0",
@@ -1769,7 +1769,7 @@ docs = [
     "typing-inspect<0.10.0",
     "typing_extensions>=4.8.0,<5.0.0",
     "tzdata>=2022.7,<2030",
-    "ujson>=5.12.1,<6.0.0",
+    "ujson>=5.12.1,<7.0.0",
     "unstructured-ingest[confluence,notion]==1.4.28",
     "unstructured[md]==0.27.37",
     "urllib3>=2.5.0,<3.0",
@@ -1856,7 +1856,7 @@ integration-tests = [
     "tableschema>=1.20.2,<2.0.0",
     "tenacity>=8.0.1,!=8.4.0,<9.0.0",
     "thrift-sasl>=0.4.3,<1.0.0",
-    "ujson>=5.12.1,<6.0.0",
+    "ujson>=5.12.1,<7.0.0",
     "vcrpy>=8.2.0,<9.0",
     "wcmatch>=10.1,<13.0.0",
     "zstd<1.5.6.8",
