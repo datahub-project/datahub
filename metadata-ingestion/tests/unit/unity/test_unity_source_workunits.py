@@ -18,7 +18,6 @@ from databricks.sdk.service.catalog import (
     ColumnInfo,
     DataSourceFormat,
     ForeignKeyConstraint,
-    GetMetastoreSummaryResponse,
     PrimaryKeyConstraint,
     SchemaInfo,
     TableConstraint,
@@ -49,6 +48,7 @@ from datahub.ingestion.source.unity.tag_entities import (
 )
 from datahub.metadata.schema_classes import (
     ContainerClass,
+    ContainerPropertiesClass,
     DatasetLineageTypeClass,
     DatasetProfileClass,
     DatasetPropertiesClass,
@@ -61,6 +61,10 @@ from datahub.metadata.schema_classes import (
     UpstreamLineageClass,
     ViewPropertiesClass,
 )
+from tests.test_helpers.platform_instance_helpers import (
+    assert_platform_instance_honoured,
+    proposals_of,
+)
 from tests.unit.unity.conftest import (
     WAREHOUSE_ID,
     WORKSPACE_URL,
@@ -69,17 +73,18 @@ from tests.unit.unity.conftest import (
     statement_response,
     unity_config,
     warning_messages,
+    with_browse_path_processor,
 )
 
 RunSource = Callable[..., SourceRun]
 
-METASTORE = "primary"
 CATALOG = "main"
 SCHEMA = "sales"
 NOTEBOOK_ID = 42
 NOTEBOOK_PATH = "/Users/me/etl"
 SERVICE_PRINCIPAL_APP_ID = "app-1234"
 GROUP_NAME = "data-eng"
+INSTANCE = "my_instance"
 _ANALYZE_STATS = {
     "spark.sql.statistics.numRows": "100",
     "spark.sql.statistics.totalSize": "4096",
@@ -172,12 +177,9 @@ def _tag_rows(query: str) -> List[Any]:
 
 @pytest.fixture
 def ws(workspace_client: MagicMock) -> MagicMock:
-    """One metastore / catalog / schema with a managed table, a view, an
+    """One catalog / schema with a managed table, a view, an
     external Delta table and a table the table_pattern denies; plus a nameless
     catalog and a denied schema that must be skipped."""
-    workspace_client.metastores.summary.return_value = GetMetastoreSummaryResponse(
-        name=METASTORE
-    )
     workspace_client.catalogs.list.return_value = [
         CatalogInfo(name=CATALOG, owner=GROUP_NAME, comment="main catalog"),
         CatalogInfo(name=None),
@@ -293,21 +295,18 @@ def _config(**extra: Any) -> UnityCatalogSourceConfig:
 
 def _dataset_urn(run: SourceRun, name: str) -> str:
     """URN the source itself would mint for a table in the ingested schema."""
-    metastore = METASTORE if run.source.config.include_metastore else None
     return run.source.gen_dataset_urn(
-        TableReference(metastore=metastore, catalog=CATALOG, schema=SCHEMA, table=name)
+        TableReference(catalog=CATALOG, schema=SCHEMA, table=name)
     )
 
 
 # --------------------------------------------------------------------------- #
-# Full metadata run: metastore, ownership, notebooks, HTTP lineage, tags, FKs  #
+# Full metadata run: ownership, notebooks, HTTP lineage, tags, FKs            #
 # --------------------------------------------------------------------------- #
 
 
-@pytest.fixture
-def full_run(ws: MagicMock, run_source: RunSource) -> SourceRun:
-    config = _config(
-        include_metastore=True,
+def _full_config(**extra: Any) -> UnityCatalogSourceConfig:
+    return _config(
         include_ownership=True,
         include_notebooks=True,
         include_table_lineage=True,
@@ -320,25 +319,73 @@ def full_run(ws: MagicMock, run_source: RunSource) -> SourceRun:
         schema_pattern={"deny": [".*\\.denied"]},
         table_pattern={"deny": [".*internal_.*"]},
         notebook_pattern={"deny": ["/Shared/.*"]},
+        **extra,
     )
-    return run_source(ws, config, tag_rows=_tag_rows)
 
 
-def test_containers_are_nested_metastore_catalog_schema(full_run: SourceRun) -> None:
-    report = full_run.source.report
-    assert list(report.metastores.processed_entities) == [METASTORE]
-    assert list(report.catalogs.processed_entities) == [f"{METASTORE}.{CATALOG}"]
-    assert list(report.schemas.processed_entities) == [
-        f"{METASTORE}.{CATALOG}.{SCHEMA}"
+@pytest.fixture
+def full_run(ws: MagicMock, run_source: RunSource) -> SourceRun:
+    return run_source(ws, _full_config(), tag_rows=_tag_rows)
+
+
+def test_full_run_with_platform_instance_carries_it_on_every_entity(
+    ws: MagicMock, run_source: RunSource
+) -> None:
+    """Containers, tables, views, notebooks and tag platform resources, as a
+    pipeline emits them (browse paths built by the processor)."""
+    with patch.object(
+        UnityCatalogPlatformResourceRepository,
+        "get_entity_from_datahub",
+        side_effect=lambda entity_id, managed_by_datahub=False: (
+            UnityCatalogTagPlatformResource.create_default(
+                entity_id, managed_by_datahub
+            )
+        ),
+    ):
+        run = run_source(
+            ws,
+            _full_config(platform_instance=INSTANCE),
+            tag_rows=_tag_rows,
+            graph=MagicMock(spec=DataHubGraph),
+        )
+    proposals = proposals_of(with_browse_path_processor(run.source, run.workunits))
+
+    emitted = {p.entityUrn for p in proposals}
+    assert run.source.gen_notebook_urn(NOTEBOOK_ID) in emitted
+    # A platform resource URN hashes its key, so check it was keyed on the instance.
+    tag_ids = [
+        UnityCatalogTagPlatformResourceId(
+            tag_key=key, tag_value=value, platform_instance=INSTANCE
+        )
+        for key, value in [("tier", "gold"), ("domain", "sales"), ("pii", None)]
     ]
-    assert list(report.schemas.dropped_entities) == [f"{METASTORE}.{CATALOG}.denied"]
+    for tag_id in tag_ids:
+        assert f"urn:li:platformResource:{tag_id.to_platform_resource_key().id}" in (
+            emitted
+        )
+    assert_platform_instance_honoured(
+        proposals,
+        platform="databricks",
+        instance=INSTANCE,
+        entity_types={"container", "dataset", "platformResource"},
+        hashed_urn={"platformResource"},
+        # The platformResource entity has no browsePathsV2 aspect.
+        without_browse_path={"platformResource"},
+    )
+
+
+def test_containers_are_nested_catalog_schema(full_run: SourceRun) -> None:
+    report = full_run.source.report
+    assert list(report.catalogs.processed_entities) == [CATALOG]
+    assert list(report.schemas.processed_entities) == [f"{CATALOG}.{SCHEMA}"]
+    assert list(report.schemas.dropped_entities) == [f"{CATALOG}.denied"]
     # A catalog without a name is skipped, not emitted as an empty container.
     assert report.num_catalogs_missing_name == 1
 
     containers = {
         u for u in full_run.urns(StatusClass) if u.startswith("urn:li:container")
     }
-    assert len(containers) == 3
+    assert len(containers) == 2
     orders = full_run.aspect(_dataset_urn(full_run, "orders"), ContainerClass)
     assert orders.container in containers
 
@@ -346,12 +393,12 @@ def test_containers_are_nested_metastore_catalog_schema(full_run: SourceRun) -> 
 def test_table_pattern_and_notebook_pattern_drop_entities(full_run: SourceRun) -> None:
     report = full_run.source.report
     assert sorted(report.tables.processed_entities) == [
-        f"{METASTORE}.{CATALOG}.{SCHEMA}.orders",
-        f"{METASTORE}.{CATALOG}.{SCHEMA}.orders_external",
-        f"{METASTORE}.{CATALOG}.{SCHEMA}.orders_view",
+        f"{CATALOG}.{SCHEMA}.orders",
+        f"{CATALOG}.{SCHEMA}.orders_external",
+        f"{CATALOG}.{SCHEMA}.orders_view",
     ]
     assert list(report.tables.dropped_entities) == [
-        f"{METASTORE}.{CATALOG}.{SCHEMA}.internal_scratch"
+        f"{CATALOG}.{SCHEMA}.internal_scratch"
     ]
     assert list(report.notebooks.processed_entities) == [NOTEBOOK_PATH]
     assert list(report.notebooks.dropped_entities) == ["/Shared/ignored"]
@@ -512,6 +559,53 @@ def test_view_definition_is_emitted_and_the_view_is_not_queued_for_profiling(
     assert "orders_view" not in {ref.table for ref in full_run.source.table_refs}
 
 
+@pytest.mark.parametrize(
+    "table_type, materialized",
+    [
+        (TableType.VIEW, False),
+        (TableType.MATERIALIZED_VIEW, True),
+        (TableType.STREAMING_TABLE, True),
+        (TableType.MANAGED, False),
+    ],
+)
+def test_view_properties_materialized_follows_table_type(
+    ws: MagicMock,
+    run_source: RunSource,
+    table_type: TableType,
+    materialized: bool,
+) -> None:
+    """Materialized views and streaming tables store data, although Unity gives
+    them a view definition too."""
+    ws.tables.list.return_value = [
+        _table_info(
+            "derived",
+            table_type,
+            [_column("id")],
+            view_definition=f"SELECT id FROM {CATALOG}.{SCHEMA}.orders",
+        )
+    ]
+    run = run_source(ws, _config())
+    view = run.aspect(_dataset_urn(run, "derived"), ViewPropertiesClass)
+    assert view.materialized is materialized
+
+
+def test_metric_view_without_materialization_is_not_materialized(
+    ws: MagicMock, run_source: RunSource
+) -> None:
+    ws.tables.list.return_value = [
+        _table_info(
+            "revenue_metrics",
+            TableType.METRIC_VIEW,
+            [_column("id")],
+            view_definition=f"version: 1.1\nsource: {CATALOG}.{SCHEMA}.orders\n",
+        )
+    ]
+    run = run_source(ws, _config(include_metric_views=True))
+    view = run.aspect(_dataset_urn(run, "revenue_metrics"), ViewPropertiesClass)
+    assert view.viewLanguage == "YAML"
+    assert view.materialized is False
+
+
 # --------------------------------------------------------------------------- #
 # Warehouse-dependent stages: profiling and usage                              #
 # --------------------------------------------------------------------------- #
@@ -621,18 +715,6 @@ def test_usage_via_query_history_api_pages_and_aggregates(
 # --------------------------------------------------------------------------- #
 # Run-level failures and alternative catalog discovery                         #
 # --------------------------------------------------------------------------- #
-
-
-def test_missing_metastore_fails_the_run_before_any_catalog(
-    ws: MagicMock, run_source: RunSource
-) -> None:
-    ws.metastores.summary.return_value = GetMetastoreSummaryResponse(name=None)
-
-    run = run_source(ws, _config(include_metastore=True, include_tags=False))
-
-    assert run.workunits == []
-    assert "Metastore not found" in failure_messages(run.source.report)
-    ws.catalogs.list.assert_not_called()
 
 
 def test_pinned_catalogs_are_fetched_by_name_and_missing_ones_skipped(
@@ -822,9 +904,7 @@ def hive_connection() -> Iterator[MagicMock]:
 
 def _hive_urn(run: SourceRun, table: str) -> str:
     return run.source.gen_dataset_urn(
-        TableReference(
-            metastore=None, catalog=HIVE_METASTORE, schema=HIVE_SCHEMA, table=table
-        )
+        TableReference(catalog=HIVE_METASTORE, schema=HIVE_SCHEMA, table=table)
     )
 
 
@@ -876,3 +956,56 @@ def test_hive_metastore_without_a_warehouse_aborts_before_any_metadata(
 
     assert run.workunits == []
     assert "SQL warehouse not found" in failure_messages(run.source.report)
+
+
+def test_information_schema_is_not_ingested_when_the_recipe_sets_no_schema_pattern(
+    workspace_client: MagicMock, run_source: RunSource
+) -> None:
+    columns = [_column("col_a")]
+
+    def tables_for(*, catalog_name: str, schema_name: str, **_: Any) -> List[Any]:
+        is_info_schema = schema_name == "information_schema"
+        return [
+            TableInfoWithGeneration(
+                name="tables" if is_info_schema else "my_table",
+                catalog_name=catalog_name,
+                schema_name=schema_name,
+                table_type=TableType.VIEW if is_info_schema else TableType.MANAGED,
+                columns=columns,
+            )
+        ]
+
+    workspace_client.catalogs.list.return_value = [CatalogInfo(name="my_catalog")]
+    workspace_client.schemas.list.return_value = [
+        SchemaInfo(name="my_schema"),
+        SchemaInfo(name="information_schema"),
+    ]
+    workspace_client.tables.list.side_effect = tables_for
+    workspace_client.tables.get.return_value = TableInfoWithGeneration(
+        name="my_table", columns=columns
+    )
+    workspace_client.registered_models.list.return_value = []
+    config = unity_config(
+        include_usage_statistics=False,
+        include_tags=False,
+        include_ml_models=False,
+        include_table_lineage=False,
+        include_column_lineage=False,
+        include_external_lineage=False,
+    )
+
+    run = run_source(workspace_client, config)
+
+    report = run.source.report
+    assert list(report.schemas.processed_entities) == ["my_catalog.my_schema"]
+    assert list(report.schemas.dropped_entities) == ["my_catalog.information_schema"]
+    # No golden file pins this exclusion, so every emitted urn is checked,
+    # schema containers included.
+    assert run.urns(DatasetPropertiesClass) == [
+        "urn:li:dataset:(urn:li:dataPlatform:databricks,my_catalog.my_schema.my_table,PROD)"
+    ]
+    container_names = {
+        run.aspect(urn, ContainerPropertiesClass).name
+        for urn in run.urns(ContainerPropertiesClass)
+    }
+    assert container_names == {"my_catalog", "my_schema"}

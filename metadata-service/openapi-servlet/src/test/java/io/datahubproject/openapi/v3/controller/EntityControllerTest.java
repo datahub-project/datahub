@@ -1,12 +1,17 @@
 package io.datahubproject.openapi.v3.controller;
 
+import static com.linkedin.metadata.Constants.ASSERTION_INFO_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.ASSERTION_RUN_EVENT_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.CORP_USER_CREDENTIALS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.CORP_USER_INFO_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DATASET_PROFILE_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DOCUMENT_INFO_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.INVITE_TOKEN_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.QUERY_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.QUERY_SUBJECTS_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.SECRETS_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_ENTITY_NAME;
@@ -37,6 +42,10 @@ import com.datahub.authorization.AuthorizationResult;
 import com.datahub.authorization.AuthorizerChain;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.linkedin.assertion.AssertionInfo;
+import com.linkedin.assertion.AssertionRunEvent;
+import com.linkedin.assertion.AssertionRunStatus;
+import com.linkedin.assertion.AssertionType;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.GlobalTags;
 import com.linkedin.common.Owner;
@@ -76,6 +85,13 @@ import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.entity.IngestResult;
 import com.linkedin.metadata.entity.UpdateAspectResult;
 import com.linkedin.metadata.entity.validation.ValidationException;
+import com.linkedin.metadata.entity.versioning.BatchResolveItem;
+import com.linkedin.metadata.entity.versioning.BatchResolveResult;
+import com.linkedin.metadata.entity.versioning.CurrentVersionsPage;
+import com.linkedin.metadata.entity.versioning.EntityVersioningService;
+import com.linkedin.metadata.entity.versioning.ResolvedVersion;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.graph.elastic.ElasticSearchGraphService;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
@@ -99,6 +115,9 @@ import com.linkedin.metadata.service.DocumentAuthorizationUtils;
 import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.SearchUtil;
+import com.linkedin.metadata.utils.StrictHandling;
+import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.mxe.SystemMetadata;
@@ -124,6 +143,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.apache.http.HttpStatus;
@@ -149,6 +169,7 @@ import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers;
+import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
@@ -166,6 +187,7 @@ import org.testng.annotations.Test;
 @AutoConfigureWebMvc
 @AutoConfigureMockMvc
 public class EntityControllerTest extends AbstractTestNGSpringContextTests {
+
   private static final String TEST_QUERY_STATEMENT = "SELECT sensitive FROM restricted_table";
   private static final String TEST_VIEW_LOGIC = "SELECT sensitive FROM restricted_view_table";
 
@@ -185,7 +207,15 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
   @MockitoBean private TimeseriesAspectService mockTimeseriesAspectService;
   @MockitoBean private SystemTelemetryContext systemTelemetryContext;
 
+  @MockitoBean(name = "versionSnapshotRules")
+  private VersionSnapshotRules versionSnapshotRules;
+
   @Captor private ArgumentCaptor<AspectsBatch> batchCaptor;
+
+  @BeforeMethod
+  public void tolerateUnknownDataByDefault() {
+    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
+  }
 
   @BeforeMethod
   public void setup() {
@@ -198,6 +228,11 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
         authorizerChain);
     AuthorizerChainTestSupport.stubAllowViaOneArgOnly(authorizerChain);
     when(testAspectRetriever.getEntityRegistry()).thenReturn(entityRegistry);
+  }
+
+  @AfterMethod
+  public void resetUnknownDataHandling() {
+    UnknownDataHandlingsForTests.reset();
   }
 
   @Test
@@ -1041,6 +1076,147 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
     }
   }
 
+  /**
+   * The type-level search gate reads {@code AuthUtil}'s private flag directly, so a static mock of
+   * the getter does not turn it on; the field itself has to be set.
+   */
+  private static final class RestApiAuthorization implements AutoCloseable {
+    private final java.lang.reflect.Field field;
+    private final Object previous;
+
+    private RestApiAuthorization(java.lang.reflect.Field field, Object previous) {
+      this.field = field;
+      this.previous = previous;
+    }
+
+    static RestApiAuthorization enable() throws Exception {
+      java.lang.reflect.Field field =
+          AuthUtil.class.getDeclaredField("isRestApiAuthorizationEnabled");
+      field.setAccessible(true);
+      RestApiAuthorization restore = new RestApiAuthorization(field, field.get(null));
+      field.set(null, true);
+      return restore;
+    }
+
+    @Override
+    public void close() throws Exception {
+      field.set(null, previous);
+    }
+  }
+
+  /** Read privileges of entity types a default non-admin can't read (secrets, invite tokens). */
+  private static final Set<String> RESTRICTED_READ_PRIVILEGES =
+      Set.of("MANAGE_SECRETS", "MANAGE_USER_CREDENTIALS");
+
+  /** Allows everything except the given privileges, as for a user who lacks them. */
+  private void stubAuthorizationDenying(Set<String> deniedPrivileges) {
+    reset(authorizerChain);
+    org.mockito.stubbing.Answer<AuthorizationResult> answer =
+        invocation -> {
+          AuthorizationRequest authRequest = invocation.getArgument(0);
+          return new AuthorizationResult(
+              authRequest,
+              deniedPrivileges.contains(authRequest.getPrivilege())
+                  ? AuthorizationResult.Type.DENY
+                  : AuthorizationResult.Type.ALLOW,
+              "restricted entity type scroll test");
+        };
+    when(authorizerChain.authorize(any(AuthorizationRequest.class))).thenAnswer(answer);
+    when(authorizerChain.authorize(
+            any(AuthorizationRequest.class), any(Map.class), any(OperationContext.class)))
+        .thenAnswer(answer);
+  }
+
+  @SuppressWarnings("unchecked")
+  private Collection<String> scrollWithoutEntityTypes(Set<String> deniedPrivileges)
+      throws Exception {
+    Urn datasetUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:testPlatform,untyped-scroll,PROD)");
+    when(mockSearchService.scrollAcrossEntities(
+            any(OperationContext.class),
+            any(),
+            anyString(),
+            nullable(Filter.class),
+            any(),
+            nullable(String.class),
+            nullable(String.class),
+            anyInt()))
+        .thenReturn(
+            new ScrollResult()
+                .setNumEntities(1)
+                .setEntities(
+                    new SearchEntityArray(List.of(new SearchEntity().setEntity(datasetUrn))))
+                .setMetadata(new SearchResultMetadata()));
+
+    try (RestApiAuthorization ignored = RestApiAuthorization.enable()) {
+      stubAuthorizationDenying(deniedPrivileges);
+
+      mockMvc
+          .perform(
+              MockMvcRequestBuilders.post("/openapi/v3/entity/scroll")
+                  .content("{}")
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .accept(MediaType.APPLICATION_JSON))
+          .andExpect(status().is2xxSuccessful());
+    }
+
+    ArgumentCaptor<Collection<String>> entities = ArgumentCaptor.forClass(Collection.class);
+    verify(mockSearchService)
+        .scrollAcrossEntities(
+            any(OperationContext.class),
+            entities.capture(),
+            anyString(),
+            nullable(Filter.class),
+            any(),
+            nullable(String.class),
+            nullable(String.class),
+            anyInt());
+    return entities.getValue();
+  }
+
+  @Test
+  public void testScrollWithoutEntityTypesSkipsTypesTheCallerCannotRead() throws Exception {
+    Collection<String> searched = scrollWithoutEntityTypes(RESTRICTED_READ_PRIVILEGES);
+
+    assertTrue(searched.contains(DATASET_ENTITY_NAME));
+    assertFalse(searched.contains(SECRETS_ENTITY_NAME));
+    assertFalse(searched.contains(INVITE_TOKEN_ENTITY_NAME));
+  }
+
+  @Test
+  public void testScrollWithoutEntityTypesSearchesEveryTypeForAdmin() throws Exception {
+    Collection<String> searched = scrollWithoutEntityTypes(Set.of());
+
+    assertTrue(searched.contains(DATASET_ENTITY_NAME));
+    assertTrue(searched.contains(SECRETS_ENTITY_NAME));
+    assertTrue(searched.contains(INVITE_TOKEN_ENTITY_NAME));
+  }
+
+  @Test
+  public void testScrollNamingRestrictedEntityTypeIsDenied() throws Exception {
+    try (RestApiAuthorization ignored = RestApiAuthorization.enable()) {
+      stubAuthorizationDenying(RESTRICTED_READ_PRIVILEGES);
+
+      mockMvc
+          .perform(
+              MockMvcRequestBuilders.post("/openapi/v3/entity/scroll")
+                  .content(String.format("{\"entities\": [\"%s\"]}", SECRETS_ENTITY_NAME))
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .accept(MediaType.APPLICATION_JSON))
+          .andExpect(status().isForbidden());
+    }
+    verify(mockSearchService, never())
+        .scrollAcrossEntities(
+            any(OperationContext.class),
+            any(),
+            anyString(),
+            nullable(Filter.class),
+            any(),
+            nullable(String.class),
+            nullable(String.class),
+            anyInt());
+  }
+
   @Test
   public void testGetEntityBatchWithInvalidUrn() throws Exception {
     String requestBody = "[{\"urn\": \"invalid:urn\"}]";
@@ -1639,6 +1815,292 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
                       .contains(
                           "Version Set urn urn:li:dataset:invalid-version-set must be of type Version Set."));
             });
+  }
+
+  @DataProvider
+  public Object[][] snapshotErrorStatusCases() {
+    return new Object[][] {
+      {VersionSnapshotException.Code.NOT_FOUND, 404},
+      {VersionSnapshotException.Code.LABEL_EXISTS, 409},
+      {VersionSnapshotException.Code.STALE_LATEST, 409},
+      {VersionSnapshotException.Code.HEAD_MODIFIED, 409},
+      {VersionSnapshotException.Code.SNAPSHOT_TOO_LARGE, 413},
+      {VersionSnapshotException.Code.INVALID_SNAPSHOT_POLICY, 500},
+      {VersionSnapshotException.Code.RESERVED_LABEL, 400},
+      {VersionSnapshotException.Code.FEATURE_DISABLED, 501},
+    };
+  }
+
+  @Test(dataProvider = "snapshotErrorStatusCases")
+  public void testCreateVersionSnapshotMapsCodeToHttpStatus(
+      VersionSnapshotException.Code code, int expectedStatus) throws Exception {
+    final EntityVersioningService service = mock(EntityVersioningService.class);
+    when(service.createVersionSnapshot(any(), any(), any()))
+        .thenThrow(new VersionSnapshotException(code, "refused"));
+    final FeatureFlags flags = snapshottingFlags(true);
+    when(configurationProvider.getFeatureFlags()).thenReturn(flags);
+
+    final Object controller = AopTestUtils.getUltimateTargetObject(entityController);
+    final Object previous = ReflectionTestUtils.getField(controller, "entityVersioningService");
+    ReflectionTestUtils.setField(controller, "entityVersioningService", service);
+    try {
+      mockMvc
+          .perform(
+              MockMvcRequestBuilders.post(
+                      "/openapi/v3/entity/versioning/snapshot/"
+                          + "urn:li:dataset:(urn:li:dataPlatform:testPlatform,snap,PROD)")
+                  .content("{}")
+                  .contentType(MediaType.APPLICATION_JSON)
+                  .accept(MediaType.APPLICATION_JSON))
+          .andExpect(status().is(expectedStatus))
+          .andExpect(MockMvcResultMatchers.jsonPath("$.error").value(code.name()));
+    } finally {
+      ReflectionTestUtils.setField(controller, "entityVersioningService", previous);
+    }
+  }
+
+  private static final Urn SNAPSHOT_LIVE_URN =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:testPlatform,snap,PROD)");
+  private static final Urn SNAPSHOT_URN =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:testPlatform,snap~1,PROD)");
+
+  private interface MockMvcBlock {
+    void run() throws Exception;
+  }
+
+  /**
+   * Runs {@code block} with {@code service} as the controller's versioning service, snapshots on
+   * and REST API authorization on, so {@link #stubAuthorizer} decides every check.
+   */
+  private void withSnapshotService(EntityVersioningService service, MockMvcBlock block)
+      throws Exception {
+    final FeatureFlags flags = snapshottingFlags(true);
+    when(configurationProvider.getFeatureFlags()).thenReturn(flags);
+    final Object controller = AopTestUtils.getUltimateTargetObject(entityController);
+    final Object previous = ReflectionTestUtils.getField(controller, "entityVersioningService");
+    ReflectionTestUtils.setField(controller, "entityVersioningService", service);
+    // The authorization utilities read AuthUtil's static field directly, not its getter.
+    final boolean previousAuthorization = AuthUtil.isRestApiAuthorizationEnabled();
+    ReflectionTestUtils.setField(AuthUtil.class, "isRestApiAuthorizationEnabled", true);
+    try {
+      block.run();
+    } finally {
+      ReflectionTestUtils.setField(
+          AuthUtil.class, "isRestApiAuthorizationEnabled", previousAuthorization);
+      ReflectionTestUtils.setField(controller, "entityVersioningService", previous);
+    }
+  }
+
+  private static boolean names(AuthorizationRequest request, Urn urn) {
+    return request.getResourceSpec().isPresent()
+        && urn.toString().equals(request.getResourceSpec().get().getEntity());
+  }
+
+  @Test
+  public void testBatchResolveVersionsNeedsReadOnTheLiveEntities() throws Exception {
+    final EntityVersioningService service = mock(EntityVersioningService.class);
+    when(service.batchResolveVersions(any(), any()))
+        .thenAnswer(
+            inv -> {
+              final List<BatchResolveItem> items = inv.getArgument(1);
+              return items.stream()
+                  .map(
+                      i ->
+                          BatchResolveResult.ok(
+                              i, new ResolvedVersion(i.liveUrn(), i.version(), SNAPSHOT_URN)))
+                  .toList();
+            });
+    final String body = String.format("[{\"urn\": \"%s\", \"version\": \"1\"}]", SNAPSHOT_LIVE_URN);
+
+    withSnapshotService(
+        service,
+        () -> {
+          stubAuthorizer(request -> !names(request, SNAPSHOT_LIVE_URN));
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.post("/openapi/v3/entity/versioning/resolve")
+                      .content(body)
+                      .contentType(MediaType.APPLICATION_JSON)
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isForbidden());
+          verify(service, never()).batchResolveVersions(any(), any());
+
+          stubAuthorizer(request -> true);
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.post("/openapi/v3/entity/versioning/resolve")
+                      .content(body)
+                      .contentType(MediaType.APPLICATION_JSON)
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isOk())
+              .andExpect(
+                  MockMvcResultMatchers.jsonPath("$[0].resolved.entityUrn")
+                      .value(SNAPSHOT_URN.toString()));
+
+          // A snapshot the caller may not read looks like a label that does not exist.
+          stubAuthorizer(request -> !names(request, SNAPSHOT_URN));
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.post("/openapi/v3/entity/versioning/resolve")
+                      .content(body)
+                      .contentType(MediaType.APPLICATION_JSON)
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isOk())
+              .andExpect(MockMvcResultMatchers.jsonPath("$[0].resolved.entityUrn").doesNotExist())
+              .andExpect(MockMvcResultMatchers.jsonPath("$[0].resolved.version").value("1"));
+        });
+  }
+
+  @Test
+  public void testBatchResolveVersionsRejectsANullItem() throws Exception {
+    final EntityVersioningService service = mock(EntityVersioningService.class);
+
+    withSnapshotService(
+        service,
+        () -> {
+          stubAuthorizer(request -> true);
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.post("/openapi/v3/entity/versioning/resolve")
+                      .content("[null]")
+                      .contentType(MediaType.APPLICATION_JSON)
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isBadRequest());
+          verify(service, never()).batchResolveVersions(any(), any());
+        });
+  }
+
+  @Test
+  public void testListCurrentVersionsNeedsReadOnTheEntityType() throws Exception {
+    final EntityVersioningService service = mock(EntityVersioningService.class);
+    when(service.listCurrentVersions(any(), eq("dataset"), anyInt(), any()))
+        .thenReturn(
+            new CurrentVersionsPage(
+                List.of(new ResolvedVersion(SNAPSHOT_LIVE_URN, "1", SNAPSHOT_URN)), null));
+
+    withSnapshotService(
+        service,
+        () -> {
+          stubAuthorizer(request -> false);
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.get("/openapi/v3/entity/versioning/current/dataset")
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isForbidden());
+          verify(service, never()).listCurrentVersions(any(), any(), anyInt(), any());
+
+          stubAuthorizer(request -> true);
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.get("/openapi/v3/entity/versioning/current/dataset")
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isOk())
+              .andExpect(
+                  MockMvcResultMatchers.jsonPath("$.results[0].urn")
+                      .value(SNAPSHOT_LIVE_URN.toString()));
+
+          // An entity, or its latest snapshot, that the caller may not read is left out.
+          stubAuthorizer(request -> !names(request, SNAPSHOT_LIVE_URN));
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.get("/openapi/v3/entity/versioning/current/dataset")
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isOk())
+              .andExpect(MockMvcResultMatchers.jsonPath("$.results").isEmpty());
+          stubAuthorizer(request -> !names(request, SNAPSHOT_URN));
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.get("/openapi/v3/entity/versioning/current/dataset")
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isOk())
+              .andExpect(MockMvcResultMatchers.jsonPath("$.results").isEmpty());
+        });
+  }
+
+  @Test
+  public void testListCurrentVersionsTakesTheTypeInAnyCaseAndRejectsAnUnknownOne()
+      throws Exception {
+    final EntityVersioningService service = mock(EntityVersioningService.class);
+    when(service.listCurrentVersions(any(), eq("dataset"), anyInt(), any()))
+        .thenReturn(new CurrentVersionsPage(List.of(), null));
+
+    withSnapshotService(
+        service,
+        () -> {
+          stubAuthorizer(request -> true);
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.get("/openapi/v3/entity/versioning/current/DATASET")
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isOk());
+          verify(service).listCurrentVersions(any(), eq("dataset"), anyInt(), any());
+
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.get("/openapi/v3/entity/versioning/current/notAType")
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isBadRequest());
+        });
+  }
+
+  @Test
+  public void testResolveVersionChecksReadOnTheLiveEntityBeforeResolving() throws Exception {
+    final EntityVersioningService service = mock(EntityVersioningService.class);
+
+    withSnapshotService(
+        service,
+        () -> {
+          stubAuthorizer(request -> !names(request, SNAPSHOT_LIVE_URN));
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.get(
+                          "/openapi/v3/entity/versioning/resolve/" + SNAPSHOT_LIVE_URN)
+                      .param("version", "1")
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isForbidden());
+          verify(service, never()).resolveVersion(any(), any(), any());
+        });
+  }
+
+  @Test
+  public void testResolveVersionToAnUnreadableVersionLooksMissing() throws Exception {
+    final EntityVersioningService service = mock(EntityVersioningService.class);
+    when(service.resolveVersion(any(), eq(SNAPSHOT_LIVE_URN), eq("1")))
+        .thenReturn(new ResolvedVersion(SNAPSHOT_LIVE_URN, "1", SNAPSHOT_URN));
+
+    withSnapshotService(
+        service,
+        () -> {
+          stubAuthorizer(request -> !names(request, SNAPSHOT_URN));
+          mockMvc
+              .perform(
+                  MockMvcRequestBuilders.get(
+                          "/openapi/v3/entity/versioning/resolve/" + SNAPSHOT_LIVE_URN)
+                      .param("version", "1")
+                      .accept(MediaType.APPLICATION_JSON))
+              .andExpect(status().isNotFound())
+              .andExpect(MockMvcResultMatchers.header().doesNotExist("X-DataHub-Version"));
+        });
+  }
+
+  @Test
+  public void testVersionSnapshotEndpointsRefusedWhenSnapshottingDisabled() throws Exception {
+    final FeatureFlags flags = snapshottingFlags(false);
+    when(configurationProvider.getFeatureFlags()).thenReturn(flags);
+    mockMvc
+        .perform(
+            MockMvcRequestBuilders.get(
+                    "/openapi/v3/entity/versioning/resolve/"
+                        + "urn:li:dataset:(urn:li:dataPlatform:testPlatform,snap,PROD)")
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isNotImplemented());
+  }
+
+  private static FeatureFlags snapshottingFlags(boolean snapshotting) {
+    final FeatureFlags flags = mock(FeatureFlags.class);
+    when(flags.isEntityVersioning()).thenReturn(true);
+    when(flags.isEntitySnapshotting()).thenReturn(snapshotting);
+    return flags;
   }
 
   @Test
@@ -2504,6 +2966,209 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
   }
 
   @Test
+  public void testSingleAspectEndpointsRejectUnknownAspect() throws Exception {
+    // An aspect written by a newer version (e.g. before a rollback) is unknown here: every
+    // single-aspect endpoint must answer 400, not 500 and not a silent 200.
+    reset(authorizerChain);
+    AuthorizerChainTestSupport.stubAllowViaOperationContextAuthorizer(authorizerChain);
+    reset(mockEntityService);
+    String path =
+        "/openapi/v3/entity/dataset/urn:li:dataset:(urn:li:dataPlatform:testPlatform,1,PROD)";
+
+    mockMvc
+        .perform(
+            MockMvcRequestBuilders.post(path + "/futureAspect")
+                .content("{\"value\":{\"x\":1}}")
+                .contentType(MediaType.APPLICATION_JSON)
+                .param("async", "false")
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isBadRequest());
+
+    mockMvc
+        .perform(
+            MockMvcRequestBuilders.patch(path + "/futureAspect")
+                .content("{\"patch\":[{\"op\":\"add\",\"path\":\"/x\",\"value\":1}]}")
+                .contentType(MediaType.APPLICATION_JSON)
+                .param("async", "false")
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isBadRequest());
+
+    mockMvc
+        .perform(
+            MockMvcRequestBuilders.delete(path + "/futureAspect")
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isBadRequest());
+
+    mockMvc
+        .perform(
+            MockMvcRequestBuilders.delete(path)
+                // A known aspect next to the unknown one must not be deleted either.
+                .param("aspects", "status,futureAspect")
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isBadRequest());
+
+    verify(mockEntityService, never())
+        .ingestProposal(any(OperationContext.class), any(AspectsBatch.class), anyBoolean());
+    verify(mockEntityService, never())
+        .deleteAspect(any(), anyString(), any(), anyMap(), anyBoolean());
+    verify(mockEntityService, never()).deleteUrn(any(), any());
+  }
+
+  @Test
+  public void testStrictHandlingDeleteOfUnknownAspectIsANoOp() throws Exception {
+    // Without tolerance an unknown aspect name is ignored and the request succeeds, as before.
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+    reset(authorizerChain);
+    AuthorizerChainTestSupport.stubAllowViaOperationContextAuthorizer(authorizerChain);
+    reset(mockEntityService);
+
+    mockMvc
+        .perform(
+            MockMvcRequestBuilders.delete(
+                    "/openapi/v3/entity/dataset/"
+                        + "urn:li:dataset:(urn:li:dataPlatform:testPlatform,1,PROD)/futureAspect")
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isOk());
+
+    verify(mockEntityService, never())
+        .deleteAspect(any(), anyString(), any(), anyMap(), anyBoolean());
+  }
+
+  @Test
+  public void testDeleteKnownAspectDeletesIt() throws Exception {
+    reset(authorizerChain);
+    AuthorizerChainTestSupport.stubAllowViaOperationContextAuthorizer(authorizerChain);
+    reset(mockEntityService);
+    String urn = "urn:li:dataset:(urn:li:dataPlatform:testPlatform,1,PROD)";
+
+    mockMvc
+        .perform(
+            MockMvcRequestBuilders.delete("/openapi/v3/entity/dataset/" + urn + "/status")
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isOk());
+
+    verify(mockEntityService)
+        .deleteAspect(any(), eq(urn), eq(STATUS_ASPECT_NAME), anyMap(), eq(true));
+  }
+
+  @Test
+  public void testDeleteKnownTimeseriesAspectDeletesLatestValue() throws Exception {
+    reset(authorizerChain);
+    AuthorizerChainTestSupport.stubAllowViaOperationContextAuthorizer(authorizerChain);
+    reset(mockEntityService, mockTimeseriesAspectService);
+    Urn urn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:testPlatform,1,PROD)");
+    com.linkedin.metadata.aspect.EnvelopedAspect latest =
+        new com.linkedin.metadata.aspect.EnvelopedAspect()
+            .setAspect(
+                com.linkedin.metadata.utils.GenericRecordUtils.serializeAspect(
+                    new DatasetProfile().setTimestampMillis(1234L)));
+    when(mockTimeseriesAspectService.getLatestTimeseriesAspectValues(
+            any(), eq(Set.of(urn)), eq(Set.of(DATASET_PROFILE_ASPECT_NAME)), any()))
+        .thenReturn(Map.of(urn, Map.of(DATASET_PROFILE_ASPECT_NAME, latest)));
+
+    mockMvc
+        .perform(
+            MockMvcRequestBuilders.delete(
+                    "/openapi/v3/entity/dataset/" + urn + "/" + DATASET_PROFILE_ASPECT_NAME)
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isOk());
+
+    verify(mockTimeseriesAspectService)
+        .deleteAspectValues(
+            any(), eq(DATASET_ENTITY_NAME), eq(DATASET_PROFILE_ASPECT_NAME), any(Filter.class));
+    verify(mockEntityService, never())
+        .deleteAspect(any(), anyString(), anyString(), anyMap(), anyBoolean());
+  }
+
+  /**
+   * Deleting an assertion's run history removes timeseries values without an aspect write the
+   * assertion validator sees, so the endpoint itself requires Edit Assertions on the assets the
+   * assertion checks, as deleting the assertion does.
+   */
+  @Test
+  public void testDeleteAssertionRunEventNeedsEditAssertionsOnTarget() throws Exception {
+    Urn assertionUrn = UrnUtils.getUrn("urn:li:assertion:run-history-delete");
+    Urn datasetUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:testPlatform,run_history,PROD)");
+    reset(mockEntityService, mockTimeseriesAspectService);
+    when(testAspectRetriever.getLatestAspectObjects(
+            any(), eq(Set.of(assertionUrn)), eq(Set.of(ASSERTION_INFO_ASPECT_NAME))))
+        .thenReturn(
+            Map.of(
+                assertionUrn,
+                Map.of(
+                    ASSERTION_INFO_ASPECT_NAME,
+                    new Aspect(
+                        new AssertionInfo()
+                            .setType(AssertionType.DATASET)
+                            .setEntityUrn(datasetUrn)
+                            .data()))));
+    // A live target; run history of an assertion whose target is gone may be deleted freely.
+    when(testAspectRetriever.entityExists(any(), eq(Set.of(datasetUrn))))
+        .thenReturn(Map.of(datasetUrn, true));
+    com.linkedin.metadata.aspect.EnvelopedAspect latest =
+        new com.linkedin.metadata.aspect.EnvelopedAspect()
+            .setAspect(
+                com.linkedin.metadata.utils.GenericRecordUtils.serializeAspect(
+                    new AssertionRunEvent()
+                        .setTimestampMillis(1234L)
+                        .setRunId("run")
+                        .setAssertionUrn(assertionUrn)
+                        .setAsserteeUrn(datasetUrn)
+                        .setStatus(AssertionRunStatus.COMPLETE)));
+    when(mockTimeseriesAspectService.getLatestTimeseriesAspectValues(
+            any(), eq(Set.of(assertionUrn)), eq(Set.of(ASSERTION_RUN_EVENT_ASPECT_NAME)), any()))
+        .thenReturn(Map.of(assertionUrn, Map.of(ASSERTION_RUN_EVENT_ASPECT_NAME, latest)));
+    String path =
+        "/openapi/v3/entity/assertion/" + assertionUrn + "/" + ASSERTION_RUN_EVENT_ASPECT_NAME;
+
+    try (MockedStatic<AuthUtil> authUtil =
+        Mockito.mockStatic(AuthUtil.class, Mockito.CALLS_REAL_METHODS)) {
+      authUtil.when(AuthUtil::isRestApiAuthorizationEnabled).thenReturn(true);
+      // Delete Entity on the assertion, but no Edit Assertions or Edit Entity on the dataset.
+      stubAuthorizer(
+          request ->
+              !(request.getResourceSpec().isPresent()
+                  && datasetUrn.toString().equals(request.getResourceSpec().get().getEntity())
+                  && (PoliciesConfig.EDIT_ENTITY_PRIVILEGE.getType().equals(request.getPrivilege())
+                      || PoliciesConfig.EDIT_ENTITY_ASSERTIONS_PRIVILEGE
+                          .getType()
+                          .equals(request.getPrivilege()))));
+      mockMvc
+          .perform(MockMvcRequestBuilders.delete(path).accept(MediaType.APPLICATION_JSON))
+          .andExpect(status().isForbidden());
+      verify(mockTimeseriesAspectService, never())
+          .deleteAspectValues(any(), anyString(), anyString(), any(Filter.class));
+
+      stubAuthorizer(request -> true);
+      mockMvc
+          .perform(MockMvcRequestBuilders.delete(path).accept(MediaType.APPLICATION_JSON))
+          .andExpect(status().isOk());
+      verify(mockTimeseriesAspectService)
+          .deleteAspectValues(
+              any(), eq("assertion"), eq(ASSERTION_RUN_EVENT_ASPECT_NAME), any(Filter.class));
+    }
+  }
+
+  private void stubAuthorizer(java.util.function.Predicate<AuthorizationRequest> allowed) {
+    reset(authorizerChain);
+    org.mockito.stubbing.Answer<AuthorizationResult> answer =
+        invocation -> {
+          AuthorizationRequest request = invocation.getArgument(0);
+          return new AuthorizationResult(
+              request,
+              allowed.test(request)
+                  ? AuthorizationResult.Type.ALLOW
+                  : AuthorizationResult.Type.DENY,
+              "");
+        };
+    when(authorizerChain.authorize(any(AuthorizationRequest.class))).thenAnswer(answer);
+    when(authorizerChain.authorize(
+            any(AuthorizationRequest.class), any(Map.class), any(OperationContext.class)))
+        .thenAnswer(answer);
+  }
+
+  @Test
   public void testCreateEntityUnknownAspectReturns400() throws Exception {
     String body =
         "[{"
@@ -2634,6 +3299,34 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
         + "      }\n"
         + "    }\n"
         + "]";
+  }
+
+  @Test
+  public void testCreateAspectSkippedByIfEntityExistsReturnsNoContent() throws Exception {
+    reset(authorizerChain);
+    AuthorizerChainTestSupport.stubAllowViaOperationContextAuthorizer(authorizerChain);
+    reset(mockEntityService);
+    when(mockEntityService.ingestProposal(
+            any(OperationContext.class), any(AspectsBatch.class), eq(false)))
+        .thenReturn(List.of());
+
+    mockMvc
+        .perform(
+            MockMvcRequestBuilders.post(
+                    "/openapi/v3/entity/dataset/urn:li:dataset:(urn:li:dataPlatform:testPlatform,missing,PROD)/status")
+                .content(
+                    "{\"value\":{\"removed\":false},\"headers\":{\"If-Entity-Exists\":\"true\"}}")
+                .contentType(MediaType.APPLICATION_JSON)
+                .param("async", "false")
+                .accept(MediaType.APPLICATION_JSON))
+        .andExpect(status().isNoContent());
+
+    ArgumentCaptor<AspectsBatch> batchCaptor = ArgumentCaptor.forClass(AspectsBatch.class);
+    verify(mockEntityService)
+        .ingestProposal(any(OperationContext.class), batchCaptor.capture(), eq(false));
+    assertEquals(
+        batchCaptor.getValue().getMCPItems().get(0).getHeader("If-Entity-Exists"),
+        Optional.of("true"));
   }
 
   private void stubIngestProposalReturningUrn(Urn urn) {

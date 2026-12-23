@@ -7,6 +7,7 @@ import static com.linkedin.metadata.utils.PegasusUtils.constructMCL;
 import static com.linkedin.metadata.utils.PegasusUtils.getDataTemplateClassFromSchema;
 import static com.linkedin.metadata.utils.PegasusUtils.urnToEntityName;
 import static com.linkedin.metadata.utils.SystemMetadataUtils.createDefaultSystemMetadata;
+import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
 import static com.linkedin.metadata.utils.metrics.ExceptionUtils.collectMetrics;
 import static com.linkedin.metadata.utils.metrics.MetricUtils.BATCH_SIZE_ATTR;
 import static io.datahubproject.metadata.context.SystemTelemetryContext.EVENT_SOURCE_KEY;
@@ -29,6 +30,7 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.common.urn.VersionedUrnUtils;
 import com.linkedin.data.schema.TyperefDataSchema;
+import com.linkedin.data.schema.validation.ValidationResult;
 import com.linkedin.data.template.DataTemplateUtil;
 import com.linkedin.data.template.GetMode;
 import com.linkedin.data.template.RecordTemplate;
@@ -61,11 +63,13 @@ import com.linkedin.metadata.dao.throttle.ThrottleControl;
 import com.linkedin.metadata.dao.throttle.ThrottleEvent;
 import com.linkedin.metadata.dao.throttle.ThrottleType;
 import com.linkedin.metadata.datahubusage.DataHubUsageEventType;
+import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
 import com.linkedin.metadata.entity.ebean.EbeanSystemAspect;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.DeleteItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.MCLItemImpl;
+import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.entity.lock.EntityWriteLock;
 import com.linkedin.metadata.entity.lock.NoOpEntityWriteLock;
 import com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs;
@@ -75,8 +79,10 @@ import com.linkedin.metadata.entity.retention.BulkApplyRetentionResult;
 import com.linkedin.metadata.entity.retention.buffer.RetentionBuffer;
 import com.linkedin.metadata.entity.semantic.SemanticNoOpComparator;
 import com.linkedin.metadata.entity.validation.AspectDeletionRequest;
+import com.linkedin.metadata.entity.validation.UnknownReferenceAddedException;
 import com.linkedin.metadata.entity.validation.ValidationApiUtils;
 import com.linkedin.metadata.entity.validation.ValidationException;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.graph.cache.SyncGraphInvalidationBatch;
 import com.linkedin.metadata.graph.cache.service.EntityGraphSyncInvalidationSupport;
@@ -91,8 +97,12 @@ import com.linkedin.metadata.utils.EntityApiUtils;
 import com.linkedin.metadata.utils.EntityKeyUtils;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.PegasusUtils;
+import com.linkedin.metadata.utils.RecordTemplateValidator;
 import com.linkedin.metadata.utils.SyncSearchIndexUtils;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
+import com.linkedin.metadata.utils.UnknownDataGuard;
+import com.linkedin.metadata.utils.UnknownReferenceMerger;
+import com.linkedin.metadata.utils.UnknownSchemaValues;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataAuditOperation;
 import com.linkedin.mxe.MetadataChangeLog;
@@ -104,6 +114,7 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ReadPreference;
 import io.datahubproject.metadata.context.RequestContext;
 import io.datahubproject.metadata.context.SystemTelemetryContext;
+import io.datahubproject.metadata.context.ValidationContext;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.common.AttributesBuilder;
 import io.opentelemetry.api.trace.Span;
@@ -130,6 +141,7 @@ import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
 import java.util.stream.Collectors;
@@ -171,6 +183,19 @@ import org.apache.commons.lang3.StringUtils;
  */
 @Slf4j
 public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
+  // Same name as the indexing path's count of previous values from a newer version left out.
+  @VisibleForTesting
+  static final String PREVIOUS_FROM_NEWER_VERSION_OMITTED_METRIC =
+      "mcl_previous_from_newer_version_omitted";
+
+  private static final UnknownDataGuard UNKNOWN_MCL =
+      UnknownDataGuard.forSite(EntityServiceImpl.class, "MCL");
+  private static final UnknownDataGuard UNKNOWN_READ =
+      UnknownDataGuard.forSite(EntityServiceImpl.class, "read of");
+  private static final UnknownDataGuard KEPT_REFERENCES =
+      UnknownDataGuard.forSite(EntityServiceImpl.class, "stored references in aspect write");
+  private static final UnknownDataGuard UNKNOWN_ROLLBACK_ROW =
+      UnknownDataGuard.forSite(EntityServiceImpl.class, "rollback row (left in place)");
 
   /**
    * As described above, the latest version of an aspect should <b>always</b> take the value 0, with
@@ -187,6 +212,10 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
   @Nullable @Getter private SearchIndicesService updateIndicesService;
   private final PreProcessHooks preProcessHooks;
   protected static final int MAX_KEYS_PER_QUERY = 500;
+
+  /** Versions of one aspect's history read per round when a rollback checks who wrote it. */
+  @VisibleForTesting static final int HISTORY_PAGE_SIZE = 100;
+
   protected static final int MCP_SIDE_EFFECT_KAFKA_BATCH_SIZE = 500;
 
   private final Integer ebeanMaxTransactionRetry;
@@ -204,6 +233,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
   @Nonnull private volatile EntityWriteLock entityWriteLock = new NoOpEntityWriteLock();
 
   private final boolean syncIngestStampingEnabled;
+
+  /** Version snapshots are on; once on, the flag is never turned off. */
+  private final boolean entitySnapshotting;
 
   /**
    * Compiled at startup. Disabled until {@link #setSemanticNoOpComparator} installs rules, so
@@ -235,6 +267,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     this.enableBrowseV2 = entityServiceConfiguration.isEnableBrowseV2();
     this.postCommitRetentionEnabled = entityServiceConfiguration.isPostCommitRetentionEnabled();
     this.syncIngestStampingEnabled = entityServiceConfiguration.isSyncIngestStamping();
+    this.entitySnapshotting = entityServiceConfiguration.isEntitySnapshotting();
     this.metricUtils = metricUtils;
     log.info("EntityService cdcModeChangeLog is {}", this.cdcModeChangeLog);
   }
@@ -350,6 +383,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       @Nonnull SemanticNoOpComparator semanticNoOpComparator) {
 
     try {
+      // Before the no-op check, so writing back what was read changes nothing.
+      if (opContext != null && changeMCP.getRecordTemplate() != null) {
+        mergeStoredReferences(opContext, changeMCP, latestAspect);
+      }
+
       // This is the proposed version for this MCP, it can never be 0 (even if stored with row
       // version 0)
       long rowNextVersion = Math.max(1, changeMCP.getNextAspectVersion());
@@ -358,13 +396,24 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       SystemMetadata changeSystemMetadata =
           new SystemMetadata(changeMCP.getSystemMetadata().copy().data());
       changeSystemMetadata.setVersion(String.valueOf(rowNextVersion));
-      if (rowNextVersion == 1) {
-        // First version, we copy over modified audit stamp from where we have set it in initial
-        // MCPItem generation
-        changeSystemMetadata.setAspectCreated(
-            changeMCP.getSystemMetadata().getAspectModified(), SetMode.IGNORE_NULL);
-      }
       changeMCP.setSystemMetadata(changeSystemMetadata);
+
+      // aspectCreated is server-owned: a writer's value is never stored. Semantic refresh markers
+      // order a recreated aspect after the deleted one by this time.
+      AuditStamp created =
+          latestAspect != null && latestAspect.getSystemMetadata() != null
+              ? latestAspect.getSystemMetadata().getAspectCreated(GetMode.NULL)
+              : null;
+      if (latestAspect != null && latestAspect.getDatabaseAspect().isPresent()) {
+        changeSystemMetadata.setAspectCreated(created, SetMode.REMOVE_IF_NULL);
+      } else {
+        // No stored row yet. An earlier upsert in this batch may already have stamped
+        // aspectCreated; that time stays. Otherwise use the audit stamp, not aspectModified.
+        if (created == null) {
+          created = changeMCP.getAuditStamp();
+        }
+        changeSystemMetadata.setAspectCreated(created, SetMode.IGNORE_NULL);
+      }
 
       if (latestAspect != null && latestAspect.getDatabaseAspect().isPresent()) {
         // update existing model
@@ -450,8 +499,6 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
           latestAspect.setAuditStamp(changeMCP.getAuditStamp());
           latestSystemMetadata.setAspectModified(
               changeSystemMetadata.getAspectModified(), SetMode.IGNORE_NULL);
-          latestSystemMetadata.setAspectCreated(
-              changeSystemMetadata.getAspectCreated(), SetMode.IGNORE_NULL);
         } else {
           // Do not increment version with the incoming change (match existing version)
           long matchVersion =
@@ -543,6 +590,67 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
         storedSystemMetadata.getAspectCreated(GetMode.NULL), SetMode.REMOVE_IF_NULL);
   }
 
+  /**
+   * Puts back, in the version a rollback makes the latest, the references to entity types this
+   * version doesn't know (written by a newer version before a rollback), which reads drop: the
+   * older row is deleted after the copy, so they would be lost. The rest stays as read, so the
+   * restored record matches the system metadata copied with it (e.g. after a schema migration on
+   * read).
+   */
+  private static void restoreStoredReferences(
+      @Nonnull OperationContext opContext, @Nonnull final SystemAspect surviving) {
+    // Lazy: getDatabaseAspect() parses the stored row, which only tolerant handling needs.
+    handling()
+        .mergeStoredReferences(
+            surviving.getRecordTemplate(),
+            () -> surviving.getDatabaseAspect().map(SystemAspect::getRecordTemplate).orElse(null),
+            opContext.getEntityRegistry());
+  }
+
+  /**
+   * Keeps the stored references to entity types this version doesn't know (written by a newer
+   * version before a rollback), which reads drop, in the aspect being written, and rejects a write
+   * that adds one; a typo stays a client error. Compared with the stored row as written, not the
+   * in-memory latest aspect, so applying it again changes nothing.
+   */
+  private static void mergeStoredReferences(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final ChangeMCP changeMCP,
+      @Nullable final SystemAspect latestAspect) {
+    // Lazy: getDatabaseAspect() parses the stored row, which only tolerant handling needs.
+    final UnknownReferenceMerger.MergeResult result =
+        handling()
+            .mergeStoredReferences(
+                changeMCP.getRecordTemplate(),
+                () ->
+                    latestAspect == null
+                        ? null
+                        : latestAspect
+                            .getDatabaseAspect()
+                            .map(SystemAspect::getRecordTemplate)
+                            .orElse(null),
+                opContext.getEntityRegistry());
+    if (!result.added().isEmpty()) {
+      throw new UnknownReferenceAddedException(
+          String.format(
+              "Aspect %s of %s references entity types this version doesn't know: %s",
+              changeMCP.getAspectName(), changeMCP.getUrn(), result.added()),
+          changeMCP.getUrn(),
+          changeMCP.getAspectName(),
+          changeMCP.getMetadataChangeProposal());
+    }
+    if (result.preserved() > 0) {
+      KEPT_REFERENCES.kept(
+          opContext.getMetricUtils(),
+          changeMCP.getAspectName(),
+          result.preserved(),
+          result.preserved()
+              + " stored references to entity types this version doesn't know in "
+              + changeMCP.getAspectName(),
+          changeMCP.getUrn());
+    }
+  }
+
   public void setUpdateIndicesService(@Nullable SearchIndicesService updateIndicesService) {
     this.updateIndicesService = updateIndicesService;
   }
@@ -593,8 +701,10 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
 
     if (alwaysIncludeKeyAspect) {
       // Add "key" aspects for each urn. TODO: Replace this with a materialized key aspect.
-      urnToAspects
-          .keySet()
+      // Urns of entity types unknown to this build (after a version rollback) have no key spec,
+      // so they keep an empty result instead of failing the whole batch.
+      urnToAspects.keySet().stream()
+          .filter(key -> admitRead(opContext, key))
           .forEach(
               key -> {
                 final RecordTemplate keyAspect =
@@ -621,6 +731,20 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                     .add(systemAspect.getRecordTemplate()));
 
     return urnToAspects;
+  }
+
+  @Nonnull
+  @Override
+  public Optional<SystemAspect> getLatestSystemAspect(
+      @Nonnull OperationContext opContext,
+      @Nonnull final Urn urn,
+      @Nonnull final String aspectName) {
+    return EntityUtils.toSystemAspects(
+            opContext,
+            opContext.getRetrieverContext(),
+            getLatestAspect(opContext, Set.of(urn), Set.of(aspectName), false).values())
+        .stream()
+        .findFirst();
   }
 
   @Nonnull
@@ -934,11 +1058,28 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       Set<EntityAspectIdentifier> dbKeys,
       boolean alwaysIncludeKeyAspect) {
 
+    // Urns of entity types unknown to this build (after a version rollback) are left out of the
+    // result, as if not found, instead of failing the whole batch.
+    final Set<EntityAspectIdentifier> knownDbKeys =
+        dbKeys.stream()
+            .filter(
+                dbKey ->
+                    handling()
+                        .admitUrn(
+                            UNKNOWN_READ,
+                            opContext.getEntityRegistry(),
+                            opContext.getMetricUtils(),
+                            dbKey.getUrn(),
+                            null))
+            .collect(Collectors.toSet());
+
     Set<Urn> urns =
-        dbKeys.stream().map(dbKey -> UrnUtils.getUrn(dbKey.getUrn())).collect(Collectors.toSet());
+        knownDbKeys.stream()
+            .map(dbKey -> UrnUtils.getUrn(dbKey.getUrn()))
+            .collect(Collectors.toSet());
 
     final Map<EntityAspectIdentifier, EnvelopedAspect> envelopedAspectMap =
-        getEnvelopedAspects(opContext, dbKeys);
+        getEnvelopedAspects(opContext, knownDbKeys);
 
     // Group result by Urn
     final Map<String, List<EnvelopedAspect>> urnToAspects =
@@ -1335,15 +1476,288 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
    */
   private void processPostCommitMCLSideEffects(
       @Nonnull OperationContext opContext, List<MetadataChangeLog> mcls) {
+    processPostCommitMCLSideEffects(opContext, mcls, null);
+  }
+
+  /**
+   * @param rollbackRunId the run being rolled back when the MCLs come from a run rollback deleting
+   *     rows with no surviving version. Side effect writes to aspects that run still owns are
+   *     dropped: the rollback removes those rows itself, and a cleanup write applied first would
+   *     leave them with another run id, so the rollback would keep the entity as written by someone
+   *     else.
+   */
+  private void processPostCommitMCLSideEffects(
+      @Nonnull OperationContext opContext,
+      List<MetadataChangeLog> mcls,
+      @Nullable String rollbackRunId) {
+    // A source write whose search update ran inline has its semanticContent side effects applied
+    // inline too, so the embedding is in primary storage when the request returns.
+    Map<Boolean, List<MetadataChangeLog>> byLane =
+        mcls.stream()
+            .collect(
+                Collectors.partitioningBy(
+                    mcl -> isSyncIndexUpdate(opContext, mcl), Collectors.toList()));
+    if (!byLane.get(false).isEmpty()) {
+      processPostCommitMCLSideEffects(opContext, byLane.get(false), false, rollbackRunId);
+    }
+    if (!byLane.get(true).isEmpty()) {
+      processPostCommitMCLSideEffects(opContext, byLane.get(true), true, rollbackRunId);
+    }
+  }
+
+  private void processPostCommitMCLSideEffects(
+      @Nonnull OperationContext opContext,
+      List<MetadataChangeLog> mcls,
+      boolean synchronousSemanticApply,
+      @Nullable String rollbackRunId) {
     log.debug("Considering {} MCLs post commit side effects.", mcls.size());
     List<MCLItem> batch =
-        mcls.stream()
-            .map(mcl -> MCLItemImpl.builder().build(mcl, opContext.getAspectRetriever()))
-            .collect(Collectors.toList());
+        mcls.stream().map(mcl -> sideEffectItem(opContext, mcl)).collect(Collectors.toList());
 
     try (Stream<MCPItem> sideEffectStream =
         AspectsBatch.applyPostMCPSideEffects(opContext, batch, opContext.getRetrieverContext())) {
-      applyPostCommitMcpSideEffects(opContext, sideEffectStream.collect(Collectors.toList()));
+      List<MCPItem> sideEffects = sideEffectStream.collect(Collectors.toList());
+      if (rollbackRunId != null) {
+        sideEffects = withoutWritesToRunOwnedAspects(opContext, sideEffects, rollbackRunId);
+      }
+      applyPostCommitMcpSideEffects(opContext, sideEffects, synchronousSemanticApply);
+    }
+  }
+
+  /**
+   * The side effect writes of a run rollback, without those to an aspect the rollback will remove:
+   * every stored version of it was written by the run. Applied first, such a write would make the
+   * run no longer the aspect's only writer, and the rollback would keep the aspect and its entity.
+   * The rollback removes that aspect itself, so the write is not needed. A write to an aspect with
+   * an earlier version by someone else is kept: the rollback restores that version, which can still
+   * reference what the rollback deleted.
+   *
+   * <p>Known limitation: the check runs when the side effect is produced, and the target row is
+   * removed later in the same rollback. If another writer changes the target in between, the
+   * rollback keeps that aspect and the dropped write is not retried, so its reference to the
+   * deleted entity stays. This needs a concurrent write, during the rollback, to an aspect the run
+   * wrote all of; the rollback keeps no record of dropped writes to replay afterwards.
+   *
+   * <p>Fails open: if the stored rows cannot be read, every write is kept, as without a run id.
+   */
+  @VisibleForTesting
+  List<MCPItem> withoutWritesToRunOwnedAspects(
+      @Nonnull OperationContext opContext,
+      @Nonnull List<MCPItem> sideEffects,
+      @Nonnull String runId) {
+    final Map<String, Set<String>> targets = new HashMap<>();
+    sideEffects.stream()
+        .filter(item -> !ChangeType.DELETE.equals(item.getChangeType()))
+        .forEach(
+            item ->
+                targets
+                    .computeIfAbsent(item.getUrn().toString(), urn -> new HashSet<>())
+                    .add(item.getAspectName()));
+    if (targets.isEmpty()) {
+      return sideEffects;
+    }
+    final Map<String, Set<String>> removedByRollback;
+    try {
+      // Primary: a lagging replica could still show a row the rollback has just restored.
+      removedByRollback = aspectsOnlyWrittenByRun(primaryRead(opContext), targets, runId);
+    } catch (RuntimeException e) {
+      log.warn(
+          "Rollback of run {} could not check which side effect writes target aspects the run wrote"
+              + " all of; applying all of them. {} target entities, for example: {}",
+          runId,
+          targets.size(),
+          targets.keySet().stream().limit(5).collect(Collectors.toList()),
+          e);
+      return sideEffects;
+    }
+    if (removedByRollback.isEmpty()) {
+      return sideEffects;
+    }
+    return sideEffects.stream()
+        .filter(
+            item -> {
+              if (ChangeType.DELETE.equals(item.getChangeType())) {
+                return true;
+              }
+              final boolean removed =
+                  removedByRollback
+                      .getOrDefault(item.getUrn().toString(), Set.of())
+                      .contains(item.getAspectName());
+              if (removed) {
+                log.debug(
+                    "Rollback of run {} drops the {} side effect write to {}: the run wrote all of it",
+                    runId,
+                    item.getAspectName(),
+                    item.getUrn());
+              }
+              return !removed;
+            })
+        .collect(Collectors.toList());
+  }
+
+  /**
+   * The target aspects whose latest row and every history version were written by {@code runId}.
+   * History is checked as the rollback walks it: down from the newest version to just above the
+   * range's minimum, a missing version being a gap and skipped, and stopping at the first version
+   * another writer wrote. One batched latest-row read covers all targets; only targets whose latest
+   * row the run wrote get a version-range read. Their history is read in rounds of at most {@code
+   * HISTORY_PAGE_SIZE} versions per target, each round in batched reads of at most {@code
+   * MAX_KEYS_PER_QUERY} keys, and a target leaves the walk once another writer's version is found.
+   * Runs only during a hard run rollback.
+   */
+  private Map<String, Set<String>> aspectsOnlyWrittenByRun(
+      @Nonnull OperationContext primaryReadContext,
+      @Nonnull Map<String, Set<String>> targets,
+      @Nonnull String runId) {
+    final Map<String, Map<String, SystemAspect>> latest =
+        aspectDao.getLatestAspects(primaryReadContext, targets, false);
+    // Per run-owned target: the next version to read (walking down) and the range's minimum.
+    final Map<Pair<String, String>, long[]> walks = new HashMap<>();
+    targets.forEach(
+        (urn, aspectNames) ->
+            aspectNames.forEach(
+                aspectName -> {
+                  final SystemAspect row = latest.getOrDefault(urn, Map.of()).get(aspectName);
+                  if (row == null
+                      || row.getSystemMetadata() == null
+                      || !runId.equals(row.getSystemMetadata().getRunId(GetMode.NULL))) {
+                    return;
+                  }
+                  final Pair<Long, Long> range =
+                      aspectDao.getVersionRange(primaryReadContext, urn, aspectName);
+                  // As the rollback's own guard: no range means the aspect is gone since the
+                  // latest read, so nothing shows the run wrote it all and the write is kept.
+                  if (range == null
+                      || range.getFirst() == null
+                      || range.getSecond() == null
+                      || range.getFirst() < 0
+                      || range.getSecond() < 0) {
+                    return;
+                  }
+                  walks.put(
+                      Pair.of(urn, aspectName), new long[] {range.getSecond(), range.getFirst()});
+                }));
+    final Map<String, Set<String>> removed = new HashMap<>();
+    while (!walks.isEmpty()) {
+      final Map<Pair<String, String>, List<EntityAspectIdentifier>> page = new HashMap<>();
+      walks.forEach(
+          (target, walk) -> {
+            final List<EntityAspectIdentifier> keys = new ArrayList<>();
+            for (long version = walk[0];
+                version > walk[1] && keys.size() < HISTORY_PAGE_SIZE;
+                version--) {
+              keys.add(new EntityAspectIdentifier(target.getFirst(), target.getSecond(), version));
+            }
+            page.put(target, keys);
+          });
+      final Map<EntityAspectIdentifier, EntityAspect> history = new HashMap<>();
+      Iterators.partition(
+              page.values().stream().flatMap(List::stream).iterator(), MAX_KEYS_PER_QUERY)
+          .forEachRemaining(
+              chunk ->
+                  history.putAll(
+                      aspectDao.batchGet(primaryReadContext, ImmutableSet.copyOf(chunk), false)));
+      page.forEach(
+          (target, keys) -> {
+            final boolean foreignFound =
+                keys.stream()
+                    .map(history::get)
+                    .filter(Objects::nonNull)
+                    .anyMatch(
+                        version ->
+                            !runId.equals(
+                                SystemMetadataUtils.parseSystemMetadata(version.getSystemMetadata())
+                                    .getRunId(GetMode.NULL)));
+            final long[] walk = walks.get(target);
+            walk[0] -= keys.size();
+            if (foreignFound) {
+              walks.remove(target);
+            } else if (walk[0] <= walk[1]) {
+              walks.remove(target);
+              removed
+                  .computeIfAbsent(target.getFirst(), u -> new HashSet<>())
+                  .add(target.getSecond());
+            }
+          });
+    }
+    return removed;
+  }
+
+  /**
+   * The item post-commit side effects run on. The write is already committed and its MCL produced,
+   * so a previous value that fails validation here because a newer version wrote it (an enum symbol
+   * only that version defines, for example) must not report an error for the save. As indexing
+   * does, the side effects get that value unvalidated, so they still see what the save removed. As
+   * for any other save, its fields this version doesn't define are trimmed, its references to
+   * entity types this version doesn't know are removed unless the change is a DELETE, and the
+   * previous system metadata is kept. A previous value invalid for another reason is left out and
+   * counted in {@link #PREVIOUS_FROM_NEWER_VERSION_OMITTED_METRIC}, except on a DELETE, whose side
+   * effects need it to know what to remove.
+   */
+  @VisibleForTesting
+  static MCLItem sideEffectItem(
+      @Nonnull OperationContext opContext, @Nonnull final MetadataChangeLog mcl) {
+    try {
+      return MCLItemImpl.builder().build(mcl, opContext.getAspectRetriever());
+    } catch (ValidationException e) {
+      final MCLItemImpl withoutPrevious =
+          MCLItemImpl.withoutPreviousFromNewerVersion(mcl, opContext.getAspectRetriever());
+      if (withoutPrevious == null) {
+        throw e;
+      }
+      // The build above already read these bytes, so they deserialize here too.
+      final RecordTemplate previous =
+          GenericRecordUtils.deserializeAspect(
+              mcl.getPreviousAspectValue().getValue(),
+              mcl.getPreviousAspectValue().getContentType(),
+              withoutPrevious.getAspectSpec());
+      // As when the item is built: the references are removed only when there is a new value, the
+      // way building the new value removed them. A DELETE has no new value, and its side effects
+      // get the previous value in full.
+      final boolean isDelete = withoutPrevious.getRecordTemplate() == null;
+      if (!isDelete) {
+        handling().stripUnknownReferences(previous, opContext.getEntityRegistry());
+      }
+      // As when the item is built, fields this version doesn't define are trimmed.
+      final AtomicReference<ValidationResult> previousFailure = new AtomicReference<>();
+      RecordTemplateValidator.validateTrim(previous, previousFailure::set);
+      // The item holds a copy of the MCL without the previous value, which also dropped the
+      // previous system metadata; side effects read it from there.
+      withoutPrevious
+          .getMetadataChangeLog()
+          .setPreviousSystemMetadata(mcl.getPreviousSystemMetadata(), SetMode.IGNORE_NULL);
+      // Side effects read the value through its typed getters, which only tolerate symbols and
+      // members they don't know. A value invalid in another way (a required field a newer version
+      // made optional, for example) would make them fail, so they run without it, as indexing
+      // does, and the omission is counted so operators know to re-sync. A DELETE keeps it, as the
+      // graph update does: its side effects remove what the previous value holds, and read only
+      // what identifies it.
+      if (!isDelete
+          && previousFailure.get() != null
+          && !UnknownSchemaValues.failsOnlyOnUnknownValues(previousFailure.get())) {
+        opContext
+            .getMetricUtils()
+            .ifPresent(
+                m ->
+                    m.increment(
+                        EntityServiceImpl.class, PREVIOUS_FROM_NEWER_VERSION_OMITTED_METRIC, 1));
+        UNKNOWN_MCL.invalid(
+            "previous:" + mcl.getEntityType() + "/" + mcl.getAspectName(),
+            mcl.getAspectName()
+                + "'s previous value, from a newer version (running post-commit side effects"
+                + " without it): "
+                + e.getMessage(),
+            mcl.getEntityUrn());
+        return withoutPrevious;
+      }
+      UNKNOWN_MCL.invalid(
+          "previous:" + mcl.getEntityType() + "/" + mcl.getAspectName(),
+          mcl.getAspectName()
+              + "'s previous value, from a newer version (running post-commit side effects on it"
+              + " unvalidated): "
+              + e.getMessage(),
+          mcl.getEntityUrn());
+      return withoutPrevious.withPreviousRecordTemplate(previous);
     }
   }
 
@@ -1354,7 +1768,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
    */
   @VisibleForTesting
   void applyPostCommitMcpSideEffects(
-      @Nonnull OperationContext opContext, @Nonnull List<MCPItem> sideEffects) {
+      @Nonnull OperationContext opContext,
+      @Nonnull List<MCPItem> sideEffects,
+      boolean synchronousSemanticApply) {
     if (sideEffects.isEmpty()) {
       return;
     }
@@ -1394,16 +1810,120 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     StreamSupport.stream(iterable.spliterator(), false)
         .forEach(
             chunk -> {
-              long count =
-                  ingestProposalAsync(
-                          opContext,
-                          AspectsBatchImpl.builder()
-                              .items(chunk)
-                              .retrieverContext(opContext.getRetrieverContext())
-                              .build(opContext))
-                      .count();
-              log.debug("Generated {} MCP SideEffects for async processing", count);
+              List<MCPItem> refreshMarkers =
+                  chunk.stream()
+                      .filter(EntityServiceImpl::isSemanticRefreshMarker)
+                      .collect(Collectors.toList());
+              List<MCPItem> others =
+                  chunk.stream()
+                      .filter(item -> !isSemanticRefreshMarker(item))
+                      .collect(Collectors.toList());
+              if (!others.isEmpty()) {
+                long count =
+                    ingestProposalAsync(opContext, sideEffectBatch(opContext, others)).count();
+                log.debug("Generated {} MCP SideEffects for async processing", count);
+              }
+              if (!refreshMarkers.isEmpty()) {
+                if (synchronousSemanticApply) {
+                  applySynchronousRefreshMarkers(opContext, refreshMarkers);
+                } else {
+                  produceRefreshMarkers(opContext, refreshMarkers);
+                }
+              }
             });
+  }
+
+  /**
+   * The only semanticContent MCP side effects are the refresh marker patches from {@code
+   * SemanticRefreshSideEffect}; the aspect check is what identifies them here.
+   */
+  private static boolean isSemanticRefreshMarker(@Nonnull MCPItem item) {
+    return SEMANTIC_CONTENT_ASPECT_NAME.equals(item.getAspectName());
+  }
+
+  @Nonnull
+  private static AspectsBatch sideEffectBatch(
+      @Nonnull OperationContext opContext, @Nonnull List<MCPItem> items) {
+    return AspectsBatchImpl.builder()
+        .items(items)
+        .retrieverContext(opContext.getRetrieverContext())
+        .build(opContext);
+  }
+
+  /**
+   * Applies the refresh markers of a synchronous source write inside the request. Each marker is
+   * ingested with the synchronous index header, which follows the existing synchronous write
+   * convention: primary storage is written before the request returns, and the search write is not
+   * refreshed or awaited. A failure in the primary write propagates.
+   */
+  private void applySynchronousRefreshMarkers(
+      @Nonnull OperationContext opContext, @Nonnull List<MCPItem> markers) {
+    final List<MCPItem> headered = new ArrayList<>(markers.size());
+    for (MCPItem marker : markers) {
+      headered.add(withSynchronousIndexHeader(opContext, marker));
+    }
+    ingestProposalSync(opContext, sideEffectBatch(opContext, headered)).count();
+  }
+
+  @Nonnull
+  private static MCPItem withSynchronousIndexHeader(
+      @Nonnull OperationContext opContext, @Nonnull MCPItem marker) {
+    if (!(marker instanceof PatchItemImpl)) {
+      throw new IllegalStateException(
+          "Synchronous refresh marker for " + marker.getUrn() + " is not a patch item");
+    }
+    final MetadataChangeProposal mcp = marker.getMetadataChangeProposal();
+    final StringMap headers = mcp.hasHeaders() ? new StringMap(mcp.getHeaders()) : new StringMap();
+    headers.put(SYNC_INDEX_UPDATE_HEADER_NAME, Boolean.toString(true));
+    mcp.setHeaders(headers);
+    return PatchItemImpl.builder()
+        .build(mcp, marker.getAuditStamp(), opContext.getEntityRegistry());
+  }
+
+  /**
+   * Produces the refresh marker patches of one chunk. When the produce fails, each marker is
+   * written synchronously on its own so a failure names the URN left unmarked. Without the marker
+   * the profile stays not current; the source write fails so the caller sees that the marker is
+   * missing.
+   */
+  private void produceRefreshMarkers(
+      @Nonnull OperationContext opContext, @Nonnull List<MCPItem> markers) {
+    try {
+      ingestProposalAsync(opContext, sideEffectBatch(opContext, markers)).count();
+      return;
+    } catch (RuntimeException e) {
+      log.warn(
+          "Refresh marker produce failed for {} URN(s); writing each marker synchronously.",
+          markers.size(),
+          e);
+    }
+    List<String> unmarked = new ArrayList<>();
+    for (MCPItem marker : markers) {
+      opContext
+          .getMetricUtils()
+          .ifPresent(
+              m -> m.increment(EntityServiceImpl.class, "semanticRefreshMarker.syncFallback", 1));
+      try {
+        ingestProposalSync(opContext, sideEffectBatch(opContext, List.of(marker))).count();
+      } catch (RuntimeException e) {
+        opContext
+            .getMetricUtils()
+            .ifPresent(
+                m ->
+                    m.increment(
+                        EntityServiceImpl.class, "semanticRefreshMarker.syncFallbackFailed", 1));
+        log.warn(
+            "Refresh marker sync fallback failed for urn={}; the marker was not written. The"
+                + " profile keeps its previous state until the next edit that changes a watched"
+                + " path writes a new marker.",
+            marker.getUrn(),
+            e);
+        unmarked.add(marker.getUrn().toString());
+      }
+    }
+    if (!unmarked.isEmpty()) {
+      throw new RuntimeException("Refresh marker could not be written for " + unmarked);
+    }
   }
 
   /**
@@ -1474,7 +1994,12 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                               // hooks -> CAS persist, collecting a per-MCP BatchWriteResult.
                               ScopedComputeResult attempt =
                                   computeAndPersistWithinTransaction(
-                                      opContext, txContext, batchWithDefaults, overwrite, Set.of());
+                                      opContext,
+                                      txContext,
+                                      batchWithDefaults,
+                                      overwrite,
+                                      Set.of(),
+                                      inputBatch.failsOnRejection());
 
                               // No changes, return (all no-ops / filtered) — unchanged fast path.
                               if (attempt.changeMCPs.isEmpty()) {
@@ -1607,7 +2132,12 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
 
                                   ScopedComputeResult retry =
                                       computeAndPersistWithinTransaction(
-                                          opContext, txContext, subBatch, overwrite, committedKeys);
+                                          opContext,
+                                          txContext,
+                                          subBatch,
+                                          overwrite,
+                                          committedKeys,
+                                          inputBatch.failsOnRejection());
 
                                   // Committed URNs stay committed (they are not in the sub-batch);
                                   // only
@@ -1916,10 +2446,10 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                               List<Pair<ChangeMCP, Set<AspectValidationException>>>
                                   failedUpsertResults = new ArrayList<>();
                               if (exceptions.hasFatalExceptions()) {
-                                // IF this is a client request/API request we fail the
-                                // `transaction
-                                // batch`
-                                if (opContext.getRequestContext() != null) {
+                                // IF this is a client request/API request, or a batch that fails
+                                // on rejection, we fail the `transaction batch`
+                                if (opContext.getRequestContext() != null
+                                    || inputBatch.failsOnRejection()) {
                                   opContext
                                       .getMetricUtils()
                                       .ifPresent(
@@ -2031,9 +2561,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                                                             e.getThreshold()),
                                                         e);
 
-                                                // API requests: fail entire batch immediately
+                                                // API requests and batches that fail on
+                                                // rejection: fail entire batch immediately
                                                 // Kafka consumers: collect exception and continue
-                                                if (opContext.getRequestContext() != null) {
+                                                if (opContext.getRequestContext() != null
+                                                    || inputBatch.failsOnRejection()) {
                                                   ValidationExceptionCollection sizeExceptions =
                                                       ValidationExceptionCollection.newCollection();
                                                   sizeExceptions.addException(validationException);
@@ -2262,11 +2794,21 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                   .filter(
                       result -> { // only versioned MCLs
                         MetadataChangeLog mcl = result.getMetadataChangeLog();
-                        return !opContext
-                            .getEntityRegistry()
-                            .getEntitySpec(mcl.getEntityType())
-                            .getAspectSpec(mcl.getAspectName())
-                            .isTimeseries();
+                        if (!handling().toleratesUnknownEntityAspect()) {
+                          // Strict handling throws for an unknown entity type, as before.
+                          return !handling()
+                              .entitySpecForData(opContext.getEntityRegistry(), mcl.getEntityType())
+                              .orElseThrow()
+                              .getAspectSpec(mcl.getAspectName())
+                              .isTimeseries();
+                        }
+                        return handling()
+                            .aspectSpecForData(
+                                opContext.getEntityRegistry(),
+                                mcl.getEntityType(),
+                                mcl.getAspectName())
+                            .map(spec -> !spec.isTimeseries())
+                            .orElse(false);
                       })
                   .map(MCLEmitResult::getMetadataChangeLog)
                   .collect(Collectors.toList()));
@@ -2414,12 +2956,13 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
         log.warn("MCP observer call site failed; ingest continuing", t);
       }
     }
+    final AspectsBatch batch =
+        DefaultAspectsUtil.withoutGuardedWritesToEntitiesCreatedByTimeseries(
+            opContext, aspectsBatch, this);
     Stream<IngestResult> timeseriesIngestResults =
-        ingestTimeseriesProposal(opContext, aspectsBatch, async);
+        ingestTimeseriesProposal(opContext, batch, async);
     Stream<IngestResult> nonTimeseriesIngestResults =
-        async
-            ? ingestProposalAsync(opContext, aspectsBatch)
-            : ingestProposalSync(opContext, aspectsBatch);
+        async ? ingestProposalAsync(opContext, batch) : ingestProposalSync(opContext, batch);
 
     return Stream.concat(nonTimeseriesIngestResults, timeseriesIngestResults)
         .collect(Collectors.toList());
@@ -2444,7 +2987,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                         && item.getChangeType() != ChangeType.UPSERT)
             .collect(Collectors.toList());
     if (!unsupported.isEmpty()) {
-      throw new UnsupportedOperationException(
+      throw new IllegalArgumentException(
           "ChangeType not supported: "
               + unsupported.stream().map(BatchItem::getChangeType).collect(Collectors.toSet()));
     }
@@ -2604,6 +3147,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     return syncIngestStampingEnabled;
   }
 
+  @VisibleForTesting
+  boolean isEntitySnapshottingEnabled() {
+    return entitySnapshotting;
+  }
+
   /**
    * Stamps {@code emitModeMarker=sync} into each item's system metadata. The marker lands in the
    * DURABLY STORED aspect system metadata, not only the emitted MCL — intentionally: it leaves an
@@ -2655,7 +3203,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                           !MCPItem.isValidChangeType(item.getChangeType(), item.getAspectSpec()))
                   .collect(Collectors.toList());
           if (!unsupported.isEmpty()) {
-            throw new UnsupportedOperationException(
+            throw new IllegalArgumentException(
                 "ChangeType not supported: "
                     + unsupported.stream()
                         .map(item -> item.getChangeType())
@@ -2712,8 +3260,12 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     return result.toString();
   }
 
-  boolean preprocessEvent(
-      @Nonnull OperationContext opContext, MetadataChangeLog metadataChangeLog) {
+  /**
+   * Whether this write's search index update runs inline in the request: a UI write with UI hooks
+   * enabled, or a write carrying the synchronous index header.
+   */
+  private boolean isSyncIndexUpdate(
+      @Nonnull OperationContext opContext, @Nonnull MetadataChangeLog metadataChangeLog) {
     // Deletes cannot rely on System Metadata being passed through so can't always be determined by
     // system metadata,
     // for all other types of events should use system metadata rather than the boolean param.
@@ -2726,7 +3278,12 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                 .getHeaders()
                 .getOrDefault(SYNC_INDEX_UPDATE_HEADER_NAME, "false")
                 .equalsIgnoreCase(Boolean.toString(true));
-    boolean syncGated = requiresSyncSearchIndexUpdate || syncIndexUpdateHeader;
+    return requiresSyncSearchIndexUpdate || syncIndexUpdateHeader;
+  }
+
+  boolean preprocessEvent(
+      @Nonnull OperationContext opContext, MetadataChangeLog metadataChangeLog) {
+    boolean syncGated = isSyncIndexUpdate(opContext, metadataChangeLog);
 
     if (updateIndicesService != null && syncGated) {
       updateIndicesService.handleChangeEvent(opContext, metadataChangeLog);
@@ -2796,16 +3353,25 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                       long timeSqlQueryMs = System.currentTimeMillis() - startTime;
 
                       try {
+                        List<EbeanAspectV2> rawBatch = batch.collect(Collectors.toList());
                         List<SystemAspect> systemAspects =
                             EntityUtils.toSystemAspectFromEbeanAspects(
-                                opContext,
-                                opContext.getRetrieverContext(),
-                                batch.collect(Collectors.toList()));
+                                opContext, opContext.getRetrieverContext(), rawBatch);
 
                         RestoreIndicesResult result =
                             restoreIndices(
                                 opContext, systemAspects, logger, args.createDefaultAspects());
                         result.timeSqlQueryMs = timeSqlQueryMs;
+                        int skippedRows = rawBatch.size() - systemAspects.size();
+                        if (skippedRows > 0) {
+                          result.ignored += skippedRows;
+                        }
+                        if (!rawBatch.isEmpty()) {
+                          EbeanAspectV2 lastRaw = rawBatch.get(rawBatch.size() - 1);
+                          result.lastUrn = lastRaw.getUrn();
+                          result.lastAspect = lastRaw.getAspect();
+                          result.lastCreatedOn = lastRaw.getCreatedOn();
+                        }
 
                         logger.accept("Batch completed.");
                         try {
@@ -2818,10 +3384,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                         return result;
                       } catch (Exception e) {
                         log.error("Error processing aspect for restore indices.", e);
-                        return null;
+                        RestoreIndicesResult failure = new RestoreIndicesResult();
+                        failure.failed = true;
+                        return failure;
                       }
                     })
-                .filter(Objects::nonNull)
                 .collect(Collectors.toList()));
   }
 
@@ -3049,9 +3616,21 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     log.debug(
         "Invoked listUrns with entityName: {}, start: {}, count: {}", entityName, start, count);
 
+    final Optional<EntitySpec> entitySpec =
+        handling().entitySpecForData(opContext.getEntityRegistry(), entityName);
+    if (entitySpec.isEmpty()) {
+      // An entity type this registry doesn't know (e.g. added by a newer version before a
+      // rollback) has no urns this version can list.
+      UNKNOWN_READ.skipped(opContext.getMetricUtils(), entityName, null, "listUrns");
+      return new ListUrnsResult()
+          .setStart(start)
+          .setCount(0)
+          .setTotal(0)
+          .setEntities(new UrnArray());
+    }
+
     // If a keyAspect exists, the entity exists.
-    final String keyAspectName =
-        opContext.getEntityRegistry().getEntitySpec(entityName).getKeyAspectSpec().getName();
+    final String keyAspectName = entitySpec.get().getKeyAspectSpec().getName();
     final ListResult<String> keyAspectList =
         aspectDao.listUrns(opContext, entityName, keyAspectName, start, count);
 
@@ -3127,6 +3706,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     return opContext.withSpan(
         "alwaysProduceMCLAsync",
         () -> {
+          if (entitySnapshotting) {
+            VersionSnapshotMarkers.stampChangeLog(opContext, urn, metadataChangeLog);
+          }
           boolean preprocessed = preprocessEvent(opContext, metadataChangeLog);
           Future<?> future =
               producer.produceMetadataChangeLog(opContext, urn, aspectSpec, metadataChangeLog);
@@ -3251,13 +3833,29 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     return mcls.stream()
         .map(
             mcl -> {
-              Urn entityUrn = mcl.getEntityUrn();
-              AspectSpec aspectSpec =
-                  opContext
-                      .getEntityRegistry()
-                      .getEntitySpec(mcl.getEntityType())
-                      .getAspectSpec(mcl.getAspectName());
-              return conditionallyProduceMCLAsync(opContext, aspectSpec, mcl);
+              if (!handling().toleratesUnknownEntityAspect()) {
+                Urn entityUrn = mcl.getEntityUrn();
+                // Strict handling throws for an unknown entity type, as before.
+                AspectSpec aspectSpec =
+                    handling()
+                        .entitySpecForData(opContext.getEntityRegistry(), mcl.getEntityType())
+                        .orElseThrow()
+                        .getAspectSpec(mcl.getAspectName());
+                return conditionallyProduceMCLAsync(opContext, aspectSpec, mcl);
+              }
+              Optional<AspectSpec> aspectSpec =
+                  handling()
+                      .aspectSpecForData(
+                          opContext.getEntityRegistry(), mcl.getEntityType(), mcl.getAspectName());
+              if (aspectSpec.isEmpty()) {
+                UNKNOWN_MCL.skipped(
+                    opContext.getMetricUtils(),
+                    mcl.getEntityType(),
+                    mcl.getAspectName(),
+                    mcl.getEntityUrn());
+                return MCLEmitResult.builder().metadataChangeLog(mcl).build();
+              }
+              return conditionallyProduceMCLAsync(opContext, aspectSpec.get(), mcl);
             })
         .collect(Collectors.toList());
   }
@@ -3271,7 +3869,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
 
     boolean isNoOp = isNoOp(aspectSpec, metadataChangeLog);
     if (!isNoOp || alwaysEmitChangeLog || shouldAspectEmitChangeLog(aspectSpec)) {
-      log.info("Producing MCL for ingested aspect {}, urn {}", aspectSpec.getName(), entityUrn);
+      log.debug("Producing MCL for ingested aspect {}, urn {}", aspectSpec.getName(), entityUrn);
 
       log.debug("Serialized MCL event: {}", metadataChangeLog);
       Pair<Future<?>, Boolean> emissionStatus =
@@ -3410,6 +4008,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     return getLatestAspectUnions(opContext, urns, aspectNames, alwaysIncludeKeyAspect)
         .entrySet()
         .stream()
+        // A urn of an entity type this registry doesn't know (e.g. after a rollback) has no
+        // snapshot; leave it out, as the V2 reads do, instead of failing the whole batch.
+        .filter(entry -> admitRead(opContext, entry.getKey()))
         .collect(
             Collectors.toMap(
                 Map.Entry::getKey,
@@ -3546,7 +4147,25 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       boolean hardDelete,
       boolean preProcessHooks) {
     return rollbackWithConditions(
-        opContext, aspectRows, conditions, hardDelete, DeletePurpose.ROLLBACK);
+        withRollbackDeletion(opContext),
+        aspectRows,
+        conditions,
+        hardDelete,
+        DeletePurpose.ROLLBACK);
+  }
+
+  /**
+   * Marks the context so validators can tell a rollback from an ordinary delete. It reaches both
+   * the delete validation and the nested status write of a soft delete.
+   */
+  private static OperationContext withRollbackDeletion(@Nonnull OperationContext opContext) {
+    final ValidationContext validationContext =
+        opContext.getValidationContext() != null
+            ? opContext.getValidationContext().toBuilder().isRollbackDeletion(true).build()
+            : ValidationContext.builder().isRollbackDeletion(true).build();
+    return opContext.toBuilder()
+        .validationContext(validationContext)
+        .build(opContext.getSessionActorContext(), false);
   }
 
   /**
@@ -3589,6 +4208,20 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
         aspectRows.stream()
             .map(
                 aspectToRemove -> {
+                  // After a rollback, a run can include rows the newer build wrote for entities or
+                  // aspects this build does not know. They cannot be deleted here (no spec to emit
+                  // the MCL with), so leave them in place for the newer build instead of failing
+                  // the whole rollback on the first one.
+                  if (deletePurpose == DeletePurpose.ROLLBACK
+                      && !handling()
+                          .admitUrn(
+                              UNKNOWN_ROLLBACK_ROW,
+                              opContext.getEntityRegistry(),
+                              opContext.getMetricUtils(),
+                              aspectToRemove.getUrn(),
+                              aspectToRemove.getAspectName())) {
+                    return null;
+                  }
                   RollbackResult result =
                       deleteAspectWithoutMCL(
                           opContext,
@@ -3598,10 +4231,18 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                           hardDelete,
                           deletePurpose);
                   if (result != null) {
+                    // Strict handling keeps the original lookup, which logs and skips an unknown
+                    // aspect below instead of throwing.
                     Optional<AspectSpec> aspectSpec =
-                        opContext
-                            .getEntityRegistryContext()
-                            .getAspectSpec(result.entityName, result.aspectName);
+                        handling().toleratesUnknownEntityAspect()
+                            ? handling()
+                                .aspectSpecForData(
+                                    opContext.getEntityRegistry(),
+                                    result.entityName,
+                                    result.aspectName)
+                            : opContext
+                                .getEntityRegistryContext()
+                                .getAspectSpec(result.entityName, result.aspectName);
                     if (!aspectSpec.isPresent()) {
                       log.error(
                           "Issue while rolling back: unknown aspect {} for entity {}",
@@ -3651,6 +4292,18 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
         removedAspects, rowsDeletedFromEntityDeletion.get(), removedAspectResults);
   }
 
+  /** False, counted and logged, for a urn of an entity type the registry doesn't know. */
+  private static boolean admitRead(@Nonnull OperationContext opContext, @Nonnull final Urn urn) {
+    return handling()
+        .admitEvent(
+            UNKNOWN_READ,
+            opContext.getEntityRegistry(),
+            opContext.getMetricUtils(),
+            urn,
+            urn.getEntityType(),
+            null);
+  }
+
   @Override
   public RollbackRunResult deleteUrn(@Nonnull OperationContext opContext, Urn urn) {
     return deleteUrn(opContext, urn, null);
@@ -3669,7 +4322,19 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     Integer rowsDeletedFromEntityDeletion = 0;
 
     final EntitySpec spec =
-        opContext.getEntityRegistry().getEntitySpec(PegasusUtils.urnToEntityName(urn));
+        handling().toleratesUnknownEntityAspect()
+            ? opContext
+                .getEntityRegistry()
+                .findEntitySpec(PegasusUtils.urnToEntityName(urn))
+                .orElseThrow(
+                    () ->
+                        new IllegalArgumentException(
+                            String.format(
+                                "Cannot delete %s: its entity type is not in the entity registry",
+                                urn)))
+            : handling()
+                .entitySpecForData(opContext.getEntityRegistry(), PegasusUtils.urnToEntityName(urn))
+                .orElseThrow();
     final AspectSpec keySpec = spec.getKeyAspectSpec();
     String keyAspectName = opContext.getKeyAspectName(urn);
 
@@ -3804,8 +4469,16 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       @Nullable String aspectName,
       boolean includeSoftDeleted,
       boolean forUpdate) {
+    // After a rollback, urns of entity types this build does not know (e.g. graph edges written by
+    // a newer build) are reported as non-existent instead of failing the whole lookup.
+    final List<Urn> knownUrns =
+        urns.stream().filter(urn -> admitRead(opContext, urn)).collect(Collectors.toList());
+    if (knownUrns.isEmpty() && handling().toleratesUnknownEntityAspect()) {
+      return new HashSet<>();
+    }
+
     final Set<EntityAspectIdentifier> dbKeys =
-        urns.stream()
+        knownUrns.stream()
             .map(
                 urn ->
                     new EntityAspectIdentifier(
@@ -3828,7 +4501,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
             .collect(Collectors.toSet());
 
     Set<Urn> existing =
-        urns.stream()
+        knownUrns.stream()
             .filter(urn -> existingUrnStrings.contains(urn.toString()))
             .collect(Collectors.toSet());
 
@@ -3879,6 +4552,92 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     }
   }
 
+  /**
+   * Runs the delete validators on a delete of {@code aspectName} of {@code entityUrn}, as {@link
+   * #deleteAspectWithoutMCL} does before it opens the delete transaction.
+   *
+   * @return the item the validators accepted
+   */
+  private MCPItem validateDeleteItem(
+      @Nonnull OperationContext opContext, @Nonnull Urn entityUrn, @Nonnull String aspectName) {
+    // The caller's stamp, as on the delete changelog: the soft-delete status and the side-effect
+    // changelogs name who removed it, and the system only when the system runs it.
+    final MCPItem deleteItem =
+        DeleteItemImpl.builder()
+            .urn(entityUrn)
+            .aspectName(aspectName)
+            .auditStamp(opContext.getAuditStamp())
+            .build(opContext.getAspectRetriever());
+
+    final ValidationExceptionCollection exceptions =
+        AspectsBatch.validateProposed(
+            opContext, List.of(deleteItem), opContext.getRetrieverContext(), opContext);
+    if (!exceptions.isEmpty()) {
+      throw new ValidationException(
+          collectMetrics(opContext.getMetricUtils().orElse(null), exceptions));
+    }
+    return deleteItem;
+  }
+
+  /**
+   * Ordinary destructive deletion of a structured property (hard-deleting the entity, or directly
+   * deleting its propertyDefinition aspect) is only permitted once the property is soft-deleted.
+   * Rollback-purpose deletion (ingestion rollback / nuke) and true system sessions are exempt.
+   */
+  private static boolean guardsStructuredPropertyDelete(
+      @Nonnull OperationContext opContext,
+      @Nonnull Urn entityUrn,
+      @Nonnull String aspectName,
+      boolean entityWideHardDelete,
+      @Nonnull DeletePurpose deletePurpose) {
+    return STRUCTURED_PROPERTY_ENTITY_NAME.equals(entityUrn.getEntityType())
+        && (entityWideHardDelete || STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME.equals(aspectName))
+        && deletePurpose == DeletePurpose.ORDINARY
+        && !opContext.isSystemAuth()
+        // Oversized-aspect remediation must be able to remove a poisoned propertyDefinition
+        // regardless of soft-delete state (same exemption as AspectSizePayloadValidator);
+        // its rejection would otherwise be swallowed by processPendingDeletions and the
+        // aspect would stay oversized forever.
+        && !(opContext.getValidationContext() != null
+            && opContext.getValidationContext().isRemediationDeletion());
+  }
+
+  /**
+   * Deleting a nonexistent target aspect is a no-op today and must stay one (idempotent cleanup),
+   * so this only rejects when the aspect being deleted actually exists. {@code
+   * primaryReadOpContext} must read from PRIMARY: the documented two-step (soft-delete, then hard
+   * delete) is read-your-writes, and a lagging read replica could miss the just-committed status
+   * row and wrongly reject the hard delete.
+   */
+  private void rejectUnlessSoftDeleted(
+      @Nonnull OperationContext primaryReadOpContext,
+      @Nonnull Urn entityUrn,
+      @Nonnull String aspectName) {
+    final String urn = entityUrn.toString();
+    if (!isSoftDeleted(primaryReadOpContext, urn)
+        && latestAspectExists(primaryReadOpContext, urn, aspectName)) {
+      throw new IllegalArgumentException(
+          String.format(
+              "Hard delete rejected for structured property qualifiedName '%s'. Hard deletion "
+                  + "can leave a permanent entity-index mapping for this normalized name, "
+                  + "preventing reuse until the affected entity indices are reindexed with "
+                  + "SystemUpdate. Soft-delete the property first to confirm, or leave it "
+                  + "soft-deleted; soft deletion is reversible.",
+              entityUrn.getId()));
+    }
+  }
+
+  @Override
+  public void validateKeyDelete(@Nonnull OperationContext opContext, @Nonnull Urn urn) {
+    final String keyAspectName = opContext.getKeyAspectName(urn);
+    validateDeleteItem(opContext, urn, keyAspectName);
+    if (guardsStructuredPropertyDelete(
+        opContext, urn, keyAspectName, true, DeletePurpose.ORDINARY)) {
+      rejectUnlessSoftDeleted(
+          opContext.withReadPreference(ReadPreference.PRIMARY), urn, keyAspectName);
+    }
+  }
+
   /** Does not emit MCL */
   @VisibleForTesting
   @Nullable
@@ -3906,6 +4665,35 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
   }
 
   /**
+   * System metadata for the surviving row once a rollback restores it over the discarded latest
+   * row. The version moves one past the discarded row's, so the restore is a later change than the
+   * edit it undid, and the next write keeps climbing. The creation time is the later of the two
+   * rows': a legacy row without aspectCreated takes its own createdOn, which can be earlier than
+   * the discarded row's, and (createdTime, version) must still order after the discarded token.
+   */
+  @Nullable
+  static SystemMetadata restoredRowSystemMetadata(
+      @Nullable SystemMetadata surviving, @Nullable SystemMetadata discarded) {
+    if (surviving == null) {
+      return null;
+    }
+    if (discarded == null) {
+      return surviving;
+    }
+    String discardedVersion = discarded.getVersion(GetMode.NULL);
+    if (discardedVersion != null) {
+      surviving.setVersion(String.valueOf(Long.parseLong(discardedVersion) + 1));
+    }
+    AuditStamp discardedCreated = discarded.getAspectCreated(GetMode.NULL);
+    AuditStamp survivingCreated = surviving.getAspectCreated(GetMode.NULL);
+    if (discardedCreated != null
+        && (survivingCreated == null || discardedCreated.getTime() > survivingCreated.getTime())) {
+      surviving.setAspectCreated(discardedCreated);
+    }
+    return surviving;
+  }
+
+  /**
    * @param ceiling with a key-aspect hard delete: the entity goes only when every latest row of it,
    *     read under lock in the delete transaction, is at or below its captured version and none is
    *     new since the capture; otherwise nothing is deleted
@@ -3925,23 +4713,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
 
     // Validate pre-conditions before running queries
     Urn entityUrn = UrnUtils.getUrn(urn);
-
-    // Runs simple validations
-    MCPItem deleteItem =
-        DeleteItemImpl.builder()
-            .urn(entityUrn)
-            .aspectName(aspectName)
-            .auditStamp(auditStamp)
-            .build(opContext.getAspectRetriever());
-
-    // Delete validation hooks
-    ValidationExceptionCollection exceptions =
-        AspectsBatch.validateProposed(
-            opContext, List.of(deleteItem), opContext.getRetrieverContext(), opContext);
-    if (!exceptions.isEmpty()) {
-      throw new ValidationException(
-          collectMetrics(opContext.getMetricUtils().orElse(null), exceptions));
-    }
+    MCPItem deleteItem = validateDeleteItem(opContext, entityUrn, aspectName);
 
     // Hard delete wipes all aspects in one shot; capture aspects needed by post-commit side
     // effects before deleteUrn. Structured properties: PropertyDefinitionDeleteSideEffect.
@@ -3951,24 +4723,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     final DataProductPropertiesBeforeHardDelete dataProductPropertiesBeforeHardDelete =
         new DataProductPropertiesBeforeHardDelete();
 
-    // Ordinary destructive deletion of a structured property (hard-deleting the entity, or
-    // directly deleting its propertyDefinition aspect) is only permitted once the property is
-    // soft-deleted. Rollback-purpose deletion (ingestion rollback / nuke) and true system sessions
-    // are exempt; see the guard below.
     final boolean entityWideHardDelete =
         hardDelete && aspectName.equals(opContext.getKeyAspectName(entityUrn));
     final boolean guardStructuredPropertyDelete =
-        STRUCTURED_PROPERTY_ENTITY_NAME.equals(entityUrn.getEntityType())
-            && (entityWideHardDelete
-                || STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME.equals(aspectName))
-            && deletePurpose == DeletePurpose.ORDINARY
-            && !opContext.isSystemAuth()
-            // Oversized-aspect remediation must be able to remove a poisoned propertyDefinition
-            // regardless of soft-delete state (same exemption as AspectSizePayloadValidator);
-            // its rejection would otherwise be swallowed by processPendingDeletions and the
-            // aspect would stay oversized forever.
-            && !(opContext.getValidationContext() != null
-                && opContext.getValidationContext().isRemediationDeletion());
+        guardsStructuredPropertyDelete(
+            opContext, entityUrn, aspectName, entityWideHardDelete, deletePurpose);
 
     // Gate the shared DB-delete primitive at the (urn, aspect) conflict unit, off the DB
     // connection,
@@ -4007,17 +4766,8 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
           guardStructuredPropertyDelete
               ? opContext.withReadPreference(ReadPreference.PRIMARY)
               : opContext;
-      if (guardStructuredPropertyDelete
-          && !isSoftDeleted(primaryReadOpContext, urn)
-          && latestAspectExists(primaryReadOpContext, urn, aspectName)) {
-        throw new IllegalArgumentException(
-            String.format(
-                "Hard delete rejected for structured property qualifiedName '%s'. Hard deletion "
-                    + "can leave a permanent entity-index mapping for this normalized name, "
-                    + "preventing reuse until the affected entity indices are reindexed with "
-                    + "SystemUpdate. Soft-delete the property first to confirm, or leave it "
-                    + "soft-deleted; soft deletion is reversible.",
-                entityUrn.getId()));
+      if (guardStructuredPropertyDelete) {
+        rejectUnlessSoftDeleted(primaryReadOpContext, entityUrn, aspectName);
       }
       result =
           aspectDao
@@ -4181,14 +4931,21 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                                 aspect.getAspectName(),
                                 aspect.getVersion()));
 
+                    // Read before the surviving row is copied over the latest row below.
+                    final RecordTemplate discardedValue = latest.getRecordTemplate();
+                    SystemMetadata restoredSystemMetadata = null;
                     if (survivingAspect != null) {
                       // if there was a surviving aspect, copy its information into the latest row
                       // eBean does not like us updating a pkey column (version) for the surviving
                       // aspect
                       // as a result we copy information from survivingAspect to latest and delete
                       // survivingAspect
+                      restoreStoredReferences(opContext, survivingAspect);
+                      restoredSystemMetadata =
+                          restoredRowSystemMetadata(
+                              survivingAspect.getSystemMetadata(), latestSystemMetadata);
                       latest.setRecordTemplate(survivingAspect.getRecordTemplate());
-                      latest.setSystemMetadata(survivingAspect.getSystemMetadata());
+                      latest.setSystemMetadata(restoredSystemMetadata);
                       latest.setAuditStamp(survivingAspect.getAuditStamp());
 
                       Optional<EntityAspect> survivingResult =
@@ -4325,10 +5082,10 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
 
                     // 6. Emit the Update
                     try {
-                      final RecordTemplate latestValue =
-                          latest == null ? null : latest.getRecordTemplate();
-                      final RecordTemplate previousValue =
-                          survivingAspect == null ? null : latest.getRecordTemplate();
+                      // Old is the discarded latest row; new is the row the rollback restored, if
+                      // any.
+                      final RecordTemplate newValue =
+                          survivingAspect == null ? null : survivingAspect.getRecordTemplate();
 
                       final Urn urnObj = Urn.createFromString(urn);
                       // We are not deleting key aspect if hardDelete has not been set so do not
@@ -4342,10 +5099,10 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                               urnObj,
                               urnObj.getEntityType(),
                               latest.getAspectName(),
-                              latestValue,
-                              previousValue,
+                              discardedValue,
+                              newValue,
                               latestSystemMetadata,
-                              previousValue == null ? null : survivingAspect.getSystemMetadata(),
+                              newValue == null ? null : restoredSystemMetadata,
                               survivingAspect == null ? ChangeType.DELETE : ChangeType.UPSERT,
                               isKeyAspect,
                               additionalRowsDeleted));
@@ -4396,7 +5153,19 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                 dataProductPropertiesBeforeHardDelete.metadata));
       }
       mclsForSideEffects.add(result.toMCL(auditStamp));
-      processPostCommitMCLSideEffects(opContext, mclsForSideEffects);
+      // Only a hard run rollback that deletes the row filters its side effects. One that restores
+      // an earlier version runs them as any other write does: the restored value can still
+      // reference what the cleanup removes. A soft rollback lists only rows of entities that are
+      // not soft-deleted, so it may never reach a target the filter would count on it removing.
+      // The filter checks the run id alone, so a rollback with other conditions is not filtered.
+      final boolean filterSideEffects =
+          deletePurpose == DeletePurpose.ROLLBACK
+              && hardDelete
+              && result.getChangeType() == ChangeType.DELETE
+              && conditions.size() == 1
+              && conditions.get("runId") != null;
+      processPostCommitMCLSideEffects(
+          opContext, mclsForSideEffects, filterSideEffects ? conditions.get("runId") : null);
       if (result.getChangeType() == ChangeType.DELETE) {
         // Key-aspect / hard delete → entity-wide invalidation (aspectName null in batch).
         // Intentionally not gated on UI source / sync-index header (unlike ingest/MCL paths):
@@ -4409,14 +5178,14 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                 result.getAspectName(),
                 Boolean.TRUE.equals(result.getKeyAffected()));
         if (!invalidationBatch.isEmpty()) {
-          opContext.getEntityGraphCache().invalidateOnSyncBatch(invalidationBatch);
+          opContext.getEntityGraphCache().invalidateImmediately(invalidationBatch);
         }
       } else if (result.getChangeType() == ChangeType.UPSERT) {
         SyncGraphInvalidationBatch invalidationBatch =
             EntityGraphSyncInvalidationSupport.fromSyncAspectRollback(
                 opContext, entityUrn.toString(), entityUrn.getEntityType(), result.getAspectName());
         if (!invalidationBatch.isEmpty()) {
-          opContext.getEntityGraphCache().invalidateOnSyncBatch(invalidationBatch);
+          opContext.getEntityGraphCache().invalidateImmediately(invalidationBatch);
         }
       }
     }
@@ -4485,7 +5254,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
   /**
    * Whether every latest aspect of the entity, other than its status, was last written by {@code
    * runId}. A write by anyone else, another run or a write with no run id such as a UI edit, means
-   * rolling back the run must not delete the entity. Locks the rows, like {@link #withinCeiling}.
+   * rolling back the run must not delete the entity. Locks the rows of the aspects the registry
+   * knows, like {@link #withinCeiling}; while unknown data is tolerated it also reads, without
+   * locking, the rows a newer version stored for aspects the registry doesn't know.
    */
   private boolean ownedOnlyByRun(
       @Nonnull OperationContext opContext, @Nonnull Urn urn, @Nonnull String runId) {
@@ -4499,12 +5270,27 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     if (!latest.containsKey(opContext.getKeyAspectName(urn))) {
       return false;
     }
-    return latest.entrySet().stream()
-        .filter(row -> !STATUS_ASPECT_NAME.equals(row.getKey()))
+    final boolean registryRowsOwned =
+        latest.entrySet().stream()
+            .filter(row -> !STATUS_ASPECT_NAME.equals(row.getKey()))
+            .allMatch(
+                row ->
+                    row.getValue().getSystemMetadata() != null
+                        && runId.equals(row.getValue().getSystemMetadata().getRunId(GetMode.NULL)));
+    if (!registryRowsOwned || !handling().toleratesUnknownEntityAspect()) {
+      return registryRowsOwned;
+    }
+    // A newer version (read after a rollback) can store aspects this registry doesn't know; the
+    // read above can't see them. Deleting the entity would delete such a row written by another
+    // run too, so it counts like any other aspect.
+    return aspectDao.getLatestRowsOfUrn(opContext, urn.toString()).stream()
+        .filter(row -> !latest.containsKey(row.getAspect()))
+        .filter(row -> !STATUS_ASPECT_NAME.equals(row.getAspect()))
         .allMatch(
             row ->
-                row.getValue().getSystemMetadata() != null
-                    && runId.equals(row.getValue().getSystemMetadata().getRunId(GetMode.NULL)));
+                runId.equals(
+                    SystemMetadataUtils.parseSystemMetadata(row.getSystemMetadata())
+                        .getRunId(GetMode.NULL)));
   }
 
   private static long createdOnMillis(@Nonnull SystemAspect row) {
@@ -4715,13 +5501,17 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
    * retry. Under optimistic locking a re-read here (same {@code READ_COMMITTED} txn) is expected to
    * observe the committed row of whichever writer won the CAS — this cross-transaction visibility
    * is the correctness assumption the concurrency IT must confirm on MySQL and PostgreSQL.
+   *
+   * <p>{@code failsOnRejection} comes from the input batch: {@code batch} is rebuilt from it and
+   * doesn't carry it.
    */
   private ScopedComputeResult computeAndPersistWithinTransaction(
       @Nonnull OperationContext opContext,
       @Nullable TransactionContext txContext,
       @Nonnull AspectsBatch batch,
       boolean overwrite,
-      @Nonnull Set<Pair<Urn, String>> committedKeys) {
+      @Nonnull Set<Pair<Urn, String>> committedKeys,
+      boolean failsOnRejection) {
 
     final Map<String, Set<String>> urnAspects = batch.getUrnAspectsMap();
 
@@ -4833,8 +5623,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
 
     List<Pair<ChangeMCP, Set<AspectValidationException>>> failedUpsertResults = new ArrayList<>();
     if (exceptions.hasFatalExceptions()) {
-      // IF this is a client request/API request we fail the `transaction batch`
-      if (opContext.getRequestContext() != null) {
+      // IF this is a client request/API request, or a batch that fails on rejection, we fail the
+      // `transaction batch`
+      if (opContext.getRequestContext() != null || failsOnRejection) {
         opContext
             .getMetricUtils()
             .ifPresent(
@@ -5006,9 +5797,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                       e.getValidationPoint(), e.getActualSize(), e.getThreshold()),
                   e);
 
-          // API requests: fail entire batch immediately
+          // API requests and batches that fail on rejection: fail entire batch immediately
           // Kafka consumers: collect exception and continue
-          if (opContext.getRequestContext() != null) {
+          if (opContext.getRequestContext() != null || failsOnRejection) {
             ValidationExceptionCollection sizeExceptions =
                 ValidationExceptionCollection.newCollection();
             sizeExceptions.addException(validationException);

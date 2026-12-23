@@ -52,3 +52,18 @@ export function convertFacetsToFieldToFacetStateMap(
 
     return new Map(facets.map((facet) => [facet.field, { facet, loading: false }]));
 }
+
+// Updated facets take precedence, except an update with no facet (e.g. its request failed), which would otherwise
+// hide a filter the caller already provided options for.
+export function mergeFieldToFacetStateMaps(
+    providedMap: FieldToFacetStateMap | undefined,
+    updatedMap: FieldToFacetStateMap,
+): FieldToFacetStateMap {
+    const merged: FieldToFacetStateMap = new Map(providedMap ?? []);
+    updatedMap.forEach((facetState, fieldName) => {
+        if (facetState.facet || !merged.has(fieldName)) {
+            merged.set(fieldName, facetState);
+        }
+    });
+    return merged;
+}

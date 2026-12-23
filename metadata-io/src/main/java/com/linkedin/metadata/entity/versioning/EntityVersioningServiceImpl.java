@@ -10,6 +10,7 @@ import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME
 import static com.linkedin.metadata.Constants.VERSION_SORT_ID_FIELD_NAME;
 import static com.linkedin.metadata.aspect.validation.ConditionalWriteValidator.HTTP_HEADER_IF_VERSION_MATCH;
 import static com.linkedin.metadata.utils.SystemMetadataUtils.createDefaultSystemMetadata;
+import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
 
 import com.datahub.util.RecordUtils;
 import com.google.common.collect.ImmutableList;
@@ -31,6 +32,10 @@ import com.linkedin.metadata.entity.IngestResult;
 import com.linkedin.metadata.entity.RollbackResult;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
+import com.linkedin.metadata.entity.versioning.sideeffects.VersioningSideEffectSupport;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotLimits;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotManager;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.key.VersionSetKey;
 import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.SortCriterion;
@@ -49,15 +54,97 @@ import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
+import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
 public class EntityVersioningServiceImpl implements EntityVersioningService {
 
   private final EntityService<?> entityService;
+  private final VersionSnapshotManager versionSnapshotManager;
+  private final boolean snapshottingEnabled;
 
-  public EntityVersioningServiceImpl(EntityService<?> entityService) {
+  /**
+   * @param systemOperationContext may be a lazy proxy: the context is built after this service
+   * @param snapshotRules the per-type snapshot rules
+   * @param limits size and load limits of snapshot creation
+   * @param snapshottingEnabled the {@code entitySnapshotting} flag; when off, create, resolve,
+   *     batch resolve and list fail with FEATURE_DISABLED. {@code isSnapshot} and {@code
+   *     snapshotAsOfTimestamp} answer whatever the flag, since snapshots written while it was on
+   *     still exist
+   */
+  public EntityVersioningServiceImpl(
+      EntityService<?> entityService,
+      OperationContext systemOperationContext,
+      @Nonnull VersionSnapshotRules snapshotRules,
+      @Nonnull VersionSnapshotLimits limits,
+      boolean snapshottingEnabled) {
     this.entityService = entityService;
+    this.snapshottingEnabled = snapshottingEnabled;
+    this.versionSnapshotManager =
+        new VersionSnapshotManager(entityService, systemOperationContext, snapshotRules, limits);
+  }
+
+  private void requireSnapshotting() {
+    if (!snapshottingEnabled) {
+      throw new VersionSnapshotException(
+          VersionSnapshotException.Code.FEATURE_DISABLED,
+          "Version snapshots are disabled (featureFlags.entitySnapshotting)");
+    }
+  }
+
+  @Override
+  @Nonnull
+  public VersionSnapshotResult createVersionSnapshot(
+      @Nonnull OperationContext opContext,
+      @Nonnull Urn liveUrn,
+      @Nonnull VersionSnapshotRequest request) {
+    requireSnapshotting();
+    return versionSnapshotManager.createVersionSnapshot(opContext, liveUrn, request);
+  }
+
+  @Override
+  @Nonnull
+  public ResolvedVersion resolveVersion(
+      @Nonnull OperationContext opContext, @Nonnull Urn liveUrn, @Nonnull String version) {
+    requireSnapshotting();
+    return versionSnapshotManager.resolveVersion(opContext, liveUrn, version);
+  }
+
+  @Override
+  @Nonnull
+  public CurrentVersionsPage listCurrentVersions(
+      @Nonnull OperationContext opContext,
+      @Nonnull String entityType,
+      int count,
+      @Nullable String scrollId) {
+    requireSnapshotting();
+    return versionSnapshotManager.listCurrentVersions(opContext, entityType, count, scrollId);
+  }
+
+  @Override
+  @Nonnull
+  public List<BatchResolveResult> batchResolveVersions(
+      @Nonnull OperationContext opContext, @Nonnull List<BatchResolveItem> items) {
+    requireSnapshotting();
+    if (items.size() > MAX_BATCH_RESOLVE_ITEMS) {
+      throw new IllegalArgumentException(
+          "At most " + MAX_BATCH_RESOLVE_ITEMS + " items per batchResolveVersions call");
+    }
+    return versionSnapshotManager.resolveVersions(opContext, items);
+  }
+
+  @Override
+  @Nonnull
+  public Optional<Long> snapshotAsOfTimestamp(@Nonnull Urn snapshotUrn) {
+    return versionSnapshotManager.asOfTimestamp(snapshotUrn);
+  }
+
+  @Override
+  public boolean isSnapshot(@Nonnull OperationContext opContext, @Nonnull Urn urn) {
+    return VersionSnapshotMarkers.isSnapshot(opContext, urn);
   }
 
   /**
@@ -100,6 +187,15 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
           RecordUtils.toRecordTemplate(
               VersionSetProperties.class, versionSetPropertiesAspect.getRecordTemplate().data());
 
+      if (handling().toleratesUnknownEnum()
+          && versionSetProperties.getVersioningScheme() == VersioningScheme.$UNKNOWN) {
+        // Written by a newer version (e.g. read after a rollback); say so instead of the generic
+        // message below.
+        throw new IllegalArgumentException(
+            String.format(
+                "Version set %s uses a versioning scheme this version doesn't support",
+                versionSet));
+      }
       if (versionSetProperties.getVersioningScheme()
           != VersioningScheme.ALPHANUMERIC_GENERATED_BY_DATAHUB) {
         throw new IllegalArgumentException(
@@ -209,17 +305,6 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
               "Version is not linked to specified version set: %s but is linked to: %s",
               versionSet, versionSetUrn));
     }
-    // Delete linked version properties
-    entityService
-        .deleteAspect(
-            opContext,
-            linkedVersion.toString(),
-            VERSION_PROPERTIES_ASPECT_NAME,
-            Collections.emptyMap(),
-            true,
-            true)
-        .ifPresent(deletedAspects::add);
-
     // Get Version Set details
     VersionSetKey versionSetKey =
         (VersionSetKey)
@@ -230,14 +315,41 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
     SystemAspect versionSetPropertiesAspect =
         aspectRetriever.getLatestSystemAspect(
             opContext, versionSetUrn, VERSION_SET_PROPERTIES_ASPECT_NAME);
+    VersionSetProperties versionSetProperties =
+        versionSetPropertiesAspect == null
+            ? null
+            : RecordUtils.toRecordTemplate(
+                VersionSetProperties.class, versionSetPropertiesAspect.getRecordTemplate().data());
+    // HEAD and snapshots leave a set only when the whole set is deleted. HEAD is decided from the
+    // set, not from the label. Checked before anything is deleted, so the caller gets a clear error
+    // and the set stays intact.
+    final boolean isSnapshot = VersioningSideEffectSupport.isSnapshot(linkedVersionProperties);
+    final boolean isHead =
+        versionSetProperties != null
+            && versionSetProperties.hasHead()
+            && linkedVersion.equals(versionSetProperties.getHead());
+    if (isSnapshot || isHead) {
+      throw new IllegalArgumentException(
+          linkedVersion + " is HEAD or a snapshot of a snapshot version set and can't be unlinked");
+    }
+    // Delete linked version properties
+    entityService
+        .deleteAspect(
+            opContext,
+            linkedVersion.toString(),
+            VERSION_PROPERTIES_ASPECT_NAME,
+            Collections.emptyMap(),
+            true,
+            true)
+        .ifPresent(deletedAspects::add);
+    // After the delete, as before snapshots existed: a version pointing at a set without
+    // properties is still unlinked, so the caller can retry or delete the entity.
     if (versionSetPropertiesAspect == null) {
       throw new IllegalStateException(
           String.format(
               "Version Set Properties must exist if entity version exists: %s", versionSetUrn));
     }
-    VersionSetProperties versionSetProperties =
-        RecordUtils.toRecordTemplate(
-            VersionSetProperties.class, versionSetPropertiesAspect.getRecordTemplate().data());
+
     long versionConstraint =
         versionSetPropertiesAspect
             .getSystemMetadataVersion()
@@ -290,13 +402,11 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
 
     if (updatedLatestVersionUrn != null) {
 
-      // Might want to refactor this to a Patch w/ Create if not exists logic if more properties
-      // get added
-      // to Version Set Properties
+      // Copy the stored set so custom properties and the server-managed snapshot fields survive;
+      // only latest changes. The If-Version-Match header below guards against a concurrent write.
       log.info("Setting new latest version: {}", updatedLatestVersionUrn);
       VersionSetProperties newVersionSetProperties =
-          new VersionSetProperties()
-              .setVersioningScheme(versionSetProperties.getVersioningScheme())
+          VersioningSideEffectSupport.copyOf(versionSetProperties)
               .setLatest(UrnUtils.getUrn(updatedLatestVersionUrn));
       MetadataChangeProposal versionSetPropertiesProposal = new MetadataChangeProposal();
       versionSetPropertiesProposal.setEntityUrn(versionSetUrn);

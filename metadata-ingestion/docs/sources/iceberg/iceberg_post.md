@@ -344,10 +344,10 @@ Create these individual secrets in DataHub:
 
 **Step 3: Deploy via DataHub UI**
 
-1. Navigate to **Ingestion** > **Create new source**
+1. Navigate to **Data Sources** > **Create Source**
 2. Select **Iceberg** as the source type
-3. Paste your recipe configuration with secret references
-4. Configure a schedule (optional)
+3. Enter a **Source Name**, then paste your recipe configuration with secret references into the recipe editor
+4. Configure a schedule in the **Sync Schedule** section (optional)
 5. Click **Save and Run**
 
 ##### Using Vended Credentials (Optional)
@@ -490,6 +490,33 @@ Two matching rules are worth knowing when writing patterns:
   ingested; tables in nested namespaces are not.
 - `table_pattern` is matched against `<namespace>.<table>`, not the bare table name, so write
   `^sales\.orders$` rather than `^orders$`.
+
+#### Catalog labels as tags
+
+An Iceberg REST catalog can return labels when it loads a table. Labels are key-value metadata on the table and on its columns, such as classification or ownership. Databricks Unity Catalog uses them to expose its tags. The connector ingests these labels as DataHub tags:
+
+- Table labels become tags on the dataset.
+- Column labels become tags on the schema field with the same Iceberg field ID, including fields nested in structs.
+- A label becomes the tag `key:value`, or `key` when its value is empty.
+
+Labels are off by default. Set `extract_catalog_labels: true` to turn them on, and use `catalog_label_pattern` to ingest only some label keys:
+
+```yaml
+source:
+  type: iceberg
+  config:
+    extract_catalog_labels: true
+    catalog_label_pattern:
+      deny:
+        - "cost_center"
+```
+
+Before you turn them on, note how tags are written:
+
+- A table with labels gets its full list of dataset tags from the connector. Tags added to that dataset in the DataHub UI are replaced.
+- Removing every label from a table, or filtering them all out with `catalog_label_pattern`, does not remove its tags from DataHub. The connector writes no tags for a table without labels, so the tags from the last run stay. Column tags are rewritten on every run and do not have this problem.
+
+Only REST catalogs return labels. Labels on list elements and map keys or values are not ingested; the ingestion report counts them in `catalog_labels_unmatched_field_ids`.
 
 ### Limitations
 

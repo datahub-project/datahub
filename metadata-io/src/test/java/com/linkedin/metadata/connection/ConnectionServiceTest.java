@@ -20,6 +20,7 @@ import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.entity.AspectUtils;
+import com.linkedin.metadata.entity.WrittenEntity;
 import com.linkedin.metadata.key.DataHubConnectionKey;
 import com.linkedin.metadata.utils.EntityKeyUtils;
 import io.datahubproject.metadata.context.OperationContext;
@@ -52,7 +53,7 @@ public class ConnectionServiceTest {
         EntityKeyUtils.convertEntityKeyToUrn(key, Constants.DATAHUB_CONNECTION_ENTITY_NAME);
 
     // Execute and assert
-    Urn result =
+    WrittenEntity result =
         connectionService.upsertConnection(
             mock(OperationContext.class), id, platformUrn, type, json, null);
 
@@ -60,7 +61,7 @@ public class ConnectionServiceTest {
     DataPlatformInstance expectedDataPlatformInstance = mockPlatformInstance(platformUrn);
 
     verify(entityClient)
-        .batchIngestProposals(
+        .batchIngestProposalsReturningWritten(
             any(OperationContext.class),
             Mockito.eq(
                 ImmutableList.of(
@@ -71,9 +72,8 @@ public class ConnectionServiceTest {
                     AspectUtils.buildMetadataChangeProposal(
                         connectionUrn,
                         Constants.DATA_PLATFORM_INSTANCE_ASPECT_NAME,
-                        expectedDataPlatformInstance))),
-            Mockito.eq(false));
-    assertEquals(result, connectionUrn);
+                        expectedDataPlatformInstance))));
+    assertEquals(result.urn(), connectionUrn);
   }
 
   @Test

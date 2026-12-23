@@ -542,8 +542,7 @@ class SlackSource(StatefulIngestionSourceBase):
     def get_public_channels(self) -> Iterable[MetadataWorkUnit]:
         cursor = None
         while True:
-            with self.rate_limiter:
-                channels, cursor = self._get_channel_info(cursor=cursor)
+            channels, cursor = self._get_channel_info(cursor=cursor)
             for channel in channels:
                 self.report.channels_reported += 1
                 yield channel

@@ -6,6 +6,7 @@ import co.elastic.clients.elasticsearch.ElasticsearchClient;
 import co.elastic.clients.elasticsearch._helpers.bulk.BulkIngester;
 import co.elastic.clients.elasticsearch._types.Conflicts;
 import co.elastic.clients.elasticsearch._types.ElasticsearchException;
+import co.elastic.clients.elasticsearch._types.ExpandWildcard;
 import co.elastic.clients.elasticsearch._types.FieldValue;
 import co.elastic.clients.elasticsearch._types.Refresh;
 import co.elastic.clients.elasticsearch._types.Result;
@@ -86,6 +87,7 @@ import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableMap;
+import com.linkedin.metadata.search.elasticsearch.client.shim.AliasLookupRequests;
 import com.linkedin.metadata.search.elasticsearch.client.shim.ElasticSearchClientShim;
 import com.linkedin.metadata.search.elasticsearch.client.shim.SearchConnectionPoolMetrics;
 import com.linkedin.metadata.search.elasticsearch.client.shim.SearchHttpProxyConfigurator;
@@ -96,6 +98,8 @@ import com.linkedin.metadata.search.elasticsearch.client.shim.builder.es8.Es8Sem
 import com.linkedin.metadata.search.elasticsearch.client.shim.impl.v8.CustomQuery;
 import com.linkedin.metadata.search.elasticsearch.client.shim.impl.v8.Es8BulkListener;
 import com.linkedin.metadata.search.elasticsearch.client.shim.impl.v8.LegacyRangeQueryNormalizer;
+import com.linkedin.metadata.search.elasticsearch.update.BulkProcessorCompletionTracker;
+import com.linkedin.metadata.search.elasticsearch.update.V3BulkWriteAccounting;
 import com.linkedin.metadata.utils.elasticsearch.responses.GetIndexResponse;
 import com.linkedin.metadata.utils.elasticsearch.responses.RawResponse;
 import com.linkedin.metadata.utils.elasticsearch.shim.EmbeddingBatch;
@@ -104,6 +108,7 @@ import com.linkedin.metadata.utils.elasticsearch.shim.KnnSearchResponse;
 import com.linkedin.metadata.utils.elasticsearch.shim.SemanticIndexSpec;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import io.micrometer.core.instrument.MeterRegistry;
+import jakarta.json.JsonValue;
 import java.io.IOException;
 import java.io.Reader;
 import java.io.StringReader;
@@ -120,7 +125,8 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.TimeUnit;
-import java.util.function.Supplier;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -143,7 +149,6 @@ import org.apache.http.impl.client.BasicCredentialsProvider;
 import org.apache.http.impl.nio.client.HttpAsyncClientBuilder;
 import org.apache.http.impl.nio.reactor.DefaultConnectingIOReactor;
 import org.apache.http.impl.nio.reactor.IOReactorConfig;
-import org.apache.http.nio.conn.NHttpClientConnectionManager;
 import org.apache.http.nio.conn.NoopIOSessionStrategy;
 import org.apache.http.nio.conn.SchemeIOSessionStrategy;
 import org.apache.http.nio.conn.ssl.SSLIOSessionStrategy;
@@ -191,6 +196,7 @@ import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.action.search.SearchScrollRequest;
 import org.opensearch.action.search.ShardSearchFailure;
+import org.opensearch.action.support.IndicesOptions;
 import org.opensearch.action.support.WriteRequest;
 import org.opensearch.action.support.master.AcknowledgedResponse;
 import org.opensearch.action.update.UpdateRequest;
@@ -269,12 +275,18 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
 
   @Getter private final ShimConfiguration shimConfiguration;
   private final SearchEngineType engineType;
-  private final ElasticsearchClient client;
+  private final ElasticsearchClient readClient;
+  private final ElasticsearchClient writeClient;
   private final ObjectMapper objectMapper;
   private final JacksonJsonpMapper jacksonJsonpMapper;
 
-  /** Set while the client is built; kept so pool stats can be exported as gauges. */
-  @Nullable private WaitTrackingConnectionManager connectionManager;
+  /** Set while the clients are built; kept so pool stats can be exported as gauges. */
+  @Nullable private final WaitTrackingConnectionManager readConnectionManager;
+
+  @Nullable private final WaitTrackingConnectionManager writeConnectionManager;
+
+  private record ClientWithPool(
+      ElasticsearchClient client, @Nullable WaitTrackingConnectionManager connectionManager) {}
 
   static {
     try {
@@ -291,7 +303,48 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
       throws IOException {
     this.shimConfiguration = config;
     this.engineType = config.getEngineType();
-    this.client = createEs8Client(config);
+
+    ShimConfiguration.ReadPoolSettings readPool = config.getReadPoolSettings();
+    int writeMaxConnections = ShimConfiguration.maxConnectionsPerRoute(config.getThreadCount());
+    ClientWithPool write =
+        createEs8Client(
+            config,
+            config.getThreadCount(),
+            writeMaxConnections,
+            config.getConnectionRequestTimeout(),
+            config.getSocketTimeout(),
+            readPool == null
+                ? SearchConnectionPoolMetrics.POOL_SHARED
+                : SearchConnectionPoolMetrics.POOL_WRITE);
+    this.writeClient = write.client();
+    this.writeConnectionManager = write.connectionManager();
+
+    if (readPool != null) {
+      ClientWithPool read;
+      try {
+        read =
+            createEs8Client(
+                config,
+                readPool.threadCount(),
+                readPool.maxConnections(),
+                readPool.connectionRequestTimeout(),
+                readPool.socketTimeout(),
+                SearchConnectionPoolMetrics.POOL_READ);
+      } catch (Throwable t) {
+        try {
+          this.writeClient.shutdown();
+        } catch (Throwable closeEx) {
+          t.addSuppressed(closeEx);
+        }
+        throw t;
+      }
+      this.readClient = read.client();
+      this.readConnectionManager = read.connectionManager();
+    } else {
+      this.readClient = this.writeClient;
+      this.readConnectionManager = null;
+    }
+
     this.objectMapper = objectMapper;
     this.jacksonJsonpMapper = new JacksonJsonpMapper(objectMapper);
 
@@ -300,9 +353,18 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
 
   /** Package-private constructor for testing; injects a pre-built client. */
   Es8SearchClientShim(ElasticsearchClient client, ObjectMapper objectMapper) {
+    this(client, client, objectMapper);
+  }
+
+  /** Package-private constructor for testing read/write pool routing. */
+  Es8SearchClientShim(
+      ElasticsearchClient readClient, ElasticsearchClient writeClient, ObjectMapper objectMapper) {
     this.shimConfiguration = null;
     this.engineType = SearchEngineType.ELASTICSEARCH_8;
-    this.client = client;
+    this.readClient = readClient;
+    this.writeClient = writeClient;
+    this.readConnectionManager = null;
+    this.writeConnectionManager = null;
     this.objectMapper = objectMapper;
     this.jacksonJsonpMapper = new JacksonJsonpMapper(objectMapper);
   }
@@ -312,8 +374,37 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
     return new Es8SearchClientShim(client, new ObjectMapper());
   }
 
-  private ElasticsearchClient createEs8Client(ShimConfiguration config) throws IOException {
-    RestClientBuilder builder = createRestClientBuilder(config);
+  /** Package-private factory for tests that verify read/write pool routing. */
+  static Es8SearchClientShim forTest(
+      ElasticsearchClient readClient, ElasticsearchClient writeClient) {
+    return new Es8SearchClientShim(readClient, writeClient, new ObjectMapper());
+  }
+
+  @Nullable
+  WaitTrackingConnectionManager getReadConnectionManager() {
+    return readConnectionManager;
+  }
+
+  @Nullable
+  WaitTrackingConnectionManager getWriteConnectionManager() {
+    return writeConnectionManager;
+  }
+
+  boolean hasSeparateReadPool() {
+    return readClient != writeClient;
+  }
+
+  private ClientWithPool createEs8Client(
+      ShimConfiguration config,
+      int threadCount,
+      int maxConnections,
+      int connectionRequestTimeout,
+      int socketTimeout,
+      String poolName)
+      throws IOException {
+    RestClientBuilder builder =
+        createRestClientBuilder(config, connectionRequestTimeout, socketTimeout);
+    final AtomicReference<WaitTrackingConnectionManager> managerRef = new AtomicReference<>();
 
     // Configure HTTP client
     builder.setHttpClientConfigCallback(
@@ -335,7 +426,11 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
 
           // Connection manager configuration
           try {
-            httpAsyncClientBuilder.setConnectionManager(createConnectionManager(config));
+            WaitTrackingConnectionManager cm =
+                createConnectionManager(
+                    config, threadCount, maxConnections, socketTimeout, poolName);
+            managerRef.set(cm);
+            httpAsyncClientBuilder.setConnectionManager(cm);
           } catch (IOReactorException e) {
             throw new IllegalStateException(
                 "Unable to start ElasticSearch client. Please verify connection configuration.");
@@ -343,9 +438,9 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
 
           // IO Reactor configuration
           log.info(
-              "Configuring Elasticsearch client with threadCount: {}", config.getThreadCount());
+              "Configuring Elasticsearch '{}' client with threadCount: {}", poolName, threadCount);
           httpAsyncClientBuilder.setDefaultIOReactorConfig(
-              IOReactorConfig.custom().setIoThreadCount(config.getThreadCount()).build());
+              IOReactorConfig.custom().setIoThreadCount(threadCount).build());
 
           // Authentication
           configureAuthentication(httpAsyncClientBuilder, config);
@@ -357,10 +452,11 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
     RestClientTransport restClientTransport =
         new RestClientTransport(builder.build(), new JacksonJsonpMapper());
 
-    return new ElasticsearchClient(restClientTransport);
+    return new ClientWithPool(new ElasticsearchClient(restClientTransport), managerRef.get());
   }
 
-  private RestClientBuilder createRestClientBuilder(ShimConfiguration config) {
+  private RestClientBuilder createRestClientBuilder(
+      ShimConfiguration config, int connectionRequestTimeout, int socketTimeout) {
     String scheme = config.isUseSSL() ? "https" : "http";
     HttpHost host = new HttpHost(config.getHost(), config.getPort(), scheme);
 
@@ -373,8 +469,8 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
     builder.setRequestConfigCallback(
         requestConfigBuilder ->
             requestConfigBuilder
-                .setConnectionRequestTimeout(config.getConnectionRequestTimeout())
-                .setSocketTimeout(config.getSocketTimeout()));
+                .setConnectionRequestTimeout(connectionRequestTimeout)
+                .setSocketTimeout(socketTimeout));
 
     return builder;
   }
@@ -383,7 +479,12 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
    * Create connection manager with proper thread count and connection pool configuration. This
    * ensures optimal performance by matching connection pool size to thread count.
    */
-  private NHttpClientConnectionManager createConnectionManager(ShimConfiguration config)
+  private WaitTrackingConnectionManager createConnectionManager(
+      ShimConfiguration config,
+      int threadCount,
+      int maxConnections,
+      int socketTimeout,
+      String poolName)
       throws IOReactorException {
     SSLContext sslContext =
         config.getSSLContext() != null
@@ -395,14 +496,12 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
         new SSLIOSessionStrategy(sslContext, null, null, hostnameVerifier);
 
     log.info(
-        "Creating IOReactorConfig with threadCount: {}, socketTimeout: {}ms",
-        config.getThreadCount(),
-        config.getSocketTimeout());
+        "Creating IOReactorConfig for '{}' pool with threadCount: {}, socketTimeout: {}ms",
+        poolName,
+        threadCount,
+        socketTimeout);
     IOReactorConfig ioReactorConfig =
-        IOReactorConfig.custom()
-            .setIoThreadCount(config.getThreadCount())
-            .setSoTimeout(config.getSocketTimeout())
-            .build();
+        IOReactorConfig.custom().setIoThreadCount(threadCount).setSoTimeout(socketTimeout).build();
     DefaultConnectingIOReactor ioReactor = new DefaultConnectingIOReactor(ioReactorConfig);
     IOReactorExceptionHandler ioReactorExceptionHandler =
         new IOReactorExceptionHandler() {
@@ -428,15 +527,15 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
                 .register("https", sslStrategy)
                 .build());
 
-    // Set maxConnectionsPerRoute to match threadCount (minimum 2)
-    int maxConnectionsPerRoute = Math.max(2, config.getThreadCount());
-    connectionManager.setDefaultMaxPerRoute(maxConnectionsPerRoute);
-    this.connectionManager = connectionManager;
+    connectionManager.setMaxTotal(maxConnections);
+    connectionManager.setDefaultMaxPerRoute(maxConnections);
 
     log.info(
-        "Configured connection pool: maxPerRoute={} (threadCount={})",
-        maxConnectionsPerRoute,
-        config.getThreadCount());
+        "Configured '{}' connection pool: maxTotal={}, maxPerRoute={} (threadCount={})",
+        poolName,
+        maxConnections,
+        maxConnections,
+        threadCount);
 
     return connectionManager;
   }
@@ -559,6 +658,14 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
               .map(value -> value == null ? FieldValue.NULL : FieldValue.of(value))
               .collect(Collectors.toList()));
     }
+    // Not valid alongside a point-in-time search on ES 8/9, so only forwarded without one.
+    if (pointInTimeReference == null && searchRequest.indicesOptions() != null) {
+      IndicesOptions indicesOptions = searchRequest.indicesOptions();
+      esSearchRequest
+          .allowNoIndices(indicesOptions.allowNoIndices())
+          .ignoreUnavailable(indicesOptions.ignoreUnavailable())
+          .expandWildcards(expandWildcards(indicesOptions));
+    }
     if (sortOptions != null && !sortOptions.isEmpty()) {
       esSearchRequest.sort(sortOptions);
     }
@@ -583,7 +690,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
     }
 
     co.elastic.clients.elasticsearch.core.SearchResponse<JsonNode> esSearchResponse =
-        withTransportOptions(options).search(esSearchRequest.build(), JsonNode.class);
+        withTransportOptions(readClient, options).search(esSearchRequest.build(), JsonNode.class);
     String json = JsonpUtils.toJsonString(esSearchResponse, jacksonJsonpMapper);
     return SearchResponse.fromXContent(
         XContentType.JSON
@@ -767,7 +874,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
             .query(convertQuery(countRequest.query()))
             .build();
     co.elastic.clients.elasticsearch.core.CountResponse esCountResponse =
-        client.count(esCountRequest);
+        readClient.count(esCountRequest);
     ShardStatistics esShardStats = esCountResponse.shards();
     ShardSearchFailure[] shardFailures = convertShardFailures(esShardStats);
 
@@ -829,7 +936,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
             .routing(explainRequest.routing())
             .build();
     co.elastic.clients.elasticsearch.core.ExplainResponse<JsonNode> esExplainResponse =
-        withTransportOptions(options).explain(esExplainRequest, JsonNode.class);
+        withTransportOptions(readClient, options).explain(esExplainRequest, JsonNode.class);
     String json = JsonpUtils.toJsonString(esExplainResponse, jacksonJsonpMapper);
     return ExplainResponse.fromXContent(
         XContentType.JSON
@@ -852,7 +959,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
             .index(getRequest.index())
             .build();
     co.elastic.clients.elasticsearch.core.GetResponse<JsonNode> esGetResponse =
-        withTransportOptions(options).get(esGetRequest, JsonNode.class);
+        withTransportOptions(writeClient, options).get(esGetRequest, JsonNode.class);
     String json = JsonpUtils.toJsonString(esGetResponse, jacksonJsonpMapper);
     return GetResponse.fromXContent(
         XContentType.JSON
@@ -876,7 +983,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
             .id(indexRequest.id())
             .build();
     co.elastic.clients.elasticsearch.core.IndexResponse indexResponse =
-        withTransportOptions(options).index(esIndexRequest);
+        withTransportOptions(writeClient, options).index(esIndexRequest);
     String json = JsonpUtils.toJsonString(indexResponse, jacksonJsonpMapper);
     return IndexResponse.fromXContent(
         XContentType.JSON
@@ -901,7 +1008,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
             .version(deleteRequest.version())
             .build();
     co.elastic.clients.elasticsearch.core.DeleteResponse esDeleteResponse =
-        withTransportOptions(options).delete(esDeleteRequest);
+        withTransportOptions(writeClient, options).delete(esDeleteRequest);
     String json = JsonpUtils.toJsonString(esDeleteResponse, jacksonJsonpMapper);
     return DeleteResponse.fromXContent(
         XContentType.JSON
@@ -919,7 +1026,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
     co.elastic.clients.elasticsearch.core.DeleteByQueryRequest esDeleteByQueryRequest =
         convertDeleteByQueryRequest(deleteByQueryRequest, true);
     DeleteByQueryResponse esDeleteByQueryResponse =
-        withTransportOptions(options).deleteByQuery(esDeleteByQueryRequest);
+        withTransportOptions(writeClient, options).deleteByQuery(esDeleteByQueryRequest);
     BulkByScrollTask.Status status =
         new BulkByScrollTask.Status(
             esDeleteByQueryResponse.sliceId(),
@@ -982,7 +1089,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
     // We disable required non null checks because ES-Java introduced a backwards incompatible
     // client side change
     OpenPointInTimeResponse esCreatePitResponse =
-        withTransportOptions(options).openPointInTime(esCreatePitRequest);
+        withTransportOptions(readClient, options).openPointInTime(esCreatePitRequest);
     ShardStatistics esShardStats = esCreatePitResponse.shards();
     ShardSearchFailure[] searchFailures = convertShardFailures(esShardStats);
     return new CreatePitResponse(
@@ -1009,7 +1116,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
           new ClosePointInTimeRequest.Builder().id(pitId).build();
 
       ClosePointInTimeResponse esDeletePitResponse =
-          withTransportOptions(options).closePointInTime(esDeletePitRequest);
+          withTransportOptions(readClient, options).closePointInTime(esDeletePitRequest);
       DeletePitInfo deletePitInfo = new DeletePitInfo(esDeletePitResponse.succeeded(), pitId);
       deletePitInfos.add(deletePitInfo);
     }
@@ -1037,7 +1144,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
       @Nonnull CreateIndexRequest createIndexRequest,
       @Nonnull RequestOptions options)
       throws IOException {
-    co.elastic.clients.elasticsearch.indices.CreateIndexRequest esCreateIndexRequest =
+    co.elastic.clients.elasticsearch.indices.CreateIndexRequest.Builder esCreateIndex =
         new co.elastic.clients.elasticsearch.indices.CreateIndexRequest.Builder()
             .index(createIndexRequest.index())
             .mappings(
@@ -1048,10 +1155,19 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
                 createIndexRequest.settings() != null
                         && !Settings.EMPTY.equals(createIndexRequest.settings())
                     ? convertIndexSettings(createIndexRequest.settings())
-                    : null)
-            .build();
+                    : null);
+    if (createIndexRequest.aliases() != null && !createIndexRequest.aliases().isEmpty()) {
+      Map<String, co.elastic.clients.elasticsearch.indices.Alias> aliases = new LinkedHashMap<>();
+      for (org.opensearch.action.admin.indices.alias.Alias alias : createIndexRequest.aliases()) {
+        aliases.put(
+            alias.name(), co.elastic.clients.elasticsearch.indices.Alias.of(builder -> builder));
+      }
+      esCreateIndex.aliases(aliases);
+    }
+    co.elastic.clients.elasticsearch.indices.CreateIndexRequest esCreateIndexRequest =
+        esCreateIndex.build();
     co.elastic.clients.elasticsearch.indices.CreateIndexResponse esCreateResponse =
-        withTransportOptions(options).indices().create(esCreateIndexRequest);
+        withTransportOptions(writeClient, options).indices().create(esCreateIndexRequest);
     return new CreateIndexResponse(
         esCreateResponse.acknowledged(),
         esCreateResponse.shardsAcknowledged(),
@@ -1065,13 +1181,14 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
       GetIndexRequest getIndexRequest,
       RequestOptions options)
       throws IOException {
-    co.elastic.clients.elasticsearch.indices.GetIndexRequest esGetIndexRequest =
+    co.elastic.clients.elasticsearch.indices.GetIndexRequest.Builder esGetIndex =
         new co.elastic.clients.elasticsearch.indices.GetIndexRequest.Builder()
             .index(Arrays.asList(getIndexRequest.indices()))
-            .includeDefaults(getIndexRequest.includeDefaults())
-            .build();
+            .includeDefaults(getIndexRequest.includeDefaults());
+    applyIndexOptions(esGetIndex, getIndexRequest.indicesOptions());
+    co.elastic.clients.elasticsearch.indices.GetIndexRequest esGetIndexRequest = esGetIndex.build();
     co.elastic.clients.elasticsearch.indices.GetIndexResponse esGetIndexResponse =
-        withTransportOptions(options).indices().get(esGetIndexRequest);
+        withTransportOptions(readClient, options).indices().get(esGetIndexRequest);
     Map<String, IndexState> result = esGetIndexResponse.result();
     Set<String> indices = result.keySet();
     return new GetIndexResponse(
@@ -1098,6 +1215,36 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
                     entry ->
                         Optional.ofNullable(entry.getValue().dataStream())
                             .orElse(StringUtils.EMPTY))));
+  }
+
+  /**
+   * Copies wildcard options from the shared request. The Elasticsearch client otherwise uses its
+   * own defaults, and a pattern that matches nothing fails the call.
+   */
+  private static void applyIndexOptions(
+      co.elastic.clients.elasticsearch.indices.GetIndexRequest.Builder builder,
+      @Nullable IndicesOptions indicesOptions) {
+    if (indicesOptions == null) {
+      return;
+    }
+    builder
+        .allowNoIndices(indicesOptions.allowNoIndices())
+        .ignoreUnavailable(indicesOptions.ignoreUnavailable())
+        .expandWildcards(expandWildcards(indicesOptions));
+  }
+
+  private static List<ExpandWildcard> expandWildcards(IndicesOptions indicesOptions) {
+    List<ExpandWildcard> wildcards = new ArrayList<>();
+    if (indicesOptions.expandWildcardsOpen()) {
+      wildcards.add(ExpandWildcard.Open);
+    }
+    if (indicesOptions.expandWildcardsClosed()) {
+      wildcards.add(ExpandWildcard.Closed);
+    }
+    if (indicesOptions.expandWildcardsHidden()) {
+      wildcards.add(ExpandWildcard.Hidden);
+    }
+    return wildcards.isEmpty() ? List.of(ExpandWildcard.None) : wildcards;
   }
 
   private List<AliasMetadata> convertMetadata(IndexState state) {
@@ -1160,7 +1307,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
             .target(resizeRequest.getTargetIndex())
             .build();
     CloneIndexResponse esCloneIndexResponse =
-        withTransportOptions(options).indices().clone(esCloneIndexRequest);
+        withTransportOptions(writeClient, options).indices().clone(esCloneIndexRequest);
     return new ResizeResponse(
         esCloneIndexResponse.acknowledged(),
         esCloneIndexResponse.shardsAcknowledged(),
@@ -1186,7 +1333,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
                     .build())
             .build();
     DeleteIndexResponse esDeleteIndexResponse =
-        withTransportOptions(options).indices().delete(esDeleteIndexRequest);
+        withTransportOptions(writeClient, options).indices().delete(esDeleteIndexRequest);
     return new AcknowledgedResponse(esDeleteIndexResponse.acknowledged());
   }
 
@@ -1200,7 +1347,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
         new co.elastic.clients.elasticsearch.indices.ExistsRequest.Builder()
             .index(Arrays.asList(getIndexRequest.indices()))
             .build();
-    return withTransportOptions(options).indices().exists(esIndexRequest).value();
+    return withTransportOptions(readClient, options).indices().exists(esIndexRequest).value();
   }
 
   @Nonnull
@@ -1210,42 +1357,60 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
       @Nonnull PutMappingRequest putMappingRequest,
       @Nonnull RequestOptions options)
       throws IOException {
-    Map<String, Object> mappings =
+    Map<String, Object> body =
         objectMapper.readValue(putMappingRequest.source().utf8ToString(), new TypeReference<>() {});
-    if (mappings.containsKey("properties")) {
-      Object props = mappings.get("properties");
-      if (props instanceof Map) {
-        mappings = (Map<String, Object>) props;
-      }
-    }
-    Map<String, Property> propertyMap =
-        mappings.entrySet().stream()
-            .collect(
-                Collectors.toMap(
-                    Map.Entry::getKey,
-                    entry ->
-                        Property.of(
-                            prop -> {
-                              try {
-                                return prop.withJson(
-                                    jacksonJsonpMapper
-                                        .jsonProvider()
-                                        .createParser(
-                                            new StringReader(
-                                                objectMapper.writeValueAsString(entry.getValue()))),
-                                    jacksonJsonpMapper);
-                              } catch (JsonProcessingException e) {
-                                throw new RuntimeException(e);
-                              }
-                            })));
-    co.elastic.clients.elasticsearch.indices.PutMappingRequest esPutMappingRequest =
+    Object meta = body.remove("_meta");
+    Object nestedProperties = body.get("properties");
+    Map<String, Object> fields =
+        nestedProperties instanceof Map ? (Map<String, Object>) nestedProperties : body;
+
+    var esPutMappingRequest =
         new co.elastic.clients.elasticsearch.indices.PutMappingRequest.Builder()
-            .index(Arrays.asList(putMappingRequest.indices()))
-            .properties(propertyMap)
-            .build();
+            .index(Arrays.asList(putMappingRequest.indices()));
+    if (!fields.isEmpty()) {
+      esPutMappingRequest.properties(toPropertyMap(fields));
+    }
+    if (meta instanceof Map) {
+      esPutMappingRequest.meta(toMetaMap((Map<String, Object>) meta));
+    }
     PutMappingResponse esPutMappingsResponse =
-        withTransportOptions(options).indices().putMapping(esPutMappingRequest);
+        withTransportOptions(writeClient, options)
+            .indices()
+            .putMapping(esPutMappingRequest.build());
     return new AcknowledgedResponse(esPutMappingsResponse.acknowledged());
+  }
+
+  private Map<String, Property> toPropertyMap(Map<String, Object> fields) {
+    return fields.entrySet().stream()
+        .collect(
+            Collectors.toMap(
+                Map.Entry::getKey,
+                entry ->
+                    Property.of(
+                        prop -> {
+                          try {
+                            return prop.withJson(
+                                jacksonJsonpMapper
+                                    .jsonProvider()
+                                    .createParser(
+                                        new StringReader(
+                                            objectMapper.writeValueAsString(entry.getValue()))),
+                                jacksonJsonpMapper);
+                          } catch (JsonProcessingException e) {
+                            throw new RuntimeException(e);
+                          }
+                        })));
+  }
+
+  private Map<String, JsonData> toMetaMap(Map<String, Object> meta) {
+    return meta.entrySet().stream()
+        .collect(
+            Collectors.toMap(
+                Map.Entry::getKey,
+                entry ->
+                    JsonData.of(
+                        entry.getValue() != null ? entry.getValue() : JsonValue.NULL,
+                        jacksonJsonpMapper)));
   }
 
   @Nonnull
@@ -1258,7 +1423,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
     GetMappingRequest esGetMappingRequest =
         new GetMappingRequest.Builder().index(Arrays.asList(getMappingsRequest.indices())).build();
     GetMappingResponse esGetMappingResponse =
-        withTransportOptions(options).indices().getMapping(esGetMappingRequest);
+        withTransportOptions(readClient, options).indices().getMapping(esGetMappingRequest);
     return new GetMappingsResponse(
         esGetMappingResponse.result().entrySet().stream()
             .collect(
@@ -1283,7 +1448,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
             .includeDefaults(getSettingsRequest.includeDefaults())
             .build();
     GetIndicesSettingsResponse esSettingsResponse =
-        withTransportOptions(options).indices().getSettings(esGetSettingRequest);
+        withTransportOptions(readClient, options).indices().getSettings(esGetSettingRequest);
     return new GetSettingsResponse(
         esSettingsResponse.result().entrySet().stream()
             .collect(
@@ -1312,7 +1477,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
                     : null)
             .build();
     PutIndicesSettingsResponse esUpdatedSettingsResponse =
-        withTransportOptions(options).indices().putSettings(esPutSettingsRequest);
+        withTransportOptions(writeClient, options).indices().putSettings(esPutSettingsRequest);
     return new AcknowledgedResponse(esUpdatedSettingsResponse.acknowledged());
   }
 
@@ -1329,7 +1494,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
                 refreshRequest.indices() != null ? Arrays.asList(refreshRequest.indices()) : null)
             .build();
     co.elastic.clients.elasticsearch.indices.RefreshResponse esRefreshResponse =
-        withTransportOptions(options).indices().refresh(esRefreshRequest);
+        withTransportOptions(writeClient, options).indices().refresh(esRefreshRequest);
     return RefreshResponse.fromXContent(
         XContentType.JSON
             .xContent()
@@ -1346,20 +1511,16 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
       @Nonnull GetAliasesRequest getAliasesRequest,
       @Nonnull RequestOptions options)
       throws IOException {
+    GetAliasesRequest scoped = AliasLookupRequests.indexScoped(getAliasesRequest);
     GetAliasRequest esGetAliasRequest =
         new GetAliasRequest.Builder()
-            .name(
-                getAliasesRequest.aliases() != null
-                    ? Arrays.asList(getAliasesRequest.aliases())
-                    : null)
-            .index(
-                getAliasesRequest.indices() != null
-                    ? Arrays.asList(getAliasesRequest.indices())
-                    : null)
+            .name(scoped.aliases() != null ? Arrays.asList(scoped.aliases()) : null)
+            .index(scoped.indices() != null ? Arrays.asList(scoped.indices()) : null)
             .build();
     GetAliasResponse esGetAliasResponse;
     try {
-      esGetAliasResponse = withTransportOptions(options).indices().getAlias(esGetAliasRequest);
+      esGetAliasResponse =
+          withTransportOptions(readClient, options).indices().getAlias(esGetAliasRequest);
     } catch (ElasticsearchException e) {
       if (e.status() == 404) {
         esGetAliasResponse = new GetAliasResponse.Builder().build();
@@ -1397,7 +1558,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
                     : null)
             .build();
     UpdateAliasesResponse esUpdateAliasResponse =
-        withTransportOptions(options).indices().updateAliases(esUpdateAliasesRequest);
+        withTransportOptions(writeClient, options).indices().updateAliases(esUpdateAliasesRequest);
     return new AcknowledgedResponse(esUpdateAliasResponse.acknowledged());
   }
 
@@ -1424,7 +1585,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
             .text(request.text() != null ? Arrays.asList(request.text()) : null)
             .build();
     co.elastic.clients.elasticsearch.indices.AnalyzeResponse esAnalyzeResponse =
-        withTransportOptions(options).indices().analyze(esAnalyzeRequest);
+        withTransportOptions(readClient, options).indices().analyze(esAnalyzeRequest);
     return AnalyzeResponse.fromXContent(
         XContentType.JSON
             .xContent()
@@ -1444,7 +1605,9 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
             .includeDefaults(clusterGetSettingsRequest.includeDefaults())
             .build();
     GetClusterSettingsResponse esClusterSettingsResponse =
-        withTransportOptions(options).cluster().getSettings(esGetClusterSettingsRequest);
+        withTransportOptions(readClient, options)
+            .cluster()
+            .getSettings(esGetClusterSettingsRequest);
     return new ClusterGetSettingsResponse(
         convertClusterSettings(esClusterSettingsResponse.persistent()),
         convertClusterSettings(esClusterSettingsResponse.transient_()),
@@ -1482,7 +1645,8 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
   public ListTasksResponse listTasks(ListTasksRequest request, RequestOptions options)
       throws IOException {
     ListRequest esListRequest = new ListRequest.Builder().detailed(request.getDetailed()).build();
-    ListResponse esListResponse = withTransportOptions(options).tasks().list(esListRequest);
+    ListResponse esListResponse =
+        withTransportOptions(writeClient, options).tasks().list(esListRequest);
     String json = JsonpUtils.toJsonString(esListResponse, jacksonJsonpMapper);
     return ListTasksResponse.fromXContent(
         XContentType.JSON
@@ -1506,7 +1670,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
             .build();
     GetTasksResponse esTaskResponse = null;
     try {
-      esTaskResponse = withTransportOptions(options).tasks().get(esGetTaskRequest);
+      esTaskResponse = withTransportOptions(writeClient, options).tasks().get(esGetTaskRequest);
     } catch (ElasticsearchException ee) {
       // ElasticSearch-Java refactored endpoints to throw exceptions instead of return optionals,
       // underlying logic
@@ -1570,6 +1734,12 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
 
   @Nonnull
   @Override
+  public String comparisonId() {
+    return "elasticsearch-injected-analyzer-type";
+  }
+
+  @Nonnull
+  @Override
   public Set<String> indexSettingNamesForComparison(
       @Nonnull Map<String, Object> targetSettings, @Nonnull Settings storedSettings) {
     return IndexSettingsComparison.storedNamesForComparison(targetSettings, storedSettings);
@@ -1584,6 +1754,11 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
   @Nonnull
   @Override
   public String getEngineVersion() throws IOException {
+    final String versionOverride =
+        shimConfiguration != null ? shimConfiguration.getEngineVersionOverride() : null;
+    if (versionOverride != null) {
+      return versionOverride;
+    }
     try {
       Map<String, String> clusterInfo = getClusterInfo();
       return clusterInfo.getOrDefault("version", "unknown");
@@ -1598,7 +1773,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
   public Map<String, String> getClusterInfo() throws IOException {
     try {
       // Use the info() API to get cluster information
-      InfoResponse info = client.info();
+      InfoResponse info = readClient.info();
 
       Map<String, String> clusterInfo = new HashMap<>();
       clusterInfo.put("cluster_name", info.clusterName());
@@ -1641,7 +1816,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
       @Nonnull OperationFingerprint opContext, Request request) throws IOException {
     Response esResponse =
         ElasticsearchRestClientAdapter.performRequest(
-            ((RestClientTransport) client._transport()).restClient(),
+            ((RestClientTransport) writeClient._transport()).restClient(),
             new OpenSearchRestRequest(request));
 
     return new RawResponse(
@@ -1665,7 +1840,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
             .query(convertQuery(updateByQueryRequest.getSearchRequest().source().query()))
             .build();
     UpdateByQueryResponse esUpdateByQueryResponse =
-        withTransportOptions(options).updateByQuery(esUpdateByQueryRequest);
+        withTransportOptions(writeClient, options).updateByQuery(esUpdateByQueryRequest);
     BulkByScrollTask.Status status =
         new BulkByScrollTask.Status(
             null,
@@ -1713,7 +1888,8 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
                   script.getParams().entrySet().stream()
                       .collect(
                           Collectors.toMap(
-                              Map.Entry::getKey, entry -> JsonData.of(entry.getValue()))))
+                              Map.Entry::getKey,
+                              entry -> JsonData.of(entry.getValue(), jacksonJsonpMapper))))
               .source(script.getIdOrCode())
               .build();
     }
@@ -1728,7 +1904,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
       @Nonnull RequestOptions options)
       throws IOException {
     DeleteByQueryResponse deleteByQueryResponse =
-        withTransportOptions(options)
+        withTransportOptions(writeClient, options)
             .deleteByQuery(convertDeleteByQueryRequest(deleteByQueryRequest, false));
     return Optional.ofNullable(deleteByQueryResponse.task()).orElse(StringUtils.EMPTY);
   }
@@ -1763,9 +1939,11 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
             .conflicts(Conflicts.Proceed)
             .slices(slices)
             .timeout(time)
+            .script(convertScript(reindexRequest.getScript()))
             .waitForCompletion(false)
             .build();
-    ReindexResponse esReindexResponse = withTransportOptions(options).reindex(esReindexRequest);
+    ReindexResponse esReindexResponse =
+        withTransportOptions(writeClient, options).reindex(esReindexRequest);
 
     return Optional.ofNullable(esReindexResponse.task()).orElse(StringUtils.EMPTY);
   }
@@ -1782,11 +1960,10 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
       long retryInterval,
       int numRetries,
       int threadCount) {
-    // numRetries / retryInterval: item + whole-request requeue uses BulkItemRequeueSupport
-    // (configured via itemRequeueMaxAttempts, typically aligned with numRetries).
-    final Es8BulkListener[] listenerHolder = new Es8BulkListener[1];
-    Supplier<BulkIngester<?>> processorSupplier =
-        () -> {
+    // Es8BulkListener requeues item and request failures. A write the completion tracker already
+    // counted on a drain is not requeued: that drain fails closed and the caller redelivers.
+    Function<BulkProcessorCompletionTracker, BulkIngester<?>> processorFactory =
+        completionTracker -> {
           final Refresh refresh;
           switch (writeRequestRefreshPolicy) {
             case NONE:
@@ -1804,22 +1981,22 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
 
           BulkIngester.Builder<Object> builder =
               new BulkIngester.Builder<>()
-                  .client(client)
+                  .client(writeClient)
                   .flushInterval(bulkFlushPeriod, TimeUnit.SECONDS)
                   .maxOperations(bulkRequestsLimit)
-                  .maxConcurrentRequests(1)
-                  .listener(listenerHolder[0]);
+                  .listener(
+                      new Es8BulkListener(
+                          metricUtils,
+                          completionTracker,
+                          bulkWriteResultTracker,
+                          bulkItemRequeueSupport,
+                          V3BulkWriteAccounting::classifyEs8Response));
 
           builder.globalSettings(new BulkRequest.Builder().refresh(refresh));
           return builder.build();
         };
 
-    initBulkProcessors(
-        threadCount,
-        processorSupplier,
-        () ->
-            listenerHolder[0] =
-                new Es8BulkListener(metricUtils, bulkWriteResultTracker, bulkItemRequeueSupport));
+    initBulkProcessors(threadCount, bulkRequestsLimit, metricUtils, processorFactory);
 
     log.info("Initialized {} async bulk processors for parallel execution", threadCount);
   }
@@ -1845,7 +2022,10 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
   }
 
   @Override
-  protected void addToProcessor(BulkIngester<?> processor, DocWriteRequest<?> writeRequest) {
+  protected void addToProcessor(
+      BulkIngester<?> processor,
+      DocWriteRequest<?> writeRequest,
+      BulkProcessorCompletionTracker.Submission submission) {
     BulkOperation operation;
     if (writeRequest instanceof UpdateRequest) {
       UpdateRequest update = (UpdateRequest) writeRequest;
@@ -1930,7 +2110,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
     // Pass DocWriteRequest as context so failed items can be requeued.
     @SuppressWarnings("unchecked")
     BulkIngester<Object> typedProcessor = (BulkIngester<Object>) processor;
-    typedProcessor.add(operation, writeRequest);
+    typedProcessor.add(operation, submission);
   }
 
   @Override
@@ -1946,33 +2126,68 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
   @Override
   @Nonnull
   public ElasticsearchClient getNativeClient() {
-    return client;
+    return writeClient;
   }
 
   @Override
   public void registerConnectionPoolMetrics(
       @Nonnull MeterRegistry registry, @Nonnull String clusterName) {
-    if (connectionManager != null) {
-      SearchConnectionPoolMetrics.register(registry, clusterName, connectionManager);
+    if (readClient != writeClient) {
+      if (readConnectionManager != null) {
+        SearchConnectionPoolMetrics.register(
+            registry, clusterName, SearchConnectionPoolMetrics.POOL_READ, readConnectionManager);
+      }
+      if (writeConnectionManager != null) {
+        SearchConnectionPoolMetrics.register(
+            registry, clusterName, SearchConnectionPoolMetrics.POOL_WRITE, writeConnectionManager);
+      }
+    } else if (writeConnectionManager != null) {
+      SearchConnectionPoolMetrics.register(
+          registry, clusterName, SearchConnectionPoolMetrics.POOL_SHARED, writeConnectionManager);
     }
   }
 
   @Override
   public void close() throws IOException {
     log.debug("Closing ES 8.x client shim");
-    client.shutdown();
+    RuntimeException firstFailure = null;
+    if (readClient != null && readClient != writeClient) {
+      try {
+        readClient.shutdown();
+      } catch (RuntimeException e) {
+        firstFailure = e;
+      }
+    }
+    if (writeClient != null) {
+      try {
+        writeClient.shutdown();
+      } catch (RuntimeException e) {
+        if (firstFailure != null) {
+          firstFailure.addSuppressed(e);
+        } else {
+          firstFailure = e;
+        }
+      }
+    }
+    if (firstFailure != null) {
+      throw firstFailure;
+    }
   }
 
-  private ElasticsearchClient withTransportOptions(RequestOptions requestOptions) {
-    if (RequestOptions.DEFAULT.equals(requestOptions)) {
-      return client;
+  private ElasticsearchClient withTransportOptions(
+      ElasticsearchClient targetClient, RequestOptions requestOptions) {
+    // RequestOptions#equals ignores the request config, so per-request timeouts must be checked
+    // separately or they would be dropped.
+    if (RequestOptions.DEFAULT.equals(requestOptions)
+        && requestOptions.getRequestConfig() == null) {
+      return targetClient;
     }
     TransportOptions transportOptions =
         new RestClientOptions(
             ElasticsearchRestClientAdapter.toElasticsearchRequestOptions(
                 new OpenSearchRestRequestOptions(requestOptions)),
             false);
-    return client.withTransportOptions(transportOptions);
+    return targetClient.withTransportOptions(transportOptions);
   }
 
   /**
@@ -2068,7 +2283,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
   }
 
   public void verifySemanticSearchSupport() throws IOException {
-    String version = client.info().version().number();
+    String version = readClient.info().version().number();
     assertSemanticSearchSupported(version);
     log.info("Verified Elasticsearch {} supports semantic search", version);
   }
@@ -2107,7 +2322,9 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
 
     // A timeout bounds the shards' search and the client's wait, so the call ends by the deadline
     co.elastic.clients.elasticsearch.core.SearchResponse<Map> resp =
-        (timeout.isPresent() ? client.withTransportOptions(timeoutOptions(timeout.get())) : client)
+        (timeout.isPresent()
+                ? readClient.withTransportOptions(timeoutOptions(timeout.get()))
+                : readClient)
             .search(searchReq, Map.class);
 
     List<KnnSearchResponse.Hit> hits = new ArrayList<>(resp.hits().hits().size());
@@ -2169,7 +2386,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
                     .settings(s -> s.withJson(toJsonReader(settings))));
 
     co.elastic.clients.elasticsearch.indices.CreateIndexResponse resp =
-        client.indices().create(req);
+        writeClient.indices().create(req);
     if (!Boolean.TRUE.equals(resp.acknowledged())) {
       throw new IOException("Index create not acknowledged: " + spec.indexName());
     }
@@ -2185,7 +2402,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
         co.elastic.clients.elasticsearch.core.IndexRequest.of(
             b -> b.index(batch.indexName()).id(batch.documentId()).document(document));
 
-    co.elastic.clients.elasticsearch.core.IndexResponse resp = client.index(req);
+    co.elastic.clients.elasticsearch.core.IndexResponse resp = writeClient.index(req);
     if (resp.result() != Result.Created && resp.result() != Result.Updated) {
       throw new IOException(
           "Embedding index for " + batch.documentId() + " returned " + resp.result());

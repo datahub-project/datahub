@@ -41,6 +41,7 @@ from datahub.metadata.schema_classes import (
     StatusClass,
     SubTypesClass,
 )
+from datahub.utilities.file_backed_collections import FileBackedDict
 from tests.unit.bigquery.conftest import (
     DATASET,
     PROJECT,
@@ -70,6 +71,15 @@ def make_column(
         cluster_column_position=kwargs.pop("cluster_column_position", None),
         **kwargs,
     )
+
+
+def _columns(
+    by_table: Dict[str, List[BigqueryColumn]],
+) -> FileBackedDict[List[BigqueryColumn]]:
+    # get_columns_for_dataset returns a FileBackedDict the caller closes.
+    columns: FileBackedDict[List[BigqueryColumn]] = FileBackedDict()
+    columns.update(by_table)
+    return columns
 
 
 def table_list_item(
@@ -157,7 +167,7 @@ class TestProjectProcessing:
         dataset = BigqueryDataset(name=DATASET, location="US")
         api = as_mock(schema_gen.schema_api)
         api.get_datasets_for_project_id.return_value = [dataset]
-        api.get_columns_for_dataset.return_value = {}
+        api.get_columns_for_dataset.side_effect = lambda *_, **__: _columns({})
         api.get_table_constraints_for_dataset.return_value = {}
         table = make_table("t1")
         profile_wu = MetadataChangeProposalWrapper(
@@ -192,7 +202,9 @@ class TestProjectProcessing:
             include_table_snapshots=False,
             include_table_constraints=False,
         )
-        as_mock(schema_gen.schema_api.get_columns_for_dataset).return_value = {}
+        as_mock(schema_gen.schema_api.get_columns_for_dataset).side_effect = (
+            lambda *_, **__: _columns({})
+        )
         broken = BigqueryDataset(name="broken")
         good = BigqueryDataset(name="good")
         denied = BigqueryDataset(name="denied_ds")
@@ -251,11 +263,13 @@ class TestProcessSchema:
             field_path="id",
         )
         api = as_mock(schema_gen.schema_api)
-        api.get_columns_for_dataset.return_value = {
-            "t1": [make_column("id", "INT64")],
-            "v1": [make_column("id", "INT64")],
-            "s1": [make_column("id", "INT64")],
-        }
+        api.get_columns_for_dataset.return_value = _columns(
+            {
+                "t1": [make_column("id", "INT64")],
+                "v1": [make_column("id", "INT64")],
+                "s1": [make_column("id", "INT64")],
+            }
+        )
         api.get_table_constraints_for_dataset.return_value = {"t1": [pk]}
         api.get_views_for_dataset.return_value = [
             BigqueryView(
@@ -339,7 +353,7 @@ class TestProcessSchema:
             include_table_snapshots=False,
         )
         api = as_mock(schema_gen.schema_api)
-        api.get_columns_for_dataset.return_value = {}
+        api.get_columns_for_dataset.side_effect = lambda *_, **__: _columns({})
         api.get_table_constraints_for_dataset.return_value = {}
         api.list_tables.return_value = []
         biglake = BigqueryDataset(name="ds-biglake", location="aws-us-east-1")
@@ -585,6 +599,51 @@ class TestDatasetWorkunits:
         tags = [t.tag for a in aspects_of(wus, GlobalTagsClass) for t in a.tags]
         assert sorted(tags) == ["urn:li:tag:flag", "urn:li:tag:team:data"]
         assert len(aspects_of(wus, PlatformResourceInfoClass)) == 2
+
+    def test_shared_label_platform_resource_is_emitted_once(self) -> None:
+        schema_gen = make_schema_gen(
+            capture_dataset_label_as_tag=True,
+            capture_table_label_as_tag=True,
+            capture_view_label_as_tag=True,
+        )
+        labels = {"team": "data"}
+        resource_mcps: List[MetadataChangeProposalWrapper] = []
+        for dataset_name in ("first_ds", "second_ds"):
+            view = BigqueryView(
+                name="v1",
+                comment=None,
+                created=NOW,
+                last_altered=NOW,
+                view_definition="SELECT 1",
+                labels=labels,
+            )
+            entity_workunits = (
+                schema_gen.gen_dataset_containers(dataset_name, PROJECT, tags=labels),
+                schema_gen.gen_table_dataset_workunits(
+                    make_table("t1", labels=labels), [], PROJECT, dataset_name
+                ),
+                schema_gen.gen_view_dataset_workunits(view, [], PROJECT, dataset_name),
+            )
+            for workunits in entity_workunits:
+                wus = list(workunits)
+                assert [
+                    tag.tag
+                    for aspect in aspects_of(wus, GlobalTagsClass)
+                    for tag in aspect.tags
+                ] == ["urn:li:tag:team:data"]
+                resource_mcps.extend(
+                    wu.metadata
+                    for wu in wus
+                    if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+                    and wu.metadata.entityType == "platformResource"
+                )
+
+        assert [mcp.aspectName for mcp in resource_mcps] == [
+            "platformResourceInfo",
+            "dataPlatformInstance",
+            "status",
+        ]
+        assert len({mcp.entityUrn for mcp in resource_mcps}) == 1
 
     def test_label_platform_resource_conflict_keeps_original_tag(self) -> None:
         """A label already mapped to a different tag in DataHub is still emitted

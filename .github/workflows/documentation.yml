@@ -2,6 +2,8 @@ name: documentation
 
 on:
   pull_request:
+    # ready_for_review: draft PRs skip the jobs below, so run them once the PR is ready.
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - "**"
     paths:
@@ -28,26 +30,24 @@ concurrency:
 
 jobs:
   gh-pages:
+    # Draft PRs skip the docs build until the PR is marked ready for review (see the
+    # ready_for_review trigger). The ci:run-on-draft label opts a draft in.
+    if: >-
+      ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft
+        || contains(github.event.pull_request.labels.*.name, 'ci:run-on-draft') }}
     runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       # We explicitly don't use acryldata/sane-checkout-action because docusaurus runs
       # git commands to determine the last change date for each file.
-      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
-      - name: Set up JDK 25
-        uses: actions/setup-java@be666c2fcd27ec809703dec50e508c2fdc7f6654 # v5
+      - name: Set up toolchain
+        uses: ./.github/actions/setup-toolchain
         with:
-          distribution: "temurin"
-          java-version: 25
-      - uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
-        with:
-          gradle-home-cache-excludes: caches/build-cache-1
-      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
-        with:
-          python-version: "3.11"
+          node: true
       # Restore-only: ci-cache-warmup.yml warm-metadata-ingestion-uv-cache writes this
       # key on both cache backends from every default-branch push.
       - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -89,12 +89,14 @@ jobs:
           test-results-paths: "docs-website/sphinx/test-results/**"
           junit-file-globs: "docs-website/sphinx/test-results/*.xml"
       - name: Build Docs
+        env:
+          GITHUB_TOKEN: ${{ github.event_name == 'push' && secrets.GITHUB_TOKEN || '' }}
         run: |
           ./gradlew --info docs-website:build
 
       - name: Deploy
         if: github.event_name == 'push' && github.repository == 'datahub-project/datahub'
-        uses: peaceiris/actions-gh-pages@4f9cc6602d3f66b9c108549d475ec49e8ef4d45e # v4
+        uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
           publish_dir: ./docs-website/build

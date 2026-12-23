@@ -23,9 +23,13 @@ from datahub.metadata.schema_classes import (
     FineGrainedLineageDownstreamTypeClass,
     FineGrainedLineageUpstreamTypeClass,
     GenericAspectClass,
+    InstitutionalMemoryMetadataClass,
     MetadataChangeProposalClass,
     TagAssociationClass,
     UpstreamClass,
+)
+from datahub.specific.aspect_helpers.institutional_memory import (
+    HasInstitutionalMemoryPatch,
 )
 from datahub.specific.chart import ChartPatchBuilder
 from datahub.specific.dashboard import DashboardPatchBuilder
@@ -101,6 +105,84 @@ def test_add_tag_uses_source_first_path():
         assert "/tags//" in path or path.startswith("/tags//"), (
             f"Expected source-first path (source component before tag), got '{path}'"
         )
+
+
+def test_alternating_tag_adds_and_removes_go_out_as_one_request_per_key():
+    """A remove without a source keys on the tag first, an add on the source first. Patches on
+    different tags commute, so alternating them still sends one request per key."""
+    patcher = DatasetPatchBuilder(
+        make_dataset_urn(platform="hive", name="fct_users_created", env="PROD")
+    )
+    for i in range(5):
+        patcher.add_tag(TagAssociationClass(tag=make_tag_urn(f"added_{i}")))
+        patcher.remove_tag(make_tag_urn(f"removed_{i}"))
+
+    payloads = [json.loads(mcp.aspect.value) for mcp in patcher.build()]  # type: ignore[union-attr]
+    assert [len(payload["patch"]) for payload in payloads] == [5, 5]
+    assert {op["op"] for op in payloads[0]["patch"]} == {"add"}
+    assert {op["op"] for op in payloads[1]["patch"]} == {"remove"}
+
+
+def test_patches_on_the_same_tag_under_different_keys_keep_call_order():
+    """Removing a tag and adding it back must not be reordered into add-then-remove."""
+    tag = make_tag_urn("readded")
+    patcher = (
+        DatasetPatchBuilder(make_dataset_urn(platform="hive", name="t", env="PROD"))
+        .add_tag(TagAssociationClass(tag=make_tag_urn("other")))
+        .remove_tag(tag)
+        .add_tag(TagAssociationClass(tag=tag))
+    )
+
+    payloads = [json.loads(mcp.aspect.value) for mcp in patcher.build()]  # type: ignore[union-attr]
+    assert [[op["op"] for op in payload["patch"]] for payload in payloads] == [
+        ["add"],
+        ["remove"],
+        ["add"],
+    ]
+
+
+def test_patch_on_the_whole_aspect_goes_out_with_the_other_patches():
+    """A patch with an empty path names no array item; it joins the request of its key and
+    keeps its place after the patches before it."""
+    patcher = DatasetPatchBuilder(
+        make_dataset_urn(platform="hive", name="t", env="PROD")
+    )
+    patcher._add_patch(
+        "datasetProperties", "add", path=("customProperties", "k"), value="v"
+    )
+    patcher._add_patch(
+        "datasetProperties", "add", path=(), value={"customProperties": {}}
+    )
+
+    (mcp,) = patcher.build()
+    payload = json.loads(mcp.aspect.value)  # type: ignore[union-attr]
+    assert [op["path"] for op in payload] == ["/customProperties/k", "/"]
+
+
+def test_institutional_memory_by_url_and_label():
+    url = "https://github.com/org/repo/blob/main/a.lkml"
+    patcher = (
+        HasInstitutionalMemoryPatch(
+            make_dataset_urn(platform="hive", name="t", env="PROD")
+        )
+        .remove_institutional_memory_by_url_and_label("https://old", "View in Git")
+        .add_institutional_memory_by_url_and_label(
+            InstitutionalMemoryMetadataClass(
+                url=url,
+                description="View in Git",
+                createStamp=AuditStampClass(time=0, actor="urn:li:corpuser:a"),
+            )
+        )
+    )
+
+    mcps = patcher.build()
+    assert len(mcps) == 1
+    payload = json.loads(mcps[0].aspect.value)  # type: ignore[union-attr]
+    assert payload["arrayPrimaryKeys"] == {"elements": ["url", "description"]}
+    assert [(op["op"], op["path"]) for op in payload["patch"]] == [
+        ("remove", "/elements/https:~1~1old/View in Git"),
+        ("add", f"/elements/{url.replace('/', '~1')}/View in Git"),
+    ]
 
 
 def test_complex_dataset_patch(
@@ -218,6 +300,18 @@ def test_dataproduct_set_parent_data_product():
     ]
 
 
+def test_dataproduct_remove_parent_data_product():
+    patcher = DataProductPatchBuilder(
+        "urn:li:dataProduct:portfolio_analytics"
+    ).remove_parent_data_product()
+
+    mcps = patcher.build()
+    assert len(mcps) == 1
+    assert mcps[0].aspectName == "dataProductProperties"
+    payload = json.loads(mcps[0].aspect.value)  # type: ignore[union-attr]
+    assert payload == [{"op": "remove", "path": "/parentDataProduct", "value": {}}]
+
+
 def test_basic_chart_patch_builder():
     patcher = ChartPatchBuilder(
         make_chart_urn(platform="hive", name="fct_users_created")
@@ -253,6 +347,21 @@ def test_basic_dashboard_patch_builder():
                 contentType="application/json-patch+json",
             ),
         ),
+    ]
+
+
+def test_dashboard_patch_builder_removes_a_dashboard():
+    sheet = make_dashboard_urn(platform="qlik-sense", name="sheet/1")
+    [mcp] = (
+        DashboardPatchBuilder(make_dashboard_urn(platform="qlik-sense", name="app"))
+        .remove_dashboard(sheet)
+        .build()
+    )
+
+    assert mcp.aspectName == "dashboardInfo"
+    assert mcp.aspect is not None
+    assert json.loads(mcp.aspect.value) == [
+        {"op": "remove", "path": f"/dashboards/{sheet.replace('/', '~1')}", "value": {}}
     ]
 
 

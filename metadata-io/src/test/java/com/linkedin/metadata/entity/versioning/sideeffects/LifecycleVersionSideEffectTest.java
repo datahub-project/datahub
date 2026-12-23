@@ -1,6 +1,7 @@
 package com.linkedin.metadata.entity.versioning.sideeffects;
 
 import static com.linkedin.metadata.Constants.*;
+import static com.linkedin.metadata.aspect.validation.ConditionalWriteValidator.HTTP_HEADER_IF_VERSION_MATCH;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2LegacySettingsBuilder.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -16,12 +17,14 @@ import com.linkedin.common.VersionTag;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.data.template.StringMap;
 import com.linkedin.lifecycle.LifecycleStageSettings;
 import com.linkedin.lifecycle.LifecycleStageTypeInfo;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.models.EntitySpec;
@@ -218,6 +221,7 @@ public class LifecycleVersionSideEffectTest {
     assertEquals(vspUpdate.getUrn(), VERSION_SET_URN);
     assertEquals(vspUpdate.getAspectName(), VERSION_SET_PROPERTIES_ASPECT_NAME);
     assertEquals(vspUpdate.getAspect(VersionSetProperties.class).getLatest(), ENTITY_V1_URN);
+    assertTrue(vspUpdate.getHeader(HTTP_HEADER_IF_VERSION_MATCH).isEmpty());
   }
 
   @Test
@@ -249,6 +253,109 @@ public class LifecycleVersionSideEffectTest {
     assertEquals(results.size(), 1, "Only demotion when all siblings are hidden");
     assertEquals(results.get(0).getUrn(), ENTITY_V2_URN);
     assertFalse(results.get(0).getAspect(VersionProperties.class).isIsLatest());
+  }
+
+  // ---------------------------------------------------------------------------
+  // Version sets with a HEAD
+  // ---------------------------------------------------------------------------
+
+  private Map.Entry<Urn, VersionSetProperties> setWithHead(Urn head) {
+    VersionSetProperties properties =
+        new VersionSetProperties()
+            .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
+            .setLatest(ENTITY_V2_URN);
+    if (head != null) {
+      properties.setHead(head);
+    }
+    return Map.entry(VERSION_SET_URN, properties);
+  }
+
+  /** V1 as HEAD of the set: labelled HEAD, no isLatest. */
+  private Map.Entry<Urn, VersionProperties> v1Head() {
+    return Map.entry(
+        ENTITY_V1_URN,
+        new VersionProperties()
+            .setVersionSet(VERSION_SET_URN)
+            .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
+            .setVersion(new VersionTag().setVersionTag(VersionSnapshotMarker.HEAD_LABEL))
+            .setSortId("0"));
+  }
+
+  private ChangeItemImpl goesHidden(Urn urn, MockAspectRetriever aspectRetriever) {
+    EntitySpec entitySpec = TEST_REGISTRY.getEntitySpec(DATASET_ENTITY_NAME);
+    return ChangeItemImpl.builder()
+        .urn(urn)
+        .aspectName(STATUS_ASPECT_NAME)
+        .entitySpec(entitySpec)
+        .aspectSpec(entitySpec.getAspectSpec(STATUS_ASPECT_NAME))
+        .recordTemplate(new Status().setLifecycleStage(HIDDEN_STAGE_URN))
+        .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+        .build(aspectRetriever);
+  }
+
+  @Test
+  public void testHeadSet_stageChangeOnHeadIsNoOp() {
+    // HEAD carries a stray isLatest=true and V2 is visible, so without the HEAD guard hiding HEAD
+    // would demote it and promote V2.
+    Map.Entry<Urn, VersionProperties> head = v1Head();
+    head.getValue().setIsLatest(true);
+    MockAspectRetriever aspectRetriever =
+        buildAspectRetriever(v2IsLatest(), head, setWithHead(ENTITY_V1_URN));
+    RetrieverContext ctx =
+        buildContext(aspectRetriever, stubSiblings(List.of(ENTITY_V2_URN, ENTITY_V1_URN)));
+
+    assertEquals(runSideEffect(goesHidden(ENTITY_V1_URN, aspectRetriever), ctx).size(), 0);
+  }
+
+  @Test
+  public void testHeadSet_latestSnapshotGoingHiddenDoesNotPromoteHead() {
+    // Intended behaviour: the snapshot is demoted and HEAD is never promoted. Moving latest back
+    // to HEAD when the last snapshot is hidden is not handled (hard delete is).
+    MockAspectRetriever aspectRetriever =
+        buildAspectRetriever(v2IsLatest(), v1Head(), setWithHead(ENTITY_V1_URN));
+    RetrieverContext ctx =
+        buildContext(aspectRetriever, stubSiblings(List.of(ENTITY_V2_URN, ENTITY_V1_URN)));
+
+    List<ChangeMCP> results = runSideEffect(goesHidden(ENTITY_V2_URN, aspectRetriever), ctx);
+
+    assertEquals(results.size(), 1);
+    assertEquals(results.get(0).getUrn(), ENTITY_V2_URN);
+    assertFalse(results.get(0).getAspect(VersionProperties.class).isIsLatest());
+  }
+
+  @Test
+  public void testHeadSet_promotionKeepsTheSetsServerManagedFields() {
+    Urn head = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,head,PROD)");
+    Map.Entry<Urn, VersionSetProperties> set = setWithHead(head);
+    set.getValue()
+        .setUrnKeyField("name")
+        .setLastServerLabel(2L)
+        .setCustomProperties(new StringMap(Map.of("owner", "team-a")));
+    MockAspectRetriever aspectRetriever = buildAspectRetriever(v2IsLatest(), v1NotLatest(), set);
+    RetrieverContext ctx =
+        buildContext(aspectRetriever, stubSiblings(List.of(ENTITY_V2_URN, ENTITY_V1_URN)));
+
+    List<ChangeMCP> results = runSideEffect(goesHidden(ENTITY_V2_URN, aspectRetriever), ctx);
+
+    VersionSetProperties written =
+        results.stream()
+            .filter(r -> r.getUrn().equals(VERSION_SET_URN))
+            .findFirst()
+            .get()
+            .getAspect(VersionSetProperties.class);
+    assertEquals(written.getLatest(), ENTITY_V1_URN);
+    assertTrue(
+        results.stream()
+            .filter(r -> r.getUrn().equals(VERSION_SET_URN))
+            .findFirst()
+            .get()
+            .getHeader(HTTP_HEADER_IF_VERSION_MATCH)
+            .isPresent(),
+        "a set with a HEAD is written only if it is still the row the update was computed from");
+    assertEquals(written.getHead(), head);
+    assertEquals(written.getUrnKeyField(), "name");
+    assertEquals(written.getLastServerLabel(), Long.valueOf(2L));
+    assertEquals(written.getCustomProperties().get("owner"), "team-a");
   }
 
   // ---------------------------------------------------------------------------
@@ -361,6 +468,207 @@ public class LifecycleVersionSideEffectTest {
     // The set must follow the published version, or the next version is created against a
     // stale latest.
     assertVersionSetLatest(results.get(2), ENTITY_V2_URN);
+  }
+
+  @Test
+  public void testReturnsFromHidden_missingFromSearch_stillPromoted() {
+    // V2 was created moments ago and is not in the search index yet; search returns only V1.
+    // V2 has the higher stored sortId, so publishing it must still demote V1 and promote V2.
+    VersionProperties v2Hidden =
+        new VersionProperties()
+            .setVersionSet(VERSION_SET_URN)
+            .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
+            .setVersion(new VersionTag().setVersionTag("v2"))
+            .setSortId("bbb")
+            .setIsLatest(false);
+    VersionProperties v1AsLatest =
+        new VersionProperties()
+            .setVersionSet(VERSION_SET_URN)
+            .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
+            .setVersion(new VersionTag().setVersionTag("v1"))
+            .setSortId("aaa")
+            .setIsLatest(true);
+
+    MockAspectRetriever aspectRetriever =
+        buildAspectRetriever(
+            Map.entry(ENTITY_V2_URN, v2Hidden), Map.entry(ENTITY_V1_URN, v1AsLatest));
+
+    SearchRetriever searchRetriever = stubSiblings(List.of(ENTITY_V1_URN));
+    RetrieverContext ctx = buildContext(aspectRetriever, searchRetriever);
+
+    EntitySpec entitySpec = TEST_REGISTRY.getEntitySpec(DATASET_ENTITY_NAME);
+    ChangeItemImpl changeItem =
+        ChangeItemImpl.builder()
+            .urn(ENTITY_V2_URN)
+            .aspectName(STATUS_ASPECT_NAME)
+            .entitySpec(entitySpec)
+            .aspectSpec(entitySpec.getAspectSpec(STATUS_ASPECT_NAME))
+            .recordTemplate(new Status())
+            .previousSystemAspect(
+                buildPreviousAspect(
+                    ENTITY_V2_URN, entitySpec, new Status().setLifecycleStage(HIDDEN_STAGE_URN)))
+            .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+            .build(aspectRetriever);
+
+    List<ChangeMCP> results = runSideEffect(changeItem, ctx);
+
+    assertEquals(results.size(), 3, "Expected demote V1 + promote V2 + set-latest update");
+    assertEquals(results.get(0).getUrn(), ENTITY_V1_URN);
+    assertFalse(results.get(0).getAspect(VersionProperties.class).isIsLatest());
+    assertEquals(results.get(1).getUrn(), ENTITY_V2_URN);
+    assertTrue(results.get(1).getAspect(VersionProperties.class).isIsLatest());
+    assertVersionSetLatest(results.get(2), ENTITY_V2_URN);
+  }
+
+  @Test
+  public void testReturnsFromHidden_softDeleted_noOp() {
+    // A soft-deleted V2 leaves its hidden stage; it must not take over as latest.
+    VersionProperties v2Hidden =
+        new VersionProperties()
+            .setVersionSet(VERSION_SET_URN)
+            .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
+            .setVersion(new VersionTag().setVersionTag("v2"))
+            .setSortId("bbb")
+            .setIsLatest(false);
+    VersionProperties v1AsLatest =
+        new VersionProperties()
+            .setVersionSet(VERSION_SET_URN)
+            .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
+            .setVersion(new VersionTag().setVersionTag("v1"))
+            .setSortId("aaa")
+            .setIsLatest(true);
+
+    MockAspectRetriever aspectRetriever =
+        buildAspectRetriever(
+            Map.entry(ENTITY_V2_URN, v2Hidden), Map.entry(ENTITY_V1_URN, v1AsLatest));
+    RetrieverContext ctx = buildContext(aspectRetriever, stubSiblings(List.of(ENTITY_V1_URN)));
+
+    EntitySpec entitySpec = TEST_REGISTRY.getEntitySpec(DATASET_ENTITY_NAME);
+    ChangeItemImpl changeItem =
+        ChangeItemImpl.builder()
+            .urn(ENTITY_V2_URN)
+            .aspectName(STATUS_ASPECT_NAME)
+            .entitySpec(entitySpec)
+            .aspectSpec(entitySpec.getAspectSpec(STATUS_ASPECT_NAME))
+            .recordTemplate(new Status().setRemoved(true))
+            .previousSystemAspect(
+                buildPreviousAspect(
+                    ENTITY_V2_URN,
+                    entitySpec,
+                    new Status().setRemoved(true).setLifecycleStage(HIDDEN_STAGE_URN)))
+            .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+            .build(aspectRetriever);
+
+    assertEquals(runSideEffect(changeItem, ctx).size(), 0);
+  }
+
+  @Test
+  public void testReturnsFromHidden_noVersionsInSearch_demotesStoredLatest() {
+    // Neither version is indexed yet, so search returns nothing. The set's stored latest (V1)
+    // must still be demoted when V2 is published, or both versions end up latest.
+    VersionProperties v2Hidden =
+        new VersionProperties()
+            .setVersionSet(VERSION_SET_URN)
+            .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
+            .setVersion(new VersionTag().setVersionTag("v2"))
+            .setSortId("bbb")
+            .setIsLatest(false);
+    VersionProperties v1AsLatest =
+        new VersionProperties()
+            .setVersionSet(VERSION_SET_URN)
+            .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
+            .setVersion(new VersionTag().setVersionTag("v1"))
+            .setSortId("aaa")
+            .setIsLatest(true);
+    VersionSetProperties setWithV1Latest =
+        new VersionSetProperties()
+            .setLatest(ENTITY_V1_URN)
+            .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING);
+
+    MockAspectRetriever aspectRetriever =
+        buildAspectRetriever(
+            Map.entry(ENTITY_V2_URN, v2Hidden),
+            Map.entry(ENTITY_V1_URN, v1AsLatest),
+            Map.entry(VERSION_SET_URN, setWithV1Latest));
+    RetrieverContext ctx = buildContext(aspectRetriever, stubSiblings(List.of()));
+
+    EntitySpec entitySpec = TEST_REGISTRY.getEntitySpec(DATASET_ENTITY_NAME);
+    ChangeItemImpl changeItem =
+        ChangeItemImpl.builder()
+            .urn(ENTITY_V2_URN)
+            .aspectName(STATUS_ASPECT_NAME)
+            .entitySpec(entitySpec)
+            .aspectSpec(entitySpec.getAspectSpec(STATUS_ASPECT_NAME))
+            .recordTemplate(new Status())
+            .previousSystemAspect(
+                buildPreviousAspect(
+                    ENTITY_V2_URN, entitySpec, new Status().setLifecycleStage(HIDDEN_STAGE_URN)))
+            .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+            .build(aspectRetriever);
+
+    List<ChangeMCP> results = runSideEffect(changeItem, ctx);
+
+    assertEquals(results.size(), 3, "Expected demote V1 + promote V2 + set-latest update");
+    assertEquals(results.get(0).getUrn(), ENTITY_V1_URN);
+    assertFalse(results.get(0).getAspect(VersionProperties.class).isIsLatest());
+    assertEquals(results.get(1).getUrn(), ENTITY_V2_URN);
+    assertTrue(results.get(1).getAspect(VersionProperties.class).isIsLatest());
+    assertVersionSetLatest(results.get(2), ENTITY_V2_URN);
+  }
+
+  @Test
+  public void testReturnsFromHidden_storedLatestSoftDeleted_promotesReturningVersion() {
+    // V2 (higher sortId) is the stored latest but soft-deleted, so search omits it. Publishing
+    // V1 must promote V1 and demote V2, not treat the deleted V2 as the best visible version.
+    VersionProperties v2DeletedLatest =
+        new VersionProperties()
+            .setVersionSet(VERSION_SET_URN)
+            .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
+            .setVersion(new VersionTag().setVersionTag("v2"))
+            .setSortId("bbb")
+            .setIsLatest(true);
+    VersionProperties v1Hidden =
+        new VersionProperties()
+            .setVersionSet(VERSION_SET_URN)
+            .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
+            .setVersion(new VersionTag().setVersionTag("v1"))
+            .setSortId("aaa")
+            .setIsLatest(false);
+    VersionSetProperties setWithV2Latest =
+        new VersionSetProperties()
+            .setLatest(ENTITY_V2_URN)
+            .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING);
+
+    MockAspectRetriever aspectRetriever =
+        buildAspectRetriever(
+            Map.entry(ENTITY_V2_URN, v2DeletedLatest),
+            Map.entry(ENTITY_V2_URN, new Status().setRemoved(true)),
+            Map.entry(ENTITY_V1_URN, v1Hidden),
+            Map.entry(VERSION_SET_URN, setWithV2Latest));
+    RetrieverContext ctx = buildContext(aspectRetriever, stubSiblings(List.of(ENTITY_V1_URN)));
+
+    EntitySpec entitySpec = TEST_REGISTRY.getEntitySpec(DATASET_ENTITY_NAME);
+    ChangeItemImpl changeItem =
+        ChangeItemImpl.builder()
+            .urn(ENTITY_V1_URN)
+            .aspectName(STATUS_ASPECT_NAME)
+            .entitySpec(entitySpec)
+            .aspectSpec(entitySpec.getAspectSpec(STATUS_ASPECT_NAME))
+            .recordTemplate(new Status())
+            .previousSystemAspect(
+                buildPreviousAspect(
+                    ENTITY_V1_URN, entitySpec, new Status().setLifecycleStage(HIDDEN_STAGE_URN)))
+            .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+            .build(aspectRetriever);
+
+    List<ChangeMCP> results = runSideEffect(changeItem, ctx);
+
+    assertEquals(results.size(), 3, "Expected demote V2 + promote V1 + set-latest update");
+    assertEquals(results.get(0).getUrn(), ENTITY_V2_URN);
+    assertFalse(results.get(0).getAspect(VersionProperties.class).isIsLatest());
+    assertEquals(results.get(1).getUrn(), ENTITY_V1_URN);
+    assertTrue(results.get(1).getAspect(VersionProperties.class).isIsLatest());
+    assertVersionSetLatest(results.get(2), ENTITY_V1_URN);
   }
 
   private static void assertVersionSetLatest(MCPItem item, Urn expectedLatest) {

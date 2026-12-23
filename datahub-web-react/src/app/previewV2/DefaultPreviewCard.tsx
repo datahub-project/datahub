@@ -245,6 +245,11 @@ export default function DefaultPreviewCard({
     const { isFullViewCard } = useSearchContext();
 
     const { removeRelationship, removeButtonText, confirmationModals } = useRemoveRelationship(entityType);
+    const { hiddenMenuItems } = useSearchCardContext();
+    const menuItems =
+        headerDropdownItems && hiddenMenuItems
+            ? new Set([...headerDropdownItems].filter((item) => !hiddenMenuItems.includes(item)))
+            : headerDropdownItems;
 
     // When a caller passes a live `deprecation` (e.g. Preview using local optimistic state),
     // merge it into the entityData handed to the row's actions menu so the menu reflects the
@@ -297,9 +302,9 @@ export default function DefaultPreviewCard({
                                 </TransparentButton>
                             )}
                             <ViewInPlatform urn={urn} data={data} shouldFillAllAvailableSpace={false} />
-                            {headerDropdownItems && (
+                            {menuItems && (
                                 <MoreOptionsMenuAction
-                                    menuItems={headerDropdownItems}
+                                    menuItems={menuItems}
                                     urn={urn}
                                     entityType={entityType}
                                     entityData={entityDataForMenu}
@@ -356,7 +361,7 @@ export default function DefaultPreviewCard({
                     logoUrls={logoUrls}
                     isOutputPort={isOutputPort}
                     entityIcon={entityIcon}
-                    headerDropdownItems={headerDropdownItems}
+                    headerDropdownItems={menuItems}
                     urn={urn}
                     entityType={entityType}
                     finalType={finalType}
@@ -451,7 +456,7 @@ export function useRemoveRelationship(entityType: EntityType) {
     }
     if (pageEntityType === EntityType.Application) {
         return {
-            removeRelationship: () => (onRemove ? onRemove() : removeApplication(previewData?.urn)),
+            removeRelationship: () => (onRemove ? onRemove() : removeApplication(previewData?.urn, entityData.urn)),
             // A child Application is listed through its own parentApplication, not the applications
             // aspect that removeApplication unsets, so it can't be removed from here.
             removeButtonText:

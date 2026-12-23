@@ -3,6 +3,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useTheme } from 'styled-components';
 
+import analytics, { EventType } from '@app/analytics';
 import { useIsDarkMode } from '@app/theme/useIsDarkMode';
 
 // Custom themes can ignore the dark preference, so theme.id may never flip. Re-enable the
@@ -18,8 +19,9 @@ export default function DarkModeSwitch() {
     // Allow the disabled state to paint before the theme swap blocks the main thread.
     const handleToggleDarkMode = useCallback(() => {
         setIsSwitchingTheme(true);
+        analytics.event({ type: EventType.DarkModeToggleEvent, isDarkMode: !isDarkMode });
         requestAnimationFrame(() => requestAnimationFrame(toggleDarkMode));
-    }, [toggleDarkMode]);
+    }, [isDarkMode, toggleDarkMode]);
 
     useEffect(() => {
         setIsSwitchingTheme(false);

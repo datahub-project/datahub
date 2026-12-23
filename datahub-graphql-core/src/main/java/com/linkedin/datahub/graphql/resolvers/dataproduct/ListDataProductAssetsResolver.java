@@ -11,7 +11,6 @@ import com.linkedin.data.DataMap;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
 import com.linkedin.datahub.graphql.generated.DataProduct;
-import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.ExtraProperty;
 import com.linkedin.datahub.graphql.generated.FacetFilterInput;
 import com.linkedin.datahub.graphql.generated.SearchAcrossEntitiesInput;
@@ -19,7 +18,7 @@ import com.linkedin.datahub.graphql.generated.SearchResults;
 import com.linkedin.datahub.graphql.resolvers.ResolverUtils;
 import com.linkedin.datahub.graphql.resolvers.search.SearchUtils;
 import com.linkedin.datahub.graphql.types.common.mappers.SearchFlagsInputMapper;
-import com.linkedin.datahub.graphql.types.entitytype.EntityTypeMapper;
+import com.linkedin.datahub.graphql.types.common.mappers.util.KnownEntities;
 import com.linkedin.datahub.graphql.types.mappers.UrnSearchResultsMapper;
 import com.linkedin.dataproduct.DataProductAssociation;
 import com.linkedin.dataproduct.DataProductProperties;
@@ -96,14 +95,19 @@ public class ListDataProductAssetsResolver
                 .data();
         final DataProductProperties dataProductProperties = new DataProductProperties(data);
         if (dataProductProperties.hasAssets()) {
+          // Assets of entity types the registry doesn't know (e.g. after a rollback) can't be
+          // searched; including their type in the search would fail the whole request.
           assetUrns.addAll(
               dataProductProperties.getAssets().stream()
                   .map(DataProductAssociation::getDestinationUrn)
+                  .filter(assetUrn -> KnownEntities.isKnown(context, assetUrn))
                   .collect(Collectors.toList()));
           outputPorts =
               dataProductProperties.getAssets().stream()
                   .filter(DataProductAssociation::isOutputPort)
-                  .map(dpa -> dpa.getDestinationUrn().toString())
+                  .map(DataProductAssociation::getDestinationUrn)
+                  .filter(assetUrn -> KnownEntities.isKnown(context, assetUrn))
+                  .map(Urn::toString)
                   .collect(Collectors.toSet());
         }
       }
@@ -117,18 +121,17 @@ public class ListDataProductAssetsResolver
     List<String> entitiesToQuery =
         assetUrns.stream().map(Urn::getEntityType).distinct().collect(Collectors.toList());
 
-    final List<EntityType> inputEntityTypes =
-        (input.getTypes() == null || input.getTypes().isEmpty())
-            ? ImmutableList.of()
-            : input.getTypes();
-    final List<String> inputEntityNames =
-        inputEntityTypes.stream()
-            .map(EntityTypeMapper::getName)
-            .distinct()
-            .collect(Collectors.toList());
-
+    final boolean typesGiven =
+        (input.getTypes() != null && !input.getTypes().isEmpty())
+            || (input.getEntityTypeNames() != null && !input.getEntityTypeNames().isEmpty());
     final List<String> entityNames =
-        inputEntityNames.size() > 0 ? inputEntityNames : entitiesToQuery;
+        typesGiven
+            ? SearchUtils.getSearchEntityNames(
+                    context.getOperationContext(), input.getTypes(), input.getEntityTypeNames())
+                .stream()
+                .distinct()
+                .collect(Collectors.toList())
+            : entitiesToQuery;
 
     // escape forward slash since it is a reserved character in Elasticsearch
     final String sanitizedQuery = ResolverUtils.escapeForwardSlash(input.getQuery());

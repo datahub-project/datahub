@@ -484,7 +484,7 @@ query {
 
 ## Emit Lineage Directly
 
-If you can't use the plugin or annotate inlets/outlets, you can also emit lineage using the `DatahubEmitterOperator`.
+If you can't use the plugin or annotate inlets/outlets, you can also emit lineage using the `DatahubEmitterOperator`. Pass it `MetadataChangeProposalWrapper` objects as `mcps=`, for example one with an `UpstreamLineage` aspect on the downstream dataset.
 
 Reference [`lineage_emission_dag.py`](../../metadata-ingestion-modules/airflow-plugin/src/datahub_airflow_plugin/example_dags/lineage_emission_dag.py) for a full example.
 
@@ -647,14 +647,6 @@ DataHub also previously supported an Airflow [lineage backend](https://airflow.a
 
 ## Changelog
 
-### Next
-
-- _Fixes_:
-  - Installing with Apache Airflow's constraint file needs those two pins relaxed first.
-    `click` is `>=8.3.3` and `anyio` is `>=4.14.2`, and Airflow's file still pins older
-    releases, so a constrained install cannot resolve until the file is rewritten. See
-    [Installing with Airflow constraints](#installing-with-airflow-constraints).
-
 `acryl-datahub-airflow-plugin` is published to PyPI on **every** DataHub release and carries that
 release's version, so `acryl-datahub-airflow-plugin==1.7.0.10` is the plugin built from DataHub
 `v1.7.0.10`. Most releases change nothing in the plugin, so only the versions that changed it are
@@ -666,8 +658,15 @@ breaking changes below, see [Breaking Changes](../how/breaking-changes.md).
 
 ### Next
 
+- _Fixes_:
+  - Installing with Apache Airflow's constraint file needs those two pins relaxed first.
+    `click` is `>=8.3.3` and `anyio` is `>=4.14.2`, and Airflow's file still pins older
+    releases, so a constrained install cannot resolve until the file is rewritten. See
+    [Installing with Airflow constraints](#installing-with-airflow-constraints).
+
 _Changes_
 
+- The DataHub hooks and `DatahubEmitterOperator` convert a `MetadataChangeEvent` you pass them into one `MetadataChangeProposalWrapper` per aspect before emitting. Passing `MetadataChangeEvent`, and the operator's `mces=` argument, are deprecated; pass `MetadataChangeProposalWrapper` objects to the operator as `mcps=` or to a hook's `emit()`. The Kafka hook now writes to `MetadataChangeProposal_v1` instead of `MetadataChangeEvent_v4`, and the legacy `topic` extra no longer applies; set `topic_routes` instead ([#20825](https://github.com/datahub-project/datahub/pull/20825)). See [Breaking Changes](../how/breaking-changes.md).
 - OpenLineage references to S3, GCS, Azure (`abfs`, `wasb`) and DBFS paths now use the same platform and name as DataHub's storage sources and the Spark agent: `gs://my-bucket` plus `path/file` becomes `urn:li:dataset:(urn:li:dataPlatform:gcs,my-bucket/path/file,PROD)` instead of a `gs` dataset without the bucket. Set `normalize_object_storage_urns = false` to keep the old URNs for OpenLineage references; the Asset changes below do not depend on it. Airflow Assets on `abfs://` and `abfss://` now use the `abs` platform instead of `adls`. See [Breaking Changes](../how/breaking-changes.md).
 - New `dataset_pattern` option to drop individual inlets and outlets by `<platform>:<name>` pattern. See [Filtering inlets and outlets](#filtering-inlets-and-outlets).
 - `file` datasets reported through OpenLineage (worker scratch paths) are no longer captured by default; set `capture_ol_file_datasets = true` to keep them. BigQuery tables in hidden `_`-prefixed datasets are dropped by default; set `capture_bigquery_temp_datasets = true` to keep them.

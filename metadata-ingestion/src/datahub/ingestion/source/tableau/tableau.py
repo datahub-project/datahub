@@ -131,6 +131,7 @@ from datahub.ingestion.source.tableau.tableau_common import (
     query_metadata_cursor_based_pagination,
     sheet_graphql_query,
     tableau_field_to_schema_field,
+    with_inherited_field_descriptions,
     workbook_graphql_query,
 )
 from datahub.ingestion.source.tableau.tableau_initial_sql import (
@@ -577,6 +578,12 @@ class TableauConfig(
         default=False,
         description="Ingest Tags from source. This will override Tags entered from UI",
     )
+    ingest_inherited_field_descriptions: bool = Field(
+        default=False,
+        description="For fields without a description of their own, ingest the description Tableau inherits "
+        "from the closest upstream column or published data source (the one shown in the Tableau UI). "
+        "Requires Tableau Server 2021.2 or later.",
+    )
     ingest_owner: Optional[bool] = Field(
         default=False,
         description="Ingest Owner from source. This will override Owner info entered from UI",
@@ -587,7 +594,7 @@ class TableauConfig(
     )
     ingest_tables_external: bool = Field(
         default=False,
-        description="Ingest details for tables external to (not embedded in) tableau as entities.",
+        description="Emit the upstream tables Tableau data sources read from as datasets: schema and browse paths where Tableau has them, otherwise just the entity. Enable when no other connector ingests them, such as CSV or Excel files. Leave disabled when the warehouse has its own connector, otherwise Tableau overwrites its schema and browse paths.",
     )
     ingest_virtual_connections: bool = Field(
         default=True,
@@ -1897,6 +1904,9 @@ class TableauSiteSource:
     ) -> Iterable[dict]:
         query_filter = query_filter or {}
         query_filter = optimize_query_filter(query_filter)
+        query = with_inherited_field_descriptions(
+            query, self.config.ingest_inherited_field_descriptions
+        )
 
         # Calls the get_connection_object_page function to get the objects,
         # and automatically handles pagination.
@@ -3688,6 +3698,9 @@ class TableauSiteSource:
             yield from self.emit_datasource(datasource)
 
     def emit_upstream_tables(self) -> Iterable[MetadataWorkUnit]:
+        if not self.config.ingest_tables_external:
+            return
+
         tableau_database_table_id_to_urn_map: Dict[str, str] = dict()
         for urn, tbl in self.database_tables.items():
             # only tables that came from Tableau metadata have id
@@ -3716,23 +3729,15 @@ class TableauSiteSource:
                 tableau_database_table_id_to_urn_map[tableau_table[c.ID]]
             ]
             tableau_columns = tableau_table.get(c.COLUMNS, [])
-            is_embedded = tableau_table.get(c.IS_EMBEDDED) or False
-            if not is_embedded and not self.config.ingest_tables_external:
-                logger.debug(
-                    f"Skipping external table {database_table.urn} as ingest_tables_external is set to False"
-                )
-                continue
-
             yield from self.emit_table(database_table, tableau_columns)
             emitted_urns.add(database_table.urn)
 
         # Phase 2: Emit remaining tables: SQL-parsed (no Tableau ID) and
         # tables not returned by Tableau re-query (no column metadata)
-        if self.config.ingest_tables_external:
-            for database_table in self.database_tables.values():
-                if database_table.urn not in emitted_urns:
-                    yield from self.emit_table(database_table, None)
-                    emitted_urns.add(database_table.urn)
+        for database_table in self.database_tables.values():
+            if database_table.urn not in emitted_urns:
+                yield from self.emit_table(database_table, None)
+                emitted_urns.add(database_table.urn)
 
     def emit_table(
         self,

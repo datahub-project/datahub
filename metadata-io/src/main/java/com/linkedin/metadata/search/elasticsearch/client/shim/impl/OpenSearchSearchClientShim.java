@@ -4,7 +4,9 @@ import com.datahub.context.OperationFingerprint;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableMap;
+import com.linkedin.metadata.search.elasticsearch.client.shim.AliasLookupRequests;
 import com.linkedin.metadata.search.elasticsearch.client.shim.OpenSearchClientShim;
 import com.linkedin.metadata.search.elasticsearch.client.shim.SearchConnectionPoolMetrics;
 import com.linkedin.metadata.search.elasticsearch.client.shim.SearchHttpProxyConfigurator;
@@ -13,6 +15,8 @@ import com.linkedin.metadata.search.elasticsearch.client.shim.builder.opensearch
 import com.linkedin.metadata.search.elasticsearch.client.shim.builder.opensearch2.OpenSearch2SemanticIndexMapper;
 import com.linkedin.metadata.search.elasticsearch.client.shim.builder.opensearch2.OpenSearch2SemanticIndexSettingsBuilder;
 import com.linkedin.metadata.search.elasticsearch.update.BulkListener;
+import com.linkedin.metadata.search.elasticsearch.update.BulkProcessorCompletionTracker;
+import com.linkedin.metadata.search.elasticsearch.update.V3BulkWriteAccounting;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim.SearchEngineType;
 import com.linkedin.metadata.utils.elasticsearch.responses.RawResponse;
 import com.linkedin.metadata.utils.elasticsearch.shim.EmbeddingBatch;
@@ -30,7 +34,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
-import java.util.function.Supplier;
+import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
@@ -54,7 +59,6 @@ import org.apache.http.impl.client.BasicCredentialsProvider;
 import org.apache.http.impl.nio.client.HttpAsyncClientBuilder;
 import org.apache.http.impl.nio.reactor.DefaultConnectingIOReactor;
 import org.apache.http.impl.nio.reactor.IOReactorConfig;
-import org.apache.http.nio.conn.NHttpClientConnectionManager;
 import org.apache.http.nio.conn.NoopIOSessionStrategy;
 import org.apache.http.nio.conn.SchemeIOSessionStrategy;
 import org.apache.http.nio.conn.ssl.SSLIOSessionStrategy;
@@ -177,14 +181,23 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
           "doc_values", "false");
 
   @Getter private final ShimConfiguration shimConfiguration;
-  private final RestClient restClient;
+  private final RestClient readClient;
+  private final RestClient writeClient;
+  private static final Duration UNKNOWN_VERSION_RETRY = Duration.ofMinutes(1);
+  private volatile Boolean nestedExpansionSupported;
+  private long nextVersionProbeMillis;
   private final ObjectMapper objectMapper;
   private final NamedXContentRegistry xContentRegistry;
 
-  /** Set while the client is built; kept so pool stats can be exported as gauges. */
-  @Nullable private WaitTrackingConnectionManager connectionManager;
+  /** Set while the clients are built; kept so pool stats can be exported as gauges. */
+  @Nullable private final WaitTrackingConnectionManager readConnectionManager;
+
+  @Nullable private final WaitTrackingConnectionManager writeConnectionManager;
 
   protected SearchEngineType engineType;
+
+  private record ClientWithPool(
+      RestClient client, @Nullable WaitTrackingConnectionManager connectionManager) {}
 
   public OpenSearchSearchClientShim(@Nonnull ShimConfiguration config) throws IOException {
     // Reject rather than coerce: silently treating an Elasticsearch engine type as OPENSEARCH_2
@@ -196,7 +209,46 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
     }
     this.shimConfiguration = config;
     this.engineType = config.getEngineType();
-    this.restClient = createLowLevelClient();
+
+    ShimConfiguration.ReadPoolSettings readPool = config.getReadPoolSettings();
+    int writeMaxConnections = ShimConfiguration.maxConnectionsPerRoute(config.getThreadCount());
+    ClientWithPool write =
+        createLowLevelClient(
+            config.getThreadCount(),
+            writeMaxConnections,
+            config.getConnectionRequestTimeout(),
+            config.getSocketTimeout(),
+            readPool == null
+                ? SearchConnectionPoolMetrics.POOL_SHARED
+                : SearchConnectionPoolMetrics.POOL_WRITE);
+    this.writeClient = write.client();
+    this.writeConnectionManager = write.connectionManager();
+
+    if (readPool != null) {
+      ClientWithPool read;
+      try {
+        read =
+            createLowLevelClient(
+                readPool.threadCount(),
+                readPool.maxConnections(),
+                readPool.connectionRequestTimeout(),
+                readPool.socketTimeout(),
+                SearchConnectionPoolMetrics.POOL_READ);
+      } catch (Throwable t) {
+        try {
+          this.writeClient.close();
+        } catch (Throwable closeEx) {
+          t.addSuppressed(closeEx);
+        }
+        throw t;
+      }
+      this.readClient = read.client();
+      this.readConnectionManager = read.connectionManager();
+    } else {
+      this.readClient = this.writeClient;
+      this.readConnectionManager = null;
+    }
+
     this.objectMapper = new ObjectMapper();
     this.xContentRegistry = OpenSearchShimBridge.defaultRegistry();
 
@@ -205,24 +257,50 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
 
   /** Package-private factory for tests; avoids spinning up a real OS connection. */
   static OpenSearchSearchClientShim forTest(RestClient restClient) {
-    return new OpenSearchSearchClientShim(restClient, new ObjectMapper(), null);
+    return new OpenSearchSearchClientShim(restClient, restClient, new ObjectMapper(), null);
   }
 
   /** Package-private factory for tests that need a specific configuration. */
   static OpenSearchSearchClientShim forTest(RestClient restClient, ShimConfiguration config) {
-    return new OpenSearchSearchClientShim(restClient, new ObjectMapper(), config);
+    return new OpenSearchSearchClientShim(restClient, restClient, new ObjectMapper(), config);
+  }
+
+  /** Package-private factory for tests that verify read/write pool routing. */
+  static OpenSearchSearchClientShim forTest(
+      RestClient readClient, RestClient writeClient, ShimConfiguration config) {
+    return new OpenSearchSearchClientShim(readClient, writeClient, new ObjectMapper(), config);
   }
 
   private OpenSearchSearchClientShim(
-      RestClient restClient, ObjectMapper objectMapper, ShimConfiguration config) {
+      RestClient readClient,
+      RestClient writeClient,
+      ObjectMapper objectMapper,
+      ShimConfiguration config) {
     this.shimConfiguration = config;
     this.engineType =
         config != null && config.getEngineType() == SearchEngineType.OPENSEARCH_3
             ? SearchEngineType.OPENSEARCH_3
             : SearchEngineType.OPENSEARCH_2;
-    this.restClient = restClient;
+    this.readClient = readClient;
+    this.writeClient = writeClient;
+    this.readConnectionManager = null;
+    this.writeConnectionManager = null;
     this.objectMapper = objectMapper;
     this.xContentRegistry = OpenSearchShimBridge.defaultRegistry();
+  }
+
+  @Nullable
+  WaitTrackingConnectionManager getReadConnectionManager() {
+    return readConnectionManager;
+  }
+
+  @Nullable
+  WaitTrackingConnectionManager getWriteConnectionManager() {
+    return writeConnectionManager;
+  }
+
+  boolean hasSeparateReadPool() {
+    return readClient != writeClient;
   }
 
   /** The version probe is only benign when the engine type did not have to be auto-detected. */
@@ -232,8 +310,14 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
 
   // Client construction (same connection mechanics as the legacy RHLC-based shim)
 
-  private RestClient createLowLevelClient() {
-    final RestClientBuilder builder = createBuilder();
+  private ClientWithPool createLowLevelClient(
+      int threadCount,
+      int maxConnections,
+      int connectionRequestTimeout,
+      int socketTimeout,
+      String poolName) {
+    final RestClientBuilder builder = createBuilder(connectionRequestTimeout, socketTimeout);
+    final AtomicReference<WaitTrackingConnectionManager> managerRef = new AtomicReference<>();
 
     builder.setHttpClientConfigCallback(
         httpAsyncClientBuilder -> {
@@ -243,15 +327,18 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
                 .setSSLHostnameVerifier(new NoopHostnameVerifier());
           }
           try {
-            httpAsyncClientBuilder.setConnectionManager(createConnectionManager());
+            WaitTrackingConnectionManager cm =
+                createConnectionManager(threadCount, maxConnections, socketTimeout, poolName);
+            managerRef.set(cm);
+            httpAsyncClientBuilder.setConnectionManager(cm);
           } catch (IOReactorException e) {
             throw new IllegalStateException(
                 "Unable to start OpenSearch client. Please verify connection configuration.");
           }
           httpAsyncClientBuilder.setDefaultIOReactorConfig(
               IOReactorConfig.custom()
-                  .setIoThreadCount(shimConfiguration.getThreadCount())
-                  .setSoTimeout(shimConfiguration.getSocketTimeout())
+                  .setIoThreadCount(threadCount)
+                  .setSoTimeout(socketTimeout)
                   .build());
 
           setCredentials(httpAsyncClientBuilder);
@@ -260,11 +347,11 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
           return httpAsyncClientBuilder;
         });
 
-    return builder.build();
+    return new ClientWithPool(builder.build(), managerRef.get());
   }
 
   @Nonnull
-  private RestClientBuilder createBuilder() {
+  private RestClientBuilder createBuilder(int connectionRequestTimeout, int socketTimeout) {
     String scheme = shimConfiguration.isUseSSL() ? "https" : "http";
     final RestClientBuilder builder =
         RestClient.builder(
@@ -277,8 +364,8 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
     builder.setRequestConfigCallback(
         requestConfigBuilder ->
             requestConfigBuilder
-                .setConnectionRequestTimeout(shimConfiguration.getConnectionRequestTimeout())
-                .setSocketTimeout(shimConfiguration.getSocketTimeout()));
+                .setConnectionRequestTimeout(connectionRequestTimeout)
+                .setSocketTimeout(socketTimeout));
 
     return builder;
   }
@@ -288,7 +375,9 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
    * unrecoverable state. We don't utilize system properties in the client builder, so setting
    * defaults pulled from {@link HttpAsyncClientBuilder#build()}.
    */
-  private NHttpClientConnectionManager createConnectionManager() throws IOReactorException {
+  private WaitTrackingConnectionManager createConnectionManager(
+      int threadCount, int maxConnections, int socketTimeout, String poolName)
+      throws IOReactorException {
     SSLContext sslContext =
         shimConfiguration.getSSLContext() == null
             ? SSLContexts.createDefault()
@@ -299,14 +388,12 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
         new SSLIOSessionStrategy(sslContext, null, null, hostnameVerifier);
 
     log.info(
-        "Creating IOReactorConfig with threadCount: {}, socketTimeout: {}ms",
-        shimConfiguration.getThreadCount(),
-        shimConfiguration.getSocketTimeout());
+        "Creating IOReactorConfig for '{}' pool with threadCount: {}, socketTimeout: {}ms",
+        poolName,
+        threadCount,
+        socketTimeout);
     IOReactorConfig ioReactorConfig =
-        IOReactorConfig.custom()
-            .setIoThreadCount(shimConfiguration.getThreadCount())
-            .setSoTimeout(shimConfiguration.getSocketTimeout())
-            .build();
+        IOReactorConfig.custom().setIoThreadCount(threadCount).setSoTimeout(socketTimeout).build();
     DefaultConnectingIOReactor ioReactor = new DefaultConnectingIOReactor(ioReactorConfig);
     IOReactorExceptionHandler ioReactorExceptionHandler =
         new IOReactorExceptionHandler() {
@@ -332,14 +419,15 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
                 .register("https", sslStrategy)
                 .build());
 
-    int maxConnectionsPerRoute = Math.max(2, shimConfiguration.getThreadCount());
-    connectionManager.setDefaultMaxPerRoute(maxConnectionsPerRoute);
-    this.connectionManager = connectionManager;
+    connectionManager.setMaxTotal(maxConnections);
+    connectionManager.setDefaultMaxPerRoute(maxConnections);
 
     log.info(
-        "Configured connection pool: maxPerRoute={} (threadCount={})",
-        maxConnectionsPerRoute,
-        shimConfiguration.getThreadCount());
+        "Configured '{}' connection pool: maxTotal={}, maxPerRoute={} (threadCount={})",
+        poolName,
+        maxConnections,
+        maxConnections,
+        threadCount);
 
     return connectionManager;
   }
@@ -383,11 +471,12 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
 
   // Request execution + response parsing (RHLC mechanics without RestHighLevelClient)
 
-  private Response perform(@Nonnull Request request, @Nonnull RequestOptions options)
+  private Response perform(
+      @Nonnull RestClient client, @Nonnull Request request, @Nonnull RequestOptions options)
       throws IOException {
     request.setOptions(options);
     try {
-      return restClient.performRequest(request);
+      return client.performRequest(request);
     } catch (ResponseException e) {
       throw translateException(e);
     }
@@ -399,6 +488,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
    * found: false} body).
    */
   private <R> R performAndParse(
+      @Nonnull RestClient client,
       @Nonnull Request request,
       @Nonnull RequestOptions options,
       @Nonnull CheckedFunction<XContentParser, R, IOException> entityParser,
@@ -407,7 +497,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
     request.setOptions(options);
     Response response;
     try {
-      response = restClient.performRequest(request);
+      response = client.performRequest(request);
     } catch (ResponseException e) {
       int status = e.getResponse().getStatusLine().getStatusCode();
       for (int allowed : allowedErrorStatus) {
@@ -476,7 +566,10 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       @Nonnull RequestOptions options)
       throws IOException {
     return performAndParse(
-        OpenSearchShimBridge.search(searchRequest), options, SearchResponse::fromXContent);
+        readClient,
+        OpenSearchShimBridge.search(searchRequest),
+        options,
+        SearchResponse::fromXContent);
   }
 
   @Nonnull
@@ -487,7 +580,10 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       @Nonnull RequestOptions options)
       throws IOException {
     return performAndParse(
-        OpenSearchShimBridge.scroll(searchScrollRequest), options, SearchResponse::fromXContent);
+        readClient,
+        OpenSearchShimBridge.scroll(searchScrollRequest),
+        options,
+        SearchResponse::fromXContent);
   }
 
   @Nonnull
@@ -498,6 +594,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       @Nonnull RequestOptions options)
       throws IOException {
     return performAndParse(
+        readClient,
         OpenSearchShimBridge.clearScroll(clearScrollRequest),
         options,
         ClearScrollResponse::fromXContent);
@@ -511,7 +608,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       @Nonnull RequestOptions options)
       throws IOException {
     return performAndParse(
-        OpenSearchShimBridge.count(countRequest), options, CountResponse::fromXContent);
+        readClient, OpenSearchShimBridge.count(countRequest), options, CountResponse::fromXContent);
   }
 
   @Nonnull
@@ -529,7 +626,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
     boolean exists;
     HttpEntity entity;
     try {
-      response = restClient.performRequest(request);
+      response = readClient.performRequest(request);
       exists = true;
       entity = response.getEntity();
     } catch (ResponseException e) {
@@ -554,6 +651,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       throws IOException {
     // 404 on an existing index returns a parseable found=false body, matching RHLC's allowed set.
     return performAndParse(
+        writeClient,
         OpenSearchShimBridge.get(getRequest),
         options,
         GetResponse::fromXContent,
@@ -568,7 +666,10 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       @Nonnull RequestOptions options)
       throws IOException {
     return performAndParse(
-        OpenSearchShimBridge.index(indexRequest), options, IndexResponse::fromXContent);
+        writeClient,
+        OpenSearchShimBridge.index(indexRequest),
+        options,
+        IndexResponse::fromXContent);
   }
 
   @Nonnull
@@ -579,6 +680,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       @Nonnull RequestOptions options)
       throws IOException {
     return performAndParse(
+        writeClient,
         OpenSearchShimBridge.delete(deleteRequest),
         options,
         DeleteResponse::fromXContent,
@@ -593,6 +695,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       @Nonnull RequestOptions options)
       throws IOException {
     return performAndParse(
+        writeClient,
         OpenSearchShimBridge.deleteByQuery(deleteByQueryRequest),
         options,
         BulkByScrollResponse::fromXContent);
@@ -606,7 +709,10 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       @Nonnull RequestOptions options)
       throws IOException {
     return performAndParse(
-        OpenSearchShimBridge.createPit(createPitRequest), options, CreatePitResponse::fromXContent);
+        readClient,
+        OpenSearchShimBridge.createPit(createPitRequest),
+        options,
+        CreatePitResponse::fromXContent);
   }
 
   @Nonnull
@@ -617,7 +723,10 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       @Nonnull RequestOptions options)
       throws IOException {
     return performAndParse(
-        OpenSearchShimBridge.deletePit(deletePitRequest), options, DeletePitResponse::fromXContent);
+        readClient,
+        OpenSearchShimBridge.deletePit(deletePitRequest),
+        options,
+        DeletePitResponse::fromXContent);
   }
 
   // Index management operations
@@ -629,6 +738,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       @Nonnull RequestOptions options)
       throws IOException {
     return performAndParse(
+        writeClient,
         OpenSearchShimBridge.createIndex(createIndexRequest),
         options,
         CreateIndexResponse::fromXContent);
@@ -643,6 +753,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       throws IOException {
     GetIndexResponse indexResponse =
         performAndParse(
+            readClient,
             OpenSearchShimBridge.getIndex(getIndexRequest),
             options,
             GetIndexResponse::fromXContent);
@@ -661,7 +772,10 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       @Nonnull OperationFingerprint opContext, ResizeRequest resizeRequest, RequestOptions options)
       throws IOException {
     return performAndParse(
-        OpenSearchShimBridge.cloneIndex(resizeRequest), options, ResizeResponse::fromXContent);
+        writeClient,
+        OpenSearchShimBridge.cloneIndex(resizeRequest),
+        options,
+        ResizeResponse::fromXContent);
   }
 
   @Nonnull
@@ -672,6 +786,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       @Nonnull RequestOptions options)
       throws IOException {
     return performAndParse(
+        writeClient,
         OpenSearchShimBridge.deleteIndex(deleteIndexRequest),
         options,
         AcknowledgedResponse::fromXContent);
@@ -686,7 +801,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
     Request request = OpenSearchShimBridge.indicesExist(getIndexRequest);
     request.setOptions(options);
     try {
-      Response response = restClient.performRequest(request);
+      Response response = readClient.performRequest(request);
       return response.getStatusLine().getStatusCode() == RestStatus.OK.getStatus();
     } catch (ResponseException e) {
       if (e.getResponse().getStatusLine().getStatusCode() == RestStatus.NOT_FOUND.getStatus()) {
@@ -704,6 +819,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       @Nonnull RequestOptions options)
       throws IOException {
     return performAndParse(
+        writeClient,
         OpenSearchShimBridge.putMapping(putMappingRequest),
         options,
         AcknowledgedResponse::fromXContent);
@@ -717,6 +833,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       @Nonnull RequestOptions options)
       throws IOException {
     return performAndParse(
+        readClient,
         OpenSearchShimBridge.getMappings(getMappingsRequest),
         options,
         GetMappingsResponse::fromXContent);
@@ -730,6 +847,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       @Nonnull RequestOptions options)
       throws IOException {
     return performAndParse(
+        readClient,
         OpenSearchShimBridge.getSettings(getSettingsRequest),
         options,
         GetSettingsResponse::fromXContent);
@@ -743,6 +861,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       @Nonnull RequestOptions options)
       throws IOException {
     return performAndParse(
+        writeClient,
         OpenSearchShimBridge.indexPutSettings(updateSettingsRequest),
         options,
         AcknowledgedResponse::fromXContent);
@@ -756,7 +875,10 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       @Nonnull RequestOptions options)
       throws IOException {
     return performAndParse(
-        OpenSearchShimBridge.refresh(refreshRequest), options, RefreshResponse::fromXContent);
+        writeClient,
+        OpenSearchShimBridge.refresh(refreshRequest),
+        options,
+        RefreshResponse::fromXContent);
   }
 
   @Nonnull
@@ -768,7 +890,8 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       throws IOException {
     // RHLC allows 404: the body still parses into a GetAliasesResponse carrying the error.
     return performAndParse(
-        OpenSearchShimBridge.getAlias(getAliasesRequest),
+        readClient,
+        OpenSearchShimBridge.getAlias(AliasLookupRequests.indexScoped(getAliasesRequest)),
         options,
         GetAliasesResponse::fromXContent,
         RestStatus.NOT_FOUND.getStatus());
@@ -782,6 +905,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       RequestOptions options)
       throws IOException {
     return performAndParse(
+        writeClient,
         OpenSearchShimBridge.updateAliases(indicesAliasesRequest),
         options,
         AcknowledgedResponse::fromXContent);
@@ -793,7 +917,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       @Nonnull OperationFingerprint opContext, AnalyzeRequest request, RequestOptions options)
       throws IOException {
     return performAndParse(
-        OpenSearchShimBridge.analyze(request), options, AnalyzeResponse::fromXContent);
+        readClient, OpenSearchShimBridge.analyze(request), options, AnalyzeResponse::fromXContent);
   }
 
   // Cluster operations
@@ -803,6 +927,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       ClusterGetSettingsRequest clusterGetSettingsRequest, RequestOptions options)
       throws IOException {
     return performAndParse(
+        readClient,
         OpenSearchShimBridge.clusterGetSettings(clusterGetSettingsRequest),
         options,
         ClusterGetSettingsResponse::fromXContent);
@@ -814,6 +939,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       ClusterUpdateSettingsRequest clusterUpdateSettingsRequest, RequestOptions options)
       throws IOException {
     return performAndParse(
+        writeClient,
         OpenSearchShimBridge.clusterPutSettings(clusterUpdateSettingsRequest),
         options,
         ClusterUpdateSettingsResponse::fromXContent);
@@ -825,6 +951,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       ClusterHealthRequest healthRequest, RequestOptions options) throws IOException {
     // A wait_for_* timeout answers 408 with a full health body; parse it like RHLC does.
     return performAndParse(
+        readClient,
         OpenSearchShimBridge.clusterHealth(healthRequest),
         options,
         ClusterHealthResponse::fromXContent,
@@ -837,7 +964,10 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
   public ListTasksResponse listTasks(ListTasksRequest request, RequestOptions options)
       throws IOException {
     return performAndParse(
-        OpenSearchShimBridge.listTasks(request), options, ListTasksResponse::fromXContent);
+        writeClient,
+        OpenSearchShimBridge.listTasks(request),
+        options,
+        ListTasksResponse::fromXContent);
   }
 
   @Nonnull
@@ -847,7 +977,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
     Request lowLevelRequest = OpenSearchShimBridge.getTask(request);
     lowLevelRequest.setOptions(options);
     try {
-      Response response = restClient.performRequest(lowLevelRequest);
+      Response response = writeClient.performRequest(lowLevelRequest);
       return Optional.of(parseEntity(response.getEntity(), GetTaskResponse::fromXContent));
     } catch (ResponseException e) {
       if (e.getResponse().getStatusLine().getStatusCode() == RestStatus.NOT_FOUND.getStatus()) {
@@ -873,6 +1003,11 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
   @Nonnull
   @Override
   public String getEngineVersion() throws IOException {
+    final String versionOverride =
+        shimConfiguration != null ? shimConfiguration.getEngineVersionOverride() : null;
+    if (versionOverride != null) {
+      return versionOverride;
+    }
     try {
       Map<String, String> clusterInfo = getClusterInfo();
       return clusterInfo.getOrDefault("version", "unknown");
@@ -901,6 +1036,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       return;
     }
     assertSemanticSearchSupported(version, faissCosineConfigured);
+    nestedExpansionSupported = supportsNestedExpansion(version);
   }
 
   public static void assertSemanticSearchSupported(String version) {
@@ -942,13 +1078,43 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
     }
   }
 
+  /**
+   * True when {@code version} parses as an OpenSearch version, as the version checks here read it.
+   */
+  public static boolean isParseableVersion(@Nullable String version) {
+    return version != null && SEMANTIC_VERSION_PATTERN.matcher(version).matches();
+  }
+
+  /**
+   * True when the k-NN plugin of OpenSearch {@code version} keeps a nested kNN query's pre-filter
+   * on the parent documents: 3.5 and later. Before 3.5 the k-NN plugin applies a nested kNN
+   * pre-filter in the chunk scope when it names an underscore-prefixed field such as {@code
+   * _entityType}, and there it matches nothing. A null or unparseable version, or a 3.5.0
+   * prerelease, is false. So is a 7.x version: OpenSearch never shipped one, and a cluster in
+   * compatibility mode reports 7.10.2 whatever it runs.
+   */
+  public static boolean supportsUnderscoreFieldsInNestedKnnFilter(@Nullable String version) {
+    final Matcher matcher = version == null ? null : SEMANTIC_VERSION_PATTERN.matcher(version);
+    if (matcher == null || !matcher.matches()) {
+      return false;
+    }
+    final int major = Integer.parseInt(matcher.group(1));
+    final int minor = Integer.parseInt(matcher.group(2));
+    final int patch = Integer.parseInt(matcher.group(3));
+    return (major > 3 && major < 7 || major == 3 && minor >= 5)
+        && !(major == 3 && minor == 5 && patch == 0 && matcher.group(4) != null);
+  }
+
   @Nonnull
   @Override
   public Map<String, String> getClusterInfo() throws IOException {
     try {
       MainResponse info =
           performAndParse(
-              OpenSearchShimBridge.info(), RequestOptions.DEFAULT, MainResponse::fromXContent);
+              readClient,
+              OpenSearchShimBridge.info(),
+              RequestOptions.DEFAULT,
+              MainResponse::fromXContent);
 
       Map<String, String> clusterInfo = new HashMap<>();
       clusterInfo.put("cluster_name", info.getClusterName());
@@ -1004,7 +1170,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
   @Override
   public RawResponse performLowLevelRequest(
       @Nonnull OperationFingerprint opContext, Request request) throws IOException {
-    Response response = restClient.performRequest(request);
+    Response response = writeClient.performRequest(request);
     return new RawResponse(
         response.getRequestLine(),
         response.getHost(),
@@ -1020,6 +1186,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       @Nonnull RequestOptions options)
       throws IOException {
     return performAndParse(
+        writeClient,
         OpenSearchShimBridge.updateByQuery(updateByQueryRequest),
         options,
         BulkByScrollResponse::fromXContent);
@@ -1033,6 +1200,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       @Nonnull RequestOptions options)
       throws IOException {
     return performAndParse(
+            writeClient,
             OpenSearchShimBridge.submitDeleteByQuery(deleteByQueryRequest),
             options,
             TaskSubmissionResponse::fromXContent)
@@ -1052,6 +1220,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       @Nonnull RequestOptions options)
       throws IOException {
     return performAndParse(
+            writeClient,
             OpenSearchShimBridge.submitReindex(reindexRequest),
             options,
             TaskSubmissionResponse::fromXContent)
@@ -1065,6 +1234,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
     try {
       BulkResponse response =
           performAndParse(
+              writeClient,
               OpenSearchShimBridge.bulk(request),
               RequestOptions.DEFAULT,
               BulkResponse::fromXContent);
@@ -1085,7 +1255,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       return;
     }
     lowLevelRequest.setOptions(RequestOptions.DEFAULT);
-    restClient.performRequestAsync(
+    writeClient.performRequestAsync(
         lowLevelRequest,
         new org.opensearch.client.ResponseListener() {
           @Override
@@ -1117,10 +1287,17 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       long retryInterval,
       int numRetries,
       int threadCount) {
-    final BulkListener[] listenerHolder = new BulkListener[1];
-    Supplier<BulkProcessor> processorSupplier =
-        () ->
-            BulkProcessor.builder(this::executeBulkAsync, listenerHolder[0])
+    Function<BulkProcessorCompletionTracker, BulkProcessor> processorFactory =
+        completionTracker ->
+            BulkProcessor.builder(
+                    this::executeBulkAsync,
+                    new BulkListener(
+                        writeRequestRefreshPolicy,
+                        metricUtils,
+                        completionTracker,
+                        bulkWriteResultTracker,
+                        bulkItemRequeueSupport,
+                        V3BulkWriteAccounting::classifyOpenSearchResponse))
                 .setBulkActions(bulkRequestsLimit)
                 .setFlushInterval(TimeValue.timeValueSeconds(bulkFlushPeriod))
                 .setBackoffPolicy(
@@ -1128,16 +1305,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
                         TimeValue.timeValueSeconds(retryInterval), numRetries))
                 .build();
 
-    initBulkProcessors(
-        threadCount,
-        processorSupplier,
-        () ->
-            listenerHolder[0] =
-                BulkListener.create(
-                    writeRequestRefreshPolicy,
-                    metricUtils,
-                    bulkWriteResultTracker,
-                    bulkItemRequeueSupport));
+    initBulkProcessors(threadCount, bulkRequestsLimit, metricUtils, processorFactory);
 
     log.info("Initialized {} async bulk processors for parallel execution", threadCount);
   }
@@ -1151,10 +1319,17 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
       long retryInterval,
       int numRetries,
       int threadCount) {
-    final BulkListener[] listenerHolder = new BulkListener[1];
-    Supplier<BulkProcessor> processorSupplier =
-        () ->
-            BulkProcessor.builder(this::executeBulkSync, listenerHolder[0])
+    Function<BulkProcessorCompletionTracker, BulkProcessor> processorFactory =
+        completionTracker ->
+            BulkProcessor.builder(
+                    this::executeBulkSync,
+                    new BulkListener(
+                        writeRequestRefreshPolicy,
+                        metricUtils,
+                        completionTracker,
+                        bulkWriteResultTracker,
+                        bulkItemRequeueSupport,
+                        V3BulkWriteAccounting::classifyOpenSearchResponse))
                 .setBulkActions(bulkRequestsLimit)
                 .setFlushInterval(TimeValue.timeValueSeconds(bulkFlushPeriod))
                 .setBackoffPolicy(
@@ -1162,22 +1337,16 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
                         TimeValue.timeValueSeconds(retryInterval), numRetries))
                 .build();
 
-    initBulkProcessors(
-        threadCount,
-        processorSupplier,
-        () ->
-            listenerHolder[0] =
-                BulkListener.create(
-                    writeRequestRefreshPolicy,
-                    metricUtils,
-                    bulkWriteResultTracker,
-                    bulkItemRequeueSupport));
+    initBulkProcessors(threadCount, bulkRequestsLimit, metricUtils, processorFactory);
 
     log.info("Initialized {} bulk processors for parallel execution", threadCount);
   }
 
   @Override
-  protected void addToProcessor(BulkProcessor processor, DocWriteRequest<?> writeRequest) {
+  protected void addToProcessor(
+      BulkProcessor processor,
+      DocWriteRequest<?> writeRequest,
+      BulkProcessorCompletionTracker.Submission submission) {
     processor.add(writeRequest);
   }
 
@@ -1191,6 +1360,53 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
     processor.close();
   }
 
+  private synchronized boolean supportsNestedExpansion() throws IOException {
+    if (nestedExpansionSupported != null) {
+      return nestedExpansionSupported;
+    }
+    final long now = currentTimeMillis();
+    if (now < nextVersionProbeMillis) {
+      return false;
+    }
+    final String version = getEngineVersion();
+    if ("unknown".equals(version)) {
+      // A transient failure or restricted cluster-info access: don't pin the process to legacy
+      // retrieval, but don't probe on every query either.
+      nextVersionProbeMillis = now + UNKNOWN_VERSION_RETRY.toMillis();
+      log.warn(
+          "Unable to determine OpenSearch version; nested passage expansion stays off and "
+              + "multi-passage requests are rejected. Retrying in {}.",
+          UNKNOWN_VERSION_RETRY);
+      return false;
+    }
+    nestedExpansionSupported = supportsNestedExpansion(version);
+    if (!nestedExpansionSupported) {
+      log.warn(
+          "OpenSearch version {} does not establish nested passage expansion support; "
+              + "preserving legacy single-passage retrieval and rejecting multi-passage requests. "
+              + "OpenSearch 2.19+ is required; restart after upgrading.",
+          version);
+    }
+    return nestedExpansionSupported;
+  }
+
+  @VisibleForTesting
+  long currentTimeMillis() {
+    return System.currentTimeMillis();
+  }
+
+  private static boolean supportsNestedExpansion(String version) {
+    Matcher matcher = SEMANTIC_VERSION_PATTERN.matcher(version);
+    if (!matcher.matches()) {
+      return false;
+    }
+    int major = Integer.parseInt(matcher.group(1));
+    int minor = Integer.parseInt(matcher.group(2));
+    int patch = Integer.parseInt(matcher.group(3));
+    return (major > 2 || major == 2 && minor >= 19)
+        && !(major == 2 && minor == 19 && patch == 0 && matcher.group(4) != null);
+  }
+
   // Semantic / kNN operations
 
   @Nonnull
@@ -1198,6 +1414,8 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
   public KnnSearchResponse searchKnn(
       @Nonnull OperationFingerprint opContext, @Nonnull KnnSearchRequest request)
       throws IOException {
+    // Callers that only read document scores skip expansion: it re-scores every chunk of the
+    // top-k documents without changing their scores.
     Map<String, Object> body = OpenSearch2KnnQueryBuilder.build(request);
     String requestBody = objectMapper.writeValueAsString(body);
 
@@ -1218,7 +1436,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
               lowLevelReq.setOptions(timeoutOptions(millis));
             });
 
-    Response response = restClient.performRequest(lowLevelReq);
+    Response response = readClient.performRequest(lowLevelReq);
     String responseBody = EntityUtils.toString(response.getEntity(), "UTF-8");
     JsonNode responseJson = objectMapper.readTree(responseBody);
 
@@ -1252,7 +1470,8 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
               ? mapper.convertValue(
                   hit.path("_source"), new TypeReference<Map<String, Object>>() {})
               : Map.of();
-      hits.add(new KnnSearchResponse.Hit(id, score, source));
+      List<KnnSearchResponse.MatchedChunk> chunks = extractInnerHits(hit);
+      hits.add(new KnnSearchResponse.Hit(id, score, source, chunks));
     }
     final boolean partial =
         responseJson.path("timed_out").asBoolean(false)
@@ -1277,20 +1496,52 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
         .build();
   }
 
-  /** Recursively search for a "text" string field in a JSON node. */
-  private static String findTextField(JsonNode node) {
+  /** Extract passage text and metadata without fetching embedding vectors. */
+  private static List<KnnSearchResponse.MatchedChunk> extractInnerHits(JsonNode hit) {
+    JsonNode innerHits = hit.path("inner_hits");
+    if (innerHits.isMissingNode() || !innerHits.isObject()) {
+      return List.of();
+    }
+    List<KnnSearchResponse.MatchedChunk> chunks = new ArrayList<>();
+    Iterator<JsonNode> groups = innerHits.elements();
+    while (groups.hasNext()) {
+      JsonNode group = groups.next();
+      for (JsonNode innerHit : group.path("hits").path("hits")) {
+        try {
+          JsonNode source = findChunkSource(innerHit.path("_source"));
+          if (source != null && !source.path("text").asText().isEmpty()) {
+            chunks.add(
+                new KnnSearchResponse.MatchedChunk(
+                    source.path("text").asText(),
+                    innerHit.path("_score").isNumber()
+                        ? innerHit.path("_score").doubleValue()
+                        : null,
+                    source.path("position").isIntegralNumber()
+                        ? source.path("position").intValue()
+                        : null));
+          }
+        } catch (Exception e) {
+          log.warn("Failed to extract text from inner_hit source", e);
+        }
+      }
+    }
+    return chunks;
+  }
+
+  /** Find the chunk object, including responses that wrap it in the nested field path. */
+  private static JsonNode findChunkSource(JsonNode node) {
     if (node == null || node.isMissingNode() || !node.isObject()) {
       return null;
     }
     JsonNode textNode = node.get("text");
     if (textNode != null && textNode.isTextual()) {
-      return textNode.asText();
+      return node;
     }
     Iterator<JsonNode> children = node.elements();
     while (children.hasNext()) {
       JsonNode child = children.next();
       if (child.isObject()) {
-        String found = findTextField(child);
+        JsonNode found = findChunkSource(child);
         if (found != null) {
           return found;
         }
@@ -1310,6 +1561,7 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
 
     CreateIndexResponse resp =
         performAndParse(
+            writeClient,
             OpenSearchShimBridge.createIndex(req),
             RequestOptions.DEFAULT,
             CreateIndexResponse::fromXContent);
@@ -1330,7 +1582,10 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
 
     IndexResponse resp =
         performAndParse(
-            OpenSearchShimBridge.index(req), RequestOptions.DEFAULT, IndexResponse::fromXContent);
+            writeClient,
+            OpenSearchShimBridge.index(req),
+            RequestOptions.DEFAULT,
+            IndexResponse::fromXContent);
     if (resp.getResult() != org.opensearch.action.DocWriteResponse.Result.CREATED
         && resp.getResult() != org.opensearch.action.DocWriteResponse.Result.UPDATED) {
       throw new IOException(
@@ -1366,21 +1621,50 @@ public class OpenSearchSearchClientShim extends AbstractBulkProcessorShim<BulkPr
   @Nonnull
   @Override
   public RestClient getNativeClient() {
-    return restClient;
+    return writeClient;
   }
 
   @Override
   public void registerConnectionPoolMetrics(
       @Nonnull MeterRegistry registry, @Nonnull String clusterName) {
-    if (connectionManager != null) {
-      SearchConnectionPoolMetrics.register(registry, clusterName, connectionManager);
+    if (readClient != writeClient) {
+      if (readConnectionManager != null) {
+        SearchConnectionPoolMetrics.register(
+            registry, clusterName, SearchConnectionPoolMetrics.POOL_READ, readConnectionManager);
+      }
+      if (writeConnectionManager != null) {
+        SearchConnectionPoolMetrics.register(
+            registry, clusterName, SearchConnectionPoolMetrics.POOL_WRITE, writeConnectionManager);
+      }
+    } else if (writeConnectionManager != null) {
+      SearchConnectionPoolMetrics.register(
+          registry, clusterName, SearchConnectionPoolMetrics.POOL_SHARED, writeConnectionManager);
     }
   }
 
   @Override
   public void close() throws IOException {
-    if (restClient != null) {
-      restClient.close();
+    IOException firstFailure = null;
+    if (readClient != null && readClient != writeClient) {
+      try {
+        readClient.close();
+      } catch (IOException e) {
+        firstFailure = e;
+      }
+    }
+    if (writeClient != null) {
+      try {
+        writeClient.close();
+      } catch (IOException e) {
+        if (firstFailure != null) {
+          firstFailure.addSuppressed(e);
+        } else {
+          firstFailure = e;
+        }
+      }
+    }
+    if (firstFailure != null) {
+      throw firstFailure;
     }
   }
 }

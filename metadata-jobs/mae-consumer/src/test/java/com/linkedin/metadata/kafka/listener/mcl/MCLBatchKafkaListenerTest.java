@@ -5,14 +5,20 @@ import static org.mockito.Mockito.*;
 import static org.testng.Assert.*;
 
 import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.EventUtils;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
+import com.linkedin.metadata.kafka.InboundMetadataEnvelope;
 import com.linkedin.metadata.kafka.context.inbound.DefaultInboundBatchAffinityResolver;
 import com.linkedin.metadata.kafka.context.inbound.InboundContextResolver;
 import com.linkedin.metadata.kafka.hook.MetadataChangeLogHook;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
+import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataChangeLog;
+import com.linkedin.mxe.SystemMetadata;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.SystemTelemetryContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
@@ -26,6 +32,7 @@ import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.MockitoAnnotations;
+import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -44,6 +51,16 @@ public class MCLBatchKafkaListenerTest {
   private MetadataChangeLogHook mockHook1;
   private MetadataChangeLogHook mockHook2;
   private OperationContext systemOperationContext;
+
+  @BeforeMethod
+  public void tolerateUnknownDataByDefault() {
+    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
+  }
+
+  @AfterMethod
+  public void resetUnknownDataHandling() {
+    UnknownDataHandlingsForTests.reset();
+  }
 
   @BeforeMethod
   public void setUp() {
@@ -102,6 +119,57 @@ public class MCLBatchKafkaListenerTest {
   }
 
   @Test
+  public void testConsumeBatchHidesSnapshotEventsFromHooksThatDoNotOptIn() throws Exception {
+    Urn snapshotUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,test.dataset~1,PROD)");
+    MetadataChangeLog live = createTestMCL("datasetProperties", ChangeType.UPSERT);
+    MetadataChangeLog snapshot = createTestMCL("datasetProperties", ChangeType.UPSERT);
+    snapshot.setEntityUrn(snapshotUrn);
+    snapshot.setSystemMetadata(VersionSnapshotMarker.mark(new SystemMetadata(), snapshotUrn));
+
+    List<ConsumerRecord<String, GenericRecord>> records =
+        List.of(createMockConsumerRecord(0), createMockConsumerRecord(1));
+
+    try (MockedStatic<EventUtils> eventUtils = mockStatic(EventUtils.class)) {
+      eventUtils
+          .when(() -> EventUtils.avroToPegasusMCL(any()))
+          .thenReturn(live)
+          .thenReturn(snapshot);
+
+      listener.consumeBatch(records);
+
+      verify(mockHook1)
+          .invokeBatch(
+              any(OperationContext.class),
+              argThat(events -> events.contains(live) && !events.contains(snapshot)));
+      verify(mockHook2)
+          .invokeBatch(
+              any(OperationContext.class),
+              argThat(events -> events.contains(live) && !events.contains(snapshot)));
+    }
+  }
+
+  @Test
+  public void testSingleEventPathSkipsSnapshotEventsForHooksThatDoNotOptIn() throws Exception {
+    Urn snapshotUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,test.dataset~1,PROD)");
+    MetadataChangeLog snapshot = createTestMCL("datasetProperties", ChangeType.UPSERT);
+    snapshot.setEntityUrn(snapshotUrn);
+    snapshot.setSystemMetadata(VersionSnapshotMarker.mark(new SystemMetadata(), snapshotUrn));
+    when(mockHook2.appliesToVersionSnapshots()).thenReturn(true);
+
+    try (MockedStatic<EventUtils> eventUtils = mockStatic(EventUtils.class)) {
+      eventUtils.when(() -> EventUtils.avroToPegasusMCL(any())).thenReturn(snapshot);
+
+      listener.consumeEnvelope(
+          InboundMetadataEnvelope.fromKafka(createMockConsumerRecord(0), TEST_CONSUMER_GROUP));
+    }
+
+    verify(mockHook1, never()).invoke(any(OperationContext.class), any());
+    verify(mockHook2).invoke(any(OperationContext.class), eq(snapshot));
+  }
+
+  @Test
   public void testConsumeBatchFiltersDroppedAspects() throws Exception {
     MetadataChangeLog kept = createTestMCL("datasetProperties", ChangeType.UPSERT);
     MetadataChangeLog dropped = createTestMCL("deprecation", ChangeType.UPSERT);
@@ -126,6 +194,77 @@ public class MCLBatchKafkaListenerTest {
                     return list.size() == 1
                         && "datasetProperties".equals(list.get(0).getAspectName());
                   }));
+    }
+  }
+
+  @Test
+  public void testConsumeBatchFiltersEntityTypesUnknownToRegistry() throws Exception {
+    MetadataChangeLog keptFirst = createTestMCL("datasetProperties", ChangeType.UPSERT);
+    MetadataChangeLog unknownEntity = createTestMCL("datasetProperties", ChangeType.UPSERT);
+    unknownEntity.setEntityType("entityFromNewerBuild");
+    MetadataChangeLog keptLast = createTestMCL("ownership", ChangeType.UPSERT);
+
+    List<ConsumerRecord<String, GenericRecord>> records =
+        List.of(
+            createMockConsumerRecord(0), createMockConsumerRecord(1), createMockConsumerRecord(2));
+
+    try (MockedStatic<EventUtils> eventUtils = mockStatic(EventUtils.class)) {
+      eventUtils
+          .when(() -> EventUtils.avroToPegasusMCL(any()))
+          .thenReturn(keptFirst)
+          .thenReturn(unknownEntity)
+          .thenReturn(keptLast);
+
+      listener.consumeBatch(records);
+
+      verify(mockHook1)
+          .invokeBatch(
+              any(OperationContext.class),
+              argThat(
+                  events ->
+                      events.size() == 2
+                          && events.contains(keptFirst)
+                          && events.contains(keptLast)
+                          && !events.contains(unknownEntity)));
+    }
+  }
+
+  @Test
+  public void testConsumeBatchSkipsAnUnknownEventWithAMalformedUrnAndKeepsTheRest()
+      throws Exception {
+    // An unknown entity type whose urn can't be parsed is skipped on its own; logging the skip must
+    // not read the urn, which would throw out of the batch and lose the events polled with it.
+    MetadataChangeLog keptFirst = createTestMCL("datasetProperties", ChangeType.UPSERT);
+    // Raw data, as Kafka delivers it: the urn setter would cache a parsed urn.
+    MetadataChangeLog malformed = new MetadataChangeLog();
+    malformed.data().put("entityUrn", "urn:li:entityFromNewerBuild:(unbalanced");
+    malformed.setEntityType("entityFromNewerBuild");
+    malformed.setAspectName("datasetProperties");
+    malformed.setChangeType(ChangeType.UPSERT);
+    malformed.setSystemMetadata(SystemMetadataUtils.createDefaultSystemMetadata());
+    MetadataChangeLog keptLast = createTestMCL("ownership", ChangeType.UPSERT);
+
+    List<ConsumerRecord<String, GenericRecord>> records =
+        List.of(
+            createMockConsumerRecord(0), createMockConsumerRecord(1), createMockConsumerRecord(2));
+
+    try (MockedStatic<EventUtils> eventUtils = mockStatic(EventUtils.class)) {
+      eventUtils
+          .when(() -> EventUtils.avroToPegasusMCL(any()))
+          .thenReturn(keptFirst)
+          .thenReturn(malformed)
+          .thenReturn(keptLast);
+
+      listener.consumeBatch(records);
+
+      verify(mockHook1)
+          .invokeBatch(
+              any(OperationContext.class),
+              argThat(
+                  events ->
+                      events.size() == 2
+                          && events.contains(keptFirst)
+                          && events.contains(keptLast)));
     }
   }
 
@@ -212,6 +351,22 @@ public class MCLBatchKafkaListenerTest {
       listener.consumeBatch(records);
 
       verify(mockHook1).invokeBatch(any(OperationContext.class), any());
+      verify(mockHook2).invokeBatch(any(OperationContext.class), any());
+    }
+  }
+
+  @Test
+  public void testConsumeBatchSnapshotCheckFailureSkipsOnlyThatHook() throws Exception {
+    MetadataChangeLog mcl = createTestMCL("datasetProperties", ChangeType.UPSERT);
+    List<ConsumerRecord<String, GenericRecord>> records = List.of(createMockConsumerRecord(0));
+    doThrow(new RuntimeException("hook1 check failed")).when(mockHook1).appliesToVersionSnapshots();
+
+    try (MockedStatic<EventUtils> eventUtils = mockStatic(EventUtils.class)) {
+      eventUtils.when(() -> EventUtils.avroToPegasusMCL(any())).thenReturn(mcl);
+
+      listener.consumeBatch(records);
+
+      verify(mockHook1, never()).invokeBatch(any(OperationContext.class), any());
       verify(mockHook2).invokeBatch(any(OperationContext.class), any());
     }
   }
