@@ -12,20 +12,16 @@ record DataProcessInstanceRelationships {
 
   /**
    * The parent entity whose run instance it is.
-   * The /* path does not resolve on a single URN, so Search reads the top-level v3 flag.
    */
   @Relationship = {
       "name": "InstanceOf",
       "entityTypes": [ "dataJob", "dataFlow", "dataset" ]
   }
   @Searchable = {
-    "/*": {
-      "fieldName": "parentTemplate",
-      "fieldType": "URN",
-      "queryByDefault": false
-    },
     "v3": {
-      "queryByDefault": true
+      "mappings": [
+        { "type": "URN" }
+      ]
     }
   }
   parentTemplate: optional Urn
