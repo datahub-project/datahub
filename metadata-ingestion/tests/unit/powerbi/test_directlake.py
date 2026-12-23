@@ -8,7 +8,6 @@ import pytest
 import datahub.emitter.mce_builder as builder
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.powerbi.config import (
-    Constant,
     PowerBiDashboardSourceConfig,
     PowerBiDashboardSourceReport,
 )
@@ -237,21 +236,72 @@ class TestDirectLakeLineageExtraction:
         expected_urn = f"urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,lakehouse-tenant.{lakehouse_workspace_id}.2afa2dbd-555b-48c8-b082-35d94f4b7836.dbo.green_tripdata_2017,PROD)"
         assert lineage.upstreams[0].dataset == expected_urn
 
-    def test_extract_directlake_lineage_artifact_not_ingested_warns(self, mapper):
-        """A Lakehouse in no ingested workspace is reported with a hint to
-        include its workspace, not dropped silently."""
+    def test_directlake_artifact_not_ingested_warns_once(self, mapper):
+        """A Lakehouse in no ingested workspace yields one unresolved-lineage
+        warning per table, not a second one from the artifact lookup."""
         workspace = self.create_workspace_with_artifacts({})
+        table = self.create_directlake_table()
+
+        ds_urn = "urn:li:dataset:(urn:li:dataPlatform:powerbi,TestWorkspace.TestDataset.green_tripdata_2017,PROD)"
+
+        mcps = mapper._directlake_lineage_with_model_internal(table, ds_urn, workspace)
+
+        assert mcps == []
+        report = mapper._Mapper__reporter
+        assert report.directlake_lineage_unresolved == 1
+        assert [entry.title for entry in report.warnings] == [
+            "DirectLake Lineage Not Resolved"
+        ]
+
+    @pytest.mark.parametrize(
+        "mapping_key",
+        [
+            pytest.param("ff23fbe3-7418-42f8-a675-9f10eb2b78cb", id="lowercase_key"),
+            pytest.param("FF23FBE3-7418-42F8-A675-9F10EB2B78CB", id="uppercase_key"),
+        ],
+    )
+    def test_extract_directlake_lineage_mixed_case_workspace_id(
+        self, mapping_key: str
+    ) -> None:
+        """The artifact's workspace id can arrive in another casing than the
+        server_to_platform_instance key or the OneLake connector's URN: the
+        platform instance still applies and the default lowercasing gives the
+        same URN."""
+        config = PowerBiDashboardSourceConfig(
+            tenant_id="test-tenant-id",
+            client_id="test-client-id",
+            client_secret="test-client-secret",
+            server_to_platform_instance={
+                mapping_key: {"platform_instance": "contoso-tenant", "env": "PROD"}
+            },
+        )
+        mapper = Mapper(
+            ctx=PipelineContext(run_id="test-run-id"),
+            config=config,
+            reporter=PowerBiDashboardSourceReport(),
+            dataplatform_instance_resolver=ResolvePlatformInstanceFromServerToPlatformInstance(
+                config
+            ),
+        )
+        artifact = FabricArtifact(
+            id="2afa2dbd-555b-48c8-b082-35d94f4b7836",
+            name="TestLakehouse",
+            artifact_type="Lakehouse",
+            workspace_id="Ff23FBE3-7418-42f8-A675-9f10EB2B78CB",
+        )
+        workspace = self.create_workspace_with_artifacts({artifact.id: artifact})
         table = self.create_directlake_table()
 
         ds_urn = "urn:li:dataset:(urn:li:dataPlatform:powerbi,TestWorkspace.TestDataset.green_tripdata_2017,PROD)"
 
         mcps = mapper.extract_directlake_lineage(table, ds_urn, workspace)
 
-        assert mcps == []
-        report = mapper._Mapper__reporter
-        assert any(
-            entry.title == Constant.DIRECTLAKE_ARTIFACT_NOT_FOUND
-            for entry in report.warnings
+        lineage = mcps[0].aspect
+        assert isinstance(lineage, UpstreamLineageClass)
+        assert lineage.upstreams[0].dataset == (
+            "urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,contoso-tenant."
+            "ff23fbe3-7418-42f8-a675-9f10eb2b78cb.2afa2dbd-555b-48c8-b082-35d94f4b7836"
+            ".dbo.green_tripdata_2017,PROD)"
         )
 
     def create_directlake_columns(self) -> list:

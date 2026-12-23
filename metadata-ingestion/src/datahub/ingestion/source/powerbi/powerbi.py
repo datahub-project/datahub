@@ -886,10 +886,12 @@ class Mapper:
         artifact_id = dataset.dependent_on_artifact_id
         artifact = self._find_fabric_artifact(artifact_id, workspace)
         if not artifact:
-            self.__reporter.warning(
-                title=Constant.DIRECTLAKE_ARTIFACT_NOT_FOUND,
-                message="The Lakehouse or Warehouse a DirectLake model reads was not found in any workspace ingested this run. If it lives in another workspace, include that workspace in workspace_id_pattern.",
-                context=f"table={table.full_name}, artifact_id={artifact_id}",
+            # Reported by the caller as DirectLake Lineage Not Resolved.
+            logger.debug(
+                "Fabric artifact %s not found in any ingested workspace for "
+                "DirectLake table %s",
+                artifact_id,
+                table.full_name,
             )
             return mcps
 
@@ -1744,8 +1746,11 @@ class Mapper:
         self.__reporter.directlake_lineage_unresolved += 1
         self.__reporter.warning(
             title="DirectLake Lineage Not Resolved",
-            message="The OneLake source of a DirectLake table could not be resolved; lineage stored by earlier runs is left unchanged.",
-            context=f"table={table.full_name}",
+            message="The OneLake source of a DirectLake table could not be resolved; lineage stored by earlier runs is left unchanged. If its Lakehouse or Warehouse lives in another workspace, include that workspace in workspace_id_pattern.",
+            context=(
+                f"table={table.full_name}, artifact_id="
+                f"{table.dataset.dependent_on_artifact_id if table.dataset else None}"
+            ),
         )
         if upstreams or cll_lineage:
             # An aspect with only the model-internal edges would replace the

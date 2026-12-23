@@ -326,7 +326,6 @@ class Constant:
     COMPOSITE_MODEL_SOURCE_AMBIGUOUS = "Composite Model Source Ambiguous"
     COMPOSITE_MODEL_SOURCE_TABLE_NOT_FOUND = "Composite Model Source Table Not Found"
     COMPOSITE_MODEL_COLUMN_NOT_RESOLVED = "Composite Model Column Not Resolved"
-    DIRECTLAKE_ARTIFACT_NOT_FOUND = "DirectLake Fabric Item Not Found"
     DIRECTLAKE_COLUMN_SOURCE_UNKNOWN = "DirectLake Column Source Unknown"
     NULL_DATA_TYPE = "Null"
     # viewProperties.viewLanguage of M expressions
