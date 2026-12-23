@@ -31,6 +31,36 @@ Separately, writes that name their tables through `IDENTIFIER(...)`, inside or o
 - `CALL` Query entities that were already ingested are not deleted, and neither are the shared Query entities of `IDENTIFIER(...)` writes: stale-entity removal does not cover Query entities. Delete them if you want them gone.
 - If you reuse a saved local audit-log file between runs, delete it before the first run on this version. A file saved by an earlier version cannot be read.
 
+### Hard-deleting a dataset also deletes its columns' own metadata ([#TBD](https://github.com/datahub-project/datahub/pull/TBD))
+
+**Affected:** anyone who hard-deletes datasets with the CLI or through the APIs.
+
+**Before:** tags, descriptions and other metadata stored on a dataset's columns as separate
+`schemaField` entities stayed in DataHub after the dataset was hard-deleted.
+
+**Now:** they are permanently deleted with the dataset. If you create the dataset again, that column
+metadata does not come back. Soft deletes and ingestion rollbacks still keep it. A dataset with more
+than 100 such columns keeps them all, as before; `DATAHUB_HARD_DELETE_DEPENDENTS_IN_REQUEST_LIMIT`
+changes that number.
+
+**Action:** if you hard-delete datasets and create them again, soft-delete them instead, or export
+the column metadata first. To keep the old behavior, set
+`DATAHUB_HARD_DELETE_DELETE_DEPENDENTS_ENABLED=false` on `datahub-gms`. That also keeps the other
+entities that a hard delete removes because they depend on the deleted one.
+
+### A version set with version snapshots can't be hard-deleted directly ([#TBD](https://github.com/datahub-project/datahub/pull/TBD))
+
+**Affected:** API and CLI users who hard-delete `versionSet` entities. Version sets without
+snapshots are not affected.
+
+**Before:** hard-deleting the version set left its snapshots behind, belonging to no version set.
+
+**Now:** the delete is refused if the version set has a live entity (its HEAD).
+
+**Action:** use the `deleteVersionSet` GraphQL mutation or
+`DELETE /openapi/v3/entity/versioning/versionSet/{urn}`. It permanently deletes the version set with
+all its snapshots. The live entity stays, unless you set `deleteHead` to true.
+
 ### Search templates: named word lists, and Mustache tags no longer call Java methods ([#22183](https://github.com/datahub-project/datahub/pull/22183))
 
 Search templates can define named word lists (`lists`) that query synonyms
