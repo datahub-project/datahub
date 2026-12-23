@@ -1,3 +1,5 @@
+import hashlib
+import json
 import logging
 import sys
 from abc import ABC, abstractmethod
@@ -12,23 +14,26 @@ from typing import (
     List,
     Optional,
     Sequence,
-    Tuple,
     Union,
 )
 
 import requests
+from pydantic import BaseModel, ConfigDict, SkipValidation
 
 from datahub.ingestion.source.qlik_sense.config import Constant, QlikSourceConfig
 from datahub.ingestion.source.qlik_sense.data_classes import (
+    App,
     DataModelTable,
     Item,
     LineageUpstreams,
     ListedDataset,
+    ReloadStatement,
     Sheet,
     Space,
     UnchangedApp,
     UnreadItem,
 )
+from datahub.ingestion.source.qlik_sense.report_text import describe_error
 from datahub.ingestion.source.qlik_sense.script_lineage import (
     DataConnectionInfo,
     infer_data_connection,
@@ -47,6 +52,7 @@ IsUnchanged = Callable[[str, str], bool]
 
 # The unread item a failed data connection listing records.
 UNREAD_DATA_CONNECTIONS = "data connections"
+UNREAD_SPACES = "spaces"
 
 
 def log_read_error(message: str) -> None:
@@ -83,6 +89,21 @@ class ReadErrors:
         self.fallbacks.append(message)
 
 
+class SpaceItem(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    space_id: str
+    # The item as the API listed it, kept as it is rather than copied.
+    item: SkipValidation[Dict]
+
+
+class _SpaceListing(BaseModel):
+    model_config = ConfigDict(arbitrary_types_allowed=True)
+
+    space_id: str
+    items: SkipValidation[Iterator[Dict]]
+
+
 class QlikBaseAPI(ABC):
     """Cloud and Enterprise differ in how spaces, items and data connections are
     listed, but read apps from the Engine the same way."""
@@ -106,19 +127,21 @@ class QlikBaseAPI(ABC):
         self.opened_without_data: List[str] = []
         # Scripts apps include that could not be read, as path and reason.
         self.include_read_failures: List[str] = []
+        # Engine sessions reopened mid-read after the Engine closed them.
+        self.engine_reconnects: List[str] = []
         # Set where app reads wait for an Engine that refuses connections.
         self.engine_refusals: Optional[RefusedConnectionBudget] = None
 
     def _record_failed_user_lookup(self, user_id: str, e: Exception) -> None:
         log_read_error(f"Unable to fetch user with id {user_id}. Exception: {e}")
-        self.failed_user_lookups[user_id] = str(e)
+        self.failed_user_lookups[user_id] = describe_error(e)
 
     # Why the datasets of every space could not be listed, if they couldn't.
     dataset_listing_error: Optional[str] = None
 
     def _record_unread(self, name: str, message: str, e: Exception) -> None:
         log_read_error(message)
-        self.unread_items.append(UnreadItem(name=name, cause=str(e)))
+        self.unread_items.append(UnreadItem(name=name, cause=describe_error(e)))
 
     @abstractmethod
     def get_spaces(self) -> List[Space]: ...
@@ -132,6 +155,11 @@ class QlikBaseAPI(ABC):
     def list_datasets(self) -> Optional[List[ListedDataset]]:
         """Datasets of every space, or None when they could not be listed."""
         # Enterprise on Windows has no Qlik datasets.
+        return []
+
+    def get_reload_statements(self, app_id: str) -> List[ReloadStatement]:
+        """Statements of the app's last reload."""
+        # Enterprise on Windows does not record them.
         return []
 
     def get_lineage_upstreams(self, qri: str) -> LineageUpstreams:
@@ -153,7 +181,59 @@ class QlikBaseAPI(ABC):
         """Reads one listed item, recording it as unread when that fails."""
 
     @abstractmethod
+    def _app_change_inputs(self, app_id: str, listed: Dict) -> Optional[Dict]:
+        """What the app's read depends on that is cheap to fetch without reading
+        it, from its listing and lighter API calls. None when it can't be had,
+        after recording why in change_check_failures. It may raise instead:
+        _read_or_skip_app records the error and reads the app."""
+
+    def _app_fingerprint(self, app_id: str, listed: Dict) -> Optional[str]:
+        inputs = self._app_change_inputs(app_id, listed)
+        if inputs is None:
+            return None
+        return hashlib.sha256(
+            json.dumps(inputs, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+
+    def _read_or_skip_app(
+        self,
+        app_id: str,
+        listed: Dict,
+        is_unchanged: Optional[IsUnchanged],
+        read_app: Callable[[], Optional[App]],
+    ) -> Union[App, UnchangedApp, None]:
+        fingerprint: Optional[str] = None
+        if is_unchanged:
+            # Dropping the app here would let stale entity removal delete it, so
+            # any error while checking for changes falls back to reading it.
+            try:
+                fingerprint = self._app_fingerprint(app_id, listed)
+                if fingerprint and is_unchanged(app_id, fingerprint):
+                    return UnchangedApp(id=app_id, fingerprint=fingerprint)
+            except Exception as e:
+                logger.warning(
+                    f"Unable to check whether app {app_id} changed, reading it "
+                    f"instead. Exception: {e}"
+                )
+                self.change_check_failures.append(f"{app_id}: {describe_error(e)}")
+        app = read_app()
+        if app is not None:
+            app.fingerprint = fingerprint
+        return app
+
+    @abstractmethod
     def _open_engine(self, app_id: str) -> WebsocketConnection: ...
+
+    @staticmethod
+    def _open_doc(
+        websocket_connection: WebsocketConnection, app_id: str, with_data: bool
+    ) -> None:
+        websocket_connection.websocket_send_request(
+            method=Constant.OPENDOC,
+            # Without its data the app has no data model to read, but it opens
+            # much faster on large sites.
+            params={Constant.QDOCNAME: app_id, Constant.QNODATA: not with_data},
+        )
 
     @abstractmethod
     def _sheet_meta(self, meta: Dict, sheet_id: str) -> Optional[Dict]:
@@ -170,8 +250,8 @@ class QlikBaseAPI(ABC):
         for future in BackpressureAwareExecutor.map(
             self._load_item_or_record,
             (
-                (space_id, item, is_unchanged)
-                for space_id, item in self._items_in_turn(space_ids)
+                (listed.space_id, listed.item, is_unchanged)
+                for listed in self._items_in_turn(space_ids)
             ),
             max_workers=self.config.resolved_max_workers(),
         ):
@@ -179,22 +259,26 @@ class QlikBaseAPI(ABC):
             if item:
                 yield item
 
-    def _items_in_turn(self, space_ids: Sequence[str]) -> Iterator[Tuple[str, Dict]]:
+    def _items_in_turn(self, space_ids: Sequence[str]) -> Iterator[SpaceItem]:
         # Each space is listed only when its turn first comes, so a slow
         # listing does not hold back the items already listed.
         unlisted = iter(space_ids)
-        listings: Deque[Tuple[str, Iterator[Dict]]] = deque()
+        listings: Deque[_SpaceListing] = deque()
         while True:
             space_id = next(unlisted, None)
             if space_id is not None:
-                listings.appendleft((space_id, iter(self._list_items(space_id))))
+                listings.appendleft(
+                    _SpaceListing(
+                        space_id=space_id, items=iter(self._list_items(space_id))
+                    )
+                )
             elif not listings:
                 return
-            space_id, listing = listings.popleft()
-            item = next(listing, None)
+            listing = listings.popleft()
+            item = next(listing.items, None)
             if item is not None:
-                yield space_id, item
-                listings.append((space_id, listing))
+                yield SpaceItem(space_id=listing.space_id, item=item)
+                listings.append(listing)
 
     def _load_item_or_record(
         self, space_id: str, item: Dict, is_unchanged: Optional[IsUnchanged]
@@ -218,7 +302,18 @@ class QlikBaseAPI(ABC):
         return infer_data_connection(name, descriptor)
 
     @staticmethod
-    def _close_engine(websocket_connection: WebsocketConnection, app_id: str) -> None:
+    def _finish_read(app: App, errors: ReadErrors) -> App:
+        app.read_errors = errors.messages
+        app.sheets_complete = not errors.sheets_unread
+        app.read_fallbacks = errors.fallbacks
+        return app
+
+    def _close_engine(
+        self, websocket_connection: WebsocketConnection, app_id: str
+    ) -> None:
+        self.engine_reconnects.extend(
+            f"{app_id}: {reason}" for reason in websocket_connection.reconnect_reasons
+        )
         try:
             websocket_connection.close_websocket()
         except Exception as e:

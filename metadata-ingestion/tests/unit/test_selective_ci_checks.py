@@ -247,6 +247,34 @@ class TestSafePrefixes:
         assert d.run_all_integration is False
         assert d.test_matrix == []
 
+    @pytest.mark.parametrize(
+        "path",
+        [
+            "metadata-ingestion/adding-source.md",
+            "metadata-ingestion/sink_docs/datahub.md",
+            "metadata-ingestion/src/datahub/sdk/README.md",
+            "metadata-models/docs/entities/dataset.md",
+        ],
+    )
+    def test_markdown_outside_source_is_ignored(self, repo_root, path):
+        d = classify([path], repo_root)
+        assert d.run_all_integration is False
+        assert d.test_matrix == []
+
+    def test_non_markdown_docs_file_still_runs_all(self, repo_root):
+        d = classify(["metadata-models/docs/entity_descriptions.yaml"], repo_root)
+        assert d.run_all_integration is True
+
+    def test_markdown_does_not_mask_a_code_change(self, repo_root):
+        d = classify(
+            [
+                "metadata-ingestion/sink_docs/datahub.md",
+                "metadata-ingestion/src/datahub/emitter/rest_emitter.py",
+            ],
+            repo_root,
+        )
+        assert d.run_all_integration is True
+
 
 class TestMixedChanges:
     """Multiple changed files are handled correctly."""
@@ -325,6 +353,114 @@ class TestExtraSourcePaths:
         connectors = {e["connector"] for e in d.test_matrix}
         assert "powerbi" in connectors
         assert "powerbi_report_server" in connectors
+
+    def test_extra_source_path_inside_shared_dir_wins(self, repo_root):
+        src = (
+            repo_root
+            / "metadata-ingestion"
+            / "src"
+            / "datahub"
+            / "ingestion"
+            / "source"
+        )
+        # source/common/ is a shared dir that other connectors import; powerbi
+        # claims only its m_query/ subdirectory.
+        (src / "common" / "m_query").mkdir(parents=True)
+        (src / "common" / "__init__.py").write_text("")
+        (src / "common" / "shared.py").write_text("class Shared: pass\n")
+        (src / "common" / "m_query" / "__init__.py").write_text("")
+        (src / "kafka" / "kafka.py").write_text(
+            "from datahub.ingestion.source.common.shared import Shared\n"
+            "class KafkaSource(Shared): pass\n"
+        )
+        (src / "powerbi" / "connector.yaml").write_text(
+            yaml.dump(
+                {"extra_source_paths": ["src/datahub/ingestion/source/common/m_query/"]}
+            )
+        )
+
+        d = classify(
+            [
+                "metadata-ingestion/src/datahub/ingestion/source/common/m_query/parser.py"
+            ],
+            repo_root,
+        )
+        assert d.run_all_integration is False
+        assert {e["connector"] for e in d.test_matrix} == {"powerbi"}
+
+        # The rest of source/common/ still reaches its importers.
+        d = classify(
+            ["metadata-ingestion/src/datahub/ingestion/source/common/shared.py"],
+            repo_root,
+        )
+        assert "kafka" in {e["connector"] for e in d.test_matrix}
+
+    def test_importer_of_extra_source_path_is_triggered(self, repo_root):
+        src = (
+            repo_root
+            / "metadata-ingestion"
+            / "src"
+            / "datahub"
+            / "ingestion"
+            / "source"
+        )
+        (src / "common" / "m_query").mkdir(parents=True)
+        (src / "common" / "__init__.py").write_text("")
+        (src / "common" / "m_query" / "__init__.py").write_text("")
+        (src / "common" / "m_query" / "parser.py").write_text("def parse(): pass\n")
+        # kafka stands in for a second connector built on the shared engine.
+        (src / "kafka" / "kafka.py").write_text(
+            "from datahub.ingestion.source.common.m_query.parser import parse\n"
+        )
+        (src / "powerbi" / "connector.yaml").write_text(
+            yaml.dump(
+                {"extra_source_paths": ["src/datahub/ingestion/source/common/m_query/"]}
+            )
+        )
+
+        d = classify(
+            [
+                "metadata-ingestion/src/datahub/ingestion/source/common/m_query/parser.py"
+            ],
+            repo_root,
+        )
+        assert d.run_all_integration is False
+        assert {e["connector"] for e in d.test_matrix} >= {"powerbi", "kafka"}
+
+    def test_extra_source_path_change_survives_entry_point_narrowing(self, repo_root):
+        mi = repo_root / "metadata-ingestion"
+        src = mi / "src" / "datahub" / "ingestion" / "source"
+        (src / "common" / "m_query").mkdir(parents=True)
+        (src / "common" / "__init__.py").write_text("")
+        (src / "common" / "m_query" / "__init__.py").write_text("")
+        (src / "common" / "m_query" / "parser.py").write_text("def parse(): pass\n")
+        (src / "kafka" / "kafka.py").write_text(
+            "from datahub.ingestion.source.common.m_query.parser import parse\n"
+        )
+        (src / "powerbi" / "connector.yaml").write_text(
+            yaml.dump(
+                {"extra_source_paths": ["src/datahub/ingestion/source/common/m_query/"]}
+            )
+        )
+        # An entry point makes source/powerbi/ narrowable, so a change to
+        # powerbi.py alone would narrow it to the powerbi tests.
+        (mi / "setup.py").write_text(
+            "entry_points = {\n"
+            '    "datahub.ingestion.source.plugins": [\n'
+            '        "powerbi = datahub.ingestion.source.powerbi.powerbi:PowerBISource",\n'
+            "    ]\n"
+            "}\n"
+        )
+
+        d = classify(
+            [
+                "metadata-ingestion/src/datahub/ingestion/source/powerbi/powerbi.py",
+                "metadata-ingestion/src/datahub/ingestion/source/common/m_query/parser.py",
+            ],
+            repo_root,
+        )
+        assert d.run_all_integration is False
+        assert {e["connector"] for e in d.test_matrix} >= {"powerbi", "kafka"}
 
 
 class TestExtraTestPaths:
@@ -627,6 +763,10 @@ class TestCIDecisionsInvariant:
                 test_matrix=[{"connector": "x", "test_path": "y"}],
             )
 
+    def test_run_all_with_affected_connectors_raises(self):
+        with pytest.raises(ValueError, match="mutually exclusive"):
+            CIDecisions(run_all_integration=True, affected_connectors=["glue"])
+
     def test_run_all_empty_matrix_ok(self):
         d = CIDecisions(run_all_integration=True)
         assert d.test_matrix == []
@@ -674,6 +814,29 @@ class TestSQLNarrowing:
         assert "tests/integration/powerbi/" not in paths
 
 
+class TestAffectedConnectors:
+    """affected_connectors lists setup.py plugins whose source changed."""
+
+    def test_narrowed_connector_with_tests(self, repo_root):
+        d = classify(
+            ["metadata-ingestion/src/datahub/ingestion/source/sql/clickhouse.py"],
+            repo_root,
+        )
+        assert d.affected_connectors == ["clickhouse"]
+
+    def test_integration_test_change_is_not_a_connector_change(self, repo_root):
+        d = classify(
+            ["metadata-ingestion/tests/integration/clickhouse/golden.json"], repo_root
+        )
+        assert [t["connector"] for t in d.test_matrix] == ["clickhouse"]
+        assert d.affected_connectors == []
+
+    def test_run_all_has_no_affected_connectors(self, repo_root):
+        d = classify(["metadata-ingestion/setup.py"], repo_root)
+        assert d.run_all_integration
+        assert d.affected_connectors == []
+
+
 class TestNarrowEpTests:
     """Direct unit tests for _narrow_ep_tests."""
 
@@ -694,7 +857,9 @@ class TestNarrowEpTests:
             ["metadata-ingestion/src/datahub/ingestion/source/sql/clickhouse.py"],
             self.EP_MODULES,
         )
-        assert result == {"tests/integration/clickhouse/"}
+        assert result is not None
+        assert result.test_paths == {"tests/integration/clickhouse/"}
+        assert result.ep_modules == {"datahub.ingestion.source.sql.clickhouse"}
 
     def test_shared_utility_returns_none(self):
         result = _narrow_ep_tests(
@@ -721,7 +886,8 @@ class TestNarrowEpTests:
             ],
             self.EP_MODULES,
         )
-        assert result == {
+        assert result is not None
+        assert result.test_paths == {
             "tests/integration/clickhouse/",
             "tests/integration/mysql/",
         }
@@ -1054,6 +1220,8 @@ class TestKnownConnectorWithoutTests:
         )
         assert d.run_all_integration is False
         assert d.test_matrix == []
+        # Still reported, so connector-tests can select it.
+        assert d.affected_connectors == ["glue"]
 
     def test_shared_utility_still_cascades(self, aws_like_repo):
         """Changing aws_common.py SHOULD trigger all dependents (athena, s3)."""
@@ -1066,6 +1234,7 @@ class TestKnownConnectorWithoutTests:
         assert "tests/integration/athena/" in paths
         assert "tests/integration/s3/" in paths
         assert "tests/integration/kafka/" not in paths
+        assert d.affected_connectors == ["athena", "glue", "s3", "sagemaker"]
 
     def test_mixed_known_ep_and_shared_utility_cascades(self, aws_like_repo):
         """Changing both glue.py and aws_common.py should cascade (aws_common is shared)."""
@@ -1082,7 +1251,7 @@ class TestKnownConnectorWithoutTests:
         assert "tests/integration/s3/" in paths
 
     def test_narrow_ep_tests_with_known_ep_no_tests(self):
-        """Direct test: _narrow_ep_tests returns empty set for known EP without tests."""
+        """Direct test: _narrow_ep_tests keeps a known EP without tests as a module."""
         aws_dir = "src/datahub/ingestion/source/aws"
         ep_modules = {
             "datahub.ingestion.source.aws.s3_util": EntryPointInfo(
@@ -1098,8 +1267,11 @@ class TestKnownConnectorWithoutTests:
             ["metadata-ingestion/src/datahub/ingestion/source/aws/glue.py"],
             ep_modules,
         )
-        # glue is a known EP (test_path=None) — narrowing succeeds with empty set
-        assert result == set()
+        # glue is a known EP (test_path=None) — narrowing succeeds with no test
+        # dirs, but the module is kept so it can be reported as affected
+        assert result is not None
+        assert result.test_paths == set()
+        assert result.ep_modules == {"datahub.ingestion.source.aws.glue"}
 
     def test_narrow_ep_tests_shared_utility_returns_none(self):
         """Direct test: _narrow_ep_tests returns None for shared utility."""

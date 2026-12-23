@@ -1,0 +1,10 @@
+# V3 analyzer settings whose v3_max_token_length keeps words of up to 8 characters. A cluster can
+# name its own file in entityIndex.v3.analyzerConfig; the matched-field scan follows it.
+entity_analyzer_config:
+  settings:
+    index:
+      analysis:
+        filter:
+          v3_max_token_length:
+            type: length
+            max: 8

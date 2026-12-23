@@ -1,16 +1,27 @@
 import logging
+import os
 import time
+import uuid
 
 import pytest
 from opensearchpy import OpenSearch
 
-from tests.e2e.utils import delete_urn, delete_urns, wait_for_writes_to_sync
+from tests.e2e.utils import (
+    delete_urn,
+    delete_urns,
+    unique_dataset_urn,
+    wait_for_writes_to_sync,
+)
+from utilities import env_vars
 from utilities.domains import Domain
 
 logger = logging.getLogger(__name__)
 
 pytestmark = pytest.mark.domain(Domain.PLATFORM)
-es = OpenSearch(["http://localhost:9200"])
+es = OpenSearch([env_vars.get_elasticsearch_url()])
+_SYSTEM_METADATA_INDEX = "_".join(
+    filter(None, [env_vars.get_index_prefix(), "system_metadata_service_v1"])
+)
 
 
 generated_urns = {
@@ -39,33 +50,110 @@ def test_setup(graph_client):
 @pytest.mark.p0
 def test_successful_async_write(auth_session):
     urn = generated_urns["apiTraceHappyPath"]
+    _write_active_status(auth_session, urn)
+
+
+def _ingress_parent_mode() -> str:
+    """The server's TRACE_INGRESS_PARENT_MODE, which a test run has to be told about."""
+    return os.environ.get("TRACE_INGRESS_PARENT_MODE", "link").lower()
+
+
+def _embedded_epoch_micros(trace_id: str) -> int:
+    return int(trace_id[:16], 16)
+
+
+def _async_write_with_external_trace_id(auth_session, graph_client, urn_name):
+    """Async write carrying a W3C trace ID from outside DataHub (e.g. a service mesh), whose
+    first 16 hex chars are not epoch micros. Returns (external trace ID, trace ID of the write)."""
+    urn = unique_dataset_urn(urn_name, platform="test")
     aspect_name = "status"
+    external_trace_id = "4bf92f3577b34da6" + uuid.uuid4().hex[:16]
 
-    resp = auth_session.post(
-        f"{auth_session.gms_url()}/openapi/v3/entity/dataset",
-        params={"async": "true", "systemMetadata": "true"},
-        json=[{"urn": urn, aspect_name: {"value": {"removed": False}}}],
+    try:
+        trace_id = _write_dataset(
+            auth_session,
+            urn,
+            aspect_name,
+            {"removed": False},
+            external_trace_id=external_trace_id,
+        )
+        ids = (external_trace_id, trace_id)
+        wait_for_writes_to_sync()
+
+        resp = _read_trace(auth_session, trace_id, urn, aspect_name)
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == _successful_trace(
+            urn, aspect_name, primary="ACTIVE_STATE", search="ACTIVE_STATE"
+        )
+        return ids
+    finally:
+        try:
+            delete_urn(graph_client, urn)
+        except Exception:
+            logger.warning("cleanup failed for %s", urn, exc_info=True)
+
+
+@pytest.mark.p0
+@pytest.mark.skipif(
+    _ingress_parent_mode() != "link",
+    reason="The default TRACE_INGRESS_PARENT_MODE=link is what this asserts",
+)
+def test_external_trace_id_is_linked_not_adopted(auth_session, graph_client):
+    """A trace ID without a DataHub timestamp is linked: the write is traced under a new
+    DataHub-issued ID, which carries a timestamp, so its status can be located in time."""
+    external_trace_id, trace_id = _async_write_with_external_trace_id(
+        auth_session, graph_client, "apiTraceExternalTraceId"
     )
 
-    trace_id = compare_trace_header_system_metadata(
-        resp, resp.json()[0][aspect_name]["systemMetadata"]
-    )
-    wait_for_writes_to_sync(mcp_only=True)
+    assert trace_id != external_trace_id
+    issued_at_seconds = _embedded_epoch_micros(trace_id) / 1_000_000
+    assert abs(time.time() - issued_at_seconds) < 3600
 
-    resp = auth_session.post(
-        f"{auth_session.gms_url()}/openapi/v1/trace/write/{trace_id}",
-        params={"onlyIncludeErrors": "false", "detailed": "true"},
-        json={urn: [aspect_name]},
+
+@pytest.mark.p0
+@pytest.mark.skipif(
+    _ingress_parent_mode() != "honor",
+    reason="Needs a server started with TRACE_INGRESS_PARENT_MODE=honor, and the same variable "
+    "set for this test run",
+)
+def test_external_trace_id_is_adopted_in_honor_mode(auth_session, graph_client):
+    """With honor, the caller's trace ID is kept, and the trace API finds the write by ID alone."""
+    external_trace_id, trace_id = _async_write_with_external_trace_id(
+        auth_session, graph_client, "apiTraceExternalTraceIdHonor"
     )
-    assert resp.json() == {
-        urn: {
-            aspect_name: {
-                "success": True,
-                "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
-                "searchStorage": {"writeStatus": "ACTIVE_STATE"},
-            }
-        }
-    }
+
+    assert trace_id == external_trace_id
+
+
+@pytest.mark.p0
+def test_external_trace_id_async_write(auth_session, graph_client):
+    """A write traced under an inbound DataHub-compatible W3C trace ID (e.g. from the web UI)."""
+    urn = unique_dataset_urn("apiTraceExternalTraceId", platform="test")
+    aspect_name = "status"
+    # First 16 hex chars are epoch micros so the server continues this trace ID.
+    external_trace_id = f"{int(time.time() * 1_000_000):016x}" + uuid.uuid4().hex[:16]
+
+    try:
+        trace_id = _write_dataset(
+            auth_session,
+            urn,
+            aspect_name,
+            {"removed": False},
+            external_trace_id=external_trace_id,
+        )
+        assert trace_id == external_trace_id
+        wait_for_writes_to_sync()
+
+        resp = _read_trace(auth_session, trace_id, urn, aspect_name)
+        assert resp.status_code == 200, resp.text
+        assert resp.json() == _successful_trace(
+            urn, aspect_name, primary="ACTIVE_STATE", search="ACTIVE_STATE"
+        )
+    finally:
+        try:
+            delete_urn(graph_client, urn)
+        except Exception:
+            logger.warning("cleanup failed for %s", urn, exc_info=True)
 
 
 @pytest.mark.p0
@@ -90,21 +178,8 @@ def test_mcp_fail_aspect_async_write(auth_session):
     )
     wait_for_writes_to_sync(mcp_only=True)
 
-    resp = auth_session.post(
-        f"{auth_session.gms_url()}/openapi/v1/trace/write/{trace_id}",
-        params={"onlyIncludeErrors": "false", "detailed": "true", "skipCache": "true"},
-        json={urn: [aspect_name]},
-    )
-    assert resp.json()[urn][aspect_name]["success"] is False
-    assert resp.json()[urn][aspect_name]["primaryStorage"]["writeStatus"] == "ERROR"
-    assert (
-        resp.json()[urn][aspect_name]["primaryStorage"]["writeExceptions"][0]["message"]
-        == "Expected version -10000, actual version -1"
-    )
-    assert resp.json()[urn][aspect_name]["searchStorage"] == {
-        "writeStatus": "ERROR",
-        "writeMessage": "Primary storage write failed.",
-    }
+    resp = _read_trace(auth_session, trace_id, urn, aspect_name, skip_cache=True)
+    _assert_version_conflict(resp, urn, aspect_name, actual_version=-1)
 
 
 @pytest.mark.p0
@@ -112,87 +187,37 @@ def test_overwritten_async_write(auth_session):
     urn = generated_urns["apiTraceOverwritten"]
     aspect_name = "datasetProperties"
 
-    resp = auth_session.post(
-        f"{auth_session.gms_url()}/openapi/v3/entity/dataset",
-        params={"async": "true", "systemMetadata": "true"},
-        json=[
-            {
-                "urn": urn,
-                aspect_name: {
-                    "value": {"name": "original", "customProperties": {}, "tags": []}
-                },
-            }
-        ],
-    )
-
-    original_trace_id = compare_trace_header_system_metadata(
-        resp, resp.json()[0][aspect_name]["systemMetadata"]
+    original_trace_id = _write_dataset(
+        auth_session,
+        urn,
+        aspect_name,
+        {"name": "original", "customProperties": {}, "tags": []},
     )
     wait_for_writes_to_sync(mcp_only=True)
 
-    resp = auth_session.post(
-        f"{auth_session.gms_url()}/openapi/v1/trace/write/{original_trace_id}",
-        params={"onlyIncludeErrors": "false", "detailed": "true"},
-        json={urn: [aspect_name]},
+    resp = _read_trace(auth_session, original_trace_id, urn, aspect_name)
+    assert resp.json() == _successful_trace(
+        urn, aspect_name, primary="ACTIVE_STATE", search="ACTIVE_STATE"
     )
-    assert resp.json() == {
-        urn: {
-            aspect_name: {
-                "success": True,
-                "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
-                "searchStorage": {"writeStatus": "ACTIVE_STATE"},
-            }
-        }
-    }
 
     # Perform 2nd write
-    resp = auth_session.post(
-        f"{auth_session.gms_url()}/openapi/v3/entity/dataset",
-        params={"async": "true", "systemMetadata": "true"},
-        json=[
-            {
-                "urn": urn,
-                aspect_name: {
-                    "value": {"name": "updated", "customProperties": {}, "tags": []}
-                },
-            }
-        ],
-    )
-
-    second_trace_id = compare_trace_header_system_metadata(
-        resp, resp.json()[0][aspect_name]["systemMetadata"]
+    second_trace_id = _write_dataset(
+        auth_session,
+        urn,
+        aspect_name,
+        {"name": "updated", "customProperties": {}, "tags": []},
     )
     wait_for_writes_to_sync(mcp_only=True)
 
-    resp = auth_session.post(
-        f"{auth_session.gms_url()}/openapi/v1/trace/write/{second_trace_id}",
-        params={"onlyIncludeErrors": "false", "detailed": "true", "skipCache": "true"},
-        json={urn: [aspect_name]},
+    resp = _read_trace(auth_session, second_trace_id, urn, aspect_name, skip_cache=True)
+    assert resp.json() == _successful_trace(
+        urn, aspect_name, primary="ACTIVE_STATE", search="ACTIVE_STATE"
     )
-    assert resp.json() == {
-        urn: {
-            aspect_name: {
-                "success": True,
-                "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
-                "searchStorage": {"writeStatus": "ACTIVE_STATE"},
-            }
-        }
-    }
 
-    resp = auth_session.post(
-        f"{auth_session.gms_url()}/openapi/v1/trace/write/{original_trace_id}",
-        params={"onlyIncludeErrors": "false", "detailed": "true"},
-        json={urn: [aspect_name]},
+    resp = _read_trace(auth_session, original_trace_id, urn, aspect_name)
+    assert resp.json() == _successful_trace(
+        urn, aspect_name, primary="HISTORIC_STATE", search="HISTORIC_STATE"
     )
-    assert resp.json() == {
-        urn: {
-            aspect_name: {
-                "success": True,
-                "primaryStorage": {"writeStatus": "HISTORIC_STATE"},
-                "searchStorage": {"writeStatus": "HISTORIC_STATE"},
-            }
-        }
-    }
 
 
 @pytest.mark.p0
@@ -205,60 +230,22 @@ def test_missing_elasticsearch_async_write(auth_session, graph_client):
     delete_urn(graph_client, urn)
     wait_for_writes_to_sync()
 
-    resp = auth_session.post(
-        f"{auth_session.gms_url()}/openapi/v3/entity/dataset",
-        params={"async": "true", "systemMetadata": "true"},
-        json=[{"urn": urn, aspect_name: {"value": {"removed": False}}}],
-    )
-
-    trace_id = compare_trace_header_system_metadata(
-        resp, resp.json()[0][aspect_name]["systemMetadata"]
-    )
-    wait_for_writes_to_sync(mcp_only=True)
-
-    resp = auth_session.post(
-        f"{auth_session.gms_url()}/openapi/v1/trace/write/{trace_id}",
-        params={"onlyIncludeErrors": "false", "detailed": "true"},
-        json={urn: [aspect_name]},
-    )
-    assert resp.json() == {
-        urn: {
-            aspect_name: {
-                "success": True,
-                "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
-                "searchStorage": {"writeStatus": "ACTIVE_STATE"},
-            }
-        }
-    }
+    trace_id = _write_active_status(auth_session, urn)
 
     # Simulate overwrite
     delete_elasticsearch_trace(trace_id)
 
-    resp = auth_session.post(
-        f"{auth_session.gms_url()}/openapi/v1/trace/write/{trace_id}",
-        params={"onlyIncludeErrors": "false", "detailed": "true", "skipCache": "true"},
-        json={urn: [aspect_name]},
+    resp = _read_trace(auth_session, trace_id, urn, aspect_name, skip_cache=True)
+    assert resp.json() == _successful_trace(
+        urn, aspect_name, primary="ACTIVE_STATE", search="HISTORIC_STATE"
     )
-    assert resp.json() == {
-        urn: {
-            aspect_name: {
-                "success": True,
-                "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
-                "searchStorage": {"writeStatus": "HISTORIC_STATE"},
-            }
-        }
-    }
 
     # A fresh write whose search metadata is already gone stays pending until the commit
     # grace elapses. That grace covers the mapping put and the system-metadata refresh.
     delete_elasticsearch_system_metadata(urn)
     wait_until_system_metadata_deleted(urn)
 
-    resp = auth_session.post(
-        f"{auth_session.gms_url()}/openapi/v1/trace/write/{trace_id}",
-        params={"onlyIncludeErrors": "false", "detailed": "true", "skipCache": "true"},
-        json={urn: [aspect_name]},
-    )
+    resp = _read_trace(auth_session, trace_id, urn, aspect_name, skip_cache=True)
     assert resp.json() == {
         urn: {
             aspect_name: {
@@ -302,20 +289,10 @@ def test_timeseries_async_write(auth_session):
     )
     wait_for_writes_to_sync()
 
-    resp = auth_session.post(
-        f"{auth_session.gms_url()}/openapi/v1/trace/write/{trace_id}",
-        params={"onlyIncludeErrors": "false", "detailed": "true"},
-        json={urn: [aspect_name]},
+    resp = _read_trace(auth_session, trace_id, urn, aspect_name)
+    assert resp.json() == _successful_trace(
+        urn, aspect_name, primary="NO_OP", search="TRACE_NOT_IMPLEMENTED"
     )
-    assert resp.json() == {
-        urn: {
-            aspect_name: {
-                "success": True,
-                "primaryStorage": {"writeStatus": "NO_OP"},
-                "searchStorage": {"writeStatus": "TRACE_NOT_IMPLEMENTED"},
-            }
-        }
-    }
 
 
 @pytest.mark.p0
@@ -323,57 +300,15 @@ def test_noop_async_write(auth_session):
     urn = generated_urns["apiTraceNoop"]
     aspect_name = "status"
 
-    resp = auth_session.post(
-        f"{auth_session.gms_url()}/openapi/v3/entity/dataset",
-        params={"async": "true", "systemMetadata": "true"},
-        json=[{"urn": urn, aspect_name: {"value": {"removed": False}}}],
-    )
+    _write_active_status(auth_session, urn)
 
-    trace_id = compare_trace_header_system_metadata(
-        resp, resp.json()[0][aspect_name]["systemMetadata"]
-    )
+    trace_id = _write_dataset(auth_session, urn, aspect_name, {"removed": False})
     wait_for_writes_to_sync(mcp_only=True)
 
-    resp = auth_session.post(
-        f"{auth_session.gms_url()}/openapi/v1/trace/write/{trace_id}",
-        params={"onlyIncludeErrors": "false", "detailed": "true"},
-        json={urn: [aspect_name]},
+    resp = _read_trace(auth_session, trace_id, urn, aspect_name, skip_cache=True)
+    assert resp.json() == _successful_trace(
+        urn, aspect_name, primary="NO_OP", search="NO_OP"
     )
-    assert resp.json() == {
-        urn: {
-            aspect_name: {
-                "success": True,
-                "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
-                "searchStorage": {"writeStatus": "ACTIVE_STATE"},
-            }
-        }
-    }
-
-    resp = auth_session.post(
-        f"{auth_session.gms_url()}/openapi/v3/entity/dataset",
-        params={"async": "true", "systemMetadata": "true"},
-        json=[{"urn": urn, aspect_name: {"value": {"removed": False}}}],
-    )
-
-    trace_id = compare_trace_header_system_metadata(
-        resp, resp.json()[0][aspect_name]["systemMetadata"]
-    )
-    wait_for_writes_to_sync(mcp_only=True)
-
-    resp = auth_session.post(
-        f"{auth_session.gms_url()}/openapi/v1/trace/write/{trace_id}",
-        params={"onlyIncludeErrors": "false", "detailed": "true", "skipCache": "true"},
-        json={urn: [aspect_name]},
-    )
-    assert resp.json() == {
-        urn: {
-            aspect_name: {
-                "success": True,
-                "primaryStorage": {"writeStatus": "NO_OP"},
-                "searchStorage": {"writeStatus": "NO_OP"},
-            }
-        }
-    }
 
 
 @pytest.mark.p0
@@ -381,31 +316,7 @@ def test_noop_with_fmcp_async_write(auth_session):
     urn = generated_urns["apiTraceNoopWithFMCP"]
     aspect_name = "status"
 
-    resp = auth_session.post(
-        f"{auth_session.gms_url()}/openapi/v3/entity/dataset",
-        params={"async": "true", "systemMetadata": "true"},
-        json=[{"urn": urn, aspect_name: {"value": {"removed": False}}}],
-    )
-
-    trace_id = compare_trace_header_system_metadata(
-        resp, resp.json()[0][aspect_name]["systemMetadata"]
-    )
-    wait_for_writes_to_sync(mcp_only=True)
-
-    resp = auth_session.post(
-        f"{auth_session.gms_url()}/openapi/v1/trace/write/{trace_id}",
-        params={"onlyIncludeErrors": "false", "detailed": "true"},
-        json={urn: [aspect_name]},
-    )
-    assert resp.json() == {
-        urn: {
-            aspect_name: {
-                "success": True,
-                "primaryStorage": {"writeStatus": "ACTIVE_STATE"},
-                "searchStorage": {"writeStatus": "ACTIVE_STATE"},
-            }
-        }
-    }
+    _write_active_status(auth_session, urn)
 
     resp = auth_session.post(
         f"{auth_session.gms_url()}/openapi/v3/entity/dataset",
@@ -426,20 +337,70 @@ def test_noop_with_fmcp_async_write(auth_session):
     )
     wait_for_writes_to_sync(mcp_only=True)
 
-    resp = auth_session.post(
-        f"{auth_session.gms_url()}/openapi/v1/trace/write/{trace_id}",
-        params={"onlyIncludeErrors": "false", "detailed": "true", "skipCache": "true"},
-        json={urn: [aspect_name]},
+    resp = _read_trace(auth_session, trace_id, urn, aspect_name, skip_cache=True)
+    _assert_version_conflict(resp, urn, aspect_name, actual_version=1)
+
+
+def _write_active_status(auth_session, urn):
+    aspect_name = "status"
+    trace_id = _write_dataset(auth_session, urn, aspect_name, {"removed": False})
+    wait_for_writes_to_sync(mcp_only=True)
+
+    resp = _read_trace(auth_session, trace_id, urn, aspect_name)
+    assert resp.json() == _successful_trace(
+        urn, aspect_name, primary="ACTIVE_STATE", search="ACTIVE_STATE"
     )
+    return trace_id
+
+
+def _assert_version_conflict(resp, urn, aspect_name, *, actual_version):
     assert resp.json()[urn][aspect_name]["success"] is False
     assert resp.json()[urn][aspect_name]["primaryStorage"]["writeStatus"] == "ERROR"
     assert (
         resp.json()[urn][aspect_name]["primaryStorage"]["writeExceptions"][0]["message"]
-        == "Expected version -10000, actual version 1"
+        == f"Expected version -10000, actual version {actual_version}"
     )
     assert resp.json()[urn][aspect_name]["searchStorage"] == {
         "writeStatus": "ERROR",
         "writeMessage": "Primary storage write failed.",
+    }
+
+
+def _write_dataset(auth_session, urn, aspect_name, value, *, external_trace_id=None):
+    headers = {}
+    if external_trace_id is not None:
+        headers["traceparent"] = f"00-{external_trace_id}-{uuid.uuid4().hex[:16]}-01"
+    resp = auth_session.post(
+        f"{auth_session.gms_url()}/openapi/v3/entity/dataset",
+        params={"async": "true", "systemMetadata": "true"},
+        **({"headers": headers} if headers else {}),
+        json=[{"urn": urn, aspect_name: {"value": value}}],
+    )
+    return compare_trace_header_system_metadata(
+        resp, resp.json()[0][aspect_name]["systemMetadata"]
+    )
+
+
+def _read_trace(auth_session, trace_id, urn, aspect_name, *, skip_cache=False):
+    params = {"onlyIncludeErrors": "false", "detailed": "true"}
+    if skip_cache:
+        params["skipCache"] = "true"
+    return auth_session.post(
+        f"{auth_session.gms_url()}/openapi/v1/trace/write/{trace_id}",
+        params=params,
+        json={urn: [aspect_name]},
+    )
+
+
+def _successful_trace(urn, aspect_name, *, primary, search):
+    return {
+        urn: {
+            aspect_name: {
+                "success": True,
+                "primaryStorage": {"writeStatus": primary},
+                "searchStorage": {"writeStatus": search},
+            }
+        }
     }
 
 
@@ -463,7 +424,7 @@ def extract_trace_system_metadata(system_metadata):
 
 def delete_elasticsearch_trace(trace_id, timeout=10, refresh_interval=3):
     field_name = "telemetryTraceId"
-    index_name = "system_metadata_service_v1"
+    index_name = _SYSTEM_METADATA_INDEX
 
     update_body = {
         "query": {"term": {field_name: trace_id}},
@@ -487,7 +448,7 @@ def delete_elasticsearch_trace(trace_id, timeout=10, refresh_interval=3):
 
 
 def delete_elasticsearch_system_metadata(urn, timeout=10, refresh_interval=1):
-    index_name = "system_metadata_service_v1"
+    index_name = _SYSTEM_METADATA_INDEX
 
     update_body = {"query": {"term": {"urn": urn}}}
 
@@ -508,7 +469,7 @@ def delete_elasticsearch_system_metadata(urn, timeout=10, refresh_interval=1):
 
 
 def wait_until_system_metadata_deleted(urn, timeout=30, poll_interval=1):
-    index_name = "system_metadata_service_v1"
+    index_name = _SYSTEM_METADATA_INDEX
     deadline = time.time() + timeout
 
     while time.time() < deadline:

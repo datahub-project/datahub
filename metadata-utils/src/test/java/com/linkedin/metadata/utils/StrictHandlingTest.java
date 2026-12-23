@@ -108,4 +108,18 @@ public class StrictHandlingTest {
     assertEquals(aspect, new Status().setRemoved(false));
     verifyNoInteractions(untouched);
   }
+
+  @Test
+  public void testStrictNeverReadsStoredFields() {
+    final com.linkedin.structured.StructuredPropertySettings request =
+        new com.linkedin.structured.StructuredPropertySettings().setIsHidden(true);
+
+    assertEquals(
+        StrictHandling.INSTANCE.mergeStoredFields(
+            request,
+            () -> {
+              throw new AssertionError("stored aspect read under strict handling");
+            }),
+        0);
+  }
 }

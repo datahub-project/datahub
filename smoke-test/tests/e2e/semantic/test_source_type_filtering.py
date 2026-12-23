@@ -23,7 +23,6 @@ Usage:
     AWS_PROFILE=your-profile ENABLE_SEMANTIC_SEARCH_TESTS=true pytest tests/semantic/test_source_type_filtering.py -v
 """
 
-import json
 import logging
 import tempfile
 import time
@@ -33,13 +32,13 @@ from typing import Any
 
 import pytest
 
+from tests.e2e.semantic.ingestion_helpers import verify_semantic_content_exists
 from tests.e2e.semantic.test_semantic_search import (
     SEMANTIC_SEARCH_ENABLED,
     create_documents_with_sdk,
     delete_document,
     execute_graphql,
 )
-from tests.e2e.utils import run_datahub_cmd
 from utilities.consistency_utils import wait_for_writes_to_sync
 from utilities.domains import Domain
 
@@ -199,26 +198,6 @@ def get_document_source_type(auth_session, urn: str) -> str | None:
         return None
     source = result.get("data", {}).get("document", {}).get("info", {}).get("source")
     return source.get("sourceType") if source else None
-
-
-def verify_semantic_content_exists(auth_session, urn: str) -> bool:
-    """Check if semanticContent aspect exists for a document."""
-    result = run_datahub_cmd(
-        ["get", "--urn", urn, "-a", "semanticContent"],
-        env={
-            "DATAHUB_GMS_URL": auth_session.gms_url(),
-            "DATAHUB_GMS_TOKEN": auth_session.gms_token(),
-        },
-    )
-
-    if result.exit_code != 0:
-        return False
-
-    try:
-        aspect_data = json.loads(result.stdout)
-        return aspect_data.get("semanticContent") is not None
-    except (json.JSONDecodeError, KeyError):
-        return False
 
 
 @pytest.mark.skipif(

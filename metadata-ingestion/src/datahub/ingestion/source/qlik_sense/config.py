@@ -1,20 +1,24 @@
-import logging
+import warnings
 from dataclasses import dataclass, field
-from typing import Dict, List, Literal, Optional, Union
+from typing import Any, Dict, List, Literal, Optional, Union
 
 from pydantic import Field, field_validator, model_validator
 
 from datahub.configuration.common import (
     AllowDenyPattern,
     ConfigModel,
+    ConfigurationWarning,
     TransparentSecretStr,
 )
 from datahub.configuration.source_common import (
     EnvConfigMixin,
     PlatformInstanceConfigMixin,
 )
-from datahub.ingestion.source.qlik_sense.file_lineage import file_storage_of_uri
-from datahub.ingestion.source.qlik_sense.qvd_lineage import canonical_path
+from datahub.ingestion.source.qlik_sense.file_lineage import (
+    FilePlatform,
+    canonical_path,
+    file_storage_of_uri,
+)
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalSourceReport,
     StatefulStaleMetadataRemovalConfig,
@@ -22,9 +26,8 @@ from datahub.ingestion.source.state.stale_entity_removal_handler import (
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionConfigBase,
 )
+from datahub.utilities.global_warning_util import add_global_warning
 from datahub.utilities.lossy_collections import LossyList
-
-logger = logging.getLogger(__name__)
 
 QLIK_DATETIME_FORMAT = "%Y-%m-%dT%H:%M:%S.%fZ"
 
@@ -80,6 +83,16 @@ class Constant:
     TABLEQRI = "tableQRI"
     OWNERID = "ownerId"
     PUBLISHED = "published"
+    PUBLISHTIME = "publishTime"
+    DESCRIPTION = "description"
+    LASTRELOADTIME = "lastReloadTime"
+    RESOURCESUBTYPE = "resourceSubType"
+    SCRIPT_APP_SUBTYPE = "script"
+    RESOURCEUPDATEDAT = "resourceUpdatedAt"
+    RESOURCERELOADENDTIME = "resourceReloadEndTime"
+    RESOURCERELOADSTATUS = "resourceReloadStatus"
+    SKIP_UNCHANGED_APPS = "skip_unchanged_apps"
+    ON_PREM = "on_prem"
     USERID = "userId"
     # Websocket response key constants
     QID = "qId"
@@ -94,6 +107,20 @@ class Constant:
     QINFO = "qInfo"
     QLIST = "qList"
     QSCRIPT = "qScript"
+    QDOCNAME = "qDocName"
+    QNODATA = "qNoData"
+    QOPTIONS = "qOptions"
+    QTYPES = "qTypes"
+    PRIVILEGES = "privileges"
+    # Engine methods
+    OPENDOC = "OpenDoc"
+    GETOBJECTS = "GetObjects"
+    # App object types
+    SHEET = "sheet"
+    STORY = "story"
+    MASTEROBJECT = "masterobject"
+    MEASURE = "measure"
+    DIMENSION = "dimension"
     # Data connection keys (Qlik Cloud REST and on-prem QRS)
     QNAME = "qName"
     DATASOURCEID = "datasourceID"
@@ -150,6 +177,14 @@ class QlikSourceReport(StaleEntityRemovalSourceReport):
     unmatched_reload_sql_sources: LossyList[str] = field(default_factory=LossyList)
     database_label_read_failures: LossyList[str] = field(default_factory=LossyList)
     reload_sql_tables_not_in_datahub: LossyList[str] = field(default_factory=LossyList)
+    # Apps whose last reload's file paths could not be read, so the datasets
+    # only their upstream graph names may have no path.
+    apps_without_reload_paths: LossyList[str] = field(default_factory=LossyList)
+    # Datasets Qlik's lineage graph names but no reload gives one path for,
+    # which are not ingested.
+    graph_named_datasets_without_path: LossyList[str] = field(default_factory=LossyList)
+    # Reload statements naming a `lib://` path in a form the connector doesn't read.
+    unrecognised_reload_files: LossyList[str] = field(default_factory=LossyList)
     apps_without_load_model: LossyList[str] = field(default_factory=LossyList)
     qvds_found: int = 0
     # QVDs on connections in file_connection_to_storage, linked as storage files.
@@ -157,6 +192,9 @@ class QlikSourceReport(StaleEntityRemovalSourceReport):
     # QVD paths a load script names that resolve to no single file, such as a
     # wildcard, a variable, a relative path or an unknown data connection.
     unresolved_qvd_paths: LossyList[str] = field(default_factory=LossyList)
+    # On-prem QVD paths with variables set at reload or wildcards, each linked
+    # as one dataset named by its pattern.
+    qvd_path_patterns: LossyList[str] = field(default_factory=LossyList)
     # QVDs loaded without a table label, which Qlik names itself.
     unlabelled_qvd_loads: LossyList[str] = field(default_factory=LossyList)
     binary_loads_found: int = 0
@@ -171,6 +209,9 @@ class QlikSourceReport(StaleEntityRemovalSourceReport):
     # known: add them to file_connection_to_storage. Kept whole, since there are
     # only as many as the tenant has connections and each needs mapping.
     unresolved_file_connections: List[str] = field(default_factory=list)
+    # Data Gateway connections whose share path comes from the connection, not
+    # a storage_uri, so a share the on-prem recipe aliases would not join.
+    shares_named_from_connections: List[str] = field(default_factory=list)
     # Files on connections of unknown storage that apps store into but no
     # app's lineage graph reads, so they may not exist and are left out.
     unread_stored_files: LossyList[str] = field(default_factory=LossyList)
@@ -211,8 +252,12 @@ class FileStorageDetail(PlatformInstanceConfigMixin, EnvConfigMixin):
         description="Where the connection's files are, as an `abfss://<container>@<account>"
         ".dfs.core.windows.net/<folder>`, `s3://<bucket>/<folder>` or "
         "`gs://<bucket>/<folder>` URI, or Azure HTTPS. An Azure URI must name the "
-        "container; `wasb://` and `wasbs://` are not accepted. Read from the data "
-        "connection when not set, which needs the API key's user to see the "
+        "container; `wasb://` and `wasbs://` are not accepted. On Qlik Cloud, a "
+        "Data Gateway connection's Windows share is its `\\\\<server>\\<share>\\<folder>` "
+        "path: its QVDs take the Qlik Sense datasets the Qlik Sense Enterprise "
+        "recipe whose `platform_instance` and `env` the entry sets gives them, "
+        "so such a connection is only linked when it has an entry. Read from the "
+        "data connection when not set, which needs the API key's user to see the "
         "connection.",
     )
 
@@ -228,7 +273,8 @@ class FileStorageDetail(PlatformInstanceConfigMixin, EnvConfigMixin):
         if value is not None and file_storage_of_uri(value) is None:
             raise ValueError(
                 f"Unsupported storage_uri {value!r}: use an abfss:// or Azure HTTPS "
-                "URI that names the container, or an s3:// or gs:// URI"
+                "URI that names the container, an s3:// or gs:// URI, or a "
+                "\\\\server\\share path"
             )
         return value
 
@@ -296,18 +342,6 @@ class QlikOnPremConfig(ConfigModel):
         default=False,
         description="Also ingest apps that are not published to a stream.",
     )
-    skip_unchanged_apps: bool = Field(
-        default=False,
-        description="Do not re-read an app from the Engine when the app, its "
-        "objects (sheets, stories, master items), its reload time, the data connections, this "
-        "recipe and the connector version are all unchanged since the last run, and DataHub "
-        "still holds that run's metadata for it. Its entities are kept, not soft-deleted. "
-        "Requires stateful ingestion. Turn it off for one run to read every app again, "
-        "for example after ingesting upstream schemas that column-level lineage should "
-        "resolve against; `stateful_ingestion.ignore_old_state` also does that but skips "
-        "stale metadata removal for that run.",
-    )
-
     read_data_model: bool = Field(
         default=False,
         description="Open each app with its data to read its data model, which "
@@ -329,6 +363,14 @@ class QlikOnPremConfig(ConfigModel):
         "reach one share by different host names or drive letters. A QVD is "
         "identified by its file path, so files under these paths join into one "
         "dataset.",
+    )
+    link_qvd_path_patterns: bool = Field(
+        default=True,
+        description="Link a QVD path whose folders or file name hold variables "
+        "set at reload, or a LOAD wildcard, as one QVD dataset named by the path "
+        "with a `*` for each such part, so a STORE and a LOAD of the same pattern "
+        "join. Set to false to leave such paths unresolved, without lineage, "
+        "instead of creating datasets with `*` in their names.",
     )
     qvd_ignored_connections: List[str] = Field(
         default=["ServerLogFolder", "ArchivedLogsFolder"],
@@ -368,24 +410,6 @@ class QlikOnPremConfig(ConfigModel):
                 )
             apps[canonical] = app_id
         return apps
-
-    @model_validator(mode="after")
-    def warn_unused_binary_file_to_app(self) -> "QlikOnPremConfig":
-        if self.binary_file_to_app and not self.read_data_model:
-            logger.warning(
-                "binary_file_to_app needs read_data_model: the tables a BINARY "
-                "load brings in are only known from the app's data model."
-            )
-        return self
-
-    @model_validator(mode="after")
-    def warn_unused_server_cert_hostname(self) -> "QlikOnPremConfig":
-        if self.server_cert_hostname and not self.verify_server_hostname:
-            logger.warning(
-                "server_cert_hostname is ignored for TLS hostname verification because "
-                "verify_server_hostname is false. It is still used for Qlik UI URLs."
-            )
-        return self
 
     def ui_hostname(self) -> str:
         return self.server_cert_hostname or self.server
@@ -432,6 +456,20 @@ class QlikSourceConfig(
         "Defaults to 1, as every app opened with its data is loaded into Engine "
         "memory, and to 4 on-prem when `on_prem.read_data_model` is false and apps "
         "are opened without their data.",
+    )
+    skip_unchanged_apps: bool = Field(
+        default=False,
+        description="Do not re-read an app from the Engine when the app, its "
+        "sheets, stories and master items, its reload time, the data connections, "
+        "this recipe and the connector version are all unchanged since the last "
+        "run, and DataHub still holds that run's metadata for it. Its entities are "
+        "kept, not soft-deleted. Requires stateful ingestion. On-prem, changes are "
+        "read from the Repository Service. On Qlik Cloud, each app is opened in the "
+        "Engine without its data to list its sheets and master items, which is much "
+        "faster than reading it. Turn it off for one run to read every app again, "
+        "for example after ingesting upstream schemas that column-level lineage "
+        "should resolve against; `stateful_ingestion.ignore_old_state` also does "
+        "that but skips stale metadata removal for that run.",
     )
     stateful_ingestion: Optional[StatefulStaleMetadataRemovalConfig] = Field(
         default=None,
@@ -490,8 +528,8 @@ class QlikSourceConfig(
     )
     file_connection_to_storage: Dict[str, FileStorageDetail] = Field(
         default={},
-        description="Where the files of Azure Storage, Amazon S3 and Google Cloud "
-        "Storage data connections are in DataHub, for lineage from the files apps "
+        description="Where the files of Azure Storage, Amazon S3, Google Cloud "
+        "Storage and, on Qlik Cloud, Data Gateway file data connections are in DataHub, for lineage from the files apps "
         "load and the QVDs they store. Use the data connection name as key, as load "
         "scripts write it (`<space>:<connection>` or `<connection>`), in any case. Set "
         "`storage_uri` when the API key's user cannot see the connection, and "
@@ -499,6 +537,30 @@ class QlikSourceConfig(
         "ingests the storage. On-prem, QVDs of these connections take the same "
         "dataset as Qlik Cloud gives the file, so lineage joins across both.",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def move_on_prem_skip_unchanged_apps(cls, values: Any) -> Any:
+        # It was an on-prem option before Qlik Cloud apps could be skipped too.
+        if not isinstance(values, dict):
+            return values
+        on_prem = values.get(Constant.ON_PREM)
+        if not isinstance(on_prem, dict) or Constant.SKIP_UNCHANGED_APPS not in on_prem:
+            return values
+        values = {**values, Constant.ON_PREM: dict(on_prem)}
+        value = values[Constant.ON_PREM].pop(Constant.SKIP_UNCHANGED_APPS)
+        if Constant.SKIP_UNCHANGED_APPS in values:
+            raise ValueError(
+                "Set skip_unchanged_apps only at the top level, not also in on_prem"
+            )
+        values[Constant.SKIP_UNCHANGED_APPS] = value
+        message = (
+            "on_prem.skip_unchanged_apps is deprecated; set skip_unchanged_apps at "
+            "the top level of the recipe instead."
+        )
+        add_global_warning(message)
+        warnings.warn(message, ConfigurationWarning, stacklevel=2)
+        return values
 
     @field_validator("script_variables")
     @classmethod
@@ -531,6 +593,19 @@ class QlikSourceConfig(
                     "On-prem, file_connection_to_storage entries need a storage_uri: "
                     + ", ".join(missing)
                 )
+            shares = [
+                name
+                for name, detail in self.file_connection_to_storage.items()
+                if detail.storage_uri
+                and (storage := file_storage_of_uri(detail.storage_uri)) is not None
+                and storage.platform == FilePlatform.WINDOWS_SHARE
+            ]
+            if shares:
+                # Its folder connections already name their files by path.
+                raise ValueError(
+                    "On-prem, file_connection_to_storage can't map to a Windows "
+                    "share: " + ", ".join(shares)
+                )
             return self
         if not self.tenant_hostname or self.api_key is None:
             raise ValueError(
@@ -543,9 +618,6 @@ class QlikSourceConfig(
         if self.max_workers is not None:
             return self.max_workers
         return 4 if self.on_prem is not None and not self.on_prem.read_data_model else 1
-
-    def skips_unchanged_apps(self) -> bool:
-        return self.on_prem is not None and self.on_prem.skip_unchanged_apps
 
     def ui_hostname(self) -> str:
         if self.on_prem is not None:

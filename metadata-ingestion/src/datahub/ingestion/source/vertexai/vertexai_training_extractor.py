@@ -1,8 +1,7 @@
 import logging
 import types
-from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass, replace
-from typing import Callable, Dict, Iterable, List, Optional, Union
+from typing import Callable, Dict, Iterable, List, Mapping, Optional, Union
 
 from google.cloud.aiplatform.base import VertexAiResourceNoun
 from google.cloud.aiplatform.models import Model, VersionInfo
@@ -20,11 +19,14 @@ from datahub.ingestion.source.vertexai.vertexai_builder import (
 )
 from datahub.ingestion.source.vertexai.vertexai_config import VertexAIConfig
 from datahub.ingestion.source.vertexai.vertexai_constants import (
-    ORDER_BY_UPDATE_TIME_DESC,
+    JOB_PIPELINE_TASK_RUN,
+    PIPELINE_BACKING_JOB_NAME,
+    PIPELINE_BILLING_LABEL,
     DatasetTypes,
     DetailCalls,
     ResourceCategory,
     ResourceKinds,
+    ResourceReads,
     TrainingJobTypes,
 )
 from datahub.ingestion.source.vertexai.vertexai_models import (
@@ -32,16 +34,17 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     DatasetCustomProperties,
     LineageMetadata,
     MLMetrics,
-    ModelMetadata,
     ModelUsageTracker,
     TrainingJobCustomProperties,
     TrainingJobMetadata,
     TrainingJobURNsAndEdges,
     YieldCommonAspectsProtocol,
+    project_number_from_resource_name,
 )
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
 from datahub.ingestion.source.vertexai.vertexai_result_type_utils import (
     UNKNOWN_STATUS,
+    get_custom_job_result_type,
     get_job_result_status,
     is_status_for_run_event_class,
 )
@@ -56,7 +59,12 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
 )
 from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.ingestion.source.vertexai.vertexai_utils import (
+    VertexCaller,
+    build_listed,
+    call_vertex,
     get_actor_from_labels,
+    list_labelled_model_versions,
+    list_messages,
     log_checkpoint_time,
     log_progress,
     rate_limited_gapic_list,
@@ -66,6 +74,7 @@ from datahub.metadata.schema_classes import (
     DataProcessInstanceInputClass,
     DataProcessInstanceOutputClass,
     DataProcessInstancePropertiesClass,
+    DataProcessInstanceRelationshipsClass,
     DataProcessInstanceRunEventClass,
     DataProcessInstanceRunResultClass,
     DataProcessRunStatusClass,
@@ -77,7 +86,6 @@ from datahub.metadata.schema_classes import (
     RunResultTypeClass,
     TimeStampClass,
 )
-from datahub.utilities.ratelimiter import RateLimiter
 from datahub.utilities.time import datetime_to_ts_millis
 
 logger = logging.getLogger(__name__)
@@ -86,7 +94,16 @@ logger = logging.getLogger(__name__)
 @dataclass
 class JobLookup:
     result_type: Union[str, RunResultTypeClass]
+    # When the run event is stamped; None means the job gets no run event.
+    event_millis: Optional[int]
     duration_millis: Optional[int]
+
+
+@dataclass(frozen=True)
+class _HeldJob:
+    job: VertexAiResourceNoun
+    billing_id: str
+    task_id: str
 
 
 @dataclass
@@ -106,7 +123,6 @@ class VertexAITrainingExtractor:
         uri_parser: VertexAIURIParser,
         get_project_id_fn: Callable[[], str],
         yield_common_aspects_fn: YieldCommonAspectsProtocol,
-        gen_ml_model_mcps_fn: Callable[[ModelMetadata], Iterable[MetadataWorkUnit]],
         get_job_lineage_from_ml_metadata_fn: Callable[
             [VertexAiResourceNoun], Optional[DetailResult[Optional[LineageMetadata]]]
         ],
@@ -117,7 +133,7 @@ class VertexAITrainingExtractor:
         model_usage_tracker: ModelUsageTracker,
         stopped_scopes: StoppedScopes,
         carry_forward: CarryForward,
-        rate_limiter: Union[RateLimiter, AbstractContextManager[None]] = nullcontext(),
+        caller: VertexCaller,
     ):
         self.config = config
         self.client = client
@@ -127,7 +143,6 @@ class VertexAITrainingExtractor:
         self.uri_parser = uri_parser
         self._get_project_id = get_project_id_fn
         self._yield_common_aspects = yield_common_aspects_fn
-        self._gen_ml_model_mcps = gen_ml_model_mcps_fn
         self._get_job_lineage_from_ml_metadata = get_job_lineage_from_ml_metadata_fn
         self._get_scope = get_scope_fn
         self._stopped = stopped_scopes
@@ -137,13 +152,40 @@ class VertexAITrainingExtractor:
         self.report = report
         self.state_handler = state_handler
         self.model_usage_tracker = model_usage_tracker
-        self.rate_limiter = rate_limiter
+        self._caller = caller
 
         self.datasets: Optional[Dict[str, VertexAiResourceNoun]] = None
+        self._training_pipelines: Optional[Dict[str, List[VertexAiResourceNoun]]] = None
+        # Listed CustomJobs that Vertex ran for a pipeline task, waiting to be
+        # joined to their task run.
+        self._held_jobs: List[_HeldJob] = []
 
     def reset_regional_caches(self) -> None:
-        """Clear the cached datasets, which are region-specific."""
+        """Clear the cached datasets and training pipelines, which are region-specific."""
         self.datasets = None
+        self._training_pipelines = None
+
+    def _list_training_pipelines_once(self) -> Dict[str, List[VertexAiResourceNoun]]:
+        """The region's TrainingPipelines, read by one list request and split by
+        their task definition into the allowed kinds (keyed by class name)."""
+        if self._training_pipelines is None:
+            classes = {
+                class_name: getattr(self.client, class_name)
+                for class_name in TrainingJobTypes.all()
+                if class_name != TrainingJobTypes.CUSTOM_JOB
+                and self.config.training_job_type_pattern.allowed(class_name)
+            }
+            # Called only for an allowed kind, so `classes` is never empty.
+            listed = list_messages(
+                next(iter(classes.values())),
+                self._caller,
+                kind=ResourceReads.TRAINING_JOBS,
+            )
+            self._training_pipelines = {
+                class_name: build_listed(cls, listed)
+                for class_name, cls in classes.items()
+            }
+        return self._training_pipelines
 
     def get_workunits(self) -> Iterable[MetadataWorkUnit]:
         """Main entry point for training job extraction."""
@@ -156,28 +198,44 @@ class VertexAITrainingExtractor:
             if last_checkpoint_millis:
                 log_checkpoint_time(last_checkpoint_millis, class_name)
 
-            jobs: List[VertexAiResourceNoun] = rate_limited_gapic_list(
-                getattr(self.client, class_name),
-                self.rate_limiter,
-                order_by=ORDER_BY_UPDATE_TIME_DESC,
+            jobs: List[VertexAiResourceNoun] = (
+                rate_limited_gapic_list(
+                    getattr(self.client, class_name),
+                    self._caller,
+                    kind=ResourceReads.TRAINING_JOBS,
+                )
+                if class_name == TrainingJobTypes.CUSTOM_JOB
+                else self._list_training_pipelines_once()[class_name]
             )
 
+            holds_backing_jobs = (
+                self.config.links_pipeline_backed_jobs
+                and class_name == TrainingJobTypes.CUSTOM_JOB
+            )
             max_jobs = self.config.max_training_jobs_per_type
             for job_count, job in enumerate(jobs, start=1):
                 if last_checkpoint_millis:
-                    job_update_millis = int(job.update_time.timestamp() * 1000)
+                    # Listed message, not the SDK's update_time property, which fetches.
+                    job_update_millis = int(
+                        job.gca_resource.update_time.timestamp() * 1000
+                    )
                     if job_update_millis <= last_checkpoint_millis:
                         logger.info(
                             f"Reached checkpoint timestamp for {class_name}, stopping early (processed {job_count - 1} new jobs)"
                         )
                         break
 
-                    self.state_handler.update_resource_timestamp(
-                        class_name, job_update_millis
-                    )
-
                 log_progress(job_count, max_jobs, class_name)
-                yield from self._get_training_job_mcps(job)
+                held_job = self._as_held_job(job) if holds_backing_jobs else None
+                if held_job is not None:
+                    # Its checkpoint time is recorded only if the join writes it.
+                    self._held_jobs.append(held_job)
+                else:
+                    if last_checkpoint_millis:
+                        self.state_handler.update_resource_timestamp(
+                            class_name, job_update_millis
+                        )
+                    yield from self._get_training_job_mcps(job)
 
                 if max_jobs is not None and job_count >= max_jobs:
                     logger.info(
@@ -185,19 +243,81 @@ class VertexAITrainingExtractor:
                     )
                     break
 
-    def _get_training_job_mcps(
-        self, job: VertexAiResourceNoun
+    @staticmethod
+    def _as_held_job(job: VertexAiResourceNoun) -> Optional[_HeldJob]:
+        """The job, if a pipeline task ran it: it carries the billing label, and its
+        display name is the backing-job name with that same billing id."""
+        billing_id = (getattr(job, "labels", None) or {}).get(PIPELINE_BILLING_LABEL)
+        name = PIPELINE_BACKING_JOB_NAME.match(job.display_name or "")
+        if name is None or name.group(1) != billing_id:
+            return None
+        return _HeldJob(job=job, billing_id=name.group(1), task_id=name.group(2))
+
+    def gen_backing_job_records(
+        self,
+        parents: Mapping[str, Mapping[str, str]],
+        *,
+        run_not_read: List[str],
+        task_not_found: List[str],
     ) -> Iterable[MetadataWorkUnit]:
+        """Write each held job under the task run that ran it, then forget the held jobs.
+
+        `parents` maps a pipeline run's billing id to its task ids and their task run URNs.
+        The display names of held jobs whose run is not in `parents` are added to
+        `run_not_read`, and of those whose task is not in their run to `task_not_found`.
+        """
+        held, self._held_jobs = self._held_jobs, []
+        # As in the listing loop, a checkpoint time is recorded only after a prior one.
+        has_checkpoint = bool(
+            self.state_handler.get_last_update_time(TrainingJobTypes.CUSTOM_JOB)
+        )
+        for held_job in held:
+            tasks = parents.get(held_job.billing_id)
+            if tasks is None:
+                self.report.report_backing_job_skipped_run_not_read()
+                run_not_read.append(held_job.job.gca_resource.display_name)
+                continue
+            task_run_urn = tasks.get(held_job.task_id)
+            if task_run_urn is None:
+                self.report.report_backing_job_skipped_task_not_found()
+                task_not_found.append(held_job.job.gca_resource.display_name)
+                continue
+            job = held_job.job
+            written = False
+            for workunit in self._get_training_job_mcps(job, task_run_urn=task_run_urn):
+                written = True
+                yield workunit
+            # A job kept as it was (a stop, an unreadable detail) writes nothing:
+            # it is not linked, and its checkpoint time must not move.
+            if not written:
+                continue
+            self.report.report_backing_job_linked()
+            if has_checkpoint:
+                self.state_handler.update_resource_timestamp(
+                    TrainingJobTypes.CUSTOM_JOB,
+                    int(job.gca_resource.update_time.timestamp() * 1000),
+                )
+
+    def _get_training_job_mcps(
+        self, job: VertexAiResourceNoun, task_run_urn: Optional[str] = None
+    ) -> Iterable[MetadataWorkUnit]:
+        """Write a training job; with `task_run_urn`, a job record under that task run."""
         job_config = (
             self._parse_automl_config(job) if self._is_automl_job(job) else None
         )
-        if self._stopped.any_transient(
-            self._get_scope(), self._job_call_kinds(job_config)
-        ):
+        call_kinds = self._job_call_kinds(job_config)
+        if task_run_urn is not None:
+            # A job record reads its state from the listing: no lookup call to stop.
+            call_kinds.remove(DetailCalls.TRAINING_JOB_LOOKUP)
+        if self._stopped.any_transient(self._get_scope(), call_kinds):
             self.report.report_item_kept_after_stop()
             self._keep_previous_job(job, job_config)
             return
-        lookup = self._look_up_job(job)
+        lookup = (
+            self._look_up_job(job)
+            if task_run_urn is None
+            else self._read_listed_job(job)
+        )
         if lookup.keep_previous:
             self._keep_previous_job(job, job_config)
             return
@@ -208,7 +328,7 @@ class VertexAITrainingExtractor:
         external_urns = self.uri_parser.extract_external_uris_from_job(job)
         job_meta.external_input_urns = external_urns.input_urns
         job_meta.external_output_urns = external_urns.output_urns
-        yield from self._gen_training_job_mcps(job_meta, lookup)
+        yield from self._gen_training_job_mcps(job_meta, lookup, task_run_urn)
         yield from self._get_input_dataset_mcps(job_meta)
         yield from self._gen_output_model_mcps(job_meta)
 
@@ -237,6 +357,7 @@ class VertexAITrainingExtractor:
         )
         if dataset_id:
             self._carry.keep_urn(self.urn_builder.make_dataset_urn(dataset_id))
+            self.model_usage_tracker.scope.kept_dataset_ids.add(dataset_id)
         self._track_listed_output_model(job, job_config, dataset_id)
 
     def _track_listed_output_model(
@@ -269,6 +390,11 @@ class VertexAITrainingExtractor:
                 model_urn, self.urn_builder.make_dataset_urn(dataset.name)
             )
         self.model_usage_tracker.skip_pending_lineage([model_urn])
+        # Skipped lineage never reaches the model step's keep of linked models.
+        self._carry.keep_urn(model_urn)
+        self._carry.keep_model_group(
+            self.urn_builder.make_ml_model_group_urn_for_id(model_id)
+        )
 
     def _gen_output_model_mcps(
         self, job_meta: TrainingJobMetadata
@@ -304,21 +430,53 @@ class VertexAITrainingExtractor:
         yield
 
     def _look_up_job(self, job: VertexAiResourceNoun) -> DetailResult[JobLookup]:
-        # The SDK refreshes the job from Google when its state or end time is read.
-        return self._read_detail(
-            DetailCalls.TRAINING_JOB_LOOKUP,
-            lambda: JobLookup(
-                result_type=get_job_result_status(job),
-                duration_millis=self._get_job_duration_millis(job),
+        def read() -> JobLookup:
+            result_type = get_job_result_status(job)
+            duration = self._get_job_duration_millis(job)
+            return JobLookup(
+                result_type=result_type,
+                # A duration means the job has a create time.
+                event_millis=(
+                    datetime_to_ts_millis(job.create_time)
+                    if duration is not None
+                    else None
+                ),
+                duration_millis=duration,
+            )
+
+        return self._read_detail(DetailCalls.TRAINING_JOB_LOOKUP, read, item=job.name)
+
+    @staticmethod
+    def _read_listed_job(job: VertexAiResourceNoun) -> DetailResult[JobLookup]:
+        # The listed resource holds the state and times; the SDK's `state` would
+        # call GetCustomJob for each job.
+        resource = job.gca_resource
+        event_millis: Optional[int] = None
+        duration_millis: Optional[int] = None
+        if resource.end_time and resource.start_time and resource.create_time:
+            event_millis = datetime_to_ts_millis(resource.create_time)
+            duration_millis = datetime_to_ts_millis(resource.end_time) - event_millis
+        elif resource.end_time:
+            # An attempt that ended without starting: its end, with no duration.
+            event_millis = datetime_to_ts_millis(resource.end_time)
+        return DetailResult(
+            value=JobLookup(
+                result_type=get_custom_job_result_type(resource.state),
+                event_millis=event_millis,
+                duration_millis=duration_millis,
             ),
-            item=job.name,
+            keep_previous=False,
         )
 
     def _get_job_duration_millis(self, job: VertexAiResourceNoun) -> Optional[int]:
         create_time = job.create_time
         duration = None
-        if isinstance(job, _TrainingJob) and job.create_time and job.end_time:
-            end_time = job.end_time
+        if (
+            isinstance(job, _TrainingJob)
+            and job.create_time
+            and job.gca_resource.end_time
+        ):
+            end_time = job.gca_resource.end_time
             duration = datetime_to_ts_millis(end_time) - datetime_to_ts_millis(
                 create_time
             )
@@ -384,12 +542,14 @@ class VertexAITrainingExtractor:
         self,
         job_meta: TrainingJobMetadata,
         lookup: DetailResult[JobLookup],
+        task_run_urn: Optional[str] = None,
     ) -> Iterable[MetadataWorkUnit]:
         job = job_meta.job
         job_id = self.name_formatter.format_job_name(entity_id=job.name)
         job_urn = builder.make_data_process_instance_urn(job_id)
 
         result_type = lookup.value.result_type if lookup.value else UNKNOWN_STATUS
+        event_millis = lookup.value.event_millis if lookup.value else None
         duration = lookup.value.duration_millis if lookup.value else None
 
         created_time = datetime_to_ts_millis(job.create_time) if job.create_time else 0
@@ -407,6 +567,12 @@ class VertexAITrainingExtractor:
         hyperparams = ml_metrics.hyperparams
         metrics = ml_metrics.metrics
 
+        custom_properties = TrainingJobCustomProperties(
+            job_type=job.__class__.__name__,
+        ).to_custom_properties()
+        if task_run_urn is not None:
+            custom_properties[JOB_PIPELINE_TASK_RUN] = task_run_urn
+
         yield MetadataChangeProposalWrapper(
             entityUrn=job_urn,
             aspect=DataProcessInstancePropertiesClass(
@@ -417,9 +583,7 @@ class VertexAITrainingExtractor:
                     or builder.UNKNOWN_USER,
                 ),
                 externalUrl=self.url_builder.make_job_url(job.name),
-                customProperties=TrainingJobCustomProperties(
-                    job_type=job.__class__.__name__,
-                ).to_custom_properties(),
+                customProperties=custom_properties,
             ),
         ).as_workunit()
 
@@ -437,7 +601,16 @@ class VertexAITrainingExtractor:
             entity_urn=job_urn,
             subtype=MLAssetSubTypes.VERTEX_TRAINING_JOB,
             resource_category=ResourceCategory.TRAINING_JOBS,
+            include_container=task_run_urn is None,
         )
+
+        if task_run_urn is not None:
+            yield MetadataChangeProposalWrapper(
+                entityUrn=job_urn,
+                aspect=DataProcessInstanceRelationshipsClass(
+                    upstreamInstances=[], parentInstance=task_run_urn
+                ),
+            ).as_workunit()
 
         if dataset_urn or external_input_edges:
             yield MetadataChangeProposalWrapper(
@@ -463,12 +636,12 @@ class VertexAITrainingExtractor:
                 ),
             ).as_workunit()
 
-        if is_status_for_run_event_class(result_type) and duration:
+        if is_status_for_run_event_class(result_type) and event_millis is not None:
             yield MetadataChangeProposalWrapper(
                 entityUrn=job_urn,
                 aspect=DataProcessInstanceRunEventClass(
                     status=DataProcessRunStatusClass.COMPLETE,
-                    timestampMillis=created_time,
+                    timestampMillis=event_millis,
                     result=DataProcessInstanceRunResultClass(
                         type=result_type,
                         nativeResultType=self.platform,
@@ -478,12 +651,11 @@ class VertexAITrainingExtractor:
             ).as_workunit()
 
     def _list_datasets(self) -> Dict[str, VertexAiResourceNoun]:
-        datasets: Dict[str, VertexAiResourceNoun] = {}
-        for dtype in DatasetTypes.all():
-            dataset_class = getattr(self.client.datasets, dtype)
-            for ds in rate_limited_gapic_list(dataset_class, self.rate_limiter):
-                datasets[ds.name] = ds
-        return datasets
+        classes = [getattr(self.client.datasets, dtype) for dtype in DatasetTypes.all()]
+        listed = list_messages(
+            classes[0], self._caller, kind=DetailCalls.TRAINING_DATASETS
+        )
+        return {ds.name: ds for cls in classes for ds in build_listed(cls, listed)}
 
     def _ensure_datasets_cached(self) -> None:
         """Fetch and cache all datasets from Vertex AI, once per region."""
@@ -517,6 +689,11 @@ class VertexAITrainingExtractor:
 
         if ds:
             dataset_urn = self.urn_builder.make_dataset_urn(ds.name)
+            # A task artifact may name the project by its number, which the model
+            # step learns only when it lists a model.
+            self.model_usage_tracker.learn_project_number(
+                project_number_from_resource_name(ds.resource_name)
+            )
 
             dataset_props = DatasetPropertiesClass(
                 name=ds.display_name,
@@ -538,6 +715,9 @@ class VertexAITrainingExtractor:
                 entityUrn=dataset_urn,
                 aspect=dataset_props,
             ).as_workunit()
+            # Marked once its properties are built, so a task run links only to a
+            # dataset this run writes.
+            self.model_usage_tracker.scope.written_dataset_ids.add(ds.name)
 
             yield from self._yield_common_aspects(
                 entity_urn=dataset_urn,
@@ -548,11 +728,11 @@ class VertexAITrainingExtractor:
     def _search_model_version(
         self, model: Model, model_version_str: str
     ) -> Optional[VersionInfo]:
-        with self.rate_limiter:
-            versions = model.versioning_registry.list_versions()
-        for version in versions:
-            if version.version_id == model_version_str:
-                return version
+        for listed in list_labelled_model_versions(
+            model, self._caller, kind=DetailCalls.AUTOML_OUTPUT_MODEL
+        ):
+            if listed.version.version_id == model_version_str:
+                return listed.version
         return None
 
     def _is_automl_job(self, job: VertexAiResourceNoun) -> bool:
@@ -570,7 +750,7 @@ class VertexAITrainingExtractor:
             scope = self._get_scope()
             self.report.warning(
                 title="AutoML job config could not be parsed",
-                message="The job config could not be parsed, so its input dataset and output model links are not read. The job is written without them, or kept as it was when it cannot be written without them.",
+                message="The job config could not be parsed, so its input dataset and output model links are not read. The job is written without them, or kept as it was when it cannot be written without them. The Vertex AI datasets still listed in the job's region are kept for this run.",
                 context=scope_context(replace(scope, item=job.name), e),
                 exc=e,
             )
@@ -579,13 +759,28 @@ class VertexAITrainingExtractor:
                 ErrorKind.ITEM_LASTING,
                 e,
             )
+            # Which dataset the job names is unknown, but it is in the job's region,
+            # so none that the region still lists may be removed as stale.
+            self._ensure_datasets_cached()
+            for dataset_id in self.datasets or {}:
+                self._carry.keep_urn(self.urn_builder.make_dataset_urn(dataset_id))
             return None
 
     def _look_up_output_model(
         self, job: VertexAiResourceNoun, model_name: str, model_version_str: str
     ) -> DetailResult[Optional[OutputModel]]:
         def read() -> Optional[OutputModel]:
-            model = Model(model_name=model_name)
+            # Not Model(model_name=...), whose constructor fetches (see call_vertex).
+            resource = Model._empty_constructor(resource_name=model_name)
+            gapic_model = call_vertex(
+                resource.api_client.get_model,
+                self._caller,
+                kind=DetailCalls.AUTOML_OUTPUT_MODEL,
+                name=model_name,
+            )
+            model: Model = Model._construct_sdk_resource_from_gapic(
+                gapic_model, credentials=resource.credentials
+            )
             model_version = self._search_model_version(model, model_version_str)
             if model and model_version:
                 return OutputModel(model=model, version=model_version)

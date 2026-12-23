@@ -10,6 +10,7 @@ import com.datahub.authentication.invite.InviteTokenService;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.exception.AuthorizationException;
 import com.linkedin.datahub.graphql.generated.CreateInviteTokenInput;
+import com.linkedin.datahub.graphql.generated.InviteToken;
 import graphql.schema.DataFetchingEnvironment;
 import io.datahubproject.metadata.context.OperationContext;
 import org.testng.annotations.BeforeMethod;
@@ -18,6 +19,7 @@ import org.testng.annotations.Test;
 public class CreateInviteTokenResolverTest {
   private static final String ROLE_URN_STRING = "urn:li:dataHubRole:Admin";
   private static final String INVITE_TOKEN_STRING = "inviteToken";
+  private static final long EXPIRES_AT = 1_700_000_000_000L;
   private InviteTokenService _inviteTokenService;
   private CreateInviteTokenResolver _resolver;
   private DataFetchingEnvironment _dataFetchingEnvironment;
@@ -45,15 +47,16 @@ public class CreateInviteTokenResolverTest {
     QueryContext mockContext = getMockAllowContext();
     when(_dataFetchingEnvironment.getContext()).thenReturn(mockContext);
     when(mockContext.getAuthentication()).thenReturn(_authentication);
-    when(_inviteTokenService.getInviteToken(any(OperationContext.class), any(), eq(true)))
-        .thenReturn(INVITE_TOKEN_STRING);
+    when(_inviteTokenService.issueInviteToken(any(OperationContext.class), any(), eq(true)))
+        .thenReturn(new InviteTokenService.IssuedInviteToken(INVITE_TOKEN_STRING, EXPIRES_AT));
 
     CreateInviteTokenInput input = new CreateInviteTokenInput();
     input.setRoleUrn(ROLE_URN_STRING);
     when(_dataFetchingEnvironment.getArgument(eq("input"))).thenReturn(input);
 
-    assertEquals(
-        _resolver.get(_dataFetchingEnvironment).join().getInviteToken(), INVITE_TOKEN_STRING);
+    final InviteToken result = _resolver.get(_dataFetchingEnvironment).join();
+    assertEquals(result.getInviteToken(), INVITE_TOKEN_STRING);
+    assertEquals(result.getExpiresAt(), Long.valueOf(EXPIRES_AT));
   }
 
   @Test
@@ -61,7 +64,7 @@ public class CreateInviteTokenResolverTest {
     QueryContext mockContext = getMockAllowContext();
     when(_dataFetchingEnvironment.getContext()).thenReturn(mockContext);
     when(mockContext.getAuthentication()).thenReturn(_authentication);
-    when(_inviteTokenService.getInviteToken(any(OperationContext.class), any(), eq(true)))
+    when(_inviteTokenService.issueInviteToken(any(OperationContext.class), any(), eq(true)))
         .thenThrow(new InviteTokenAuthorizationException("denied"));
 
     CreateInviteTokenInput input = new CreateInviteTokenInput();

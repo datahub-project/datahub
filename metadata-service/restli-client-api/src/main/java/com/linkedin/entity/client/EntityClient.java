@@ -508,8 +508,8 @@ public interface EntityClient {
    * has no graph scroll: it deletes the entity before returning and throws that failure here, and
    * the cleanup it returns only removes references. An implementation that counts incoming graph
    * edges removes them, then deletes the entity, before returning. When the count is over its limit
-   * it refuses the delete with an {@link IllegalArgumentException} and removes nothing; a limit of
-   * 0 turns the graph cleanup off and hard-deletes the entity only. {@link
+   * it either hard-deletes the entity without the graph references, or, when configured to refuse,
+   * throws an {@link IllegalArgumentException} and removes nothing. {@link
    * ReferencesCleanup#choice()} reports which path ran and is known when this returns. A failure of
    * the count, the graph pages or the entity delete is thrown here and leaves the entity in place.
    * {@link ReferencesCleanup#run()} only removes the references that are not graph edges.
@@ -541,9 +541,9 @@ public interface EntityClient {
        */
       REFERENCES_THEN_ENTITY,
       /**
-       * Graph reference cleanup is turned off (limit 0): only the entity was hard-deleted, and its
-       * referrers were left. {@link #run()} still cleans the references that are not graph edges. A
-       * delete over a limit above 0 is refused instead.
+       * More graph references pointed at the entity than the limit allows and the deployment skips
+       * them: only the entity was hard-deleted, and its referrers were left. {@link #run()} still
+       * cleans the references that are not graph edges. A deployment that refuses instead throws.
        */
       ENTITY_ONLY,
       /** The delete was handed to another process, which also cleans the references. */
@@ -732,6 +732,34 @@ public interface EntityClient {
       @Nonnull final Collection<MetadataChangeProposal> metadataChangeProposals,
       final boolean async)
       throws RemoteInvocationException;
+
+  /**
+   * Ingests a list of proposals synchronously and returns the aspects this call persisted, so the
+   * caller does not have to read them back.
+   *
+   * <p>The result holds only aspects that were committed by this call, as stored (after mutators).
+   * It is not a view of the entity: an aspect the caller wrote can be absent from it, for example
+   * when a validator filtered it out, and an unwritten aspect is never present. A proposal that
+   * left the stored aspect unchanged is not reported; a semantic no-op is reported with the stored
+   * value. Callers must read back whatever they need that is missing.
+   *
+   * <p>The default writes the proposals with {@link #batchIngestProposals} and reports nothing,
+   * which is what a client that cannot report persisted aspects does. It keeps existing
+   * implementations source and binary compatible; {@code JavaEntityClient} and {@code
+   * RestliEntityClient} override it.
+   *
+   * @param opContext operation context
+   * @param metadataChangeProposals list of proposals
+   * @return the persisted aspects by urn
+   */
+  @Nonnull
+  default Map<Urn, EntityResponse> batchIngestProposalsReturningWritten(
+      @Nonnull OperationContext opContext,
+      @Nonnull final Collection<MetadataChangeProposal> metadataChangeProposals)
+      throws RemoteInvocationException {
+    batchIngestProposals(opContext, metadataChangeProposals, false);
+    return Map.of();
+  }
 
   @Deprecated
   <T extends RecordTemplate> Optional<T> getVersionedAspect(

@@ -24,11 +24,11 @@ from datetime import datetime
 
 from ._shared import read_token_passthrough
 from .base import Phase, PhaseResult
-from .upgrade_blocking import _start_deadline_watchdog
-from ..constants import REPO_ROOT, ZDU_NEW_REVISION
+from .upgrade_blocking import _start_deadline_watchdog, launch_blocking_upgrade
+from ..constants import REPO_ROOT
 from ..context import TestContext, UpgradeBlockingReRunResult
 from ..docker_compose import DockerComposeClient
-from ..host_mounts import worktree_mount_env
+from ..host_mounts import upgrade_compose_env, worktree_mount_env
 from ..log_monitor import Phase1State, _parse_phase1_line
 from ..mysql_client import MySQLClient
 
@@ -207,21 +207,9 @@ class UpgradeBlockingReRunPhase(Phase):
                 "[upgrade-rerun] pinning host mounts to NEW worktree: %s",
                 sorted(mount_env.keys()),
             )
-        compose_env = {
-            "DATAHUB_UPDATE_VERSION": self._new_image_tag,
-            "DATAHUB_VERSION": self._new_image_tag,
-            **(mount_env or {}),
-            **token_env,
-        }
-        env_overrides = {
-            **token_env,
-            "ELASTICSEARCH_BUILD_INDICES_INCREMENTAL_REINDEX_ENABLED": "true",
-            "DATAHUB_REVISION": ZDU_NEW_REVISION,
-            "ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX": "true",
-        }
-        return self._docker.run_upgrade_job(
-            env_overrides=env_overrides,
-            service=self._upgrade_service,
-            extra_args=["-u", "SystemUpdateBlocking"],
-            compose_env=compose_env,
+        return launch_blocking_upgrade(
+            self._docker,
+            self._upgrade_service,
+            token_env,
+            upgrade_compose_env(self._new_image_tag, mount_env, token_env),
         )

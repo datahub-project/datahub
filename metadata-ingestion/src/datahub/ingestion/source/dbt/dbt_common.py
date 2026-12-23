@@ -1,3 +1,4 @@
+import dataclasses
 import hashlib
 import logging
 import re
@@ -19,6 +20,7 @@ from typing import (
     Literal,
     Mapping,
     Optional,
+    Pattern,
     Sequence,
     Set,
     Tuple,
@@ -65,14 +67,15 @@ from datahub.ingestion.api.decorators import (
 )
 from datahub.ingestion.api.incremental_lineage_helper import (
     IncrementalLineageConfigMixin,
-    convert_upstream_lineage_to_patch,
+    upstream_lineage_patch_builder,
 )
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.graph.openapi import RelationshipDirection
 from datahub.ingestion.source.common.semantic_model_gate import (
-    resolve_emit_semantic_model_entities,
+    SemanticModelEmissionReport,
+    resolve_and_report_emission,
 )
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.ingestion.source.dbt.dbt_tests import (
@@ -172,11 +175,13 @@ from datahub.metadata.schema_classes import (
     TagAssociationClass,
     UpstreamLineageClass,
     ViewPropertiesClass,
+    _Aspect,
 )
-from datahub.metadata.urns import DashboardUrn, DatasetUrn, QueryUrn
+from datahub.metadata.urns import DashboardUrn, DatasetUrn, QueryUrn, TagUrn
 from datahub.specific.dataset import DatasetPatchBuilder
 from datahub.sql_parsing._models import _TableName
 from datahub.sql_parsing.schema_resolver import SchemaInfo, SchemaResolver
+from datahub.sql_parsing.schema_resolver_provider import make_schema_resolver
 from datahub.sql_parsing.sqlglot_lineage import (
     SqlParsingDebugInfo,
     SqlParsingResult,
@@ -403,7 +408,7 @@ def _add_cll_entry(
 
 
 @dataclass
-class DBTSourceReport(StaleEntityRemovalSourceReport):
+class DBTSourceReport(StaleEntityRemovalSourceReport, SemanticModelEmissionReport):
     sql_parser_skipped_missing_code: LossyList[str] = field(default_factory=LossyList)
     sql_parser_skipped_non_sql_model: LossyList[str] = field(default_factory=LossyList)
     sql_parser_parse_failures: int = 0
@@ -428,6 +433,9 @@ class DBTSourceReport(StaleEntityRemovalSourceReport):
     # Non-passing dbt test results skipped because a newer result for the same
     # test was present (only_emit_latest_test_result).
     num_superseded_test_failures_not_emitted: int = 0
+    # dbt Cloud test results not emitted because the Discovery API returned
+    # neither executeStartedAt nor runGeneratedAt for the test.
+    num_test_results_missing_execution_time: int = 0
 
     # Details on where column info comes from.
     nodes_with_catalog_columns: int = 0
@@ -440,6 +448,18 @@ class DBTSourceReport(StaleEntityRemovalSourceReport):
     total_jobs_processed: int = 0
     total_jobs_processed_skipped: int = 0
     processed_jobs_list: List[int] = field(default_factory=list)
+
+    # dbt Cloud auto-discovery: reconciling the copies of a node that several
+    # jobs returned (auto_discovery.node_merge_strategy = latest_build).
+    auto_discovery_node_copies_seen: int = 0
+    auto_discovery_nodes_merged: int = 0
+    auto_discovery_padding_rows_dropped: int = 0
+    auto_discovery_nodes_not_built_by_any_job: int = 0
+    auto_discovery_nodes_not_built_by_any_job_list: LossyList[str] = field(
+        default_factory=LossyList
+    )
+    auto_discovery_test_results_merged: int = 0
+    auto_discovery_exposures_deduplicated: int = 0
 
     sql_parser_parse_failures_list: LossyList[str] = field(default_factory=LossyList)
     sql_parser_detach_ctes_failures_list: LossyList[str] = field(
@@ -482,7 +502,12 @@ class DBTSourceReport(StaleEntityRemovalSourceReport):
     num_metrics_from_measures: int = 0
     num_metrics_from_manifest: int = 0
     num_metrics_without_upstreams: int = 0
-    # Built but not emitted, because the SDK could not represent the entity.
+    # Measures a metric declares that resolve to no annotated measure column,
+    # so the metric carries no column-level lineage for them.
+    num_metric_upstream_fields_unresolved: int = 0
+    # Built but not emitted: the SDK could not represent the entity, or a
+    # top-level metric's tags, owners or meta_mapping aspects could not be
+    # built or merged with the server's.
     # num_metrics_from_measures + num_metrics_from_manifest ==
     #   num_metrics_emitted + num_metrics_dropped.
     num_metrics_dropped: int = 0
@@ -491,10 +516,6 @@ class DBTSourceReport(StaleEntityRemovalSourceReport):
     semantic_model_relationships_unresolved: LossyList[str] = field(
         default_factory=LossyList
     )
-    semantic_model_emission_effective: Optional[bool] = None
-    semantic_model_emission_reason: Optional[str] = None
-    semantic_model_emission_is_saas: Optional[bool] = None
-    semantic_model_emission_metrics_enabled: Optional[bool] = None
 
     # Target-platform sibling browse path / display name statistics
     num_target_platform_aspect_prefetch_batches: int = 0
@@ -721,13 +742,11 @@ class DBTCommonConfig(
     emit_semantic_model_entities: Optional[bool] = Field(
         default=None,
         description="Tri-state control for describing dbt semantic models with "
-        "first-class `semanticModel` and `metric` entities: one `semanticModel` "
-        "per dbt project holding the join relationships, per-field semantic "
+        "first-class `semanticModel` and `metric` entities, per-field semantic "
         "annotations on each semantic model's existing dbt dataset, and one "
         "`metric` per `create_metric` measure and per top-level `metrics:` "
-        "definition (dbt Core only - the dbt Cloud Discovery API does not "
-        "expose the `metrics:` block). Purely additive: the dataset urns and "
-        "every aspect the connector already emits for them are unchanged. "
+        "definition. Purely additive: the dataset urns and every aspect the "
+        "connector already emits for them are unchanged. "
         "`None` (default): follow the server - enabled on DataHub Cloud new "
         "enough to register these entity types, unless the Metrics feature is "
         "explicitly disabled; off on OSS/self-hosted, older Cloud, and "
@@ -783,7 +802,9 @@ class DBTCommonConfig(
     )
     prefer_sql_parser_lineage: bool = Field(
         default=False,
-        description="Normally we use dbt's metadata to generate table lineage. When enabled, we prefer results from the SQL parser when generating lineage instead. "
+        description="Normally we use dbt's metadata to generate table lineage. When enabled, the SQL parser's table and column lineage replaces dbt's lineage for each model it parses. "
+        "If the parser reports a table-level error, dbt's table lineage is used instead and no column lineage is emitted for that model. "
+        "Models without a usable parser result (for example when `include_column_lineage` is disabled, compiled code is missing, or the model depends on ephemeral models) keep dbt's lineage. "
         "This can be useful when dbt models reference tables directly, instead of using the ref() macro. "
         "This requires that `skip_sources_in_lineage` is enabled.",
     )
@@ -809,7 +830,14 @@ class DBTCommonConfig(
     )
     node_name_pattern: AllowDenyPattern = Field(
         default=AllowDenyPattern.allow_all(),
-        description="regex patterns for dbt model names to filter in ingestion.",
+        description="Regex patterns for the dbt nodes to ingest, matched against "
+        "the dbt unique id, such as `model.my_project.my_model`. Also matches "
+        "semantic models (`semantic_model.<package>.<name>`), metrics "
+        "(`metric.<package>.<name>`) and exposures (`exposure.<package>.<name>`). "
+        "Filtering a node never removes what depends on it, and their lineage "
+        "still points at the filtered node. The exception: metrics belong to the "
+        "project's semantic model, so none is emitted when every semantic model "
+        "is filtered.",
     )
     materialized_node_pattern: MaterializedNodePatternConfig = Field(
         default=MaterializedNodePatternConfig(),
@@ -839,7 +867,7 @@ class DBTCommonConfig(
     write_semantics: str = Field(
         # TODO: Replace with the WriteSemantics enum.
         default="PATCH",
-        description='Whether the new tags, terms and owners to be added will override the existing ones added only by this source or not. Value for this config can be "PATCH" or "OVERRIDE"',
+        description='Whether the new tags, terms and owners to be added will override the existing ones added only by this source or not. Applies to dbt nodes and to dbt metrics. Value for this config can be "PATCH" or "OVERRIDE"',
     )
     strip_user_ids_from_email: bool = Field(
         default=False,
@@ -857,7 +885,7 @@ class DBTCommonConfig(
     )
     owner_extraction_pattern: Optional[str] = Field(
         default=None,
-        description='Regex string to extract owner from the dbt node using the `(?P<name>...) syntax` of the [match object](https://docs.python.org/3/library/re.html#match-objects), where the group name must be `owner`. Examples: (1)`r"(?P<owner>(.*)): (\\w+) (\\w+)"` will extract `jdoe` as the owner from `"jdoe: John Doe"` (2) `r"@(?P<owner>(.*))"` will extract `alice` as the owner from `"@alice"`.',
+        description='Regex string to extract owner from the meta.owner of a dbt node or metric using the `(?P<name>...) syntax` of the [match object](https://docs.python.org/3/library/re.html#match-objects), where the group name must be `owner`. Examples: (1)`r"(?P<owner>(.*)): (\\w+) (\\w+)"` will extract `jdoe` as the owner from `"jdoe: John Doe"` (2) `r"@(?P<owner>(.*))"` will extract `alice` as the owner from `"@alice"`.',
     )
 
     include_env_in_assertion_guid: bool = Field(
@@ -900,7 +928,7 @@ class DBTCommonConfig(
     )
     include_column_lineage: bool = Field(
         default=True,
-        description="When enabled, column-level lineage will be extracted from the dbt node definition. Requires `infer_dbt_schemas` to be enabled. "
+        description="When enabled, column-level lineage will be extracted from the dbt node definition, and semantic-layer metrics get column lineage to the measures they aggregate. Requires `infer_dbt_schemas` to be enabled. "
         "If you run into issues where the column name casing does not match up with properly, providing a datahub_api or using the rest sink will improve accuracy.",
     )
     # override default value to True.
@@ -2116,7 +2144,8 @@ class DBTNode:
         bool  # indicates if the node was missing from the catalog.json
     )
 
-    owner: Optional[str]
+    # meta.owner, which dbt lets be a list.
+    owner: Optional[Union[str, List[str]]]
 
     # Populated only for node_type == "semantic_model". The flattened `columns`
     # below are derived from it; this keeps the structure (entity kinds,
@@ -2374,6 +2403,35 @@ METRIC_TYPES_WITH_METRIC_INPUTS = frozenset(
 )
 
 
+def parse_dbt_metric_filter(value: Any) -> Optional[str]:
+    """Flatten a dbt metric filter into a single SQL predicate.
+
+    dbt >= 1.7 emits ``{"where_filters": [{"where_sql_template": "..."}]}``;
+    dbt 1.6 emitted a bare string. dbt Cloud's Discovery API returns the same
+    object shape.
+    """
+    if isinstance(value, str):
+        return value or None
+    if isinstance(value, dict):
+        where_filters = value.get("where_filters")
+        if isinstance(where_filters, list):
+            templates = [
+                where_filter["where_sql_template"]
+                for where_filter in where_filters
+                if isinstance(where_filter, dict)
+                and isinstance(where_filter.get("where_sql_template"), str)
+            ]
+            if len(templates) > 1:
+                # AND binds tighter than OR, so joining `a OR b` to `c OR d`
+                # bare gives `a OR (b AND c) OR d` - a different predicate
+                # than dbt's, which applies each where_filter in turn. A lone
+                # template needs no grouping, since nothing is joined to it.
+                return " AND ".join(f"({template})" for template in templates)
+            if templates:
+                return templates[0]
+    return None
+
+
 @dataclass(frozen=True)
 class DBTMetricInput:
     """A measure or metric reference inside a dbt metric's `type_params`.
@@ -2423,6 +2481,14 @@ class DBTMetric:
     grain_to_date: Optional[str] = None
     tags: List[str] = field(default_factory=list)
     depends_on: List[str] = field(default_factory=list)
+    # config.meta, falling back to the top-level meta; input to meta_mapping.
+    meta: Dict[str, Any] = field(default_factory=dict)
+    # meta.owner, as dbt nodes read it; used when no add_owner rule matches.
+    owner: Optional[Union[str, List[str]]] = None
+    # meta.owner was set but was neither a string nor a list of strings, so it
+    # was dropped. The emitter reports it only when owner extraction is on and
+    # no add_owner rule matched, the case where meta.owner would be used.
+    owner_unusable: bool = False
 
     @property
     def display_name(self) -> str:
@@ -2442,6 +2508,345 @@ class DBTMetricsParse:
     # reported at parse time so the caller can report them only on a run that
     # would have emitted them.
     unreadable: List[Tuple[str, Exception]] = field(default_factory=list)
+    # Metrics node_name_pattern filtered out, as casefolded name -> declared
+    # name: a metric built on one keeps its edge to it, and a create_metric
+    # measure must not emit it again.
+    filtered_names: Dict[str, str] = field(default_factory=dict)
+
+
+def _metric_input(value: Any) -> Optional[DBTMetricInput]:
+    """Coerce a dbt measure/metric reference into a DBTMetricInput.
+
+    dbt >= 1.7 emits ``{"name": ..., "alias": ...}``; dbt 1.6 sometimes emits a
+    bare string. Anything else (including a null) yields None.
+    """
+    if isinstance(value, str):
+        return DBTMetricInput(name=value) if value else None
+    if isinstance(value, dict):
+        name = value.get("name")
+        if isinstance(name, str) and name:
+            return DBTMetricInput(
+                name=name, filter=parse_dbt_metric_filter(value.get("filter"))
+            )
+    return None
+
+
+def _metric_inputs(values: Any) -> List[DBTMetricInput]:
+    if not isinstance(values, list):
+        return []
+    return [parsed for parsed in (_metric_input(value) for value in values) if parsed]
+
+
+def _dedupe_metric_inputs(inputs: List[DBTMetricInput]) -> List[DBTMetricInput]:
+    seen: Set[str] = set()
+    deduped: List[DBTMetricInput] = []
+    for item in inputs:
+        if item.name in seen:
+            continue
+        seen.add(item.name)
+        deduped.append(item)
+    return deduped
+
+
+def _metric_window(value: Any) -> Optional[str]:
+    """Flatten a cumulative metric's window into `"<count> <granularity>"`.
+
+    dbt >= 1.7 emits ``{"count": 7, "granularity": "day"}``; earlier versions
+    emitted a bare string.
+    """
+    if isinstance(value, str):
+        return value or None
+    if isinstance(value, dict):
+        count = value.get("count")
+        granularity = value.get("granularity")
+        if isinstance(count, int) and isinstance(granularity, str):
+            return f"{count} {granularity}"
+    return None
+
+
+def _optional_str_value(value: Any) -> Optional[str]:
+    """Keep a non-string manifest value out of the typed model."""
+    return value if isinstance(value, str) else None
+
+
+def _parse_metric(key: str, metric_node: Dict[str, Any], tag_prefix: str) -> DBTMetric:
+    type_params = metric_node.get("type_params")
+    if type_params is None:
+        type_params = {}
+    elif not isinstance(type_params, dict):
+        # Not a parse crash, so the per-entry guard would never engage - and
+        # everything a metric is computed from lives in here, so the metric
+        # would be published with neither an expression nor an upstream. Raised
+        # so it is dropped and reported like any other unreadable entry.
+        raise ValueError(
+            f"type_params is {type(type_params).__name__}, expected an object"
+        )
+
+    # Rendered into a subTypes aspect, so a non-string would fail at
+    # serialization; fall back to the same default as an absent type.
+    metric_type = _optional_str_value(metric_node.get("type")) or METRIC_TYPE_SIMPLE
+
+    measures = _metric_inputs(type_params.get("input_measures"))
+    single_measure = _metric_input(type_params.get("measure"))
+    if single_measure:
+        measures.append(single_measure)
+
+    input_metrics = _metric_inputs(type_params.get("metrics"))
+    # A ratio's numerator/denominator name metrics in modern dbt but named
+    # measures in early 1.6. Collect both; the emitter resolves against the
+    # known metric names first and falls back to measures.
+    numerator = _metric_input(type_params.get("numerator"))
+    denominator = _metric_input(type_params.get("denominator"))
+    for ratio_input in (numerator, denominator):
+        if ratio_input:
+            input_metrics.append(ratio_input)
+
+    # dbt 1.9 moved conversion/cumulative inputs into their own blocks.
+    for nested_key, measure_keys in (
+        ("conversion_type_params", ("base_measure", "conversion_measure")),
+        ("cumulative_type_params", ("measure",)),
+    ):
+        nested = type_params.get(nested_key)
+        if not isinstance(nested, dict):
+            continue
+        for measure_key in measure_keys:
+            nested_measure = _metric_input(nested.get(measure_key))
+            if nested_measure:
+                measures.append(nested_measure)
+
+    depends_on = metric_node.get("depends_on")
+    depends_on_nodes = (
+        depends_on.get("nodes", []) if isinstance(depends_on, dict) else []
+    )
+
+    tags = [tag_prefix + tag for tag in metric_node.get("tags") or []]
+
+    config = metric_node.get("config")
+    config_meta = config.get("meta") if isinstance(config, dict) else None
+    config_meta = config_meta if isinstance(config_meta, dict) else {}
+    top_level_meta = metric_node.get("meta")
+    top_level_meta = top_level_meta if isinstance(top_level_meta, dict) else {}
+    # The two lookups go in opposite directions on purpose. meta follows
+    # semantic models (dbt >= 1.10 nests it under config); owner follows dbt
+    # nodes (dbt_core reads the top-level meta first).
+    meta = config_meta or top_level_meta
+    raw_owner = top_level_meta.get("owner")
+    if raw_owner is None:
+        raw_owner = config_meta.get("owner")
+    owner = _metric_owner(raw_owner)
+
+    # dbt 1.9 moved these into their own block; earlier versions put them
+    # directly on type_params.
+    cumulative = type_params.get("cumulative_type_params")
+    cumulative = cumulative if isinstance(cumulative, dict) else {}
+
+    return DBTMetric(
+        # Coerced like expr and grain_to_date below: a manifest can hold
+        # anything, `name` becomes a urn id and `label` becomes metricInfo.name,
+        # and a non-string reaching either fails at serialization in the sink,
+        # outside every guard this source has. A non-string name is dropped to
+        # "" and skipped by the emitter, like an absent one.
+        name=_optional_str_value(metric_node.get("name")) or "",
+        unique_id=key,
+        label=_optional_str_value(metric_node.get("label")),
+        description=_optional_str_value(metric_node.get("description")),
+        type=metric_type,
+        measures=_dedupe_metric_inputs(measures),
+        input_metrics=_dedupe_metric_inputs(input_metrics),
+        numerator=numerator,
+        denominator=denominator,
+        # Coerced: the emitter calls .strip() on it, and a manifest can hold
+        # anything. Same guard as a measure's `agg`.
+        expr=_optional_str_value(type_params.get("expr")),
+        filter=parse_dbt_metric_filter(metric_node.get("filter")),
+        window=_metric_window(type_params.get("window") or cumulative.get("window")),
+        grain_to_date=_optional_str_value(
+            type_params.get("grain_to_date") or cumulative.get("grain_to_date")
+        ),
+        tags=tags,
+        depends_on=depends_on_nodes,
+        meta=meta,
+        owner=owner,
+        # An empty owner is treated as absent, as dbt nodes treat it.
+        owner_unusable=raw_owner not in (None, "", []) and owner is None,
+    )
+
+
+def _metric_owner(value: Any) -> Optional[Union[str, List[str]]]:
+    """A metric's meta.owner, if it has a shape the owner path can use.
+
+    Anything else (a mapping, a number, a list holding one) would fail when
+    turned into a user urn, which would skip the whole metric.
+    """
+    if isinstance(value, str) and value:
+        return value
+    if isinstance(value, list) and value and all(isinstance(v, str) for v in value):
+        return value
+    return None
+
+
+def extract_dbt_metrics(
+    manifest_metrics: Dict[str, Dict[str, Any]], tag_prefix: str
+) -> DBTMetricsParse:
+    """Extract dbt metrics from the manifest.json metrics section (dbt 1.6+).
+
+    Unreadable entries are returned rather than reported here: metrics are
+    parsed on every run but only used when semanticModel/metric emission is
+    on, and a warning about skipping a metric that was never going to be
+    emitted is noise for everyone else. The caller reports them at the point
+    of use.
+    """
+    metrics: List[DBTMetric] = []
+    unreadable: List[Tuple[str, Exception]] = []
+    for key, metric_node in manifest_metrics.items():
+        # Per entry: one unreadable metric must not cost the project every
+        # other one.
+        try:
+            parsed = _parse_metric(key, metric_node, tag_prefix)
+        except Exception as e:
+            # Logged unconditionally, so a dropped metric is never invisible
+            # even on a run that does not reach the report.
+            logger.warning(f"Could not read dbt metric {key}: {e}", exc_info=True)
+            unreadable.append((key, e))
+            continue
+        metrics.append(parsed)
+    return DBTMetricsParse(metrics=metrics, unreadable=unreadable)
+
+
+def make_meta_action_processor(config: "DBTCommonConfig") -> OperationProcessor:
+    """The meta_mapping processor shared by dbt nodes, tests and metrics."""
+    return OperationProcessor(
+        config.meta_mapping,
+        config.tag_prefix,
+        "SOURCE_CONTROL",
+        config.strip_user_ids_from_email,
+        match_nested_props=True,
+    )
+
+
+def compile_owner_extraction_pattern(
+    config: "DBTCommonConfig",
+) -> Optional[Pattern[str]]:
+    if not config.owner_extraction_pattern:
+        return None
+    return re.compile(config.owner_extraction_pattern)
+
+
+def build_meta_mapped_aspects(
+    meta_aspects: Dict[str, Any],
+    *,
+    owner: Optional[Union[str, List[str]]],
+    tags: List[str],
+    config: "DBTCommonConfig",
+    compiled_owner_extraction_pattern: Optional[Pattern[str]],
+) -> List[_Aspect]:
+    """Owners, tags and meta_mapping aspects of a dbt node or metric.
+
+    `meta_aspects` is what the meta_mapping processor returned for its meta;
+    `owner` and `tags` are its meta.owner and dbt tags.
+    """
+    meta_owner_aspect = meta_aspects.get(Constants.ADD_OWNER_OPERATION)
+    assert meta_owner_aspect is None or isinstance(meta_owner_aspect, OwnershipClass)
+    meta_tag_aspect = meta_aspects.get(Constants.ADD_TAG_OPERATION)
+    assert meta_tag_aspect is None or isinstance(meta_tag_aspect, GlobalTagsClass)
+
+    aspects: List[_Aspect] = []
+    if config.enable_owner_extraction:
+        owners = aggregate_owners(
+            owner,
+            meta_owner_aspect,
+            config=config,
+            compiled_owner_extraction_pattern=compiled_owner_extraction_pattern,
+        )
+        if owners:
+            aspects.append(OwnershipClass(owners=owners))
+    tag_names = _aggregate_tag_names(
+        tags, meta_tag_aspect, enable_meta_mapping=config.enable_meta_mapping
+    )
+    if tag_names:
+        aspects.append(mce_builder.make_global_tag_aspect_with_tag_list(tag_names))
+    aspects.extend(
+        _meta_mapped_passthrough_aspects(
+            meta_aspects, enable_meta_mapping=config.enable_meta_mapping
+        )
+    )
+    return aspects
+
+
+def _meta_mapped_passthrough_aspects(
+    meta_aspects: Dict[str, Any], *, enable_meta_mapping: bool
+) -> List[_Aspect]:
+    """The meta_mapping aspects emitted as built.
+
+    The enable_meta_mapping guard is kept even though callers only fill
+    `meta_aspects` when it is on: it is the last line against a mapped aspect
+    leaking out when mapping is off. Domains have never been gated by it.
+    """
+    aspects: List[_Aspect] = []
+    if meta_aspects.get(Constants.ADD_TERM_OPERATION) and enable_meta_mapping:
+        aspects.append(meta_aspects[Constants.ADD_TERM_OPERATION])
+    if meta_aspects.get(Constants.ADD_DOMAIN_OPERATION):
+        aspects.append(meta_aspects[Constants.ADD_DOMAIN_OPERATION])
+    for operation in (
+        Constants.ADD_DOC_LINK_OPERATION,
+        Constants.ADD_STRUCTURED_PROPERTY_OPERATION,
+    ):
+        if meta_aspects.get(operation) and enable_meta_mapping:
+            aspects.append(meta_aspects[operation])
+    return aspects
+
+
+def aggregate_owners(
+    owner: Optional[Union[str, List[str]]],
+    meta_owner_aspect: Optional[OwnershipClass],
+    *,
+    config: "DBTCommonConfig",
+    compiled_owner_extraction_pattern: Optional[Pattern[str]],
+) -> List[OwnerClass]:
+    """Owners of a dbt node or metric: mapped owners win over meta.owner."""
+    owner_list: List[OwnerClass] = []
+    if meta_owner_aspect and config.enable_meta_mapping:
+        # we disregard owners generated from node.owner because that is also coming from the meta section
+        owner_list = meta_owner_aspect.owners
+    elif owner:
+        owners = owner if isinstance(owner, list) else [owner]
+
+        for owner_name in owners:
+            if compiled_owner_extraction_pattern:
+                match = re.match(compiled_owner_extraction_pattern, owner_name)
+                if match:
+                    owner_name = match.group("owner")
+                    logger.debug(
+                        f"Owner after applying owner extraction pattern:'{config.owner_extraction_pattern}' is '{owner_name}'."
+                    )
+            if config.strip_user_ids_from_email:
+                owner_name = owner_name.split("@")[0]
+                logger.debug(f"Owner (after stripping email):{owner_name}")
+
+            owner_list.append(
+                OwnerClass(
+                    owner=mce_builder.make_user_urn(owner_name),
+                    type=OwnershipTypeClass.DATAOWNER,
+                )
+            )
+
+    return sorted(owner_list, key=lambda x: x.owner)
+
+
+def _aggregate_tag_names(
+    tags: List[str],
+    meta_tag_aspect: Optional[GlobalTagsClass],
+    *,
+    enable_meta_mapping: bool,
+) -> List[str]:
+    """Tags of a dbt node or metric: its own dbt tags plus mapped ones."""
+    tags_list: List[str] = list(tags)
+    if meta_tag_aspect and enable_meta_mapping:
+        tags_list += [
+            TagUrn.from_string(tag_association.tag).name
+            for tag_association in meta_tag_aspect.tags
+        ]
+    return sorted(tags_list)
 
 
 @dataclass(frozen=True)
@@ -2680,11 +3085,9 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         self.config = config
         self.report: DBTSourceReport = DBTSourceReport()
 
-        self.compiled_owner_extraction_pattern: Optional[Any] = None
-        if self.config.owner_extraction_pattern:
-            self.compiled_owner_extraction_pattern = re.compile(
-                self.config.owner_extraction_pattern
-            )
+        self.compiled_owner_extraction_pattern = compile_owner_extraction_pattern(
+            self.config
+        )
         # Query entity timestamps, cached per manifest generated_at string (ensures
         # reproducible output). The None key holds the shared now() fallback.
         self._query_timestamp_cache: Dict[Optional[str], int] = {}
@@ -2723,7 +3126,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         )
 
         # dbt converts lineage to incremental patches internally (see dbt_common.py
-        # around the convert_upstream_lineage_to_patch call). Applying the generic
+        # around the upstream_lineage_patch_builder call). Applying the generic
         # AutoIncrementalLineageProcessor on top of that causes double-processing.
         return [AutoIncrementalLineageProcessor]
 
@@ -2790,6 +3193,10 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         return self._upstream_exists_cache[urn]
 
     @cached_property
+    def _meta_action_processor(self) -> OperationProcessor:
+        return make_meta_action_processor(self.config)
+
+    @cached_property
     def _column_meta_action_processor(self) -> OperationProcessor:
         # Constructed once per run (its args are run-constant) rather than
         # per-node, and shared across the schema and structured-property paths.
@@ -2832,13 +3239,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         test_nodes: List[DBTNode],
         all_nodes_map: Dict[str, DBTNode],
     ) -> Iterable[MetadataChangeProposalWrapper]:
-        action_processor = OperationProcessor(
-            self.config.meta_mapping,
-            self.config.tag_prefix,
-            "SOURCE_CONTROL",
-            self.config.strip_user_ids_from_email,
-            match_nested_props=True,
-        )
+        action_processor = self._meta_action_processor
 
         # Resolved once per test: both the note prefetch and the emission loop need them.
         upstreams_by_test: Dict[str, Dict[str, str]] = {}
@@ -3134,7 +3535,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             self.report.warning(
                 title="Superseded dbt test failures not emitted",
                 message="A newer result exists for these dbt tests, so older non-passing "
-                "results from other run_results files were not emitted. Set "
+                "results from other runs were not emitted. Set "
                 "`only_emit_latest_test_result: false` to emit every result.",
                 context=f"{node.dbt_name} ({test_result.invocation_id}: {test_result.status})",
                 log=False,
@@ -3292,13 +3693,6 @@ class DBTSourceBase(StatefulIngestionSourceBase):
     def load_projects(self) -> Iterator[DBTProject]:
         """Yield each dbt project to emit, one at a time."""
         raise NotImplementedError()
-
-    def report_metric_source_limitations(self) -> None:
-        """Report what this source cannot read from dbt's `metrics:` block.
-
-        Separate from loading so the note is tied to a run that actually
-        emits semantic-model entities, rather than to the act of loading.
-        """
 
     def create_exposure_mcps(
         self,
@@ -3498,6 +3892,11 @@ class DBTSourceBase(StatefulIngestionSourceBase):
     def _emit_project(
         self, project: DBTProject
     ) -> Iterable[Union[MetadataWorkUnit, MetadataChangeProposalWrapper]]:
+        project = dataclasses.replace(
+            project,
+            metrics=self._filter_metrics(project.metrics),
+            exposures=self._filter_exposures(project.exposures),
+        )
         all_nodes = project.nodes
         if self.config.convert_urns_to_lowercase:
             for node in all_nodes:
@@ -3558,7 +3957,14 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                 or parsed_metrics.unreadable
             ) and self._emit_semantic_model_entities():
                 yield from self._create_semantic_model_workunits(
-                    project, semantic_model_nodes
+                    project,
+                    semantic_model_nodes,
+                    filtered_semantic_model_nodes=[
+                        node
+                        for node in all_nodes
+                        if node.is_semantic_model()
+                        and not self.config.node_name_pattern.allowed(node.dbt_name)
+                    ],
                 )
 
     def _emit_semantic_model_entities(self) -> bool:
@@ -3572,48 +3978,15 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         if self._emit_semantic_models is not None:
             return self._emit_semantic_models
 
-        recipe_value = self.config.emit_semantic_model_entities
-        decision = resolve_emit_semantic_model_entities(
-            graph=self.ctx.graph, recipe_value=recipe_value
+        decision = resolve_and_report_emission(
+            self.ctx.graph,
+            self.config.emit_semantic_model_entities,
+            self.report,
+            setting_name="emit_semantic_model_entities",
+            fallback_description="semantic model emission resolved to off and "
+            "dbt semantic models are ingested as datasets with their usual subtype",
         )
-        # These two fail closed, so on the default managed-server path
-        # (recipe_value=None) they would otherwise stay off with no warning at
-        # all - the recipe-request warning below cannot fire. Same reasoning,
-        # and same pair of warnings, as the Snowflake caller.
-        if decision.version_unparseable:
-            self.report.warning(
-                title="Could not parse DataHub server version",
-                message="The DataHub server version string could not be "
-                "parsed, so semanticModel/metric emission stayed off and "
-                "ingestion proceeded without it.",
-                context=decision.reason,
-            )
-        if decision.metrics_probe_failed:
-            self.report.warning(
-                title="Could not verify Metrics kill-switch",
-                message="The metricsEnabled feature-flag probe failed, so "
-                "semanticModel/metric emission stayed off and ingestion "
-                "proceeded without it.",
-                context=decision.reason,
-            )
-
-        # Warned only when the recipe asked outright and was refused. An unset
-        # flag resolving to off is the documented default, not a problem.
-        if recipe_value and not decision.enabled:
-            self.report.warning(
-                title="Cannot emit dbt semanticModel/metric entities",
-                message="emit_semantic_model_entities was requested, but this "
-                "DataHub server will not accept semanticModel and metric "
-                "entities - see the reason in the context. Semantic models are "
-                "still emitted as datasets with their usual subtype, exactly "
-                "as before.",
-                context=decision.reason,
-            )
         self._emit_semantic_models = decision.enabled
-        self.report.semantic_model_emission_effective = decision.enabled
-        self.report.semantic_model_emission_reason = decision.reason
-        self.report.semantic_model_emission_is_saas = decision.is_saas
-        self.report.semantic_model_emission_metrics_enabled = decision.metrics_enabled
         return decision.enabled
 
     def _resolve_semantic_model_project_name(
@@ -3668,6 +4041,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         self,
         project: DBTProject,
         semantic_model_nodes: List[DBTNode],
+        filtered_semantic_model_nodes: List[DBTNode],
     ) -> Iterable[MetadataWorkUnit]:
         """Emit the semanticModel/metric layer over the datasets already emitted.
 
@@ -3680,7 +4054,6 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         semanticFieldAnnotation aspects.
         """
         parsed_metrics = project.metrics
-        self.report_metric_source_limitations()
         for unique_id, cause in parsed_metrics.unreadable:
             # Reported here rather than at parse time: this is the first point
             # at which the metric would actually have been emitted.
@@ -3719,11 +4092,54 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             report=self.report,
             project_name=project_name,
             platform_instance=project.platform_instance,
+            meta_processor=self._meta_action_processor,
+            compiled_owner_extraction_pattern=self.compiled_owner_extraction_pattern,
+            merge_with_server_aspects=(
+                self._merge_with_server_aspects
+                if self.config.write_semantics == "PATCH"
+                else None
+            ),
         )
         yield from mapper.emit(
             semantic_model_nodes=semantic_model_nodes,
             metric_definitions=parsed_metrics.metrics,
+            filtered_semantic_model_nodes=filtered_semantic_model_nodes,
+            filtered_metric_names=parsed_metrics.filtered_names,
         )
+
+    def _filter_metrics(self, parsed: DBTMetricsParse) -> DBTMetricsParse:
+        """Apply node_name_pattern to metrics by unique id.
+
+        The one place it is applied, so dbt Core and dbt Cloud agree.
+        """
+        pattern = self.config.node_name_pattern
+        kept = DBTMetricsParse()
+        for metric in parsed.metrics:
+            if pattern.allowed(metric.unique_id):
+                kept.metrics.append(metric)
+                continue
+            self.report.nodes_filtered.append(metric.unique_id)
+            if metric.name:
+                kept.filtered_names[metric.name.casefold()] = metric.name
+        for unique_id, cause in parsed.unreadable:
+            if pattern.allowed(unique_id):
+                kept.unreadable.append((unique_id, cause))
+                continue
+            self.report.nodes_filtered.append(unique_id)
+            # Its name could not be read; dbt's is the last part of the id.
+            name = unique_id.rsplit(".", 1)[-1]
+            kept.filtered_names[name.casefold()] = name
+        return kept
+
+    def _filter_exposures(self, exposures: List[DBTExposure]) -> List[DBTExposure]:
+        """Apply node_name_pattern to exposures by unique id."""
+        allowed: List[DBTExposure] = []
+        for exposure in exposures:
+            if self.config.node_name_pattern.allowed(exposure.unique_id):
+                allowed.append(exposure)
+            else:
+                self.report.nodes_filtered.append(exposure.unique_id)
+        return allowed
 
     def _is_allowed_node(self, node: DBTNode) -> bool:
         """
@@ -3860,6 +4276,29 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             schema_info[simple_field_path] = column.nativeDataType
         return schema_info
 
+    @staticmethod
+    def _restore_downstream_column_casing(
+        sql_result: SqlParsingResult, schema_fields: List[SchemaField]
+    ) -> None:
+        # dbt compiled code is a bare SELECT, so the SQL parser has no output table
+        # to resolve casing against and, for case-insensitive dialects (e.g. BigQuery),
+        # emits lowercased downstream columns. Map them back to the node's known
+        # schema so fine-grained lineage points at fields that actually exist.
+        casing_by_lower: Dict[str, Optional[str]] = {}
+        for column_name in DBTSourceBase._to_schema_info(schema_fields):
+            key = column_name.lower()
+            # None marks names that differ only by case; those are left untouched.
+            casing_by_lower[key] = (
+                None
+                if key in casing_by_lower and casing_by_lower[key] != column_name
+                else column_name
+            )
+
+        for column_lineage in sql_result.column_lineage or []:
+            restored = casing_by_lower.get(column_lineage.downstream.column.lower())
+            if restored:
+                column_lineage.downstream.column = restored
+
     def _determine_cll_required_nodes(
         self, all_nodes_map: Dict[str, DBTNode]
     ) -> Tuple[Set[str], Set[str]]:
@@ -3925,10 +4364,13 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             resolver_class = SchemaResolver
         else:
             resolver_class = _TwoTierSchemaResolver
-        schema_resolver = resolver_class(
+        schema_resolver = make_schema_resolver(
             platform=self.config.target_platform,
             platform_instance=self.config.target_platform_instance,
             env=self.config.env,
+            graph=graph,
+            attach_graph=False,
+            resolver_cls=resolver_class,
         )
 
         target_platform_urn_to_dbt_name: Dict[str, str] = {}
@@ -4096,6 +4538,27 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                         depends_on_ephemeral_models = True
 
                     sql_result = self._parse_cll(node, cte_mapping, schema_resolver)
+                    # Restore against the names the schema aspect will emit: the
+                    # catalog's columns when it has them, else the graph's. The
+                    # emitted schema is lowercased in lowercase mode, so skip it.
+                    if not self.config.convert_column_urns_to_lowercase:
+                        emitted_fields = (
+                            [
+                                SchemaField(
+                                    fieldPath=column.name,
+                                    type=column.datahub_data_type
+                                    or SchemaFieldDataType(type=NullTypeClass()),
+                                    nativeDataType=column.data_type,
+                                )
+                                for column in node.columns
+                            ]
+                            if node.columns
+                            else schema_fields
+                        )
+                        if emitted_fields:
+                            self._restore_downstream_column_casing(
+                                sql_result, emitted_fields
+                            )
                 else:
                     self.report.sql_parser_skipped_missing_code.append(node.dbt_name)
                     if self.config.include_column_lineage:
@@ -4258,13 +4721,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
     ) -> Iterable[MetadataWorkUnit]:
         """Create MCPs for the dbt platform."""
 
-        action_processor = OperationProcessor(
-            self.config.meta_mapping,
-            self.config.tag_prefix,
-            "SOURCE_CONTROL",
-            self.config.strip_user_ids_from_email,
-            match_nested_props=True,
-        )
+        action_processor = self._meta_action_processor
 
         action_processor_tag = OperationProcessor(
             self.config.query_tag_mapping,
@@ -4694,14 +5151,8 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                         dbt_platform_urn, primary=not self.config.dbt_is_primary_sibling
                     )
 
-                    yield from auto_workunit(
-                        MetadataWorkUnit(
-                            id=MetadataWorkUnit.generate_workunit_id(mcp),
-                            mcp_raw=mcp,
-                            is_primary_source=False,  # Not authoritative over warehouse metadata
-                        )
-                        for mcp in target_patch.build()
-                    )
+                    # Not authoritative over warehouse metadata.
+                    yield from target_patch.as_workunits(is_primary_source=False)
 
                 # Deliberately NOT gated by _should_create_sibling_relationships:
                 # lineage emission below also auto-creates target entities, so
@@ -4730,13 +5181,11 @@ class DBTSourceBase(StatefulIngestionSourceBase):
 
                     if self.config.incremental_lineage:
                         # We only generate incremental lineage for non-dbt nodes.
-                        wu = convert_upstream_lineage_to_patch(
+                        yield from upstream_lineage_patch_builder(
                             urn=node_datahub_urn,
                             aspect=upstreams_lineage_class,
                             system_metadata=None,
-                        )
-                        wu.is_primary_source = False
-                        yield wu
+                        ).as_workunits(is_primary_source=False)
                     else:
                         yield MetadataChangeProposalWrapper(
                             entityUrn=node_datahub_urn,
@@ -5060,12 +5509,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         self.report.num_target_display_names_set += 1
         patch = DatasetPatchBuilder(node_datahub_urn)
         patch.set_display_name(node.name)
-        for mcp in patch.build():
-            yield MetadataWorkUnit(
-                id=MetadataWorkUnit.generate_workunit_id(mcp),
-                mcp_raw=mcp,
-                is_primary_source=False,
-            )
+        yield from patch.as_workunits(is_primary_source=False)
 
     def _resolve_container_browse_path_entries(
         self,
@@ -5240,43 +5684,15 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         # add status aspect
         status = StatusClass(removed=False)
         aspects.append(status)
-        # add owners aspect
-        if self.config.enable_owner_extraction:
-            # we need to aggregate owners added by meta properties and the owners that are coming from server.
-            meta_owner_aspects = meta_aspects.get(Constants.ADD_OWNER_OPERATION)
-            aggregated_owners = self._aggregate_owners(node, meta_owner_aspects)
-            if aggregated_owners:
-                aspects.append(OwnershipClass(owners=aggregated_owners))
-
-        # add tags aspects
-        meta_tags_aspect = meta_aspects.get(Constants.ADD_TAG_OPERATION)
-        aggregated_tags = self._aggregate_tags(node, meta_tags_aspect)
-        if aggregated_tags:
-            aspects.append(
-                mce_builder.make_global_tag_aspect_with_tag_list(aggregated_tags)
+        aspects.extend(
+            build_meta_mapped_aspects(
+                meta_aspects,
+                owner=node.owner,
+                tags=node.tags,
+                config=self.config,
+                compiled_owner_extraction_pattern=self.compiled_owner_extraction_pattern,
             )
-
-        # add meta term aspects
-        if (
-            meta_aspects.get(Constants.ADD_TERM_OPERATION)
-            and self.config.enable_meta_mapping
-        ):
-            aspects.append(meta_aspects.get(Constants.ADD_TERM_OPERATION))
-
-        # add meta domains aspect
-        if meta_aspects.get(Constants.ADD_DOMAIN_OPERATION):
-            aspects.append(meta_aspects.get(Constants.ADD_DOMAIN_OPERATION))
-
-        # add meta links aspect
-        meta_links_aspect = meta_aspects.get(Constants.ADD_DOC_LINK_OPERATION)
-        if meta_links_aspect and self.config.enable_meta_mapping:
-            aspects.append(meta_links_aspect)
-
-        meta_structured_properties_aspect = meta_aspects.get(
-            Constants.ADD_STRUCTURED_PROPERTY_OPERATION
         )
-        if meta_structured_properties_aspect and self.config.enable_meta_mapping:
-            aspects.append(meta_structured_properties_aspect)
 
         # add schema metadata aspect
         schema_metadata = self.get_schema_metadata(
@@ -5405,48 +5821,12 @@ class DBTSourceBase(StatefulIngestionSourceBase):
     def _aggregate_owners(
         self, node: DBTNode, meta_owner_aspects: Any
     ) -> List[OwnerClass]:
-        owner_list: List[OwnerClass] = []
-        if meta_owner_aspects and self.config.enable_meta_mapping:
-            # we disregard owners generated from node.owner because that is also coming from the meta section
-            owner_list = meta_owner_aspects.owners
-        elif node.owner:
-            owner: str = node.owner
-            if self.compiled_owner_extraction_pattern:
-                match: Optional[Any] = re.match(
-                    self.compiled_owner_extraction_pattern, owner
-                )
-                if match:
-                    owner = match.group("owner")
-                    logger.debug(
-                        f"Owner after applying owner extraction pattern:'{self.config.owner_extraction_pattern}' is '{owner}'."
-                    )
-            owners = owner if isinstance(owner, list) else [owner]
-
-            for owner in owners:
-                if self.config.strip_user_ids_from_email:
-                    owner = owner.split("@")[0]
-                    logger.debug(f"Owner (after stripping email):{owner}")
-
-                owner_list.append(
-                    OwnerClass(
-                        owner=mce_builder.make_user_urn(owner),
-                        type=OwnershipTypeClass.DATAOWNER,
-                    )
-                )
-
-        owner_list = sorted(owner_list, key=lambda x: x.owner)
-        return owner_list
-
-    def _aggregate_tags(self, node: DBTNode, meta_tag_aspect: Any) -> List[str]:
-        tags_list: List[str] = []
-        if node.tags:
-            tags_list = tags_list + node.tags
-        if meta_tag_aspect and self.config.enable_meta_mapping:
-            tags_list = tags_list + [
-                tag_association.tag[len("urn:li:tag:") :]
-                for tag_association in meta_tag_aspect.tags
-            ]
-        return sorted(tags_list)
+        return aggregate_owners(
+            node.owner,
+            meta_owner_aspects,
+            config=self.config,
+            compiled_owner_extraction_pattern=self.compiled_owner_extraction_pattern,
+        )
 
     def _create_subType_wu(
         self, node: DBTNode, node_datahub_urn: str

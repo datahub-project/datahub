@@ -22,7 +22,7 @@ from .base import Phase, PhaseResult
 from ..constants import REPO_ROOT, ZDU_NEW_REVISION
 from ..context import IndexState, TestContext, UpgradeBlockingResult
 from ..docker_compose import DockerComposeClient
-from ..host_mounts import worktree_mount_env
+from ..host_mounts import upgrade_compose_env, worktree_mount_env
 from ..log_monitor import Phase1State, _parse_phase1_line
 from ..mysql_client import MySQLClient
 
@@ -136,6 +136,34 @@ def _parse_flat_indices_state(result_block: dict) -> dict[str, dict]:
         entry = per_alias.setdefault(alias, {})
         entry[sub_key] = _coerce_flat_value(sub_key, value)
     return per_alias
+
+
+def launch_blocking_upgrade(
+    docker: DockerComposeClient,
+    service: str,
+    token_env: dict[str, str],
+    compose_env: dict[str, str],
+) -> subprocess.Popen[str]:
+    # G20a — the JVM inside the one-shot system-update-debug container
+    # reads these from process env (Spring application.yaml resolves
+    # ${ELASTICSEARCH_BUILD_INDICES_INCREMENTAL_REINDEX_ENABLED} at boot).
+    # They are per-run flags, not in the ZDU job layer: the initial
+    # system-update at stack startup must not see them (see
+    # smoke-test/env/zdu/all.env) — so pass via -e flags.
+    # Selects BuildIndicesIncrementalStep (which persists state) over the
+    # legacy Pre/Step/Post path (which doesn't).
+    env_overrides = {
+        **token_env,
+        "ELASTICSEARCH_BUILD_INDICES_INCREMENTAL_REINDEX_ENABLED": "true",
+        "DATAHUB_REVISION": ZDU_NEW_REVISION,
+        "ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX": "true",
+    }
+    return docker.run_upgrade_job(
+        env_overrides=env_overrides,
+        service=service,
+        extra_args=["-u", "SystemUpdateBlocking"],
+        compose_env=compose_env,
+    )
 
 
 class UpgradeBlockingPhase(Phase):
@@ -314,30 +342,11 @@ class UpgradeBlockingPhase(Phase):
                 "[upgrade-blocking] pinning host mounts to NEW worktree: %s",
                 sorted(mount_env.keys()),
             )
-        compose_env = {
-            "DATAHUB_UPDATE_VERSION": self._new_image_tag,
-            "DATAHUB_VERSION": self._new_image_tag,
-            **(mount_env or {}),
-            **token_env,
-        }
-        # G20a — the JVM inside the one-shot system-update-debug container
-        # reads these from process env (Spring application.yaml resolves
-        # ${ELASTICSEARCH_BUILD_INDICES_INCREMENTAL_REINDEX_ENABLED} at boot).
-        # The system-update service has NO env_file directive in the compose
-        # YAML, so zdu-test.env doesn't reach it — must be passed via -e flags.
-        # Selects BuildIndicesIncrementalStep (which persists state) over the
-        # legacy Pre/Step/Post path (which doesn't).
-        env_overrides = {
-            **token_env,
-            "ELASTICSEARCH_BUILD_INDICES_INCREMENTAL_REINDEX_ENABLED": "true",
-            "DATAHUB_REVISION": ZDU_NEW_REVISION,
-            "ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX": "true",
-        }
-        return self._docker.run_upgrade_job(
-            env_overrides=env_overrides,
-            service=self._upgrade_service,
-            extra_args=["-u", "SystemUpdateBlocking"],
-            compose_env=compose_env,
+        return launch_blocking_upgrade(
+            self._docker,
+            self._upgrade_service,
+            token_env,
+            upgrade_compose_env(self._new_image_tag, mount_env, token_env),
         )
 
     def _capture_indices_state(

@@ -17,6 +17,7 @@ from typing import (
     Iterator,
     List,
     Literal,
+    Mapping,
     NamedTuple,
     Optional,
     Sequence,
@@ -59,7 +60,7 @@ from datahub.ingestion.graph.filters import (
     RawSearchFilter,
     RawSearchFilterRule,
     RemovedStatusFilter,
-    SearchFilterRule,
+    dataset_key_filters,
     generate_filter,
 )
 from datahub.ingestion.graph.links import make_url_for_urn
@@ -100,6 +101,7 @@ from datahub.metadata.urns import (
     MlModelGroupUrn,
     MlModelUrn,
     MlPrimaryKeyUrn,
+    OwnershipTypeUrn,
     Urn,
 )
 from datahub.specific.aspect_helpers.structured_properties import (
@@ -172,6 +174,7 @@ def entity_type_to_graphql(entity_type: str) -> str:
         MlFeatureTableUrn.ENTITY_TYPE: "MLFEATURE_TABLE",
         MlFeatureUrn.ENTITY_TYPE: "MLFEATURE",
         MlPrimaryKeyUrn.ENTITY_TYPE: "MLPRIMARY_KEY",
+        OwnershipTypeUrn.ENTITY_TYPE: "CUSTOM_OWNERSHIP_TYPE",
     }
     if entity_type in special_cases:
         return special_cases[entity_type]
@@ -230,12 +233,15 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
     RelationshipDirection = RelationshipDirection
     LineageDirection = LineageDirection
 
-    def __init__(self, config: DatahubClientConfig) -> None:
+    def __init__(
+        self, config: DatahubClientConfig, *, resolve_env_auth: bool = True
+    ) -> None:
         self.config = config
         resolved_auth = None
         if self.config.auth is not None:
             resolved_auth = TokenProviderAuth(build_token_provider(self.config.auth))
         super().__init__(
+            resolve_env_auth=resolve_env_auth,
             default_emit_mode=self.config.default_emit_mode,
             gms_server=self.config.server,
             token=self.config.token,
@@ -257,6 +263,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             datahub_component=config.datahub_component,
             server_config_refresh_interval=config.server_config_refresh_interval,
             tcp_keepalive=self.config.tcp_keepalive,
+            fail_on_rejected_proposals=self.config.fail_on_rejected_proposals,
         )
         self.server_id: str = _MISSING_SERVER_ID
         self._query_projector: Optional["QueryProjector"] = None
@@ -376,22 +383,30 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
                 # emitter to a graph (e.g. emitter.to_graph()) doesn't silently
                 # revert to the global default.
                 default_emit_mode=emitter._default_emit_mode,
+                fail_on_rejected_proposals=emitter._fail_on_rejected_proposals,
             ),
+            # Don't re-resolve env auth on the rebuild: the reconstructed config
+            # looks credential-free (an auth=-built emitter has _token None), so
+            # the constructor would re-run DATAHUB_AUTH_TYPE — overriding the
+            # source emitter's settled auth, or raising on a malformed value. The verbatim
+            # copy below carries the already-settled credentials instead.
+            resolve_env_auth=False,
         )
-        if emitter._session.auth is not None:
-            # The declarative AuthConfig is not recoverable from a live emitter,
-            # so carry the resolved requests auth object onto the new session —
-            # otherwise a graph built from an OAuth-authenticated emitter would
-            # silently lose its credentials.
-            #
-            # Known edge: the derived graph's config.auth stays None, so anything
-            # that re-derives a client from this graph's CONFIG (rather than its
-            # session) — e.g. emit_all()/make_rest_sink() via
-            # _make_rest_sink_config() — only picks up env-based OAuth
-            # (DATAHUB_AUTH_TYPE), not auth that came from a recipe sink block.
-            # TODO(oauth): retain the declarative AuthConfig alongside the
-            # resolved auth so derived configs keep it.
-            graph._session.auth = emitter._session.auth
+        # Carry the source emitter's resolved auth verbatim (including None): the
+        # declarative AuthConfig is not recoverable from a live emitter, so
+        # re-resolving from the rebuilt config would drop OAuth credentials, or —
+        # under the sink's origin guard — attach them to a host it just refused.
+        # Static tokens / system auth are baked headers, re-derived from `token`
+        # and extra_headers above; this moves only session auth (env OAuth, a
+        # caller's `auth=`, or the sink's resolved auth).
+        # TODO(oauth): also retain the declarative AuthConfig on the config, so a
+        # client re-derived from graph.config keeps it, not just the session.
+        graph._session.auth = emitter._session.auth
+        # The rebuild has no token, so the constructor may have baked the system
+        # credentials that the source emitter skipped because it had session auth.
+        # Keep the graph's Authorization header in line with the emitter's.
+        if "Authorization" not in emitter._session.headers:
+            graph._session.headers.pop("Authorization", None)
         return graph
 
     def _send_restli_request(self, method: str, url: str, **kwargs: Any) -> Dict:
@@ -440,7 +455,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         # TODO: We should refactor out the multithreading functionality of the sink
         # into a separate class that can be used by both the sink and the graph client
         # e.g. a DatahubBulkRestEmitter that both the sink and the graph client use.
-        return DatahubRestSinkConfig(**self.config.model_dump(), **(extra_config or {}))
+        return DatahubRestSinkConfig(
+            **{**self.config.model_dump(), **(extra_config or {})}
+        )
 
     @contextlib.contextmanager
     def make_rest_sink(
@@ -479,6 +496,13 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         with self.make_rest_sink(run_id=run_id) as sink:
             for item in items:
                 sink.emit_async(item)
+        # Rejected writes are reported as warnings unless fail_on_rejected_proposals
+        # is set, and make_rest_sink raises only on failures.
+        if sink.report.warnings:
+            logger.warning(
+                f"{len(sink.report.warnings)} warning(s) while emitting records, "
+                f"e.g. {sink.report.warnings[0]}"
+            )
 
     def get_aspect(
         self,
@@ -718,10 +742,29 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         filter: Dict[str, Any],
         limit: int = 10,
     ) -> List[Aspect]:
+        return [
+            aspect_type.from_obj(value, tuples=False)
+            for value in self.get_timeseries_values_raw(
+                entity_urn, aspect_type.ASPECT_NAME, filter, limit
+            )
+        ]
+
+    def get_timeseries_values_raw(
+        self,
+        entity_urn: str,
+        aspect_name: str,
+        filter: Mapping[str, object],
+        limit: int = 10,
+    ) -> List[Dict[str, object]]:
+        """Timeseries values as the server returned them, without typing.
+
+        Unlike get_timeseries_values, fields the SDK's model does not define
+        are kept.
+        """
         query_body = {
             "urn": entity_urn,
             "entity": guess_entity_type(entity_urn),
-            "aspect": aspect_type.ASPECT_NAME,
+            "aspect": aspect_name,
             "limit": limit,
             "filter": filter,
         }
@@ -729,18 +772,16 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         resp: Dict = self._post_generic(end_point, query_body)
 
         values: Optional[List] = resp.get("value", {}).get("values")
-        aspects: List[Aspect] = []
+        raw_values: List[Dict[str, object]] = []
         for value in values or []:
             aspect_json: str = value.get("aspect", {}).get("value")
             if aspect_json:
-                aspects.append(
-                    aspect_type.from_obj(json.loads(aspect_json), tuples=False)
-                )
+                raw_values.append(json.loads(aspect_json))
             else:
                 raise GraphError(
-                    f"Failed to find {aspect_type} in response {aspect_json}"
+                    f"Failed to find {aspect_name} in response {aspect_json}"
                 )
-        return aspects
+        return raw_values
 
     def get_entity_raw(
         self, entity_urn: str, aspects: Optional[List[str]] = None
@@ -1066,7 +1107,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             logger.debug(f"yielding {x['entity']}")
             yield x["entity"]
 
-    def _bulk_fetch_schema_info_by_filter(
+    def _bulk_fetch_dataset_schemas(
         self,
         *,
         platform: Union[None, str, List[str]] = None,
@@ -1077,18 +1118,23 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         status: RemovedStatusFilter = RemovedStatusFilter.NOT_SOFT_DELETED,
         batch_size: int = 100,
         extraFilters: Optional[List[RawSearchFilterRule]] = None,
-    ) -> Iterable[Tuple[str, "GraphQLSchemaMetadata"]]:
-        """Fetch schema info for datasets that match all of the given filters.
-
-        :return: An iterable of (urn, schema info) tuple that match the filters.
-        """
+        extra_or_filters: Optional[RawSearchFilter] = None,
+    ) -> Iterable[Tuple[str, Optional["GraphQLSchemaMetadata"]]]:
+        """Fetch schema info for datasets that match all of the given filters,
+        yielding (urn, None) for a dataset without a schema."""
         types = self._get_types(["dataset"])
 
         # Add the query default of * if no query is specified.
         query = query or "*"
 
         orFilters = generate_filter(
-            platform, platform_instance, env, container, status, extraFilters
+            platform,
+            platform_instance,
+            env,
+            container,
+            status,
+            extraFilters,
+            extra_or_filters=extra_or_filters,
         )
 
         graphql_query = textwrap.dedent(
@@ -1138,8 +1184,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         }
 
         for entity in self._scroll_across_entities(graphql_query, variables):
-            if entity.get("schemaMetadata"):
-                yield entity["urn"], entity["schemaMetadata"]
+            yield entity["urn"], entity.get("schemaMetadata") or None
 
     def get_urns_by_filter(
         self,
@@ -1166,7 +1211,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         Note that specifying a platform filter will automatically exclude all entity types that do not have a platform.
         The same goes for the env filter.
 
-        :param entity_types: List of entity types to include. If None, all entity types will be returned.
+        :param entity_types: List of entity types to include. If None, the server's default
+            search entity types are used (elasticsearch.search.defaultEntityTypes), which omit
+            some registered types such as structuredProperty, assertion and ownershipType.
         :param platform: Platform to filter on. If None, all platforms will be returned.
         :param platform_instance: Platform instance to filter on. If None, all platform instances will be returned.
         :param env: Environment (e.g. PROD, DEV) to filter on. If None, all environments will be returned.
@@ -1293,22 +1340,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             yield entity["urn"]
 
     def get_dataset_urns_ignoring_case(self, lowercased_urn: str) -> List[str]:
-        """Every stored casing of `lowercased_urn`, which must already be lowercased.
-
-        Matched on `urn` as well as `aliases.lowercasedUrn`: GMS skips the alias for a
-        dataset already equal to its lowercased form, so that one is findable only by urn.
-        """
-        or_filters: RawSearchFilter = [
-            {
-                "and": [
-                    SearchFilterRule(
-                        field=field, condition="EQUAL", values=[lowercased_urn]
-                    ).to_raw()
-                ]
-            }
-            for field in ("lowercasedUrn", "urn")
-        ]
-        # Deduped: matching under both fields would otherwise read as a casing collision.
+        """Every stored casing of the dataset whose key is `lowercased_urn`."""
+        or_filters = dataset_key_filters(lowercased_urn)
+        # Defensive: a repeated urn would read as a casing collision.
         return list(
             dict.fromkeys(
                 self.get_urns_by_filter(
@@ -1863,13 +1897,14 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         include_graph: bool = True,
         report: Optional["SchemaResolverReport"] = None,
     ) -> "SchemaResolver":
-        from datahub.sql_parsing.schema_resolver import SchemaResolver
+        from datahub.sql_parsing.schema_resolver_provider import make_schema_resolver
 
-        return SchemaResolver(
+        return make_schema_resolver(
             platform=platform,
             platform_instance=platform_instance,
             env=env,
-            graph=self if include_graph else None,
+            graph=self,
+            attach_graph=include_graph,
             report=report,
         )
 
@@ -1936,7 +1971,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         return res["removeTag"]
 
     @staticmethod
-    def _is_version_conflict(error: OperationalError) -> bool:
+    def is_version_conflict(error: OperationalError) -> bool:
         """Whether a write failed its If-Version-Match precondition and can be retried.
 
         The OpenAPI ingest path is identified by status, so rewording the server's message
@@ -2026,18 +2061,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             if len(merged) == existing_count:
                 return False
 
+            # The set replaces the property's entry whoever wrote it, so the merged list
+            # goes out as a single conditional write.
             patch = HasStructuredPropertiesPatch(entity_urn)
-            # Patch entries are keyed by attribution source. Remove the attributed entries so
-            # the manual entry below is the only one; the add replaces an unattributed entry.
-            # Removing the whole property instead would also drop the map the add writes to.
-            for source in {
-                entry.attribution.source
-                for entry in entries
-                if entry.attribution and entry.attribution.source
-            }:
-                patch.remove_structured_property(
-                    key=property_urn, attribution_source=source
-                )
             # Stamp the entry the way the SDK's Entity.set_structured_property does: keep the
             # stored `created` (the earliest, when entries are merged), else now; and set
             # `lastModified` to now. A bare set would write the entry without either.
@@ -2067,7 +2093,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
                 return True
             except OperationalError as e:
                 if (
-                    not self._is_version_conflict(e)
+                    not self.is_version_conflict(e)
                     or attempt == _APPEND_MAX_ATTEMPTS - 1
                 ):
                     raise
@@ -2082,15 +2108,25 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
     def _get_structured_properties_with_version(
         self, entity_urn: str
     ) -> Tuple[Optional[StructuredPropertiesClass], str]:
-        """Returns the structuredProperties aspect and the version to assert on a write.
+        return self.get_aspect_with_version(entity_urn, StructuredPropertiesClass)
 
-        The version mirrors the server's ``ConditionalWriteValidator.resolveAspectVersion``:
-        ``systemMetadata.version`` when the server stamped one, otherwise ``max(1, aspect
-        version)``. ``"-1"`` is returned only when the aspect is absent, where it asserts
-        that no aspect exists; sending it for an aspect that does exist would make every
-        write conflict.
+    def get_aspect_with_version(
+        self, entity_urn: str, aspect_type: Type[Aspect]
+    ) -> Tuple[Optional[Aspect], str]:
+        """Returns the latest aspect and the version to send as ``If-Version-Match`` on a write.
+
+        A full write of an aspect read moments earlier would otherwise overwrite a change
+        another writer made in between. The version mirrors the server's
+        ``ConditionalWriteValidator.resolveAspectVersion``: ``systemMetadata.version`` when
+        the server stamped one, otherwise ``max(1, aspect version)``. ``"-1"`` is returned
+        only when the aspect is absent, where it asserts that no aspect exists; sending it
+        for an aspect that does exist would make every write conflict.
         """
-        aspect_name = StructuredPropertiesClass.ASPECT_NAME
+        aspect_name = aspect_type.ASPECT_NAME
+        if aspect_name in TIMESERIES_ASPECT_MAP:
+            raise TypeError(
+                'Cannot get a timeseries aspect using "get_aspect_with_version". Use "get_latest_timeseries_value" instead.'
+            )
         try:
             raw = self.get_entity_raw(entity_urn, aspects=[aspect_name])
         except HTTPError as e:
@@ -2103,9 +2139,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         version = (envelope.get("systemMetadata") or {}).get("version")
         if version is None:
             version = str(max(1, envelope.get("version") or 0))
-        aspect = StructuredPropertiesClass.from_obj(
-            post_json_transform(envelope["value"])
-        )
+        aspect = aspect_type.from_obj(post_json_transform(envelope["value"]))
         return aspect, version
 
     def _assertion_result_shared(self) -> str:

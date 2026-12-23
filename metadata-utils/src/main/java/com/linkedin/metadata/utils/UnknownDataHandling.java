@@ -115,6 +115,17 @@ public interface UnknownDataHandling {
       @Nonnull Supplier<RecordTemplate> stored,
       @Nonnull EntityRegistry registry);
 
+  /**
+   * Keeps, in a written aspect, the stored fields this version's schema doesn't define (see {@link
+   * UnknownFieldMerger}), which a newer version wrote.
+   *
+   * @param stored supplies the stored aspect as written, before validation dropped fields, or null
+   *     if none. Reading it parses the stored row, so it is called only when values a newer version
+   *     added to known aspects are tolerated.
+   * @return how many fields were put back
+   */
+  int mergeStoredFields(@Nonnull RecordTemplate request, @Nonnull Supplier<RecordTemplate> stored);
+
   /** True if the aspect references an entity type the registry doesn't know, anywhere in it. */
   boolean aspectReferencesUnknownEntityType(
       @Nonnull RecordTemplate aspect, @Nonnull EntityRegistry registry);

@@ -40,6 +40,8 @@ SAFE_PREFIXES = [
     "metadata-ingestion/docs/",
 ]
 
+# Documentation files: ignored anywhere under metadata-ingestion/ and metadata-models/,
+# including connector source directories.
 IGNORED_SOURCE_EXTENSIONS = (".md",)
 
 # Prefix for all metadata-ingestion-relative paths in repo-root form
@@ -114,6 +116,8 @@ class EntryPointInfo:
 
     source_dir: str
     test_path: str | None = None
+    # Plugin names exactly as declared in setup.py (e.g. "glue", "unity-catalog").
+    plugin_names: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -145,16 +149,39 @@ class EntryPointMapping:
         """Source dirs that contain at least one entry-point module."""
         return {info.source_dir for info in self.ep_modules.values()}
 
+    @property
+    def source_to_plugins(self) -> dict[str, set[str]]:
+        """source_dir -> plugin names of every entry point whose code lives there."""
+        result: dict[str, set[str]] = {}
+        for info in self.ep_modules.values():
+            result.setdefault(info.source_dir, set()).update(info.plugin_names)
+        return result
+
+
+@dataclass(frozen=True)
+class NarrowedSelection:
+    """Result of narrowing a shared source dir to the entry points that changed."""
+
+    test_paths: set[str] = field(default_factory=set)
+    # Includes entry points without integration tests in this repo.
+    ep_modules: set[str] = field(default_factory=set)
+
 
 @dataclass(frozen=True)
 class CIDecisions:
     test_matrix: list[TestMatrixEntry] = field(default_factory=list)
     run_all_integration: bool = False
+    # setup.py plugin names whose source changed, directly or through an import,
+    # whether or not they have integration tests here. Consumers that test
+    # connectors elsewhere (the connector-tests trigger) select on this rather
+    # than on test_matrix. Empty when run_all_integration is set.
+    affected_connectors: list[str] = field(default_factory=list)
 
     def __post_init__(self) -> None:
-        if self.run_all_integration and self.test_matrix:
+        if self.run_all_integration and (self.test_matrix or self.affected_connectors):
             raise ValueError(
-                "run_all_integration=True and non-empty test_matrix are mutually exclusive"
+                "run_all_integration=True is mutually exclusive with a non-empty "
+                "test_matrix or affected_connectors"
             )
 
     @classmethod
@@ -162,10 +189,10 @@ class CIDecisions:
         return cls(run_all_integration=True)
 
     @classmethod
-    def run_selected(cls, tests: list[TestMatrixEntry]) -> "CIDecisions":
-        if not tests:
-            return cls()
-        return cls(test_matrix=tests)
+    def run_selected(
+        cls, tests: list[TestMatrixEntry], affected_connectors: list[str]
+    ) -> "CIDecisions":
+        return cls(test_matrix=tests, affected_connectors=affected_connectors)
 
     @classmethod
     def run_none(cls) -> "CIDecisions":
@@ -314,6 +341,14 @@ def build_import_graph(
     for connector in registry:
         module_prefix = _source_path_to_module(connector.source_dir)
         module_to_source_dir[module_prefix] = connector.source_dir
+    # A connector's extra_source_paths can sit inside a shared dir (powerbi
+    # claims source/common/m_query/). _match_source_files attributes changes
+    # there to that connector only, so importers of those paths must depend on
+    # it too, or they would stop being tested when the shared code changes.
+    for connector in registry:
+        for extra_path in connector.extra_source_paths:
+            extra_module = _source_path_to_module(extra_path.rstrip("/"))
+            module_to_source_dir.setdefault(extra_module, connector.source_dir)
 
     graph: dict[str, set[str]] = {}
 
@@ -403,8 +438,10 @@ def build_source_to_test_dirs(
     # Also strip the "datahub-" prefix (e.g. "datahub-business-glossary" -> "business-glossary")
     # so test dir names that omit the prefix are matched correctly.
     plugin_to_module: dict[str, str] = {}
+    module_to_plugins: dict[str, set[str]] = {}
     for name, module in ep_pattern.findall(text):
         _register_plugin_variants(plugin_to_module, name, module)
+        module_to_plugins.setdefault(module, set()).add(name)
 
     # Build module-prefix -> source_dir lookup; longest match wins
     sorted_registry = sorted(registry, key=lambda c: len(c.source_dir), reverse=True)
@@ -412,10 +449,12 @@ def build_source_to_test_dirs(
     # Start with all EP modules resolved to their source dir (no tests yet).
     # Modules with matching test dirs get their test_path set below.
     ep_modules: dict[str, EntryPointInfo] = {}
-    for module in set(plugin_to_module.values()):
+    for module, plugins in module_to_plugins.items():
         src_dir = _find_source_dir(module, sorted_registry)
         if src_dir:
-            ep_modules[module] = EntryPointInfo(source_dir=src_dir)
+            ep_modules[module] = EntryPointInfo(
+                source_dir=src_dir, plugin_names=frozenset(plugins)
+            )
 
     tests_dir = mi / "tests" / "integration"
 
@@ -438,7 +477,11 @@ def build_source_to_test_dirs(
 
         src_dir = _find_source_dir(module, sorted_registry)
         if src_dir:
-            ep_modules[module] = EntryPointInfo(source_dir=src_dir, test_path=test_rel)
+            ep_modules[module] = EntryPointInfo(
+                source_dir=src_dir,
+                test_path=test_rel,
+                plugin_names=frozenset(module_to_plugins.get(module, set())),
+            )
 
     return EntryPointMapping(ep_modules=ep_modules)
 
@@ -447,32 +490,32 @@ def _narrow_ep_tests(
     source_dir: str,
     source_files: list[str],
     ep_modules: dict[str, EntryPointInfo],
-) -> set[str] | None:
+) -> NarrowedSelection | None:
     """For files changed inside a shared-base source dir, return only the entry-point
-    test dirs that map to those specific sub-modules.
+    test dirs and modules that map to those specific sub-modules.
 
     Returns None if any changed file has no entry-point match (shared utility) — the
     caller should fall back to the full ep_mapping.source_to_tests set in that case.
     Returns None also if no files in this dir are in source_files (nothing to narrow).
 
     ep_modules maps ALL known entry-point modules to their EntryPointInfo. A file
-    matching an EP with test_path=None is a known connector that just lacks tests —
-    safe to skip without cascading.
+    matching an EP with test_path=None is a known connector that just lacks tests
+    here: it adds no test dir and does not cascade, but is still reported in
+    ep_modules so consumers testing connectors elsewhere can select it.
 
     Example: sql/clickhouse.py -> ep has test_path -> clickhouse tests only
              sql/sql_common.py -> no ep match -> returns None -> caller runs all SQL tests
-             aws/glue.py -> ep has test_path=None -> narrowed to empty set
+             aws/glue.py -> ep has test_path=None -> no test dirs, ep_modules={glue}
     """
     mi_prefix = f"{MI_PREFIX}{source_dir}/"
     files_in_dir = [f for f in source_files if f.startswith(mi_prefix)]
     if not files_in_dir:
         return None
 
-    narrowed: set[str] = set()
+    narrowed = NarrowedSelection()
     for f in files_in_dir:
         module = _source_path_to_module(f.removeprefix(MI_PREFIX))
-        matched: set[str] = set()
-        is_known_ep = False
+        matched_modules: set[str] = set()
         for ep_module, info in ep_modules.items():
             # File is the ep module itself, or a sub-module, or a parent package of it
             if (
@@ -480,24 +523,46 @@ def _narrow_ep_tests(
                 or module.startswith(ep_module + ".")
                 or ep_module.startswith(module + ".")
             ):
-                is_known_ep = True
+                matched_modules.add(ep_module)
                 if info.test_path is not None:
-                    matched.add(info.test_path)
-        if not matched:
-            if is_known_ep:
-                continue  # known connector without tests — skip, don't cascade
+                    narrowed.test_paths.add(info.test_path)
+        if not matched_modules:
             return None  # shared utility file — can't narrow
-        narrowed.update(matched)
+        narrowed.ep_modules.update(matched_modules)
 
     return narrowed
+
+
+def _dirs_with_changed_extra_paths(
+    source_files: list[str], registry: list[ConnectorEntry]
+) -> set[str]:
+    """Return the source dirs of connectors with a changed file under one of
+    their extra_source_paths."""
+    dirs: set[str] = set()
+    for connector in registry:
+        for extra_path in connector.extra_source_paths:
+            full_path = f"{MI_PREFIX}{extra_path.rstrip('/')}"
+            if any(
+                f == full_path or f.startswith(full_path + "/") for f in source_files
+            ):
+                dirs.add(connector.source_dir)
+    return dirs
 
 
 def _match_source_files(
     source_files: list[str], registry: list[ConnectorEntry]
 ) -> tuple[set[str], list[str]]:
-    """Return (changed_source_dirs, known_source_prefixes) for the given source files."""
-    changed_source_dirs: set[str] = set()
+    """Return (changed_source_dirs, known_source_prefixes) for the given source files.
+
+    A file is attributed only to the connector(s) whose matching path is the
+    longest. A connector's extra_source_paths entry can sit inside another
+    registered dir (e.g. powerbi claims source/common/m_query/, inside
+    source/common/), and that more specific claim must win; otherwise every
+    connector importing source/common/ would be triggered as well.
+    """
     known_source_prefixes: list[str] = []
+    # (match length, source_dir) per changed file, keeping only the longest.
+    best_matches: dict[str, tuple[int, set[str]]] = {}
 
     for connector in registry:
         source_dir = connector.source_dir
@@ -509,15 +574,23 @@ def _match_source_files(
             known_source_prefixes.append(prefix if is_single_file else prefix + "/")
 
         full_paths = [f"{MI_PREFIX}{p.rstrip('/')}" for p in all_source_paths]
-        if is_single_file:
-            matched = any(f in full_paths for f in source_files)
-        else:
-            matched = any(
-                f.startswith(p + "/") for f in source_files for p in full_paths
-            )
-        if matched:
-            changed_source_dirs.add(source_dir)
+        for f in source_files:
+            if is_single_file:
+                lengths = [len(p) for p in full_paths if f == p]
+            else:
+                lengths = [len(p) for p in full_paths if f.startswith(p + "/")]
+            if not lengths:
+                continue
+            length = max(lengths)
+            best_length, dirs = best_matches.get(f, (-1, set()))
+            if length > best_length:
+                best_matches[f] = (length, {source_dir})
+            elif length == best_length:
+                dirs.add(source_dir)
 
+    changed_source_dirs: set[str] = {
+        source_dir for _, dirs in best_matches.values() for source_dir in dirs
+    }
     return changed_source_dirs, known_source_prefixes
 
 
@@ -533,6 +606,8 @@ def classify(changed_files: list[str], repo_root: Path) -> CIDecisions:
             continue  # handled below (integration test / golden file change)
         if any(f.startswith(p) for p in SAFE_PREFIXES):
             continue  # unit tests, scripts, docs — no integration tests needed
+        if f.endswith(IGNORED_SOURCE_EXTENSIONS):
+            continue  # documentation (e.g. sink_docs/, metadata-models/docs/)
         if f.startswith("metadata-ingestion/") or f.startswith("metadata-models/"):
             return CIDecisions.run_all()
 
@@ -571,19 +646,27 @@ def classify(changed_files: list[str], repo_root: Path) -> CIDecisions:
     # Example: sql/sql_common.py -> narrowing fails, source/sql/ stays in
     #   changed_source_dirs, import graph propagates to all sql dependents correctly.
     pre_resolved_tests: set[str] = set()
+    affected_modules: set[str] = set()
     # Any source dir containing entry-point modules is a candidate for narrowing.
     # This includes dirs like source/aws/ where all EPs lack integration tests.
-    narrowable = ep_mapping.ep_source_dirs
+    # A dir whose extra_source_paths also changed is never narrowed: narrowing
+    # only looks at files inside the dir, so it would drop the dir and with it
+    # the import-graph reach of the shared code (powerbi's common/m_query/).
+    narrowable = ep_mapping.ep_source_dirs - _dirs_with_changed_extra_paths(
+        source_files, registry
+    )
     for source_dir in list(changed_source_dirs & narrowable):
         narrowed = _narrow_ep_tests(source_dir, source_files, ep_mapping.ep_modules)
         if narrowed is not None:
-            pre_resolved_tests.update(narrowed)
+            pre_resolved_tests.update(narrowed.test_paths)
+            affected_modules.update(narrowed.ep_modules)
             changed_source_dirs.discard(source_dir)
 
     # Resolve import-derived dependencies and build test matrix
     test_paths: set[str] = set(pre_resolved_tests)
 
-    # Integration test / golden file changes → add that test dir directly
+    # Integration test / golden file changes → add that test dir directly.
+    # They do not count as affected connectors: the connector code is unchanged.
     for f in changed_files:
         if f.startswith(INTEGRATION_TEST_PREFIX):
             if any(f.startswith(p) for p in SAFE_PREFIXES):
@@ -597,11 +680,18 @@ def classify(changed_files: list[str], repo_root: Path) -> CIDecisions:
                 # File directly in tests/integration/ (e.g. conftest.py) — shared infra
                 return CIDecisions.run_all()
 
+    affected_connectors: set[str] = {
+        plugin
+        for module in affected_modules
+        for plugin in ep_mapping.ep_modules[module].plugin_names
+    }
+    source_to_plugins = ep_mapping.source_to_plugins
     for connector in registry:
         source_dir = connector.source_dir
         deps = import_graph.get(source_dir, set())
 
         if source_dir in changed_source_dirs or deps & changed_source_dirs:
+            affected_connectors.update(source_to_plugins.get(source_dir, set()))
             if connector.test_path:
                 test_paths.add(connector.test_path)
             test_paths.update(connector.extra_test_paths)
@@ -628,7 +718,8 @@ def classify(changed_files: list[str], repo_root: Path) -> CIDecisions:
                 for tp in test_paths
             ],
             key=lambda x: x["connector"],
-        )
+        ),
+        affected_connectors=sorted(affected_connectors),
     )
 
 
@@ -801,6 +892,12 @@ if __name__ == "__main__":
                             )
                     else:
                         sf.write("**Mode:** No integration tests needed\n\n")
+                    if decisions.affected_connectors:
+                        sf.write(
+                            "**Affected connectors:** "
+                            + ", ".join(f"`{c}`" for c in decisions.affected_connectors)
+                            + "\n"
+                        )
                     sf.write(
                         "\n<details><summary>Full JSON</summary>\n\n"
                         f"```json\n{json.dumps(decisions_dict, indent=2)}\n```\n\n"

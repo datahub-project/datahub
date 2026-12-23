@@ -8,6 +8,12 @@ import javax.annotation.Nullable;
  * Hands a hard delete to another process. Lets a deployment run the delete somewhere else instead
  * of in this process, without this module knowing where. {@code HardDeleteService} offers each
  * delete once; when it is not taken, the delete runs in this process.
+ *
+ * <p>A taken delete of an entity is the whole delete: what runs it also hard-deletes the entities
+ * that depend on that entity, unless {@code hardDelete.delete-dependents-enabled} is off. {@code
+ * HardDeleteService} does not delete them here. {@code hardDelete.graph-reference-over-limit} does
+ * not apply to them: it bounds the work of one request in this process, so what runs a taken delete
+ * deletes every dependent, in parts if it needs to.
  */
 public interface HardDeleteDispatcher {
 

@@ -23,6 +23,7 @@ extend type DataProduct implements HasRawAspects
 extend type Dataset implements HasRawAspects
 extend type Document implements HasRawAspects
 extend type Domain implements HasRawAspects
+extend type GenericEntity implements HasRawAspects
 extend type GlossaryNode implements HasRawAspects
 extend type GlossaryTerm implements HasRawAspects
 extend type MLFeature implements HasRawAspects

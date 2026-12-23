@@ -82,7 +82,10 @@ def _consume_chat_stream(conversation_urn: str, text: str) -> None:
     """
     graph = get_graph()
     url = f"{graph._gms_server}{_CHAT_ENDPOINT}"
-    body = {"conversationUrn": conversation_urn, "text": text}
+    # agentPinned: this tool returns one answer per call, so the agent must not
+    # route the question to a specialist or hand it back mid-turn. A hand-back
+    # would otherwise be returned here as the answer.
+    body = {"conversationUrn": conversation_urn, "text": text, "agentPinned": True}
 
     response = graph._session.post(
         url,
