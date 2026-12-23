@@ -24,7 +24,7 @@ from sqlalchemy import create_engine, inspect, text, util
 from sqlalchemy.dialects.mysql import BIT, base
 from sqlalchemy.dialects.mysql.enumerated import SET
 from sqlalchemy.engine.reflection import Inspector
-from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.exc import OperationalError, SQLAlchemyError
 from sqlalchemy.pool import NullPool
 
 if TYPE_CHECKING:
@@ -534,8 +534,23 @@ class MySQLSource(TwoTierSQLAlchemySource):
             db_engine = create_engine(db_url, **self.config.options)
             self._setup_rds_iam_event_listener(db_engine)
             try:
-                with db_engine.connect() as conn:
-                    inspector = inspect(conn)
+                try:
+                    db_conn = db_engine.connect()
+                except OperationalError as e:
+                    # A failure, not a warning: stale-entity removal is skipped
+                    # only when the report has failures, and would otherwise
+                    # soft-delete everything in the database skipped here.
+                    self.report.failure(
+                        title="Failed to connect to database",
+                        message="Skipping this database; other databases are still ingested. "
+                        "Check that the ingestion user can connect to it, "
+                        "or exclude it with database_pattern.deny.",
+                        context=db,
+                        exc=e,
+                    )
+                    continue
+                with db_conn:
+                    inspector = inspect(db_conn)
                     # Invariant: the caller must complete all reflection + profiling for this db
                     # before requesting the next inspector — the finally below disposes the engine
                     # on resume, so deferring work past the yield would run it on a torn-down engine.
