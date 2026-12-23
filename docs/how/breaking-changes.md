@@ -1059,7 +1059,7 @@ This applies only when `include_pipelines` is on (the default). The model links 
 
 Two changes apply whatever `include_pipelines` says:
 
-- When an AutoML job config cannot be parsed, the project's Vertex AI datasets are kept for that run.
+- When an AutoML job config cannot be parsed, the Vertex AI datasets still listed in the job's region are kept for that run.
 - The model-side "used by" links (`downstreamJobs`) that earlier versions wrote from pipelines are removed. They named task runs that were never written, and a producer was listed as a user. A model version or model group loses them the next time the ingestion writes it.
 
 **Action:** none. Expect new links on pipeline task runs and model versions. Read the model links of a task run from its lineage, not from the "used by" list of a model version or model group.

@@ -750,7 +750,7 @@ class VertexAITrainingExtractor:
             scope = self._get_scope()
             self.report.warning(
                 title="AutoML job config could not be parsed",
-                message="The job config could not be parsed, so its input dataset and output model links are not read. The job is written without them, or kept as it was when it cannot be written without them. The project's Vertex AI datasets are kept for this run.",
+                message="The job config could not be parsed, so its input dataset and output model links are not read. The job is written without them, or kept as it was when it cannot be written without them. The Vertex AI datasets still listed in the job's region are kept for this run.",
                 context=scope_context(replace(scope, item=job.name), e),
                 exc=e,
             )
@@ -759,9 +759,11 @@ class VertexAITrainingExtractor:
                 ErrorKind.ITEM_LASTING,
                 e,
             )
-            # Which dataset the job names is unknown, and the datasets of the run
-            # are no longer all the project's, so none may be removed as stale.
-            self._carry.keep_kind(scope.project, [ResourceKinds.DATASET])
+            # Which dataset the job names is unknown, but it is in the job's region,
+            # so none that the region still lists may be removed as stale.
+            self._ensure_datasets_cached()
+            for dataset_id in self.datasets or {}:
+                self._carry.keep_urn(self.urn_builder.make_dataset_urn(dataset_id))
             return None
 
     def _look_up_output_model(

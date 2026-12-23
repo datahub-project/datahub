@@ -1636,6 +1636,7 @@ def _hit_the_execution_cache_cap() -> VertexAISource:
 
 def _break_an_automl_config() -> VertexAISource:
     source = _training_source()
+    source.training_extractor.datasets = {}
     job = MagicMock()
     job.name = "job-1"
     job.to_dict.return_value = {"inputDataConfig": "not-an-object"}
@@ -2793,6 +2794,7 @@ def test_m1_ml_metadata_client_init_failure_is_a_warning() -> None:
 
 def test_m1_automl_config_parse_failure_is_a_warning_for_the_item() -> None:
     source = _training_source()
+    source.training_extractor.datasets = {}
     job = MagicMock()
     job.name = "job-1"
     job.to_dict.return_value = {"inputDataConfig": "not-an-object"}
@@ -2805,40 +2807,55 @@ def test_m1_automl_config_parse_failure_is_a_warning_for_the_item() -> None:
     assert "item=job-1" in source.report.warnings[0].context[0]
 
 
-def _automl_dataset_run(
-    previous: List[str], to_dict: Optional[Dict[str, object]]
-) -> Tuple[VertexAISource, List[str], List[str]]:
-    """One training read with a real CarryForward remembering `previous`; returns
-    the source, the URNs it wrote and the URNs the run would keep."""
+def _named_dataset(name: str) -> MagicMock:
+    dataset = _mock(gen_mock_dataset())
+    dataset.name = name
+    return dataset
+
+
+@pytest.mark.parametrize(
+    "listing, kept_ids, list_warnings",
+    [
+        pytest.param(
+            [_named_dataset(i) for i in ("listed-1", "listed-2", "never-ingested")],
+            ["listed-1", "listed-2"],
+            [],
+            id="list_read",
+        ),
+        pytest.param([], [], [], id="list_empty"),
+        pytest.param(
+            _iam_denied(),
+            ["listed-1", "listed-2", "not-listed"],
+            ["Detail read refused"],
+            id="list_refused",
+        ),
+    ],
+)
+def test_automl_config_parse_error_keeps_listed_datasets(
+    listing: object, kept_ids: List[str], list_warnings: List[str]
+) -> None:
     source = _training_source()
-    kept = _real_carry(source, previous)
+    dataset_urn = source.urn_builder.make_dataset_urn
+    kept = _real_carry(
+        source, [dataset_urn(i) for i in ("listed-1", "listed-2", "not-listed")]
+    )
     job = gen_mock_training_automl_job()
-    if to_dict is not None:
-        _mock(job.to_dict).return_value = to_dict
-    workunits = _read_training(
-        source,
-        {"AutoMLTabularTrainingJob": [job], "TabularDataset": [gen_mock_dataset()]},
+    _mock(job.to_dict).return_value = {"inputDataConfig": "not-an-object"}
+
+    urns = _written(
+        _read_training(
+            source, {"AutoMLTabularTrainingJob": [job], "TabularDataset": listing}
+        )
     )
     source._carry.flush()
-    return source, _written(workunits), list(kept.urns)
 
-
-def test_automl_config_parse_error_keeps_project_datasets() -> None:
-    _, urns, _ = _automl_dataset_run([], to_dict=None)
-    written = [urn for urn in urns if urn.startswith("urn:li:dataset:")]
-    assert written, "the first run writes the dataset"
-
-    source, urns_again, kept = _automl_dataset_run(
-        written, to_dict={"inputDataConfig": "not-an-object"}
-    )
-
-    assert not [urn for urn in urns_again if urn.startswith("urn:li:dataset:")]
-    assert kept == written
-    # The job is still written, without links.
-    assert any(urn.startswith("urn:li:dataProcessInstance:") for urn in urns_again)
-    assert not source.model_usage_tracker.relationships
+    assert sorted(kept.urns) == [dataset_urn(i) for i in kept_ids]
+    assert not [urn for urn in urns if urn.startswith("urn:li:dataset:")]
+    # The job is still written.
+    assert any(urn.startswith("urn:li:dataProcessInstance:") for urn in urns)
     assert [w.title for w in source.report.warnings] == [
-        "AutoML job config could not be parsed"
+        "AutoML job config could not be parsed",
+        *list_warnings,
     ]
 
 
