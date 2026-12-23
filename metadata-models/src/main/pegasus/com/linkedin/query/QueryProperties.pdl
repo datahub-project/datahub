@@ -20,11 +20,7 @@ record QueryProperties includes CustomProperties {
   /**
    * The source of the Query
    */
-  @Searchable = {
-    "v3": {
-      "queryByDefault": true
-    }
-  }
+  @Searchable = {}
   source: enum QuerySource {
     /**
      * The query was entered manually by a user (via the UI).
