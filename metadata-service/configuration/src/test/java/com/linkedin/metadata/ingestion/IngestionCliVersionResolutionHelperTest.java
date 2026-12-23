@@ -36,10 +36,24 @@ public class IngestionCliVersionResolutionHelperTest {
   private static final String DEFAULT_CLI = "0.14.0";
   private static final String SERVER_VERSION = "1.3.1.4";
 
-  /** A matrix service mock that reports {@link #SERVER_VERSION} and resolves nothing by default. */
+  /**
+   * A matrix service mock that reports {@link #SERVER_VERSION}, has loaded a matrix, and resolves
+   * nothing by default.
+   */
   private static IngestionCliVersionMatrixService matrixService() {
     IngestionCliVersionMatrixService svc = Mockito.mock(IngestionCliVersionMatrixService.class);
     Mockito.when(svc.getServerVersion()).thenReturn(SERVER_VERSION);
+    Mockito.when(svc.hasLoadedMatrix()).thenReturn(true);
+    return svc;
+  }
+
+  private static IngestionCliVersionMatrixService matrixServiceWithCohort(String version) {
+    IngestionCliVersionMatrixService svc = matrixService();
+    Mockito.when(svc.resolveVersionWithSource(Mockito.eq("snowflake"), Mockito.any()))
+        .thenReturn(
+            Optional.of(
+                new IngestionCliVersionMatrixService.MatrixResolution(
+                    version, IngestionCliVersionMatrixService.MatrixSourceLevel.COHORT)));
     return svc;
   }
 
@@ -158,20 +172,40 @@ public class IngestionCliVersionResolutionHelperTest {
 
   @Test
   public void testIgnoredSourceVersionFallsThroughToMatrix() {
-    IngestionCliVersionMatrixService matrixService = matrixService();
-    Mockito.when(matrixService.resolveVersionWithSource(Mockito.eq("snowflake"), Mockito.any()))
-        .thenReturn(
-            Optional.of(
-                new IngestionCliVersionMatrixService.MatrixResolution(
-                    "1.8.0", IngestionCliVersionMatrixService.MatrixSourceLevel.COHORT)));
-
     IngestionCliVersionResolutionHelper.Result result =
         IngestionCliVersionResolutionHelper.resolve(
-            "0.13.5", "snowflake", matrixService, DEFAULT_CLI, false);
+            "0.13.5", "snowflake", matrixServiceWithCohort("1.8.0"), DEFAULT_CLI, false);
 
     assertEquals(result.getVersion(), "1.8.0");
     assertEquals(result.getStamp().getSource(), CliVersionSource.MATRIX_COHORT);
     assertEquals(result.getIgnoredSourceVersion(), "0.13.5");
+    assertEquals(result.getStamp().getIgnoredSourceVersion(), "0.13.5");
+  }
+
+  @Test
+  public void testBundledIsKeptWhenSourceVersionsAreIgnored() {
+    IngestionCliVersionResolutionHelper.Result result =
+        IngestionCliVersionResolutionHelper.resolve(
+            "bundled", "snowflake", matrixServiceWithCohort("1.8.0"), DEFAULT_CLI, false);
+
+    assertEquals(result.getVersion(), "bundled");
+    assertEquals(result.getStamp().getSource(), CliVersionSource.SOURCE_CONFIG_OVERRIDE);
+    assertNull(result.getIgnoredSourceVersion());
+    assertFalse(result.getStamp().hasIgnoredSourceVersion());
+  }
+
+  @Test
+  public void testSourceVersionKeptUntilAMatrixLoads() {
+    IngestionCliVersionMatrixService notLoaded = matrixService();
+    Mockito.when(notLoaded.hasLoadedMatrix()).thenReturn(false);
+
+    IngestionCliVersionResolutionHelper.Result result =
+        IngestionCliVersionResolutionHelper.resolve(
+            "0.13.5", "snowflake", notLoaded, DEFAULT_CLI, false);
+
+    assertEquals(result.getVersion(), "0.13.5");
+    assertEquals(result.getStamp().getSource(), CliVersionSource.SOURCE_CONFIG_OVERRIDE);
+    assertNull(result.getIgnoredSourceVersion());
   }
 
   @Test
@@ -183,6 +217,7 @@ public class IngestionCliVersionResolutionHelperTest {
     assertEquals(result.getVersion(), DEFAULT_CLI);
     assertEquals(result.getStamp().getSource(), CliVersionSource.APPLICATION_DEFAULT);
     assertEquals(result.getIgnoredSourceVersion(), "0.13.5");
+    assertEquals(result.getStamp().getIgnoredSourceVersion(), "0.13.5");
   }
 
   @Test

@@ -321,6 +321,17 @@ public class AppConfigResolverTest {
   }
 
   @Test
+  public void testSourceCliVersionDisabledWhenTheMatrixOwnsTheCliVersion() throws Exception {
+    CliVersionMatrixConfiguration matrixConfiguration = new CliVersionMatrixConfiguration();
+    matrixConfiguration.setIgnoreSourceVersion(true);
+    when(mockIngestionConfiguration.getCliVersionMatrix()).thenReturn(matrixConfiguration);
+
+    AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
+
+    assertFalse(result.getManagedIngestionConfig().getSourceCliVersionEnabled());
+  }
+
+  @Test
   public void testGetConfigWithSearchCardDescriptionDisabled() throws Exception {
     when(mockSearchCardConfiguration.getShowDescription()).thenReturn(false);
 

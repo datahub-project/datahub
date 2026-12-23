@@ -161,6 +161,8 @@
     "multiStep.connection.subtitle": "Ange autentiseringsuppgifter och definiera vilken metadata som ska hämtas in från {{displayName}}.",
     "multiStep.connection.subtitleDocs": "Se <docsLink>{{linkDisplayName}}-guiden</docsLink> för mer information.",
     "multiStep.connection.thisSource": "den här källan",
+    "multiStep.connection.useBundledVenv.help": "Kör från den venv som är förbyggd i executor-avbildningen i stället för att installera en CLI. Fungerar bara för anslutningar som ingår i avbildningen; andra misslyckas med \"Bundled startup venv not found\".",
+    "multiStep.connection.useBundledVenv.label": "Använd inbyggd venv",
     "multiStep.createPage.selectSourceStepLabel": "Välj en datakälla",
     "multiStep.createPage.successMessage": "Ingestion-källan har skapats!",
     "multiStep.education.cli": "Vill du hellre hålla autentiseringsuppgifter lokalt? Kom igång med <anchor>DataHubs Ingestion-CLI</anchor>",

@@ -47,10 +47,11 @@ public class CliVersionMatrixConfiguration {
 
   /**
    * When true, a CLI version set on an ingestion source (or sent with a test-connection request) is
-   * ignored and the version always comes from the matrix, falling back to {@code
-   * ingestion.defaultCliVersion}. System sources keep their own version: they are provisioned by
-   * the deployment, not by users, and some depend on a specific runtime such as {@code bundled}.
-   * The UI hides its CLI version input while this is on.
+   * ignored and the version comes from the matrix, falling back to {@code
+   * ingestion.defaultCliVersion}. Kept anyway: {@code bundled}, which picks the executor's
+   * pre-built venv rather than a version; the version of a system source; and every version until a
+   * matrix has been read successfully. The UI replaces its CLI version input with a "Use bundled
+   * venv" checkbox while this is on. The stored version is never changed.
    */
   private boolean ignoreSourceVersion;
 }
