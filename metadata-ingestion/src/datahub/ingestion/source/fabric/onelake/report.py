@@ -22,9 +22,10 @@ class FabricOneLakeClientReport(FabricClientReport):
     """Client report for Fabric OneLake REST API operations.
 
     Extends FabricClientReport for OneLake-specific client metrics.
-    Currently inherits all functionality from FabricClientReport but can be
-    extended with OneLake-specific metrics in the future.
     """
+
+    # Python notebook runs have no Spark application, so no Spark plans to read.
+    python_notebook_sessions_skipped: int = 0
 
 
 @dataclass
@@ -48,6 +49,7 @@ class FabricOneLakeSourceReport(SQLSourceReport):
     notebook_runs_scanned: int = 0
     notebook_spark_sessions_scanned: int = 0
     notebook_spark_lineage_extracted: int = 0
+    notebook_column_lineage_columns: int = 0
     pipeline_notebook_steps_found: int = 0
 
     # Filtered entities
@@ -160,6 +162,10 @@ class FabricOneLakeSourceReport(SQLSourceReport):
     def report_notebook_spark_lineage_extracted(self) -> None:
         """Record a notebook that produced lineage from its Spark plans."""
         self.notebook_spark_lineage_extracted += 1
+
+    def report_notebook_column_lineage(self, columns: int) -> None:
+        """Record columns given lineage from Spark plans."""
+        self.notebook_column_lineage_columns += columns
 
     def report_view_missing_definition(self, view_name: str) -> None:
         """Record a view whose SQL definition was unavailable for lineage parsing."""
