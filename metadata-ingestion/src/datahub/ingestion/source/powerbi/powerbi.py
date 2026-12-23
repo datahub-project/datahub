@@ -109,6 +109,10 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.powerbi_api import PowerB
 from datahub.ingestion.source.powerbi.rest_api_wrapper.tmdl_parser import (
     dax_table_references,
 )
+from datahub.ingestion.source.powerbi.sensitivity import (
+    SENSITIVITY_LABEL_CAPABILITY,
+    SensitivityLabelEmitter,
+)
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalHandler,
     auto_stale_entity_removal,
@@ -143,7 +147,6 @@ from datahub.metadata.schema_classes import (
     DatasetPropertiesClass,
     EdgeClass,
     ForeignKeyConstraintClass,
-    GlobalTagsClass,
     InputFieldClass,
     InputFieldsClass,
     OperationClass,
@@ -157,7 +160,6 @@ from datahub.metadata.schema_classes import (
     SchemaMetadataClass,
     StatusClass,
     SubTypesClass,
-    TagAssociationClass,
     UpstreamClass,
     UpstreamLineageClass,
     ViewPropertiesClass,
@@ -532,6 +534,7 @@ class Mapper:
         config: PowerBiDashboardSourceConfig,
         reporter: PowerBiDashboardSourceReport,
         dataplatform_instance_resolver: AbstractDataPlatformInstanceResolver,
+        labels: Optional[SensitivityLabelEmitter] = None,
         remote_model_lookup: Optional[powerbi_data_classes.RemoteModelLookup] = None,
         powerbi_client: Optional[PowerBiAPI] = None,
     ):
@@ -539,6 +542,7 @@ class Mapper:
         self.__config = config
         self.__reporter = reporter
         self.__dataplatform_instance_resolver = dataplatform_instance_resolver
+        self._labels = labels or SensitivityLabelEmitter.disabled()
         # Resolves a composite model's source model against the datasets
         # ingested this run (PowerBiAPI.find_remote_model); None resolves
         # nothing, so no edge is ever emitted without it.
@@ -2276,6 +2280,13 @@ class Mapper:
                     workspace_key=workspace_container_key,
                 )
             )
+            self.append_tag_mcp(
+                dataset_mcps,
+                dataset_key.as_urn(),
+                Constant.DATASET,
+                [],
+                sensitivity_label_id=dataset.sensitivity_label_id,
+            )
 
         for table in dataset.tables:
             # Create a URN for dataset
@@ -2354,6 +2365,7 @@ class Mapper:
                 ds_urn,
                 Constant.DATASET,
                 dataset.tags,
+                sensitivity_label_id=dataset.sensitivity_label_id,
             )
             self.extract_profile(dataset_mcps, dataset, table, ds_urn)
 
@@ -2479,15 +2491,6 @@ class Mapper:
             aspect=profile,
         )
         dataset_mcps.append(mcp)
-
-    @staticmethod
-    def transform_tags(tags: List[str]) -> GlobalTagsClass:
-        return GlobalTagsClass(
-            tags=[
-                TagAssociationClass(builder.make_tag_urn(tag_to_add))
-                for tag_to_add in tags
-            ]
-        )
 
     def _tile_inputs(
         self, tile: powerbi_data_classes.Tile, ds_input: List[str]
@@ -2777,6 +2780,7 @@ class Mapper:
             dashboard_urn,
             Constant.DASHBOARD,
             dashboard.tags,
+            sensitivity_label_id=dashboard.sensitivity_label_id,
         )
 
         return list_of_mcps
@@ -2857,13 +2861,16 @@ class Mapper:
         entity_urn: str,
         entity_type: str,
         tags: List[str],
+        sensitivity_label_id: Optional[str] = None,
     ) -> None:
-        if self.__config.extract_endorsements_to_tags and tags:
-            tags_mcp = MetadataChangeProposalWrapper(
-                entityUrn=entity_urn,
-                aspect=self.transform_tags(tags),
-            )
-            list_of_mcps.append(tags_mcp)
+        # Endorsements and a sensitivity tag share one GlobalTags aspect.
+        # Emitting them separately would let the later aspect replace the earlier.
+        endorsements = (
+            tags if self.__config.extract_endorsements_to_tags and tags else []
+        )
+        list_of_mcps.extend(
+            self._labels.contributions(entity_urn, sensitivity_label_id, endorsements)
+        )
 
     def _make_user_urn(self, user: powerbi_data_classes.User) -> str:
         """
@@ -3737,6 +3744,7 @@ class Mapper:
             dashboard_urn,
             Constant.DASHBOARD,
             report.tags,
+            sensitivity_label_id=report.sensitivity_label_id,
         )
 
         return list_of_mcps
@@ -3884,7 +3892,11 @@ class Mapper:
 @capability(SourceCapability.DESCRIPTIONS, "Enabled by default")
 @capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 @capability(SourceCapability.SCHEMA_METADATA, "Enabled by default")
-@capability(SourceCapability.TAGS, "Enabled by default")
+@capability(
+    SourceCapability.TAGS,
+    "Endorsements via `extract_endorsements_to_tags`. " + SENSITIVITY_LABEL_CAPABILITY,
+)
+@capability(SourceCapability.GLOSSARY_TERMS, SENSITIVITY_LABEL_CAPABILITY)
 @capability(
     SourceCapability.OWNERSHIP,
     "Disabled by default, configured using `extract_ownership`. In "
@@ -3954,11 +3966,19 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
             )  # Exit pipeline as we are not able to connect to PowerBI API Service. This exit will avoid raising
             # unwanted stacktrace on console
 
+        labels = SensitivityLabelEmitter.disabled()
+        if config.extract_sensitivity_label.enabled:
+            labels = SensitivityLabelEmitter(
+                enabled=True,
+                output=config.extract_sensitivity_label.output,
+                resolver=self.powerbi_client.make_sensitivity_resolver(),
+            )
         self.mapper = Mapper(
             ctx,
             config,
             self.reporter,
             self.dataplatform_instance_resolver,
+            labels=labels,
             remote_model_lookup=self.powerbi_client.find_remote_model,
             powerbi_client=self.powerbi_client,
         )
