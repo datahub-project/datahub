@@ -16,6 +16,8 @@ import com.linkedin.common.OwnershipType;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.DataList;
+import com.linkedin.data.DataMap;
 import com.linkedin.incident.IncidentAssignee;
 import com.linkedin.incident.IncidentAssigneeArray;
 import com.linkedin.incident.IncidentInfo;
@@ -240,6 +242,35 @@ public class UnknownReferenceMergerTest {
     assertTrue(UnknownReferenceMerger.sameValue(Double.NaN, Float.NaN));
     assertFalse(UnknownReferenceMerger.sameValue(1, 2L));
     assertFalse(UnknownReferenceMerger.sameValue(1, "1"));
+  }
+
+  @Test
+  public void testValuesComparedEqualHashEqual() {
+    // Each row holds values sameValue treats as equal, in different Java types or key orders.
+    final Object[][] equal = {
+      {0, 0L, 0.0d, -0.0d, 0.00f},
+      {1, 1L, 1.0d, 1.0f},
+      {0.1f, 0.1d},
+      {1.5d, 1.50f},
+      {Double.NaN, Float.NaN},
+      {
+        new DataMap(java.util.Map.of("a", 1, "b", "x")),
+        new DataMap(java.util.Map.of("b", "x", "a", 1L))
+      },
+      {
+        new DataList(List.of(1, new DataList(List.of(2.0d)))),
+        new DataList(List.of(1L, new DataList(List.of(2))))
+      },
+    };
+    for (Object[] row : equal) {
+      for (Object value : row) {
+        assertTrue(UnknownReferenceMerger.sameValue(row[0], value), row[0] + " vs " + value);
+        assertEquals(
+            UnknownReferenceMerger.sameValueHash(value),
+            UnknownReferenceMerger.sameValueHash(row[0]),
+            row[0] + " vs " + value);
+      }
+    }
   }
 
   @Test

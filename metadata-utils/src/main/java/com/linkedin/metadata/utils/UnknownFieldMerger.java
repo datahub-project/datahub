@@ -9,8 +9,10 @@ import com.linkedin.data.schema.RecordDataSchema;
 import com.linkedin.data.schema.UnionDataSchema;
 import com.linkedin.data.template.RecordTemplate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -26,9 +28,16 @@ import javax.annotation.Nullable;
  *
  * <p>An element of an array is matched to a stored element by the fields this version defines; it
  * gets the stored element's unknown fields back only if those are equal. An element the write
- * changed loses them, since positions shift when elements are added or removed.
+ * changed loses them, since positions shift when elements are added or removed. Among stored
+ * elements equal to it, the one at its own position is taken first, then the first in stored order.
+ *
+ * <p>An audit or time stamp describes one event, so it keeps the stored stamp's unknown fields only
+ * if it is the same stamp: a write that sets a new stamp keeps none of the old one's.
  */
 public final class UnknownFieldMerger {
+
+  private static final Set<String> STAMPS =
+      Set.of("com.linkedin.common.AuditStamp", "com.linkedin.common.TimeStamp");
 
   private UnknownFieldMerger() {}
 
@@ -94,6 +103,11 @@ public final class UnknownFieldMerger {
     if (schema instanceof RecordDataSchema record
         && request instanceof DataMap requestMap
         && stored instanceof DataMap storedMap) {
+      if (STAMPS.contains(record.getFullName())
+          && !UnknownReferenceMerger.sameValue(
+              known(requestMap, record), known(storedMap, record))) {
+        return 0;
+      }
       return mergeRecord(requestMap, storedMap, record);
     }
     if (schema instanceof UnionDataSchema union
@@ -152,27 +166,53 @@ public final class UnknownFieldMerger {
     if (!holdsFields(items)) {
       return 0;
     }
-    // Only stored elements holding unknown fields have anything to give; each is copied once.
-    final List<Object> unused = new ArrayList<>();
-    final List<Object> unusedKnown = new ArrayList<>();
-    for (Object element : stored) {
-      if (holdsUnknownFields(element, items)) {
-        unused.add(element);
-        unusedKnown.add(known(element, items));
+    // Only stored elements holding unknown fields have anything to give. Each gets a copy of its
+    // known content; null marks an element with nothing to give, or one already matched.
+    final Object[] candidates = new Object[stored.size()];
+    int remaining = 0;
+    for (int i = 0; i < stored.size(); i++) {
+      if (holdsUnknownFields(stored.get(i), items)) {
+        candidates[i] = known(stored.get(i), items);
+        remaining++;
       }
     }
+    // Built on the first element not found at its own position: candidates by the hash of their
+    // known content, each hash's candidates chained in stored order.
+    Map<Integer, Integer> firstByHash = null;
+    int[] nextWithHash = null;
     int kept = 0;
-    for (Object element : request) {
-      if (unused.isEmpty()) {
-        break;
-      }
+    for (int i = 0; i < request.size() && remaining > 0; i++) {
+      final Object element = request.get(i);
       final Object seen = known(element, items);
-      for (int i = 0; i < unused.size(); i++) {
-        if (UnknownReferenceMerger.sameValue(seen, unusedKnown.get(i))) {
-          kept += mergeValue(element, unused.remove(i), items);
-          unusedKnown.remove(i);
-          break;
+      int match = -1;
+      if (i < candidates.length
+          && candidates[i] != null
+          && UnknownReferenceMerger.sameValue(seen, candidates[i])) {
+        match = i;
+      } else {
+        if (firstByHash == null) {
+          firstByHash = new HashMap<>((int) (remaining / 0.75f) + 1);
+          nextWithHash = new int[candidates.length];
+          for (int j = candidates.length - 1; j >= 0; j--) {
+            if (candidates[j] != null) {
+              final Integer next =
+                  firstByHash.put(UnknownReferenceMerger.sameValueHash(candidates[j]), j);
+              nextWithHash[j] = next == null ? -1 : next;
+            }
+          }
         }
+        final Integer first = firstByHash.get(UnknownReferenceMerger.sameValueHash(seen));
+        for (int j = first == null ? -1 : first; j >= 0; j = nextWithHash[j]) {
+          if (candidates[j] != null && UnknownReferenceMerger.sameValue(seen, candidates[j])) {
+            match = j;
+            break;
+          }
+        }
+      }
+      if (match >= 0) {
+        kept += mergeValue(element, stored.get(match), items);
+        candidates[match] = null;
+        remaining--;
       }
     }
     return kept;

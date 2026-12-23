@@ -1,5 +1,9 @@
 package com.linkedin.metadata.utils;
 
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.CALLS_REAL_METHODS;
+import static org.mockito.Mockito.atMost;
+import static org.mockito.Mockito.mockStatic;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNull;
@@ -20,7 +24,9 @@ import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.structured.StructuredPropertySettings;
 import com.linkedin.structured.StructuredPropertyValueAssignment;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
+import java.util.ArrayList;
 import java.util.List;
+import org.mockito.MockedStatic;
 import org.testng.annotations.Test;
 
 public class UnknownFieldMergerTest {
@@ -97,6 +103,20 @@ public class UnknownFieldMergerTest {
   }
 
   @Test
+  public void testReplacedAuditStampLosesUnknownFields() {
+    StructuredPropertyDefinition stored =
+        definition().setLastModified(new AuditStamp().setTime(1L).setActor(ACTOR));
+    stored.getLastModified().data().put("fromN", 1);
+    StructuredPropertyDefinition request =
+        definition()
+            .setLastModified(
+                new AuditStamp().setTime(2L).setActor(UrnUtils.getUrn("urn:li:corpuser:other")));
+
+    assertEquals(UnknownFieldMerger.merge(request, stored), 0);
+    assertNull(request.getLastModified().data().get("fromN"));
+  }
+
+  @Test
   public void testUnchangedArrayElementKeepsUnknownFields() {
     StructuredPropertyValueAssignment storedA = assignment(PROPERTY_A, "x");
     storedA.data().put("provenanceFromN", "n");
@@ -124,6 +144,47 @@ public class UnknownFieldMergerTest {
 
     assertEquals(kept, 1);
     assertEquals(request.getProperties().get(0).data().get("provenanceFromN"), "n");
+  }
+
+  @Test
+  public void testWideListMatchedWithoutComparingEveryPair() {
+    // Every stored element holds a newer field. Comparing each request element with every stored
+    // one costs n * n comparisons; it should stay near n.
+    final int n = 500;
+    final List<StructuredPropertyValueAssignment> stored = new ArrayList<>();
+    final List<StructuredPropertyValueAssignment> edited = new ArrayList<>();
+    final List<StructuredPropertyValueAssignment> reversed = new ArrayList<>();
+    for (int i = 0; i < n; i++) {
+      final Urn property = UrnUtils.getUrn("urn:li:structuredProperty:p" + i);
+      final StructuredPropertyValueAssignment withField = assignment(property, "x");
+      withField.data().put("provenanceFromN", "n" + i);
+      stored.add(withField);
+      edited.add(assignment(property, "y"));
+      reversed.add(0, assignment(property, "x"));
+    }
+
+    for (List<StructuredPropertyValueAssignment> elements : List.of(edited, reversed)) {
+      final StructuredProperties request =
+          properties(elements.toArray(new StructuredPropertyValueAssignment[0]));
+      final int kept;
+      try (MockedStatic<UnknownReferenceMerger> calls =
+          mockStatic(UnknownReferenceMerger.class, CALLS_REAL_METHODS)) {
+        kept =
+            UnknownFieldMerger.merge(
+                request, properties(stored.toArray(new StructuredPropertyValueAssignment[0])));
+        calls.verify(() -> UnknownReferenceMerger.sameValue(any(), any()), atMost(20 * n));
+      }
+      if (elements == edited) {
+        assertEquals(kept, 0);
+      } else {
+        assertEquals(kept, n);
+        for (StructuredPropertyValueAssignment element : request.getProperties()) {
+          assertEquals(
+              element.data().get("provenanceFromN"),
+              "n" + element.getPropertyUrn().getId().substring(1));
+        }
+      }
+    }
   }
 
   @Test

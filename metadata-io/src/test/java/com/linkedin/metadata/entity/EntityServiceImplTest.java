@@ -93,6 +93,7 @@ import com.linkedin.metadata.utils.PegasusUtils;
 import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataGuard;
 import com.linkedin.metadata.utils.UnknownDataHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
@@ -418,6 +419,33 @@ public class EntityServiceImplTest {
       return;
     }
     assertEquals(written.data().get("badgeColorFromN"), "#E5484D");
+  }
+
+  @Test
+  public void testKeptUnknownFieldsCountedOncePerWrite() {
+    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
+    final MetricUtils metrics = mock(MetricUtils.class);
+    final OperationContext context = spy(opContext);
+    when(context.getMetricUtils()).thenReturn(Optional.of(metrics));
+    final ChangeMCP changeMCP =
+        propertyWrite(
+            STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
+            new StructuredPropertySettings().setShowInSearchFilters(false).setIsHidden(false));
+
+    // A write is applied when its batch is built and again when it is persisted.
+    for (int pass = 0; pass < 2; pass++) {
+      final SystemAspect result =
+          EntityServiceImpl.applyUpsert(
+              changeMCP,
+              storedRow(STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME, settingsWithFieldFromN()),
+              Collections.emptyList(),
+              null,
+              context);
+      assertEquals(result.getRecordTemplate().data().get("badgeColorFromN"), "#E5484D");
+    }
+
+    verify(metrics, times(1))
+        .increment(any(Class.class), eq(UnknownDataGuard.KEPT_METRIC), eq(1.0));
   }
 
   @Test(dataProvider = "unknownDataHandlingModes")
