@@ -23,3 +23,15 @@ query getEntity($urn: String!, $skipSiblingsSearch: Boolean = false, $skipLineag
         ...searchResultFields
     }
 }
+
+query getExternalRoles($urn: String!) {
+    entity(urn: $urn) {
+        urn
+        type
+        ... on HasAccess {
+            access {
+                ...getRoles
+            }
+        }
+    }
+}

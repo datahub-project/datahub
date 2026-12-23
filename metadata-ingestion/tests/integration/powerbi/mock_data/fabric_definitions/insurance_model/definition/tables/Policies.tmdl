@@ -29,6 +29,7 @@ table Policies
 	column WrittenPremium
 		dataType: double
 		formatString: $#,##0.00
+		displayFolder: Premium
 		lineageTag: 00000007-1111-4222-8333-000000000007
 		summarizeBy: sum
 		sourceColumn: WRITTEN_PREMIUM
@@ -38,6 +39,7 @@ table Policies
 		dataType: string
 		lineageTag: 0000000a-1111-4222-8333-00000000000a
 		summarizeBy: none
+		type: calculated
 
 	partition Policies = m
 		mode: import

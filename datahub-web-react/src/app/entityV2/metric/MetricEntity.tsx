@@ -10,6 +10,7 @@ import { TYPE_ICON_CLASS_NAME } from '@app/entityV2/shared/components/subtypes';
 import { EntityTabPath } from '@app/entityV2/shared/constants';
 import { getDataForEntityType } from '@app/entityV2/shared/containers/profile/entityData';
 import {
+    DataProductSection,
     EntityProfile,
     LineageTab,
     PropertiesTab,
@@ -93,6 +94,9 @@ export class MetricEntity implements Entity<Metric> {
         },
         {
             component: SidebarApplicationSection,
+        },
+        {
+            component: DataProductSection,
         },
         {
             component: SidebarStructuredProperties,
@@ -206,8 +210,10 @@ export class MetricEntity implements Entity<Metric> {
             EntityCapabilityType.GLOSSARY_TERMS,
             EntityCapabilityType.TAGS,
             EntityCapabilityType.DOMAINS,
+            EntityCapabilityType.DATA_PRODUCTS,
             EntityCapabilityType.APPLICATIONS,
             EntityCapabilityType.LINEAGE,
+            EntityCapabilityType.RELATED_DOCUMENTS,
         ]);
     };
 

@@ -1,6 +1,7 @@
 package com.linkedin.metadata.service;
 
 import static com.linkedin.metadata.Constants.CONTAINER_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.FORCE_INDEXING_KEY;
 import static com.linkedin.metadata.search.utils.QueryUtils.createRelationshipFilter;
 import static com.linkedin.metadata.search.utils.QueryUtils.newRelationshipFilter;
 import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
@@ -14,34 +15,62 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
+import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertTrue;
 
 import com.google.common.collect.ImmutableList;
+import com.linkedin.assertion.AssertionInfo;
+import com.linkedin.assertion.AssertionType;
+import com.linkedin.assertion.CustomAssertionInfo;
 import com.linkedin.common.AuditStamp;
+import com.linkedin.common.FabricType;
+import com.linkedin.common.GlobalTags;
 import com.linkedin.common.Owner;
 import com.linkedin.common.OwnerArray;
 import com.linkedin.common.Ownership;
 import com.linkedin.common.OwnershipType;
 import com.linkedin.common.Status;
+import com.linkedin.common.TagAssociation;
+import com.linkedin.common.TagAssociationArray;
+import com.linkedin.common.UrnArray;
+import com.linkedin.common.VersionProperties;
+import com.linkedin.common.VersionTag;
 import com.linkedin.common.urn.CorpuserUrn;
+import com.linkedin.common.urn.DataPlatformUrn;
 import com.linkedin.common.urn.DatasetUrn;
+import com.linkedin.common.urn.TagUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.container.Container;
+import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.dataproduct.DataProductAssociation;
+import com.linkedin.dataproduct.DataProductAssociationArray;
+import com.linkedin.dataproduct.DataProductProperties;
 import com.linkedin.dataset.DatasetLineageType;
 import com.linkedin.dataset.DatasetProperties;
+import com.linkedin.dataset.FineGrainedLineage;
+import com.linkedin.dataset.FineGrainedLineageArray;
+import com.linkedin.dataset.FineGrainedLineageDownstreamType;
+import com.linkedin.dataset.FineGrainedLineageUpstreamType;
 import com.linkedin.dataset.Upstream;
 import com.linkedin.dataset.UpstreamArray;
 import com.linkedin.dataset.UpstreamLineage;
+import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.models.graph.EdgeUrnType;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.TestEntityRegistry;
+import com.linkedin.metadata.entity.versioning.SnapshotRule;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.graph.GraphFilters;
+import com.linkedin.metadata.graph.GraphService;
 import com.linkedin.metadata.graph.elastic.ESGraphQueryDAO;
 import com.linkedin.metadata.graph.elastic.ESGraphWriteDAO;
 import com.linkedin.metadata.graph.elastic.ElasticSearchGraphService;
@@ -65,11 +94,22 @@ import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.metadata.utils.elasticsearch.IndexConventionImpl;
 import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.MetadataChangeLog;
+import com.linkedin.mxe.SystemMetadata;
+import com.linkedin.structured.PrimitivePropertyValue;
+import com.linkedin.structured.PrimitivePropertyValueArray;
+import com.linkedin.structured.StructuredProperties;
+import com.linkedin.structured.StructuredPropertyDefinition;
+import com.linkedin.structured.StructuredPropertySettings;
+import com.linkedin.structured.StructuredPropertyValueAssignment;
+import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.datahubproject.test.search.SearchTestUtils;
 import java.net.URISyntaxException;
+import java.util.Collections;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import javax.annotation.Nonnull;
 import org.mockito.ArgumentCaptor;
@@ -81,6 +121,21 @@ import org.testng.annotations.BeforeTest;
 import org.testng.annotations.Test;
 
 public class UpdateGraphIndicesServiceTest {
+  private static final Urn SNAPSHOT_URN =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,snapshot_source~1,PROD)");
+
+  private static final Urn DATASET_SNAPSHOT =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,orders~1,PROD)");
+  private static final Urn LIVE_DATASET =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,orders,PROD)");
+  private static final Urn DATA_PRODUCT_SNAPSHOT = UrnUtils.getUrn("urn:li:dataProduct:sales~1");
+  private static final Urn ASSERTION_SNAPSHOT = UrnUtils.getUrn("urn:li:assertion:row_count~1");
+  private static final Urn OWN_COLUMN =
+      UrnUtils.getUrn("urn:li:schemaField:(" + SNAPSHOT_URN + ",col_a)");
+  private static final Urn HEAD_COLUMN =
+      UrnUtils.getUrn(
+          "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hive,snapshot_source,PROD),col_b)");
+
   private static final Urn BUSINESS_OWNER =
       UrnUtils.getUrn("urn:li:ownershipType:__system__business_owner");
 
@@ -112,17 +167,32 @@ public class UpdateGraphIndicesServiceTest {
     mockWriteDAO = mock(ESGraphWriteDAO.class);
     mockReadDAO = mock(ESGraphQueryDAO.class);
 
-    test =
-        new UpdateGraphIndicesService(
-            new ElasticSearchGraphService(
-                new LineageRegistry(entityRegistry),
-                mockESBulkProcessor,
-                IndexConventionImpl.noPrefix(
-                    "md5", SearchTestUtils.DEFAULT_ENTITY_INDEX_CONFIGURATION),
-                mockWriteDAO,
-                mockReadDAO,
-                mock(ESIndexBuilder.class),
-                "md5"));
+    test = new UpdateGraphIndicesService(graphService(entityRegistry));
+  }
+
+  private ElasticSearchGraphService graphService(EntityRegistry entityRegistry) {
+    return new ElasticSearchGraphService(
+        new LineageRegistry(entityRegistry),
+        mockESBulkProcessor,
+        IndexConventionImpl.noPrefix("md5", SearchTestUtils.DEFAULT_ENTITY_INDEX_CONFIGURATION),
+        mockWriteDAO,
+        mockReadDAO,
+        mock(ESIndexBuilder.class),
+        "md5");
+  }
+
+  /** A service in graph diff mode that reads snapshot policies from {@code rules}. */
+  private UpdateGraphIndicesService serviceWithRules(VersionSnapshotRules rules) {
+    return new UpdateGraphIndicesService(
+        graphService(new TestEntityRegistry()), true, true, true, List.of(), rules);
+  }
+
+  private static VersionSnapshotRules rulesKeeping(String entityType, Set<String> relationships) {
+    VersionSnapshotRules rules = mock(VersionSnapshotRules.class);
+    when(rules.rule(entityType))
+        .thenReturn(
+            Optional.of(new SnapshotRule("id", Set.of(), null, Set.of("status"), relationships)));
+    return rules;
   }
 
   @BeforeMethod
@@ -921,6 +991,337 @@ public class UpdateGraphIndicesServiceTest {
     assertTrue(documents.stream().anyMatch(doc -> doc.contains(upstream3.toString())));
   }
 
+  @Test
+  public void testSnapshotEventDropsLineageEvenToSnapshots() throws URISyntaxException {
+    Urn snapshotUpstream =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,upstream~1,PROD)");
+    Urn liveUpstream = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,live,PROD)");
+    VersionSnapshotMarkers.remember(snapshotUpstream, null);
+    try {
+      UpstreamArray upstreams = new UpstreamArray();
+      upstreams.add(createUpstream(liveUpstream));
+      upstreams.add(createUpstream(snapshotUpstream));
+
+      // A policy can't list a lineage relationship, so the dataset policy keeps none.
+      serviceWithRules(rulesKeeping("dataset", Set.of()))
+          .handleChangeEvent(
+              TEST_OP_CONTEXT,
+              snapshotMcl(SNAPSHOT_URN, Constants.UPSTREAM_LINEAGE_ASPECT_NAME)
+                  .setAspect(
+                      GenericRecordUtils.serializeAspect(
+                          new UpstreamLineage().setUpstreams(upstreams))));
+
+      verify(mockWriteDAO, never())
+          .upsertDocument(any(OperationContext.class), any(String.class), any(String.class));
+    } finally {
+      VersionSnapshotMarkers.forget(snapshotUpstream);
+    }
+  }
+
+  @Test
+  public void testDataProductSnapshotKeepsContainsEdgeOnlyToADatasetSnapshot() {
+    VersionSnapshotRules rules = rulesKeeping("dataProduct", Set.of("DataProductContains"));
+    VersionSnapshotMarkers.remember(DATASET_SNAPSHOT, null);
+    try {
+      serviceWithRules(rules)
+          .handleChangeEvent(
+              TEST_OP_CONTEXT,
+              snapshotMcl(DATA_PRODUCT_SNAPSHOT, Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME)
+                  .setAspect(
+                      GenericRecordUtils.serializeAspect(
+                          dataProductWithAssets(LIVE_DATASET, DATASET_SNAPSHOT))));
+
+      ArgumentCaptor<String> documentCaptor = ArgumentCaptor.forClass(String.class);
+      verify(mockWriteDAO, times(1))
+          .upsertDocument(any(OperationContext.class), any(String.class), documentCaptor.capture());
+      assertTrue(documentCaptor.getValue().contains(DATASET_SNAPSHOT.toString()));
+      assertFalse(documentCaptor.getValue().contains(LIVE_DATASET.toString()));
+    } finally {
+      VersionSnapshotMarkers.forget(DATASET_SNAPSHOT);
+    }
+  }
+
+  @Test
+  public void testAssertionSnapshotKeepsAssertsEdgeOnlyToADatasetSnapshot() {
+    VersionSnapshotRules rules = rulesKeeping("assertion", Set.of("Asserts"));
+    VersionSnapshotMarkers.remember(DATASET_SNAPSHOT, null);
+    try {
+      UpdateGraphIndicesService service = serviceWithRules(rules);
+      service.handleChangeEvent(
+          TEST_OP_CONTEXT,
+          snapshotMcl(ASSERTION_SNAPSHOT, Constants.ASSERTION_INFO_ASPECT_NAME)
+              .setAspect(GenericRecordUtils.serializeAspect(assertionOn(DATASET_SNAPSHOT))));
+      ArgumentCaptor<String> documentCaptor = ArgumentCaptor.forClass(String.class);
+      verify(mockWriteDAO, times(1))
+          .upsertDocument(any(OperationContext.class), any(String.class), documentCaptor.capture());
+      assertTrue(documentCaptor.getValue().contains(DATASET_SNAPSHOT.toString()));
+
+      reset(mockWriteDAO);
+      service.handleChangeEvent(
+          TEST_OP_CONTEXT,
+          snapshotMcl(ASSERTION_SNAPSHOT, Constants.ASSERTION_INFO_ASPECT_NAME)
+              .setAspect(GenericRecordUtils.serializeAspect(assertionOn(LIVE_DATASET))));
+      verify(mockWriteDAO, never())
+          .upsertDocument(any(OperationContext.class), any(String.class), any(String.class));
+    } finally {
+      VersionSnapshotMarkers.forget(DATASET_SNAPSHOT);
+    }
+  }
+
+  @Test
+  public void testSnapshotEventDropsAnUnlistedRelationshipToASnapshot() {
+    VersionSnapshotMarkers.remember(DATASET_SNAPSHOT, null);
+    try {
+      serviceWithRules(rulesKeeping("dataProduct", Set.of("SomethingElse")))
+          .handleChangeEvent(
+              TEST_OP_CONTEXT,
+              snapshotMcl(DATA_PRODUCT_SNAPSHOT, Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME)
+                  .setAspect(
+                      GenericRecordUtils.serializeAspect(dataProductWithAssets(DATASET_SNAPSHOT))));
+
+      verify(mockWriteDAO, never())
+          .upsertDocument(any(OperationContext.class), any(String.class), any(String.class));
+    } finally {
+      VersionSnapshotMarkers.forget(DATASET_SNAPSHOT);
+    }
+  }
+
+  @Test
+  public void testSnapshotEventWithoutAPolicyKeepsOnlyVersionOf() {
+    VersionSnapshotMarkers.remember(DATASET_SNAPSHOT, null);
+    try {
+      test.handleChangeEvent(
+          TEST_OP_CONTEXT,
+          snapshotMcl(DATA_PRODUCT_SNAPSHOT, Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME)
+              .setAspect(
+                  GenericRecordUtils.serializeAspect(dataProductWithAssets(DATASET_SNAPSHOT))));
+
+      verify(mockWriteDAO, never())
+          .upsertDocument(any(OperationContext.class), any(String.class), any(String.class));
+    } finally {
+      VersionSnapshotMarkers.forget(DATASET_SNAPSHOT);
+    }
+  }
+
+  @Test
+  public void testUnreadableSnapshotPolicyKeepsOnlyVersionOf() {
+    VersionSnapshotMarkers.remember(DATASET_SNAPSHOT, null);
+    try {
+      serviceWithRules(unreadableRules("dataProduct"))
+          .handleChangeEvent(
+              TEST_OP_CONTEXT,
+              snapshotMcl(DATA_PRODUCT_SNAPSHOT, Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME)
+                  .setAspect(
+                      GenericRecordUtils.serializeAspect(dataProductWithAssets(DATASET_SNAPSHOT))));
+
+      verify(mockWriteDAO, never())
+          .upsertDocument(any(OperationContext.class), any(String.class), any(String.class));
+    } finally {
+      VersionSnapshotMarkers.forget(DATASET_SNAPSHOT);
+    }
+  }
+
+  @Test
+  public void testUnreadableSnapshotPolicyClearsTheSnapshotsEdgesOnAForceIndex() {
+    MetadataChangeLog event =
+        snapshotMcl(DATA_PRODUCT_SNAPSHOT, Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME)
+            .setAspect(GenericRecordUtils.serializeAspect(dataProductWithAssets(DATASET_SNAPSHOT)));
+    event.getSystemMetadata().getProperties().put(FORCE_INDEXING_KEY, "true");
+
+    serviceWithRules(unreadableRules("dataProduct")).handleChangeEvent(TEST_OP_CONTEXT, event);
+
+    verify(mockWriteDAO, times(1)).deleteByQuery(any(OperationContext.class), any());
+    verify(mockWriteDAO, never())
+        .upsertDocument(any(OperationContext.class), any(String.class), any(String.class));
+  }
+
+  @Test
+  public void testUnreadableSnapshotPolicyRemovesAnIncludedEdgeOnAnUpdate() {
+    VersionSnapshotMarkers.remember(DATASET_SNAPSHOT, null);
+    try {
+      serviceWithRules(unreadableRules("dataProduct"))
+          .handleChangeEvent(
+              TEST_OP_CONTEXT,
+              snapshotMcl(DATA_PRODUCT_SNAPSHOT, Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME)
+                  .setPreviousAspectValue(
+                      GenericRecordUtils.serializeAspect(dataProductWithAssets(DATASET_SNAPSHOT)))
+                  .setAspect(
+                      GenericRecordUtils.serializeAspect(dataProductWithAssets(DATASET_SNAPSHOT))));
+
+      verify(mockWriteDAO, times(1)).deleteDocument(any(OperationContext.class), any(String.class));
+      verify(mockWriteDAO, never())
+          .upsertDocument(any(OperationContext.class), any(String.class), any(String.class));
+    } finally {
+      VersionSnapshotMarkers.forget(DATASET_SNAPSHOT);
+    }
+  }
+
+  private static VersionSnapshotRules unreadableRules(String entityType) {
+    VersionSnapshotRules rules = mock(VersionSnapshotRules.class);
+    when(rules.rule(entityType)).thenThrow(new IllegalStateException("policy read failed"));
+    return rules;
+  }
+
+  @Test
+  public void testColumnCopyEventReadsNoPolicy() {
+    VersionSnapshotRules rules = mock(VersionSnapshotRules.class);
+    Urn columnCopy = UrnUtils.getUrn("urn:li:schemaField:(" + SNAPSHOT_URN + ",col_a)");
+
+    serviceWithRules(rules)
+        .handleChangeEvent(
+            TEST_OP_CONTEXT,
+            snapshotMcl(columnCopy, Constants.GLOBAL_TAGS_ASPECT_NAME)
+                .setEntityType(Constants.SCHEMA_FIELD_ENTITY_NAME)
+                .setAspect(
+                    GenericRecordUtils.serializeAspect(
+                        new GlobalTags()
+                            .setTags(
+                                new TagAssociationArray(
+                                    new TagAssociation().setTag(new TagUrn("pii")))))));
+
+    verifyNoInteractions(rules);
+  }
+
+  @Test
+  public void testSnapshotEventUpdateRemovesDroppedAndDisallowedEdges() {
+    Urn liveDataset2 = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,live2,PROD)");
+    VersionSnapshotMarkers.remember(DATASET_SNAPSHOT, null);
+    try {
+      serviceWithRules(rulesKeeping("dataProduct", Set.of("DataProductContains")))
+          .handleChangeEvent(
+              TEST_OP_CONTEXT,
+              snapshotMcl(DATA_PRODUCT_SNAPSHOT, Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME)
+                  .setPreviousAspectValue(
+                      GenericRecordUtils.serializeAspect(
+                          dataProductWithAssets(LIVE_DATASET, liveDataset2, DATASET_SNAPSHOT)))
+                  .setAspect(
+                      GenericRecordUtils.serializeAspect(
+                          dataProductWithAssets(LIVE_DATASET, DATASET_SNAPSHOT))));
+
+      // liveDataset2 left the aspect; LIVE_DATASET is live, so a snapshot may not keep an edge to
+      // it. The edge to the dataset snapshot stays.
+      verify(mockWriteDAO, times(2)).deleteDocument(any(OperationContext.class), any(String.class));
+      ArgumentCaptor<String> documentCaptor = ArgumentCaptor.forClass(String.class);
+      verify(mockWriteDAO, times(1))
+          .upsertDocument(any(OperationContext.class), any(String.class), documentCaptor.capture());
+      assertTrue(documentCaptor.getValue().contains(DATASET_SNAPSHOT.toString()));
+    } finally {
+      VersionSnapshotMarkers.forget(DATASET_SNAPSHOT);
+    }
+  }
+
+  @Test
+  public void testForceIndexedSnapshotEventLeavesHeadColumnEdges() {
+    MetadataChangeLog event =
+        snapshotMcl(SNAPSHOT_URN, Constants.UPSTREAM_LINEAGE_ASPECT_NAME)
+            .setAspect(GenericRecordUtils.serializeAspect(columnLineageOntoHeadAndOwnColumns()));
+    event.getSystemMetadata().getProperties().put(FORCE_INDEXING_KEY, "true");
+
+    test.handleChangeEvent(TEST_OP_CONTEXT, event);
+
+    assertRemovedSourcesExcludeHeadColumn();
+  }
+
+  @Test
+  public void testSnapshotAspectDeleteLeavesHeadColumnEdges() {
+    test.handleChangeEvent(
+        TEST_OP_CONTEXT,
+        new MetadataChangeLog()
+            .setChangeType(ChangeType.DELETE)
+            .setEntityType("dataset")
+            .setEntityUrn(SNAPSHOT_URN)
+            .setAspectName(Constants.UPSTREAM_LINEAGE_ASPECT_NAME)
+            .setPreviousAspectValue(
+                GenericRecordUtils.serializeAspect(columnLineageOntoHeadAndOwnColumns()))
+            .setPreviousSystemMetadata(
+                VersionSnapshotMarker.mark(new SystemMetadata(), SNAPSHOT_URN)));
+
+    assertRemovedSourcesExcludeHeadColumn();
+  }
+
+  /**
+   * A dataset snapshot's column lineage whose downstreams are its own column copy and HEAD's live
+   * column (a column with no copy keeps its live reference).
+   */
+  private static UpstreamLineage columnLineageOntoHeadAndOwnColumns() {
+    Urn upstreamColumn =
+        UrnUtils.getUrn(
+            "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hive,upstream,PROD),col_a)");
+    FineGrainedLineage columnLineage =
+        new FineGrainedLineage()
+            .setUpstreamType(FineGrainedLineageUpstreamType.FIELD_SET)
+            .setUpstreams(new UrnArray(upstreamColumn))
+            .setDownstreamType(FineGrainedLineageDownstreamType.FIELD)
+            .setDownstreams(new UrnArray(OWN_COLUMN, HEAD_COLUMN));
+    Upstream upstream =
+        new Upstream()
+            .setDataset(new DatasetUrn(new DataPlatformUrn("hive"), "upstream", FabricType.PROD))
+            .setType(DatasetLineageType.TRANSFORMED);
+    return new UpstreamLineage()
+        .setUpstreams(new UpstreamArray(upstream))
+        .setFineGrainedLineages(new FineGrainedLineageArray(columnLineage));
+  }
+
+  private void assertRemovedSourcesExcludeHeadColumn() {
+    ArgumentCaptor<GraphFilters> removed = ArgumentCaptor.forClass(GraphFilters.class);
+    verify(mockWriteDAO, atLeastOnce())
+        .deleteByQuery(any(OperationContext.class), removed.capture());
+    List<String> sources =
+        removed.getAllValues().stream()
+            .map(filters -> filters.getSourceEntityFilter().toString())
+            .toList();
+    assertTrue(sources.stream().anyMatch(source -> source.contains(OWN_COLUMN.toString())));
+    assertFalse(sources.stream().anyMatch(source -> source.contains(HEAD_COLUMN.toString())));
+  }
+
+  private static AssertionInfo assertionOn(Urn dataset) {
+    return new AssertionInfo()
+        .setType(AssertionType.CUSTOM)
+        .setCustomAssertion(new CustomAssertionInfo().setType("row_count").setEntity(dataset));
+  }
+
+  private static DataProductProperties dataProductWithAssets(Urn... assets) {
+    DataProductAssociationArray associations = new DataProductAssociationArray();
+    for (Urn asset : assets) {
+      associations.add(new DataProductAssociation().setDestinationUrn(asset));
+    }
+    return new DataProductProperties().setAssets(associations);
+  }
+
+  @Test
+  public void testSnapshotEventKeepsVersionOfEdge() {
+    Urn versionSet = UrnUtils.getUrn("urn:li:versionSet:(abc,dataset)");
+    VersionProperties versionProperties =
+        new VersionProperties()
+            .setVersionSet(versionSet)
+            .setVersion(new VersionTag().setVersionTag("v1"))
+            .setSortId("AAAAAAAA")
+            .setIsSnapshot(true);
+
+    test.handleChangeEvent(
+        TEST_OP_CONTEXT,
+        snapshotMcl(SNAPSHOT_URN, Constants.VERSION_PROPERTIES_ASPECT_NAME)
+            .setAspect(GenericRecordUtils.serializeAspect(versionProperties)));
+
+    verify(mockWriteDAO, times(1))
+        .upsertDocument(any(OperationContext.class), any(String.class), any(String.class));
+  }
+
+  @Test
+  public void testDeleteMarkedOnlyInPreviousSystemMetadataStillRemovesEdges() {
+    test.handleChangeEvent(
+        TEST_OP_CONTEXT,
+        new MetadataChangeLog()
+            .setChangeType(ChangeType.DELETE)
+            .setEntityType("dataset")
+            .setEntityUrn(SNAPSHOT_URN)
+            .setAspectName("datasetKey")
+            .setPreviousSystemMetadata(
+                VersionSnapshotMarker.mark(new SystemMetadata(), SNAPSHOT_URN)));
+
+    verify(mockWriteDAO, atLeastOnce()).deleteByQuery(any(OperationContext.class), any(), any());
+  }
+
   // Helper method
   private Upstream createUpstream(Urn datasetUrn) throws URISyntaxException {
     return new Upstream()
@@ -942,5 +1343,159 @@ public class UpdateGraphIndicesServiceTest {
             ImmutableList.of(new ConjunctiveCriterion().setAnd(criterionArray))));
 
     return filter;
+  }
+
+  private static final Urn RELATIONSHIP_PROPERTY_URN =
+      UrnUtils.getUrn("urn:li:structuredProperty:governedBy");
+
+  private static void handleRelationshipPropertyEvent(
+      UpdateGraphIndicesService service,
+      ChangeType changeType,
+      String aspectName,
+      RecordTemplate previous,
+      RecordTemplate current) {
+    MetadataChangeLog event =
+        new MetadataChangeLog()
+            .setChangeType(changeType)
+            .setEntityType(Constants.STRUCTURED_PROPERTY_ENTITY_NAME)
+            .setEntityUrn(RELATIONSHIP_PROPERTY_URN)
+            .setAspectName(aspectName);
+    if (previous != null) {
+      event.setPreviousAspectValue(GenericRecordUtils.serializeAspect(previous));
+    }
+    if (current != null) {
+      event.setAspect(GenericRecordUtils.serializeAspect(current));
+    }
+    service.handleChangeEvent(TEST_OP_CONTEXT, event);
+  }
+
+  @Test
+  public void testNoReapWhenFlagDisabled() {
+    GraphService mockGraph = mock(GraphService.class);
+    handleRelationshipPropertyEvent(
+        new UpdateGraphIndicesService(
+            mockGraph, true, true, false, Collections.emptyList(), entityType -> Optional.empty()),
+        ChangeType.UPSERT,
+        Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
+        urnDefinition(),
+        urnDefinition().setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.string")));
+
+    verify(mockGraph, never()).removeEdgesByLifecycleOwner(any(), any());
+  }
+
+  @Test
+  public void testReapOnValueTypeChangedAwayFromUrn() {
+    GraphService mockGraph = mock(GraphService.class);
+    handleRelationshipPropertyEvent(
+        UpdateGraphIndicesService.withService(mockGraph),
+        ChangeType.UPSERT,
+        Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
+        urnDefinition(),
+        urnDefinition().setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.string")));
+
+    verify(mockGraph, times(1))
+        .removeEdgesByLifecycleOwner(TEST_OP_CONTEXT, RELATIONSHIP_PROPERTY_URN);
+  }
+
+  private static StructuredPropertyDefinition urnDefinition() {
+    return new StructuredPropertyDefinition()
+        .setQualifiedName("governedBy")
+        .setEntityTypes(new UrnArray(UrnUtils.getUrn("urn:li:entityType:datahub.dataset")))
+        .setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.urn"));
+  }
+
+  @Test
+  public void testPropertyDeleteRemovesItsNode() {
+    GraphService mockGraph = mock(GraphService.class);
+    handleRelationshipPropertyEvent(
+        UpdateGraphIndicesService.withService(mockGraph),
+        ChangeType.DELETE,
+        Constants.STRUCTURED_PROPERTY_KEY_ASPECT_NAME,
+        null,
+        null);
+
+    verify(mockGraph, times(1)).removeNode(TEST_OP_CONTEXT, RELATIONSHIP_PROPERTY_URN);
+  }
+
+  @Test
+  public void testReapOnSettingsDelete() {
+    GraphService mockGraph = mock(GraphService.class);
+    handleRelationshipPropertyEvent(
+        UpdateGraphIndicesService.withService(mockGraph),
+        ChangeType.DELETE,
+        Constants.STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
+        new StructuredPropertySettings()
+            .setIsRelationship(true)
+            .setRelationshipType(UrnUtils.getUrn("urn:li:relationshipType:custom")),
+        null);
+
+    verify(mockGraph, times(1))
+        .removeEdgesByLifecycleOwner(TEST_OP_CONTEXT, RELATIONSHIP_PROPERTY_URN);
+  }
+
+  @Test
+  public void testSnapshotDrawsStructuredPropertyEdgesOnlyToSnapshots() {
+    Urn relationshipType = UrnUtils.getUrn("urn:li:relationshipType:governedBy");
+    AspectRetriever retriever = mock(AspectRetriever.class);
+    when(retriever.getEntityRegistry()).thenReturn(TEST_OP_CONTEXT.getEntityRegistry());
+    when(retriever.getLatestAspectObjects(any(), any(), any()))
+        .thenReturn(
+            Map.of(
+                RELATIONSHIP_PROPERTY_URN,
+                Map.of(
+                    Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
+                    new Aspect(urnDefinition().data()),
+                    Constants.STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
+                    new Aspect(
+                        new StructuredPropertySettings()
+                            .setIsRelationship(true)
+                            .setRelationshipType(relationshipType)
+                            .data()))));
+    OperationContext opContext =
+        TestOperationContexts.systemContextNoSearchAuthorization(retriever);
+    GraphService mockGraph = mock(GraphService.class);
+    StructuredPropertyValueAssignment assignment =
+        new StructuredPropertyValueAssignment()
+            .setPropertyUrn(RELATIONSHIP_PROPERTY_URN)
+            .setValues(
+                new PrimitivePropertyValueArray(
+                    PrimitivePropertyValue.create(LIVE_DATASET.toString()),
+                    PrimitivePropertyValue.create(DATASET_SNAPSHOT.toString())));
+    VersionSnapshotMarkers.remember(DATASET_SNAPSHOT, null);
+    try {
+      new UpdateGraphIndicesService(
+              mockGraph,
+              true,
+              true,
+              true,
+              List.of(),
+              rulesKeeping("dataset", Set.of(relationshipType.toString())))
+          .handleChangeEvent(
+              opContext,
+              snapshotMcl(SNAPSHOT_URN, Constants.STRUCTURED_PROPERTIES_ASPECT_NAME)
+                  .setAspect(
+                      GenericRecordUtils.serializeAspect(
+                          new StructuredProperties()
+                              .setProperties(
+                                  new StructuredPropertyValueAssignmentArray(assignment)))));
+
+      ArgumentCaptor<Edge> added = ArgumentCaptor.forClass(Edge.class);
+      verify(mockGraph, atLeastOnce()).addEdge(eq(opContext), added.capture());
+      assertEquals(
+          added.getAllValues().stream().map(Edge::getDestination).toList(),
+          List.of(DATASET_SNAPSHOT));
+    } finally {
+      VersionSnapshotMarkers.forget(DATASET_SNAPSHOT);
+    }
+  }
+
+  /** An upsert change log on {@code snapshotUrn}, carrying its own snapshot marker. */
+  private static MetadataChangeLog snapshotMcl(Urn snapshotUrn, String aspectName) {
+    return new MetadataChangeLog()
+        .setChangeType(ChangeType.UPSERT)
+        .setEntityType(snapshotUrn.getEntityType())
+        .setEntityUrn(snapshotUrn)
+        .setAspectName(aspectName)
+        .setSystemMetadata(VersionSnapshotMarker.mark(new SystemMetadata(), snapshotUrn));
   }
 }

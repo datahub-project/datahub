@@ -34,8 +34,8 @@ from tests.unit.unity.conftest import (
 
 pytestmark = pytest.mark.usefixtures("no_sleep")
 
-REF = TableReference(metastore=None, catalog="main", schema="sales", table="orders")
-OTHER_REF = TableReference(metastore=None, catalog="main", schema="ops", table="jobs")
+REF = TableReference(catalog="main", schema="sales", table="orders")
+OTHER_REF = TableReference(catalog="main", schema="ops", table="jobs")
 
 STATS: Dict[str, str] = {
     "spark.sql.statistics.numRows": "100",
@@ -230,9 +230,7 @@ def test_hive_metastore_tables_are_profiled_through_the_hive_proxy(
     )
     hive.get_table_profile.return_value = expected
     proxy = api_proxy(analyze_ws, hive_metastore_proxy=hive)
-    ref = TableReference(
-        metastore=None, catalog="hive_metastore", schema="sales", table="legacy"
-    )
+    ref = TableReference(catalog="hive_metastore", schema="sales", table="legacy")
 
     profile = proxy.get_table_stats(
         ref, max_wait_secs=10, call_analyze=False, include_columns=True

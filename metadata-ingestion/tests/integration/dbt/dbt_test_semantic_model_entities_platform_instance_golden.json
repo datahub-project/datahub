@@ -8375,6 +8375,14 @@
                 {
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,dbt-instance-1.semantic_model.sample_dbt.payments,PROD)"
                 }
+            ],
+            "fieldUpstreams": [
+                {
+                    "destinationUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:dbt,dbt-instance-1.semantic_model.sample_dbt.payments,PROD),payment_amount)"
+                },
+                {
+                    "destinationUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:dbt,dbt-instance-1.semantic_model.sample_dbt.payments,PROD),payment_count)"
+                }
             ]
         }
     },
@@ -8513,7 +8521,16 @@
     "aspectName": "metricUpstreams",
     "aspect": {
         "json": {
-            "datasetUpstreams": []
+            "datasetUpstreams": [
+                {
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,dbt-instance-1.semantic_model.sample_dbt.payments,PROD)"
+                }
+            ],
+            "fieldUpstreams": [
+                {
+                    "destinationUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:dbt,dbt-instance-1.semantic_model.sample_dbt.payments,PROD),payment_amount)"
+                }
+            ]
         }
     },
     "systemMetadata": {
@@ -8651,6 +8668,11 @@
                 {
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,dbt-instance-1.semantic_model.sample_dbt.payments,PROD)"
                 }
+            ],
+            "fieldUpstreams": [
+                {
+                    "destinationUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:dbt,dbt-instance-1.semantic_model.sample_dbt.payments,PROD),payment_amount)"
+                }
             ]
         }
     },
@@ -8693,6 +8715,52 @@
         "json": {
             "typeNames": [
                 "Simple"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1643871600000,
+        "runId": "dbt-test-semantic-model-entities-platform-instance",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "metric",
+    "entityUrn": "urn:li:metric:(urn:li:dataPlatform:dbt,dbt-instance-1.sample_dbt,payment_amount)",
+    "changeType": "UPSERT",
+    "aspectName": "ownership",
+    "aspect": {
+        "json": {
+            "owners": [
+                {
+                    "owner": "urn:li:corpuser:analytics@example.com",
+                    "type": "DATAOWNER"
+                }
+            ],
+            "ownerTypes": {},
+            "lastModified": {
+                "time": 0,
+                "actor": "urn:li:corpuser:unknown"
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1643871600000,
+        "runId": "dbt-test-semantic-model-entities-platform-instance",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "metric",
+    "entityUrn": "urn:li:metric:(urn:li:dataPlatform:dbt,dbt-instance-1.sample_dbt,payment_amount)",
+    "changeType": "UPSERT",
+    "aspectName": "globalTags",
+    "aspect": {
+        "json": {
+            "tags": [
+                {
+                    "tag": "urn:li:tag:dbt:finance"
+                }
             ]
         }
     },
@@ -8788,6 +8856,11 @@
             "datasetUpstreams": [
                 {
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,dbt-instance-1.semantic_model.sample_dbt.payments,PROD)"
+                }
+            ],
+            "fieldUpstreams": [
+                {
+                    "destinationUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:dbt,dbt-instance-1.semantic_model.sample_dbt.payments,PROD),payment_amount)"
                 }
             ]
         }
@@ -8926,6 +8999,11 @@
             "datasetUpstreams": [
                 {
                     "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,dbt-instance-1.semantic_model.sample_dbt.payments,PROD)"
+                }
+            ],
+            "fieldUpstreams": [
+                {
+                    "destinationUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:dbt,dbt-instance-1.semantic_model.sample_dbt.payments,PROD),payment_count)"
                 }
             ]
         }
@@ -9464,6 +9542,22 @@
     "aspect": {
         "json": {
             "removed": false
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1643871600000,
+        "runId": "dbt-test-semantic-model-entities-platform-instance",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "tag",
+    "entityUrn": "urn:li:tag:dbt:finance",
+    "changeType": "UPSERT",
+    "aspectName": "tagKey",
+    "aspect": {
+        "json": {
+            "name": "dbt:finance"
         }
     },
     "systemMetadata": {

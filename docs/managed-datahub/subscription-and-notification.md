@@ -42,6 +42,14 @@ If you want to create and manage group-level Subscriptions for your team, you wi
 
 - Manage User Subscriptions
 
+### Daily Proposal Digest
+
+:::caution Public Beta
+The daily proposal digest is in Public Beta. Features, UI, and configuration options are subject to change.
+:::
+
+Admins can set **Proposal notifications** in **Settings > Notifications** to **Immediate** (the default) or **Daily** for the whole organization. With **Daily**, people assigned to a proposal, directly or through a role, get at most one personal digest a day instead of a notification per proposal, on the channels where they have proposal notifications turned on. Notifications to an assigned group's own channel, the organization-wide proposal notifications channel, and updates to the person who raised a proposal are still sent right away. See [Daily Proposal Digest](change-proposals.md#daily-proposal-digest) for details.
+
 ## Using DataHub’s Subscriptions and Notifications Feature
 
 The first step to getting notified is identifying the assets you want to subscribe to.

@@ -58,6 +58,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
@@ -107,7 +108,7 @@ public class SearchDocumentTransformer {
    * Search V3 copies a business attribute's searchable fields only when this is set. The default
    * stores the URN from the event. V2 expansion does not read this flag.
    */
-  @Setter private boolean v3BusinessAttributeExpansionEnabled;
+  @Getter @Setter private boolean v3BusinessAttributeExpansionEnabled;
 
   private List<SearchDocumentEnricher> enrichers = List.of();
 
@@ -296,8 +297,10 @@ public class SearchDocumentTransformer {
       final Boolean forDelete,
       final AuditStamp mclCreateAuditStamp)
       throws RemoteInvocationException, URISyntaxException {
+    final EntitySpec entitySpec = opContext.getEntityRegistry().getEntitySpec(urn.getEntityType());
     final Map<SearchableFieldSpec, List<Object>> extractedSearchableFields =
-        FieldExtractor.extractFields(aspect, aspectSpec.getSearchableFieldSpecs(), maxValueLength);
+        FieldExtractor.extractFields(
+            aspect, entityDocumentFieldSpecs(entitySpec, aspectSpec), maxValueLength);
     final Map<SearchableRefFieldSpec, List<Object>> extractedSearchRefFields =
         FieldExtractor.extractFields(
             aspect, aspectSpec.getSearchableRefFieldSpecs(), maxValueLength);
@@ -310,7 +313,6 @@ public class SearchDocumentTransformer {
     searchDocument.put("urn", urn.toString());
 
     // Check if the entity has any searchable aspects
-    EntitySpec entitySpec = opContext.getEntityRegistry().getEntitySpec(urn.getEntityType());
     boolean entityHasSearchableAspects = !entitySpec.getSearchableFieldSpecs().isEmpty();
 
     if (!extractedSearchableFields.isEmpty()
@@ -355,6 +357,29 @@ public class SearchDocumentTransformer {
       }
     }
     return result;
+  }
+
+  /**
+   * A timeseries aspect is written into the entity document as a partial update, so a field it
+   * shares with a versioned aspect of the same entity (both include the same record, e.g.
+   * CustomProperties or ExternalReference) would replace that aspect's value on every event, or
+   * clear it when the event does not carry the field. The versioned aspect owns such a field.
+   */
+  private static List<SearchableFieldSpec> entityDocumentFieldSpecs(
+      @Nonnull final EntitySpec entitySpec, @Nonnull final AspectSpec aspectSpec) {
+    if (!aspectSpec.isTimeseries()) {
+      return aspectSpec.getSearchableFieldSpecs();
+    }
+    final Set<String> versionedFieldNames =
+        entitySpec.getAspectSpecs().stream()
+            .filter(spec -> !spec.isTimeseries())
+            .flatMap(spec -> spec.getSearchableFieldSpecs().stream())
+            .map(spec -> spec.getSearchableAnnotation().getFieldName())
+            .collect(Collectors.toSet());
+    return aspectSpec.getSearchableFieldSpecs().stream()
+        .filter(
+            spec -> !versionedFieldNames.contains(spec.getSearchableAnnotation().getFieldName()))
+        .collect(Collectors.toList());
   }
 
   public void setSearchableValue(

@@ -19,11 +19,11 @@ RUN printf '%s\n' "${APK_REPOSITORY_URL}" > /etc/apk/repositories \
     && apk update --no-cache \
     && apk upgrade --no-cache
 
-COPY docker/snippets/setup_java_runtime.sh /tmp/setup_java_runtime.sh
+COPY docker/snippets/setup_java_runtime.sh docker/snippets/java_serial_filter.sh /tmp/
 RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \
     chmod +x /tmp/setup_java_runtime.sh \
     && INSTALL_JATTACH=1 OTEL_JMX_DIR=/ /tmp/setup_java_runtime.sh \
-    && rm -f /tmp/setup_java_runtime.sh
+    && rm -f /tmp/setup_java_runtime.sh /tmp/java_serial_filter.sh
 
 COPY docker/snippets/wait_for_deps.sh /usr/local/lib/datahub/wait_for_deps.sh
 

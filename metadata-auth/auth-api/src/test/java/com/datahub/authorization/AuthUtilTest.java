@@ -38,6 +38,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.TestPropertySource;
 import org.testng.annotations.BeforeClass;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 @SpringBootTest
@@ -66,6 +67,8 @@ public class AuthUtilTest {
   private static final Urn TEST_ENTITY_3 =
       UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:snowflake,3,PROD)");
   private static final Urn TEST_GLOBAL_SETTINGS_URN = UrnUtils.getUrn("urn:li:globalSettings:0");
+  private static final Urn TEST_SNAPSHOT_POLICY_URN =
+      UrnUtils.getUrn("urn:li:versionSnapshotPolicy:dataset");
   private static final Urn TEST_DOCUMENT_URN = UrnUtils.getUrn("urn:li:document:new-document");
   private static final Urn TEST_INVITE_TOKEN_URN = UrnUtils.getUrn("urn:li:inviteToken:test-token");
 
@@ -89,6 +92,68 @@ public class AuthUtilTest {
             AuthUtil.lookupEntityAPIPrivilege(MANAGE, Constants.POLICY_ENTITY_NAME)),
         new DisjunctivePrivilegeGroup(
             List.of(new ConjunctivePrivilegeGroup(List.of("MANAGE_POLICIES")))));
+  }
+
+  /**
+   * Create, update and delete on a customFabricType are allowed by Manage Environments, or by the
+   * matching entity privilege on that environment.
+   */
+  @Test
+  public void testCustomFabricTypeApiPrivileges() {
+    final Urn fabricTypeValue = UrnUtils.getUrn("urn:li:customFabricType:MY_ENV");
+    final Urn otherValue = UrnUtils.getUrn("urn:li:customFabricType:OTHER_ENV");
+    Authorizer authorizer =
+        mockAuthorizer(
+            Map.of(
+                TEST_AUTH_A.getActor().toUrnStr(),
+                Map.of("MANAGE_CUSTOM_FABRIC_TYPES", Set.of(fabricTypeValue, otherValue)),
+                TEST_AUTH_B.getActor().toUrnStr(),
+                Map.of(
+                    "CREATE_ENTITY", Set.of(fabricTypeValue),
+                    "EDIT_ENTITY", Set.of(fabricTypeValue),
+                    "DELETE_ENTITY", Set.of(fabricTypeValue))));
+    Authentication noGrants = new Authentication(new Actor(ActorType.USER, "testC"), "");
+
+    for (com.linkedin.metadata.authorization.ApiOperation operation :
+        List.of(CREATE, UPDATE, DELETE)) {
+      assertTrue(
+          AuthUtil.isAuthorizedEntityUrns(
+              TestAuthSession.from(TEST_AUTH_A, authorizer),
+              operation,
+              List.of(fabricTypeValue, otherValue)),
+          "MANAGE_CUSTOM_FABRIC_TYPES allows " + operation);
+      assertTrue(
+          AuthUtil.isAuthorizedEntityUrns(
+              TestAuthSession.from(TEST_AUTH_B, authorizer), operation, List.of(fabricTypeValue)),
+          "Entity privilege on the environment allows " + operation);
+      assertFalse(
+          AuthUtil.isAuthorizedEntityUrns(
+              TestAuthSession.from(TEST_AUTH_B, authorizer), operation, List.of(otherValue)),
+          "Entity privilege on one environment does not cover another for " + operation);
+      assertFalse(
+          AuthUtil.isAuthorizedEntityUrns(
+              TestAuthSession.from(noGrants, authorizer), operation, List.of(fabricTypeValue)),
+          "No privilege denies " + operation);
+    }
+  }
+
+  /** Reading an environment accepts the same entity privileges as reading any other entity. */
+  @Test
+  public void testCustomFabricTypeReadMatchesGenericEntityRead() {
+    final Urn fabricTypeValue = UrnUtils.getUrn("urn:li:customFabricType:MY_ENV");
+    Authorizer authorizer =
+        mockAuthorizer(
+            Map.of(
+                TEST_AUTH_A.getActor().toUrnStr(),
+                Map.of("GET_ENTITY_PRIVILEGE", Set.of(fabricTypeValue))));
+    Authentication noGrants = new Authentication(new Actor(ActorType.USER, "testC"), "");
+
+    assertTrue(
+        AuthUtil.isAuthorizedEntityUrns(
+            TestAuthSession.from(TEST_AUTH_A, authorizer), READ, List.of(fabricTypeValue)));
+    assertFalse(
+        AuthUtil.isAuthorizedEntityUrns(
+            TestAuthSession.from(noGrants, authorizer), READ, List.of(fabricTypeValue)));
   }
 
   @Test
@@ -341,6 +406,122 @@ public class AuthUtilTest {
             READ,
             List.of(TEST_GLOBAL_SETTINGS_URN)),
         "MANAGE_GLOBAL_SETTINGS should authorize globalSettings read as an alternative");
+  }
+
+  @DataProvider(name = "systemEntityPrivileges")
+  public Object[][] systemEntityPrivileges() {
+    return new Object[][] {
+      {
+        UrnUtils.getUrn("urn:li:dataHubConnection:test-connection"),
+        PoliciesConfig.MANAGE_CONNECTIONS_PRIVILEGE
+      },
+      {
+        UrnUtils.getUrn("urn:li:dataHubRetention:test-retention"),
+        PoliciesConfig.MANAGE_SYSTEM_OPERATIONS_PRIVILEGE
+      },
+      {
+        UrnUtils.getUrn("urn:li:dataHubUpgrade:test-upgrade"),
+        PoliciesConfig.MANAGE_SYSTEM_OPERATIONS_PRIVILEGE
+      },
+    };
+  }
+
+  @Test(dataProvider = "systemEntityPrivileges")
+  public void testSystemEntityRestApiAuthorization(
+      Urn entityUrn, PoliciesConfig.Privilege requiredPrivilege) {
+    final String entityType = entityUrn.getEntityType();
+    final String actorView = "urn:li:corpuser:" + entityType + "View";
+    final String actorEdit = "urn:li:corpuser:" + entityType + "Edit";
+    final String actorManage = "urn:li:corpuser:" + entityType + "Manage";
+
+    Authorizer mockAuthorizer =
+        mockAuthorizer(
+            Map.of(
+                actorView,
+                Map.of(
+                    "VIEW_ENTITY_PAGE", Set.of(entityUrn),
+                    "GET_ENTITY_PRIVILEGE", Set.of(entityUrn)),
+                actorEdit,
+                Map.of(
+                    "EDIT_ENTITY", Set.of(entityUrn),
+                    "CREATE_ENTITY", Set.of(entityUrn),
+                    "DELETE_ENTITY", Set.of(entityUrn)),
+                actorManage,
+                Map.of(requiredPrivilege.getType(), Set.of(entityUrn))));
+
+    Authentication authView =
+        new Authentication(new Actor(ActorType.USER, entityType + "View"), "");
+    Authentication authEdit =
+        new Authentication(new Actor(ActorType.USER, entityType + "Edit"), "");
+    Authentication authManage =
+        new Authentication(new Actor(ActorType.USER, entityType + "Manage"), "");
+
+    final List<Pair<ChangeType, Urn>> mutations =
+        List.of(
+            Pair.of(ChangeType.UPSERT, entityUrn),
+            Pair.of(ChangeType.CREATE_ENTITY, entityUrn),
+            Pair.of(ChangeType.DELETE, entityUrn));
+
+    assertFalse(
+        AuthUtil.isAPIAuthorizedEntityUrns(
+            TestAuthSession.from(authView, mockAuthorizer), READ, List.of(entityUrn)),
+        "Standard entity read privileges must not authorize " + entityType + " read");
+    assertFalse(
+        AuthUtil.isAPIAuthorizedEntityUrns(
+            TestAuthSession.from(authEdit, mockAuthorizer), READ, List.of(entityUrn)),
+        "EDIT_ENTITY must not authorize " + entityType + " read");
+    assertEquals(
+        AuthUtil.isAPIAuthorizedUrns(
+            TestAuthSession.from(authEdit, mockAuthorizer), ENTITY, mutations),
+        Map.of(
+            Pair.of(ChangeType.UPSERT, entityUrn), 403,
+            Pair.of(ChangeType.CREATE_ENTITY, entityUrn), 403,
+            Pair.of(ChangeType.DELETE, entityUrn), 403),
+        "Standard entity write privileges must not authorize " + entityType + " mutation");
+
+    assertTrue(
+        AuthUtil.isAPIAuthorizedEntityUrns(
+            TestAuthSession.from(authManage, mockAuthorizer), READ, List.of(entityUrn)),
+        requiredPrivilege.getType() + " should authorize " + entityType + " read");
+    assertEquals(
+        AuthUtil.isAPIAuthorizedUrns(
+            TestAuthSession.from(authManage, mockAuthorizer), ENTITY, mutations),
+        Map.of(
+            Pair.of(ChangeType.UPSERT, entityUrn), 200,
+            Pair.of(ChangeType.CREATE_ENTITY, entityUrn), 200,
+            Pair.of(ChangeType.DELETE, entityUrn), 200),
+        requiredPrivilege.getType() + " should authorize " + entityType + " mutations");
+  }
+
+  @Test
+  public void testVersionSnapshotPolicyRestApiAuthorization() {
+    Authorizer mockAuthorizer =
+        mockAuthorizer(
+            Map.of(
+                "urn:li:corpuser:policyEdit",
+                Map.of("EDIT_ENTITY", Set.of(TEST_SNAPSHOT_POLICY_URN)),
+                "urn:li:corpuser:policyManage",
+                Map.of(
+                    PoliciesConfig.MANAGE_GLOBAL_SETTINGS.getType(),
+                    Set.of(TEST_SNAPSHOT_POLICY_URN))));
+    Authentication authEditOnly = new Authentication(new Actor(ActorType.USER, "policyEdit"), "");
+    Authentication authManage = new Authentication(new Actor(ActorType.USER, "policyManage"), "");
+    List<Pair<ChangeType, Urn>> writes =
+        List.of(
+            Pair.of(ChangeType.UPSERT, TEST_SNAPSHOT_POLICY_URN),
+            Pair.of(ChangeType.CREATE_ENTITY, TEST_SNAPSHOT_POLICY_URN),
+            Pair.of(ChangeType.DELETE, TEST_SNAPSHOT_POLICY_URN));
+
+    assertEquals(
+        AuthUtil.isAPIAuthorizedUrns(
+            TestAuthSession.from(authEditOnly, mockAuthorizer), ENTITY, writes),
+        Map.of(writes.get(0), 403, writes.get(1), 403, writes.get(2), 403),
+        "EDIT_ENTITY alone must not change a version snapshot policy");
+    assertEquals(
+        AuthUtil.isAPIAuthorizedUrns(
+            TestAuthSession.from(authManage, mockAuthorizer), ENTITY, writes),
+        Map.of(writes.get(0), 200, writes.get(1), 200, writes.get(2), 200),
+        "MANAGE_GLOBAL_SETTINGS changes version snapshot policies");
   }
 
   @Test

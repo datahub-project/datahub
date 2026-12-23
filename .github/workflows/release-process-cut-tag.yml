@@ -37,7 +37,7 @@ jobs:
       version: ${{ steps.parse.outputs.version }}
     steps:
       - name: Check out release scripts
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/scripts
           sparse-checkout-cone-mode: true
@@ -67,7 +67,7 @@ jobs:
     steps:
       - name: Generate GitHub App token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           client-id: ${{ vars.RELEASE_TEAM_GH_APP_CLIENT_ID }}
           private-key: ${{ secrets.RELEASE_TEAM_GH_APP_PRIVATE_KEY }}
@@ -75,7 +75,7 @@ jobs:
           permission-workflows: write
 
       - name: Check out release scripts
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           sparse-checkout: .github/scripts
           sparse-checkout-cone-mode: true
@@ -180,7 +180,7 @@ jobs:
     continue-on-error: true
     steps:
       - name: Check out repo
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
 
@@ -198,7 +198,7 @@ jobs:
     runs-on: depot-ubuntu-24.04-small
     permissions:
       contents: read
-      # Needed for `gh run list` to locate the docker-unified run below.
+      # Needed for `gh run list` to locate the E2E Tests run below.
       actions: read
     outputs:
       docker_unified_url: ${{ steps.print_url.outputs.url }}
@@ -222,8 +222,8 @@ jobs:
           fi
           echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
 
-      # The release's `release: published` event triggers docker-unified
-      # asynchronously, so poll until its run registers, then grab the exact
+      # The release's `release: published` event triggers e2e-tests.yml (Docker
+      # lane: docker-unified) asynchronously, so poll until its run registers, then grab the exact
       # run URL. Non-blocking: on timeout the print step falls back to a
       # filtered workflow URL.
       - name: Locate docker-unified run for this release
@@ -238,7 +238,7 @@ jobs:
           for _ in $(seq 1 12); do
             RUN_URL=$(gh run list \
               --repo "$GITHUB_REPOSITORY" \
-              --workflow docker-unified.yml \
+              --workflow e2e-tests.yml \
               --event release \
               --limit 20 \
               --json databaseId,url,headSha,createdAt \
@@ -262,7 +262,7 @@ jobs:
           else
             # Run not registered yet — link to the release-triggered runs so
             # the operator sees the relevant runs instead of the full history.
-            URL="https://github.com/${GITHUB_REPOSITORY}/actions/workflows/docker-unified.yml?query=event%3Arelease"
+            URL="https://github.com/${GITHUB_REPOSITORY}/actions/workflows/e2e-tests.yml?query=event%3Arelease"
           fi
           echo "url=${URL}" >> "$GITHUB_OUTPUT"
           echo ""

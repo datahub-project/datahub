@@ -1,4 +1,5 @@
 import { THIRD_PARTY_LOGGING_KEY, buildEventContext, getMergedTrackingOptions } from '@app/analytics/analytics';
+import { getWrappedGAPlugin } from '@app/analytics/plugin/googleAnalytics';
 
 describe('buildEventContext', () => {
     afterEach(() => {
@@ -88,5 +89,11 @@ describe('getMergedTrackingOptions', () => {
                 mixpanel: true,
             },
         });
+    });
+
+    it('gates Google Analytics by the name its plugin registers under', () => {
+        // analytics matches the plugins option by plugin name, so a key that differs from it gates nothing.
+        const gaPluginName = getWrappedGAPlugin(['G-TEST']).name;
+        expect(Object.keys(getMergedTrackingOptions().plugins)).toContain(gaPluginName);
     });
 });

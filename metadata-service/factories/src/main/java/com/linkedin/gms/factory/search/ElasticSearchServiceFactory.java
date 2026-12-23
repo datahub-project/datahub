@@ -27,6 +27,7 @@ import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateC
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateDocumentSource;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateGates;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateLoader;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateSeeds;
 import com.linkedin.metadata.search.elasticsearch.update.ESWriteDAO;
 import com.linkedin.metadata.search.embedding.EmbeddingProfileRegistry;
 import com.linkedin.metadata.search.embedding.EmbeddingProvider;
@@ -137,6 +138,11 @@ public class ElasticSearchServiceFactory {
     final HybridQueryEmbeddingService queryEmbedding =
         vectorQueryEmbedding(
             elasticSearchConfiguration.getEntityIndex(), embeddingProviderProvider::getIfAvailable);
+    // Autocomplete reads its template from configuration even with templates off, so a blank
+    // setting fails here rather than on the first typeahead request.
+    SearchTemplateSeeds.requireDefault(
+        SearchTemplateSeeds.templates(elasticSearchConfiguration),
+        SearchTemplateSeeds.AUTOCOMPLETE);
     return new ESSearchDAO(
         elasticSearchConfiguration.getSearch().isPointInTimeCreationEnabled(),
         searchV3ReadConfiguration(

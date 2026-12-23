@@ -21,7 +21,6 @@ from datahub.ingestion.source.unity.proxy import UnityCatalogApiProxy
 from datahub.ingestion.source.unity.proxy_types import (
     Catalog,
     Column,
-    Metastore,
     Schema,
     Table,
 )
@@ -45,24 +44,10 @@ from datahub.metadata.schema_classes import (
 )
 
 
-def _metastore() -> Metastore:
-    return Metastore(
-        id="ms",
-        name="ms",
-        comment=None,
-        global_metastore_id=None,
-        metastore_id=None,
-        owner=None,
-        region=None,
-        cloud=None,
-    )
-
-
 def test_catalog_carries_federation_fields():
     catalog = Catalog(
         id="c",
         name="c",
-        metastore=_metastore(),
         comment=None,
         owner=None,
         type=CatalogType.FOREIGN_CATALOG,
@@ -78,7 +63,6 @@ def test_managed_catalog_is_not_foreign():
     catalog = Catalog(
         id="c",
         name="c",
-        metastore=_metastore(),
         comment=None,
         owner=None,
         type=CatalogType.MANAGED_CATALOG,
@@ -157,7 +141,8 @@ def test_federation_connection_detail_env_normalized_and_validated():
         UnityCatalogSourceConfig.model_validate(
             {
                 **_BASE,
-                "federation_connection_details": {"c": {"env": "NOT_AN_ENV"}},
+                # Malformed: a well-formed unknown env may be a registered custom env.
+                "federation_connection_details": {"c": {"env": "not-an-env"}},
             }
         )
 
@@ -347,20 +332,9 @@ def test_property_definition_mcps_use_create_if_absent():
 
 
 def _foreign_catalog():
-    ms = Metastore(
-        id="ms",
-        name="ms",
-        comment=None,
-        global_metastore_id=None,
-        metastore_id=None,
-        owner=None,
-        region=None,
-        cloud=None,
-    )
     return Catalog(
         id="c",
         name="my_catalog",
-        metastore=ms,
         comment=None,
         owner=None,
         type=CatalogType.FOREIGN_CATALOG,
@@ -371,9 +345,7 @@ def _foreign_catalog():
 
 def _make_source():
     with patch("datahub.ingestion.source.unity.source.create_workspace_client"):
-        cfg = UnityCatalogSourceConfig.model_validate(
-            {**_BASE, "include_metastore": False}
-        )
+        cfg = UnityCatalogSourceConfig.model_validate(_BASE)
         src = UnityCatalogSource(ctx=PipelineContext(run_id="t"), config=cfg)
     return src
 
@@ -432,7 +404,6 @@ def _managed_catalog() -> Catalog:
     return Catalog(
         id="c",
         name="my_managed_catalog",
-        metastore=_metastore(),
         comment=None,
         owner=None,
         type=CatalogType.MANAGED_CATALOG,
@@ -541,7 +512,6 @@ def _source_with_link(include_lineage: bool = True) -> UnityCatalogSource:
         cfg = UnityCatalogSourceConfig.model_validate(
             {
                 **_BASE,
-                "include_metastore": False,
                 "include_federation_lineage": include_lineage,
                 "federation_connection_details": {
                     "pg_conn": {"platform_instance": "prod-pg"}
@@ -595,7 +565,6 @@ def test_federation_resolution_distinguishes_catalogs_sharing_a_connection():
     cat_b = Catalog(
         id="c2",
         name="other_catalog",
-        metastore=_metastore(),
         comment=None,
         owner=None,
         type=CatalogType.FOREIGN_CATALOG,
@@ -617,16 +586,6 @@ def test_federation_link_lowercase_applied():
     catalog = Catalog(
         id="c",
         name="My_Catalog",
-        metastore=Metastore(
-            id="ms",
-            name="ms",
-            comment=None,
-            global_metastore_id=None,
-            metastore_id=None,
-            owner=None,
-            region=None,
-            cloud=None,
-        ),
         comment=None,
         owner=None,
         type=CatalogType.FOREIGN_CATALOG,
@@ -672,7 +631,6 @@ def test_unresolved_target_warns_once_and_caches():
     catalog = Catalog(
         id="c",
         name="unresolvable_catalog",
-        metastore=_metastore(),
         comment=None,
         owner=None,
         type=CatalogType.FOREIGN_CATALOG,
@@ -699,7 +657,6 @@ def test_per_connection_lowercase_false_preserves_case():
         cfg = UnityCatalogSourceConfig.model_validate(
             {
                 **_BASE,
-                "include_metastore": False,
                 "include_federation_lineage": True,
                 "federation_connection_details": {
                     "pg_conn": {
@@ -719,7 +676,6 @@ def test_per_connection_lowercase_false_preserves_case():
     catalog = Catalog(
         id="c",
         name="My_Catalog",
-        metastore=_metastore(),
         comment=None,
         owner=None,
         type=CatalogType.FOREIGN_CATALOG,
@@ -844,7 +800,6 @@ def test_resolve_external_schema_fields_none_for_managed_catalog():
     managed = Catalog(
         id="c",
         name="c",
-        metastore=_metastore(),
         comment=None,
         owner=None,
         type=CatalogType.MANAGED_CATALOG,
@@ -888,7 +843,6 @@ def test_resolve_external_schema_fields_none_when_disabled():
         cfg = UnityCatalogSourceConfig.model_validate(
             {
                 **_BASE,
-                "include_metastore": False,
                 "include_federation_column_backfill": False,
             }
         )
@@ -1029,7 +983,6 @@ def _lineage_cll_source():
         cfg = UnityCatalogSourceConfig.model_validate(
             {
                 **_BASE,
-                "include_metastore": False,
                 "include_federation_lineage": True,
                 "include_column_lineage": True,
             }
@@ -1070,7 +1023,6 @@ def test_federation_lineage_no_column_lineage_when_flag_off():
         cfg = UnityCatalogSourceConfig.model_validate(
             {
                 **_BASE,
-                "include_metastore": False,
                 "include_federation_lineage": True,
                 "include_column_lineage": False,
             }
@@ -1125,7 +1077,6 @@ def test_external_schema_fetch_lowercases_uppercase_database_in_prefix():
     catalog = Catalog(
         id="c",
         name="uc_cat",
-        metastore=_metastore(),
         comment=None,
         owner=None,
         type=CatalogType.FOREIGN_CATALOG,
@@ -1193,7 +1144,6 @@ def test_external_schema_fetch_uses_platform_and_instance_overrides():
         cfg = UnityCatalogSourceConfig.model_validate(
             {
                 **_BASE,
-                "include_metastore": False,
                 "federation_connection_details": {
                     "pg_conn": {
                         "platform": "mssql",  # override the auto-detected platform
@@ -1433,7 +1383,7 @@ def test_federation_cll_through_bulk_schema_fetch_keeps_tables_apart():
     urn_t = src._external_dataset_urn(catalog, "my_schema", "t")
     urn_u = src._external_dataset_urn(catalog, "my_schema", "u")
     graph = MagicMock()
-    graph._bulk_fetch_schema_info_by_filter.return_value = iter(
+    graph._bulk_fetch_dataset_schemas.return_value = iter(
         [
             (
                 urn_t,
@@ -1472,7 +1422,7 @@ def test_federation_cll_through_bulk_schema_fetch_keeps_tables_apart():
         f"urn:li:schemaField:({urn_u},[version=2.0].[type=string].col_a)"
     ]
     # One scroll for the whole scope, not one per table.
-    assert graph._bulk_fetch_schema_info_by_filter.call_count == 1
+    assert graph._bulk_fetch_dataset_schemas.call_count == 1
 
 
 def _uc_fields(name: str, type_text: str) -> List[SchemaFieldClass]:

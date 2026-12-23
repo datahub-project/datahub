@@ -263,6 +263,12 @@
         "field" : "title"
       } ]
     },
+    "customFabricType" : {
+      "queryFields" : [ {
+        "boost" : 1.0,
+        "field" : "note"
+      } ]
+    },
     "dashboard" : {
       "queryFields" : [ {
         "boost" : 0.5,
@@ -914,6 +920,15 @@
         "field" : "source"
       } ]
     },
+    "relationshipType" : {
+      "queryFields" : [ {
+        "boost" : 2.0,
+        "field" : "id"
+      }, {
+        "boost" : 10.0,
+        "field" : "name"
+      } ]
+    },
     "repository" : {
       "queryFields" : [ {
         "boost" : 0.5,
@@ -966,7 +981,13 @@
       } ]
     },
     "searchTemplate" : {
-      "queryFields" : [ ]
+      "queryFields" : [ {
+        "boost" : 10.0,
+        "field" : "name"
+      }, {
+        "boost" : 1.0,
+        "field" : "description"
+      } ]
     },
     "semanticModel" : {
       "queryFields" : [ {
@@ -1051,6 +1072,9 @@
         "boost" : 1.0,
         "field" : "latest"
       } ]
+    },
+    "versionSnapshotPolicy" : {
+      "queryFields" : [ ]
     }
   },
   "templateFieldRoots" : [ "deprecated", "description", "email", "glossaryTerms", "hasDescription", "hasDomain", "hasGlossaryTerms", "hasOwners", "hasTags", "id", "name", "other", "qualifiedName", "structuredProperties._versioned.contract_id.00000000000001.string", "structuredProperties.certification_status", "structuredProperties.chart_only", "structuredProperties.hidden_label", "structuredProperties.owner_ref", "structuredProperties.owner_ref__urn_name", "structuredProperties.summary_notes", "tags", "text", "urn", "urn_name" ]

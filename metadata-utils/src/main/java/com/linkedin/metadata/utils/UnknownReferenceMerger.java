@@ -1,6 +1,5 @@
 package com.linkedin.metadata.utils;
 
-import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.data.DataList;
 import com.linkedin.data.DataMap;
 import com.linkedin.data.schema.ArrayDataSchema;
@@ -89,7 +88,6 @@ public final class UnknownReferenceMerger {
     return -1;
   }
 
-  @VisibleForTesting
   static boolean sameValue(@Nullable final Object a, @Nullable final Object b) {
     if (a instanceof Number x && b instanceof Number y) {
       if (!Double.isFinite(x.doubleValue()) || !Double.isFinite(y.doubleValue())) {
@@ -120,6 +118,33 @@ public final class UnknownReferenceMerger {
       return true;
     }
     return Objects.equals(a, b);
+  }
+
+  /**
+   * A hash of {@code value} that agrees with {@link #sameValue}: values it finds equal hash equal.
+   */
+  static int sameValueHash(@Nullable final Object value) {
+    if (value instanceof Number number) {
+      if (!Double.isFinite(number.doubleValue())) {
+        return Double.hashCode(number.doubleValue());
+      }
+      return new BigDecimal(number.toString()).stripTrailingZeros().hashCode();
+    }
+    if (value instanceof DataMap map) {
+      int hash = 0;
+      for (Map.Entry<String, Object> entry : map.entrySet()) {
+        hash += entry.getKey().hashCode() ^ sameValueHash(entry.getValue());
+      }
+      return hash;
+    }
+    if (value instanceof DataList list) {
+      int hash = 1;
+      for (Object element : list) {
+        hash = 31 * hash + sameValueHash(element);
+      }
+      return hash;
+    }
+    return Objects.hashCode(value);
   }
 
   private static final class Merge {
