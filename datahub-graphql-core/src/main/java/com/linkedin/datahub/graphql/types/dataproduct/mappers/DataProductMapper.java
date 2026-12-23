@@ -92,7 +92,7 @@ public class DataProductMapper implements ModelMapper<EntityResponse, DataProduc
         VERSION_PROPERTIES_ASPECT_NAME,
         (dataProduct, dataMap) ->
             dataProduct.setVersionProperties(
-                VersionPropertiesMapper.map(context, new VersionProperties(dataMap))));
+                VersionPropertiesMapper.map(context, entityUrn, new VersionProperties(dataMap))));
     mappingHelper.mapToResult(
         GLOBAL_TAGS_ASPECT_NAME,
         (dataProduct, dataMap) ->

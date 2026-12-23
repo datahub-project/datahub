@@ -119,7 +119,9 @@ public class AssertionMapper {
     if (envelopedVersionProperties != null) {
       result.setVersionProperties(
           VersionPropertiesMapper.map(
-              context, new VersionProperties(envelopedVersionProperties.getValue().data())));
+              context,
+              entityUrn,
+              new VersionProperties(envelopedVersionProperties.getValue().data())));
     }
 
     final EnvelopedAspect envelopedAssertionActions =

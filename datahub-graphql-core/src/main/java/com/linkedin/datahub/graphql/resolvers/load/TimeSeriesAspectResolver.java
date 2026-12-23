@@ -3,6 +3,7 @@ package com.linkedin.datahub.graphql.resolvers.load;
 import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.*;
 
 import com.google.common.collect.ImmutableSet;
+import com.linkedin.common.AuditStamp;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -12,6 +13,7 @@ import com.linkedin.datahub.graphql.generated.Entity;
 import com.linkedin.datahub.graphql.generated.FilterInput;
 import com.linkedin.datahub.graphql.generated.TimeSeriesAspect;
 import com.linkedin.datahub.graphql.resolvers.ResolverUtils;
+import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.EnvelopedAspect;
@@ -25,12 +27,14 @@ import com.linkedin.metadata.query.filter.SortCriterion;
 import com.linkedin.r2.RemoteInvocationException;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
+import java.net.URISyntaxException;
 import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.BiFunction;
 import java.util.stream.Collectors;
+import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 import org.dataloader.DataLoader;
@@ -115,23 +119,14 @@ public class TimeSeriesAspectResolver
 
     final Long requestedStartTimeMillis = environment.getArgumentOrDefault("startTimeMillis", null);
     final Long requestedEndTimeMillis = environment.getArgumentOrDefault("endTimeMillis", null);
-    final Long maybeEndTimeMillis =
-        snapshotView
-            .map(
-                v ->
-                    requestedEndTimeMillis == null
-                        ? v.snapshotTimeMillis()
-                        : Math.min(requestedEndTimeMillis, v.snapshotTimeMillis()))
-            .orElse(requestedEndTimeMillis);
-    // A start after the snapshot would invert the range; clamp it like the end.
     final Long maybeStartTimeMillis =
-        snapshotView
-            .map(
-                v ->
-                    requestedStartTimeMillis == null
-                        ? null
-                        : (Long) Math.min(requestedStartTimeMillis, v.snapshotTimeMillis()))
-            .orElse(requestedStartTimeMillis);
+        snapshotView.isPresent()
+            ? snapshotView.get().clampStart(requestedStartTimeMillis)
+            : requestedStartTimeMillis;
+    final Long maybeEndTimeMillis =
+        snapshotView.isPresent()
+            ? snapshotView.get().clampEnd(requestedEndTimeMillis)
+            : requestedEndTimeMillis;
     final Integer maybeLimit = environment.getArgumentOrDefault("limit", null);
     final FilterInput maybeFilters =
         environment.getArgument("filter") != null
@@ -192,45 +187,61 @@ public class TimeSeriesAspectResolver
         "get");
   }
 
-  private record SnapshotView(Urn headUrn, long snapshotTimeMillis) {}
+  /** The live entity a snapshot reads its series from, and the time the snapshot was taken. */
+  private record SnapshotView(Urn headUrn, long snapshotTimeMillis) {
+
+    // Boxed, like clampStart: a primitive here would unbox a null end time in the caller's ternary.
+    @Nonnull
+    Long clampEnd(@Nullable Long requestedEnd) {
+      return requestedEnd == null ? snapshotTimeMillis : Math.min(requestedEnd, snapshotTimeMillis);
+    }
+
+    /** A start after the snapshot would invert the range, so it is clamped like the end. */
+    @Nullable
+    Long clampStart(@Nullable Long requestedStart) {
+      return requestedStart == null
+          ? null
+          : Long.valueOf(Math.min(requestedStart, snapshotTimeMillis));
+    }
+  }
 
   private Optional<SnapshotView> snapshotView(QueryContext context, String urnString) {
-    if (!Constants.DATASET_ENTITY_NAME.equals(_entityName) || !urnString.contains("~")) {
+    if (!Constants.DATASET_ENTITY_NAME.equals(_entityName)) {
       return Optional.empty();
     }
     final Urn urn = UrnUtils.getUrn(urnString);
     try {
+      // Reads storage only for URNs that look like a snapshot's.
       final Optional<Urn> head = VersionSnapshotMarkers.headOf(context.getOperationContext(), urn);
       if (head.isEmpty()) {
         return Optional.empty();
       }
-      final var response =
-          _client.getV2(
-              context.getOperationContext(),
-              urn.getEntityType(),
-              urn,
-              ImmutableSet.of(Constants.VERSION_PROPERTIES_ASPECT_NAME));
-      if (response == null
-          || !response.getAspects().containsKey(Constants.VERSION_PROPERTIES_ASPECT_NAME)) {
-        return Optional.empty();
-      }
-      final VersionProperties props =
-          new VersionProperties(
-              response
-                  .getAspects()
-                  .get(Constants.VERSION_PROPERTIES_ASPECT_NAME)
-                  .getValue()
-                  .data());
-      if (props.getMetadataCreatedTimestamp() == null) {
-        return Optional.empty();
-      }
-      return Optional.of(
-          new SnapshotView(head.get(), props.getMetadataCreatedTimestamp().getTime()));
+      return snapshotTimeMillis(context, urn).map(time -> new SnapshotView(head.get(), time));
     } catch (Exception e) {
       // Falling back to the snapshot's own series would silently report "no profiles" for a
       // snapshot that has them, so the failure is surfaced instead.
       throw new RuntimeException("Failed to resolve the snapshot view of " + urn, e);
     }
+  }
+
+  private Optional<Long> snapshotTimeMillis(QueryContext context, Urn snapshotUrn)
+      throws RemoteInvocationException, URISyntaxException {
+    final EntityResponse response =
+        _client.getV2(
+            context.getOperationContext(),
+            snapshotUrn.getEntityType(),
+            snapshotUrn,
+            ImmutableSet.of(Constants.VERSION_PROPERTIES_ASPECT_NAME));
+    final com.linkedin.entity.EnvelopedAspect stored =
+        response == null
+            ? null
+            : response.getAspects().get(Constants.VERSION_PROPERTIES_ASPECT_NAME);
+    if (stored == null) {
+      return Optional.empty();
+    }
+    final AuditStamp created =
+        new VersionProperties(stored.getValue().data()).getMetadataCreatedTimestamp();
+    return Optional.ofNullable(created).map(AuditStamp::getTime);
   }
 
   private Filter buildFilters(@Nullable FilterInput maybeFilters) {

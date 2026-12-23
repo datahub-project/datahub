@@ -6,6 +6,13 @@ import static org.mockito.ArgumentMatchers.nullable;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertTrue;
 
+import com.datahub.authentication.Actor;
+import com.datahub.authentication.ActorType;
+import com.datahub.authentication.Authentication;
+import com.datahub.authorization.AuthorizationRequest;
+import com.datahub.authorization.AuthorizationResult;
+import com.datahub.plugins.auth.authorization.Authorizer;
+import com.linkedin.common.AuditStamp;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -14,6 +21,7 @@ import com.linkedin.datahub.graphql.TestUtils;
 import com.linkedin.datahub.graphql.generated.Entity;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.TimeSeriesAspect;
+import com.linkedin.entity.Aspect;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.entity.client.EntityClient;
@@ -21,7 +29,10 @@ import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.EnvelopedAspect;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import graphql.schema.DataFetchingEnvironment;
+import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import org.dataloader.DataLoader;
 import org.dataloader.DataLoaderRegistry;
@@ -357,20 +368,8 @@ public class TimeSeriesAspectResolverTest {
       final EntityClient mockClient = Mockito.mock(EntityClient.class);
       final QueryContext allowCtx = TestUtils.getMockAllowContext();
 
-      final VersionProperties props = new VersionProperties();
-      props.setMetadataCreatedTimestamp(
-          new com.linkedin.common.AuditStamp()
-              .setTime(snapshotTime)
-              .setActor(UrnUtils.getUrn("urn:li:corpuser:test")));
-      final EntityResponse response = new EntityResponse();
-      response.setAspects(
-          new EnvelopedAspectMap(
-              java.util.Map.of(
-                  Constants.VERSION_PROPERTIES_ASPECT_NAME,
-                  new com.linkedin.entity.EnvelopedAspect()
-                      .setValue(new com.linkedin.entity.Aspect(props.data())))));
       Mockito.when(mockClient.getV2(any(), eq(Constants.DATASET_ENTITY_NAME), eq(snapshot), any()))
-          .thenReturn(response);
+          .thenReturn(versionPropertiesCreatedAt(snapshotTime));
       Mockito.when(
               mockClient.getTimeseriesAspectValues(
                   any(), any(), any(), any(), any(), any(), any(), any(), any()))
@@ -425,48 +424,30 @@ public class TimeSeriesAspectResolverTest {
     VersionSnapshotMarkers.remember(snapshot, head);
     try {
       final EntityClient mockClient = Mockito.mock(EntityClient.class);
-      final com.datahub.plugins.auth.authorization.Authorizer authorizer =
-          Mockito.mock(com.datahub.plugins.auth.authorization.Authorizer.class);
-      Mockito.when(authorizer.authorize(any(com.datahub.authorization.AuthorizationRequest.class)))
+      final Authorizer authorizer = Mockito.mock(Authorizer.class);
+      Mockito.when(authorizer.authorize(any(AuthorizationRequest.class)))
           .thenAnswer(
               inv -> {
-                final com.datahub.authorization.AuthorizationRequest request = inv.getArgument(0);
+                final AuthorizationRequest request = inv.getArgument(0);
                 final boolean forHead =
                     request
                         .getResourceSpec()
                         .map(spec -> head.toString().equals(spec.getEntity()))
                         .orElse(false);
-                return new com.datahub.authorization.AuthorizationResult(
+                return new AuthorizationResult(
                     request,
-                    forHead
-                        ? com.datahub.authorization.AuthorizationResult.Type.DENY
-                        : com.datahub.authorization.AuthorizationResult.Type.ALLOW,
+                    forHead ? AuthorizationResult.Type.DENY : AuthorizationResult.Type.ALLOW,
                     "");
               });
-      final com.datahub.authentication.Authentication authentication =
-          new com.datahub.authentication.Authentication(
-              new com.datahub.authentication.Actor(
-                  com.datahub.authentication.ActorType.USER, "test"),
-              "creds");
+      final Authentication authentication =
+          new Authentication(new Actor(ActorType.USER, "test"), "creds");
       final QueryContext context = Mockito.mock(QueryContext.class);
       Mockito.when(context.getActorUrn()).thenReturn("urn:li:corpuser:test");
-      final io.datahubproject.metadata.context.OperationContext opContext =
-          io.datahubproject.test.metadata.context.TestOperationContexts
-              .userContextNoSearchAuthorization(authorizer, authentication);
+      final OperationContext opContext =
+          TestOperationContexts.userContextNoSearchAuthorization(authorizer, authentication);
       Mockito.when(context.getOperationContext()).thenReturn(opContext);
-      final VersionProperties props = new VersionProperties();
-      props.setMetadataCreatedTimestamp(
-          new com.linkedin.common.AuditStamp()
-              .setTime(1_000L)
-              .setActor(UrnUtils.getUrn("urn:li:corpuser:test")));
-      final EntityResponse response = new EntityResponse();
-      response.setAspects(
-          new EnvelopedAspectMap(
-              java.util.Map.of(
-                  Constants.VERSION_PROPERTIES_ASPECT_NAME,
-                  new com.linkedin.entity.EnvelopedAspect()
-                      .setValue(new com.linkedin.entity.Aspect(props.data())))));
-      Mockito.when(mockClient.getV2(any(), any(), eq(snapshot), any())).thenReturn(response);
+      Mockito.when(mockClient.getV2(any(), any(), eq(snapshot), any()))
+          .thenReturn(versionPropertiesCreatedAt(1_000L));
 
       final TimeSeriesAspectResolver resolver =
           new TimeSeriesAspectResolver(
@@ -486,5 +467,17 @@ public class TimeSeriesAspectResolverTest {
     } finally {
       VersionSnapshotMarkers.forget(snapshot);
     }
+  }
+
+  private static EntityResponse versionPropertiesCreatedAt(long createdMillis) {
+    final AuditStamp created =
+        new AuditStamp().setTime(createdMillis).setActor(UrnUtils.getUrn("urn:li:corpuser:test"));
+    final VersionProperties properties =
+        new VersionProperties().setMetadataCreatedTimestamp(created);
+    final com.linkedin.entity.EnvelopedAspect stored =
+        new com.linkedin.entity.EnvelopedAspect().setValue(new Aspect(properties.data()));
+    return new EntityResponse()
+        .setAspects(
+            new EnvelopedAspectMap(Map.of(Constants.VERSION_PROPERTIES_ASPECT_NAME, stored)));
   }
 }
