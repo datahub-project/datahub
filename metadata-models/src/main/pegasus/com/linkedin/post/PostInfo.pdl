@@ -14,11 +14,7 @@ record PostInfo {
   /**
    * Type of the Post.
    */
-  @Searchable = {
-    "v3": {
-      "queryByDefault": true
-    }
-  }
+  @Searchable = {}
   type: PostType
 
   /**
