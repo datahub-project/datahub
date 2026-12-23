@@ -9,11 +9,13 @@ audit-log caching and cleanup are exercised together.
 import json
 import logging
 import pathlib
-from typing import Dict
+import pickle
+from typing import Dict, Type
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from datahub.configuration.common import ConfigurationError
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.snowflake.snowflake_queries import (
     SnowflakeQueriesSource,
@@ -22,6 +24,11 @@ from datahub.metadata.schema_classes import UpstreamLineageClass
 from datahub.sql_parsing.sql_parsing_aggregator import (
     KnownLineageMapping,
     ObservedQuery,
+)
+from datahub.utilities.file_backed_collections import (
+    ConnectionWrapper,
+    DeserializationError,
+    FileBackedList,
 )
 from tests.unit.snowflake.conftest import (
     END,
@@ -251,3 +258,89 @@ def test_queries_source_delegates_to_extractor_and_closes_connection() -> None:
 
     source.close()
     native.close.assert_called_once()
+
+
+def _write_cached_audit_log(path: pathlib.Path, *rows: bytes) -> pathlib.Path:
+    audit_log_file = path / "audit_log.sqlite"
+    with (
+        ConnectionWrapper(audit_log_file) as conn,
+        FileBackedList[bytes](conn, serializer=lambda row: row) as cached,
+    ):
+        for row in rows:
+            cached.append(row)
+    return audit_log_file
+
+
+# Hand-written protocol-0 pickles (GLOBAL / REDUCE opcodes) stand in for rows
+# written by an older DataHub whose classes or enum members are gone.
+@pytest.mark.parametrize(
+    "stale_row, cause",
+    [
+        pytest.param(
+            b"cdatahub_removed_module\nGoneClass\n.",
+            ModuleNotFoundError,
+            id="module-removed",
+        ),
+        pytest.param(
+            b"cdatahub.sql_parsing.sql_parsing_aggregator\nGoneClass\n.",
+            AttributeError,
+            id="class-removed",
+        ),
+        pytest.param(
+            b"cdatahub.sql_parsing.sql_parsing_common\nQueryType\n(VGONE\ntR.",
+            ValueError,
+            id="enum-member-removed",
+        ),
+        pytest.param(b"not a pickle", pickle.UnpicklingError, id="not-a-pickle"),
+        pytest.param(b"", EOFError, id="empty-row"),
+    ],
+)
+def test_stale_cached_audit_log_fails_with_actionable_error(
+    tmp_path: pathlib.Path, stale_row: bytes, cause: Type[Exception]
+) -> None:
+    audit_log_file = _write_cached_audit_log(tmp_path, stale_row)
+    extractor = make_queries_extractor(
+        dispatch_for({"SNOWFLAKE.ACCOUNT_USAGE.USERS": []}),
+        local_temp_path=tmp_path,
+    )
+    try:
+        with pytest.raises(ConfigurationError) as excinfo:
+            list(extractor.get_workunits_internal())
+    finally:
+        extractor.close()
+
+    message = str(excinfo.value)
+    assert str(audit_log_file) in message
+    assert "local_temp_path" in message
+    assert isinstance(excinfo.value.__cause__, DeserializationError)
+    assert isinstance(excinfo.value.__cause__.__cause__, cause)
+    # The cache is the user's (explicit local_temp_path): reporting it must not delete it.
+    assert audit_log_file.exists()
+
+
+def test_errors_while_processing_cached_rows_are_not_reported_as_a_stale_cache(
+    tmp_path: pathlib.Path,
+) -> None:
+    _write_cached_audit_log(
+        tmp_path,
+        pickle.dumps(
+            KnownLineageMapping(
+                upstream_urn="urn:li:dataset:(urn:li:dataPlatform:s3,bucket/path,PROD)",
+                downstream_urn="urn:li:dataset:(urn:li:dataPlatform:snowflake,db.s.target,PROD)",
+            )
+        ),
+    )
+    extractor = make_queries_extractor(
+        dispatch_for({"SNOWFLAKE.ACCOUNT_USAGE.USERS": []}),
+        local_temp_path=tmp_path,
+    )
+    try:
+        with (
+            patch.object(
+                extractor.aggregator, "add", side_effect=AttributeError("bug")
+            ),
+            pytest.raises(AttributeError, match="bug"),
+        ):
+            list(extractor.get_workunits_internal())
+    finally:
+        extractor.close()
