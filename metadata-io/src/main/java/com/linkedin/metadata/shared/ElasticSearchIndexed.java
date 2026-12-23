@@ -9,6 +9,7 @@ import io.datahubproject.metadata.context.OperationContext;
 import java.io.IOException;
 import java.util.Collection;
 import java.util.List;
+import java.util.Set;
 import javax.annotation.Nonnull;
 
 public interface ElasticSearchIndexed {
@@ -32,6 +33,21 @@ public interface ElasticSearchIndexed {
    */
   default ESIndexBuilder getIndexBuilder(@Nonnull String indexName) {
     return getIndexBuilder();
+  }
+
+  /**
+   * Names of the global indices this service owns: shared indices that hold documents for every
+   * entity type, such as the graph or system-metadata index, as opposed to per-entity or per-aspect
+   * indices. Upgrade jobs that treat these indices specially derive the set from the active
+   * services, so an index whose store is not on Elasticsearch is left alone.
+   *
+   * @param opContext the operation context the index prefix is resolved for
+   * @return resolved index names; empty when the service owns no global index. Iteration order
+   *     within one service is not guaranteed; callers that combine services keep their order
+   */
+  @Nonnull
+  default Set<String> getGlobalIndexNames(@Nonnull OperationContext opContext) {
+    return Set.of();
   }
 
   /**

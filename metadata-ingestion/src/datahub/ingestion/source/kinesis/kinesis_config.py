@@ -7,7 +7,7 @@ from datahub.configuration.common import AllowDenyPattern, ConfigModel
 from datahub.configuration.source_common import (
     EnvConfigMixin,
     PlatformInstanceConfigMixin,
-    validate_env,
+    validate_env as validate_env_name,
 )
 from datahub.ingestion.source.aws.aws_common import AwsConnectionConfig
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
@@ -86,8 +86,12 @@ class DestinationPlatformDetail(ConfigModel):
 
     @pydantic.field_validator("env")
     @classmethod
-    def _validate_env(cls, v: Optional[str]) -> Optional[str]:
-        return validate_env(v) if v is not None else None
+    def validate_env(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        # Normalize and validate like EnvConfigMixin's top-level `env`, so `env: prod`
+        # is accepted consistently here too.
+        return validate_env_name(v)
 
 
 class KinesisGlueSchemaRegistryConfig(ConfigModel):

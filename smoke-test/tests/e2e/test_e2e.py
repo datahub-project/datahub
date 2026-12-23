@@ -24,6 +24,7 @@ from tests.e2e.utils import (
     wait_for_writes_to_sync,
     with_test_retry,
 )
+from utilities.backends import Capability
 from utilities.domains import Domain
 from utilities.messaging_transport import (
     build_pgqueue_sink_config,
@@ -36,6 +37,9 @@ logger = logging.getLogger(__name__)
 pytestmark = [
     pytest.mark.no_cypress_suite1,
     pytest.mark.domain(Domain.PLATFORM, Domain.CATALOG),
+    # Fixture data goes in through the Kafka sink, or on pgQueue stacks through
+    # the pgQueue sink, which writes to the SQL database directly.
+    pytest.mark.requires(Capability.KAFKA, Capability.SQL_DB),
 ]
 
 bootstrap_sample_data = "../metadata-ingestion/examples/mce_files/bootstrap_mce.json"
@@ -583,30 +587,34 @@ def test_frontend_datasets(auth_session, platform, dataset_name, env):
     assert res_data["data"]["dataset"]["platform"]["urn"] == platform
 
 
+def _root_user_entity():
+    return {
+        "value": {
+            "com.linkedin.metadata.snapshot.CorpUserSnapshot": {
+                "urn": get_root_urn(),
+                "aspects": [
+                    {
+                        "com.linkedin.identity.CorpUserInfo": {
+                            "active": True,
+                            "displayName": "DataHub",
+                            "email": "datahub@linkedin.com",
+                            "title": "CEO",
+                            "fullName": "DataHub",
+                            "system": True,
+                        }
+                    }
+                ],
+            }
+        }
+    }
+
+
 def test_ingest_with_system_metadata(auth_session, test_run_ingestion):
     response = auth_session.post(
         f"{auth_session.gms_url()}/entities?action=ingest",
         headers=restli_default_headers,
         json={
-            "entity": {
-                "value": {
-                    "com.linkedin.metadata.snapshot.CorpUserSnapshot": {
-                        "urn": get_root_urn(),
-                        "aspects": [
-                            {
-                                "com.linkedin.identity.CorpUserInfo": {
-                                    "active": True,
-                                    "displayName": "DataHub",
-                                    "email": "datahub@linkedin.com",
-                                    "title": "CEO",
-                                    "fullName": "DataHub",
-                                    "system": True,
-                                }
-                            }
-                        ],
-                    }
-                }
-            },
+            "entity": _root_user_entity(),
             "systemMetadata": {
                 "lastObserved": 1628097379571,
                 "runId": "af0fe6e4-f547-11eb-81b2-acde48001122",
@@ -621,25 +629,7 @@ def test_ingest_with_blank_system_metadata(auth_session):
         f"{auth_session.gms_url()}/entities?action=ingest",
         headers=restli_default_headers,
         json={
-            "entity": {
-                "value": {
-                    "com.linkedin.metadata.snapshot.CorpUserSnapshot": {
-                        "urn": get_root_urn(),
-                        "aspects": [
-                            {
-                                "com.linkedin.identity.CorpUserInfo": {
-                                    "active": True,
-                                    "displayName": "DataHub",
-                                    "email": "datahub@linkedin.com",
-                                    "title": "CEO",
-                                    "fullName": "DataHub",
-                                    "system": True,
-                                }
-                            }
-                        ],
-                    }
-                }
-            },
+            "entity": _root_user_entity(),
             "systemMetadata": {},
         },
     )
@@ -651,25 +641,7 @@ def test_ingest_without_system_metadata(auth_session):
         f"{auth_session.gms_url()}/entities?action=ingest",
         headers=restli_default_headers,
         json={
-            "entity": {
-                "value": {
-                    "com.linkedin.metadata.snapshot.CorpUserSnapshot": {
-                        "urn": get_root_urn(),
-                        "aspects": [
-                            {
-                                "com.linkedin.identity.CorpUserInfo": {
-                                    "active": True,
-                                    "displayName": "DataHub",
-                                    "email": "datahub@linkedin.com",
-                                    "title": "CEO",
-                                    "fullName": "DataHub",
-                                    "system": True,
-                                }
-                            }
-                        ],
-                    }
-                }
-            },
+            "entity": _root_user_entity(),
         },
     )
     response.raise_for_status()

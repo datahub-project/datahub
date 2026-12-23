@@ -43,8 +43,8 @@ class ConnectionPlatformConfig(ConfigModel):
         default=None,
         description=(
             "Optional environment override (PROD/DEV/STAGING/...). Falls back to "
-            "the connector's top-level `env` when None. Must be a valid DataHub "
-            "FabricType."
+            "the connector's top-level `env` when None. Must be a built-in DataHub "
+            "environment or a custom environment id."
         ),
     )
     enabled: bool = Field(
@@ -102,7 +102,11 @@ class ConnectionPlatformConfig(ConfigModel):
     @field_validator("env")
     @classmethod
     def _validate_env(cls, v: Optional[str]) -> Optional[str]:
-        return validate_env(v) if v is not None else None
+        if v is None:
+            return v
+        # Same check as EnvConfigMixin.env_must_be_one_of, so a per-connection `env`
+        # accepts the same values as the connector's top-level `env`.
+        return validate_env(v)
 
 
 _BUILTIN_PLATFORM_TYPE_DEFAULTS: Dict[str, ConnectionPlatformConfig] = {

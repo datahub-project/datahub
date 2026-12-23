@@ -68,13 +68,21 @@ class DestinationPlatformConfig(ConfigModel):
         description=(
             "DataHub environment for this destination (PROD, DEV, STAGING, etc.). "
             "Must match the env used by the destination platform's own connector. "
-            f"One of {sorted(ALL_ENV_TYPES)}."
+            f"One of {sorted(ALL_ENV_TYPES)}, or a registered custom environment."
         ),
     )
 
     @field_validator("env", mode="after")
     @classmethod
     def _env_must_be_valid(cls, v: str) -> str:
+        """Reject malformed env values (e.g. 'prd-1') at config-load time.
+
+        A bad env value produces unstitched lineage URNs (the dlt outlet URN
+        won't match the destination connector's URN). A well-formed value that
+        is neither built-in nor a registered custom env, e.g. the typo 'PORD',
+        is rejected by DataHub when the lineage is written. Mirrors the
+        validator on EnvConfigMixin.env in datahub.configuration.source_common.
+        """
         return validate_env(v)
 
 

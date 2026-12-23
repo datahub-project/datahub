@@ -7,16 +7,14 @@ import pytest
 
 from datahub.emitter.mce_builder import make_ml_model_group_urn, make_ml_model_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
-from datahub.ingestion.api.common import PipelineContext, RecordEnvelope
-from datahub.ingestion.api.sink import NoopWriteCallback
 from datahub.ingestion.graph.client import DataHubGraph
-from datahub.ingestion.sink.file import FileSink, FileSinkConfig
 from datahub.metadata.schema_classes import (
     MLModelGroupPropertiesClass,
     MLModelPropertiesClass,
 )
 from tests.e2e.conftest import _ingest_cleanup_data_impl
 from utilities.domains import Domain
+from utilities.file_emitter import FileEmitter
 
 logger = logging.getLogger(__name__)
 
@@ -27,23 +25,6 @@ start_index = randint(10, 10000)
 model_names = [f"test_model_{i}" for i in range(start_index, start_index + 3)]
 model_group_urn = make_ml_model_group_urn("workbench", "test_group", "DEV")
 model_urns = [make_ml_model_urn("workbench", name, "DEV") for name in model_names]
-
-
-class FileEmitter:
-    def __init__(self, filename: str) -> None:
-        self.sink: FileSink = FileSink(
-            ctx=PipelineContext(run_id="create_test_data"),
-            config=FileSinkConfig(filename=filename),
-        )
-
-    def emit(self, event):
-        self.sink.write_record_async(
-            record_envelope=RecordEnvelope(record=event, metadata={}),
-            write_callback=NoopWriteCallback(),
-        )
-
-    def close(self):
-        self.sink.close()
 
 
 def create_test_data(filename: str):
@@ -70,7 +51,7 @@ def create_test_data(filename: str):
         for model_urn in model_urns
     ]
 
-    file_emitter = FileEmitter(filename)
+    file_emitter = FileEmitter(filename, run_id="create_test_data")
     for mcps in [model_group_mcp] + model_mcps:
         file_emitter.emit(mcps)
 

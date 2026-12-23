@@ -5,10 +5,12 @@ import static org.mockito.Mockito.*;
 import static org.testng.Assert.*;
 
 import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.EventUtils;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.kafka.context.inbound.DefaultInboundBatchAffinityResolver;
 import com.linkedin.metadata.kafka.context.inbound.InboundContextResolver;
 import com.linkedin.metadata.kafka.hook.MetadataChangeLogHook;
@@ -730,6 +732,58 @@ public class MCLKafkaListenerTest {
     mcl.setChangeType(changeType);
     mcl.setSystemMetadata(new SystemMetadata());
     return mcl;
+  }
+
+  private static final String SNAPSHOT_URN =
+      "urn:li:dataset:(urn:li:dataPlatform:hive,test.dataset~v1,PROD)";
+
+  private static SystemMetadata markedAs(String urn) {
+    return VersionSnapshotMarker.mark(new SystemMetadata(), UrnUtils.getUrn(urn));
+  }
+
+  @Test
+  public void testSnapshotEventReachesOnlyHooksThatOptIn() throws Exception {
+    TestHook1 optedIn =
+        new TestHook1() {
+          @Override
+          public boolean appliesToVersionSnapshots() {
+            return true;
+          }
+        };
+    MetadataChangeLogHook optedInHook = spy(optedIn);
+    listener.init(
+        systemOperationContext,
+        TEST_CONSUMER_GROUP,
+        Arrays.asList(mockHook1, optedInHook),
+        true,
+        new HashMap<>(),
+        new InboundContextResolver(Collections.emptyList()),
+        new DefaultInboundBatchAffinityResolver());
+
+    MetadataChangeLog event = createTestMCL(ChangeType.UPSERT);
+    event.setEntityUrn(UrnUtils.getUrn(SNAPSHOT_URN));
+    event.setSystemMetadata(markedAs(SNAPSHOT_URN));
+
+    try (MockedStatic<EventUtils> eventUtils = mockStatic(EventUtils.class)) {
+      eventUtils.when(() -> EventUtils.avroToPegasusMCL(any())).thenReturn(event);
+      listener.consume(mockConsumerRecord);
+    }
+
+    verify(optedInHook).invoke(any(OperationContext.class), eq(event));
+    verify(mockHook1, never()).invoke(any(OperationContext.class), any());
+  }
+
+  @Test
+  public void testDeleteMarkedOnlyInPreviousSystemMetadataIsASnapshotEvent() throws Exception {
+    MetadataChangeLog delete = createTestMCL(ChangeType.DELETE);
+    delete.setEntityUrn(UrnUtils.getUrn(SNAPSHOT_URN));
+    delete.setSystemMetadata(new SystemMetadata());
+    delete.setPreviousSystemMetadata(markedAs(SNAPSHOT_URN));
+
+    assertTrue(MetadataChangeLogHook.isVersionSnapshotEventSkippedBy(mockHook1, delete));
+
+    MetadataChangeLog plain = createTestMCL(ChangeType.DELETE);
+    assertFalse(MetadataChangeLogHook.isVersionSnapshotEventSkippedBy(mockHook1, plain));
   }
 
   // Test hook classes for mocking

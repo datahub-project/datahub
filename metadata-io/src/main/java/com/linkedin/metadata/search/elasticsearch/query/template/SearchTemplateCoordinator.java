@@ -8,15 +8,18 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.entity.Aspect;
 import com.linkedin.metadata.config.search.ElasticSearchConfiguration;
 import com.linkedin.metadata.config.search.EntityIndexConfiguration;
-import com.linkedin.metadata.config.search.SearchComponent;
 import com.linkedin.metadata.config.search.SearchTemplateConfiguration;
 import com.linkedin.metadata.config.search.SearchTemplateRolloutConfiguration;
 import com.linkedin.metadata.config.search.VectorStoreConfiguration;
 import com.linkedin.metadata.config.search.custom.CustomSearchConfiguration;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.query.SearchFlags;
+import com.linkedin.metadata.query.filter.ConjunctiveCriterion;
+import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.elasticsearch.SearchClients;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.EntitySearchIndexResolver;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFieldModel;
+import com.linkedin.metadata.search.elasticsearch.query.filter.QueryFilterRewriteChain;
 import com.linkedin.metadata.search.elasticsearch.query.v3.RenderedSearchTemplate;
 import com.linkedin.metadata.search.elasticsearch.query.v3.SearchV3QueryBuilder;
 import com.linkedin.metadata.search.embedding.EmbeddingProfile;
@@ -29,8 +32,8 @@ import com.linkedin.search.template.SearchTemplateLadder;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ResolvedSearchTemplate;
 import io.datahubproject.metadata.context.SearchTemplateRuntime;
+import io.datahubproject.metadata.exception.ActorAccessException;
 import java.io.IOException;
-import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -55,9 +58,11 @@ import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
 import org.opensearch.client.RequestOptions;
 import org.opensearch.common.unit.TimeValue;
+import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.search.builder.SearchSourceBuilder;
+import org.opensearch.search.rescore.QueryRescorerBuilder;
 
 /** Selects and renders templates when keyword read and {@code templates.enabled} are both on. */
 @Slf4j
@@ -115,6 +120,12 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
     return loader.load(opContext, urn);
   }
 
+  /** Like {@link #load} but null when the template is neither stored nor shipped. */
+  @Nullable
+  public MergedSearchTemplate find(@Nonnull OperationContext opContext, @Nonnull String urn) {
+    return loader.find(opContext, urn);
+  }
+
   public double hybridKeywordScale() {
     return templates(elasticSearchConfiguration).getHybridKeywordScale();
   }
@@ -124,9 +135,13 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
   }
 
   public boolean active() {
-    SearchTemplateConfiguration templates = templates(elasticSearchConfiguration);
-    return templates.isEnabled()
-        && EntitySearchIndexResolver.shouldReadV3(elasticSearchConfiguration.getEntityIndex());
+    return active(elasticSearchConfiguration);
+  }
+
+  /** The feature switch for a configuration, for callers that have no coordinator. */
+  public static boolean active(@Nonnull ElasticSearchConfiguration configuration) {
+    return templates(configuration).isEnabled()
+        && EntitySearchIndexResolver.shouldReadV3(configuration.getEntityIndex());
   }
 
   /**
@@ -157,6 +172,8 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
   /**
    * Resolves and renders the template the request would serve. The rendered body is discarded.
    * Nothing is sent to the search engine. Failures are counted and do not fail the Java query.
+   * Unless it scrolls, the rescorer is attached as on a page in relevance order, so one over the
+   * leaf limit, or an engine stage this build cannot run, counts as a shadow failure.
    *
    * @param walks the request walks a ladder, as a page search does. A filter, aggregation, or count
    *     does not, so, as when it executes, a scope that leaves out a requested type fails it. A
@@ -181,7 +198,7 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
       for (EntitySpec entitySpec : entitySpecs) {
         names.add(entitySpec.getName());
       }
-      SearchTemplateDryRender preview = preview(rendered, query, names, scroll, null);
+      SearchTemplateDryRender preview = preview(rendered, query, names, scroll, null, true);
       if (!walks || scroll) {
         SearchTemplateCapabilities.requireWholeScope(
             loader.load(rendered, preview.resolvedUrn()), names);
@@ -189,6 +206,9 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
       lastShadowDsl = preview.queryDsl();
       SearchTemplateMetrics.shadow(
           opContext, preview.resolvedUrn(), opContext.getSearchContext().getSearchSurface());
+    } catch (ActorAccessException e) {
+      // The caller may not read the template it named; the search is served without it
+      lastShadowDsl = null;
     } catch (RuntimeException e) {
       lastShadowDsl = null;
       log.warn("Search template shadow render failed", e);
@@ -323,7 +343,11 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
 
   /**
    * Resolves and renders a template for {@code query} without executing search. {@code engineType}
-   * null uses the engine on the operation context, the same choice a live search would make.
+   * null uses the engine on the operation context, the same choice a live search would make. Unless
+   * it scrolls, a template whose sections this build runs attaches its rescorer as a page in
+   * relevance order does: one over the leaf limit fails the preview, and the clause count includes
+   * the rescorer's leaves. An engine stage this build cannot run is reported by the {@code
+   * sections} decision instead.
    */
   @Nonnull
   public SearchTemplateDryRender preview(
@@ -332,6 +356,23 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
       @Nonnull List<String> entityNames,
       boolean scroll,
       @Nullable SearchClientShim.SearchEngineType engineType) {
+    return preview(opContext, query, entityNames, scroll, engineType, false);
+  }
+
+  /**
+   * The dry render, for a caller or for a shadow.
+   *
+   * @param shadow attach the rescorer whatever the sections decision, so a shadow fails where the
+   *     search, which rejects such sections at bind, would fail
+   */
+  @Nonnull
+  private SearchTemplateDryRender preview(
+      @Nonnull OperationContext opContext,
+      @Nonnull String query,
+      @Nonnull List<String> entityNames,
+      boolean scroll,
+      @Nullable SearchClientShim.SearchEngineType engineType,
+      boolean shadow) {
     if (entityNames.isEmpty()) {
       throw new SearchTemplateException("Search template preview requires an entity type");
     }
@@ -382,7 +423,18 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
     capabilities.add(
         new SearchTemplateDryRender.CapabilityDecision(
             "sections", rejection == null, rejection == null ? "runnable" : rejection));
+    // As a page in relevance order attaches it, so a rescorer over the leaf limit fails the preview
+    // as it would fail the search
+    QueryRescorerBuilder rescorer =
+        scroll || rendered.engineStage() == null || (rejection != null && !shadow)
+            ? null
+            : rendered.engineStage().attach();
     String dsl = rendered.query().toString();
+    int leaves =
+        SearchTemplateJson.countLeaves(dsl)
+            + (rescorer == null
+                ? 0
+                : SearchTemplateJson.countLeaves(rescorer.getRescoreQuery().toString()));
     return new SearchTemplateDryRender(
         resolved.getUrn(),
         template.getChain(),
@@ -390,7 +442,7 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
         resolved.getEngineSlot() == null ? "default" : resolved.getEngineSlot(),
         dsl,
         rendered.queriedFields(),
-        SearchTemplateJson.countLeaves(dsl),
+        leaves,
         rendered.estimatedClauses(),
         capabilities,
         rungs);
@@ -543,6 +595,12 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
     if (resolved.getRouteMatch() != null) {
       identity += "|route=" + resolved.getRouteMatch();
     }
+    // An explained page reports the route chain, and a route with no match conditions adds nothing
+    // above, so a template named directly and one a route reached must not share that page
+    final SearchFlags flags = opContext.getSearchContext().getSearchFlags();
+    if (flags != null && Boolean.TRUE.equals(flags.isIncludeExplain())) {
+      identity += "|chain=" + String.join(">", resolved.getRouteChain());
+    }
     if (semanticSelect[0]) {
       identity += "|eligible=" + gates.eligibilityIdentity(resolved.getEntityTypes());
     }
@@ -550,6 +608,11 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
     // the group to its next, so the flag can change which rung serves.
     if (legacyKnn[0]) {
       identity += "|dr=" + resolved.isDocumentRerank();
+    }
+    // A semantic search page is cached only once a vector rung served it, so it must not share a
+    // key with another surface's page from the same template, which a keyword rung may have served
+    if (SearchTemplateSurfaces.semantic(opContext)) {
+      identity += "|surface=" + SearchTemplateSurfaces.SEMANTIC_SEARCH;
     }
     resolved.setCacheIdentity(identity);
   }
@@ -742,10 +805,8 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
       @Nullable String system,
       @Nonnull String query,
       boolean selected) {
-    final Urn anchor;
-    try {
-      anchor = Urn.createFromString(query.trim());
-    } catch (URISyntaxException e) {
+    final Urn anchor = SearchTemplateVectorRetrieval.anchorUrn(query);
+    if (anchor == null) {
       return "none";
     }
     final Set<String> profiles = gates.profileIds(template, anchor.getEntityType(), system);
@@ -830,19 +891,36 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
    * Whether this viewer may anchor a similarity search on {@code anchor}: view authorization lets
    * them see it, and the default search filters keep it, so it is not soft-deleted and not in a
    * hidden lifecycle stage unless the request opts in with {@code includeSoftDeleted} or {@code
-   * includeHiddenLifecycleStages}. These are the filters every neighbor passes. The caller's filter
-   * selects neighbors, not the anchor, so it does not apply. The store lookup must finish by the
-   * deadline. Bind checks this before it reads the anchor and before the result cache, and the rung
-   * reuses that answer.
+   * includeHiddenLifecycleStages}. It must also pass the search context's anchor filter, the
+   * document visibility rule a GraphQL resolver adds, so a document the viewer could not find by
+   * that search cannot anchor one. The default search filters read that rule as they read the
+   * neighbors' filter, so a rule that names the lifecycle stage takes the place of the hidden-stage
+   * clause for the anchor as it does for the neighbors. These are the filters every neighbor
+   * passes. The caller's filter selects neighbors, not the anchor, so it does not apply. The store
+   * lookup must finish by the deadline. Bind checks this before it reads the anchor and before the
+   * result cache, and the rung reuses that answer.
    */
   public boolean anchorUsable(
       @Nonnull OperationContext opContext, @Nonnull Urn anchor, long deadlineNanos)
       throws IOException {
+    // With view authorization off, the anchor is not held to the READ check that the documents
+    // service applies to document search results. General search has the same exposure then, since
+    // it does not apply that check either.
     if (ESAccessControlUtil.restrictUrn(opContext, anchor)) {
       return false;
     }
     final EntityIndexConfiguration entityIndex = elasticSearchConfiguration.getEntityIndex();
     final List<String> entityType = List.of(anchor.getEntityType());
+    final BoolQueryBuilder query =
+        QueryBuilders.boolQuery().filter(QueryBuilders.termQuery("urn", anchor.toString()));
+    final Filter anchorFilter = opContext.getSearchContext().getAnchorFilter();
+    if (anchorFilter != null) {
+      final QueryBuilder visible = anchorFilterQuery(opContext, anchorFilter);
+      if (visible == null) {
+        return false;
+      }
+      query.filter(visible);
+    }
     // The shards stop at the deadline too, and a timed-out response fails the check below
     final long remainingMillis =
         Math.max(1, TimeUnit.NANOSECONDS.toMillis(deadlineNanos - System.nanoTime()));
@@ -854,12 +932,7 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
                     .timeout(TimeValue.timeValueMillis(remainingMillis))
                     .query(
                         ESUtils.applyDefaultSearchFilters(
-                            opContext,
-                            entityType,
-                            null,
-                            QueryBuilders.boolQuery()
-                                .filter(QueryBuilders.termQuery("urn", anchor.toString())),
-                            entityIndex)));
+                            opContext, entityType, anchorFilter, query, entityIndex)));
     final SearchResponse response =
         within(
             () ->
@@ -870,6 +943,36 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
       throw new IOException("The anchor check reported a timed-out or failed shard");
     }
     return response.getHits().getTotalHits() != null && response.getHits().getTotalHits().value > 0;
+  }
+
+  // Each OR branch is rendered as the neighbors' filter renders it, on the same Search V3 fields,
+  // so the anchor and its neighbors read the same paths. Not through buildFilterQuery, which would
+  // add the latest-version clause the anchor check does not apply. Neither visibility rule names a
+  // field a filter rewriter expands. Null, so the anchor is unusable, when the filter has no branch
+  // or a branch renders no clause: the engines read an empty bool as match-all, which would let
+  // the anchor pass on the default search filters alone.
+  @Nullable
+  private static QueryBuilder anchorFilterQuery(
+      @Nonnull OperationContext opContext, @Nonnull Filter anchorFilter) {
+    if (anchorFilter.getOr() == null || anchorFilter.getOr().isEmpty()) {
+      return null;
+    }
+    final BoolQueryBuilder query = QueryBuilders.boolQuery().minimumShouldMatch(1);
+    for (ConjunctiveCriterion branch : anchorFilter.getOr()) {
+      final BoolQueryBuilder rendered =
+          ESUtils.buildConjunctiveFilterQuery(
+              branch,
+              false,
+              opContext.getSearchContext().getSearchableFieldTypes(),
+              opContext,
+              QueryFilterRewriteChain.EMPTY,
+              V3SearchFieldModel.forSearchableEntities(opContext.getEntityRegistry()).resolver());
+      if (!rendered.hasClauses()) {
+        return null;
+      }
+      query.should(rendered);
+    }
+    return query;
   }
 
   /**
@@ -996,24 +1099,12 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
 
   @Nullable
   private static SearchClientShim.SearchEngineType engineType(@Nonnull OperationContext opContext) {
-    try {
-      return opContext
-          .getSearchContext()
-          .requireSearchClusterAccess()
-          .engineTypeFor(SearchComponent.SEARCH_V3);
-    } catch (RuntimeException e) {
-      return null;
-    }
+    return SearchTemplateSeeds.engineType(opContext);
   }
 
   @Nonnull
   private static SearchTemplateConfiguration templates(
       @Nonnull ElasticSearchConfiguration configuration) {
-    if (configuration.getSearch() == null
-        || configuration.getSearch().getV3() == null
-        || configuration.getSearch().getV3().getTemplates() == null) {
-      return new SearchTemplateConfiguration();
-    }
-    return configuration.getSearch().getV3().getTemplates();
+    return SearchTemplateSeeds.templates(configuration);
   }
 }

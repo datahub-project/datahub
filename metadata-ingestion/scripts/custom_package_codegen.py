@@ -86,6 +86,8 @@ __version__ = "{package_version}"
                 install_requires=[
                     f"avro-gen3=={_avrogen_version}",
                     "acryl-datahub",
+                    # The generated schema_classes uses typing_extensions.deprecated at import.
+                    "typing_extensions>=4.5.0",
                 ],
                 package_data={
                     f"{python_package_name}": ["py.typed", "_codegen_config.json"],

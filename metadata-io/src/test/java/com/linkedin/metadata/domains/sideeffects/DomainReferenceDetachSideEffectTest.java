@@ -5,12 +5,16 @@ import static com.linkedin.metadata.Constants.DATA_PRODUCT_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DOMAINS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DOMAIN_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DOMAIN_KEY_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.IF_ENTITY_EXISTS_HEADER_NAME;
+import static com.linkedin.metadata.Constants.IS_SNAPSHOT_FIELD_NAME;
+import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertTrue;
 
 import com.datahub.context.OperationFingerprint;
@@ -29,6 +33,8 @@ import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.key.DomainKey;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.query.filter.Condition;
+import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
@@ -41,14 +47,17 @@ import io.datahubproject.metadata.context.RetrieverContext;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
+import org.mockito.ArgumentCaptor;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
 public class DomainReferenceDetachSideEffectTest {
 
   private static final EntityRegistry TEST_REGISTRY = new TestEntityRegistry();
+  private static final String DELETED_RUN_ID = "rolled-back-run";
   private static final Urn DOMAIN_URN = UrnUtils.getUrn("urn:li:domain:marketing");
   private static final Urn PRODUCT_URN = UrnUtils.getUrn("urn:li:dataProduct:campaign_metrics");
   private static final Urn DATASET_URN =
@@ -132,6 +141,36 @@ public class DomainReferenceDetachSideEffectTest {
 
     assertEquals(output.size(), 1);
     assertRemoveDomainPatch(output.get(0), PRODUCT_URN);
+    ArgumentCaptor<Filter> filter = ArgumentCaptor.forClass(Filter.class);
+    verify(mockSearchRetriever).scroll(any(), filter.capture(), any(), any(), any(), any());
+    assertEquals(
+        filter.getValue().getOr().get(0).getAnd().get(1),
+        buildCriterion(IS_SNAPSHOT_FIELD_NAME, Condition.EQUAL, true, "true"));
+  }
+
+  @Test
+  public void testRemovePatchRequiresExistingEntityAndDropsDeleteRunId() {
+    ScrollResult scroll = new ScrollResult();
+    SearchEntity hit = new SearchEntity();
+    hit.setEntity(PRODUCT_URN);
+    scroll.setEntities(new SearchEntityArray(List.of(hit)));
+    when(mockSearchRetriever.scroll(any(), any(), any(), any(), any(), any())).thenReturn(scroll);
+    when(mockAspectRetriever.getLatestAspectObjects(any(), any(), any()))
+        .thenReturn(
+            Map.of(
+                PRODUCT_URN,
+                Map.of(DOMAINS_ASPECT_NAME, new Aspect(domainsAspect(DOMAIN_URN).data()))));
+    MCLItem domainDelete = domainKeyMcl(ChangeType.DELETE);
+    domainDelete.getSystemMetadata().setRunId(DELETED_RUN_ID);
+
+    List<MCPItem> output = run(domainDelete);
+
+    assertEquals(output.size(), 1);
+    MCPItem patch = output.get(0);
+    assertEquals(patch.getHeader(IF_ENTITY_EXISTS_HEADER_NAME), Optional.of("true"));
+    assertNotEquals(patch.getSystemMetadata().getRunId(), DELETED_RUN_ID);
+    assertNotEquals(
+        patch.getMetadataChangeProposal().getSystemMetadata().getRunId(), DELETED_RUN_ID);
   }
 
   @Test

@@ -1,3 +1,4 @@
+import json
 import logging
 import re
 from typing import Any, Dict, List, Optional, Tuple, cast
@@ -5,19 +6,26 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-# Import the classes we're testing
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.source.kafka_connect.common import (
     CLOUD_JDBC_SOURCE_CLASSES,
     POSTGRES_CDC_SOURCE_CLOUD,
+    S3_SINK_CLOUD,
     ConnectorManifest,
     KafkaConnectLineage,
     KafkaConnectSourceConfig,
     KafkaConnectSourceReport,
+    get_connector_external_url,
     get_dataset_name,
     has_three_level_hierarchy,
 )
+from datahub.ingestion.source.kafka_connect.connector_registry import ConnectorRegistry
+
+# Import the classes we're testing
+from datahub.ingestion.source.kafka_connect.java_regex import java_pattern_class
 from datahub.ingestion.source.kafka_connect.kafka_connect import KafkaConnectSource
 from datahub.ingestion.source.kafka_connect.sink_connectors import (
+    S3_SINK_CONNECTOR_CLASS,
     BigQuerySinkConnector,
     ClickHouseSinkConnector,
     ConfluentS3SinkConnector,
@@ -35,6 +43,7 @@ from datahub.ingestion.source.kafka_connect.transform_plugins import (
     TransformConfig,
     get_transform_pipeline,
 )
+from datahub.metadata.schema_classes import DataFlowInfoClass
 from datahub.sql_parsing.schema_resolver import SchemaResolverInterface
 
 logger = logging.getLogger(__name__)
@@ -327,6 +336,53 @@ class TestS3SinkConnector:
         assert lineage.source_dataset == "user-events"
         assert lineage.source_platform == "kafka"
         assert lineage.target_dataset == "my-data-lake/kafka-data/processed-events"
+        assert lineage.target_platform == "s3"
+
+    @pytest.mark.parametrize(
+        "connector_class", [S3_SINK_CONNECTOR_CLASS, S3_SINK_CLOUD]
+    )
+    def test_s3_sink_lineage_via_registry(self, connector_class: str) -> None:
+        """Both the self-managed and Cloud-managed S3 sink classes get lineage.
+
+        The config shape is the one a Confluent Cloud managed S3 sink reports,
+        which uses the same 's3.bucket.name' and 'topics.dir' keys as the
+        self-managed connector.
+        """
+        connector_config: Dict[str, str] = {
+            "connector.class": connector_class,
+            "topics": "user-events",
+            "s3.bucket.name": "my-data-lake",
+            "topics.dir": "kafka-data",
+            "input.data.format": "AVRO",
+            "output.data.format": "JSON",
+            "path.format": "'year'=YYYY/'month'=MM/'day'=dd/'hour'=HH",
+            "time.interval": "HOURLY",
+            "flush.size": "1000",
+            "tasks.max": "1",
+        }
+
+        manifest: ConnectorManifest = self.create_mock_manifest(connector_config)
+        config: Mock = create_mock_kafka_connect_config()
+        # The registry checks explicit generic_connectors overrides before
+        # dispatching on connector.class, so the mock has to expose the field.
+        config.generic_connectors = []
+        report: Mock = Mock(spec=KafkaConnectSourceReport)
+
+        connector = ConnectorRegistry.get_connector_for_manifest(
+            manifest, config, report
+        )
+
+        assert isinstance(connector, ConfluentS3SinkConnector)
+        assert connector.get_platform() == "s3"
+        assert connector.get_topics_from_config() == ["user-events"]
+
+        lineages: List = connector.extract_lineages()
+
+        assert len(lineages) == 1
+        lineage = lineages[0]
+        assert lineage.source_dataset == "user-events"
+        assert lineage.source_platform == "kafka"
+        assert lineage.target_dataset == "my-data-lake/kafka-data/user-events"
         assert lineage.target_platform == "s3"
 
 
@@ -1903,7 +1959,7 @@ class TestFullConnectorConfigValidation:
 
             # Apply regex transformation
             try:
-                from java.util.regex import Pattern
+                Pattern = java_pattern_class()
 
                 pattern = Pattern.compile(transform_regex)
                 matcher = pattern.matcher(original_topic)
@@ -5845,3 +5901,149 @@ class TestPlatformCloudEnvironmentDetection:
         assert "user_events" in target_datasets
         assert "order_events" in target_datasets
         assert "system_events" in target_datasets
+
+
+class TestConnectorExternalUrl:
+    """Test the Confluent Cloud console URL emitted on the connector DataFlow."""
+
+    CLOUD_ENV_ID = "env-xxxxx"
+    CLOUD_CLUSTER_ID = "lkc-xxxxx"
+
+    def cloud_config(self, **overrides: Any) -> KafkaConnectSourceConfig:
+        """Config for a Confluent Cloud deployment with both ids set."""
+        values: Dict[str, Any] = {
+            "confluent_cloud_environment_id": self.CLOUD_ENV_ID,
+            "confluent_cloud_cluster_id": self.CLOUD_CLUSTER_ID,
+            "username": "test-api-key",
+            "password": "test-api-secret",
+        }
+        values.update(overrides)
+        return KafkaConnectSourceConfig(**values)
+
+    def manifest(self, connector_type: str, name: str = "s3-sink") -> ConnectorManifest:
+        return ConnectorManifest(
+            name=name,
+            type=connector_type,
+            config={"connector.class": "S3_SINK"},
+            tasks=[],
+        )
+
+    def test_cloud_sink_connector_url(self) -> None:
+        """Sink connectors get a console URL under the /sinks/ path."""
+        url = get_connector_external_url(
+            self.cloud_config(), self.manifest("sink", "my-sink")
+        )
+
+        assert url == (
+            f"https://confluent.cloud/environments/{self.CLOUD_ENV_ID}"
+            f"/clusters/{self.CLOUD_CLUSTER_ID}/connectors/sinks/my-sink"
+        )
+
+    def test_cloud_source_connector_has_no_url(self) -> None:
+        """Source connectors get no URL until the /sources/ console path is confirmed."""
+        assert (
+            get_connector_external_url(
+                self.cloud_config(), self.manifest("source", "my-source")
+            )
+            is None
+        )
+
+    def test_connector_name_is_url_encoded(self) -> None:
+        """Connector names are escaped so they cannot break out of the path."""
+        url = get_connector_external_url(
+            self.cloud_config(), self.manifest("sink", "sink with/space")
+        )
+
+        assert url is not None
+        assert url.endswith("/connectors/sinks/sink%20with%2Fspace")
+
+    def test_unknown_connector_type_has_no_url(self) -> None:
+        """An unrecognised connector type yields no URL rather than a guess."""
+        assert (
+            get_connector_external_url(self.cloud_config(), self.manifest("unknown"))
+            is None
+        )
+
+    def test_self_hosted_has_no_url(self) -> None:
+        """Self-hosted deployments emit nothing - connect_uri may hold secrets."""
+        config = KafkaConnectSourceConfig(connect_uri="http://localhost:8083")
+
+        assert get_connector_external_url(config, self.manifest("sink")) is None
+
+    def test_cloud_configured_by_uri_alone_gets_url(self) -> None:
+        """The ids are backfilled from a Confluent Cloud connect_uri."""
+        config = KafkaConnectSourceConfig(
+            connect_uri=(
+                "https://api.confluent.cloud/connect/v1"
+                f"/environments/{self.CLOUD_ENV_ID}/clusters/{self.CLOUD_CLUSTER_ID}"
+            ),
+            username="test-api-key",
+            password="test-api-secret",
+        )
+
+        assert get_connector_external_url(config, self.manifest("sink", "my-sink")) == (
+            f"https://confluent.cloud/environments/{self.CLOUD_ENV_ID}"
+            f"/clusters/{self.CLOUD_CLUSTER_ID}/connectors/sinks/my-sink"
+        )
+
+    def test_uri_naming_no_cluster_uses_ids_for_url(self) -> None:
+        """A proxy connect_uri cannot contradict the ids, so they drive the URL."""
+        config = self.cloud_config(connect_uri="https://connect-proxy.example/v1")
+
+        assert get_connector_external_url(config, self.manifest("sink", "my-sink")) == (
+            f"https://confluent.cloud/environments/{self.CLOUD_ENV_ID}"
+            f"/clusters/{self.CLOUD_CLUSTER_ID}/connectors/sinks/my-sink"
+        )
+
+    def _flow_info(self, config: KafkaConnectSourceConfig) -> DataFlowInfoClass:
+        from datahub.ingestion.source.kafka_connect.kafka_connect import (
+            KafkaConnectSource,
+        )
+
+        with patch("requests.Session.get") as mock_get:
+            mock_response = Mock()
+            mock_response.raise_for_status.return_value = None
+            mock_response.json.return_value = []
+            mock_get.return_value = mock_response
+            source = KafkaConnectSource(config, Mock())
+            workunit = source.construct_flow_workunit(self.manifest("sink", "my-sink"))
+
+        mcp = workunit.metadata
+        assert isinstance(mcp, MetadataChangeProposalWrapper)
+        aspect = mcp.aspect
+        assert isinstance(aspect, DataFlowInfoClass)
+        return aspect
+
+    def test_flow_workunit_carries_external_url(self) -> None:
+        """The DataFlow aspect for a Cloud connector carries the console URL."""
+        aspect = self._flow_info(self.cloud_config())
+
+        assert aspect.externalUrl == (
+            f"https://confluent.cloud/environments/{self.CLOUD_ENV_ID}"
+            f"/clusters/{self.CLOUD_CLUSTER_ID}/connectors/sinks/my-sink"
+        )
+
+    def test_connect_uri_credentials_never_reach_the_flow(self) -> None:
+        """The ids behind the URL may come from connect_uri, but only from its
+        path, so userinfo embedded in the URI is never published."""
+        config = KafkaConnectSourceConfig(
+            connect_uri=(
+                "https://user:hunter2@api.confluent.cloud/connect/v1"
+                f"/environments/{self.CLOUD_ENV_ID}/clusters/{self.CLOUD_CLUSTER_ID}"
+            ),
+            username="test-api-key",
+            password="test-api-secret",
+        )
+
+        aspect = self._flow_info(config)
+
+        assert aspect.externalUrl is not None
+        assert "hunter2" not in json.dumps(aspect.to_obj())
+
+    def test_flow_workunit_has_no_external_url_when_self_hosted(self) -> None:
+        """Self-hosted DataFlows are unchanged - no externalUrl is set."""
+        aspect = self._flow_info(
+            KafkaConnectSourceConfig(connect_uri="http://localhost:8083")
+        )
+
+        assert aspect.externalUrl is None

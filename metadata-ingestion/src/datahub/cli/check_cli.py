@@ -46,7 +46,11 @@ def check() -> None:
     help="Rewrite the JSON file to it's canonical form.",
 )
 @click.option(
-    "--unpack-mces", default=False, is_flag=True, help="Converts MCEs into MCPs"
+    "--unpack-mces",
+    default=False,
+    is_flag=True,
+    help="MCEs are always converted into MCPs.",
+    deprecated="It has no effect and will be removed no earlier than June 2027.",
 )
 def metadata_file(json_file: str, rewrite: bool, unpack_mces: bool) -> None:
     """Check the schema of a metadata (MCE or MCP) JSON file."""
@@ -63,9 +67,6 @@ def metadata_file(json_file: str, rewrite: bool, unpack_mces: bool) -> None:
                         "type": "file",
                         "config": {"filename": json_file},
                         "extractor": "generic",
-                        "extractor_config": {
-                            "unpack_mces_into_mcps": unpack_mces,
-                        },
                     },
                     "flags": {"set_system_metadata": False},
                     "sink": {

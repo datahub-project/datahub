@@ -5,6 +5,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.gms.factory.search.BaseElasticSearchComponentsFactory;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ESIndexBuilder;
+import com.linkedin.metadata.search.elasticsearch.indexbuilder.IncrementalReindexState;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ReindexConfig;
 import com.linkedin.metadata.shared.ElasticSearchIndexed;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
@@ -24,6 +25,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -148,6 +150,52 @@ public class IndexUtils {
               + "'; call getAllReindexConfigs before mutating that index");
     }
     return builder;
+  }
+
+  /** {@code state} with the live hash of {@code config}'s index; see {@link #readLiveHash}. */
+  @Nonnull
+  public static Map<String, String> withLiveHash(
+      @Nonnull OperationContext opContext,
+      @Nonnull Map<String, String> state,
+      @Nonnull ReindexConfig config,
+      @Nonnull ESIndexBuilder indexBuilder) {
+    return readLiveHash(opContext, config, indexBuilder)
+        .map(hash -> IncrementalReindexState.setLiveHash(state, config.name(), hash))
+        .orElse(state);
+  }
+
+  /**
+   * {@link ReindexConfig#currentStateHash()} of {@code config}'s index, read back once its row
+   * completed. A failed read is empty rather than failing a row whose swap already happened; the
+   * next run then treats the row as changed.
+   */
+  @Nonnull
+  @SuppressWarnings("unchecked")
+  public static Optional<String> readLiveHash(
+      @Nonnull OperationContext opContext,
+      @Nonnull ReindexConfig config,
+      @Nonnull ESIndexBuilder indexBuilder) {
+    Object indexSettings =
+        config.targetSettings() == null ? null : config.targetSettings().get("index");
+    try {
+      return Optional.of(
+          indexBuilder
+              .buildReindexState(
+                  opContext,
+                  config.name(),
+                  config.targetMappings(),
+                  indexSettings instanceof Map<?, ?>
+                      ? (Map<String, Object>) indexSettings
+                      : Map.of())
+              .currentStateHash());
+    } catch (IOException | RuntimeException e) {
+      log.warn(
+          "Index {}: could not read the completed index back, so the next run treats it as"
+              + " changed",
+          config.name(),
+          e);
+      return Optional.empty();
+    }
   }
 
   public static boolean validateWriteBlock(

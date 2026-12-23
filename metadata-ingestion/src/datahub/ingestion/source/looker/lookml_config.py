@@ -59,6 +59,7 @@ class LookMLSourceReport(StaleEntityRemovalSourceReport):
         default_factory=LossyList
     )
     views_owned_elsewhere: LossyList[str] = dataclass_field(default_factory=LossyList)
+    num_remote_dependencies_skipped: int = 0
     query_parse_attempts: int = 0
     query_parse_failures: int = 0
     query_parse_failure_views: LossyList[str] = dataclass_field(
