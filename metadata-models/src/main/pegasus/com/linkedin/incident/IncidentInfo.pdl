@@ -84,9 +84,6 @@ record IncidentInfo {
   }
   @Searchable = {
     "/*": {
-      "v3": {
-        "queryByDefault": true
-      },
       "fieldType": "URN"
     }
   }
