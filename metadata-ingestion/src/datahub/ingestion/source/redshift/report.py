@@ -44,9 +44,12 @@ class RedshiftReport(
     num_lineage_processed_temp_tables = 0
     num_lineage_dropped_s3_path: int = 0
     num_alter_table_parse_errors: int = 0
-    # Queries re-run after a retryable error, and queries that still failed once
-    # every attempt was used (see query_retry.py).
+    # Queries re-run after the cluster ran short of resources, the time spent
+    # waiting before those re-runs, and queries that still failed once every
+    # attempt was used (see query_retry.py). The wait is also counted in the
+    # phase timers, so it explains a slow phase.
     num_query_retries: int = 0
+    query_retry_wait_seconds: float = 0.0
     num_query_retries_exhausted: int = 0
 
     lineage_start_time: Optional[datetime] = None
@@ -74,3 +77,10 @@ class RedshiftReport(
 
     def report_dropped(self, key: str) -> None:
         self.filtered.append(key)
+
+    def record_query_retry(self, wait_seconds: float) -> None:
+        self.num_query_retries += 1
+        self.query_retry_wait_seconds += wait_seconds
+
+    def record_query_retries_exhausted(self, attempts: int) -> None:
+        self.num_query_retries_exhausted += 1

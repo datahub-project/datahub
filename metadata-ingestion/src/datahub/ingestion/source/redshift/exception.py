@@ -3,6 +3,11 @@ from typing import Callable, Iterable, TypeVar, Union
 import redshift_connector
 from typing_extensions import ParamSpec
 
+from datahub.ingestion.source.redshift.query_retry import (
+    OUT_OF_RESOURCES_TITLE,
+    WLM_HINT,
+    is_out_of_resources_error,
+)
 from datahub.ingestion.source.redshift.report import RedshiftReport
 
 T = TypeVar("T")
@@ -38,7 +43,9 @@ def report_redshift_failure(
     report: RedshiftReport, e: redshift_connector.Error
 ) -> None:
     error_message = str(e).lower()
-    if "permission denied" in error_message:
+    if is_out_of_resources_error(e):
+        report.failure(title=OUT_OF_RESOURCES_TITLE, message=WLM_HINT, exc=e)
+    elif "permission denied" in error_message:
         if "svv_table_info" in error_message:
             report.failure(
                 title="Permission denied",

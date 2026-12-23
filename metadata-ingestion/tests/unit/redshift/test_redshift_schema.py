@@ -19,7 +19,7 @@ def test_get_schemas_populates_owner(mock_get_query_result: MagicMock) -> None:
         SCHEMA_COLUMNS, [("public", "local", "etluser", None, None, None)]
     )
     conn = MagicMock()
-    schemas = RedshiftDataDictionary.get_schemas(conn, "mydb")
+    schemas = RedshiftDataDictionary(is_serverless=False).get_schemas(conn, "mydb")
 
     assert len(schemas) == 1
     assert schemas[0].name == "public"
@@ -39,7 +39,7 @@ def test_get_schemas_mixed_owned_and_external(mock_get_query_result: MagicMock) 
         ],
     )
     conn = MagicMock()
-    schemas = RedshiftDataDictionary.get_schemas(conn, "mydb")
+    schemas = RedshiftDataDictionary(is_serverless=False).get_schemas(conn, "mydb")
 
     assert len(schemas) == 3
     assert schemas[0].owner == "alice"

@@ -24,13 +24,10 @@ from datahub.ingestion.source.redshift.query import (
     RedshiftProvisionedQuery,
     RedshiftServerlessQuery,
 )
-from datahub.ingestion.source.redshift.query_retry import RedshiftQueryRetry
 from datahub.ingestion.source.redshift.redshift_schema import (
     RedshiftDataDictionary,
     RedshiftTable,
     RedshiftView,
-    Row,
-    drain_rows,
 )
 from datahub.ingestion.source.redshift.report import RedshiftReport
 from datahub.ingestion.source.state.redundant_run_skip_handler import (
@@ -136,9 +133,12 @@ class RedshiftUsageExtractor:
         dataset_urn_builder: Callable[[str], str],
         redundant_run_skip_handler: Optional[RedundantUsageRunSkipHandler] = None,
         context: Optional[PipelineContext] = None,
+        *,
+        data_dictionary: RedshiftDataDictionary,
     ):
         self.config = config
         self.report = report
+        self.data_dictionary = data_dictionary
         self.connection = connection
         self.dataset_urn_builder = dataset_urn_builder
         # Only needed when include_column_usage_stats is enabled, so the aggregator can
@@ -146,7 +146,6 @@ class RedshiftUsageExtractor:
         self.context = context
 
         self.redundant_run_skip_handler = redundant_run_skip_handler
-        self.query_retry = RedshiftQueryRetry.from_config(config, report)
         self.start_time, self.end_time = (
             self.report.usage_start_time,
             self.report.usage_end_time,
@@ -325,17 +324,11 @@ class RedshiftUsageExtractor:
         connection: redshift_connector.Connection,
         all_tables: Dict[str, Dict[str, List[Union[RedshiftView, RedshiftTable]]]],
     ) -> Iterable[RedshiftAccessEvent]:
-        def read(
-            cursor: redshift_connector.Cursor,
-        ) -> Tuple[List[str], FileBackedList[Row]]:
-            field_names = [i[0] for i in cursor.description]
-            return field_names, drain_rows(cursor, lambda _, row: tuple(row))
-
-        field_names, rows = RedshiftDataDictionary.run_query(
-            connection, query, read=read, retry=self.query_retry
-        )
-        with rows:
-            for row in rows:
+        cursor = self.data_dictionary.get_query_result(conn=connection, query=query)
+        results = cursor.fetchmany()
+        field_names = [i[0] for i in cursor.description]
+        while results:
+            for row in results:
                 try:
                     access_event = RedshiftAccessEvent(
                         userid=row[field_names.index("userid")],
@@ -370,6 +363,7 @@ class RedshiftUsageExtractor:
                     continue
 
                 yield access_event
+            results = cursor.fetchmany()
 
     def _drop_repeated_operations(
         self, events: Iterable[MetadataChangeProposalWrapper]

@@ -236,11 +236,12 @@ class RedshiftConfig(
     query_retry_initial_backoff_seconds: float = Field(
         default=30.0,
         ge=0,
+        le=300,
         description=(
             "Wait, in seconds, before the first retry of a query that failed for lack "
             "of cluster resources. The wait doubles before each further retry, up to "
-            "300 seconds. With the defaults a query waits 30s and then 60s before the "
-            "run reports it failed."
+            "300 seconds. With the defaults a query waits 30s and then 60s before it "
+            "is given up on."
         ),
     )
 
