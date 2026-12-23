@@ -52,6 +52,13 @@ Location: InMemoryFileIndex[{_onelake("Tables/gold/gold_mid/_delta_log/0.json")}
 """
 
 
+# A run that failed before its write cells: it reads, but writes nothing.
+_PLAN_READ_ONLY = f"""== Physical Plan ==
+(1) Scan json
+Location: InMemoryFileIndex[{_onelake("Tables/silver/silver_a/_delta_log/0.json")}]
+"""
+
+
 def _ref(table: str, schema: str) -> SparkTableRef:
     return SparkTableRef(workspace_id=WS, item_id=LH, table=table, schema=schema)
 
@@ -422,6 +429,12 @@ _SESSION = FabricSparkSession(livy_id="livy-1", application_id="app-1", item_id=
             SparkSqlPlans(plans=[_PLAN_MID], truncated=True),
             id="plans_truncated",
         ),
+        pytest.param(
+            [_SESSION],
+            SparkSqlPlans(plans=[_PLAN_READ_ONLY]),
+            id="runs_wrote_no_table",
+        ),
+        pytest.param([_SESSION], SparkSqlPlans(plans=[]), id="runs_had_no_plans"),
     ],
 )
 def test_jobs_from_earlier_runs_are_kept_when_the_window_is_incomplete(

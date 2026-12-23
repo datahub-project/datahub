@@ -21,6 +21,7 @@ from datahub.ingestion.source.fabric.common.models import (
 from datahub.ingestion.source.fabric.common.urn_generator import (
     DEFAULT_SCHEMA_FOR_SCHEMALESS,
     make_notebook_flow_id,
+    make_notebook_flow_urn,
 )
 from datahub.ingestion.source.fabric.common.utils import (
     make_workspace_key,
@@ -135,9 +136,10 @@ class NotebookProcessEmitter:
 
     def _flow_urn(self, nb: PendingNotebook) -> str:
         return str(
-            DataFlowUrn.create_from_ids(
-                orchestrator=_PLATFORM,
-                flow_id=make_notebook_flow_id(nb.workspace_id, nb.notebook_id),
+            make_notebook_flow_urn(
+                workspace_id=nb.workspace_id,
+                notebook_id=nb.notebook_id,
+                platform=_PLATFORM,
                 env=self._env,
                 platform_instance=self._platform_instance,
             )
@@ -209,10 +211,9 @@ class NotebookProcessEmitter:
         # giving a job -> job edge alongside the dataset edge.
         this_job_urn = output_job_urns.get(output_urn)
         input_datajobs = sorted(
-            job_urn
+            output_job_urns[in_urn]
             for in_urn in input_urns
-            if (job_urn := output_job_urns.get(in_urn)) is not None
-            and job_urn != this_job_urn
+            if in_urn in output_job_urns and output_job_urns[in_urn] != this_job_urn
         )
         io_aspect = DataJobInputOutputClass(
             inputDatasets=input_urns,
@@ -358,7 +359,10 @@ class NotebookProcessEmitter:
                 for ref in inputs
             }
             lineage[output] = sorted(input_urns - {output_urn})
-        return lineage, complete
+        # Runs that wrote nothing (failed before the write cells, or ran only
+        # some cells) say nothing about the jobs earlier runs found, so they
+        # must not let stale-entity removal drop those jobs.
+        return lineage, complete and bool(lineage)
 
     def _emit_runs(
         self,

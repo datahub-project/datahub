@@ -416,7 +416,7 @@ class OneLakeClient(BaseFabricClient):
             try:
                 if start and parse_iso_datetime(start) < lookback_window_start:
                     continue
-            except (TypeError, ValueError):
+            except (AttributeError, TypeError, ValueError):
                 # Keep a session whose start time cannot be read rather than
                 # fail the notebook's whole run history over one bad value.
                 start = None
@@ -473,7 +473,14 @@ class OneLakeClient(BaseFabricClient):
                     "length": str(_SPARK_SQL_PAGE_SIZE),
                 },
             ).json()
-            if not isinstance(data, list) or not data:
+            if not isinstance(data, list):
+                # An error object or a changed envelope is not "no executions":
+                # reading it as empty would mark the run fully read and let
+                # stale-entity removal drop the notebook's earlier jobs.
+                raise ValueError(
+                    f"Unexpected Spark SQL response type {type(data).__name__}"
+                )
+            if not data:
                 break
             new_ids = 0
             for execution in data:

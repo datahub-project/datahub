@@ -397,6 +397,17 @@ Location: InMemoryFileIndex[{_onelake("Tables/silver/silver_c/_delta_log/0.json"
     }
 
 
+def test_get_spark_sql_plans_rejects_a_non_list_response() -> None:
+    # Read as "no executions", an error object would mark the run fully read.
+    client = OneLakeClient.__new__(OneLakeClient)
+    client.get = MagicMock(  # type: ignore[method-assign]
+        return_value=_response({"error": {"code": "NotFound"}})
+    )
+
+    with pytest.raises(ValueError):
+        client.get_spark_sql_plans("ws-1", "nb-1", "livy-1", "app-1")
+
+
 def test_get_spark_sql_plans_reports_the_page_cap() -> None:
     def page(n: int) -> MagicMock:
         start = n * _SPARK_SQL_PAGE_SIZE
@@ -418,7 +429,10 @@ def test_get_spark_sql_plans_reports_the_page_cap() -> None:
     assert len(result.plans) == _SPARK_SQL_MAX_PAGES * _SPARK_SQL_PAGE_SIZE
 
 
-def test_list_spark_sessions_keeps_a_session_with_an_unreadable_start() -> None:
+@pytest.mark.parametrize("bad_start", ["not-a-timestamp", 1760252400])
+def test_list_spark_sessions_keeps_a_session_with_an_unreadable_start(
+    bad_start: object,
+) -> None:
     client = OneLakeClient.__new__(OneLakeClient)
     client.get = MagicMock(  # type: ignore[method-assign]
         return_value=_response(
@@ -427,7 +441,7 @@ def test_list_spark_sessions_keeps_a_session_with_an_unreadable_start() -> None:
                     {
                         "sparkApplicationId": "app-1",
                         "livyId": "livy-1",
-                        "startDateTime": "not-a-timestamp",
+                        "startDateTime": bad_start,
                     },
                     {
                         "sparkApplicationId": "app-2",

@@ -340,7 +340,7 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         self._item_display_names: Dict[Tuple[str, str], Optional[str]] = {}
         # Notebooks are deferred until every workspace is scanned, so their
         # process view is emitted after the tables it links to.
-        self._pending_notebooks: list[PendingNotebook] = []
+        self._pending_notebooks: List[PendingNotebook] = []
         self.report.sql_aggregator = self.aggregator.report
 
         # Stateful skip-handler for the usage time window. None when stateful
