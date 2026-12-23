@@ -2,7 +2,7 @@
 
 Use the **Important Capabilities** table above as the source of truth for supported features and whether additional configuration is required.
 
-### Sensitivity labels
+#### Sensitivity labels
 
 Power BI stores a sensitivity label on datasets, reports, and dashboards. The workspace scan returns the label id (`sensitivityLabel.labelId`). When `extract_sensitivity_label.enabled` is true, ingestion resolves that id through Microsoft Graph and stores the label name and description.
 
