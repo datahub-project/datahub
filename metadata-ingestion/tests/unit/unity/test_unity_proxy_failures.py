@@ -179,7 +179,8 @@ def test_query_history_entry_rejected_by_the_sdk_parser_is_skipped(
     workspace_client: MagicMock, api_proxy: ProxyBuilder
 ) -> None:
     """Newer databricks-sdk versions convert fields inside QueryInfo.from_dict.
-    A failure there must skip that entry, not end the whole listing."""
+    A failure there must skip that entry, not end the whole listing, even when
+    the entry is not an object and has no query_id to report."""
     entries = [
         {
             "query_id": qid,
@@ -189,7 +190,7 @@ def test_query_history_entry_rejected_by_the_sdk_parser_is_skipped(
         }
         for qid in ("q1", "q2", "q3")
     ]
-    workspace_client.api_client.do.return_value = {"res": entries}
+    workspace_client.api_client.do.return_value = {"res": ["not-an-object", *entries]}
     proxy = api_proxy(workspace_client)
     start = datetime(2026, 1, 1, tzinfo=timezone.utc)
     real_from_dict = QueryInfo.from_dict
