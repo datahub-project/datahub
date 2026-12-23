@@ -61,6 +61,7 @@ import com.linkedin.metadata.entity.versioning.BatchResolveResult;
 import com.linkedin.metadata.entity.versioning.EntityVersioningServiceImpl;
 import com.linkedin.metadata.entity.versioning.ResolvedVersion;
 import com.linkedin.metadata.entity.versioning.SnapshotRule;
+import com.linkedin.metadata.entity.versioning.VersionSetCascadeDeleter;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotException.Code;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRequest;
@@ -137,6 +138,7 @@ public class VersionSnapshotManagerTest {
   private VersionSnapshotRules snapshotRules;
   private VersionSnapshotManager manager;
   private EntityVersioningServiceImpl service;
+  private final VersionSetCascadeDeleter cascadeDeleter = mock(VersionSetCascadeDeleter.class);
   private ArgumentCaptor<AspectsBatch> batchCaptor;
 
   @BeforeMethod
@@ -253,7 +255,7 @@ public class VersionSnapshotManagerTest {
         new VersionSnapshotManager(entityService, systemContext, snapshotRules, DEFAULT_LIMITS);
     service =
         new EntityVersioningServiceImpl(
-            entityService, systemContext, snapshotRules, DEFAULT_LIMITS, true);
+            entityService, systemContext, snapshotRules, DEFAULT_LIMITS, true, cascadeDeleter);
 
     existing.add(HEAD);
     stored.put(HEAD, new HashMap<>());
@@ -1324,13 +1326,15 @@ public class VersionSnapshotManagerTest {
   public void testEveryMethodFailsWhenSnapshottingIsDisabled() {
     final EntityVersioningServiceImpl disabled =
         new EntityVersioningServiceImpl(
-            entityService, systemContext, snapshotRules, DEFAULT_LIMITS, false);
+            entityService, systemContext, snapshotRules, DEFAULT_LIMITS, false, cascadeDeleter);
 
     assertEquals(
         codeOf(() -> disabled.createVersionSnapshot(userContext, HEAD, server("HEAD"))),
         Code.FEATURE_DISABLED);
     assertEquals(
         codeOf(() -> disabled.resolveVersion(userContext, HEAD, "HEAD")), Code.FEATURE_DISABLED);
+    assertEquals(
+        codeOf(() -> disabled.deleteVersionSet(userContext, SET, false)), Code.FEATURE_DISABLED);
     assertEquals(
         codeOf(() -> disabled.listCurrentVersions(userContext, "dataset", 10, null)),
         Code.FEATURE_DISABLED);
@@ -1564,7 +1568,7 @@ public class VersionSnapshotManagerTest {
     headInSet(snapshot, 1L, SERVER);
     final EntityVersioningServiceImpl disabled =
         new EntityVersioningServiceImpl(
-            entityService, systemContext, snapshotRules, DEFAULT_LIMITS, false);
+            entityService, systemContext, snapshotRules, DEFAULT_LIMITS, false, cascadeDeleter);
 
     assertEquals(disabled.snapshotAsOfTimestamp(snapshot), Optional.of(NOW));
   }

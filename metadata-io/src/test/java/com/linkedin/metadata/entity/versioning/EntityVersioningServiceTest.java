@@ -116,7 +116,8 @@ public class EntityVersioningServiceTest {
             mockOpContext,
             mock(VersionSnapshotRules.class),
             new VersionSnapshotLimits(5000, 50000, 200000, 5000, false),
-            true);
+            true,
+            mock(VersionSetCascadeDeleter.class));
   }
 
   @Test

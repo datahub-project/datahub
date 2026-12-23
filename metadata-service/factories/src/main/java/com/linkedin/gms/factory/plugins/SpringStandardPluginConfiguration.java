@@ -628,6 +628,11 @@ public class SpringStandardPluginConfiguration {
                         AspectPluginConfig.EntityAspectName.builder()
                             .entityName(VERSION_SET_ENTITY_NAME)
                             .aspectName(VERSION_SET_PROPERTIES_ASPECT_NAME)
+                            .build(),
+                        // A delete of the key is a delete of the whole set.
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(VERSION_SET_ENTITY_NAME)
+                            .aspectName(VERSION_SET_KEY_ASPECT_NAME)
                             .build()))
                 .build());
   }

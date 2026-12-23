@@ -65,24 +65,28 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
   private final EntityService<?> entityService;
   private final VersionSnapshotManager versionSnapshotManager;
   private final boolean snapshottingEnabled;
+  private final VersionSetCascadeDeleter cascadeDeleter;
 
   /**
    * @param systemOperationContext may be a lazy proxy: the context is built after this service
    * @param snapshotRules the per-type snapshot rules
    * @param limits size and load limits of snapshot creation
    * @param snapshottingEnabled the {@code entitySnapshotting} flag; when off, create, resolve,
-   *     batch resolve and list fail with FEATURE_DISABLED. {@code isSnapshot} and {@code
-   *     snapshotAsOfTimestamp} answer whatever the flag, since snapshots written while it was on
-   *     still exist
+   *     batch resolve, list and deleteVersionSet fail with FEATURE_DISABLED. {@code isSnapshot} and
+   *     {@code snapshotAsOfTimestamp} answer whatever the flag, since snapshots written while it
+   *     was on still exist
+   * @param cascadeDeleter carries out {@link #deleteVersionSet}
    */
   public EntityVersioningServiceImpl(
       EntityService<?> entityService,
       OperationContext systemOperationContext,
       @Nonnull VersionSnapshotRules snapshotRules,
       @Nonnull VersionSnapshotLimits limits,
-      boolean snapshottingEnabled) {
+      boolean snapshottingEnabled,
+      @Nonnull VersionSetCascadeDeleter cascadeDeleter) {
     this.entityService = entityService;
     this.snapshottingEnabled = snapshottingEnabled;
+    this.cascadeDeleter = cascadeDeleter;
     this.versionSnapshotManager =
         new VersionSnapshotManager(entityService, systemOperationContext, snapshotRules, limits);
   }
@@ -134,6 +138,14 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
           "At most " + MAX_BATCH_RESOLVE_ITEMS + " items per batchResolveVersions call");
     }
     return versionSnapshotManager.resolveVersions(opContext, items);
+  }
+
+  @Override
+  @Nonnull
+  public VersionSetDeleteResult deleteVersionSet(
+      @Nonnull OperationContext opContext, @Nonnull Urn versionSetUrn, boolean deleteHead) {
+    requireSnapshotting();
+    return cascadeDeleter.delete(opContext, versionSetUrn, deleteHead);
   }
 
   @Override

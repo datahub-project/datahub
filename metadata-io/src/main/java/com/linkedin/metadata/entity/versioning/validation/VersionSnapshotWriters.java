@@ -35,6 +35,12 @@ public final class VersionSnapshotWriters {
   /** The writer name of the snapshot create service. */
   public static final String CREATE_SNAPSHOT_WRITER = "createVersionSnapshot";
 
+  /**
+   * The writer name of the version set cascade delete: the only writer that may delete a set with a
+   * HEAD.
+   */
+  public static final String DELETE_VERSION_SET_WRITER = "deleteVersionSet";
+
   /** The writer name of the delete of a snapshot's column copies, which follows the snapshot's. */
   public static final String DELETE_SNAPSHOT_COLUMNS_WRITER = "deleteSnapshotColumns";
 

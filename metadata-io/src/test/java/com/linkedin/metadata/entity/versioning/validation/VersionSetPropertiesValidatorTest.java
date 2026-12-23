@@ -3,6 +3,7 @@ package com.linkedin.metadata.entity.versioning.validation;
 import static com.linkedin.metadata.Constants.APP_SOURCE;
 import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.VERSION_SET_KEY_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -357,5 +358,44 @@ public class VersionSetPropertiesValidatorTest {
     Assert.assertFalse(deleteRejected(system, systemUpdate));
     // System credentials alone are not enough.
     Assert.assertTrue(deleteRejected(system, setPropertiesDelete(SET)));
+  }
+
+  private static BatchItem setDelete(Urn versionSet) {
+    BatchItem item = setPropertiesDelete(versionSet);
+    when(item.getAspectName()).thenReturn(VERSION_SET_KEY_ASPECT_NAME);
+    return item;
+  }
+
+  private static boolean setDeleteRejected(OperationFingerprint ctx, Urn versionSet) {
+    return new VersionSetPropertiesValidator()
+        .validateProposedAspects(ctx, List.of(setDelete(versionSet)), storedSets())
+        .findAny()
+        .isPresent();
+  }
+
+  @Test
+  public void testASetWithAHeadIsDeletedOnlyByTheVersionSetDelete() throws Exception {
+    OperationContext system = TestOperationContexts.systemContextNoSearchAuthorization();
+    OperationContext rollback =
+        system.toBuilder()
+            .validationContext(
+                system.getValidationContext().toBuilder().isRollbackDeletion(true).build())
+            .build(system.getSessionActorContext(), false);
+
+    Assert.assertTrue(setDeleteRejected(OperationFingerprint.EMPTY, SET));
+    Assert.assertTrue(setDeleteRejected(system, SET));
+    Assert.assertTrue(setDeleteRejected(rollback, SET));
+    Assert.assertTrue(
+        setDeleteRejected(VersionSnapshotWriters.markExempt(system, "other-writer"), SET));
+    Assert.assertFalse(
+        setDeleteRejected(
+            VersionSnapshotWriters.markExempt(
+                system, VersionSnapshotWriters.DELETE_VERSION_SET_WRITER),
+            SET));
+  }
+
+  @Test
+  public void testASetWithoutAHeadCanBeDeletedByAnyone() {
+    Assert.assertFalse(setDeleteRejected(OperationFingerprint.EMPTY, PLAIN_SET));
   }
 }

@@ -17,6 +17,7 @@ import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASP
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.SUB_TYPES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.TAG_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VIEW_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.utils.GenericRecordUtils.JSON;
 import static org.mockito.ArgumentMatchers.*;
@@ -90,6 +91,8 @@ import com.linkedin.metadata.entity.versioning.BatchResolveResult;
 import com.linkedin.metadata.entity.versioning.CurrentVersionsPage;
 import com.linkedin.metadata.entity.versioning.EntityVersioningService;
 import com.linkedin.metadata.entity.versioning.ResolvedVersion;
+import com.linkedin.metadata.entity.versioning.VersionSetCascadeDeleter;
+import com.linkedin.metadata.entity.versioning.VersionSetDeleteResult;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.graph.elastic.ElasticSearchGraphService;
@@ -129,6 +132,7 @@ import com.linkedin.query.QuerySubject;
 import com.linkedin.query.QuerySubjectArray;
 import com.linkedin.query.QuerySubjects;
 import com.linkedin.util.Pair;
+import com.linkedin.versionset.VersionSetProperties;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.SystemTelemetryContext;
 import io.datahubproject.metadata.context.ValidationContext;
@@ -167,6 +171,7 @@ import org.springframework.test.context.testng.AbstractTestNGSpringContextTests;
 import org.springframework.test.util.AopTestUtils;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.test.web.servlet.MockMvc;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.request.MockMvcRequestBuilders;
 import org.springframework.test.web.servlet.result.MockMvcResultMatchers;
 import org.testng.annotations.AfterMethod;
@@ -206,6 +211,8 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
   @MockitoBean private SearchService mockSearchService;
   @MockitoBean private TimeseriesAspectService mockTimeseriesAspectService;
   @MockitoBean private SystemTelemetryContext systemTelemetryContext;
+
+  @MockitoBean private VersionSetCascadeDeleter versionSetCascadeDeleter;
 
   @MockitoBean(name = "versionSnapshotRules")
   private VersionSnapshotRules versionSnapshotRules;
@@ -2080,6 +2087,86 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
                       .accept(MediaType.APPLICATION_JSON))
               .andExpect(status().isNotFound())
               .andExpect(MockMvcResultMatchers.header().doesNotExist("X-DataHub-Version"));
+        });
+  }
+
+  private static final Urn SNAPSHOT_SET_URN = UrnUtils.getUrn("urn:li:versionSet:(abc,dataset)");
+
+  private static MockHttpServletRequestBuilder deleteVersionSetRequest(Urn versionSet) {
+    return MockMvcRequestBuilders.delete("/openapi/v3/entity/versioning/versionSet/" + versionSet)
+        .accept(MediaType.APPLICATION_JSON);
+  }
+
+  private void storeSnapshotSetHead() {
+    when(testAspectRetriever.getLatestAspectObject(
+            any(), eq(SNAPSHOT_SET_URN), eq(VERSION_SET_PROPERTIES_ASPECT_NAME)))
+        .thenReturn(new Aspect(new VersionSetProperties().setHead(SNAPSHOT_LIVE_URN).data()));
+  }
+
+  @Test
+  public void testDeleteVersionSetNeedsDeleteOnTheSetAndItsHead() throws Exception {
+    final EntityVersioningService service = mock(EntityVersioningService.class);
+    storeSnapshotSetHead();
+
+    withSnapshotService(
+        service,
+        () -> {
+          for (Urn denied : List.of(SNAPSHOT_SET_URN, SNAPSHOT_LIVE_URN)) {
+            stubAuthorizer(request -> !names(request, denied));
+            mockMvc
+                .perform(deleteVersionSetRequest(SNAPSHOT_SET_URN))
+                .andExpect(status().isForbidden());
+          }
+          verify(service, never()).deleteVersionSet(any(), any(), anyBoolean());
+        });
+  }
+
+  @Test
+  public void testDeleteVersionSetReturnsWhatWasDeleted() throws Exception {
+    final EntityVersioningService service = mock(EntityVersioningService.class);
+    storeSnapshotSetHead();
+    when(service.deleteVersionSet(any(), eq(SNAPSHOT_SET_URN), eq(false)))
+        .thenReturn(
+            new VersionSetDeleteResult(
+                SNAPSHOT_SET_URN, SNAPSHOT_LIVE_URN, List.of(SNAPSHOT_URN), 3, false));
+
+    withSnapshotService(
+        service,
+        () -> {
+          stubAuthorizer(request -> true);
+          mockMvc
+              .perform(deleteVersionSetRequest(SNAPSHOT_SET_URN))
+              .andExpect(status().isOk())
+              .andExpect(
+                  MockMvcResultMatchers.jsonPath("$.versionSet").value(SNAPSHOT_SET_URN.toString()))
+              .andExpect(
+                  MockMvcResultMatchers.jsonPath("$.head").value(SNAPSHOT_LIVE_URN.toString()))
+              .andExpect(
+                  MockMvcResultMatchers.jsonPath("$.deletedSnapshots[0]")
+                      .value(SNAPSHOT_URN.toString()))
+              .andExpect(MockMvcResultMatchers.jsonPath("$.deletedColumnCopies").value(3))
+              .andExpect(MockMvcResultMatchers.jsonPath("$.headDeleted").value(false));
+        });
+  }
+
+  @Test
+  public void testDeleteVersionSetErrors() throws Exception {
+    final EntityVersioningService service = mock(EntityVersioningService.class);
+    when(service.deleteVersionSet(any(), any(), eq(true)))
+        .thenThrow(
+            new VersionSnapshotException(VersionSnapshotException.Code.NOT_FOUND, "no such set"));
+
+    withSnapshotService(
+        service,
+        () -> {
+          stubAuthorizer(request -> true);
+          mockMvc
+              .perform(deleteVersionSetRequest(SNAPSHOT_SET_URN).param("deleteHead", "true"))
+              .andExpect(status().isNotFound())
+              .andExpect(MockMvcResultMatchers.jsonPath("$.error").value("NOT_FOUND"));
+          mockMvc
+              .perform(deleteVersionSetRequest(SNAPSHOT_LIVE_URN))
+              .andExpect(status().isBadRequest());
         });
   }
 

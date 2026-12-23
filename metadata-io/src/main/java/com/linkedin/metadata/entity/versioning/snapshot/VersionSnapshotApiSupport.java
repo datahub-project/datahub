@@ -1,6 +1,8 @@
 package com.linkedin.metadata.entity.versioning.snapshot;
 
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.VERSION_SET_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
@@ -17,7 +19,9 @@ import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRequest;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.versionset.VersionSetProperties;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.ReadPreference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -87,6 +91,30 @@ public final class VersionSnapshotApiSupport {
             .getAspectRetriever()
             .getLatestAspectObject(opContext, liveUrn, VERSION_PROPERTIES_ASPECT_NAME);
     return aspect == null ? null : new VersionProperties(aspect.data()).getVersionSet();
+  }
+
+  /**
+   * What a caller must be allowed to DELETE to delete a version set: the set and its recorded HEAD,
+   * whether or not HEAD is deleted with it, since the delete also takes away HEAD's history.
+   *
+   * @throws IllegalArgumentException when the URN isn't a version set
+   */
+  @Nonnull
+  public static Set<Urn> urnsToAuthorizeForSetDelete(
+      @Nonnull OperationContext opContext, @Nonnull final Urn versionSetUrn) {
+    if (!VERSION_SET_ENTITY_NAME.equals(versionSetUrn.getEntityType())) {
+      throw new IllegalArgumentException(versionSetUrn + " is not a version set");
+    }
+    // A lagging replica could miss a new set's HEAD and skip its check.
+    final Aspect aspect =
+        opContext
+            .getAspectRetriever()
+            .getLatestAspectObject(
+                opContext.withReadPreference(ReadPreference.PRIMARY),
+                versionSetUrn,
+                VERSION_SET_PROPERTIES_ASPECT_NAME);
+    final Urn headUrn = aspect == null ? null : new VersionSetProperties(aspect.data()).getHead();
+    return headUrn == null ? Set.of(versionSetUrn) : Set.of(versionSetUrn, headUrn);
   }
 
   /**
