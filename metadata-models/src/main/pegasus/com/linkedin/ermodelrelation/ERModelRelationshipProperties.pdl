@@ -56,7 +56,10 @@ record ERModelRelationshipProperties includes CustomProperties {
    }
   @Searchable = {
     "v3": {
-      "queryByDefault": true
+      "mappings": [
+        { "type": "URN" }
+      ],
+      "copyToOther": true
     },
     "fieldType": "TEXT_PARTIAL",
     "enableAutocomplete": true,
