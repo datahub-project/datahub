@@ -57,10 +57,10 @@ class WorkloadRunner(ABC):
     are thread-safe. Hosts call `run_sync` and `close` only on a thread that runs no
     event loop.
 
-    A runner does not mask secrets: a host that calls it directly masks
-    `error.message`, `logs`, `report` and progress text before it stores or shows
-    them. `datahub.executor.workload.executor.WorkloadExecutor` does that for its
-    host.
+    A runner does not mask secrets. A host that calls it directly masks them itself,
+    as described under "Secrets" in `datahub.executor.workload.contract`.
+    `datahub.executor.workload.executor.WorkloadExecutor` already does this for the
+    code that calls it.
     """
 
     @property
