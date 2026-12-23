@@ -1871,6 +1871,21 @@ public class ESIndexBuilder {
     try {
       Optional<TaskInfo> previousTaskInfo =
           getTaskInfoByHeader(opContext, indexState.name(), false);
+      if (previousTaskInfo.isPresent()) {
+        String previousDestination =
+            ESUtils.extractTargetIndex(
+                previousTaskInfo.get().getHeaders().get(ESUtils.OPAQUE_ID_HEADER));
+        // Polling a destination that is gone fails on index_not_found. Nothing is left to resume.
+        if (!indexExists(opContext, previousDestination)) {
+          log.warn(
+              "Index: {} - Task {} names reindex destination {}, which does not exist. Starting a"
+                  + " new reindex instead of resuming it.",
+              indexState.name(),
+              previousTaskInfo.get().getTaskId(),
+              previousDestination);
+          previousTaskInfo = Optional.empty();
+        }
+      }
 
       int targetShards = extractTargetShards(indexState);
       String reindexTaskId = "";
