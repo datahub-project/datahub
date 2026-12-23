@@ -290,6 +290,13 @@ public class ESBrowseDAO {
     applyDefaultSearchFilters(
         opContext, List.of(entityName), null, queryBuilder, searchConfiguration.getEntityIndex());
 
+    // Only HEADs are browsable.
+    queryBuilder.mustNot(
+        ESUtils.buildSnapshotQuery(
+            opContext,
+            queryFilterRewriteChain,
+            opContext.getEntityRegistry().getEntitySpec(entityName).getSearchableFieldTypes()));
+
     if (!path.isEmpty()) {
       queryBuilder.filter(QueryBuilders.termQuery(BROWSE_PATH, path));
     }

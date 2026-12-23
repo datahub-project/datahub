@@ -389,7 +389,7 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
     // Built as MappingsBuilderFactory builds it, with the engine's own mapping details
     engineV3MappingsBuilder =
         new MultiEntityMappingsBuilder(
-            entityIndex, getSearchClient(), ESUtils.KEYWORD_MAXLENGTH, List.of());
+            entityIndex, getSearchClient(), ESUtils.KEYWORD_MAXLENGTH, List.of(), false);
     // Both the document transformer and the filter resolver look the definition up
     DataHubSearchConfig searched = new DataHubSearchConfig().setQueryByDefault(true);
     StructuredPropertyDefinition retentionPolicy =

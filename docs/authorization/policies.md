@@ -296,6 +296,13 @@ This works similarly to domain and container-based policies, automatically cover
 
 **Example**: A policy targeting the "Sensitive Data" term group will apply to all assets tagged with child terms like "PII", "PHI", or any terms in nested groups, without requiring policy updates when new terms are added to the hierarchy.
 
+##### Version Snapshots
+
+When entity snapshotting is on, a version snapshot, its column copies and its version set are
+authorized as the set's HEAD, the live entity. A policy matches them when it matches HEAD. So a
+policy that grants **Delete Entity** on HEAD also lets that actor delete the version set and all
+of its snapshots.
+
 #### Privileges
 
 Check out the list of
