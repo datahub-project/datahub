@@ -110,7 +110,7 @@ record MLModelProperties includes CustomProperties, ExternalReference, MLModelLi
    */
   @Searchable = {
     "v3": {
-      "queryByDefault": true
+      "copyToOther": true
     },
     "fieldType": "TEXT_PARTIAL"
   }
