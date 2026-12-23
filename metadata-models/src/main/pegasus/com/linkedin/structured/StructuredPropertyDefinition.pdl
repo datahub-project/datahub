@@ -113,7 +113,10 @@ record StructuredPropertyDefinition {
     @Searchable = {
       "/*": {
         "v3": {
-          "queryByDefault": true
+          "mappings": [
+            { "type": "URN" }
+          ],
+          "copyToOther": true
         },
         "fieldName": "allowedPlatforms"
       }
