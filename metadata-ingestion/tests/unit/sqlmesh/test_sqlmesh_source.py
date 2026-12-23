@@ -2043,13 +2043,13 @@ class TestEnvironmentSuffix:
         result = source._apply_env_suffix("analytics.star.dim_developer", eff)
         assert result == "analytics__dev.star.dim_developer"
 
-    def test_catalog_mapping_overrides_suffix(self):
+    def test_catalog_mapping_keeps_suffix(self):
         source = _make_source()
         eff = self._make_effective(
             "dev", "schema", catalog_mapping={"dev": "dev_catalog"}
         )
         result = source._apply_env_suffix("analytics.star.dim_developer", eff)
-        assert result == "dev_catalog.star.dim_developer"
+        assert result == "dev_catalog.star__dev.dim_developer"
 
     def test_suffix_applied_in_warehouse_urn(self):
         """Environment suffix flows through to the warehouse sibling URN."""
@@ -3214,11 +3214,17 @@ def _run_in_environment(
     *,
     environment: str,
     catalog_mapping: dict | None = None,
+    virtual_environment_mode: str = "full",
     extra_config: dict | None = None,
 ) -> list:
     mock_ctx = _make_mock_context(models, {})
     mock_ctx.config.environment_suffix_target = "EnvironmentSuffixTarget.SCHEMA"
-    mock_ctx.config.environment_catalog_mapping = catalog_mapping or {}
+    # SQLMesh compiles the patterns when it loads the project config.
+    mock_ctx.config.environment_catalog_mapping = {
+        re.compile(pattern): catalog
+        for pattern, catalog in (catalog_mapping or {}).items()
+    }
+    mock_ctx.config.virtual_environment_mode = virtual_environment_mode
     config = SqlmeshSourceConfig.model_validate(
         {
             "project_path": "/proj",
@@ -3282,12 +3288,43 @@ class TestUndeclaredDepsOutsideProd:
         )
         assert (
             _warehouse_sibling(workunits, sqlmesh_urn)
-            == "urn:li:dataset:(urn:li:dataPlatform:snowflake,dev_catalog.star.dim_developer,PROD)"
+            == "urn:li:dataset:(urn:li:dataPlatform:snowflake,dev_catalog.star__dev.dim_developer,PROD)"
         )
         [lineage] = _upstream_lineage_of(workunits, sqlmesh_urn)
         assert [u.dataset for u in lineage.upstreams] == [
             "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.raw.undeclared,PROD)"
         ]
+
+
+@pytest.mark.parametrize(
+    ("pattern", "virtual_environment_mode", "expected_catalog"),
+    [
+        ("^prod$", "full", "prod_catalog"),
+        # Prod has no views in this mode: the tables carry the model names.
+        ("^prod$", "dev_only", "analytics"),
+        # SQLMesh matches from the start of the name, so this isn't prod.
+        ("(?!prod).*", "full", "analytics"),
+    ],
+)
+def test_catalog_mapping_in_prod(
+    pattern: str, virtual_environment_mode: str, expected_catalog: str
+) -> None:
+    workunits = _run_in_environment(
+        {"star.dim_developer": _make_mock_model()},
+        environment="prod",
+        catalog_mapping={pattern: "prod_catalog"},
+        virtual_environment_mode=virtual_environment_mode,
+        extra_config={"default_catalog": "analytics"},
+    )
+
+    assert (
+        _warehouse_sibling(
+            workunits,
+            "urn:li:dataset:(urn:li:dataPlatform:sqlmesh,"
+            "analytics.star.dim_developer,PROD)",
+        )
+        == f"urn:li:dataset:(urn:li:dataPlatform:snowflake,{expected_catalog}.star.dim_developer,PROD)"
+    )
 
 
 class TestEnvironmentNamingReadFailure:
