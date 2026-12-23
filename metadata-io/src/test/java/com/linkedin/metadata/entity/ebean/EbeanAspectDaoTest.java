@@ -438,6 +438,35 @@ public class EbeanAspectDaoTest {
     assertEquals(pages, 4, "6 rows with page size 2 should terminate on the 4th (empty) page");
   }
 
+  @Test
+  public void testStreamAspectBatchesOrderByCreatedOnIgnoresStartOffset() {
+    long t1 = 1_700_000_010_000L;
+    long t2 = 1_700_000_011_000L;
+    long t3 = 1_700_000_012_000L;
+    insertAspect("urn:li:test:1", "aspect1", 0, "m1", t1);
+    insertAspect("urn:li:test:2", "aspect1", 0, "m2", t2);
+    insertAspect("urn:li:test:3", "aspect1", 0, "m3", t3);
+
+    var args =
+        new com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs()
+            .start(2)
+            .batchSize(10)
+            .limit(10)
+            .gePitEpochMs(t1)
+            .lePitEpochMs(t3)
+            .orderByCreatedOn(true)
+            .urnBasedPagination(false);
+
+    List<EbeanAspectV2> rows =
+        testDao.streamAspectBatches(
+            opContext,
+            args,
+            stream ->
+                stream.partition(10).flatMap(java.util.function.Function.identity()).toList());
+    assertEquals(rows.size(), 3, "orderByCreatedOn should ignore non-zero start offset");
+    assertEquals(rows.get(0).getUrn(), "urn:li:test:1");
+  }
+
   private static long streamedRowCount(
       PartitionedStream<EbeanAspectV2> stream,
       com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs args) {

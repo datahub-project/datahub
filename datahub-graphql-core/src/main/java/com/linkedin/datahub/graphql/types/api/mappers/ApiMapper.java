@@ -124,7 +124,7 @@ public class ApiMapper implements ModelMapper<EntityResponse, Api> {
         VERSION_PROPERTIES_ASPECT_NAME,
         (api, dataMap) ->
             api.setVersionProperties(
-                VersionPropertiesMapper.map(context, new VersionProperties(dataMap))));
+                VersionPropertiesMapper.map(context, entityUrn, new VersionProperties(dataMap))));
     mappingHelper.mapToResult(
         DATA_PLATFORM_INSTANCE_ASPECT_NAME,
         (api, dataMap) -> {

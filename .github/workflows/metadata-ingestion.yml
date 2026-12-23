@@ -10,6 +10,8 @@ on:
       - "metadata-models/**"
       - "gradle/python/**"
   pull_request:
+    # ready_for_review: draft PRs skip the jobs below, so run them once the PR is ready.
+    types: [opened, synchronize, reopened, ready_for_review]
     branches:
       - "**"
     paths:
@@ -31,6 +33,11 @@ env:
 jobs:
   # ── Detect which tests need to run and build the full CI matrix ────────────
   detect:
+    # Draft PRs skip this job, and every job that needs it, until the PR is marked ready for
+    # review (see the ready_for_review trigger). The ci:run-on-draft label opts a draft in.
+    if: >-
+      ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft
+        || contains(github.event.pull_request.labels.*.name, 'ci:run-on-draft') }}
     runs-on: ubuntu-24.04
     outputs:
       matrix: ${{ steps.build-matrix.outputs.matrix }}
@@ -360,7 +367,10 @@ jobs:
   # ── Single required branch protection check ────────────────────────────────
   integration-tests-gate:
     needs: [detect, ci]
-    if: always()
+    # Skipped with detect on a draft PR, so the check does not fail on a skipped detect.
+    if: >-
+      ${{ always() && (github.event_name != 'pull_request' || !github.event.pull_request.draft
+        || contains(github.event.pull_request.labels.*.name, 'ci:run-on-draft')) }}
     runs-on: ubuntu-24.04
     steps:
       - name: Check all required tests passed
@@ -379,6 +389,11 @@ jobs:
           fi
 
   event-file:
+    # Skipped on a draft like the other jobs, so the run concludes skipped: workflow_run
+    # consumers (connector-tests-trigger) would otherwise treat a draft run as passed.
+    if: >-
+      ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft
+        || contains(github.event.pull_request.labels.*.name, 'ci:run-on-draft') }}
     runs-on: ubuntu-24.04
     steps:
       - name: Upload
@@ -388,6 +403,10 @@ jobs:
           path: ${{ github.event_path }}
 
   validate-plugin-deps:
+    # Does not need detect, so it repeats detect's draft check.
+    if: >-
+      ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft
+        || contains(github.event.pull_request.labels.*.name, 'ci:run-on-draft') }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:

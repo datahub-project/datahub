@@ -45,6 +45,7 @@ import com.linkedin.metadata.search.utils.QueryUtils;
 import com.linkedin.metadata.service.LifecycleStages;
 import com.linkedin.metadata.utils.CriterionUtils;
 import com.linkedin.metadata.utils.EntityKeyUtils;
+import com.linkedin.metadata.utils.elasticsearch.FilterUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.versionset.VersionSetProperties;
 import graphql.schema.DataFetcher;
@@ -373,9 +374,11 @@ public class CreateGlossaryTermVersionResolver
                             .setIncludeHiddenLifecycleStages(true)),
             GLOSSARY_TERM_ENTITY_NAME,
             "*",
-            QueryUtils.newFilter(
-                CriterionUtils.buildCriterion(
-                    VERSION_SET_FIELD_NAME, Condition.EQUAL, versionSetUrn.toString())),
+            // A version snapshot is a frozen copy, never an unpublished version.
+            FilterUtils.excludeVersionSnapshots(
+                QueryUtils.newFilter(
+                    CriterionUtils.buildCriterion(
+                        VERSION_SET_FIELD_NAME, Condition.EQUAL, versionSetUrn.toString()))),
             List.of(
                 new SortCriterion()
                     .setField(VERSION_SORT_ID_FIELD_NAME)

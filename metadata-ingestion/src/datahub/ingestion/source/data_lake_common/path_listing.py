@@ -1,9 +1,17 @@
+"""How a path_spec include is turned into the S3 listings that walk it.
+
+Shared by S3Source (and GCSSource, which runs it) and the object-store probe,
+so `probe run` lists exactly the prefixes ingestion lists. Kept apart from
+s3/source.py so the probe and the path_spec verdicts do not load the S3
+ingestion stack (smart_open, schema inference) to reach them.
+"""
+
 import logging
 import re
-from abc import ABC, abstractmethod
-from typing import Callable, Iterable, List, Optional
+from typing import Callable, Iterable, List, Optional, Tuple
 
-from pydantic import BaseModel, ConfigDict
+from datahub.ingestion.source.aws.aws_common import AwsConnectionConfig
+from datahub.ingestion.source.aws.s3_boto_utils import list_folders_path
 
 logger: logging.Logger = logging.getLogger(__name__)
 
@@ -16,23 +24,16 @@ def get_prefix(relative_path: str) -> str:
         return relative_path
 
 
-class ListingPrefix(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    prefix: str
-    startswith: str
-
-
-def listing_prefix(include: str) -> ListingPrefix:
+def listing_prefix(include: str) -> Tuple[str, str]:
+    """(dirname, basename_startswith) a simple path_spec lists objects under."""
     prefix = get_prefix(include)
     basename_startswith = prefix.split("/")[-1]
-    return ListingPrefix(
-        prefix=prefix.removesuffix(basename_startswith),
-        startswith=basename_startswith,
-    )
+    return prefix.removesuffix(basename_startswith), basename_startswith
 
 
 def table_marker_prefix(include: str) -> str:
+    """The part of a templated include before `{table}`, with every placeholder
+    before it widened to `*` so resolve_templated_folders can list it."""
     table_marker = "{table}"
     # Replace template placeholders with stars (except {table}) to enable folder
     # resolution.
@@ -64,80 +65,39 @@ def table_marker_prefix(include: str) -> str:
     return widened.split(table_marker)[0]
 
 
-class FolderLister(ABC):
-    # Returns folder paths without a trailing slash.
-    @abstractmethod
-    def list_folders(self, dirname: str, startswith: str) -> Iterable[str]: ...
-
-    # Only errors from the store's own listing call may be skipped; bugs and
-    # configuration errors must still raise.
-    @abstractmethod
-    def is_listing_error(self, exc: Exception) -> bool: ...
-
-
 def resolve_templated_folders(
     prefix: str,
-    lister: FolderLister,
+    aws_config: Optional[AwsConnectionConfig],
     on_listing: Optional[Callable[[str], None]] = None,
-    on_listing_error: Optional[Callable[[str, Exception], None]] = None,
 ) -> Iterable[str]:
-    # on_listing sees each folder before it is listed, so a caller can bound the
-    # walk (a dead end still costs a listing). on_listing_error skips the folder
-    # whose listing failed and keeps walking its siblings.
-    yield from _walk("", prefix, lister, on_listing, on_listing_error)
-
-
-def _walk(
-    resolved: str,
-    pattern: str,
-    lister: FolderLister,
-    on_listing: Optional[Callable[[str], None]],
-    on_listing_error: Optional[Callable[[str, Exception], None]],
-) -> Iterable[str]:
-    # `resolved` is kept apart from `pattern` so a listed folder whose name itself
-    # contains `*` is never expanded again.
-    folder_split: List[str] = pattern.split("*", 1)
+    """Expand the `*`s in prefix into the folders that exist. `on_listing`, if
+    given, is called with each folder about to be listed, so a caller can bound
+    the walk: a dead end yields nothing but still costs a listing. It may raise
+    to stop the walk."""
+    folder_split: List[str] = prefix.split("*", 1)
+    # If the len of split is 1 it means we don't have * in the prefix
     if len(folder_split) == 1:
-        yield resolved + pattern
+        yield prefix
         return
 
-    head = resolved + folder_split[0]
-    basename_startswith = head.split("/")[-1]
-    dirname = head.removesuffix(basename_startswith)
+    basename_startswith = folder_split[0].split("/")[-1]
+    dirname = folder_split[0].removesuffix(basename_startswith)
 
     if on_listing is not None:
         on_listing(dirname)
-    # Read in full so an error on a later page lands in this `try`, and not inside the
-    # walk of a child folder, whose skip would then hide the real failing listing.
-    # The cost is one level's folder names in memory, and a probe budget that can
-    # only stop between levels.
-    try:
-        folders = list(lister.list_folders(dirname, basename_startswith))
-    except Exception as e:
-        if on_listing_error is None or not lister.is_listing_error(e):
-            raise
-        on_listing_error(dirname, e)
-        return
-    rest = folder_split[1]
-    # In `**`, the first `*` takes a whole folder and the second is walked next, so
-    # `**` still resolves two folder levels as it always has.
-    if rest.startswith(("/", "*")) or not rest:
-        name_pattern = None
-        remaining_pattern = rest.removeprefix("/")
-    else:
-        # The `*` covers only part of a folder name, as in `data/*_raw/`: match the
-        # whole name, then carry on after it.
-        name_suffix, _, remaining_pattern = rest.partition("/")
-        name_pattern = re.compile(
-            re.escape(basename_startswith)
-            + ".*"
-            + ".*".join(re.escape(part) for part in name_suffix.split("*")),
-            re.DOTALL,
-        )
-    for listed in folders:
-        folder = listed.rstrip("/")
-        if name_pattern and not name_pattern.fullmatch(folder.rsplit("/", 1)[-1]):
-            continue
-        yield from _walk(
-            f"{folder}/", remaining_pattern, lister, on_listing, on_listing_error
+    folders = list_folders_path(
+        dirname,
+        startswith=basename_startswith,
+        aws_config=aws_config,
+    )
+    for folder in folders:
+        # Ensure proper path joining - folders from list_folders path never include a
+        # trailing slash, but we need to handle the case where folder_split[1] might
+        # start with a slash
+        remaining_pattern = folder_split[1]
+        if remaining_pattern.startswith("/"):
+            remaining_pattern = remaining_pattern[1:]
+
+        yield from resolve_templated_folders(
+            f"{folder.path}/{remaining_pattern}", aws_config, on_listing
         )

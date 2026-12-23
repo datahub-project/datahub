@@ -18,7 +18,10 @@ from datahub.ingestion.source.fabric.onelake.notebooks import (
 from datahub.ingestion.source.fabric.onelake.report import FabricOneLakeSourceReport
 from datahub.ingestion.source.fabric.onelake.source import FabricOneLakeSource
 from datahub.metadata.schema_classes import SubTypesClass
-from tests.unit.fabric_onelake.conftest import OneLakeSourceFactory
+from tests.unit.fabric_onelake.conftest import (
+    OneLakeSourceFactory,
+    checkpoint_handler,
+)
 
 
 def _definition(path: str, source: str) -> dict:
@@ -220,11 +223,20 @@ def test_definition_failure_still_emits_notebook() -> None:
     assert source.report.notebooks_scanned == 1
 
 
+def _urn(name: str) -> str:
+    return f"urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,{name},PROD)"
+
+
 @pytest.mark.parametrize("failing_call", ["list_notebooks", "list_folders"])
 def test_failed_notebook_listing_keeps_the_workspace_notebooks(
     make_onelake_source: OneLakeSourceFactory, failing_call: str
 ) -> None:
     source = make_onelake_source(include_notebooks=True)
+    notebook = _urn("ws-1.nb-1")
+    handler, current_state = checkpoint_handler(
+        [notebook, _urn("ws-1.lh-1.dbo.orders"), _urn("ws-2.nb-1")]
+    )
+    source._stale_handler = handler
     client = cast(MagicMock, source.client)
     client.list_folders.return_value = {}
     client.list_notebooks.return_value = iter([])
@@ -232,13 +244,8 @@ def test_failed_notebook_listing_keeps_the_workspace_notebooks(
 
     list(source._process_notebooks(FabricWorkspace(id="ws-1", name="analytics")))
 
-    def urn(name: str) -> str:
-        return f"urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,{name},PROD)"
-
-    assert source.report.is_kept_from_stale_removal(urn("ws-1.nb-1"))
     # Tables and other workspaces' notebooks keep normal stale-entity removal.
-    assert not source.report.is_kept_from_stale_removal(urn("ws-1.lh-1.dbo.orders"))
-    assert not source.report.is_kept_from_stale_removal(urn("ws-2.nb-1"))
+    assert current_state.urns == [notebook]
 
 
 def test_failed_notebook_listing_keeps_lowercased_instance_urns(
@@ -249,11 +256,12 @@ def test_failed_notebook_listing_keeps_lowercased_instance_urns(
         platform_instance="My_Instance",
         convert_urns_to_lowercase=True,
     )
+    notebook = _urn("my_instance.ws-1.nb-1")
+    handler, current_state = checkpoint_handler([notebook, _urn("other.ws-1.nb-1")])
+    source._stale_handler = handler
     client = cast(MagicMock, source.client)
     client.list_notebooks.side_effect = RuntimeError("throttled")
 
     list(source._process_notebooks(FabricWorkspace(id="ws-1", name="analytics")))
 
-    assert source.report.is_kept_from_stale_removal(
-        "urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,my_instance.ws-1.nb-1,PROD)"
-    )
+    assert current_state.urns == [notebook]

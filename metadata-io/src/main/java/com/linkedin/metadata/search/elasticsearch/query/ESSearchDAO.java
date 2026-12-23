@@ -76,6 +76,7 @@ import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateM
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateQueryShape;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateRuntimes;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateSeeds;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateWordLists;
 import com.linkedin.metadata.search.embedding.EmbeddingThrottledException;
 import com.linkedin.metadata.search.embedding.VectorStore;
 import com.linkedin.metadata.search.hybrid.HybridQueryEmbeddingService;
@@ -1768,9 +1769,12 @@ public class ESSearchDAO {
     context.put(
         SearchTemplateContextVariables.PREFIX_MAX_EXPANSIONS,
         SearchClauseBudget.prefixExpansions(query));
+    AutocompleteBody body = autocompleteBody(opContext);
+    // A body may read the template's word lists, as a search body does.
+    context.put(SearchTemplateWordLists.LISTS, body.lists());
+    context.put(SearchTemplateWordLists.LISTS_JSON, body.listsJson());
     QueryBuilder prefix =
-        SearchTemplateJson.parseQuery(
-            SearchTemplateMustache.render(autocompleteQuery(opContext), context));
+        SearchTemplateJson.parseQuery(SearchTemplateMustache.render(body.query(), context));
     BoolQueryBuilder filterQuery =
         SearchRequestHandler.getBuilder(
                 opContext,
@@ -1791,8 +1795,14 @@ public class ESSearchDAO {
     return request;
   }
 
+  /** The autocomplete template's query and the word lists it may read. */
+  private record AutocompleteBody(
+      @Nonnull String query,
+      @Nonnull Map<String, List<String>> lists,
+      @Nonnull Map<String, String> listsJson) {}
+
   @Nonnull
-  private String autocompleteQuery(@Nonnull OperationContext opContext) {
+  private AutocompleteBody autocompleteBody(@Nonnull OperationContext opContext) {
     SearchClientShim.SearchEngineType engineType = SearchTemplateSeeds.engineType(opContext);
     List<String> urns =
         SearchTemplateSeeds.candidates(
@@ -1811,9 +1821,9 @@ public class ESSearchDAO {
     SearchTemplateCoordinator coordinator = SearchTemplateRuntimes.coordinator(opContext);
     String dialect = SearchTemplateDialects.requestDialect(engineType);
     for (String urn : urns) {
-      String query = autocompleteQuery(opContext, coordinator, dialect, urn);
-      if (query != null) {
-        return query;
+      AutocompleteBody body = candidateBody(opContext, coordinator, dialect, urn);
+      if (body != null) {
+        return body;
       }
     }
     throw new SearchTemplateException(
@@ -1826,11 +1836,11 @@ public class ESSearchDAO {
   }
 
   /**
-   * The query of one candidate, or null when it is missing, not in the request's dialect, or has no
+   * The body of one candidate, or null when it is missing, not in the request's dialect, or has no
    * query.
    */
   @Nullable
-  private static String autocompleteQuery(
+  private static AutocompleteBody candidateBody(
       @Nonnull OperationContext opContext,
       @Nullable SearchTemplateCoordinator coordinator,
       @Nonnull String dialect,
@@ -1842,7 +1852,8 @@ public class ESSearchDAO {
           return null;
         }
         if (template.getQuery() != null && !template.getQuery().isBlank()) {
-          return template.getQuery();
+          return new AutocompleteBody(
+              template.getQuery(), template.getLists(), template.getListsJson());
         }
       }
     }
@@ -1850,7 +1861,7 @@ public class ESSearchDAO {
     if (shipped == null || !shipped.hasQuery() || shipped.getQuery() == null) {
       return null;
     }
-    return shipped.getQuery();
+    return new AutocompleteBody(shipped.getQuery(), Map.of(), Map.of());
   }
 
   /** GraphQL sends {@code name} for the default autocomplete field, so it is not a custom pick. */
