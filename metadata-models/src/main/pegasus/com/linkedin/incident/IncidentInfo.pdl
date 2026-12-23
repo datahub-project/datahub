@@ -19,9 +19,6 @@ record IncidentInfo {
   * The type of incident
   */
   @Searchable = {
-    "v3": {
-      "queryByDefault": true
-    },
     "addToFilters": true,
     "filterNameOverride": "Type"
   }
