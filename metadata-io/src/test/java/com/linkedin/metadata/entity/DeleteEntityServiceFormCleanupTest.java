@@ -23,6 +23,7 @@ import com.linkedin.common.Forms;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.AspectGenerationUtils;
 import com.linkedin.metadata.EbeanTestUtils;
@@ -32,6 +33,7 @@ import com.linkedin.metadata.aspect.models.graph.RelatedEntitiesScrollResult;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
+import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
 import com.linkedin.metadata.config.EbeanConfiguration;
 import com.linkedin.metadata.config.EntityServiceConfiguration;
 import com.linkedin.metadata.config.PreProcessHooks;
@@ -72,7 +74,7 @@ import org.testng.annotations.Test;
 /**
  * Form reference cleanup with conditional reference writes on, against a real store: search only
  * names the assets, and the forms writes go through a spy of the entity service that can reject or
- * fail one asset's write, or run an event right after it.
+ * fail one asset's write, or run an event right before or after it.
  */
 public class DeleteEntityServiceFormCleanupTest {
 
@@ -99,6 +101,8 @@ public class DeleteEntityServiceFormCleanupTest {
   /** Assets whose forms write the entity service drops: it returns null and writes nothing. */
   private Set<Urn> dropped;
 
+  @Nullable private Urn beforeAsset;
+  @Nullable private Runnable beforeWrite;
   @Nullable private Urn afterAsset;
   @Nullable private Runnable afterWrite;
 
@@ -108,6 +112,8 @@ public class DeleteEntityServiceFormCleanupTest {
     formAssets = List.of();
     failures = new HashMap<>();
     dropped = new HashSet<>();
+    beforeAsset = null;
+    beforeWrite = null;
     afterAsset = null;
     afterWrite = null;
     searchService = mock(EntitySearchService.class);
@@ -180,6 +186,31 @@ public class DeleteEntityServiceFormCleanupTest {
 
     assertFalse(hasForm(D1, FORM));
     assertTrue(hasForm(D2, FORM));
+  }
+
+  @Test
+  public void conflictRetryKeepsAssignmentOfRecreatedForm() {
+    // Regression: the recreate check runs only before an asset's first write, so when the form is
+    // recreated and assigned to D1 between its read and its write, the retry after the version
+    // conflict strips the new assignment.
+    assign(D1, FORM);
+    formAssets = List.of(D1);
+    beforeAsset = D1;
+    beforeWrite =
+        () -> {
+          putKey(FORM);
+          write(
+              D1,
+              "forms",
+              new Forms()
+                  .setIncompleteForms(new FormAssociationArray())
+                  .setCompletedForms(
+                      new FormAssociationArray(List.of(new FormAssociation().setUrn(FORM)))));
+        };
+
+    service(scripted()).deleteReferencesTo(opContext, FORM, List.of(), true);
+
+    assertTrue(hasForm(D1, FORM));
   }
 
   @Test
@@ -329,7 +360,9 @@ public class DeleteEntityServiceFormCleanupTest {
   /**
    * The store's entity service, except that a forms write to an asset in {@link #failures} throws,
    * one to an asset in {@link #dropped} returns null without writing, and {@link #afterWrite} runs
-   * right after the forms write to {@link #afterAsset}.
+   * right after the forms write to {@link #afterAsset}. {@link #beforeWrite} runs once, right
+   * before the first forms write to {@link #beforeAsset}; that write is then rejected if the forms
+   * it read moved on, as the conditional write check would, which this store does not run.
    */
   private EntityServiceImpl scripted() {
     final EntityServiceImpl scripted = spy(store);
@@ -338,6 +371,14 @@ public class DeleteEntityServiceFormCleanupTest {
               final MetadataChangeProposal proposal = invocation.getArgument(1);
               final boolean formsWrite = "forms".equals(proposal.getAspectName());
               final Urn asset = proposal.getEntityUrn();
+              if (formsWrite && asset.equals(beforeAsset) && beforeWrite != null) {
+                final Runnable event = beforeWrite;
+                beforeWrite = null;
+                event.run();
+                if (!atVersionRead(proposal)) {
+                  throw rejection(asset, ValidationSubType.PRECONDITION);
+                }
+              }
               if (formsWrite && failures.containsKey(asset)) {
                 throw failures.get(asset);
               }
@@ -376,6 +417,19 @@ public class DeleteEntityServiceFormCleanupTest {
         .when(laggingReplica)
         .exists(any(OperationContext.class), any(Urn.class), anyBoolean());
     return laggingReplica;
+  }
+
+  /** Whether the stored aspect is still at the version the proposal's If-Version-Match names. */
+  private boolean atVersionRead(@Nonnull MetadataChangeProposal proposal) throws Exception {
+    final EnvelopedAspect stored =
+        store.getLatestEnvelopedAspect(
+            opContext, proposal.getEntityType(), proposal.getEntityUrn(), proposal.getAspectName());
+    if (stored == null) {
+      return false;
+    }
+    final String readVersion =
+        proposal.getHeaders().get(ConditionalWriteValidator.HTTP_HEADER_IF_VERSION_MATCH);
+    return Long.parseLong(readVersion) == ConditionalWriteValidator.resolveAspectVersion(stored);
   }
 
   /** What the entity service throws when a write of {@code asset}'s forms is rejected. */

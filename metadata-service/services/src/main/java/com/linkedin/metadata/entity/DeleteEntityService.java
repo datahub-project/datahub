@@ -501,7 +501,7 @@ public class DeleteEntityService {
    * @param afterKeyDelete this pass runs after the key of {@code urn} was deleted. For a form, each
    *     asset is then left alone when the form exists again: it was recreated. Once that happens,
    *     every remaining asset is left alone, including ones that still carry the old assignment.
-   *     The check runs right before the asset's write.
+   *     The check runs right before the asset's write, and again when that write conflicts.
    * @return A {@link DeleteReferencesResponse} instance detailing the response of deleting
    *     references to the provided urn.
    */
@@ -863,6 +863,7 @@ public class DeleteEntityService {
                   latest ->
                       withReferenceRemoved(urn, latest, aspectSpec, relationshipType, cascade),
                   cascade,
+                  null,
                   null);
             } else if (updatedAspect.get() == null) {
               // Then we should remove the aspect.
@@ -941,6 +942,7 @@ public class DeleteEntityService {
    *     FormReferenceRejections#endsPass}), when it is thrown. A write that leaves the form in
    *     place without a rejection (dropped with no exception, or the aspect kept changing past the
    *     write limit) is reported as a failed write and counted the same way.
+   * @param deletedUrn the deleted urn; set with {@code formsPass}, null otherwise
    */
   private void writeIfUnchanged(
       @Nonnull OperationContext opContext,
@@ -953,7 +955,8 @@ public class DeleteEntityService {
       @Nullable final Aspect updatedAspect,
       @Nonnull final Function<Aspect, AtomicReference<Aspect>> removeReference,
       @Nonnull final CascadeOperationContext cascade,
-      @Nullable final FormsPass formsPass) {
+      @Nullable final FormsPass formsPass,
+      @Nullable final Urn deletedUrn) {
     Aspect current = readAspect;
     long version = readVersion;
     boolean versionStored = readVersionStored;
@@ -1010,6 +1013,15 @@ public class DeleteEntityService {
           return;
         }
         throw rejection;
+      }
+      if (versionMoved
+          && formsPass != null
+          && deletedUrn != null
+          && formExistsAgain(opContext, deletedUrn, formsPass)) {
+        // The conflict may be the form's recreate assigning it to this asset again: keep the
+        // asset, as the check before its first write does.
+        cascade.recordOutcome("referencing_asset_kept_form_exists");
+        return;
       }
       if (!versionMoved || writes >= _conditionalWriteLimit) {
         if (updated == null) {
@@ -1441,9 +1453,9 @@ public class DeleteEntityService {
   }
 
   /**
-   * Whether the deleted form exists again, read from the primary right before an asset's writes, on
-   * a pass that runs after the form's key delete. Never read for other deletes, such as a
-   * structured property's.
+   * Whether the deleted form exists again, read from the primary right before an asset's writes and
+   * again when its forms write conflicts, on a pass that runs after the form's key delete. Never
+   * read for other deletes, such as a structured property's.
    */
   private boolean formExistsAgain(
       @Nonnull OperationContext opContext,
@@ -1617,6 +1629,7 @@ public class DeleteEntityService {
         updated,
         removePrompts,
         cascade,
+        null,
         null);
   }
 
@@ -1669,7 +1682,8 @@ public class DeleteEntityService {
         updated.get(),
         removeForm,
         cascade,
-        formsPass);
+        formsPass,
+        deletedUrn);
   }
 
   /**
