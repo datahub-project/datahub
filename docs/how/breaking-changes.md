@@ -40,7 +40,7 @@ the command then ends with an error code.
 default. If you see the warning, correct the value. If custom environments are enabled on your server,
 you can register the environment instead.
 
-### Ingestion: five more connectors check the environment of their mappings
+### Ingestion: five more connectors check the environment of their mappings ([#22439](https://github.com/datahub-project/datahub/pull/22439))
 
 **Affected config:** the `env` in Airbyte `sources_to_platform_instance` and
 `destinations_to_platform_instance`, BigID `datasource_platform_mapping`, Matillion
