@@ -326,6 +326,8 @@ class Constant:
     COMPOSITE_MODEL_SOURCE_AMBIGUOUS = "Composite Model Source Ambiguous"
     COMPOSITE_MODEL_SOURCE_TABLE_NOT_FOUND = "Composite Model Source Table Not Found"
     COMPOSITE_MODEL_COLUMN_NOT_RESOLVED = "Composite Model Column Not Resolved"
+    DIRECTLAKE_ARTIFACT_NOT_FOUND = "DirectLake Fabric Item Not Found"
+    DIRECTLAKE_COLUMN_SOURCE_UNKNOWN = "DirectLake Column Source Unknown"
     NULL_DATA_TYPE = "Null"
     # viewProperties.viewLanguage of M expressions
     M_QUERY_LANGUAGE = "m_query"
@@ -446,6 +448,9 @@ class PowerBiDashboardSourceReport(StaleEntityRemovalSourceReport, MQueryLineage
     relationships_skipped: int = 0
     relationships_unresolved: int = 0
     directlake_lineage_unresolved: int = 0
+    # DirectLake data columns with no sourceColumn (admin scan without
+    # enrich_from_item_definitions); they get no column-level lineage.
+    directlake_columns_without_source_column: int = 0
     directlake_lineage_withheld: int = 0
     model_internal_lineage_withheld: int = 0
     # DAX references (calculated columns, calculated tables, measures) that

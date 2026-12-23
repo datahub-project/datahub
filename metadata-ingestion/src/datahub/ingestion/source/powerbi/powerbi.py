@@ -571,19 +571,6 @@ class Mapper:
         self._workspaces: Mapping[str, powerbi_data_classes.Workspace] = {}
         self._emitted_workspace_urns: Set[str] = set()
         self._missing_owner_containers: Dict[str, Tuple[ContainerKey, str]] = {}
-        # Fabric artifacts from every scanned workspace, keyed by artifact id.
-        self._fabric_artifacts_by_id: Dict[
-            str, powerbi_data_classes.FabricArtifact
-        ] = {}
-
-    def register_fabric_artifacts(
-        self, artifacts: Iterable[powerbi_data_classes.FabricArtifact]
-    ) -> None:
-        """Index artifacts across workspaces. A semantic model can read a Lakehouse
-        or Warehouse that lives in another workspace, so DirectLake lookups must not
-        be limited to the model's own workspace."""
-        for artifact in artifacts:
-            self._fabric_artifacts_by_id[artifact.id] = artifact
 
     @contextmanager
     def workspace_context(
@@ -791,20 +778,20 @@ class Mapper:
         self, artifact_id: str, workspace: powerbi_data_classes.Workspace
     ) -> Optional[powerbi_data_classes.FabricArtifact]:
         # The id can come from TMDL text, whose GUID casing need not match the
-        # Fabric API's, so each lookup falls back to a case-insensitive match.
-        # The model's own workspace is checked first, then every scanned workspace.
-        for artifacts in (workspace.fabric_artifacts, self._fabric_artifacts_by_id):
-            found = artifacts.get(artifact_id) or next(
-                (
-                    candidate
-                    for key, candidate in artifacts.items()
-                    if key.casefold() == artifact_id.casefold()
-                ),
-                None,
-            )
-            if found:
-                return found
-        return None
+        # Fabric API's, so the lookup is case-insensitive. The model's own
+        # workspace is checked first, then every workspace scanned this run: a
+        # model can read a Lakehouse or Warehouse in another workspace.
+        found = workspace.fabric_artifacts.get(artifact_id) or next(
+            (
+                candidate
+                for key, candidate in workspace.fabric_artifacts.items()
+                if key.casefold() == artifact_id.casefold()
+            ),
+            None,
+        )
+        if found is None and self.__powerbi_client is not None:
+            found = self.__powerbi_client.find_fabric_artifact(artifact_id)
+        return found
 
     def _make_directlake_fine_grained_lineage(
         self,
@@ -812,21 +799,26 @@ class Mapper:
         ds_urn: str,
         upstream_urns: List[str],
     ) -> List[FineGrainedLineage]:
-        """Each DirectLake data column reads one OneLake column.
-
-        The model definition names it in sourceColumn. The admin scan does not, so
-        those columns fall back to the Power BI column name. Calculated columns
-        have no source and are skipped. convert_column_urns_to_lowercase applies
-        to the upstream name, which is what a lowercased OneLake schema needs.
+        """Each DirectLake data column reads the OneLake column its TMDL
+        sourceColumn names. The admin scan carries no sourceColumn (unless
+        enrich_from_item_definitions overlays it), and the display name can
+        differ from the OneLake name, so such columns get no edge rather than
+        a guessed one; they are counted and reported. Calculated columns have
+        no source and are skipped. convert_column_urns_to_lowercase applies to
+        the upstream name, which is what a lowercased OneLake schema needs.
         """
         fine_grained_lineages: List[FineGrainedLineage] = []
+        without_source: List[str] = []
         for column in table.columns or []:
             if (
                 column.expression
                 or column.columnType == Constant.COLUMN_TYPE_CALCULATED
             ):
                 continue
-            source_column = column.source_column or column.name
+            source_column = column.source_column
+            if not source_column:
+                without_source.append(column.name)
+                continue
             fine_grained_lineages.append(
                 FineGrainedLineage(
                     downstreamType=FineGrainedLineageDownstreamType.FIELD,
@@ -840,6 +832,16 @@ class Mapper:
                         for upstream_urn in upstream_urns
                     ],
                 )
+            )
+        if without_source:
+            self.__reporter.directlake_columns_without_source_column += len(
+                without_source
+            )
+            self.__reporter.info(
+                title=Constant.DIRECTLAKE_COLUMN_SOURCE_UNKNOWN,
+                message="DirectLake columns without a sourceColumn get no column-level lineage. Enable enrich_from_item_definitions (admin_scan) or use metadata_api_mode: workspace_apis to read it from the model definition.",
+                context=f"table={table.full_name}, columns={without_source}",
+                log=False,
             )
         return fine_grained_lineages
 
@@ -884,10 +886,10 @@ class Mapper:
         artifact_id = dataset.dependent_on_artifact_id
         artifact = self._find_fabric_artifact(artifact_id, workspace)
         if not artifact:
-            logger.debug(
-                f"Fabric artifact {artifact_id} not found "
-                f"for DirectLake table {table.full_name}. Available artifacts: "
-                f"{list(self._fabric_artifacts_by_id.keys())}"
+            self.__reporter.warning(
+                title=Constant.DIRECTLAKE_ARTIFACT_NOT_FOUND,
+                message="The Lakehouse or Warehouse a DirectLake model reads was not found in any workspace ingested this run. If it lives in another workspace, include that workspace in workspace_id_pattern.",
+                context=f"table={table.full_name}, artifact_id={artifact_id}",
             )
             return mcps
 
@@ -4458,8 +4460,6 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
                 for ws in batch_workspaces:
                     workspaces[ws.id] = ws
                     self.powerbi_client.register_fabric_workspace_items(ws)
-                    # Phase 2 DirectLake lineage may reference artifacts in a workspace from another batch.
-                    self.mapper.register_fabric_artifacts(ws.fabric_artifacts.values())
 
             if self.source_config.item_definitions_available:
                 self.powerbi_client.report_if_no_definitions_fetched()
