@@ -72,7 +72,9 @@ def _as_removed_patch(wu: MetadataWorkUnit) -> Iterable[MetadataWorkUnit]:
     """The same write as a patch of ``/removed`` only."""
     assert isinstance(wu.metadata, MetadataChangeProposalWrapper)
     patch_builder = StatusPatchBuilder(
-        wu.get_urn(), system_metadata=wu.metadata.systemMetadata
+        wu.get_urn(),
+        system_metadata=wu.metadata.systemMetadata,
+        audit_header=wu.metadata.auditHeader,
     ).set_removed(False)
     for mcp in patch_builder.build():
         mcp.headers = wu.metadata.headers

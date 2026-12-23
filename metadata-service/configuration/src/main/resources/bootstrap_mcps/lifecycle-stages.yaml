@@ -1,4 +1,5 @@
-# Default lifecycle stage types for documents, glossary terms and data contracts.
+# Default lifecycle stage types for documents, glossary terms, data contracts, datasets and data
+# products.
 # Increment the version in bootstrap_mcps.yaml to re-bootstrap after changes.
 #
 # Lifecycle stages control search visibility via the hideInSearch setting and
@@ -8,7 +9,8 @@
 # Each stage is written with CREATE and If-None-Match: *, so a stage that already
 # exists (for example one defined from earlier examples in this file) is left as is.
 # To add stages, change entity types, or add transition policies, edit the stage
-# entities directly or add entries here.
+# entities directly or add entries here. When users may set a stage on a new entity type that
+# ingestion also writes, add the type to _USER_STAGED_ENTITY_TYPES in auto_status_aspect.py.
 #
 # Data contracts use Draft, In Review, Deprecated and Archived. Instances bootstrapped
 # before that get dataContract added to those stages by the system-update step

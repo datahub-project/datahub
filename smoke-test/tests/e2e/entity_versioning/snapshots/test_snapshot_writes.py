@@ -7,10 +7,13 @@ snapshot's status can still change (soft delete).
 
 from __future__ import annotations
 
+from typing import Iterator
+
 import pytest
 
 from tests.e2e.entity_versioning.snapshots import snapshot_helpers as sh
 from tests.e2e.utils import TestSessionWrapper
+from utilities.consistency_utils import wait_for_writes_to_sync
 from utilities.domains import Domain
 
 pytestmark = pytest.mark.domain(Domain.CATALOG)
@@ -104,3 +107,73 @@ def test_caller_cannot_move_latest_of_a_snapshot_set(
         "versionSetProperties",
     )
     assert after["latest"] == before["latest"]
+
+
+@pytest.fixture
+def structured_property(auth_session: TestSessionWrapper) -> Iterator[str]:
+    # No dot in the name: search checks filters on such a property against its status.
+    name = f"snapretention{sh.unique_suffix()}"
+    urn = f"urn:li:structuredProperty:{name}"
+    response = sh.upsert(
+        auth_session,
+        "structuredProperty",
+        urn,
+        {
+            "propertyDefinition": {
+                "qualifiedName": name,
+                "valueType": "urn:li:dataType:datahub.string",
+                "entityTypes": ["urn:li:entityType:datahub.dataset"],
+            }
+        },
+    )
+    assert response.status_code == 200, response.text
+    yield urn
+    sh.hard_delete(auth_session, "structuredProperty", urn)
+
+
+def _soft_delete_property(auth_session: TestSessionWrapper, urn: str) -> None:
+    response = sh.upsert(
+        auth_session, "structuredProperty", urn, {"status": {"removed": True}}
+    )
+    assert response.status_code == 200, response.text
+
+
+def test_property_held_by_a_snapshot_can_only_be_soft_deleted(
+    auth_session: TestSessionWrapper, orders: str, structured_property: str
+) -> None:
+    assigned = sh.upsert(
+        auth_session,
+        "dataset",
+        orders,
+        {
+            "structuredProperties": {
+                "properties": [
+                    {
+                        "propertyUrn": structured_property,
+                        "values": [{"string": "30d"}],
+                    }
+                ]
+            }
+        },
+    )
+    assert assigned.status_code == 200, assigned.text
+    sh.snapshot_ok(auth_session, orders, expected_latest="HEAD")
+    wait_for_writes_to_sync()
+
+    _soft_delete_property(auth_session, structured_property)
+    code, text = sh.hard_delete(auth_session, "structuredProperty", structured_property)
+
+    assert code >= 400, text
+    assert "version snapshots hold values" in text
+
+
+def test_property_no_snapshot_holds_can_be_hard_deleted(
+    auth_session: TestSessionWrapper, structured_property: str
+) -> None:
+    _soft_delete_property(auth_session, structured_property)
+    code, text = sh.hard_delete(auth_session, "structuredProperty", structured_property)
+
+    assert code < 300, text
+    assert (
+        sh.get_entity(auth_session, "structuredProperty", structured_property) is None
+    )

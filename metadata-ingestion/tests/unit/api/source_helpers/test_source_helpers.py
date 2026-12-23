@@ -172,14 +172,8 @@ _CHART_URN = "urn:li:chart:(looker,c1)"
 
 
 def _run_status_processor(
-    status_by_urn: dict, use_patch: bool
+    wus: List[MetadataWorkUnit], use_patch: bool
 ) -> Tuple[List[MetadataWorkUnit], AutoStatusAspectProcessor]:
-    wus = list(
-        auto_workunit(
-            MetadataChangeProposalWrapper(entityUrn=urn, aspect=status)
-            for urn, status in status_by_urn.items()
-        )
-    )
     processor = AutoStatusAspectProcessor.create(mock.MagicMock())
     with mock.patch(
         "datahub.ingestion.workunit_processors.auto_status_aspect._gms_supports_status_patch",
@@ -188,10 +182,15 @@ def _run_status_processor(
         return list(processor.process(wus)), processor
 
 
+def _status_workunit(urn: str, status: models.StatusClass) -> MetadataWorkUnit:
+    return MetadataChangeProposalWrapper(entityUrn=urn, aspect=status).as_workunit()
+
+
 def test_auto_status_aspect_converts_dataset_removed_false_to_patch():
     """A connector's plain removed=false must not clear a user-set lifecycle stage."""
     result, processor = _run_status_processor(
-        {_DATASET_URN: models.StatusClass(removed=False)}, use_patch=True
+        [_status_workunit(_DATASET_URN, models.StatusClass(removed=False))],
+        use_patch=True,
     )
 
     assert len(result) == 1
@@ -214,12 +213,7 @@ def test_auto_status_aspect_patch_keeps_workunit_and_write_metadata():
         systemMetadata=system_metadata,
         headers={"If-Match": "x"},
     ).as_workunit(is_primary_source=False)
-    processor = AutoStatusAspectProcessor.create(mock.MagicMock())
-    with mock.patch(
-        "datahub.ingestion.workunit_processors.auto_status_aspect._gms_supports_status_patch",
-        return_value=True,
-    ):
-        (result,) = list(processor.process([wu]))
+    (result,), _ = _run_status_processor([wu], use_patch=True)
 
     mcp = result.metadata
     assert isinstance(mcp, models.MetadataChangeProposalClass)
@@ -234,24 +228,23 @@ def test_auto_status_aspect_keeps_create_status_as_is():
         aspect=models.StatusClass(removed=False),
         changeType=models.ChangeTypeClass.CREATE,
     ).as_workunit()
-    processor = AutoStatusAspectProcessor.create(mock.MagicMock())
-    with mock.patch(
-        "datahub.ingestion.workunit_processors.auto_status_aspect._gms_supports_status_patch",
-        return_value=True,
-    ):
-        assert list(processor.process([wu])) == [wu]
+    result, _ = _run_status_processor([wu], use_patch=True)
+    assert result == [wu]
 
 
 def test_auto_status_aspect_keeps_upserts_that_must_stay_whole():
     result, processor = _run_status_processor(
-        {
+        [
             # Other entity types cannot hold a lifecycle stage.
-            _CHART_URN: models.StatusClass(removed=False),
+            _status_workunit(_CHART_URN, models.StatusClass(removed=False)),
             # The connector sets the stage itself.
-            _DATASET_URN: models.StatusClass(
-                removed=False, lifecycleStage="urn:li:lifecycleStageType:DRAFT"
+            _status_workunit(
+                _DATASET_URN,
+                models.StatusClass(
+                    removed=False, lifecycleStage="urn:li:lifecycleStageType:DRAFT"
+                ),
             ),
-        },
+        ],
         use_patch=True,
     )
 
@@ -261,7 +254,8 @@ def test_auto_status_aspect_keeps_upserts_that_must_stay_whole():
 
 def test_auto_status_aspect_keeps_upsert_when_server_cannot_patch():
     result, processor = _run_status_processor(
-        {_DATASET_URN: models.StatusClass(removed=False)}, use_patch=False
+        [_status_workunit(_DATASET_URN, models.StatusClass(removed=False))],
+        use_patch=False,
     )
 
     assert len(result) == 1

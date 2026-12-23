@@ -523,7 +523,11 @@ public class ESUtils {
     BoolQueryBuilder finalQueryBuilder = QueryBuilders.boolQuery();
     // No early return on a null filter: unfiltered searches still need the latest-version clause.
     if (filter != null) {
-      StructuredPropertyUtils.validateFilter(opContext, filter, opContext.getAspectRetriever());
+      // Only callers are kept from filtering on a removed property. The server itself must still
+      // find who holds its values, e.g. before a hard delete, which needs the property removed.
+      if (!opContext.isSystemAuth()) {
+        StructuredPropertyUtils.validateFilter(opContext, filter, opContext.getAspectRetriever());
+      }
 
       if (filter.getOr() != null) {
         // If caller is using the new Filters API, build boolean query from that.

@@ -12,8 +12,6 @@ import com.datahub.authentication.Authentication;
 import com.datahub.authorization.AuthorizationRequest;
 import com.datahub.authorization.AuthorizationResult;
 import com.datahub.plugins.auth.authorization.Authorizer;
-import com.linkedin.common.AuditStamp;
-import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.QueryContext;
@@ -21,18 +19,16 @@ import com.linkedin.datahub.graphql.TestUtils;
 import com.linkedin.datahub.graphql.generated.Entity;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.TimeSeriesAspect;
-import com.linkedin.entity.Aspect;
-import com.linkedin.entity.EntityResponse;
-import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.EnvelopedAspect;
+import com.linkedin.metadata.entity.versioning.EntityVersioningService;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import graphql.schema.DataFetchingEnvironment;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.List;
-import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import org.dataloader.DataLoader;
 import org.dataloader.DataLoaderRegistry;
@@ -47,6 +43,9 @@ import org.testng.annotations.Test;
  * disabled), and authorization denial.
  */
 public class TimeSeriesAspectResolverTest {
+
+  private final EntityVersioningService versioningService =
+      Mockito.mock(EntityVersioningService.class);
 
   private static final String DATASET_URN =
       "urn:li:dataset:(urn:li:dataPlatform:mysql,db.table,PROD)";
@@ -110,6 +109,7 @@ public class TimeSeriesAspectResolverTest {
     final TimeSeriesAspectResolver resolver =
         new TimeSeriesAspectResolver(
             mockClient,
+            versioningService,
             Constants.CHART_ENTITY_NAME,
             "chartStatistics",
             (ctx, aspect) -> mappedAspect,
@@ -154,6 +154,7 @@ public class TimeSeriesAspectResolverTest {
     final TimeSeriesAspectResolver resolver =
         new TimeSeriesAspectResolver(
             mockClient,
+            versioningService,
             Constants.CHART_ENTITY_NAME,
             "chartStatistics",
             (ctx, aspect) -> mappedAspect,
@@ -198,6 +199,7 @@ public class TimeSeriesAspectResolverTest {
     final TimeSeriesAspectResolver resolver =
         new TimeSeriesAspectResolver(
             mockClient,
+            versioningService,
             Constants.CHART_ENTITY_NAME,
             "chartStatistics",
             (ctx, aspect) -> mappedAspect,
@@ -240,6 +242,7 @@ public class TimeSeriesAspectResolverTest {
     final TimeSeriesAspectResolver resolver =
         new TimeSeriesAspectResolver(
             mockClient,
+            versioningService,
             Constants.CHART_ENTITY_NAME,
             "chartStatistics",
             (ctx, aspect) -> Mockito.mock(TimeSeriesAspect.class),
@@ -283,6 +286,7 @@ public class TimeSeriesAspectResolverTest {
     final TimeSeriesAspectResolver resolver =
         new TimeSeriesAspectResolver(
             mockClient,
+            versioningService,
             Constants.DATASET_ENTITY_NAME,
             Constants.DATASET_PROFILE_ASPECT_NAME,
             (ctx, aspect) -> mappedAspect,
@@ -339,9 +343,12 @@ public class TimeSeriesAspectResolverTest {
     final TimeSeriesAspectResolver resolver =
         new TimeSeriesAspectResolver(
             mockClient,
+            versioningService,
             Constants.DATASET_ENTITY_NAME,
             Constants.DATASET_PROFILE_ASPECT_NAME,
-            (ctx, aspect) -> Mockito.mock(TimeSeriesAspect.class));
+            (ctx, aspect) -> Mockito.mock(TimeSeriesAspect.class),
+            /* sort= */ null,
+            /* batchLoadEnabled= */ true);
 
     final DataFetchingEnvironment env = mockEnv(DATASET_URN, EntityType.DATASET, denyCtx, registry);
 
@@ -367,9 +374,10 @@ public class TimeSeriesAspectResolverTest {
     try {
       final EntityClient mockClient = Mockito.mock(EntityClient.class);
       final QueryContext allowCtx = TestUtils.getMockAllowContext();
+      enableSnapshotting(allowCtx);
 
-      Mockito.when(mockClient.getV2(any(), eq(Constants.DATASET_ENTITY_NAME), eq(snapshot), any()))
-          .thenReturn(versionPropertiesCreatedAt(snapshotTime));
+      Mockito.when(versioningService.snapshotAsOfTimestamp(snapshot))
+          .thenReturn(Optional.of(snapshotTime));
       Mockito.when(
               mockClient.getTimeseriesAspectValues(
                   any(), any(), any(), any(), any(), any(), any(), any(), any()))
@@ -378,6 +386,7 @@ public class TimeSeriesAspectResolverTest {
       final TimeSeriesAspectResolver resolver =
           new TimeSeriesAspectResolver(
               mockClient,
+              versioningService,
               Constants.DATASET_ENTITY_NAME,
               "datasetProfile",
               (ctx, aspect) -> Mockito.mock(TimeSeriesAspect.class),
@@ -389,7 +398,7 @@ public class TimeSeriesAspectResolverTest {
       Mockito.when(env.getArgumentOrDefault(eq("endTimeMillis"), nullable(Long.class)))
           .thenReturn(5_000L);
       Mockito.when(env.getArgumentOrDefault(eq("startTimeMillis"), nullable(Long.class)))
-          .thenReturn(4_000L);
+          .thenReturn(500L);
 
       resolver.get(env).get();
 
@@ -409,7 +418,14 @@ public class TimeSeriesAspectResolverTest {
               any());
       assertEquals(urnCaptor.getValue(), head.toString());
       assertEquals(endCaptor.getValue().longValue(), snapshotTime);
-      assertEquals(startCaptor.getValue().longValue(), snapshotTime);
+      assertEquals(startCaptor.getValue().longValue(), 500L);
+
+      // A range that starts after the snapshot holds nothing, and asks for nothing.
+      Mockito.when(env.getArgumentOrDefault(eq("startTimeMillis"), nullable(Long.class)))
+          .thenReturn(4_000L);
+      assertTrue(resolver.get(env).get().isEmpty());
+      Mockito.verify(mockClient, Mockito.times(1))
+          .getTimeseriesAspectValues(any(), any(), any(), any(), any(), any(), any(), any(), any());
     } finally {
       VersionSnapshotMarkers.forget(snapshot);
     }
@@ -446,12 +462,14 @@ public class TimeSeriesAspectResolverTest {
       final OperationContext opContext =
           TestOperationContexts.userContextNoSearchAuthorization(authorizer, authentication);
       Mockito.when(context.getOperationContext()).thenReturn(opContext);
-      Mockito.when(mockClient.getV2(any(), any(), eq(snapshot), any()))
-          .thenReturn(versionPropertiesCreatedAt(1_000L));
+      enableSnapshotting(context);
+      Mockito.when(versioningService.snapshotAsOfTimestamp(snapshot))
+          .thenReturn(Optional.of(1_000L));
 
       final TimeSeriesAspectResolver resolver =
           new TimeSeriesAspectResolver(
               mockClient,
+              versioningService,
               Constants.DATASET_ENTITY_NAME,
               "datasetProfile",
               (ctx, aspect) -> Mockito.mock(TimeSeriesAspect.class),
@@ -469,15 +487,14 @@ public class TimeSeriesAspectResolverTest {
     }
   }
 
-  private static EntityResponse versionPropertiesCreatedAt(long createdMillis) {
-    final AuditStamp created =
-        new AuditStamp().setTime(createdMillis).setActor(UrnUtils.getUrn("urn:li:corpuser:test"));
-    final VersionProperties properties =
-        new VersionProperties().setMetadataCreatedTimestamp(created);
-    final com.linkedin.entity.EnvelopedAspect stored =
-        new com.linkedin.entity.EnvelopedAspect().setValue(new Aspect(properties.data()));
-    return new EntityResponse()
-        .setAspects(
-            new EnvelopedAspectMap(Map.of(Constants.VERSION_PROPERTIES_ASPECT_NAME, stored)));
+  /** Turns entity snapshotting on in the context. */
+  private static void enableSnapshotting(QueryContext context) {
+    final OperationContext opContext = context.getOperationContext();
+    final OperationContext enabled =
+        opContext.toBuilder()
+            .operationContextConfig(
+                opContext.getOperationContextConfig().toBuilder().entitySnapshotting(true).build())
+            .build(opContext.getSessionAuthentication(), false);
+    Mockito.when(context.getOperationContext()).thenReturn(enabled);
   }
 }

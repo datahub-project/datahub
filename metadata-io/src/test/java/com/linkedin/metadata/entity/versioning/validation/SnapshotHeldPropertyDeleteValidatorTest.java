@@ -33,6 +33,8 @@ import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
 import com.linkedin.structured.StructuredPropertyDefinition;
+import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.ValidationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.List;
 import org.mockito.ArgumentCaptor;
@@ -120,14 +122,29 @@ public class SnapshotHeldPropertyDeleteValidatorTest {
     verify(searchRetriever, never()).scroll(any(), any(), any(), anyInt(), anyList(), any());
   }
 
+  @Test
+  public void doesNotStopARollback() {
+    mockSnapshotHolders(SNAPSHOT_URN);
+    OperationContext rollback =
+        TestOperationContexts.systemContextNoSearchAuthorization().toBuilder()
+            .validationContext(ValidationContext.builder().isRollbackDeletion(true).build())
+            .build(TestOperationContexts.TEST_SYSTEM_AUTH, true);
+
+    assertTrue(
+        validate(rollback, STRUCTURED_PROPERTY_KEY_ASPECT_NAME, ChangeType.DELETE).isEmpty());
+  }
+
   private List<AspectValidationException> validate(String aspectName, ChangeType changeType) {
+    return validate(OperationFingerprint.EMPTY, aspectName, changeType);
+  }
+
+  private List<AspectValidationException> validate(
+      OperationFingerprint context, String aspectName, ChangeType changeType) {
     BatchItem item = mock(BatchItem.class);
     when(item.getUrn()).thenReturn(PROPERTY_URN);
     when(item.getChangeType()).thenReturn(changeType);
     when(item.getAspectName()).thenReturn(aspectName);
-    return validator
-        .validateProposedAspects(OperationFingerprint.EMPTY, List.of(item), retrieverContext)
-        .toList();
+    return validator.validateProposedAspects(context, List.of(item), retrieverContext).toList();
   }
 
   private void mockSnapshotHolders(Urn... holders) {

@@ -29,6 +29,8 @@ import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.structuredproperties.util.EntityWithPropertyIterator;
 import com.linkedin.metadata.utils.CriterionUtils;
 import com.linkedin.structured.StructuredPropertyDefinition;
+import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.ValidationContext;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
@@ -42,8 +44,11 @@ import lombok.experimental.Accessors;
 /**
  * Refuses a hard delete of a structured property definition while any version snapshot holds a
  * value for it. Snapshots are immutable, so the reference cleanup that follows a hard delete could
- * not remove the value from them. Every caller is checked, system callers included. A soft delete
- * leaves the values in place and stays allowed.
+ * not remove the value from them. System callers are checked too. A soft delete leaves the values
+ * in place and stays allowed.
+ *
+ * <p>Not checked: an ingestion rollback, which must not stop halfway through its rows (and whose
+ * soft form deletes the key aspect here as well), and the removal of an oversized aspect.
  */
 @Setter
 @Getter
@@ -57,7 +62,10 @@ public class SnapshotHeldPropertyDeleteValidator extends AspectPayloadValidator 
       @Nonnull OperationFingerprint operationContext,
       @Nonnull Collection<? extends BatchItem> mcpItems,
       @Nonnull RetrieverContext retrieverContext) {
-    ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
+    if (isExempt(operationContext)) {
+      return Stream.empty();
+    }
+    final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
     for (BatchItem item : mcpItems) {
       if (isHardDelete(item)
           && snapshotHoldsValue(item.getUrn(), operationContext, retrieverContext)) {
@@ -79,6 +87,15 @@ public class SnapshotHeldPropertyDeleteValidator extends AspectPayloadValidator 
       @Nonnull Collection<ChangeMCP> changeMCPs,
       @Nonnull RetrieverContext retrieverContext) {
     return Stream.empty();
+  }
+
+  private static boolean isExempt(@Nonnull OperationFingerprint operationContext) {
+    final ValidationContext validationContext =
+        operationContext instanceof OperationContext opContext
+            ? opContext.getValidationContext()
+            : null;
+    return validationContext != null
+        && (validationContext.isRollbackDeletion() || validationContext.isRemediationDeletion());
   }
 
   private static boolean isHardDelete(@Nonnull BatchItem item) {
