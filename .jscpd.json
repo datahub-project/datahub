@@ -1,0 +1,10 @@
+{
+  "format": ["python"],
+  "pattern": "**/*.py",
+  "mode": "weak",
+  "minTokens": 50,
+  "minLines": 6,
+  "maxLines": 20000,
+  "ignorePattern": ["(?m)^[ \\t]*from[ \\t]+[\\w.]+[ \\t]+import[ \\t]*\\([^)]*\\)", "(?m)^[ \\t]*(?:from[ \\t]+[\\w.]+[ \\t]+)?import[ \\t]+[^(\\n]+$"],
+  "ignore": ["**/.venv/**", "**/venv/**", "**/build/**", "**/dist/**", "**/generated/**"]
+}

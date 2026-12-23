@@ -1974,6 +1974,7 @@ fragment entityPrivileges on EntityPrivileges {
     canViewDatasetProfile
     canViewDatasetOperations
     canManageAssetSummary
+    canEditDataContract
     canEditLifecycleStage
 }
 
@@ -2192,6 +2193,22 @@ fragment ingestionExecutionRequestFields on ExecutionRequest {
             type
             serializedValue
             contentType
+        }
+    }
+}
+
+fragment getRoles on Access {
+    roles {
+        role {
+            id
+            properties {
+                name
+                description
+                type
+                requestUrl
+            }
+            urn
+            isAssignedToMe
         }
     }
 }

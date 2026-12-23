@@ -100,7 +100,7 @@ jobs:
     runs-on: ubuntu-slim
     steps:
       - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up toolchain
         uses: ./.github/actions/setup-toolchain
@@ -142,7 +142,7 @@ jobs:
           ' "${ARTIFACT_NAME}.json" | tee -a "${GITHUB_STEP_SUMMARY}"
 
       - name: Upload metrics artifact
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.collect-metrics.outputs.artifact_name }}
           path: .github/scripts/${{ steps.collect-metrics.outputs.artifact_name }}.json
@@ -229,6 +229,11 @@ jobs:
                   || (github.event.workflow_run.event == 'push'
                       && (github.event.workflow_run.head_branch == github.event.repository.default_branch
                           || startsWith(github.event.workflow_run.head_branch, 'releases/'))))))
+    # workflow_run gets read-only cache access by default, which skips the
+    # callee's save of the Slack thread id and breaks threading per commit.
+    # The job runs default-branch workflow code and writes only that cache.
+    # actionlint:ignore-next-line cache-write-untrusted -- only saves the slack-thread-<sha> thread id
+    cache-mode: write
     uses: ./.github/workflows/notify-slack-status.yml
     secrets: inherit
     with:
@@ -247,6 +252,8 @@ jobs:
       && github.event.workflow_run.name == 'E2E Tests'
       && github.event.workflow_run.event == 'push'
       && github.event.workflow_run.conclusion == 'success'
+    cache-mode: none
+    # actionlint:ignore-next-line cache-operation -- no thread_ts_file is passed, so the callee skips its cache steps
     uses: ./.github/workflows/notify-slack-status.yml
     secrets: inherit
     with:
@@ -278,7 +285,7 @@ jobs:
       pull-requests: read # commit -> merged PR lookup
     steps:
       - name: Checkout repository
-        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Resolve merged PR and its last run
         id: resolve
@@ -327,7 +334,7 @@ jobs:
       - name: Download post-merge pytest results
         if: steps.resolve.outputs.pr_run_id != ''
         continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: "Test Results ?smoke tests? pytests *"
           path: post-merge-junit
@@ -338,7 +345,7 @@ jobs:
         if: steps.resolve.outputs.pr_run_id != ''
         # Absent when smart testing was off or the plan step failed.
         continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: pytest-smoke-plan
           path: pr-plan
@@ -348,7 +355,7 @@ jobs:
       - name: Download PR pytest results
         if: steps.resolve.outputs.pr_run_id != ''
         continue-on-error: true
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: "Test Results ?smoke tests? pytests *"
           path: pr-junit

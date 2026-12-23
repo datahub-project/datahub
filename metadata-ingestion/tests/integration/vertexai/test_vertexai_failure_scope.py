@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, Mock, PropertyMock, patch
 
 import google.cloud.aiplatform as aiplatform
 import pytest
+import requests
 from google.api_core.exceptions import (
     NotFound,
     PermissionDenied,
@@ -16,12 +17,18 @@ from google.api_core.exceptions import (
 )
 from google.rpc.error_details_pb2 import ErrorInfo
 
+from datahub.configuration.common import OperationalError
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.run.pipeline import Pipeline
 from datahub.ingestion.source.common.gcp_project_filter import GcpProject
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalSourceReport,
 )
 from datahub.ingestion.source.vertexai.vertexai_constants import (
+    CHECKPOINT_READ_ERROR,
+    DATAHUB_READ_ERROR_TITLE,
+    UNEXPECTED_ERROR,
+    UNEXPECTED_ERROR_TITLE,
     UNSCOPED_KEPT_DISCOVERED,
     UNSCOPED_KEPT_TITLE,
     UNSCOPED_REMOVED_TITLE,
@@ -30,16 +37,28 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
 from datahub.ingestion.source.vertexai.vertexai_experiment_extractor import (
     VertexAIExperimentExtractor,
 )
+from datahub.ingestion.source.vertexai.vertexai_model_extractor import (
+    VertexAIModelExtractor,
+)
 from datahub.ingestion.source.vertexai.vertexai_models import ModelGroupKey
+from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.ingestion.source.vertexai.vertexai_utils import (
     get_project_container,
     get_resource_category_container,
 )
+from datahub.metadata.schema_classes import (
+    DataProcessInstanceInputClass,
+    EdgeClass,
+    MLModelPropertiesClass,
+)
 from tests.integration.vertexai.mock_vertexai import (
+    OnePagePager,
     gen_mock_dataset,
     gen_mock_endpoint,
     gen_mock_experiment,
+    gen_mock_experiment_execution,
     gen_mock_experiment_run,
+    gen_mock_links_model,
     gen_mock_model,
     gen_mock_model_evaluation,
     gen_mock_models,
@@ -48,6 +67,9 @@ from tests.integration.vertexai.mock_vertexai import (
     gen_mock_training_automl_job,
     gen_mock_training_custom_job,
     get_mock_pipeline_job,
+    run_read_patches,
+    sdk_model_class,
+    serve_listings,
 )
 
 REGION = "us-west2"
@@ -107,12 +129,12 @@ def enter_world(
     def gapic_list(cls: Type, _rate_limiter: Any, **_kw: Any) -> Any:
         return resources(current["project"], cls)
 
+    for run_patch in run_read_patches():
+        stack.enter_context(run_patch)
     stack.enter_context(patch("google.auth.default", return_value=(None, None)))
     stack.enter_context(patch("google.cloud.aiplatform.init", side_effect=init))
     for module in _EXTRACTOR_MODULES:
-        stack.enter_context(
-            patch(f"{module}.rate_limited_gapic_list", side_effect=gapic_list)
-        )
+        stack.enter_context(serve_listings(module, side_effect=gapic_list))
     stack.enter_context(
         patch(
             f"{_EXPERIMENT_EXTRACTOR}._list_experiments_rate_limited",
@@ -131,7 +153,7 @@ def enter_world(
     stack.enter_context(
         patch(
             "datahub.ingestion.source.vertexai.vertexai_training_extractor.Model",
-            return_value=gen_mock_model(1),
+            new=sdk_model_class(model=gen_mock_model(1)),
         )
     )
 
@@ -473,7 +495,7 @@ def _training_world(
             execution = Mock()
             execution.name = "mock-execution"
             execution.metadata = {"learning_rate": Mock(string_value="0.001")}
-            metadata_client.list_executions.return_value = [execution]
+            metadata_client.list_executions.return_value = OnePagePager([execution])
         stack.enter_context(
             patch(
                 "datahub.ingestion.source.vertexai.vertexai.MetadataServiceClient",
@@ -484,7 +506,7 @@ def _training_world(
             stack.enter_context(
                 patch(
                     "datahub.ingestion.source.vertexai.vertexai_training_extractor.Model",
-                    side_effect=NotFound("output model gone"),
+                    new=sdk_model_class(error=NotFound("output model gone")),
                 )
             )
 
@@ -522,7 +544,10 @@ def test_training_scope(tmp_path: Path) -> None:
     assert any("resource=automl_output_model" in c for c in contexts)
 
 
-def _dataset_list_world(throttled: bool) -> Callable[[ExitStack], None]:
+def _dataset_list_world(
+    throttled: bool, model_1_listed: bool = True
+) -> Callable[[ExitStack], None]:
+    """An AutoML job trained model 1, which Vertex AI may stop listing."""
     automl_job = gen_mock_training_automl_job()
     # As the SDK does, the job names its output model by the model's own name.
     _mock(automl_job.to_dict).return_value["modelToUpload"]["name"] = (
@@ -531,7 +556,7 @@ def _dataset_list_world(throttled: bool) -> Callable[[ExitStack], None]:
 
     def resources(project: str, cls: Type) -> Any:
         if cls is aiplatform.Model:
-            return gen_mock_models()
+            return gen_mock_models() if model_1_listed else [gen_mock_model(2)]
         if cls is aiplatform.CustomJob:
             return [gen_mock_training_custom_job()]
         if cls is aiplatform.AutoMLTabularTrainingJob:
@@ -583,6 +608,32 @@ def test_throttled_dataset_list_keeps_automl_jobs_and_training_data_links(
     assert not runs.run2_report.failures
 
 
+def test_a_linked_model_outside_this_runs_listing_is_not_soft_deleted(
+    tmp_path: Path,
+) -> None:
+    runs = run_twice(
+        tmp_path,
+        healthy=_dataset_list_world(throttled=False),
+        failing=_dataset_list_world(throttled=False, model_1_listed=False),
+        recipe_overrides={
+            "project_ids": [HEALTHY_PROJECT],
+            "include_pipelines": False,
+            "include_experiments": False,
+            "include_evaluations": False,
+        },
+    )
+
+    model_1 = {
+        r["entityUrn"]
+        for r in runs.run1
+        if r["entityUrn"].startswith(("urn:li:mlModel:", "urn:li:mlModelGroup:"))
+        and "mock_prediction_model_1" in r["entityUrn"]
+    }
+    assert len(model_1) == 2
+    # Nothing at all: not the version, its group, nor the group's folder.
+    assert runs.soft_deleted == set()
+
+
 def _model_world(
     endpoints_refused: bool, versions_throttled: bool
 ) -> Callable[[ExitStack], None]:
@@ -596,8 +647,7 @@ def _model_world(
         ].versioning_registry.client.list_model_versions.side_effect = RetryError(
             "retries exhausted", cause=ServiceUnavailable("busy")
         )
-    endpoint = gen_mock_endpoint()
-    _mock(endpoint.list_models).return_value = [Mock(model=models[0].resource_name)]
+    endpoint = gen_mock_endpoint([models[0].resource_name])
 
     def resources(project: str, cls: Type) -> Any:
         region = current["region"]
@@ -669,8 +719,7 @@ def _served_model_world(versions_throttled: bool) -> Callable[[ExitStack], None]
         ].versioning_registry.client.list_model_versions.side_effect = RetryError(
             "retries exhausted", cause=ServiceUnavailable("busy")
         )
-    endpoint = gen_mock_endpoint()
-    _mock(endpoint.list_models).return_value = [Mock(model=models[0].resource_name)]
+    endpoint = gen_mock_endpoint([models[0].resource_name])
 
     def resources(project: str, cls: Type) -> Any:
         if cls is aiplatform.Model:
@@ -708,8 +757,7 @@ def _model_list_world(not_found_once: bool) -> Callable[[ExitStack], None]:
     """Models 1 and 2, each with an evaluation, and an endpoint serving model 1.
     When `not_found_once`, the first model list answers 404."""
     models = gen_mock_models(2)
-    endpoint = gen_mock_endpoint()
-    _mock(endpoint.list_models).return_value = [Mock(model=models[0].resource_name)]
+    endpoint = gen_mock_endpoint([models[0].resource_name])
     pending = [NotFound("models not found")] if not_found_once else []
 
     def resources(project: str, cls: Type) -> Any:
@@ -739,6 +787,50 @@ def test_model_list_not_found_keeps_the_models(tmp_path: Path) -> None:
     (context,) = [c for f in runs.run2_report.failures for c in f.context]
     assert f"project={HEALTHY_PROJECT}" in context
     assert "resource=models" in context
+
+
+@pytest.mark.parametrize(
+    ("error", "expected"),
+    [
+        pytest.param(
+            requests.exceptions.ConnectionError("DataHub is down"),
+            (DATAHUB_READ_ERROR_TITLE, CHECKPOINT_READ_ERROR),
+            id="connection_lost",
+        ),
+        pytest.param(
+            OperationalError("Unable to get metadata from DataHub", {}),
+            (DATAHUB_READ_ERROR_TITLE, CHECKPOINT_READ_ERROR),
+            id="http_status",
+        ),
+        pytest.param(
+            ValueError("state does not parse"),
+            (UNEXPECTED_ERROR_TITLE, UNEXPECTED_ERROR),
+            id="not_datahub",
+        ),
+    ],
+)
+def test_a_lost_checkpoint_read_fails_the_run_naming_datahub_only_for_datahub(
+    tmp_path: Path, error: Exception, expected: Tuple[str, str]
+) -> None:
+    resources = _models_only({HEALTHY_PROJECT: 2}, refused=set())
+
+    def checkpoint_read_lost(stack: ExitStack) -> None:
+        enter_world(stack, resources)
+        stack.enter_context(
+            patch.object(
+                VertexAIStateHandler, "get_last_checkpoint_state", side_effect=error
+            )
+        )
+
+    runs = run_twice(
+        tmp_path,
+        healthy=lambda stack: enter_world(stack, resources),
+        failing=checkpoint_read_lost,
+        recipe_overrides={"project_ids": [HEALTHY_PROJECT]},
+    )
+
+    failures = runs.run2_report.failures
+    assert {(f.title, f.message) for f in failures} == {expected}
 
 
 def _retry_budget_world(
@@ -1207,3 +1299,150 @@ def test_first_run_with_experiments_refused_writes_models_and_fails(
     assert "resource=experiments" in context
     assert "permission=aiplatform.metadataStores.get" in context
     assert "switch=include_experiments" in context
+
+
+LINKS_MODELS = "https://us-central1-aiplatform.googleapis.com/v1/projects/123456789012/locations/us-central1/models"
+# Each shape of model reference: numeric and custom model IDs, bare, by version and
+# by alias, and a storage path with a models folder.
+STAND_IN_NAMES = [
+    *(
+        f"{model}{ref}"
+        for model in ("4242", "my-custom-model")
+        for ref in ("", "@1", "@champion")
+    ),
+    "my-model-folder",
+]
+EXECUTION_INPUTS = [
+    *(f"{LINKS_MODELS}/{name}" for name in STAND_IN_NAMES[:-1]),
+    "gs://my-bucket/projects/my-project/models/my-model-folder/model.pkl",
+]
+# What earlier versions wrote for each input above: a model entity named after
+# the path segment that follows `models/`.
+STAND_INS = {f"{_MODEL_URN_PREFIX}{name},PROD)" for name in STAND_IN_NAMES}
+# An execution naming no model; earlier versions linked its evaluation to stand-in 4242.
+EVALUATION_READER = (
+    f"urn:li:dataProcessInstance:{HEALTHY_PROJECT}.execution.reads-evaluation"
+)
+
+
+def _experiment_links_world(stand_ins: bool) -> Callable[[ExitStack], None]:
+    def enter(stack: ExitStack) -> None:
+        enter_world(
+            stack,
+            lambda _project, cls: (
+                [gen_mock_links_model()] if cls is aiplatform.Model else []
+            ),
+        )
+        run = gen_mock_experiment_run()
+        _mock(run.get_executions).return_value = [
+            gen_mock_experiment_execution(
+                "logs-model",
+                inputs=EXECUTION_INPUTS,
+                outputs=[f"{LINKS_MODELS}/4242@2"],
+            ),
+            gen_mock_experiment_execution(
+                "reads-evaluation", inputs=[f"{LINKS_MODELS}/4242/evaluations/7"]
+            ),
+        ]
+        stack.enter_context(
+            patch(
+                f"{_EXPERIMENT_EXTRACTOR}._list_experiment_runs_rate_limited",
+                return_value=[run],
+            )
+        )
+        if stand_ins:
+            stack.enter_context(
+                patch.object(
+                    VertexAIModelExtractor,
+                    "emit_pending_lineage_updates",
+                    lambda _self: [
+                        *(
+                            MetadataChangeProposalWrapper(
+                                entityUrn=urn, aspect=MLModelPropertiesClass()
+                            ).as_workunit()
+                            for urn in STAND_INS
+                        ),
+                        MetadataChangeProposalWrapper(
+                            entityUrn=EVALUATION_READER,
+                            aspect=DataProcessInstanceInputClass(
+                                inputs=[],
+                                inputEdges=[
+                                    EdgeClass(
+                                        destinationUrn=f"{_MODEL_URN_PREFIX}4242,PROD)"
+                                    )
+                                ],
+                            ),
+                        ).as_workunit(),
+                    ],
+                )
+            )
+
+    return enter
+
+
+def test_upgrade_soft_deletes_the_stand_ins_an_earlier_version_wrote(
+    tmp_path: Path,
+) -> None:
+    runs = run_twice(
+        tmp_path,
+        healthy=_experiment_links_world(stand_ins=True),
+        failing=_experiment_links_world(stand_ins=False),
+        recipe_overrides={
+            "project_ids": [HEALTHY_PROJECT],
+            "region": "us-central1",
+            "include_training_jobs": False,
+            "include_pipelines": False,
+            "include_evaluations": False,
+        },
+    )
+
+    assert runs.soft_deleted == STAND_INS
+    assert not runs.run2_report.failures
+    assert not runs.run2_report.warnings
+    (execution,) = {
+        r["entityUrn"]
+        for r in runs.run2
+        if r["aspectName"] == "dataProcessInstanceProperties"
+        and r["aspect"]["json"]["name"] == "logs-model"
+    }
+    version = f"{_MODEL_URN_PREFIX}{HEALTHY_PROJECT}.model.4242_{{}},PROD)"
+    written_models = {
+        r["entityUrn"]
+        for r in runs.run2
+        if r["entityUrn"].startswith(_MODEL_URN_PREFIX) and r["aspectName"] != "status"
+    }
+    assert written_models == {version.format(v) for v in "123"}
+    records = [r for r in runs.run2 if r["entityUrn"] == execution]
+    edges = {
+        edge["destinationUrn"]
+        for r in records
+        for field in ("inputEdges", "outputEdges")
+        for edge in r["aspect"]["json"].get(field, [])
+    }
+    model_edges = {e for e in edges if e.startswith(_MODEL_URN_PREFIX)}
+    assert model_edges == {version.format(v) for v in "12"}
+    # The storage path is linked as a dataset.
+    assert any(e.startswith("urn:li:dataset:(urn:li:dataPlatform:gcs,") for e in edges)
+    # Both records reach the sink, the one with the fact last.
+    properties = [
+        r["aspect"]["json"]["customProperties"]
+        for r in records
+        if r["aspectName"] == "dataProcessInstanceProperties"
+    ]
+    assert [props.get("model version 4242@2") for props in properties] == [
+        None,
+        "created before this run was logged",
+    ]
+
+    def last_inputs(records: List[Dict[str, Any]]) -> List[str]:
+        inputs = [
+            r["aspect"]["json"]["inputEdges"]
+            for r in records
+            if r["entityUrn"] == EVALUATION_READER
+            and r["aspectName"] == "dataProcessInstanceInput"
+        ]
+        return [edge["destinationUrn"] for edge in inputs[-1]]
+
+    # Its stand-in edge is cleared by the next full read of its artifacts.
+    assert last_inputs(runs.run1) == [f"{_MODEL_URN_PREFIX}4242,PROD)"]
+    assert last_inputs(runs.run2) == []

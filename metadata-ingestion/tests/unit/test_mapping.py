@@ -436,6 +436,31 @@ def test_operation_processor_matching_dot_props():
     assert tag_aspect.tags[0].tag == "urn:li:tag:pii"
 
 
+def test_operation_processor_nested_path_through_a_non_dict_skips_only_that_directive():
+    # "pii" is a bool here, so "pii.level" can't be looked up; the other directive
+    # must still apply.
+    processor = OperationProcessor(
+        operation_defs={
+            "pii.level": {
+                "match": ".+",
+                "operation": "add_tag",
+                "config": {"tag": "pii-{{ $match }}"},
+            },
+            "team": {
+                "match": ".+",
+                "operation": "add_tag",
+                "config": {"tag": "{{ $match }}"},
+            },
+        },
+        owner_source_type="SOURCE_CONTROL",
+        match_nested_props=True,
+    )
+    aspect_map = processor.process({"pii": True, "team": "payments"})
+
+    tag_aspect: GlobalTagsClass = aspect_map["add_tag"]
+    assert [tag.tag for tag in tag_aspect.tags] == ["urn:li:tag:payments"]
+
+
 def test_operation_processor_datahub_props():
     raw_props = {
         "datahub": {

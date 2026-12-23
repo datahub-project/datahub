@@ -6,16 +6,17 @@ import { useGetDataProductChildrenCountLazyQuery } from '@graphql/dataProduct.ge
 import { EntityType } from '@types';
 
 /**
- * Data product cards (search results, a domain's Data Products tab) are built from list queries that
- * do not carry the child count the profile page has. Fetch it when the menu opens, so Delete can be
- * disabled there too without an extra search for every card on the page.
+ * Fetches a data product's child count when its menu opens, so Delete is disabled only while it has
+ * children. Cards have no count until then, and the profile's count may be cached from before a child
+ * was deleted or moved.
  */
 export default function useDataProductChildren(
     urn: string,
     entityType: EntityType,
     entityData: GenericEntityProperties | null,
 ) {
-    const needsLookup = entityType === EntityType.DataProduct && entityData?.children == null;
+    const needsLookup = entityType === EntityType.DataProduct;
+    const hasKnownCount = entityData?.children != null;
     const [fetchChildren, { data, error, variables }] = useGetDataProductChildrenCountLazyQuery({
         fetchPolicy: 'network-only',
     });
@@ -31,8 +32,8 @@ export default function useDataProductChildren(
     const result = data?.dataProduct?.urn === urn ? data.dataProduct : undefined;
     const lookupFailed = !!error && variables?.urn === urn;
     const total = result?.childDataProducts?.total;
-    // Keep Delete disabled until the count is known. A failed lookup leaves it to the server-side check.
-    const childCountPending = needsLookup && !result && !lookupFailed;
+    // Keep Delete disabled until a count is known. A failed lookup leaves it to the server-side check.
+    const childCountPending = needsLookup && !hasKnownCount && !result && !lookupFailed;
 
     const entityDataWithChildren = useMemo<GenericEntityProperties | null>(
         () => (needsLookup && total != null ? { ...entityData, children: { relationships: [], total } } : entityData),

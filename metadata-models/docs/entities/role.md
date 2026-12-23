@@ -1,6 +1,6 @@
 # Role
 
-The role entity represents external access management roles from source systems (e.g., Snowflake, BigQuery) that control access to data assets. This entity enables DataHub to model and display which roles provide access to datasets, helping data consumers understand what permissions they need to access specific data resources.
+The role entity represents external access management roles from source systems (e.g., Snowflake, BigQuery) that control access to data assets. This entity enables DataHub to model and display which roles provide access to datasets, dashboards, containers and data products, helping data consumers understand what permissions they need to access specific data resources.
 
 ## Identity
 
@@ -52,9 +52,9 @@ The following code snippet shows how to assign users and groups to a role:
 
 </details>
 
-### Dataset Access Integration
+### Asset Access Integration
 
-Roles are connected to datasets through the `access` aspect on dataset entities. This aspect lists which roles provide access to a specific dataset, creating a clear view of the access control landscape.
+Roles are connected to datasets, dashboards, containers and data products through the `access` aspect on those entities. This aspect lists which roles provide access to a specific asset, creating a clear view of the access control landscape.
 
 The following code snippet shows how to associate roles with a dataset:
 
@@ -159,7 +159,7 @@ The role entity is exposed through DataHub's GraphQL API with the `Role` type. K
 
 ### Limited Entity Support
 
-Currently, the role entity and access management features only support **dataset entities**. While roles conceptually could apply to other data assets (dashboards, charts, etc.), the `access` aspect is currently only defined for datasets.
+Currently, the role entity and access management features only support **dataset, dashboard, container and data product entities**. While roles conceptually could apply to other data assets (charts, data jobs, etc.), the `access` aspect is not defined for them.
 
 Future enhancements may extend role-based access management to additional entity types.
 
@@ -177,5 +177,5 @@ The role entity and access management features are under active development and 
 
 - Modeling external policies in addition to roles
 - Automatic extraction of roles from sources like BigQuery, Snowflake, etc.
-- Extended support for more entity types beyond datasets
+- Extended support for more entity types
 - Advanced access request workflows with approval processes

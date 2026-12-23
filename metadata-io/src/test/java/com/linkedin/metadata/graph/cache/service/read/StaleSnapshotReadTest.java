@@ -83,7 +83,7 @@ public class StaleSnapshotReadTest {
                     .relationshipType("IsPartOf")
                     .build()));
     when(localViews.get(anyString(), anyLong())).thenReturn(Optional.of(view));
-    when(store.findCacheKeyForSeeds(anyString(), any(), any(), any()))
+    when(store.findCacheKeyForSeeds(anyString(), any(), any(), any(), any()))
         .thenReturn(Optional.of(PARTIAL_KEY));
   }
 

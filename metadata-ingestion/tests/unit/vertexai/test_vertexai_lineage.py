@@ -4,8 +4,6 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from google.api_core.exceptions import GoogleAPICallError, NotFound, PermissionDenied
-from google.cloud.aiplatform import PipelineJob
-from google.cloud.aiplatform_v1.types import Execution
 from google.rpc.error_details_pb2 import ErrorInfo
 
 import datahub.emitter.mce_builder as builder
@@ -16,9 +14,14 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     ExperimentMetadata,
     ExperimentRunMetadata,
     ModelMetadata,
+    ModelRef,
+    ModelUsageTracker,
+    StoredModelAspects,
     TrainingJobMetadata,
+    project_number_from_resource_name,
 )
 from datahub.metadata.schema_classes import (
+    BaseDataClass,
     DataProcessInstancePropertiesClass,
     DataProcessInstanceRelationshipsClass,
     MLModelGroupPropertiesClass,
@@ -26,14 +29,12 @@ from datahub.metadata.schema_classes import (
     TrainingDataClass,
 )
 from tests.integration.vertexai.mock_vertexai import (
+    StoredAspectsGraph,
     gen_mock_dataset,
     gen_mock_experiment,
     gen_mock_experiment_run,
     gen_mock_model,
     gen_mock_model_version,
-    gen_mock_pipeline_resource,
-    gen_mock_root_task_detail,
-    gen_mock_task_detail,
 )
 
 PROJECT_ID = "acryl-poc"
@@ -58,7 +59,9 @@ def test_gen_run_execution_edges() -> None:
     class _Exec:
         def __init__(self):
             self.create_time = datetime.utcnow()
-            self.update_time = self.create_time + timedelta(seconds=5)
+            self.gca_resource = MagicMock(
+                update_time=self.create_time + timedelta(seconds=5)
+            )
             self.state = "COMPLETE"
             self.name = "exec1"
 
@@ -199,116 +202,8 @@ def test_model_training_data_lineage(source: VertexAISource) -> None:
     assert training_data_aspect.trainingData[0].dataset == training_dataset_urn
 
 
-def test_model_downstream_lineage_from_pipeline_tasks(source: VertexAISource) -> None:
-    """Test that pipeline tasks using models as inputs create downstream lineage."""
-    mock_pipeline = MagicMock(spec=PipelineJob)
-    mock_pipeline.name = "test_pipeline_with_model_input"
-    mock_pipeline.display_name = "stable_pipeline_with_model_input"
-    mock_pipeline.resource_name = "projects/123/locations/us-central1/pipelineJobs/999"
-    mock_pipeline.labels = {}
-    mock_pipeline.create_time = datetime(2024, 1, 1, tzinfo=timezone.utc)
-    mock_pipeline.update_time = datetime(2024, 1, 2, tzinfo=timezone.utc)
-    mock_pipeline.location = "us-central1"
-
-    gca_resource = gen_mock_pipeline_resource(mock_pipeline.update_time)
-    mock_pipeline.gca_resource = gca_resource
-
-    task_detail = gen_mock_task_detail(
-        "prediction_task",
-        task_id=1,
-        input_uris=["projects/test-project/locations/us-central1/models/123456"],
-    )
-
-    mock_pipeline.task_details = [task_detail, gen_mock_root_task_detail()]
-    gca_resource.pipeline_spec = {
-        "root": {
-            "dag": {
-                "tasks": {
-                    "prediction_task": {
-                        "componentRef": {"name": "comp-prediction"},
-                    }
-                }
-            }
-        }
-    }
-
-    # Step 1: Process pipeline - this tracks the resource usage by artifact URI
-    with patch(
-        "datahub.ingestion.source.vertexai.vertexai_pipeline_extractor.rate_limited_gapic_list",
-        return_value=[mock_pipeline],
-    ):
-        list(source.pipeline_extractor.get_workunits())
-
-    # Step 2: Simulate model processing to resolve resource name to URN
-    resource_name = "projects/test-project/locations/us-central1/models/123456"
-    mock_model = MagicMock()
-    mock_model.name = "test_model"
-    mock_model.resource_name = resource_name
-
-    mock_version = MagicMock()
-    mock_version.version_id = "1"
-
-    model_name = source.name_formatter.format_model_name(mock_model.name)
-    model_urn = source.urn_builder.make_ml_model_urn(mock_version, model_name)
-    model_group_urn = source.urn_builder.make_ml_model_group_urn(mock_model)
-
-    # This is what happens during model processing
-    source.model_usage_tracker.resolve_and_track_resource(
-        resource_name, model_urn, model_group_urn
-    )
-
-    # Step 3: Verify downstream lineage
-    downstream_urns = source.model_usage_tracker.get_model_usage(model_urn)
-    assert len(downstream_urns) == 1
-    assert any("prediction_task" in urn for urn in downstream_urns)
-
-
-def test_model_downstream_lineage_from_experiment_executions(
-    source: VertexAISource,
-) -> None:
-    """Test that experiment executions using models as inputs create downstream lineage."""
-    mock_experiment = gen_mock_experiment()
-    mock_run = gen_mock_experiment_run()
-
-    mock_execution = MagicMock(spec=Execution)
-    mock_execution.name = "test_execution_with_model"
-    mock_execution.state = MagicMock()
-    mock_execution.state.name = "COMPLETE"
-    mock_execution.create_time = datetime(2024, 1, 1, tzinfo=timezone.utc)
-    mock_execution.update_time = datetime(2024, 1, 1, 1, 0, 0, tzinfo=timezone.utc)
-
-    model_artifact = MagicMock()
-    model_artifact.uri = "projects/test-project/locations/us-central1/models/789"
-
-    dataset_artifact = MagicMock()
-    dataset_artifact.uri = "bq://project.dataset.table"
-
-    mock_execution.get_input_artifacts = MagicMock(
-        return_value=[model_artifact, dataset_artifact]
-    )
-    mock_execution.get_output_artifacts = MagicMock(return_value=[])
-
-    with patch.object(mock_run, "get_executions", return_value=[mock_execution]):
-        list(
-            source.experiment_extractor._gen_experiment_run_mcps(
-                ExperimentMetadata(
-                    experiment=mock_experiment, name=mock_experiment.name
-                ),
-                ExperimentRunMetadata(
-                    run=mock_run,
-                    name=mock_run.name,
-                    experiment_name=mock_experiment.name,
-                ),
-            )
-        )
-
-    expected_model_urn = "urn:li:mlModel:(urn:li:dataPlatform:vertexai,789,PROD)"
-    downstream_urns = source.model_usage_tracker.get_model_usage(expected_model_urn)
-    assert len(downstream_urns) == 1
-
-
 def test_model_includes_downstream_jobs_in_properties(source: VertexAISource) -> None:
-    """Test that models include downstream jobs in their properties."""
+    """Models keep the downstream jobs DataHub stores."""
     mock_model = gen_mock_model()
     mock_version = MagicMock()
     mock_version.version_id = "1"
@@ -320,7 +215,12 @@ def test_model_includes_downstream_jobs_in_properties(source: VertexAISource) ->
     model_urn = source.urn_builder.make_ml_model_urn(mock_version, model_name)
 
     downstream_job_urn = "urn:li:dataProcessInstance:test_job"
-    source.model_usage_tracker.track_model_usage(model_urn, downstream_job_urn)
+    source.model_extractor._stored_aspects = {
+        model_urn: StoredModelAspects(
+            properties=MLModelPropertiesClass(downstreamJobs=[downstream_job_urn]),
+            training_data=None,
+        )
+    }
 
     model_metadata = ModelMetadata(
         model=mock_model, model_version=mock_version, endpoints=[]
@@ -345,74 +245,6 @@ def test_model_includes_downstream_jobs_in_properties(source: VertexAISource) ->
     assert model_props_mcp.metadata.aspect.downstreamJobs is not None
     assert len(model_props_mcp.metadata.aspect.downstreamJobs) > 0
     assert downstream_job_urn in model_props_mcp.metadata.aspect.downstreamJobs
-
-
-def test_model_group_downstream_lineage_from_pipeline_tasks(
-    source: VertexAISource,
-) -> None:
-    """Test that pipeline tasks using models as inputs create downstream lineage for model groups."""
-    mock_pipeline = MagicMock(spec=PipelineJob)
-    mock_pipeline.name = "test-pipeline"
-    mock_pipeline.display_name = "test-pipeline-display"
-    mock_pipeline.resource_name = "projects/test/locations/us-west2/pipelineJobs/12345"
-    mock_pipeline.location = "us-west2"
-    mock_pipeline.labels = {}
-    mock_pipeline.state = MagicMock()
-    mock_pipeline.state.value = 3
-    mock_pipeline.create_time = datetime(2024, 1, 1, tzinfo=timezone.utc)
-    mock_pipeline.update_time = datetime(2024, 1, 2, tzinfo=timezone.utc)
-
-    mock_task_detail = gen_mock_task_detail(
-        "prediction_task",
-        task_id=1,
-        input_uris=["projects/test-project/locations/us-central1/models/123456789"],
-    )
-
-    # Set up the pipeline spec
-    gca_resource = gen_mock_pipeline_resource(mock_pipeline.update_time)
-    mock_pipeline.gca_resource = gca_resource
-    mock_pipeline.task_details = [mock_task_detail, gen_mock_root_task_detail()]
-    gca_resource.pipeline_spec = {
-        "root": {
-            "dag": {
-                "tasks": {
-                    "prediction_task": {
-                        "componentRef": {"name": "comp-prediction"},
-                    }
-                }
-            }
-        }
-    }
-
-    # Step 1: Process pipeline - this tracks resource usage by artifact URI
-    with patch(
-        "datahub.ingestion.source.vertexai.vertexai_pipeline_extractor.rate_limited_gapic_list",
-        return_value=[mock_pipeline],
-    ):
-        list(source.pipeline_extractor.get_workunits())
-
-    # Step 2: Simulate model processing to resolve resource name to URNs
-    resource_name = "projects/test-project/locations/us-central1/models/123456789"
-    mock_model = MagicMock()
-    mock_model.name = "test_model_group"
-    mock_model.resource_name = resource_name
-
-    mock_version = MagicMock()
-    mock_version.version_id = "1"
-
-    model_name = source.name_formatter.format_model_name(mock_model.name)
-    model_urn = source.urn_builder.make_ml_model_urn(mock_version, model_name)
-    model_group_urn = source.urn_builder.make_ml_model_group_urn(mock_model)
-
-    # This is what happens during model processing
-    source.model_usage_tracker.resolve_and_track_resource(
-        resource_name, model_urn, model_group_urn
-    )
-
-    # Step 3: Verify downstream lineage for model group
-    downstream_urns = source.model_usage_tracker.get_model_group_usage(model_group_urn)
-    assert len(downstream_urns) == 1
-    assert any("prediction_task" in urn for urn in downstream_urns)
 
 
 def test_model_group_training_jobs_tracked(source: VertexAISource) -> None:
@@ -445,7 +277,7 @@ def test_model_group_training_jobs_tracked(source: VertexAISource) -> None:
 
 
 def test_model_group_includes_lineage_in_properties(source: VertexAISource) -> None:
-    """Test that model groups include training jobs and downstream jobs in their properties."""
+    """Model groups include their training jobs and the downstream jobs DataHub stores."""
     mock_model = gen_mock_model()
 
     model_group_urn = source.urn_builder.make_ml_model_group_urn(mock_model)
@@ -455,7 +287,12 @@ def test_model_group_includes_lineage_in_properties(source: VertexAISource) -> N
     source.model_usage_tracker.track_model_group_training_job(
         model_group_urn, training_job_urn
     )
-    source.model_usage_tracker.track_model_usage(model_group_urn, downstream_job_urn)
+    source.model_extractor._stored_aspects = {
+        model_group_urn: StoredModelAspects(
+            properties=MLModelGroupPropertiesClass(downstreamJobs=[downstream_job_urn]),
+            training_data=None,
+        )
+    }
 
     container_mcps = list(source.model_extractor._gen_ml_group_container(mock_model))
     properties_mcps = list(source.model_extractor._gen_ml_group_properties(mock_model))
@@ -590,8 +427,14 @@ def test_training_job_tracker_feeds_into_model_mcps(source: VertexAISource) -> N
     assert td_aspects[0].trainingData[0].dataset == tracked[0]
 
 
-def test_emit_pending_lineage_includes_training_data(source: VertexAISource) -> None:
-    """Training data is re-emitted for models skipped in incremental mode."""
+def test_emit_pending_lineage_includes_training_data() -> None:
+    """Training data is re-emitted for models skipped in incremental mode, added
+    to the datasets DataHub stores for the model."""
+    graph = StoredAspectsGraph()
+    source = VertexAISource(
+        ctx=PipelineContext(run_id="vertexai-source-test", graph=graph),
+        config=VertexAIConfig(project_ids=[PROJECT_ID], region=REGION),
+    )
     mock_model = gen_mock_model()
     mock_version = gen_mock_model_version(mock_model)
     model_urn = source.urn_builder.make_ml_model_urn(
@@ -603,10 +446,19 @@ def test_emit_pending_lineage_includes_training_data(source: VertexAISource) -> 
         platform_instance=source.config.platform_instance,
         env=source.config.env,
     )
+    stored_urn = "urn:li:dataset:(urn:li:dataPlatform:vertexai,stored,PROD)"
+    graph.entity_graph[model_urn] = {
+        TrainingDataClass.ASPECT_NAME: TrainingDataClass(
+            trainingData=[BaseDataClass(dataset=stored_urn)]
+        )
+    }
 
     source.model_usage_tracker.track_model_training_data(model_urn, dataset_urn)
 
-    pending_mcps = list(source.model_extractor.emit_pending_lineage_updates())
+    extractor = source.model_extractor
+    with patch.object(extractor, "_list_models", return_value=[]):
+        list(extractor.get_model_workunits())
+    pending_mcps = list(extractor.emit_pending_lineage_updates())
     td_aspects = [
         mcp.metadata.aspect
         for mcp in pending_mcps
@@ -615,4 +467,57 @@ def test_emit_pending_lineage_includes_training_data(source: VertexAISource) -> 
     ]
 
     assert len(td_aspects) == 1
-    assert td_aspects[0].trainingData[0].dataset == dataset_urn
+    assert [data.dataset for data in td_aspects[0].trainingData] == [
+        stored_urn,
+        dataset_urn,
+    ]
+    # Training data alone does not ask for a properties update.
+    assert source.report.lineage_only_writes_skipped == 0
+
+
+SCOPE_PROJECT = "my-project"
+SCOPE_REGION = "us-central1"
+SCOPE_PROJECT_NUMBER = "123456789012"
+
+
+def _model_ref(project: str = SCOPE_PROJECT, region: str = SCOPE_REGION) -> ModelRef:
+    return ModelRef(
+        project=project,
+        region=region,
+        model_id="4242",
+        version_id=None,
+        alias=None,
+    )
+
+
+def _scoped_tracker() -> ModelUsageTracker:
+    tracker = ModelUsageTracker()
+    tracker.start_scope(SCOPE_PROJECT, SCOPE_REGION)
+    return tracker
+
+
+def test_reference_to_project_not_read_resolves_to_no_scope() -> None:
+    assert ModelUsageTracker().in_scope(_model_ref()) is False
+
+
+def test_number_form_reference_to_unknown_project_resolves_to_no_scope() -> None:
+    tracker = _scoped_tracker()
+    tracker.learn_project_number(SCOPE_PROJECT_NUMBER)
+
+    assert tracker.in_scope(_model_ref(project="999999999999")) is False
+
+
+def test_project_number_maps_to_id_from_execution_metadata() -> None:
+    number = project_number_from_resource_name(
+        f"projects/{SCOPE_PROJECT_NUMBER}/locations/{SCOPE_REGION}/models/4242"
+    )
+    assert number == SCOPE_PROJECT_NUMBER
+    assert project_number_from_resource_name("not-a-resource-name") is None
+
+    tracker = _scoped_tracker()
+    assert number is not None
+    tracker.learn_project_number(number)
+    tracker.learn_project_number(None)
+
+    assert tracker.in_scope(_model_ref(project=SCOPE_PROJECT))
+    assert tracker.in_scope(_model_ref(project=SCOPE_PROJECT_NUMBER))

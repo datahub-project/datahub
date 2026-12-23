@@ -64,7 +64,10 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
 )
 from datahub.ingestion.source_report.ingestion_stage import QUERIES_EXTRACTION
 from datahub.sql_parsing.schema_resolver import SchemaResolver
-from datahub.sql_parsing.schema_resolver_provider import provide_schema_resolver
+from datahub.sql_parsing.schema_resolver_provider import (
+    make_schema_resolver,
+    provide_schema_resolver,
+)
 from datahub.utilities.registries.domain_registry import DomainRegistry
 
 logger: logging.Logger = logging.getLogger(__name__)
@@ -276,7 +279,12 @@ class BigqueryV2Source(StatefulIngestionSourceBase, TestableSource):
                     "Failed to load schema info from DataHub as DataHubGraph is missing. "
                     "Use `datahub-rest` sink OR provide `datahub-api` config in recipe. ",
                 )
-        return SchemaResolver(platform=self.platform, env=self.config.env)
+        return make_schema_resolver(
+            platform=self.platform,
+            env=self.config.env,
+            graph=self.ctx.graph,
+            attach_graph=False,
+        )
 
     def _warn_deprecated_configs(self):
         if (

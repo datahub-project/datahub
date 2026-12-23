@@ -27,6 +27,8 @@ yarn install
 
 This command generates static content into the `dist` directory and can be served using any static contents hosting service. You can preview the built static site using `../gradlew serve`, although we're recommend using the local development instructions locally.
 
+Set `GITHUB_TOKEN` (for example, `export GITHUB_TOKEN=$(gh auth token)`) to avoid GitHub's unauthenticated rate limit. Without it, the releases page may be a stub that links to GitHub.
+
 ## Managing Content
 
 Please use the following steps when adding/managing content for the docs site.
