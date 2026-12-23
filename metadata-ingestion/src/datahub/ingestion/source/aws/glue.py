@@ -33,11 +33,10 @@ from datahub.api.entities.external.lake_formation_external_entites import (
     LakeFormationTag,
 )
 from datahub.configuration.common import AllowDenyPattern, ConfigModel, Filters
-from datahub.configuration.source_common import DatasetSourceConfigMixin
+from datahub.configuration.source_common import DatasetSourceConfigMixin, Env
 from datahub.configuration.validate_field_rename import pydantic_renamed_field
 from datahub.emitter import mce_builder
 from datahub.emitter.mce_builder import (
-    ALL_ENV_TYPES,
     get_sys_time,
     make_data_platform_urn,
     make_dataplatform_instance_urn,
@@ -308,21 +307,10 @@ class TargetPlatformConfig(ConfigModel):
         default=None,
         description="Platform instance used by the separate ingestion of this platform.",
     )
-    env: Optional[str] = Field(
+    env: Optional[Env] = Field(
         default=None,
         description="Environment used by the separate ingestion of this platform. Defaults to the Glue source env.",
     )
-
-    @field_validator("env", mode="after")
-    @classmethod
-    def env_must_be_one_of(cls, v: Optional[str]) -> Optional[str]:
-        # Same normalisation as EnvConfigMixin, so "dev" matches the DEV the
-        # target platform's own connector stamps on its URNs.
-        if v is None:
-            return None
-        if v.upper() not in ALL_ENV_TYPES:
-            raise ValueError(f"env must be one of {ALL_ENV_TYPES}, found {v}")
-        return v.upper()
 
 
 @dataclass

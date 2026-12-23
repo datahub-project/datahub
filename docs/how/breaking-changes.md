@@ -15,6 +15,31 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Ingestion: more recipe settings check their environment ([#21459](https://github.com/datahub-project/datahub/pull/21459))
+
+**Affected config:** the `env` in the platform mappings of Azure Analysis Services, Fivetran,
+Hightouch and Power BI, in Snowplow `warehouse_lineage`, in ThoughtSpot `external_connections` and in
+Unity Catalog `delta_lake_options`; Monte Carlo `target_env`; Redash `env`; Feast `environment`.
+
+**Before:** these values were not checked when the recipe loaded. With a value that can't be an
+environment name, the lineage was missing or led nowhere. An empty value in the Hightouch and
+ThoughtSpot mappings was ignored, and the recipe's own `env` was used.
+
+**Now:** they are checked like the recipe's top-level `env`:
+
+- An empty value, or one that can't be an environment name, such as `my-env`, stops the recipe with
+  an error. This also happens when the value comes from a variable that isn't set.
+- Lower case now works in ThoughtSpot `external_connections` as it already did in the other settings.
+  Its lineage used to point to `dev`, where no dataset is; it now points to the dataset in `DEV`.
+
+If an `env` in a recipe's source is a name that the DataHub server doesn't know, such as the typo
+`PORD`, the run now shows the warning "Environment not known to DataHub" and continues. With `--strict-warnings`
+the command then ends with an error code.
+
+**Action:** if a recipe fails after upgrading, correct the value, or remove the setting to use its
+default. If you see the warning, correct the value. If custom environments are enabled on your server,
+you can register the environment instead.
+
 ### Search templates: named word lists, and Mustache tags no longer call Java methods ([#22183](https://github.com/datahub-project/datahub/pull/22183))
 
 Search templates can define named word lists (`lists`) that query synonyms

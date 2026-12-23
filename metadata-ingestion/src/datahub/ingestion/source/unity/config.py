@@ -24,6 +24,7 @@ from datahub.configuration.common import (
 )
 from datahub.configuration.source_common import (
     DatasetSourceConfigMixin,
+    Env,
     LowerCaseDatasetUrnConfigMixin,
     validate_env,
 )
@@ -130,7 +131,7 @@ class DeltaLakeDetails(ConfigModel):
     platform_instance_name: Optional[str] = Field(
         default=None, description="Delta-lake platform instance name"
     )
-    env: str = Field(default="PROD", description="Delta-lake environment")
+    env: Env = Field(default="PROD", description="Delta-lake environment")
 
 
 class UnityCatalogAnalyzeProfilerConfig(UnityCatalogProfilerConfig):

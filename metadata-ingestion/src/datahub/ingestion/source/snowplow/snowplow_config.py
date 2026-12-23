@@ -15,6 +15,7 @@ from pydantic import Field, ValidationInfo, field_validator, model_validator
 
 from datahub.configuration.common import AllowDenyPattern, ConfigModel
 from datahub.configuration.source_common import (
+    Env,
     EnvConfigMixin,
     PlatformInstanceConfigMixin,
 )
@@ -121,7 +122,7 @@ class DestinationMapping(ConfigModel):
         description="Platform instance to prepend to dataset name in URN (e.g., 'prod_snowflake')",
     )
 
-    env: str = Field(
+    env: Env = Field(
         default="PROD",
         description="Environment for warehouse datasets (e.g., PROD, DEV)",
     )
@@ -158,7 +159,7 @@ class WarehouseLineageConfig(ConfigModel):
         "Applied globally unless overridden by destination_mappings.",
     )
 
-    env: str = Field(
+    env: Env = Field(
         default="PROD",
         description="Default environment for warehouse datasets",
     )

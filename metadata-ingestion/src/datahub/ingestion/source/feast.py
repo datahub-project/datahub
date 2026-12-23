@@ -21,6 +21,7 @@ from feast.data_source import DataSource
 from pydantic import Field
 
 import datahub.emitter.mce_builder as builder
+from datahub.configuration.source_common import Env
 from datahub.emitter.mce_builder import DEFAULT_ENV
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
@@ -98,7 +99,7 @@ class FeastRepositorySourceConfig(
         default=None,
         description="Path to the `feature_store.yaml` file used to configure the feature store",
     )
-    environment: str = Field(
+    environment: Env = Field(
         default=DEFAULT_ENV, description="Environment to use when constructing URNs"
     )
     # owner_mappings example:

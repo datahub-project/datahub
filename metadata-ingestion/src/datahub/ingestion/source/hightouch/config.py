@@ -6,7 +6,7 @@ from urllib.parse import urlparse
 from pydantic import ConfigDict, Field, SecretStr, field_validator
 
 from datahub.configuration.common import AllowDenyPattern, ConfigModel, Filters
-from datahub.configuration.source_common import DatasetSourceConfigMixin
+from datahub.configuration.source_common import DatasetSourceConfigMixin, Env
 from datahub.ingestion.source.common.subtypes import (
     DataJobSubTypes,
     DatasetSubTypes,
@@ -83,7 +83,7 @@ class PlatformDetail(ConfigModel):
         description="Platform instance used by the connector that ingests this "
         "source or destination.",
     )
-    env: Optional[str] = Field(
+    env: Optional[Env] = Field(
         default=None,
         description="Environment of the source or destination datasets. When unset, "
         "the connector-level `env` is used.",
