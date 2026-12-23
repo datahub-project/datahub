@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Assertion results dated up to 14 hours ahead are accepted
+### Assertion results dated up to 14 hours ahead are accepted ([#22460](https://github.com/datahub-project/datahub/pull/22460))
 
 - **Affected:** clients that send assertion run results or run summaries through the APIs.
 - **Now:** a result is rejected only when it is dated more than 14 hours ahead of the server clock, instead of 5 minutes. 14 hours is the largest UTC offset, so results stamped in local time are accepted.
