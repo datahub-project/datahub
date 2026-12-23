@@ -34,10 +34,7 @@ _FOLDER_TREE = {
 
 
 def _fake_list_folders(
-    container_name: str,
-    prefix: str,
-    azure_config: object = None,
-    name_startswith: str = "",
+    container_name: str, prefix: str, azure_config: object = None
 ) -> Iterator[str]:
     return iter(_FOLDER_TREE.get(prefix, []))
 
@@ -48,7 +45,7 @@ def test_abs_emit_folders_only_walks_to_glob_depth_containers_only() -> None:
     source = _abs_source("https://acct.blob.core.windows.net/media/videos/*/*/")
 
     with patch(
-        "datahub.ingestion.source.azure.abs_folder_utils.list_folders",
+        "datahub.ingestion.source.abs.source.list_folders",
         side_effect=_fake_list_folders,
     ):
         wus = list(source.get_workunits_internal())

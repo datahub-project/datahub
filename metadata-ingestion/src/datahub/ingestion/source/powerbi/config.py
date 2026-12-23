@@ -1,5 +1,6 @@
 import logging
 from dataclasses import dataclass, field as dataclass_field
+from enum import Enum
 from typing import (
     Annotated,
     Any,
@@ -9,6 +10,7 @@ from typing import (
     Optional,
     Sequence,
     Set,
+    Tuple,
     Union,
 )
 
@@ -203,23 +205,168 @@ class Constant:
     # Storage mode values
     DIRECT_LAKE = "DirectLake"
     ADD_ROWS_API_ENABLED = "addRowsAPIEnabled"
+    STORAGE_MODE_IMPORT = "Import"
+    STORAGE_MODE_DIRECT_QUERY = "DirectQuery"
+    STORAGE_MODE_DUAL = "Dual"
+    STORAGE_MODE_PUSH = "Push"
+    STORAGE_MODE_HYBRID = "Hybrid"
+
+    # extract_model_properties: table custom properties ...
+    PARTITION_COUNT = "partitionCount"
+    INCREMENTAL_REFRESH = "incrementalRefresh"
+    REFRESH_POLICY_ROLLING_WINDOW_GRANULARITY = "refreshPolicy.rollingWindowGranularity"
+    REFRESH_POLICY_ROLLING_WINDOW_PERIODS = "refreshPolicy.rollingWindowPeriods"
+    REFRESH_POLICY_INCREMENTAL_GRANULARITY = "refreshPolicy.incrementalGranularity"
+    REFRESH_POLICY_INCREMENTAL_PERIODS = "refreshPolicy.incrementalPeriods"
+    RLS_ROLES = "rlsRoles"
+    RLS_ROLE_COUNT = "rlsRoleCount"
+    ROLE = "role"
+    FILTER = "filter"
+    PARAMETER_PREFIX = "parameter."
+    MASKED_VALUE = "***"
+    # ... and schema-field jsonProps keys
+    IS_HIDDEN = "isHidden"
+    FORMAT_STRING = "formatString"
+    DISPLAY_FOLDER = "displayFolder"
+    DATA_CATEGORY = "dataCategory"
+    SORT_BY_COLUMN = "sortByColumn"
+    SUMMARIZE_BY = "summarizeBy"
+    HAS_KPI = "hasKpi"
+    TRUE_VALUE = "true"
+    TMDL_ROLE_NOT_PARSED = "TMDL Role Not Parsed"
+    RLS_FILTER_TABLE_NOT_FOUND = "RLS Filter Table Not Found"
+    DIRECT_QUERY = "DirectQuery"
+    # enrich_from_item_definitions: every definition problem is enrichment
+    # loss (the scan already provided the entities), reported under one title.
+    ITEM_DEFINITION_NOT_FETCHED = "Item Definition Not Fetched"
+    DEFINITION_TABLE_NOT_IN_SCAN = "Definition Table Not In Scan"
+    SCAN_TABLE_NOT_IN_DEFINITION = "Scan Table Not In Definition"
+    DEFINITION_FIELD_NOT_IN_SCAN = "Definition Field Not In Scan"
+    SCAN_FIELD_NOT_IN_DEFINITION = "Scan Field Not In Definition"
+    TMDL_TABLE_NOT_PARSED = "TMDL Table Not Parsed"
+    TMDL_PART_NOT_PARSED = "TMDL Part Not Parsed"
+    RELATIONSHIP_NOT_PARSED = "Relationship Not Parsed"
+    NO_ITEM_DEFINITIONS_FETCHED = "No Item Definitions Fetched"
+    SEMANTIC_MODEL_NOT_ENRICHED = "Semantic Model Not Enriched"
+    FABRIC_TOKEN_NOT_ACQUIRED = "Fabric Token Not Acquired"
 
     # workspace_apis mode: regular-API endpoints and refresh-history keys
     DATASET_REFRESHES = "DATASET_REFRESHES"
+    DATASET_REFRESH_SCHEDULE = "DATASET_REFRESH_SCHEDULE"
     WORKSPACE_USERS = "WORKSPACE_USERS"
     REQUEST_ID = "requestId"
     REFRESH_TYPE = "refreshType"
     START_TIME = "startTime"
     END_TIME = "endTime"
+    SERVICE_EXCEPTION_JSON = "serviceExceptionJson"
     REFRESH_STATUS_COMPLETED = "Completed"
+    REFRESH_STATUS_FAILED = "Failed"
+    # Operation.lastUpdatedTimestamp is required; 0 is read as "unknown"
+    LAST_UPDATED_UNKNOWN = 0
     CUSTOM_OPERATION_REFRESH = "REFRESH"
+    # Operation customProperties keys carrying a failed refresh's error payload:
+    # the parsed serviceExceptionJson fields, or the raw string when unparseable
+    SERVICE_EXCEPTION = "serviceException"
+    ERROR_CODE = "errorCode"
+    ERROR_DESCRIPTION = "errorDescription"
+    # Error descriptions can embed whole stack traces; keep custom properties
+    # to a size a UI can show.
+    REFRESH_ERROR_MAX_LENGTH = 1000
+    TRUNCATION_MARKER = "..."
+    # Power BI error envelope: {"error": {"code": ..., "message": ...}}
+    ERROR = "error"
+    CODE = "code"
+    MESSAGE = "message"
+    # A 400 from GET .../refreshSchedule with this code and one of these
+    # phrases in the message means the dataset kind has no import refresh
+    # schedule (DirectQuery / live-connection / push datasets); any other 400
+    # is reported as a real failure.
+    REFRESH_SCHEDULE_NOT_SUPPORTED_CODES = ("InvalidRequest",)
+    REFRESH_SCHEDULE_NOT_SUPPORTED_PHRASES = (
+        "model-based dataset",
+        "directquery",
+        "push dataset",
+    )
+    # GET .../refreshSchedule keys and the datasetProperties customProperties
+    # they are emitted under
+    DAYS = "days"
+    TIMES = "times"
+    ENABLED = "enabled"
+    LOCAL_TIME_ZONE_ID = "localTimeZoneId"
+    REFRESH_SCHEDULE_PROPERTY_PREFIX = "refreshSchedule."
     VISUAL_COUNT = "visualCount"
     VISUAL_TYPES = "visualTypes"
+    FILTERS = "filters"
+    FILTER_COUNT = "filterCount"
+    FILTERS_TRUNCATED = "filtersTruncated"
+    FILTER_SCOPE = "scope"
+    FILTER_TARGET = "target"
+    FILTER_CONDITION = "condition"
+    VISUAL_TYPE = "visualType"
+    VISUAL_NAME = "visualName"
+    PAGE_NAME = "pageName"
+    VISUAL = "Visual"
+    VISUAL_TITLE_FALLBACK = "{visual_type} on {page}"
+    # An untitled tile is named by its 1-based order in the dashboard's tile
+    # list. The scan-fallback tile listing can renumber untitled tiles
+    # between runs, so this name is not stable across them.
+    TILE_TITLE_FALLBACK = "Tile {position}"
+    PAGE_CONTEXT = "page {page}"
+    PAGE_INPUTS_FELL_BACK = "Page Inputs Fell Back To Whole Model"
+    URL_QUERY_SEPARATOR = "?"
     TOP = "$top"
     # Scan-API column types reproduced for TMDL-sourced columns
     COLUMN_TYPE_DATA = "Data"
     COLUMN_TYPE_CALCULATED = "Calculated"
+    DAX_REFERENCE_NOT_RESOLVED = "DAX Reference Not Resolved"
+    COMPOSITE_MODEL_SOURCE_NOT_INGESTED = "Composite Model Source Not Ingested"
+    COMPOSITE_MODEL_SOURCE_AMBIGUOUS = "Composite Model Source Ambiguous"
+    COMPOSITE_MODEL_SOURCE_TABLE_NOT_FOUND = "Composite Model Source Table Not Found"
+    COMPOSITE_MODEL_COLUMN_NOT_RESOLVED = "Composite Model Column Not Resolved"
     NULL_DATA_TYPE = "Null"
+    # viewProperties.viewLanguage of M expressions
+    M_QUERY_LANGUAGE = "m_query"
+    # Dataflow Gen2 (extract_dataflows)
+    DATAFLOW_ID = "dataflowId"
+    DATAFLOW_NAME = "dataflowName"
+    DATAFLOW_ID_PROPERTY = "dataflow_id"
+    DATAFLOWS_URL_SEGMENT = "dataflows"
+
+
+# A dataset parameter whose name contains one of these (case-insensitively,
+# substring match: over-masking is the safe direction) has its value masked
+# when emitted with extract_model_properties.
+SECRET_PARAMETER_MARKERS: Tuple[str, ...] = (
+    "secret",
+    "token",
+    "password",
+    "pwd",
+    "pass",
+    "credential",
+    "key",
+    "auth",
+    "connection",
+    "sas",
+    "signature",
+    "cert",
+    "private",
+    "jwt",
+    "bearer",
+)
+# Matched as a whole word of the parameter name only: as a substring it would
+# also mask FilePath, SourceFolderPath and Pattern.
+SECRET_PARAMETER_WORD = "pat"
+# Emitted parameter values are cut to this length so one oversized value
+# cannot break the datasetProperties aspect.
+PARAMETER_VALUE_MAX_LENGTH = 1000
+
+
+class DaxReferenceOutcome(Enum):
+    RESOLVED = "resolved"
+    UNRESOLVED = "unresolved"
+    # A bare `[Column]` inside a table iterator, which belongs to the
+    # iterated table rather than the expression's own.
+    UNATTRIBUTED = "unattributed"
 
 
 @dataclass
@@ -247,25 +394,135 @@ class PowerBiDashboardSourceReport(StaleEntityRemovalSourceReport, MQueryLineage
     fabric_report_definitions_denied: int = 0
     dataset_parameters_failed: int = 0
     fabric_lro_timeouts: int = 0
+    # Fabric SQL analytics endpoints registered from the item listing: a
+    # warehouse is its own endpoint, a lakehouse's comes from its properties.
+    fabric_warehouse_endpoints_registered: int = 0
+    fabric_lakehouse_endpoints_registered: int = 0
+    # Lakehouses whose properties call failed, so their endpoint is unknown;
+    # DirectLake tables over them lose only the OneLake edge.
+    fabric_lakehouse_endpoints_unresolved: int = 0
+    # Distinct (table, endpoint, schema, table name) Sql.Database references
+    # over a Fabric endpoint host, not per emission: swapped for OneLake
+    # edges, naming an endpoint that is not among the workspace's items
+    # (mssql edge kept), or naming a display name shared by several items.
+    fabric_endpoint_references_resolved: int = 0
+    fabric_endpoint_references_unresolved: int = 0
+    fabric_endpoint_references_ambiguous: int = 0
     tmdl_tables_parsed: int = 0
     tmdl_parts_failed: int = 0
     tmdl_parts_incomplete: int = 0
     report_definitions_parsed: int = 0
     report_definitions_failed: int = 0
     report_definition_parts_failed: int = 0
+    report_filters_parsed: int = 0
+    report_filters_failed: int = 0
+    report_filters_truncated: int = 0
     report_pages_unmatched: int = 0
     report_field_references_resolved: int = 0
+    # Page references naming a table the model lacks vs. naming a known
+    # table whose field is missing from its schema.
     report_field_references_unresolved: int = 0
+    report_field_references_field_unresolved: int = 0
+    # Pages with field references that named no table of the model, so
+    # their inputs stayed the whole model.
+    report_pages_inputs_fallback: int = 0
+    report_visuals_emitted: int = 0
+    # Visual charts emitted without inputFields: the visual reads no fields at
+    # all (a text box, say) vs. it reads fields but none resolved.
+    report_visuals_without_fields: int = 0
+    report_visuals_fields_unresolved: int = 0
+    report_visual_field_references_resolved: int = 0
+    report_visual_field_references_unresolved: int = 0
+    report_visual_field_references_field_unresolved: int = 0
+    report_visual_groups_skipped: int = 0
+    report_visuals_skipped_unnamed: int = 0
+    report_visuals_duplicate_name: int = 0
+    report_visual_filters_failed: int = 0
+    report_visual_definitions_lost: int = 0
     relationships_parsed: int = 0
     relationships_skipped: int = 0
     relationships_unresolved: int = 0
-    measure_references_unresolved: int = 0
     directlake_lineage_unresolved: int = 0
     directlake_lineage_withheld: int = 0
     model_internal_lineage_withheld: int = 0
+    # DAX references (calculated columns, calculated tables, measures) that
+    # resolved to / did not resolve to a table or field of the parsed model.
+    # Each distinct (table, field, reference) is counted once, however many
+    # times its dataset is mapped.
+    dax_references_resolved: int = 0
+    dax_references_unresolved: int = 0
+    # Bare `[Column]` references inside a table iterator (SUMX, FILTER, ...):
+    # the column exists but belongs to the iterated table, which cannot be
+    # told without evaluating the DAX, so no edge and no warning.
+    dax_references_unattributed: int = 0
+    _dax_references_seen: Set[Tuple[str, str, str]] = dataclass_field(
+        default_factory=set
+    )
+    # Composite models (extract_composite_model_lineage). Source models are
+    # counted once per (workspace, model) across the run: resolved to an
+    # ingested model with tables, not ingested (absent or without a
+    # definition), or ambiguous (the name matched more than one model).
+    # Remote tables are counted once each: linked to their source table, that
+    # table absent from the source model, or resolved to the remote table's
+    # own URN; mirrored columns absent from the source table are counted per
+    # column.
+    # enrich_from_item_definitions: tables whose lineage was not emitted
+    # because their model's definition failed transiently this run.
+    definition_lineage_withheld: int = 0
+    # Tables and dataflow entities whose lineage was not emitted because a
+    # dataflow they read failed this run (definition fetch, mashup parse or
+    # workspace item listing), so stored edges to it are kept.
+    dataflow_lineage_withheld: int = 0
+    composite_model_sources_resolved: int = 0
+    composite_model_sources_not_ingested: int = 0
+    composite_model_sources_ambiguous: int = 0
+    composite_model_source_tables_not_found: int = 0
+    composite_model_tables_linked: int = 0
+    composite_model_tables_self_resolved: int = 0
+    composite_model_columns_unresolved: int = 0
+    _composite_models_seen: Set[str] = dataclass_field(default_factory=set)
+    _composite_tables_seen: Set[Tuple[str, str]] = dataclass_field(default_factory=set)
     semantic_models_not_processed: int = 0
     refresh_history_fetched: int = 0
     refresh_history_unparseable: int = 0
+    # extract_model_properties: counted once per model at definition time.
+    model_fields_with_properties: int = 0
+    rls_roles_parsed: int = 0
+    tmdl_roles_failed: int = 0
+    rls_filters_unresolved: int = 0
+    dataset_parameters_emitted: int = 0
+    # enrich_from_item_definitions (admin_scan mode): scanned models whose
+    # definition was overlaid, and the table-set differences between the
+    # scan and the definition (the scan wins either way).
+    scan_datasets_enriched: int = 0
+    scan_datasets_not_enriched: int = 0
+    definition_tables_not_in_scan: int = 0
+    scan_tables_not_in_definition: int = 0
+    # Field-level counterpart within a matched table: scan columns / measures
+    # with no TMDL twin (renamed, or dropped from the model) and definition
+    # fields the scan does not expose.
+    scan_fields_not_in_definition: int = 0
+    definition_fields_not_in_scan: int = 0
+    # Datasets whose refresh-history call answered 415: system datasets such
+    # as the workspace usage-metrics model cannot be refreshed.
+    datasets_not_refreshable: int = 0
+    # Failed refreshes emitted with no completed refresh in the fetched
+    # history window to anchor the dataset's last-updated time on.
+    refresh_failed_without_completed_baseline: int = 0
+    refresh_schedule_fetched: int = 0
+    refresh_schedule_not_configured: int = 0
+    refresh_schedule_not_supported: int = 0
+    refresh_schedule_failed: int = 0
+    # Dataflow Gen2 (extract_dataflows). Definition counts are kept apart
+    # from fabric_definitions_* so "every semantic-model definition failed"
+    # still escalates when dataflows alone succeeded.
+    dataflow_definitions_fetched: int = 0
+    dataflows_fetched: int = 0
+    dataflow_entities_parsed: int = 0
+    dataflow_queries_unparseable: int = 0
+    # Distinct (table, dataflow, entity) references, not per emission.
+    dataflow_references_resolved: int = 0
+    dataflow_references_not_ingested: int = 0
 
     def report_dashboards_scanned(self, count: int = 1) -> None:
         self.dashboards_scanned += count
@@ -278,6 +535,25 @@ class PowerBiDashboardSourceReport(StaleEntityRemovalSourceReport, MQueryLineage
 
     def report_charts_dropped(self, view: str) -> None:
         self.filtered_charts.append(view)
+
+    def report_dax_reference(
+        self, key: Tuple[str, str, str], outcome: DaxReferenceOutcome
+    ) -> bool:
+        """Count a DAX reference outcome once per (table, field, reference),
+        however many times its dataset is mapped. True on the first sighting,
+        so the caller warns only once. DAX names are case-insensitive, so
+        the key is case-folded."""
+        key = (key[0].casefold(), key[1].casefold(), key[2].casefold())
+        if key in self._dax_references_seen:
+            return False
+        self._dax_references_seen.add(key)
+        if outcome is DaxReferenceOutcome.RESOLVED:
+            self.dax_references_resolved += 1
+        elif outcome is DaxReferenceOutcome.UNRESOLVED:
+            self.dax_references_unresolved += 1
+        else:
+            self.dax_references_unattributed += 1
+        return True
 
 
 # Lookup of PowerBI datasourceType -> DataPlatformPair; safe to share globally.
@@ -643,6 +919,17 @@ class PowerBiDashboardSourceConfig(
         default=True,
         description="Whether to convert the urns of ingested lineage dataset to lowercase",
     )
+    convert_column_urns_to_lowercase: bool = pydantic.Field(
+        default=False,
+        description=(
+            "Lowercase the column name in upstream column-level lineage schemaField "
+            "URNs. Off by default, so the column casing matches a warehouse that keeps "
+            "its original column names. Turn this on when that warehouse was ingested "
+            "with convert_column_urns_to_lowercase, so the column-level edge resolves "
+            "against its lowercased schema fields. PowerBI's own dataset fields keep "
+            "their original casing."
+        ),
+    )
     # Configuration for stateful ingestion
     stateful_ingestion: Optional[StatefulStaleMetadataRemovalConfig] = pydantic.Field(
         default=None, description="PowerBI Stateful Ingestion Config."
@@ -746,26 +1033,186 @@ class PowerBiDashboardSourceConfig(
         "endorsements, apps, `modified_since` and per-report owners are unavailable "
         "(ownership comes from workspace roles), and the `environment` must be COMMERCIAL.",
     )
+    enrich_from_item_definitions: bool = pydantic.Field(
+        default=False,
+        description="With `metadata_api_mode: admin_scan`, also read each semantic model's "
+        "TMDL definition (and, with `extract_report_field_usage`, each report's "
+        "definition) through the Fabric item APIs and overlay what the Admin Scanner "
+        "API lacks onto the scanned tables: column `sourceColumn` names for column "
+        "lineage, calculated-column and measure DAX references, descriptions, "
+        "relationships, model properties and report field usage. The scan stays the "
+        "source of truth for which tables and columns exist; tables present only in "
+        "the definition are not added and are reported. A definition that cannot be "
+        "fetched is an `Item Definition Not Fetched` warning, never a failure; unless "
+        "the call was refused (401/403), that model's tables also emit no lineage that "
+        "run, so lineage stored by an earlier enriched run is kept. Needs "
+        "the Contributor role on each workspace and the tenant setting 'Service "
+        "principals can use Fabric APIs', like `workspace_apis` mode; cannot be "
+        "combined with `admin_apis_only` or `metadata_api_mode: workspace_apis` "
+        "(which always reads the definitions). Unlocks `extract_model_relationships`, "
+        "`extract_report_field_usage` (and with it `extract_report_visuals`), "
+        "`extract_dax_reference_lineage`, "
+        "`extract_model_properties` and `extract_composite_model_lineage` in "
+        "`admin_scan` mode.",
+    )
     extract_model_relationships: bool = pydantic.Field(
         default=False,
         description="Emit semantic-model relationships as foreign-key constraints on the "
-        "`from` table's schema. Requires `metadata_api_mode: workspace_apis` and "
-        "`extract_dataset_schema`.",
+        "`from` table's schema. Requires `extract_dataset_schema` and either "
+        "`metadata_api_mode: workspace_apis` or `enrich_from_item_definitions`.",
     )
     extract_report_field_usage: bool = pydantic.Field(
         default=False,
         description="Read each report's definition to record which model columns and "
         "measures its visuals use, emitted as `inputFields` on the page charts together "
-        "with visual counts and types. Adds one Fabric getDefinition call per report. "
-        "Requires `metadata_api_mode: workspace_apis`, `extract_reports` and "
-        "`extract_dataset_schema`.",
+        "with visual counts and types. The fields a page-level filter reads join that "
+        "page's `inputFields`, and the fields a report-level filter reads join every "
+        "page's; set `extract_report_filters` to also record the filters themselves. "
+        "When the report definition parses completely and the model is emitted, "
+        "page charts and tiles pinned from the report list only the model "
+        "tables their fields read as inputs, instead of every table of the model "
+        "(a model excluded by `filter_dataset_endorsements` gives its charts no "
+        "table inputs). A table counts as read when a field reference names it, "
+        "even if that field is missing from the fetched schema; a page whose "
+        "references match no table (or a tile pinned from a report where any "
+        "page falls back) keeps the whole emitted model, and a visual in that "
+        "state has no table inputs. "
+        "Adds one Fabric getDefinition call per report. "
+        "Requires `extract_reports`, `extract_dataset_schema` and either "
+        "`metadata_api_mode: workspace_apis` or `enrich_from_item_definitions`.",
+    )
+    extract_report_filters: bool = pydantic.Field(
+        default=False,
+        description="Record each report's report-level and page-level filters as a "
+        "`filters` property (a JSON-encoded list of name, type, target field and "
+        "condition) plus `filterCount` on the report and its page charts, and the "
+        "visual-level filters on visual charts when `extract_report_visuals` is on. A filter's "
+        "condition includes the literal values it compares against (for example the "
+        "selected categories or thresholds), which may be business data, so this is "
+        "a separate opt-in. Turning it off stops updating these properties but keeps "
+        "the ones an earlier run stored on reports; run once with "
+        "`patch_metadata: false` to remove them. Requires `extract_report_field_usage`.",
+    )
+    extract_dax_reference_lineage: bool = pydantic.Field(
+        default=False,
+        description="Derive lineage inside a semantic model from the rest of its DAX: "
+        "a calculated column gets column-level edges from the columns and measures its "
+        "expression reads, and a measure that references another measure gets an edge "
+        "from it. A calculated table's table-level lineage from the tables its DAX "
+        "reads, and a measure's edges from columns of other tables, are emitted "
+        "without this flag. Edges are only emitted to tables and fields that exist in "
+        "the model. "
+        "A DAX reference that does not resolve is counted and reported as a "
+        "`DAX Reference Not Resolved` warning; DAX is only read from TMDL definitions "
+        "(`metadata_api_mode: workspace_apis` or `enrich_from_item_definitions`), "
+        "and without this flag only the "
+        "table-qualified references of measures and the tables read by calculated "
+        "tables are checked. Enabling it makes the connector write `upstreamLineage` "
+        "on tables that previously had none (for example a table whose only lineage "
+        "is a measure reading another measure), replacing upstreams authored in the "
+        "UI for those tables. Requires `extract_column_level_lineage` and either "
+        "`metadata_api_mode: workspace_apis` or `enrich_from_item_definitions`.",
+    )
+    extract_model_properties: bool = pydantic.Field(
+        default=False,
+        description="Emit semantic-model properties read from the TMDL definition. "
+        "On each schema field: `isKey` becomes `isPartOfKey`, an explicit "
+        "`isNullable` becomes `nullable` (an explicit `isNullable: false` equals "
+        "the aspect default), and the remaining field properties (`isHidden`, "
+        "only written when true; `formatString`, `displayFolder`, `dataCategory`, "
+        "`sortByColumn`, `summarizeBy` unless it is the default `none`, and "
+        "`hasKpi` for measures) are serialized as a JSON object in the field's "
+        "`jsonProps`. On each table's `datasetProperties.customProperties`: "
+        "`storageMode` (`Import`, `DirectQuery`, `Dual`, `DirectLake`, `Push`, or `Hybrid` for mixed partition modes), "
+        "`partitionCount`, `incrementalRefresh` with the `refreshPolicy.*` "
+        "settings when the table has a refresh policy, `rlsRoles` (a JSON list of "
+        "`{role, filter}` for the row-level-security roles that filter the table; "
+        "`filter` is the role's DAX exactly as authored and may contain hard-coded "
+        "user names or emails) with `rlsRoleCount`, and `parameter.<name>` for "
+        "each dataset parameter, cut to 1000 characters. A parameter value is "
+        "replaced by `***` when its name contains (as a substring, so over-masking "
+        "is the safe direction) `secret`, `token`, `password`, `pwd`, `pass`, "
+        "`credential`, `key`, `auth`, `connection`, `sas`, `signature`, `cert`, "
+        "`private`, `jwt` or `bearer`, or has `pat` as a whole word (`PAT`, "
+        "`GitHubPAT`, `my_pat`, but not `FilePath`). Role members are never "
+        "ingested. Requires `extract_dataset_schema` and either "
+        "`metadata_api_mode: workspace_apis` or `enrich_from_item_definitions`.",
+    )
+    extract_composite_model_lineage: bool = pydantic.Field(
+        default=False,
+        description="Link the remote tables of a composite model (one that uses "
+        "'DirectQuery to Power BI semantic model') to the tables of the semantic "
+        "model they read: table-level lineage to the source table and, with "
+        "`extract_column_level_lineage`, column-level lineage for each column the "
+        "remote table mirrors. The source model is matched by dataset id when the "
+        "connection carries one, else by workspace and model name, and only against "
+        "the semantic models ingested in this run, so its workspace must be in the "
+        "workspace pattern and readable by the principal. A source that was not "
+        "ingested, or a name that matches more than one ingested model, is reported "
+        "(`Composite Model Source Not Ingested` / `Composite Model Source Ambiguous`) "
+        "and gets no edge. Requires `extract_lineage` and either "
+        "`metadata_api_mode: workspace_apis` or `enrich_from_item_definitions`.",
+    )
+    extract_report_visuals: bool = pydantic.Field(
+        default=False,
+        description="Emit each visual of a report page (except visual groups and "
+        "visuals without a unique name on their page) as its own Chart entity "
+        "(subtype `PowerBI Visual`) under the report, with `inputFields` for exactly "
+        "the model columns and measures that visual reads, the visual's title and "
+        "type, and, with `extract_report_filters`, its visual-level filters as "
+        "`filters` / `filterCount` properties. "
+        "Page charts are unchanged. Requires `extract_report_field_usage`, and so "
+        "either `metadata_api_mode: workspace_apis` or `enrich_from_item_definitions`. Note: with `patch_metadata: true` the "
+        "report's chart list is patched add-only, so a visual removed from the "
+        "report (or all visuals when this flag is turned off again) stays listed on "
+        "the report dashboard even though its chart is soft-deleted; run once with "
+        "`patch_metadata: false` to rewrite the list.",
+    )
+    name_untitled_tiles: bool = pydantic.Field(
+        default=False,
+        description="Name a dashboard tile that has no title `Tile <n>`, after its "
+        "1-based position in the dashboard's tile list, instead of leaving the "
+        "chart's title empty. Reordering a dashboard's tiles can rename its untitled "
+        "tiles; the chart URNs do not change. Works in both metadata API modes.",
+    )
+    extract_report_page_urls: bool = pydantic.Field(
+        default=False,
+        description="Set each report page chart's `chartUrl` to the page's URL in the "
+        "Power BI service (the report URL plus the page name). Works in both "
+        "metadata API modes.",
     )
     extract_refresh_history: bool = pydantic.Field(
         default=False,
-        description="Fetch each dataset's most recent refresh and emit it as an Operation "
-        "aspect on the dataset's tables. Adds one API call per dataset; works in both "
-        "metadata API modes and needs only the Viewer role, but uses the workspace "
-        "API, so it cannot be combined with `admin_apis_only`.",
+        description="Fetch each dataset's recent refreshes and configured refresh "
+        "schedule. The latest completed and the latest failed refresh are emitted as "
+        "Operation aspects on the dataset's tables, and the schedule as "
+        "`refreshSchedule.*` custom properties. Adds two API calls per dataset; works "
+        "in both metadata API modes, but reading the refresh history needs write "
+        "permission on the dataset (for example the Contributor role), and it uses the "
+        "workspace API, so it cannot be combined with `admin_apis_only`.",
+    )
+    extract_dataflows: bool = pydantic.Field(
+        default=False,
+        description="Ingest Dataflow Gen2 items: each dataflow becomes a container in its "
+        "workspace and each of its load-enabled queries a dataset with subtype `Dataflow Entity`, "
+        "with upstream lineage parsed from the query's M expression and downstream "
+        "lineage to the semantic-model tables that read it through "
+        "`PowerPlatform.Dataflows` / `PowerBI.Dataflows`. Dataflow datasets are named "
+        "`dataflows.<dataflow id>.<query name>`: keyed by id like dashboards and charts, "
+        "so they cannot collide with a semantic model of the same name, and "
+        "deliberately unaffected by `include_workspace_name_in_dataset_urn`. Adds one "
+        "Fabric getDefinition call per dataflow. Requires `metadata_api_mode: workspace_apis`.",
+    )
+    extract_fabric_endpoint_lineage: bool = pydantic.Field(
+        default=False,
+        description="Map M sources that read a Fabric SQL analytics endpoint "
+        "(`Sql.Database` over a `*.datawarehouse.fabric.microsoft.com` host, a "
+        "`Value.NativeQuery` over one, or an ODBC connection to one) to the OneLake "
+        "table of the Lakehouse or Warehouse behind it (`fabric-onelake` platform) "
+        "instead of a generic `mssql` table. Unqualified tables in such queries are "
+        "read as `dbo`, and in `workspace_apis` mode a workspace with only warehouses "
+        "costs one warehouse properties call. Works in both metadata API modes. "
+        "DirectLake lineage does not need this flag.",
     )
 
     @classmethod
@@ -867,24 +1314,82 @@ class PowerBiDashboardSourceConfig(
             )
         return self
 
+    @property
+    def item_definitions_available(self) -> bool:
+        """Whether the run reads Fabric item definitions (TMDL / PBIR): always
+        in workspace_apis mode, and in admin_scan mode when opted in."""
+        return (
+            self.metadata_api_mode == PowerBiMetadataApiMode.WORKSPACE_APIS
+            or self.enrich_from_item_definitions
+        )
+
+    @model_validator(mode="after")
+    def validate_enrich_from_item_definitions(self) -> "PowerBiDashboardSourceConfig":
+        if not self.enrich_from_item_definitions:
+            return self
+        if self.metadata_api_mode == PowerBiMetadataApiMode.WORKSPACE_APIS:
+            raise ValueError(
+                "enrich_from_item_definitions only applies to metadata_api_mode: "
+                "admin_scan; metadata_api_mode: workspace_apis always reads the "
+                "item definitions."
+            )
+        if self.admin_apis_only:
+            raise ValueError(
+                "enrich_from_item_definitions reads item definitions through the "
+                "Fabric API, which needs workspace membership, and cannot be "
+                "combined with admin_apis_only: true."
+            )
+        if self.environment == PowerBiEnvironment.GOVERNMENT:
+            raise ValueError(
+                "enrich_from_item_definitions is only supported for the COMMERCIAL "
+                "environment; the Fabric API has no verified GCC endpoint."
+            )
+        return self
+
+    @model_validator(mode="after")
+    def validate_report_filters_flag(self) -> "PowerBiDashboardSourceConfig":
+        if self.extract_report_filters and not self.extract_report_field_usage:
+            raise ValueError(
+                "extract_report_filters requires extract_report_field_usage: true."
+            )
+        return self
+
     @model_validator(mode="after")
     def validate_definition_enrichment_flags(self) -> "PowerBiDashboardSourceConfig":
-        # Both flags are derived from TMDL / report definitions, which only the
-        # workspace_apis mode fetches, and attach to schema fields.
+        # These flags are derived from TMDL / report definitions, which are only
+        # read in workspace_apis mode or with enrich_from_item_definitions, and
+        # attach to schema fields.
         for flag, extra_requirements in (
             ("extract_model_relationships", ("extract_dataset_schema",)),
             (
                 "extract_report_field_usage",
                 ("extract_dataset_schema", "extract_reports"),
             ),
+            ("extract_report_visuals", ("extract_report_field_usage",)),
+            ("extract_dax_reference_lineage", ("extract_column_level_lineage",)),
+            ("extract_model_properties", ("extract_dataset_schema",)),
+            ("extract_composite_model_lineage", ("extract_lineage",)),
         ):
             if not getattr(self, flag):
                 continue
-            if self.metadata_api_mode != PowerBiMetadataApiMode.WORKSPACE_APIS:
-                raise ValueError(f"{flag} requires metadata_api_mode: workspace_apis.")
+            if not self.item_definitions_available:
+                raise ValueError(
+                    f"{flag} requires metadata_api_mode: workspace_apis or "
+                    "enrich_from_item_definitions: true."
+                )
             missing = [name for name in extra_requirements if not getattr(self, name)]
             if missing:
                 raise ValueError(f"{flag} requires these flags enabled: {missing}")
+        # Dataflow Gen2 items are listed and fetched in Phase 1 of
+        # workspace_apis mode only; enrich_from_item_definitions overlays the
+        # scanned semantic models and never lists dataflows.
+        if (
+            self.extract_dataflows
+            and self.metadata_api_mode != PowerBiMetadataApiMode.WORKSPACE_APIS
+        ):
+            raise ValueError(
+                "extract_dataflows requires metadata_api_mode: workspace_apis."
+            )
         return self
 
     @model_validator(mode="after")

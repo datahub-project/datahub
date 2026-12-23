@@ -24,12 +24,12 @@ import org.springframework.core.io.Resource;
 import org.springframework.core.io.support.PathMatchingResourcePatternResolver;
 
 /**
- * Synonyms from the files the analyzers already load. Template lists look the query and each of its
- * tokens up as typed, lower case, as they always have, and take no explicit {@code a => x, y}
- * rules: as whole-term synonyms they scored {@code cac} as an exact name match for {@code
- * customer}. The matched-field scan reads the query by its words, as the analyzers do, and takes
- * their outputs, as the analyzers emit them, but not one word of a multi-word term on the same
- * rule.
+ * Synonyms from the files the analyzers load, plus a template's own synonym lines, which only the
+ * clauses the service writes read. Template lists look the query and each of its tokens up as
+ * typed, lower case, as they always have, and take no explicit {@code a => x, y} rules: as
+ * whole-term synonyms they scored {@code cac} as an exact name match for {@code customer}. The
+ * matched-field scan reads the query by its words, as the analyzers do, and takes their outputs, as
+ * the analyzers emit them, but not one word of a multi-word term on the same rule.
  */
 @Slf4j
 public final class SearchTemplateSynonyms {
@@ -142,6 +142,33 @@ public final class SearchTemplateSynonyms {
 
   private SearchTemplateSynonyms() {}
 
+  /**
+   * A template's synonym lines, read as the template view reads the files: lower case, each term
+   * trimmed. A term is on at most one line, which the write and load checks hold. They add to the
+   * files' synonyms in {@link #expansions} and {@link #wholeQuery}; the analyzers never read them.
+   */
+  public record Groups(@Nonnull Map<String, List<String>> members) {
+    public static final Groups NONE = new Groups(Map.of());
+
+    @Nonnull
+    static Groups of(@Nonnull List<String> lines) {
+      return lines.isEmpty() ? NONE : new Groups(lastLines(lines));
+    }
+
+    /** The distinct comma-separated terms of a line, lower case, as {@link #of} keys them. */
+    @Nonnull
+    static List<String> terms(@Nonnull String line) {
+      return SearchTemplateSynonyms.terms(line.toLowerCase(Locale.ROOT)).stream()
+          .distinct()
+          .toList();
+    }
+
+    @Nonnull
+    private List<String> membersOf(@Nonnull String term) {
+      return members.getOrDefault(term, List.of());
+    }
+  }
+
   /** The query builder installs the catalog when it is constructed. */
   public static void installFromClasspath() {
     installed = load();
@@ -164,14 +191,22 @@ public final class SearchTemplateSynonyms {
   /** Other members of the equivalence class for the query and for each of its tokens. */
   @Nonnull
   public static List<String> expansions(@Nonnull String query) {
+    return expansions(query, Groups.NONE);
+  }
+
+  /** {@link #expansions(String)}, with a template's synonym lines added to the files'. */
+  @Nonnull
+  public static List<String> expansions(@Nonnull String query, @Nonnull Groups groups) {
     String text = query.toLowerCase(Locale.ROOT).trim();
     if (text.isEmpty()) {
       return List.of();
     }
     Map<String, List<String>> templates = current().templates();
     Set<String> found = new LinkedHashSet<>(templates.getOrDefault(text, List.of()));
+    found.addAll(groups.membersOf(text));
     for (String token : text.split("\\s+")) {
       found.addAll(templates.getOrDefault(token, List.of()));
+      found.addAll(groups.membersOf(token));
     }
     found.remove(text);
     return List.copyOf(found);
@@ -186,8 +221,21 @@ public final class SearchTemplateSynonyms {
    */
   @Nonnull
   public static List<String> wholeQuery(@Nonnull String query) {
+    return wholeQuery(query, Groups.NONE);
+  }
+
+  /** {@link #wholeQuery(String)}, with a template's synonym lines added to the files'. */
+  @Nonnull
+  public static List<String> wholeQuery(@Nonnull String query, @Nonnull Groups groups) {
     String text = query.toLowerCase(Locale.ROOT).replaceAll("(?U)\\s+", " ").trim();
-    return current().templates().getOrDefault(text, List.of());
+    List<String> files = current().templates().getOrDefault(text, List.of());
+    List<String> template = groups.membersOf(text);
+    if (template.isEmpty()) {
+      return files;
+    }
+    Set<String> found = new LinkedHashSet<>(files);
+    found.addAll(template);
+    return List.copyOf(found);
   }
 
   /**

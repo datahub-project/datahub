@@ -355,6 +355,16 @@ class AzureAnalysisServicesConfig(
         # has no such filter, so every platform the engine resolves is emitted.
         return True
 
+    @property
+    def extract_dataflows(self) -> bool:
+        # Power BI dataflows are never ingested by this connector.
+        return False
+
+    @property
+    def extract_fabric_endpoint_lineage(self) -> bool:
+        # No Fabric item listing to resolve endpoints against.
+        return False
+
     @model_validator(mode="after")
     def _validate_external_query_flags(self) -> "AzureAnalysisServicesConfig":
         validate_external_query_requires_flags(

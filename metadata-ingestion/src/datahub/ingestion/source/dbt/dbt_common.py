@@ -67,7 +67,7 @@ from datahub.ingestion.api.decorators import (
 )
 from datahub.ingestion.api.incremental_lineage_helper import (
     IncrementalLineageConfigMixin,
-    convert_upstream_lineage_to_patch,
+    upstream_lineage_patch_builder,
 )
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -181,6 +181,7 @@ from datahub.metadata.urns import DashboardUrn, DatasetUrn, QueryUrn, TagUrn
 from datahub.specific.dataset import DatasetPatchBuilder
 from datahub.sql_parsing._models import _TableName
 from datahub.sql_parsing.schema_resolver import SchemaInfo, SchemaResolver
+from datahub.sql_parsing.schema_resolver_provider import make_schema_resolver
 from datahub.sql_parsing.sqlglot_lineage import (
     SqlParsingDebugInfo,
     SqlParsingResult,
@@ -3125,7 +3126,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         )
 
         # dbt converts lineage to incremental patches internally (see dbt_common.py
-        # around the convert_upstream_lineage_to_patch call). Applying the generic
+        # around the upstream_lineage_patch_builder call). Applying the generic
         # AutoIncrementalLineageProcessor on top of that causes double-processing.
         return [AutoIncrementalLineageProcessor]
 
@@ -4363,10 +4364,13 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             resolver_class = SchemaResolver
         else:
             resolver_class = _TwoTierSchemaResolver
-        schema_resolver = resolver_class(
+        schema_resolver = make_schema_resolver(
             platform=self.config.target_platform,
             platform_instance=self.config.target_platform_instance,
             env=self.config.env,
+            graph=graph,
+            attach_graph=False,
+            resolver_cls=resolver_class,
         )
 
         target_platform_urn_to_dbt_name: Dict[str, str] = {}
@@ -5147,14 +5151,8 @@ class DBTSourceBase(StatefulIngestionSourceBase):
                         dbt_platform_urn, primary=not self.config.dbt_is_primary_sibling
                     )
 
-                    yield from auto_workunit(
-                        MetadataWorkUnit(
-                            id=MetadataWorkUnit.generate_workunit_id(mcp),
-                            mcp_raw=mcp,
-                            is_primary_source=False,  # Not authoritative over warehouse metadata
-                        )
-                        for mcp in target_patch.build()
-                    )
+                    # Not authoritative over warehouse metadata.
+                    yield from target_patch.as_workunits(is_primary_source=False)
 
                 # Deliberately NOT gated by _should_create_sibling_relationships:
                 # lineage emission below also auto-creates target entities, so
@@ -5183,13 +5181,11 @@ class DBTSourceBase(StatefulIngestionSourceBase):
 
                     if self.config.incremental_lineage:
                         # We only generate incremental lineage for non-dbt nodes.
-                        wu = convert_upstream_lineage_to_patch(
+                        yield from upstream_lineage_patch_builder(
                             urn=node_datahub_urn,
                             aspect=upstreams_lineage_class,
                             system_metadata=None,
-                        )
-                        wu.is_primary_source = False
-                        yield wu
+                        ).as_workunits(is_primary_source=False)
                     else:
                         yield MetadataChangeProposalWrapper(
                             entityUrn=node_datahub_urn,
@@ -5513,12 +5509,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         self.report.num_target_display_names_set += 1
         patch = DatasetPatchBuilder(node_datahub_urn)
         patch.set_display_name(node.name)
-        for mcp in patch.build():
-            yield MetadataWorkUnit(
-                id=MetadataWorkUnit.generate_workunit_id(mcp),
-                mcp_raw=mcp,
-                is_primary_source=False,
-            )
+        yield from patch.as_workunits(is_primary_source=False)
 
     def _resolve_container_browse_path_entries(
         self,

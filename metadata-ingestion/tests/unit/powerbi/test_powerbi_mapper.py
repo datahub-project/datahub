@@ -18,7 +18,10 @@ from datahub.ingestion.source.powerbi.config import (
     PowerBiDashboardSourceConfig,
     PowerBiDashboardSourceReport,
 )
-from datahub.ingestion.source.powerbi.powerbi import PowerBiDashboardSource
+from datahub.ingestion.source.powerbi.powerbi import (
+    FILTER_PROPERTY_KEYS,
+    PowerBiDashboardSource,
+)
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     App,
     AppDashboard,
@@ -27,6 +30,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     MeasureProfile,
     Page,
     PowerBIDataset,
+    ReportFilter,
     ReportType,
     Tile,
     Workspace,
@@ -47,6 +51,7 @@ from datahub.metadata.schema_classes import (
     UpstreamLineageClass,
     ViewPropertiesClass,
 )
+from datahub.specific.dashboard import DashboardPatchBuilder
 from tests.unit.powerbi.conftest import (
     POWERBI_BASE_CONFIG,
     MsalStub,
@@ -455,6 +460,147 @@ def test_dashboard_info_is_patched_only_when_enabled(patch_metadata: bool) -> No
     )
     assert (patched.metadata.changeType == "PATCH") is patch_metadata
     assert source._get_dashboard_patch_work_unit(other_wu) is other_wu
+
+
+def test_dashboard_patch_removes_filter_keys_this_run_does_not_emit() -> None:
+    """The patch only adds custom properties, so with report field usage on,
+    filter keys absent from this run are removed rather than left stale."""
+    workspace = make_workspace()
+    source = _source(
+        powerbi_config(
+            metadata_api_mode="workspace_apis", extract_report_field_usage=True
+        ),
+        workspace,
+    )
+    info_wu = MetadataChangeProposalWrapper(
+        entityUrn="urn:li:dashboard:(powerbi,reports.r-1)",
+        aspect=DashboardInfoClass(
+            title="Report",
+            description="",
+            charts=[],
+            lastModified=ChangeAuditStampsClass(),
+            customProperties={"filters": "[]", "filterCount": "1"},
+        ),
+    ).as_workunit()
+
+    with mock.patch.object(
+        DashboardPatchBuilder,
+        "remove_custom_property",
+        autospec=True,
+        side_effect=DashboardPatchBuilder.remove_custom_property,
+    ) as remove:
+        patched = source._get_dashboard_patch_work_unit(
+            info_wu, report_filter_keys="replace"
+        )
+        assert patched is not None
+        assert isinstance(patched.metadata, MetadataChangeProposalClass)
+        assert patched.metadata.changeType == "PATCH"
+        # The keys this run sets are added; only the one it does not set is removed.
+        assert [c.args[1] for c in remove.call_args_list] == ["filtersTruncated"]
+
+        # A tile dashboard never gets filter properties from this connector,
+        # so its patch must not remove a value someone else set under them.
+        remove.reset_mock()
+        patched = source._get_dashboard_patch_work_unit(info_wu)
+        assert patched is not None
+        assert isinstance(patched.metadata, MetadataChangeProposalClass)
+        assert patched.metadata.changeType == "PATCH"
+        assert remove.call_args_list == []
+
+
+@pytest.mark.parametrize(
+    "extract_report_filters, filters_read, replaces_filter_keys",
+    [
+        pytest.param(True, True, True, id="definition_read"),
+        # A refused, failed, skipped or partial read must neither erase nor
+        # overwrite the filters stored by an earlier run.
+        pytest.param(True, False, False, id="definition_not_fully_read"),
+        # Without the flag the patch emits what it did before the flag
+        # existed: no filter keys at all.
+        pytest.param(False, False, False, id="filters_off"),
+    ],
+)
+def test_report_patch_touches_filter_keys_only_when_this_run_owns_them(
+    extract_report_filters: bool, filters_read: bool, replaces_filter_keys: bool
+) -> None:
+    workspace = make_workspace()
+    source = _source(
+        powerbi_config(
+            metadata_api_mode="workspace_apis",
+            extract_report_field_usage=extract_report_filters,
+            extract_report_filters=extract_report_filters,
+        ),
+        workspace,
+    )
+    report = make_report(_dataset())
+    report.filters_read = filters_read
+    if extract_report_filters:
+        # What a partial read still parsed.
+        report.filters = [
+            ReportFilter(
+                scope="report",
+                name="f_status",
+                filter_type="Categorical",
+                target=None,
+                fields=[],
+                condition=None,
+            )
+        ]
+    workspace.reports = {report.id: report}
+
+    [patch] = [
+        wu.metadata
+        for wu in source.get_workspace_workunit(workspace)
+        if isinstance(wu.metadata, MetadataChangeProposalClass)
+        and wu.metadata.aspectName == "dashboardInfo"
+    ]
+    assert patch.aspect is not None
+    filter_paths = {f"/customProperties/{key}" for key in FILTER_PROPERTY_KEYS}
+    touched = {
+        (op["op"], op["path"])
+        for op in json.loads(patch.aspect.value)
+        if op["path"] in filter_paths
+    }
+    if not replaces_filter_keys:
+        assert touched == set()
+    else:
+        assert touched == {
+            ("add", "/customProperties/filters"),
+            ("add", "/customProperties/filterCount"),
+            ("remove", "/customProperties/filtersTruncated"),
+        }
+
+
+def test_full_upsert_writes_the_filters_a_partial_read_parsed() -> None:
+    """Without patch_metadata the aspect is replaced, so leaving the filters
+    out would delete them; the partial read is the best this run has."""
+    workspace = make_workspace()
+    source = _source(
+        powerbi_config(
+            metadata_api_mode="workspace_apis",
+            extract_report_field_usage=True,
+            extract_report_filters=True,
+            patch_metadata=False,
+        ),
+        workspace,
+    )
+    report = make_report(_dataset())
+    report.filters = [
+        ReportFilter(
+            scope="report",
+            name="f_status",
+            filter_type="Categorical",
+            target=None,
+            fields=[],
+            condition=None,
+        )
+    ]
+    workspace.reports = {report.id: report}
+
+    [info] = _wu_aspects(
+        list(source.get_workspace_workunit(workspace)), DashboardInfoClass
+    )
+    assert info.customProperties["filterCount"] == "1"
 
 
 def test_unknown_dataset_type_mapping_platform_is_rejected() -> None:
@@ -914,7 +1060,11 @@ def test_workspace_work_units_cover_container_dashboards_and_reports() -> None:
     workspace.dashboards = {"d-1": make_dashboard()}
     workspace.reports = {"r-1": make_report(dataset)}
 
-    wus = list(source.get_workspace_workunit(workspace))
+    # The container is a Phase 1 workunit, emitted even when Phase 2 fails.
+    wus = [
+        *source.get_phase1_workspace_workunits(workspace),
+        *source.get_workspace_workunit(workspace),
+    ]
 
     urns = {wu.get_urn() for wu in wus}
     assert source.mapper.make_container_urn_for_workspace(workspace) in urns
