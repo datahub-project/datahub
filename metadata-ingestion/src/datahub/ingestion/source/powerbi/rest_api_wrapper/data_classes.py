@@ -810,6 +810,17 @@ def set_analysis_services_models_from_scan(
     dataset.analysis_services_only = bool(models_by_usage) and all(models_by_usage)
 
 
+def scan_lists_datasources(
+    dataset_raw: Dict[str, Any], datasource_instances: Dict[str, Dict[str, Any]]
+) -> bool:
+    """Whether the scan names at least one datasource of this dataset that it
+    also describes, so it already says which sources the dataset reads."""
+    return any(
+        usage.get("datasourceInstanceId") in datasource_instances
+        for usage in dataset_raw.get("datasourceUsages") or []
+    )
+
+
 @dataclass
 class Report:
     id: str

@@ -298,6 +298,38 @@ def test_datasources_api_is_only_called_for_datasets_without_tables() -> None:
 
 
 @pytest.mark.parametrize(
+    "usage_id, calls",
+    [
+        pytest.param("sql", 0, id="scan-names-another-datasource"),
+        pytest.param("not-in-scan", 1, id="scan-cannot-describe-it"),
+    ],
+)
+def test_datasources_api_is_skipped_when_the_scan_names_other_datasources(
+    usage_id: str, calls: int
+) -> None:
+    # A dataset without tables is not always a live connection: with the
+    # tenant's detailed-metadata setting off, none has tables. The default
+    # mapping includes AnalysisServices, so this is what keeps the request to
+    # datasets the scan says nothing about.
+    sql = {
+        "datasourceType": "Sql",
+        "datasourceId": "sql",
+        "connectionDetails": {"server": "host", "database": "db"},
+    }
+    fallback = MagicMock(return_value=[])
+    api = _scan_models(
+        {"tables": [], "datasourceUsages": [{"datasourceInstanceId": usage_id}]},
+        [sql],
+        fallback,
+        dataset_count=3,
+    )
+    assert fallback.call_count == 3 * calls
+    for dataset in api.dataset_registry.values():
+        assert dataset.analysis_services_models == []
+        assert not dataset.analysis_services_models_unknown
+
+
+@pytest.mark.parametrize(
     "config",
     [
         {"extract_lineage": False, "extract_column_level_lineage": False},

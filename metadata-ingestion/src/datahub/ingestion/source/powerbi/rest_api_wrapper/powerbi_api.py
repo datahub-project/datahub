@@ -63,6 +63,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     new_powerbi_dashboards,
     new_powerbi_dataset,
     new_powerbi_reports,
+    scan_lists_datasources,
     set_analysis_services_models_from_scan,
     urn_safe_name,
 )
@@ -1077,8 +1078,14 @@ class PowerBiAPI:
             set_analysis_services_models_from_scan(
                 dataset_instance, dataset_dict, datasource_instances or {}
             )
-            if not dataset_instance.analysis_services_models and not dataset_dict.get(
-                Constant.TABLES
+            # When the scan names the dataset's datasources and none is a model,
+            # it reads no model. Datasets also lack tables when the tenant's
+            # detailed-metadata setting is off, and the default mapping includes
+            # AnalysisServices, so without this check every one would be asked.
+            if (
+                not dataset_instance.analysis_services_models
+                and not dataset_dict.get(Constant.TABLES)
+                and not scan_lists_datasources(dataset_dict, datasource_instances or {})
             ):
                 self._fetch_analysis_services_models(dataset_instance)
 
