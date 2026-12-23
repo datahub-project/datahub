@@ -34,6 +34,10 @@ class IncompleteCatalogListing(Exception):
 # OneLake Delta Table APIs base URL
 ONELAKE_TABLE_API_BASE_URL = "https://onelake.table.fabric.microsoft.com"
 
+# A schema shortcut's target can be unreadable (403) or deleted (404) while the
+# rest of the lakehouse is fine.
+_SCHEMA_SKIP_STATUS_CODES = frozenset({403, 404})
+
 # The HTTP errors this module logs carry their status and operation, not the
 # response body: an error body can echo request details. BaseFabricClient.get
 # still logs the body on the same path (a shared fix is pending), so the probe
@@ -416,12 +420,47 @@ class OneLakeClient(BaseFabricClient):
             )
             raise
 
+    def _list_tables_of_schemas_enabled_lakehouse(
+        self,
+        workspace_id: str,
+        lakehouse_id: str,
+        *,
+        on_schema_refused: Optional[Callable[[str, int], None]],
+    ) -> Iterator[FabricTable]:
+        # Aborting on one refused schema would drop every readable schema after it.
+        for schema_name in self._list_schemas_via_onelake_api(
+            workspace_id, lakehouse_id
+        ):
+            try:
+                # Materialised so a refusal raises before any table is yielded.
+                tables = list(
+                    self._list_tables_per_schema_via_onelake_api(
+                        workspace_id, lakehouse_id, schema_name
+                    )
+                )
+            except requests.exceptions.HTTPError as e:
+                # Auth, throttling and server errors are not confined to this schema.
+                if (
+                    e.response is None
+                    or e.response.status_code not in _SCHEMA_SKIP_STATUS_CODES
+                    or on_schema_refused is None
+                ):
+                    raise
+                logger.warning(
+                    f"Skipping schema {schema_name} of lakehouse {lakehouse_id}: "
+                    f"table listing failed (HTTP {e.response.status_code})"
+                )
+                on_schema_refused(schema_name, e.response.status_code)
+                continue
+            yield from tables
+
     def list_lakehouse_tables(
         self,
         workspace_id: str,
         lakehouse_id: str,
         *,
         on_degraded: Optional[Callable[[str], None]] = None,
+        on_schema_refused: Optional[Callable[[str, int], None]] = None,
     ) -> Iterator[FabricTable]:
         """List all tables in a lakehouse.
 
@@ -438,6 +477,9 @@ class OneLakeClient(BaseFabricClient):
             lakehouse_id: Lakehouse GUID
             on_degraded: Told when a refused listing is returned as empty, so
                 a caller that must not mistake that for "no tables" can say so.
+            on_schema_refused: Told the name and HTTP status of each schema whose
+                table listing failed with 403 or 404 and was skipped. Without it,
+                such a failure raises.
 
         Yields:
             FabricTable objects
@@ -451,14 +493,12 @@ class OneLakeClient(BaseFabricClient):
             logger.info(
                 f"Lakehouse {lakehouse_id} has schemas enabled, using OneLake Delta Table APIs"
             )
-            # List schemas, then tables per schema
             try:
-                for schema_name in self._list_schemas_via_onelake_api(
-                    workspace_id, lakehouse_id
-                ):
-                    yield from self._list_tables_per_schema_via_onelake_api(
-                        workspace_id, lakehouse_id, schema_name
-                    )
+                yield from self._list_tables_of_schemas_enabled_lakehouse(
+                    workspace_id,
+                    lakehouse_id,
+                    on_schema_refused=on_schema_refused,
+                )
             except requests.exceptions.HTTPError as e:
                 # 401/403 is not an empty lakehouse. During ingestion,
                 # returning nothing would soft-delete every table previously
@@ -554,12 +594,11 @@ class OneLakeClient(BaseFabricClient):
                     self._schemas_enabled[(workspace_id, lakehouse_id)] = True
                     # Fallback to schema-based approach
                     try:
-                        for schema_name in self._list_schemas_via_onelake_api(
-                            workspace_id, lakehouse_id
-                        ):
-                            yield from self._list_tables_per_schema_via_onelake_api(
-                                workspace_id, lakehouse_id, schema_name
-                            )
+                        yield from self._list_tables_of_schemas_enabled_lakehouse(
+                            workspace_id,
+                            lakehouse_id,
+                            on_schema_refused=on_schema_refused,
+                        )
                     except Exception as fallback_error:
                         logger.error(
                             f"Failed to list tables using fallback method for lakehouse {lakehouse_id}: {fallback_error}"
