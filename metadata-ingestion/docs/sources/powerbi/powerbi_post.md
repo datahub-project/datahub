@@ -12,6 +12,10 @@ A dataset's label is applied to each of its tables, and to the dataset container
 
 Endorsements and a sensitivity tag are written as one set of tags, so enabling both does not drop either.
 
+Sensitivity labels need the Admin Scanner API, so `extract_sensitivity_label.enabled` cannot be combined with `metadata_api_mode: workspace_apis`; the config is rejected. Like `extract_endorsements_to_tags`, the labels are written as the entity's whole set of tags or glossary terms, which replaces tags or terms added in the DataHub UI on those entities.
+
+A label that cannot be resolved, for example because the Graph permission is missing, is skipped and reported as a warning in the ingestion report; `sensitivity_labels_resolved` and `sensitivity_labels_failed` count the distinct label ids looked up.
+
 #### User and Ownership Handling
 
 PowerBI Source supports two modes for handling user ownership:
@@ -486,7 +490,7 @@ Personal workspaces are named after their owner. Unless `workspace_type_filter` 
 
 ### Limitations
 
-- Some metadata and lineage fields are only available through admin APIs or specific tenant settings. In `workspace_apis` mode endorsements, apps, `modified_since` and per-item owners are not available, and the service principal needs the `Contributor` role rather than read-only access.
+- Some metadata and lineage fields are only available through admin APIs or specific tenant settings. In `workspace_apis` mode endorsements, sensitivity labels, apps, `modified_since` and per-item owners are not available, and the service principal needs the `Contributor` role rather than read-only access.
 - Lineage quality depends on available model metadata and supported query/source patterns.
 - Large tenants with many workspaces can require longer extraction windows.
 

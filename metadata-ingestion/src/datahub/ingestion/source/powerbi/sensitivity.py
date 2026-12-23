@@ -1,8 +1,6 @@
-"""Resolve a Power BI sensitivity label id into a DataHub tag or glossary term."""
-
 import logging
 from dataclasses import dataclass
-from typing import Callable, Dict, List, Literal, Optional
+from typing import TYPE_CHECKING, Callable, Dict, List, Literal, Optional
 
 import requests
 from pydantic import Field
@@ -21,6 +19,10 @@ from datahub.sdk.entity import Entity
 from datahub.sdk.glossary_term import GlossaryTerm
 from datahub.sdk.tag import Tag
 
+if TYPE_CHECKING:
+    # config.py imports this module for the config mixin.
+    from datahub.ingestion.source.powerbi.config import PowerBiDashboardSourceReport
+
 logger = logging.getLogger(__name__)
 
 SensitivityLabelOutput = Literal["tag", "glossary_term"]
@@ -31,8 +33,11 @@ SENSITIVITY_LABEL_CAPABILITY = (
     "workspace scan) is resolved to a name and description with Microsoft Graph. "
     "`extract_sensitivity_label.output` chooses a tag or a glossary term, and a "
     "glossary term's description is the label description. A dataset label is "
-    "applied to each of its tables."
+    "applied to each of its tables. Needs the Admin Scanner API, so not "
+    "available with `metadata_api_mode: workspace_apis`."
 )
+
+_LABEL_SKIPPED = "The label is not ingested on the items that carry it."
 
 
 class PowerBiSensitivityLabelConfig(ConfigModel):
@@ -45,7 +50,10 @@ class PowerBiSensitivityLabelConfig(ConfigModel):
             "the workspace scan and resolve its name and description from "
             "Microsoft Graph. The app registration must be able to acquire a "
             "token for Microsoft Graph with application permission "
-            "SensitivityLabels.Read.All."
+            "SensitivityLabels.Read.All. Needs the Admin Scanner API: not "
+            "available with `metadata_api_mode: workspace_apis`. The labels "
+            "are written as full GlobalTags or GlossaryTerms aspects, which "
+            "replace tags or terms added in the UI on those entities."
         ),
     )
     output: SensitivityLabelOutput = Field(
@@ -96,10 +104,12 @@ class SensitivityLabelResolver:
         session: requests.Session,
         authorization_header: Callable[[], Dict[str, str]],
         labels_url: str,
+        report: "PowerBiDashboardSourceReport",
     ):
         self._session = session
         self._authorization_header = authorization_header
         self._labels_url = labels_url
+        self._report = report
         self._cache: dict[str, Optional[SensitivityLabel]] = {}
 
     def resolve(self, label_id: str) -> Optional[SensitivityLabel]:
@@ -107,6 +117,10 @@ class SensitivityLabelResolver:
             return self._cache[label_id]
         label = self._fetch(label_id)
         self._cache[label_id] = label
+        if label is None:
+            self._report.sensitivity_labels_failed += 1
+        else:
+            self._report.sensitivity_labels_resolved += 1
         return label
 
     def _fetch(self, label_id: str) -> Optional[SensitivityLabel]:
@@ -119,19 +133,37 @@ class SensitivityLabelResolver:
             response.raise_for_status()
             payload = response.json()
         except Exception as e:
-            logger.warning(f"Failed to resolve sensitivity label {label_id}: {e}")
+            # Includes a failed Graph token, raised by the authorization header.
+            self._report.warning(
+                title="Sensitivity Label Lookup Failed",
+                message=(
+                    "Could not read a sensitivity label from Microsoft Graph. "
+                    "Check that the app registration has the Graph application "
+                    "permission SensitivityLabels.Read.All. " + _LABEL_SKIPPED
+                ),
+                context=f"label_id={label_id}",
+                exc=e,
+            )
             return None
 
         values = payload.get("value") if isinstance(payload, dict) else None
         if not isinstance(values, list) or not values:
-            logger.warning(f"Sensitivity label {label_id} was not returned by Graph")
+            self._report.warning(
+                title="Sensitivity Label Not Found",
+                message="Microsoft Graph returned no label for this id. "
+                + _LABEL_SKIPPED,
+                context=f"label_id={label_id}",
+            )
             return None
         entry = values[0]
-        if not isinstance(entry, dict):
-            return None
-        name = entry.get("name")
+        name = entry.get("name") if isinstance(entry, dict) else None
         if not isinstance(name, str) or not name:
-            logger.warning(f"Sensitivity label {label_id} has no name")
+            self._report.warning(
+                title="Sensitivity Label Has No Name",
+                message="Microsoft Graph returned the label without a name. "
+                + _LABEL_SKIPPED,
+                context=f"label_id={label_id}",
+            )
             return None
         description = entry.get("description")
         if not isinstance(description, str):

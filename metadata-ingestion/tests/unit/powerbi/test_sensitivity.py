@@ -1,11 +1,14 @@
 """Sensitivity label parsing, Graph resolution, and tag or glossary emission."""
 
+from typing import Any, Dict, List
+from unittest import mock
 from unittest.mock import MagicMock
 
 import pytest
 import requests
 from pydantic import ValidationError
 
+from datahub.configuration.common import ConfigurationError
 from datahub.ingestion.source.powerbi.config import (
     PowerBiDashboardSourceConfig,
     PowerBiDashboardSourceReport,
@@ -38,6 +41,7 @@ from datahub.metadata.schema_classes import (
     TagPropertiesClass,
 )
 from datahub.sdk.glossary_term import GlossaryTerm
+from tests.unit.powerbi.conftest import MsalStub, make_api, make_resolver
 
 
 def _json_response(payload: dict) -> MagicMock:
@@ -156,6 +160,7 @@ def test_resolver_requests_graph_filter_and_caches() -> None:
         session=session,
         authorization_header=header,
         labels_url="https://graph.example/labels",
+        report=PowerBiDashboardSourceReport(),
     )
 
     first = resolver.resolve("label-guid")
@@ -181,6 +186,7 @@ def test_resolver_caches_a_failed_lookup() -> None:
         session=session,
         authorization_header=lambda: {"Authorization": "Bearer token"},
         labels_url="https://graph.example/labels",
+        report=PowerBiDashboardSourceReport(),
     )
 
     assert resolver.resolve("label-guid") is None
@@ -325,3 +331,138 @@ def test_config_rejects_unknown_output() -> None:
                 "extract_sensitivity_label": {"output": "property"},
             }
         )
+
+
+GRAPH_SCOPE = "https://graph.microsoft.com/.default"
+
+
+def _graph_failing_msal(graph_response: Any) -> MagicMock:
+    """MSAL that grants the Power BI token but answers Graph with
+    ``graph_response`` (a dict, or an exception to raise). ``.scopes`` records
+    every scope asked for."""
+    scopes: List[str] = []
+
+    def acquire_token_for_client(*, scopes: List[str]) -> Dict[str, Any]:
+        client.scopes.extend(scopes)
+        if GRAPH_SCOPE not in scopes:
+            return {"access_token": "powerbi", "expires_in": 3600}
+        if isinstance(graph_response, Exception):
+            raise graph_response
+        return graph_response
+
+    client = MagicMock()
+    client.scopes = scopes
+    client.acquire_token_for_client.side_effect = acquire_token_for_client
+    return client
+
+
+def test_graph_token_is_reused_until_it_expires(msal_stub: MsalStub) -> None:
+    resolver = make_resolver()
+
+    first = resolver.get_graph_access_token()
+    assert resolver.get_graph_access_token() == first
+    assert msal_stub.calls == 2  # the Power BI token, then one Graph token
+
+    # A lifetime inside the safety gap leaves the token expired at once, so
+    # each call acquires a new one.
+    msal_stub.expires_in = 0
+    resolver._graph_access_token = None
+    expiring = resolver.get_graph_access_token()
+    refreshed = resolver.get_graph_access_token()
+
+    assert msal_stub.calls == 4
+    assert refreshed != expiring
+    assert resolver.get_graph_authorization_header()["Authorization"].startswith(
+        "Bearer token-"
+    )
+
+
+@pytest.mark.parametrize(
+    "graph_response, error",
+    [
+        pytest.param(
+            {"error": "invalid_client"}, ConfigurationError, id="no_access_token"
+        ),
+        pytest.param(OSError("network down"), OSError, id="msal_raises"),
+    ],
+)
+def test_failed_graph_token_raises_and_is_not_requested_again(
+    graph_response: Any, error: type
+) -> None:
+    client = _graph_failing_msal(graph_response)
+    with mock.patch("msal.ConfidentialClientApplication", return_value=client):
+        resolver = make_resolver()
+
+        with pytest.raises(error):
+            resolver.get_graph_access_token()
+        with pytest.raises(error):
+            resolver.get_graph_access_token()
+
+    assert client.scopes.count(GRAPH_SCOPE) == 1
+    # The Graph failure leaves the Power BI token alone.
+    assert resolver.get_access_token() == "Bearer powerbi"
+
+
+def test_graph_token_failure_is_a_structured_report_warning() -> None:
+    client = _graph_failing_msal({"error": "unauthorized_client"})
+    with mock.patch("msal.ConfidentialClientApplication", return_value=client):
+        api = make_api(extract_sensitivity_label={"enabled": True})
+        resolver = api.make_sensitivity_resolver()
+
+        assert resolver.resolve("label-a") is None
+        assert resolver.resolve("label-b") is None
+        assert resolver.resolve("label-a") is None
+
+    report = api.reporter
+    assert [w.title for w in report.warnings] == ["Sensitivity Label Lookup Failed"]
+    assert report.sensitivity_labels_failed == 2
+    assert report.sensitivity_labels_resolved == 0
+
+
+@pytest.mark.parametrize(
+    "payload, title",
+    [
+        pytest.param({"value": []}, "Sensitivity Label Not Found", id="missing"),
+        pytest.param(
+            {"value": [{"id": "label-guid"}]},
+            "Sensitivity Label Has No Name",
+            id="no_name",
+        ),
+    ],
+)
+def test_unusable_graph_answer_is_a_report_warning(
+    payload: Dict[str, Any], title: str
+) -> None:
+    session = MagicMock()
+    session.get.return_value = _json_response(payload)
+    report = PowerBiDashboardSourceReport()
+    resolver = SensitivityLabelResolver(
+        session=session,
+        authorization_header=lambda: {"Authorization": "Bearer token"},
+        labels_url="https://graph.example/labels",
+        report=report,
+    )
+
+    assert resolver.resolve("label-guid") is None
+    assert [w.title for w in report.warnings] == [title]
+    assert report.sensitivity_labels_failed == 1
+
+
+def test_resolved_label_is_counted_once() -> None:
+    session = MagicMock()
+    session.get.return_value = _json_response(
+        {"value": [{"id": "label-guid", "name": "Confidential"}]}
+    )
+    report = PowerBiDashboardSourceReport()
+    resolver = SensitivityLabelResolver(
+        session=session,
+        authorization_header=lambda: {"Authorization": "Bearer token"},
+        labels_url="https://graph.example/labels",
+        report=report,
+    )
+
+    resolver.resolve("label-guid")
+    resolver.resolve("label-guid")
+
+    assert report.sensitivity_labels_resolved == 1
+    assert not report.warnings

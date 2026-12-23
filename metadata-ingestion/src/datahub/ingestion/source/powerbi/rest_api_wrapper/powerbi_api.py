@@ -462,6 +462,7 @@ class PowerBiAPI:
             session=admin.request_session,
             authorization_header=admin.get_graph_authorization_header,
             labels_url=admin.graph_sensitivity_labels_url,
+            report=self.__reporter,
         )
 
     def _index_datasets_by_name(self, workspace: Workspace) -> None:
