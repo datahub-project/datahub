@@ -17,6 +17,7 @@ from typing import Callable, Optional, Union
 from pydantic import BaseModel
 
 ExecutionProgressCallback = Callable[[str], None]
+SubprocessStartedCallback = Callable[[int], None]
 
 
 class ExecutionRequest(BaseModel):
@@ -34,6 +35,10 @@ class ExecutionRequest(BaseModel):
 
     # Callback to report progress.
     progress_callback: Optional[ExecutionProgressCallback] = None
+
+    # Called with the ingestion subprocess's pid once it has started, so the
+    # caller can watch that process while the run is in progress.
+    subprocess_started_callback: Optional[SubprocessStartedCallback] = None
 
     # Set by the reporting executor
     start_time: Optional[datetime] = None

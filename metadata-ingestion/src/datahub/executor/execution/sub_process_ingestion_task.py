@@ -449,6 +449,13 @@ class SubProcessIngestionTask(Task):
         # text is in the result report, not here.
         ctx.set_artifact_dir(artifact_output_dir)
 
+        if ctx.request.subprocess_started_callback is not None:
+            # Monitoring only: a failing callback must not fail the run.
+            try:
+                ctx.request.subprocess_started_callback(ingest_process.pid)
+            except Exception:
+                logger.exception("subprocess_started_callback failed")
+
         memory_info = IngestionMemoryInfo()
         cancelled = False
         try:

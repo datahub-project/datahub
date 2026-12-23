@@ -84,6 +84,7 @@ def mock_execution_context() -> Mock:
     ctx.exec_id = str(uuid.uuid4())
     ctx.request = Mock(spec=ExecutionRequest)
     ctx.request.progress_callback = None
+    ctx.request.subprocess_started_callback = None
 
     report = Mock(spec=ExecutionReport)
     report.report_info = Mock()
@@ -494,6 +495,41 @@ class TestSubProcessIngestionTaskExecution:
             ingestion_task._create_subprocess.assert_called_once()  # type: ignore[attr-defined]
             ingestion_task._monitor_subprocess.assert_called_once()  # type: ignore[attr-defined]
             ingestion_task._handle_subprocess_completion.assert_called_once()  # type: ignore[attr-defined]
+
+    async def test_execute_reports_the_subprocess_pid_and_survives_a_failing_callback(
+        self,
+        ingestion_task: SubProcessIngestionTask,
+        sample_args: dict[str, str],
+        mock_execution_context: Mock,
+    ) -> None:
+        mock_process = AsyncMock()
+        mock_process.returncode = 0
+        mock_process.pid = 4242
+        callback = Mock(side_effect=RuntimeError("boom"))
+        mock_execution_context.request.subprocess_started_callback = callback
+
+        with (
+            patch.multiple(
+                ingestion_task,
+                _setup_directories=Mock(
+                    return_value=("/tmp/exec", "/tmp/logs", "/tmp/report.json")
+                ),
+                _prepare_subprocess_environment=Mock(return_value={}),
+                _create_subprocess=AsyncMock(return_value=mock_process),
+                _monitor_subprocess=AsyncMock(),
+                _handle_subprocess_completion=Mock(),
+            ),
+            patch(_RESOLVE_RECIPE) as mock_resolve,
+            patch(_GET_PLUGIN) as mock_get_plugin,
+            patch("builtins.open", mock_open()),
+        ):
+            mock_resolve.return_value = ({"source": {"type": "demo-data"}}, {})
+            mock_get_plugin.return_value = "demo-data"
+
+            await ingestion_task.execute(sample_args, mock_execution_context)
+
+            callback.assert_called_once_with(4242)
+            ingestion_task._monitor_subprocess.assert_called_once()  # type: ignore[attr-defined]
 
     async def test_execute_publishes_artifact_dir_on_context(
         self,
