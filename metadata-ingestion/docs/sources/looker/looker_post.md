@@ -25,6 +25,22 @@ Each run replaces an outdated "View in Git" link, including one added by hand, s
 
 An Explore that stops getting a link keeps the one it already has: when its project can't be read or has an unsupported remote (the report shows a warning), when it moves into an imported project, or when it loses its LookML file. Turning the option off does not remove links either.
 
+#### Platform instances
+
+Set `platform_instance` to tell apart Looker instances that are ingested into the same DataHub. Its dashboards, charts, explores, folders and models are associated with that platform instance, so the Platform Instance filter in search finds them. Explore, folder and model URNs include the platform instance.
+
+Dashboard and chart URNs include it only when you also set `include_platform_instance_in_urns: true`. It is off by default so that turning on `platform_instance` doesn't change the URNs of dashboards and charts that are already ingested. Without it, two Looker instances emit the same URN for dashboards or charts that have the same ID, and each run overwrites the other's metadata. Enable it before the first run of each recipe when you ingest more than one Looker instance:
+
+```yaml
+source:
+  type: looker
+  config:
+    platform_instance: looker_prod
+    include_platform_instance_in_urns: true
+```
+
+Enabling it on a recipe that has already run gives every dashboard and chart a new URN. With stateful ingestion, the next run soft-deletes the old ones, and anything added to them in DataHub (documentation, owners, tags, glossary terms) has to be added again.
+
 #### LookML projects ingested under other platform instances
 
 Explores link to the LookML views they read. Those view URNs must match the ones the `lookml` recipes emit, which include each recipe's `platform_instance`. By default the `looker` recipe builds every view URN with its own `platform_instance` and `env`. When LookML projects are ingested by separate `lookml` recipes with different platform instances, for example one recipe per git repository, map each project to its recipe's instance:
