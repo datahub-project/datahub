@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Analytics: `SearchResultsViewEvent` is logged once per result list shown ([#22468](https://github.com/datahub-project/datahub/pull/22468))
+
+**Affected:** deployments that chart or alert on the number of `SearchResultsViewEvent` events, from the DataHub usage index or in Mixpanel, Amplitude or Google Analytics.
+
+**Before:** the event was logged each time a search finished loading. A search that failed was logged as a view with zero results.
+
+**Now:** it is logged once for each result list a user sees, and a failed search logs none, so the count can change when you upgrade.
+
+**What to do:** nothing, unless you compare this count across the upgrade.
+
 ### dbt: runs that can't read part of the project now fail ([#21994](https://github.com/datahub-project/datahub/pull/21994))
 
 - **Affected:** every dbt Core and dbt Cloud recipe. The new failures fire whether or not stateful ingestion is on.
