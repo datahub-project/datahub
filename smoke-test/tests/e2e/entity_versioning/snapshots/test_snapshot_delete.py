@@ -124,12 +124,13 @@ def test_delete_version_set_deletes_assertion_snapshots_of_its_snapshots(
         {
             "assertionInfo": {
                 "type": "CUSTOM",
-                "entityUrn": snapshot["urn"],
-                "customAssertion": {"type": "smoke", "entity": snapshot["urn"]},
+                "entityUrn": orders,
+                "customAssertion": {"type": "smoke", "entity": orders},
             }
         },
     )
     assert response.status_code == 200, response.text
+    # Its snapshot targets the dataset's latest snapshot instead of the live dataset.
     assertion_snapshot = sh.snapshot_ok(auth_session, assertion, expected_latest="HEAD")
     # The cascade finds assertion snapshots through search.
     wait_for_writes_to_sync()
