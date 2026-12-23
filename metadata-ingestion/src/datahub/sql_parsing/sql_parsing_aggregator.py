@@ -42,9 +42,11 @@ from datahub.sql_parsing.fingerprint_utils import generate_hash
 from datahub.sql_parsing.schema_resolver import (
     SchemaResolver,
     SchemaResolverInterface,
+    SchemaResolverReport,
     _SchemaResolverWithExtras,
 )
 from datahub.sql_parsing.schema_resolver_provider import (
+    make_schema_resolver,
     provide_schema_resolver,
 )
 from datahub.sql_parsing.sql_parsing_common import QueryType, QueryTypeProps
@@ -359,6 +361,9 @@ class TableRename:
     query: Optional[str] = None
     session_id: str = _MISSING_SESSION_ID
     timestamp: Optional[datetime] = None
+    # Set it when the query text alone does not identify the tables, such as
+    # Snowflake's `alter table identifier(...)`. Defaults to the text's fingerprint.
+    query_id: Optional[QueryId] = None
 
 
 @dataclasses.dataclass
@@ -546,6 +551,9 @@ class SqlAggregatorReport(Report):
     # Tool Metadata Extraction
     tool_meta_report: Optional[ToolMetaExtractorReport] = None
 
+    # The schema resolver's version and cache, search and shadow counters.
+    schema_resolver: Optional[SchemaResolverReport] = None
+
     def compute_stats(self) -> None:
         if self._aggregator._closed:
             return
@@ -654,7 +662,7 @@ class SqlParsingAggregator(Closeable):
                     exc_info=True,
                 )
                 self._schema_resolver = self._exit_stack.enter_context(
-                    SchemaResolver(
+                    make_schema_resolver(
                         platform=self.platform.platform_name,
                         platform_instance=self.platform_instance,
                         env=self.env,
@@ -664,13 +672,15 @@ class SqlParsingAggregator(Closeable):
         else:
             # Otherwise, use a lazy-loading schema resolver.
             self._schema_resolver = self._exit_stack.enter_context(
-                SchemaResolver(
+                make_schema_resolver(
                     platform=self.platform.platform_name,
                     platform_instance=self.platform_instance,
                     env=self.env,
                     graph=graph,
                 )
             )
+        self.report.schema_resolver = self._schema_resolver.report
+
         # Schema resolver for special case (_MISSING_SESSION_ID)
         # This is particularly useful for via temp table lineage if session id is not available.
         self._missing_session_schema_resolver = _SchemaResolverWithExtras(
@@ -1324,7 +1334,7 @@ class SqlParsingAggregator(Closeable):
 
         self.add_preparsed_query(
             PreparsedQuery(
-                query_id=None,
+                query_id=table_rename.query_id,
                 query_text=table_rename.query
                 or f"--Datahub generated query text--\n"
                 f"alter table {original_table} rename to {new_table}",

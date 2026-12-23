@@ -20,7 +20,7 @@ jobs:
     steps:
       - name: Generate GitHub App token
         id: app-token
-        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
         with:
           app-id: ${{ secrets.CONNECTOR_TESTS_APP_ID }}
           private-key: ${{ secrets.CONNECTOR_TESTS_APP_PRIVATE_KEY }}
@@ -53,7 +53,7 @@ jobs:
 
       - name: Download wheels URL artifact
         if: steps.check-both.outputs.both_passed == 'true'
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: pypi-config
           path: /tmp/pypi-config

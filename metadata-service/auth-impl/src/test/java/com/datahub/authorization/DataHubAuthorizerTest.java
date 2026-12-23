@@ -4,6 +4,7 @@ import static com.linkedin.metadata.Constants.*;
 import static com.linkedin.metadata.authorization.PoliciesConfig.ACTIVE_POLICY_STATE;
 import static com.linkedin.metadata.authorization.PoliciesConfig.INACTIVE_POLICY_STATE;
 import static com.linkedin.metadata.authorization.PoliciesConfig.METADATA_POLICY_TYPE;
+import static com.linkedin.metadata.authorization.PoliciesConfig.PLATFORM_POLICY_TYPE;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.isNull;
@@ -44,7 +45,10 @@ import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.CachingAspectRetriever;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.batch.BatchItem;
+import com.linkedin.metadata.authorization.ApiGroup;
+import com.linkedin.metadata.authorization.ApiOperation;
 import com.linkedin.metadata.authorization.DomainWriteAuthorizationUtils;
+import com.linkedin.metadata.authorization.PoliciesConfig;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.graph.GraphClient;
@@ -62,6 +66,7 @@ import com.linkedin.policy.PolicyMatchCondition;
 import com.linkedin.policy.PolicyMatchCriterion;
 import com.linkedin.policy.PolicyMatchCriterionArray;
 import com.linkedin.policy.PolicyMatchFilter;
+import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.ActorContext;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.OperationContextConfig;
@@ -69,6 +74,8 @@ import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.metadata.context.SearchContext;
 import io.datahubproject.metadata.context.ServicesRegistryContext;
 import io.datahubproject.metadata.context.ValidationContext;
+import io.datahubproject.test.metadata.context.TestAuthSession;
+import java.lang.reflect.Field;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -599,6 +606,199 @@ public class DataHubAuthorizerTest {
             Collections.emptyList());
 
     assertEquals(_dataHubAuthorizer.authorize(request).getType(), AuthorizationResult.Type.ALLOW);
+  }
+
+  @Test
+  public void testSystemEntityApisRequirePlatformPrivileges() throws Exception {
+    // dataHubConnection needs MANAGE_CONNECTIONS, and dataHubRetention and dataHubUpgrade need
+    // MANAGE_SYSTEM_OPERATIONS, through the entity APIs.
+    // A user whose metadata policy grants the default entity privileges on all resources is
+    // denied; it would be allowed if these types fell back to the default ENTITY privileges.
+    final Urn metadataEditor = UrnUtils.getUrn("urn:li:corpuser:metadataEditor");
+    final Urn systemOperator = UrnUtils.getUrn("urn:li:corpuser:systemOperator");
+    final Urn connectionManager = UrnUtils.getUrn("urn:li:corpuser:connectionManager");
+
+    final DataHubPolicyInfo editorPolicy = new DataHubPolicyInfo();
+    editorPolicy.setType(METADATA_POLICY_TYPE);
+    editorPolicy.setState(ACTIVE_POLICY_STATE);
+    editorPolicy.setDisplayName("Edit all entities");
+    editorPolicy.setDescription("Default entity privileges on all resources");
+    editorPolicy.setEditable(true);
+    editorPolicy.setPrivileges(
+        new StringArray(
+            List.of(
+                "VIEW_ENTITY_PAGE",
+                "GET_ENTITY_PRIVILEGE",
+                "EDIT_ENTITY",
+                "CREATE_ENTITY",
+                "DELETE_ENTITY")));
+    editorPolicy.setActors(
+        new DataHubActorFilter().setUsers(new UrnArray(List.of(metadataEditor))));
+    editorPolicy.setResources(new DataHubResourceFilter().setAllResources(true));
+
+    final DataHubPolicyInfo operatorPolicy = new DataHubPolicyInfo();
+    operatorPolicy.setType(PLATFORM_POLICY_TYPE);
+    operatorPolicy.setState(ACTIVE_POLICY_STATE);
+    operatorPolicy.setDisplayName("System operations");
+    operatorPolicy.setDescription("Manage system operations");
+    operatorPolicy.setEditable(true);
+    operatorPolicy.setPrivileges(
+        new StringArray(List.of(PoliciesConfig.MANAGE_SYSTEM_OPERATIONS_PRIVILEGE.getType())));
+    operatorPolicy.setActors(
+        new DataHubActorFilter().setUsers(new UrnArray(List.of(systemOperator))));
+
+    final DataHubPolicyInfo connectionPolicy = new DataHubPolicyInfo();
+    connectionPolicy.setType(PLATFORM_POLICY_TYPE);
+    connectionPolicy.setState(ACTIVE_POLICY_STATE);
+    connectionPolicy.setDisplayName("Connections");
+    connectionPolicy.setDescription("Manage connections");
+    connectionPolicy.setEditable(true);
+    connectionPolicy.setPrivileges(
+        new StringArray(List.of(PoliciesConfig.MANAGE_CONNECTIONS_PRIVILEGE.getType())));
+    connectionPolicy.setActors(
+        new DataHubActorFilter().setUsers(new UrnArray(List.of(connectionManager))));
+
+    final Map<Urn, DataHubPolicyInfo> policies =
+        Map.of(
+            UrnUtils.getUrn("urn:li:dataHubPolicy:editor"), editorPolicy,
+            UrnUtils.getUrn("urn:li:dataHubPolicy:operator"), operatorPolicy,
+            UrnUtils.getUrn("urn:li:dataHubPolicy:connections"), connectionPolicy);
+
+    final SystemEntityClient entityClient = mock(SystemEntityClient.class);
+    when(entityClient.scrollAcrossEntities(
+            any(OperationContext.class),
+            eq(List.of(POLICY_ENTITY_NAME)),
+            eq(""),
+            nullable(Filter.class),
+            isNull(),
+            isNull(),
+            anyList(),
+            anyInt()))
+        .thenReturn(
+            new ScrollResult()
+                .setNumEntities(policies.size())
+                .setEntities(
+                    new SearchEntityArray(
+                        policies.keySet().stream()
+                            .map(urn -> new SearchEntity().setEntity(urn))
+                            .toList())));
+    when(entityClient.batchGetV2(
+            any(OperationContext.class), eq(POLICY_ENTITY_NAME), anySet(), anySet()))
+        .thenAnswer(
+            args -> {
+              Set<Urn> requested = args.getArgument(2);
+              Map<Urn, EntityResponse> responses = new HashMap<>();
+              for (Urn urn : requested) {
+                EnvelopedAspectMap aspects = new EnvelopedAspectMap();
+                aspects.put(
+                    DATAHUB_POLICY_INFO_ASPECT_NAME,
+                    new EnvelopedAspect().setValue(new Aspect(policies.get(urn).data())));
+                responses.put(urn, new EntityResponse().setUrn(urn).setAspects(aspects));
+              }
+              return responses;
+            });
+
+    final DataHubAuthorizer authorizer =
+        new DataHubAuthorizer(
+            systemOpContext,
+            entityClient,
+            _groupService,
+            10,
+            10,
+            DataHubAuthorizer.AuthorizationMode.DEFAULT,
+            10);
+    authorizer.init(Collections.emptyMap(), createAuthorizerContext(systemOpContext, entityClient));
+    authorizer.invalidateCache();
+    Thread.sleep(500); // Sleep so the policy refresh can execute. (not ideal)
+
+    final AuthorizationSession editorSession =
+        TestAuthSession.from(
+            new Authentication(new Actor(ActorType.USER, metadataEditor.getId()), ""), authorizer);
+    final AuthorizationSession operatorSession =
+        TestAuthSession.from(
+            new Authentication(new Actor(ActorType.USER, systemOperator.getId()), ""), authorizer);
+    final AuthorizationSession connectionSession =
+        TestAuthSession.from(
+            new Authentication(new Actor(ActorType.USER, connectionManager.getId()), ""),
+            authorizer);
+    final AuthorizationSession systemSession =
+        TestAuthSession.from(
+            new Authentication(new Actor(ActorType.USER, DATAHUB_SYSTEM_CLIENT_ID), ""),
+            authorizer);
+    final List<ChangeType> writes =
+        List.of(ChangeType.UPSERT, ChangeType.CREATE_ENTITY, ChangeType.DELETE);
+
+    // AuthUtil only enforces the API privilege map when REST API authorization is enabled.
+    final Field restApiAuthEnabled =
+        AuthUtil.class.getDeclaredField("isRestApiAuthorizationEnabled");
+    restApiAuthEnabled.setAccessible(true);
+    final boolean previous = restApiAuthEnabled.getBoolean(null);
+    restApiAuthEnabled.setBoolean(null, true);
+    try {
+      // Control: the editor policy is loaded and grants the default entity privileges.
+      final Urn dataset = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,PROD)");
+      assertTrue(
+          AuthUtil.isAPIAuthorizedEntityUrns(editorSession, ApiOperation.READ, List.of(dataset)));
+      assertEquals(
+          AuthUtil.isAPIAuthorizedUrns(
+              editorSession, ApiGroup.ENTITY, List.of(Pair.of(ChangeType.UPSERT, dataset))),
+          Map.of(Pair.of(ChangeType.UPSERT, dataset), 200));
+
+      // Each entity type, the session holding its required privilege, and one that does not.
+      final List<List<Object>> cases =
+          List.of(
+              List.of(
+                  UrnUtils.getUrn("urn:li:dataHubConnection:test-connection"),
+                  connectionSession,
+                  operatorSession),
+              List.of(
+                  UrnUtils.getUrn("urn:li:dataHubRetention:test-retention"),
+                  operatorSession,
+                  connectionSession),
+              List.of(
+                  UrnUtils.getUrn("urn:li:dataHubUpgrade:test-upgrade"),
+                  operatorSession,
+                  connectionSession));
+      for (List<Object> testCase : cases) {
+        final Urn urn = (Urn) testCase.get(0);
+        final AuthorizationSession privilegedSession = (AuthorizationSession) testCase.get(1);
+        final AuthorizationSession otherPlatformSession = (AuthorizationSession) testCase.get(2);
+        assertFalse(
+            AuthUtil.isAPIAuthorizedEntityUrns(editorSession, ApiOperation.READ, List.of(urn)),
+            "Default entity privileges must not authorize reading " + urn);
+        assertFalse(
+            AuthUtil.isAPIAuthorizedEntityUrns(
+                otherPlatformSession, ApiOperation.READ, List.of(urn)),
+            "An unrelated platform privilege must not authorize reading " + urn);
+        assertTrue(
+            AuthUtil.isAPIAuthorizedEntityUrns(privilegedSession, ApiOperation.READ, List.of(urn)),
+            "The mapped platform privilege should authorize reading " + urn);
+        assertTrue(
+            AuthUtil.isAPIAuthorizedEntityUrns(systemSession, ApiOperation.READ, List.of(urn)),
+            "System actor should be able to read " + urn);
+        for (ChangeType changeType : writes) {
+          final List<Pair<ChangeType, Urn>> request = List.of(Pair.of(changeType, urn));
+          assertEquals(
+              AuthUtil.isAPIAuthorizedUrns(editorSession, ApiGroup.ENTITY, request),
+              Map.of(Pair.of(changeType, urn), 403),
+              "Default entity privileges must not authorize " + changeType + " on " + urn);
+          assertEquals(
+              AuthUtil.isAPIAuthorizedUrns(otherPlatformSession, ApiGroup.ENTITY, request),
+              Map.of(Pair.of(changeType, urn), 403),
+              "An unrelated platform privilege must not authorize " + changeType + " on " + urn);
+          assertEquals(
+              AuthUtil.isAPIAuthorizedUrns(privilegedSession, ApiGroup.ENTITY, request),
+              Map.of(Pair.of(changeType, urn), 200),
+              "The mapped platform privilege should authorize " + changeType + " on " + urn);
+          assertEquals(
+              AuthUtil.isAPIAuthorizedUrns(systemSession, ApiGroup.ENTITY, request),
+              Map.of(Pair.of(changeType, urn), 200),
+              "System actor should be able to " + changeType + " " + urn);
+        }
+      }
+    } finally {
+      restApiAuthEnabled.setBoolean(null, previous);
+    }
   }
 
   @Test
@@ -1352,6 +1552,8 @@ public class DataHubAuthorizerTest {
                 groupWithAdminPermission, UrnUtils.getUrn("urn:li:dataHubRole:Admin")));
 
     OperationContext sessionOpContext = mock(OperationContext.class);
+    when(sessionOpContext.getOperationContextConfig())
+        .thenReturn(OperationContextConfig.builder().build());
     ActorContext actorContext = mock(ActorContext.class);
     when(sessionOpContext.getSessionActorContext()).thenReturn(actorContext);
     when(actorContext.getActorUrn()).thenReturn(userUrnWithoutPermissions);

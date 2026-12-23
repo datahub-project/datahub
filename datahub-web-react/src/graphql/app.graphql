@@ -62,6 +62,7 @@ query appConfig {
         }
         searchFlagsConfig {
             defaultSkipHighlighting
+            searchTemplatesEnabled
         }
         homePageConfig {
             firstInPersonalSidebar
@@ -78,6 +79,7 @@ query appConfig {
             businessAttributeEntityEnabled
             contextDocumentsEnabled
             documentExplicitSaveEnabled
+            entitySnapshottingEnabled
             dataContractsEnabled
             showApplicationsFeatureToggle
             editableDatasetNameEnabled
@@ -101,6 +103,7 @@ query appConfig {
             showIntroducePage
             showLineageExpandMore
             showLineageFilterNodes
+            lineageToolbarEnabled
             showStatsTabRedesign
             showHomePageRedesign
             showDefaultExternalLinks

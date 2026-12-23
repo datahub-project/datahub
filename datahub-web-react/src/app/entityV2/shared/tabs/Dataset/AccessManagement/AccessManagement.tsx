@@ -8,7 +8,7 @@ import { renderAccessButton } from '@app/entityV2/shared/tabs/Dataset/AccessMana
 import AccessManagerDescription from '@app/entityV2/shared/tabs/Dataset/AccessManagement/AccessManagerDescription';
 import { handleAccessRoles } from '@app/entityV2/shared/tabs/Dataset/AccessManagement/utils';
 
-import { useGetExternalRolesQuery } from '@graphql/dataset.generated';
+import { useGetExternalRolesQuery } from '@graphql/entity.generated';
 
 const SCROLL_X = 'max-content';
 

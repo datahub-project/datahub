@@ -79,8 +79,11 @@ public class HdfsPathDataset extends SparkDataset {
           String rawName = getRawNameFromUri(pathUri, pathSpec.getPathSpecList());
           if (rawName != null) {
             String platformInstance = pathSpec.platformInstance.orElse(null);
+            // The matched spec's env wins, the same way its platform instance does; otherwise a
+            // path spec could place a dataset on an instance but never in its environment.
+            String env = pathSpec.envAsFabricType().map(Enum::name).orElse(datahubConf.getEnv());
             return new HdfsPathDataset(
-                platform, getDatasetName(rawName), platformInstance, datahubConf.getEnv(), rawName);
+                platform, getDatasetName(rawName), platformInstance, env, rawName);
           }
         }
       }

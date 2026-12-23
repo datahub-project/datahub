@@ -79,6 +79,7 @@ from datahub.metadata.com.linkedin.pegasus2avro.dataset import (
 )
 from datahub.metadata.schema_classes import SchemaMetadataClass
 from datahub.metadata.urns import CorpUserUrn
+from datahub.sql_parsing.schema_resolver_provider import make_schema_resolver
 from datahub.sql_parsing.sql_parsing_aggregator import (
     ObservedQuery,
     SqlParsingAggregator,
@@ -302,11 +303,12 @@ class DremioSource(StatefulIngestionSourceBase):
         )
 
         # Custom resolver handles the "dremio." infix injected after platform_instance.
-        self.dremio_schema_resolver = DremioSchemaResolver(
+        self.dremio_schema_resolver = make_schema_resolver(
             platform=self.get_platform(),
             platform_instance=self.config.platform_instance,
             env=self.config.env,
             graph=self.ctx.graph,
+            resolver_cls=DremioSchemaResolver,
         )
 
         # Populated during the catalog walk; read by the aggregator's

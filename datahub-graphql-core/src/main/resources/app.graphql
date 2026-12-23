@@ -293,6 +293,12 @@ type SearchFlagsConfig {
   Default value for skipHighlighting search flag. Currently used in Search Page and Search Bar
   """
   defaultSkipHighlighting: Boolean!
+
+  """
+  Whether Search V3 templates serve searches: the templates switch is on and keyword reads use the
+  V3 index. The View form shows its search template field only when this is true.
+  """
+  searchTemplatesEnabled: Boolean!
 }
 
 """
@@ -829,6 +835,12 @@ type FeatureFlagsConfig {
   entityVersioningEnabled: Boolean!
 
   """
+  If turned on (with entityVersioningEnabled), exposes version snapshots: create
+  them, resolve an entity at a version and list entities with their latest version.
+  """
+  entitySnapshottingEnabled: Boolean!
+
+  """
   If turned on, show the "has siblings" filter in search
   """
   showHasSiblingsFilter: Boolean!
@@ -874,6 +886,12 @@ type FeatureFlagsConfig {
   If disabled, pagination and search controls live on the expand/contract buttons instead.
   """
   showLineageFilterNodes: Boolean!
+
+  """
+  If enabled, the lineage graph shows its controls (search, filters, time range) in a toolbar
+  above the graph instead of the collapsible controls panel on it.
+  """
+  lineageToolbarEnabled: Boolean!
 
   """
   If turned on, show the re-designed home page

@@ -179,6 +179,19 @@ class IcebergSourceConfig(StatefulIngestionConfigBase, DatasetSourceConfigMixin)
         default=None,
         description="Iceberg table property to look for a `CorpGroup` owner.  Can only hold a single group value.  If property has no value, no owner information will be emitted.",
     )
+    extract_catalog_labels: bool = Field(
+        default=False,
+        description="Ingest the table- and column-level labels that an Iceberg REST "
+        "catalog returns with a table (for example, Unity Catalog tags) as DataHub tags. "
+        "A label becomes the tag `key:value`, or `key` when its value is empty. "
+        "Only REST catalogs return labels. The dataset's tags are replaced by its "
+        "table labels, including tags added in the DataHub UI.",
+    )
+    catalog_label_pattern: AllowDenyPattern = Field(
+        default=AllowDenyPattern.allow_all(),
+        description="Regex patterns for the label keys to ingest as tags when "
+        "`extract_catalog_labels` is enabled.",
+    )
     profiling: IcebergProfilingConfig = IcebergProfilingConfig()
     processing_threads: int = Field(
         default=1, description="How many threads will be processing tables"
@@ -446,6 +459,10 @@ class IcebergSourceReport(StaleEntityRemovalSourceReport):
     tables_process_timings: TopTableTimings = field(default_factory=TopTableTimings)
     listed_namespaces: int = 0
     total_listed_tables: int = 0
+    tables_with_catalog_labels: int = 0
+    # Column labels whose field ID matched no ingested field: list elements, map
+    # keys and values, or IDs that are not in the current schema.
+    catalog_labels_unmatched_field_ids: int = 0
     tables_listed_per_namespace: TopKDict[str, int] = field(
         default_factory=int_top_k_dict
     )
