@@ -5,6 +5,7 @@ import static com.linkedin.metadata.Constants.DATA_PRODUCTS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DATA_PRODUCT_KEY_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
+import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
 
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.urn.Urn;
@@ -22,6 +23,7 @@ import com.linkedin.metadata.aspect.patch.PatchOperationType;
 import com.linkedin.metadata.aspect.patch.template.dataproduct.DataProductsTemplate;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.models.EntitySpec;
@@ -107,7 +109,17 @@ public class DataProductAssetsSideEffect extends MCPSideEffect {
         .flatMap(
             item ->
                 generateAssetPatches(
-                    operationContext, item, retrieverContext, companionPropertiesDeletes));
+                    operationContext, item, retrieverContext, companionPropertiesDeletes))
+        .filter(patch -> !isSnapshotAsset(operationContext, patch.getUrn(), retrieverContext));
+  }
+
+  /** Snapshots are frozen copies: a data product listing one must not write onto it. */
+  private static boolean isSnapshotAsset(
+      @Nonnull OperationFingerprint operationContext,
+      @Nonnull Urn assetUrn,
+      @Nonnull RetrieverContext retrieverContext) {
+    return VersionSnapshotMarker.isSnapshot(
+        operationContext, retrieverContext.getAspectRetriever(), assetUrn);
   }
 
   private Stream<MCPItem> generateAssetPatches(
@@ -299,8 +311,10 @@ public class DataProductAssetsSideEffect extends MCPSideEffect {
       return Stream.empty();
     }
 
+    // The scan sees every version, so it must leave out version snapshots itself.
     Filter filter =
-        FilterUtils.createValuesFilter("dataProduct", List.of(dataProductUrn.toString()));
+        FilterUtils.excludeVersionSnapshots(
+            FilterUtils.createValuesFilter("dataProduct", List.of(dataProductUrn.toString())));
     List<MCPItem> removes = new ArrayList<>();
     try {
       String scrollId = null;
@@ -472,7 +486,7 @@ public class DataProductAssetsSideEffect extends MCPSideEffect {
       @Nonnull RetrieverContext retrieverContext) {
     final EntitySpec entitySpec =
         Optional.ofNullable(retrieverContext.getAspectRetriever().getEntityRegistry())
-            .map(registry -> registry.getEntitySpec(assetUrn.getEntityType()))
+            .flatMap(registry -> handling().entitySpecForData(registry, assetUrn.getEntityType()))
             .orElse(null);
     if (entitySpec == null || entitySpec.getAspectSpec(DATA_PRODUCTS_ASPECT_NAME) == null) {
       log.warn(
@@ -485,7 +499,10 @@ public class DataProductAssetsSideEffect extends MCPSideEffect {
     final GenericJsonPatch.PatchOp patchOp = new GenericJsonPatch.PatchOp();
     patchOp.setOp(operation.getValue());
     patchOp.setPath(
-        String.format("/%s/%s", DataProductsTemplate.DATA_PRODUCTS_FIELD_NAME, dataProductUrn));
+        String.format(
+            "/%s/%s",
+            DataProductsTemplate.DATA_PRODUCTS_FIELD_NAME,
+            GenericJsonPatch.escapePointerSegment(dataProductUrn.toString())));
     if (operation == PatchOperationType.ADD) {
       Map<String, Object> value = new HashMap<>();
       value.put(DataProductsTemplate.KEY_FIELD_NAME, dataProductUrn.toString());
@@ -496,14 +513,24 @@ public class DataProductAssetsSideEffect extends MCPSideEffect {
     }
 
     // Omit arrayPrimaryKeys so PatchItemImpl applies via the registered DataProductsTemplate.
-    return PatchItemImpl.builder()
-        .urn(assetUrn)
-        .entitySpec(entitySpec)
-        .aspectName(DATA_PRODUCTS_ASPECT_NAME)
-        .aspectSpec(entitySpec.getAspectSpec(DATA_PRODUCTS_ASPECT_NAME))
-        .patch(GenericJsonPatch.builder().patch(List.of(patchOp)).build().getJsonPatch())
-        .auditStamp(source.getAuditStamp())
-        .systemMetadata(source.getSystemMetadata())
-        .build(retrieverContext.getAspectRetriever().getEntityRegistry());
+    final PatchItemImpl patchItem =
+        PatchItemImpl.builder()
+            .urn(assetUrn)
+            .entitySpec(entitySpec)
+            .aspectName(DATA_PRODUCTS_ASPECT_NAME)
+            .aspectSpec(entitySpec.getAspectSpec(DATA_PRODUCTS_ASPECT_NAME))
+            .patch(GenericJsonPatch.builder().patch(List.of(patchOp)).build().getJsonPatch())
+            .auditStamp(source.getAuditStamp())
+            .systemMetadata(source.getSystemMetadata())
+            .build(retrieverContext.getAspectRetriever().getEntityRegistry());
+    if (operation != PatchOperationType.REMOVE) {
+      return patchItem;
+    }
+
+    // The REMOVE is applied asynchronously and the asset may be hard-deleted by then (a hard delete
+    // leaves it in the product's asset list). Without this header the patch would be applied to
+    // the aspect's default and re-create the asset with a new key aspect.
+    return PatchItemImpl.withIfEntityExists(
+        patchItem, retrieverContext.getAspectRetriever().getEntityRegistry());
   }
 }

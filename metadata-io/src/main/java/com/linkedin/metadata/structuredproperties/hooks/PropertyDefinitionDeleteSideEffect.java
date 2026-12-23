@@ -3,6 +3,7 @@ package com.linkedin.metadata.structuredproperties.hooks;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_KEY_ASPECT_NAME;
+import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
 
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.AuditStamp;
@@ -121,6 +122,11 @@ public class PropertyDefinitionDeleteSideEffect extends MCPSideEffect {
             .propertyUrn(propertyUrn)
             .definition(definition)
             .searchRetriever(retrieverContext.getSearchRetriever())
+            // Without a registry (strict handling) every listed entity type is searched.
+            .entityRegistry(
+                handling().toleratesUnknownEntityAspect()
+                    ? retrieverContext.getAspectRetriever().getEntityRegistry()
+                    : null)
             .count(SEARCH_SCROLL_SIZE)
             .build();
 
@@ -133,18 +139,30 @@ public class PropertyDefinitionDeleteSideEffect extends MCPSideEffect {
         .flatMap(
             scrollResult ->
                 scrollResult.getEntities().stream()
+                    // Skip hits whose entity type, or one nested in their key, is unknown to
+                    // this build (e.g. after a version rollback); their properties cannot be
+                    // patched here, and a patch for one would fail the whole cleanup.
+                    .filter(
+                        entity ->
+                            !handling()
+                                .referencesUnknownEntityType(
+                                    retrieverContext.getAspectRetriever().getEntityRegistry(),
+                                    entity.getEntity()))
                     .map(
                         entity -> {
                           GenericJsonPatch.PatchOp patchOp = new GenericJsonPatch.PatchOp();
                           patchOp.setOp(PatchOperationType.REMOVE.getValue());
-                          patchOp.setPath(String.format("/properties/%s", propertyUrn.toString()));
+                          patchOp.setPath(
+                              String.format(
+                                  "/properties/%s",
+                                  GenericJsonPatch.escapePointerSegment(propertyUrn.toString())));
 
                           EntitySpec entitySpec =
                               retrieverContext
                                   .getAspectRetriever()
                                   .getEntityRegistry()
                                   .getEntitySpec(entity.getEntity().getEntityType());
-                          MCPItem item =
+                          PatchItemImpl patchItem =
                               PatchItemImpl.builder()
                                   .urn(entity.getEntity())
                                   .entitySpec(entitySpec)
@@ -160,6 +178,14 @@ public class PropertyDefinitionDeleteSideEffect extends MCPSideEffect {
                                           .getJsonPatch())
                                   .auditStamp(auditStamp)
                                   .build(retrieverContext.getAspectRetriever().getEntityRegistry());
+                          // The REMOVE is applied asynchronously, and search can still list an
+                          // entity deleted since: the same rollback can hard-delete both a
+                          // carrier and the definition. Without If-Entity-Exists the patch would
+                          // re-create such an entity with a new key aspect.
+                          MCPItem item =
+                              PatchItemImpl.withIfEntityExists(
+                                  patchItem,
+                                  retrieverContext.getAspectRetriever().getEntityRegistry());
                           cascade.recordEntityProcessed();
                           cascade.attachToSystemMetadata(item.getSystemMetadata());
                           return item;

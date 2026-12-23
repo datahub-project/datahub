@@ -121,6 +121,58 @@ public class EntityGraphCacheConfigLoaderTest {
   }
 
   @Test
+  public void testBundledGlossaryAndContainerDeferInvalidationUntilVisible() {
+    EntityGraphCacheProperties effective = loader.loadEffective(springLikeBase());
+
+    for (String graphId : List.of("glossary", "container")) {
+      assertEquals(
+          effective.getGraphs().get(graphId).getInvalidation().getVisibility(),
+          EntityGraphCacheProperties.InvalidationVisibility.SUBMIT_BOUND);
+    }
+    assertEquals(effective.getGraphs().get("domain").getInvalidation(), null);
+  }
+
+  @Test
+  public void testJsonOverlayPatchesInvalidationVisibilityWithoutReplacingMargin() {
+    EntityGraphCacheProperties effective = loader.loadEffective(springLikeBase());
+    Integer margin = effective.getGraphs().get("glossary").getInvalidation().getMarginSeconds();
+
+    loader.applyJsonOverlay(
+        "{\"graphs\":{\"glossary\":{\"invalidation\":{\"visibility\":\"FLUSH_AWAIT\"}}}}",
+        effective,
+        "test");
+
+    loader.validate(effective);
+    assertEquals(
+        effective.getGraphs().get("glossary").getInvalidation().getVisibility(),
+        EntityGraphCacheProperties.InvalidationVisibility.FLUSH_AWAIT);
+    assertEquals(
+        effective.getGraphs().get("glossary").getInvalidation().getMarginSeconds(), margin);
+  }
+
+  @Test
+  public void testNegativeInvalidationMarginRejected() {
+    GraphDefinition graph = validPartialGraph();
+    graph.setInvalidation(
+        EntityGraphCacheProperties.GraphInvalidation.builder().marginSeconds(-1).build());
+
+    assertThrows(
+        IllegalStateException.class,
+        () -> loader.validate(enabledConfigWithGraph("partialDomain", graph)));
+  }
+
+  @Test
+  public void testNonPositiveMaxWalkSecondsRejected() {
+    GraphDefinition graph = validPartialGraph();
+    graph.setInvalidation(
+        EntityGraphCacheProperties.GraphInvalidation.builder().maxWalkSeconds(0).build());
+
+    assertThrows(
+        IllegalStateException.class,
+        () -> loader.validate(enabledConfigWithGraph("partialDomain", graph)));
+  }
+
+  @Test
   public void testReservedPartialGraphIdRejected() {
     EntityGraphCacheProperties config =
         enabledConfigWithGraph(
@@ -153,7 +205,7 @@ public class EntityGraphCacheConfigLoaderTest {
     assertEquals(effective.getGraphs().get("domain").getBuildSource(), "search");
     assertEquals(effective.getGraphs().get("domain").getBounds().getMaxVertices(), 500);
     assertEquals(effective.getEviction().getNearCache().getFull().isEnabled(), true);
-    assertEquals(effective.getEviction().getNearCache().getFull().getMaxSize(), 2);
+    assertEquals(effective.getEviction().getNearCache().getFull().getMaxSize(), 3);
     assertEquals(effective.getEviction().getNearCache().getPartial().isEnabled(), false);
     assertEquals(
         effective.getGraphs().get("domain").getPopulation().getStrategy(),
@@ -195,6 +247,16 @@ public class EntityGraphCacheConfigLoaderTest {
         Integer.valueOf(21000));
     assertEquals(
         effective.getGraphs().get("membership").getBounds().getMaxEdges(), Integer.valueOf(60000));
+
+    assertEquals(effective.getGraphs().get("domainDataProduct").getBuildSource(), "search");
+    assertEquals(
+        effective.getGraphs().get("domainDataProduct").getScope().getMode(), ScopeMode.FULL);
+    assertEquals(
+        effective.getGraphs().get("domainDataProduct").getPopulation().getStrategy(),
+        PopulationStrategy.LAZY);
+    assertEquals(
+        effective.getGraphs().get("domainDataProduct").getPopulation().getRebuildExecution(),
+        RebuildExecution.BACKGROUND);
   }
 
   @Test
@@ -533,6 +595,40 @@ public class EntityGraphCacheConfigLoaderTest {
             .build());
     graph.setPopulation(lazyPopulation());
     graph.setEntityTypes(List.of("domain"));
+
+    assertThrows(IllegalStateException.class, () -> loader.validate(config));
+  }
+
+  @Test
+  public void testStaleWhileRevalidateAcceptedForPartialLazy() {
+    EntityGraphCacheProperties config = enabledConfigWithGraph("container", validPartialGraph());
+    config
+        .getGraphs()
+        .get("container")
+        .getPopulation()
+        .setRebuildExecution(RebuildExecution.STALE_WHILE_REVALIDATE);
+
+    loader.validate(config);
+  }
+
+  @Test
+  public void testStaleWhileRevalidateRejectedForFullScope() {
+    EntityGraphCacheProperties config = enabledConfigWithGraph("container", validPartialGraph());
+    GraphDefinition graph = config.getGraphs().get("container");
+    graph.getScope().setMode(ScopeMode.FULL);
+    graph.getScope().setMaxDepth(0);
+    graph.setBuildSource("search");
+    graph.getPopulation().setRebuildExecution(RebuildExecution.STALE_WHILE_REVALIDATE);
+
+    assertThrows(IllegalStateException.class, () -> loader.validate(config));
+  }
+
+  @Test
+  public void testStaleWhileRevalidateRejectedForScheduled() {
+    EntityGraphCacheProperties config = enabledConfigWithGraph("container", validPartialGraph());
+    GraphDefinition graph = config.getGraphs().get("container");
+    graph.getPopulation().setStrategy(PopulationStrategy.SCHEDULED);
+    graph.getPopulation().setRebuildExecution(RebuildExecution.STALE_WHILE_REVALIDATE);
 
     assertThrows(IllegalStateException.class, () -> loader.validate(config));
   }

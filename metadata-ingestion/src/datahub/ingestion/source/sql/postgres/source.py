@@ -11,7 +11,6 @@ from typing import (
     Optional,
     Tuple,
     Type,
-    Union,
 )
 
 # This import verifies that the dependencies are available.
@@ -29,6 +28,7 @@ from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.dialects.postgresql import ranges
 from sqlalchemy.engine import Connection
 from sqlalchemy.engine.reflection import Inspector
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.types import UserDefinedType
 
 if TYPE_CHECKING:
@@ -67,7 +67,6 @@ from datahub.ingestion.source.sql.postgres.query import (
 from datahub.ingestion.source.sql.rds_iam import RDSIAMConnectionMixin
 from datahub.ingestion.source.sql.sql_common import (
     SQLAlchemySource,
-    SqlWorkUnit,
     register_custom_type,
 )
 from datahub.ingestion.source.sql.sql_config import (
@@ -352,6 +351,7 @@ class BasePostgresConfig(RDSIAMConnectionMixin, BasicSQLAlchemyConfig):
         #     which withholds pg_user/svv_user_info, and Snowflake, which
         #     withholds account_usage.users.
         return CatalogScope(
+            unquoted_case="lower",
             schemas=frozenset({INFORMATION_SCHEMA}),
             relations=frozenset(
                 {
@@ -418,6 +418,17 @@ class PostgresConfig(BasePostgresConfig, BaseUsageConfig):
         default=AllowDenyPattern.allow_all(),
         description="Regex patterns for stored procedures to filter in ingestion."
         "Specify regex to match the entire procedure name in database.schema.procedure_name format. e.g. to match all procedures starting with customer in Customer database and public schema, use the regex 'Customer.public.customer.*'",
+    )
+
+    include_table_partitions: bool = Field(
+        default=True,
+        description=(
+            "Ingest each partition of a declaratively partitioned table "
+            "(PARTITION BY, Postgres 10+) as its own dataset. Set to false to "
+            "ingest only the parent partitioned table and skip its partitions. "
+            "Child tables created with table inheritance (INHERITS) are not "
+            "partitions and are always ingested; use table_pattern to exclude them."
+        ),
     )
 
     include_query_lineage: bool = Field(
@@ -576,6 +587,10 @@ class PostgresSource(SQLAlchemySource):
             config.rds_iam_token_manager()
         )
 
+        # Cached so loop_tables and loop_profiler_requests skip the same tables,
+        # including after a listing failure.
+        self._table_partitions: Dict[Tuple[str, str], FrozenSet[str]] = {}
+
         self.sql_aggregator: Optional[SqlParsingAggregator] = None
         if self.config.include_query_lineage:
             # Validate graph connection requirement for usage statistics
@@ -669,23 +684,56 @@ class PostgresSource(SQLAlchemySource):
         engine = create_engine(url, **self._get_engine_options())
         self._setup_rds_iam_event_listener(engine)
 
-        with engine.connect() as conn:
-            if self.config.database or self.config.sqlalchemy_uri:
-                inspector = inspect(conn)
-                yield inspector
-            else:
+        try:
+            with engine.connect() as conn:
+                if self.config.database or self.config.sqlalchemy_uri:
+                    yield inspect(conn)
+                    return
+                # Only the listing needs this connection. Closing it here keeps
+                # it from staying checked out across every yield below, which
+                # spans the whole run's reflection and profiling.
                 databases = self.config.list_databases(conn)
-                for db_name in databases:
-                    if not self.config.database_pattern.allowed(db_name):
+
+            for db_name in databases:
+                if not self.config.database_pattern.allowed(db_name):
+                    continue
+
+                url = self.config.get_sql_alchemy_url(database=db_name)
+                db_engine = create_engine(url, **self._get_engine_options())
+                self._setup_rds_iam_event_listener(db_engine)
+
+                try:
+                    try:
+                        db_conn = db_engine.connect()
+                    except OperationalError as e:
+                        # A failure (not a warning) on purpose: stateful
+                        # ingestion skips soft-deletion when the report has
+                        # failures, so the skipped database's entities are
+                        # not marked as removed.
+                        self.report.failure(
+                            title="Failed to connect to database",
+                            message="Skipping this database; other databases are still ingested. "
+                            "Check that the ingestion user can connect to it (e.g. has the CONNECT privilege), "
+                            "or exclude it with database_pattern.deny.",
+                            context=db_name,
+                            exc=e,
+                        )
                         continue
-
-                    url = self.config.get_sql_alchemy_url(database=db_name)
-                    db_engine = create_engine(url, **self._get_engine_options())
-                    self._setup_rds_iam_event_listener(db_engine)
-
-                    with db_engine.connect() as conn:
-                        inspector = inspect(conn)
-                        yield inspector
+                    with db_conn:
+                        # Invariant: the caller must finish reflection and
+                        # profiling for this database before asking for the
+                        # next inspector -- the finally below disposes the
+                        # engine on resume.
+                        yield inspect(db_conn)
+                finally:
+                    # Otherwise each engine's pool keeps a connection open
+                    # per database for the whole run.
+                    db_engine.dispose()
+        finally:
+            # Same reason, for the engine that listed the databases (or serves
+            # the single database): its pooled connection would otherwise stay
+            # open on the server for the rest of the run.
+            engine.dispose()
 
     def _get_view_names(self, inspector: Inspector, schema: str) -> List[str]:
         view_names = super()._get_view_names(inspector, schema)
@@ -707,7 +755,51 @@ class PostgresSource(SQLAlchemySource):
             name for name in materialized_view_names if name not in known
         ]
 
-    def get_workunits_internal(self) -> Iterable[Union[MetadataWorkUnit, SqlWorkUnit]]:
+    def _get_table_names(self, inspector: Inspector, schema: str) -> List[str]:
+        table_names = super()._get_table_names(inspector, schema)
+        if self.config.include_table_partitions:
+            return table_names
+
+        key = (self.get_db_name(inspector), schema)
+        first_listing = key not in self._table_partitions
+        if first_listing:
+            self._table_partitions[key] = self._list_table_partitions(inspector, schema)
+        partitions = self._table_partitions[key]
+
+        kept: List[str] = []
+        for table in table_names:
+            if table not in partitions:
+                kept.append(table)
+            elif first_listing:
+                dataset_name = self.get_identifier(
+                    schema=schema, entity=table, inspector=inspector
+                )
+                self.report.num_table_partitions_skipped += 1
+                self.report.table_partitions_skipped.append(dataset_name)
+        return kept
+
+    def _list_table_partitions(
+        self, inspector: Inspector, schema: str
+    ) -> FrozenSet[str]:
+        try:
+            with inspector.engine.connect() as conn:
+                return frozenset(
+                    row.table_name
+                    for row in conn.execute(
+                        PostgresQuery.get_table_partitions(), {"schema": schema}
+                    )
+                )
+        except Exception as e:
+            self.report.warning(
+                title="Failed to list table partitions",
+                message="Partitions in this schema will be ingested and profiled as regular tables. "
+                "Could not read pg_class.relispartition (needs Postgres 10+).",
+                context=f"{self.get_db_name(inspector)}.{schema}",
+                exc=e,
+            )
+            return frozenset()
+
+    def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         yield from super().get_workunits_internal()
 
         if self.views_failed_parsing:

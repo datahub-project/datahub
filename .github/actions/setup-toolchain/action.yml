@@ -1,0 +1,90 @@
+name: Setup toolchain
+description: >-
+  Installs the Java, Python and Node versions CI builds with, uv next to
+  Python, and configures Gradle caching. Pins each action's SHA and default
+  in one place; a workflow overrides only what a job needs differently.
+  Local-dev pins live in mise.toml and are intentionally independent of
+  these defaults. Gradle itself comes from the wrapper.
+
+inputs:
+  java:
+    description: Install Java (Temurin)
+    default: "true"
+  java-version:
+    description: setup-java java-version. Multi-line installs several JDKs; the last one is the default.
+    default: "25"
+  python:
+    description: Install Python and uv
+    default: "true"
+  python-version:
+    description: setup-python python-version
+    default: "3.11"
+  gradle:
+    description: Run gradle/actions/setup-gradle (Gradle User Home caching)
+    default: "true"
+  gradle-cache-read-only:
+    description: setup-gradle cache-read-only. Default mirrors setup-gradle's own (read-only off the default branch).
+    default: ${{ github.event.repository != null && github.ref_name != github.event.repository.default_branch }}
+  gradle-home-cache-excludes:
+    description: setup-gradle gradle-home-cache-excludes. Empty caches everything.
+    default: caches/build-cache-1
+  gradle-cache-provider:
+    description: >-
+      setup-gradle cache-provider. 'basic' keys one shared entry on the Gradle
+      build-file hash with no fallback to other jobs' entries, and ignores
+      gradle-home-cache-excludes. Default 'basic' (MIT, built on actions/cache);
+      'enhanced' loads Gradle's proprietary gradle-actions-caching component.
+    default: basic
+  maven-mirror:
+    description: >-
+      Maven Central mirror that Gradle tries before every other repository (see
+      maven-mirror.init.gradle). Empty disables it.
+    default: https://maven-central.storage-download.googleapis.com/maven2/
+  node:
+    description: >-
+      Install Node. Off by default; set true on jobs that run Node-based Gradle
+      tasks (frontend, docs, Playwright). In CI Gradle uses the Node on PATH
+      (useSystemNode, root build.gradle) instead of downloading its own.
+    default: "false"
+  node-version:
+    description: >-
+      setup-node node-version. Must share the major version of nodeVersion in
+      the root build.gradle; Gradle's verifySystemNode task fails otherwise.
+    default: "22"
+
+runs:
+  using: composite
+  steps:
+    - if: inputs.java == 'true'
+      uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+      with:
+        distribution: temurin
+        java-version: ${{ inputs.java-version }}
+    - if: inputs.python == 'true'
+      uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      with:
+        python-version: ${{ inputs.python-version }}
+    - if: inputs.python == 'true'
+      uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+      with:
+        # restore-dependency-caches owns the uv cache on both cache backends.
+        enable-cache: false
+    - if: inputs.gradle == 'true'
+      uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+      with:
+        cache-read-only: ${{ inputs.gradle-cache-read-only }}
+        gradle-home-cache-excludes: ${{ inputs.gradle-home-cache-excludes }}
+        cache-provider: ${{ inputs.gradle-cache-provider }}
+    - if: inputs.java == 'true' && inputs.maven-mirror != ''
+      shell: bash
+      env:
+        MAVEN_MIRROR: ${{ inputs.maven-mirror }}
+      run: |
+        init_dir="${GRADLE_USER_HOME:-$HOME/.gradle}/init.d"
+        mkdir -p "$init_dir"
+        cp "$GITHUB_ACTION_PATH/maven-mirror.init.gradle" "$init_dir/"
+        echo "DATAHUB_CI_MAVEN_MIRROR=$MAVEN_MIRROR" >> "$GITHUB_ENV"
+    - if: inputs.node == 'true'
+      uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+      with:
+        node-version: ${{ inputs.node-version }}

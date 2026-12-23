@@ -41,6 +41,7 @@ public class GlossaryChildrenSearchResolver
     final QueryContext context = getQueryContext(environment);
     final ScrollAcrossEntitiesInput input =
         bindArgument(environment.getArgument("input"), ScrollAcrossEntitiesInput.class);
+    SearchUtils.rejectEntityTypeNames(input.getEntityTypeNames());
 
     final Criterion childrenFilter =
         CriterionUtils.buildCriterion(PARENT_NODE_FIELD_NAME, Condition.EQUAL, entity.getUrn());

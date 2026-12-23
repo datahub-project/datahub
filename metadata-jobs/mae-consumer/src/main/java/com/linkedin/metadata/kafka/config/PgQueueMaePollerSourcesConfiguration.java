@@ -275,7 +275,7 @@ public class PgQueueMaePollerSourcesConfiguration {
             try {
               GenericRecord record = ctx.decodeAvro(msg, logicalTopic);
               MetadataChangeLog mcl = EventUtils.avroToPegasusMCL(record);
-              if (!MCLKafkaListener.shouldSkipMcl(mcl, aspectsToDrop)) {
+              if (!MCLKafkaListener.shouldSkipMcl(mcl, aspectsToDrop, systemOperationContext)) {
                 mcls.add(mcl);
               }
               handles.add(msg.handle());
@@ -291,7 +291,13 @@ public class PgQueueMaePollerSourcesConfiguration {
             // the intended behavior.
             for (MetadataChangeLogHook hook : initHooks) {
               try {
-                hook.invokeBatch(systemOperationContext, mcls);
+                // Version snapshots are inert: only hooks that opt in see their events.
+                final List<MetadataChangeLog> hookMcls =
+                    MetadataChangeLogHook.visibleTo(hook, mcls);
+                if (hookMcls.isEmpty()) {
+                  continue;
+                }
+                hook.invokeBatch(systemOperationContext, hookMcls);
               } catch (Exception ex) {
                 log.error(
                     "MCL pgQueue batch hook {} failed for group {}",

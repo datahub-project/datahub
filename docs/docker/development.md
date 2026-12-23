@@ -33,7 +33,11 @@ Like `quickstartDebug`, there are a few other tasks that bring up a different se
 and `quickstartOS3Debug` uses OpenSearch 3.x with debug bind-mounts. For CI or image-based
 OpenSearch 3.x, use `./gradlew quickstartOS3` (`quickstart-opensearch3` profile). To pin OpenSearch
 2.x, use `./gradlew quickstartOS2` or `quickstartOS2Debug`. Unversioned `quickstart` /
-`quickstartDebug` still default to OpenSearch 2.x.
+`quickstartDebug` default to OpenSearch 3.x and store search data in the `os3data` volume. An
+existing 2.x `osdata` volume is not migrated, so the search index starts empty. To keep that data,
+use `./gradlew quickstartOS2` or `quickstartOS2Debug`. These Gradle tasks start the unversioned
+compose profiles directly. `datahub docker quickstart` with no `--version` uses the same master
+compose, and the CLI keeps an existing 2.x `osdata` install on OpenSearch 2.x.
 
 ## Reloading
 

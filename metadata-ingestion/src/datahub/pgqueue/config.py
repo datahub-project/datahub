@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 from typing import Any, Dict, Literal, Optional
 
 from pydantic import Field, field_validator, model_validator
@@ -18,11 +17,15 @@ from datahub.emitter.kafka_emitter import (
     MCP_KEY,
 )
 from datahub.pgqueue.sql import validate_pg_identifier
+from datahub.utilities.deprecation import warn_deprecated_once
 from datahub.utilities.str_enum import StrEnum
 
 PayloadRouteKind = Literal["mcp", "mce", "mcl", "pe"]
 
-logger = logging.getLogger(__name__)
+_MCE_PAYLOAD_KIND_DEPRECATION_MESSAGE = (
+    'The "mce" payload kind in PgQueueConsumerConfig.payload_kind_by_route_key is deprecated '
+    'and will be removed no earlier than June 2027. Use the "mcp" payload kind instead.'
+)
 
 
 def _default_payload_kinds() -> Dict[str, PayloadRouteKind]:
@@ -256,10 +259,6 @@ class PgQueueEmitterConfig(ConfigModel):
     @classmethod
     def validate_topic_routes(cls, v: Dict[str, str]) -> Dict[str, str]:
         assert MCP_KEY in v, f"topic_routes must contain a route for {MCP_KEY}"
-        if MCE_KEY not in v:
-            logger.warning(
-                "%s not configured in topic_routes; MCE emissions will fail.", MCE_KEY
-            )
         return v
 
 
@@ -330,6 +329,16 @@ class PgQueueConsumerConfig(ConfigModel):
             "(DATAHUB_PGQUEUE_ERROR_RECOVERY_SLEEP_MS on GMS). Does not grow empty-poll backoff."
         ),
     )
+
+    # Runs only on a value the user sets; the default's "mce" route goes away with MCE support.
+    @field_validator("payload_kind_by_route_key", mode="after")
+    @classmethod
+    def warn_on_mce_payload_kind(
+        cls, v: Dict[str, PayloadRouteKind]
+    ) -> Dict[str, PayloadRouteKind]:
+        if "mce" in v.values():
+            warn_deprecated_once(_MCE_PAYLOAD_KIND_DEPRECATION_MESSAGE)
+        return v
 
     @model_validator(mode="after")
     def clamp_empty_poll_sleep(self) -> "PgQueueConsumerConfig":

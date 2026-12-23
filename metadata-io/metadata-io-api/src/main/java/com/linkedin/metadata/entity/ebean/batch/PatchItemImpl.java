@@ -1,11 +1,16 @@
 package com.linkedin.metadata.entity.ebean.batch;
 
+import static com.linkedin.metadata.Constants.IF_ENTITY_EXISTS_HEADER_NAME;
+import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
+
 import com.datahub.context.OperationFingerprint;
 import com.datahub.util.RecordUtils;
 import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.data.template.StringMap;
 import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.AspectRetriever;
@@ -15,13 +20,16 @@ import com.linkedin.metadata.aspect.batch.PatchMCP;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.PatchOperationUtils;
 import com.linkedin.metadata.aspect.patch.template.AspectTemplateEngine;
+import com.linkedin.metadata.aspect.patch.template.TemplateUtil;
 import com.linkedin.metadata.aspect.patch.template.common.GenericPatchTemplate;
 import com.linkedin.metadata.entity.validation.ValidationApiUtils;
+import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.utils.EntityKeyUtils;
 import com.linkedin.metadata.utils.GenericRecordUtils;
+import com.linkedin.metadata.utils.JacksonStreamConstraints;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.mxe.SystemMetadata;
@@ -49,6 +57,8 @@ import lombok.extern.slf4j.Slf4j;
 @Getter
 @Builder(toBuilder = true)
 public class PatchItemImpl implements PatchMCP {
+  private static final ObjectMapper OBJECT_MAPPER = JacksonStreamConstraints.createObjectMapper();
+
   // A JSON property name (patch key) longer than this previously failed with a Jackson
   // StreamConstraintsException (default maxNameLength=50000). Such names are now accepted, but we
   // log which entity/aspect/key was oversized — the exception never included the offending name, so
@@ -103,7 +113,10 @@ public class PatchItemImpl implements PatchMCP {
       mcp.setChangeType(getChangeType());
       mcp.setEntityType(getEntitySpec().getName());
       mcp.setAspectName(getAspectName());
-      mcp.setAspect(GenericRecordUtils.serializePatch(getPatch()));
+      mcp.setAspect(
+          genericJsonPatch != null
+              ? GenericRecordUtils.serializePatch(genericJsonPatch, OBJECT_MAPPER)
+              : GenericRecordUtils.serializePatch(getPatch()));
       mcp.setSystemMetadata(getSystemMetadata());
       mcp.setEntityKeyAspect(
           GenericRecordUtils.serializeAspect(
@@ -177,13 +190,53 @@ public class PatchItemImpl implements PatchMCP {
     return stored;
   }
 
+  /**
+   * Returns {@code item} rebuilt with {@code If-Entity-Exists: true}, so the write is dropped when
+   * the entity no longer exists instead of re-creating it with a new key aspect. Meant for cleanup
+   * patches that are applied asynchronously and can reach an entity deleted in the meantime.
+   *
+   * <p>Other headers are kept. The rebuilt item shares the system metadata instance of {@code
+   * item}, so changes made to it afterwards reach the proposal that is written.
+   */
+  @Nonnull
+  public static PatchItemImpl withIfEntityExists(
+      @Nonnull PatchItemImpl item, @Nonnull EntityRegistry entityRegistry) {
+    MetadataChangeProposal mcp = item.getMetadataChangeProposal();
+    // Header lookups ignore case and take any match, so a differently-cased copy must not survive.
+    Map<String, String> headers = new HashMap<>();
+    if (mcp.getHeaders() != null) {
+      mcp.getHeaders().entrySet().stream()
+          .filter(entry -> !IF_ENTITY_EXISTS_HEADER_NAME.equalsIgnoreCase(entry.getKey()))
+          .forEach(entry -> headers.put(entry.getKey(), entry.getValue()));
+    }
+    headers.put(IF_ENTITY_EXISTS_HEADER_NAME, Boolean.toString(true));
+    mcp.setHeaders(new StringMap(headers));
+    return PatchItemImpl.builder().build(mcp, item.getAuditStamp(), entityRegistry);
+  }
+
   public ChangeItemImpl applyPatch(RecordTemplate recordTemplate, AspectRetriever aspectRetriever) {
     warnOnOversizedPatchContent();
-    if (genericJsonPatch != null) {
-      if (!genericJsonPatch.getArrayPrimaryKeys().isEmpty()
-          || genericJsonPatch.isForceGenericPatch()) {
-        return applyGenericPatch(recordTemplate, aspectRetriever);
+    if (!aspectRetriever.getEntityRegistry().getAspectTemplateEngine().hasTemplate(aspectName)) {
+      // No template to interpret the paths: apply the RFC 6902 ops generically, but only to
+      // fields the aspect has. Validation trims unknown fields, so a patch to any other path
+      // would otherwise succeed while dropping its change.
+      List<String> unknownPaths =
+          TemplateUtil.unknownPaths(
+              getPatch(),
+              aspectSpec.getPegasusSchema(),
+              genericJsonPatch != null ? genericJsonPatch.getArrayPrimaryKeys() : Map.of());
+      if (!unknownPaths.isEmpty()) {
+        throw new ValidationException(
+            String.format(
+                "Patch paths %s do not exist in aspect %s of %s",
+                unknownPaths, getAspectName(), getUrn()));
       }
+      return applyGenericPatch(recordTemplate, aspectRetriever);
+    }
+    if (genericJsonPatch != null
+        && (!genericJsonPatch.getArrayPrimaryKeys().isEmpty()
+            || genericJsonPatch.isForceGenericPatch())) {
+      return applyGenericPatch(recordTemplate, aspectRetriever);
     }
     return applyTemplatePatch(recordTemplate, aspectRetriever);
   }
@@ -308,34 +361,40 @@ public class PatchItemImpl implements PatchMCP {
 
   private ChangeItemImpl applyGenericPatch(
       RecordTemplate recordTemplate, AspectRetriever aspectRetriever) {
-    try {
-      // Prefer the registered template's default (e.g. GlossaryTermsTemplate.getDefault() which
-      // injects the required auditStamp) over a bare constructor call which yields an incomplete
-      // object that fails validation.
-      AspectTemplateEngine templateEngine =
-          aspectRetriever.getEntityRegistry().getAspectTemplateEngine();
-      RecordTemplate templateDefault = templateEngine.getDefaultTemplate(getAspectName());
-      if (templateDefault == null) {
+    // Prefer the registered template's default (e.g. GlossaryTermsTemplate.getDefault() which
+    // injects the required auditStamp) over a bare constructor call which yields an incomplete
+    // object that fails validation.
+    AspectTemplateEngine templateEngine =
+        aspectRetriever.getEntityRegistry().getAspectTemplateEngine();
+    RecordTemplate templateDefault = templateEngine.getDefaultTemplate(getAspectName());
+    if (templateDefault == null) {
+      try {
         templateDefault = aspectSpec.getDataTemplateClass().getDeclaredConstructor().newInstance();
+      } catch (ReflectiveOperationException e) {
+        throw new RuntimeException(e);
       }
-      GenericPatchTemplate<? extends RecordTemplate> genericPatchTemplate =
-          GenericPatchTemplate.builder()
-              .genericJsonPatch(genericJsonPatch)
-              .templateType(aspectSpec.getDataTemplateClass())
-              .templateDefault(templateDefault)
-              .build();
-      return ChangeItemImpl.fromPatch(
-          urn,
-          aspectSpec,
-          recordTemplate,
-          genericPatchTemplate,
-          getMetadataChangeProposal(),
-          getSystemMetadata(),
-          auditStamp,
-          aspectRetriever);
-    } catch (Exception e) {
-      throw new RuntimeException(e);
     }
+    GenericPatchTemplate<? extends RecordTemplate> genericPatchTemplate =
+        GenericPatchTemplate.builder()
+            // Null when the ops cannot be modelled as a GenericJsonPatch (move/copy); there are
+            // then no array keys and the raw patch is applied.
+            .genericJsonPatch(
+                genericJsonPatch != null
+                    ? genericJsonPatch
+                    : GenericJsonPatch.builder().patch(List.of()).build())
+            .templateType(aspectSpec.getDataTemplateClass())
+            .templateDefault(templateDefault)
+            .build();
+    return ChangeItemImpl.fromPatch(
+        urn,
+        aspectSpec,
+        recordTemplate,
+        genericPatchTemplate,
+        getPatch(),
+        getMetadataChangeProposal(),
+        getSystemMetadata(),
+        auditStamp,
+        aspectRetriever);
   }
 
   private ChangeItemImpl applyTemplatePatch(
@@ -410,11 +469,23 @@ public class PatchItemImpl implements PatchMCP {
     }
 
     public PatchItemImpl build(EntityRegistry entityRegistry) {
-      urn(ValidationApiUtils.validateUrn(entityRegistry, this.urn));
-      log.debug("entity type = {}", this.urn.getEntityType());
+      if (handling().toleratesUnknownEntityAspect()) {
+        // Check the entity type before validating the urn: an unknown type (e.g. written by a newer
+        // version before a rollback) must fail as a ValidationException, like an unknown aspect,
+        // not as the IllegalArgumentException batch building treats as "skip silently".
+        entitySpec(ValidationApiUtils.validateEntity(entityRegistry, this.urn.getEntityType()));
+        log.debug("entity spec = {}", this.entitySpec);
+        ValidationApiUtils.validateKeyEntityTypes(entityRegistry, this.urn);
 
-      entitySpec(ValidationApiUtils.validateEntity(entityRegistry, this.urn.getEntityType()));
-      log.debug("entity spec = {}", this.entitySpec);
+        urn(ValidationApiUtils.validateUrn(entityRegistry, this.urn));
+        log.debug("entity type = {}", this.urn.getEntityType());
+      } else {
+        urn(ValidationApiUtils.validateUrn(entityRegistry, this.urn));
+        log.debug("entity type = {}", this.urn.getEntityType());
+
+        entitySpec(ValidationApiUtils.validateEntity(entityRegistry, this.urn.getEntityType()));
+        log.debug("entity spec = {}", this.entitySpec);
+      }
 
       aspectSpec(ValidationApiUtils.validateAspect(this.entitySpec, this.aspectName));
       log.debug("aspect spec = {}", this.aspectSpec);

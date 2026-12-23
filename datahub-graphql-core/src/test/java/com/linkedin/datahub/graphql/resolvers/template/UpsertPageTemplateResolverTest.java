@@ -18,6 +18,7 @@ import com.linkedin.datahub.graphql.generated.PageTemplateSurfaceType;
 import com.linkedin.datahub.graphql.generated.SummaryElementInput;
 import com.linkedin.datahub.graphql.generated.SummaryElementType;
 import com.linkedin.datahub.graphql.generated.UpsertPageTemplateInput;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteTestUtils;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.EnvelopedAspectMap;
@@ -36,6 +37,28 @@ import org.testng.annotations.Test;
 
 public class UpsertPageTemplateResolverTest {
   private static final String TEST_TEMPLATE_URN = "urn:li:dataHubPageTemplate:test";
+
+  @Test
+  public void testCommittedUpsertWithEmptyReadBackFailsAsSavedButUnreadable() throws Exception {
+    PageTemplateService mockService = mock(PageTemplateService.class);
+    UpsertPageTemplateResolver resolver = new UpsertPageTemplateResolver(mockService);
+    QueryContext mockContext = getMockAllowContext();
+    DataFetchingEnvironment mockEnv = mock(DataFetchingEnvironment.class);
+    UpsertPageTemplateInput input = new UpsertPageTemplateInput();
+    input.setUrn(TEST_TEMPLATE_URN);
+    input.setRows(createTestRowInputs());
+    input.setScope(PageTemplateScope.GLOBAL);
+    input.setSurfaceType(PageTemplateSurfaceType.HOME_PAGE);
+    Urn urn = UrnUtils.getUrn(TEST_TEMPLATE_URN);
+    when(mockService.upsertPageTemplate(any(), eq(TEST_TEMPLATE_URN), any(), any(), any(), any()))
+        .thenReturn(urn);
+    when(mockService.getPageTemplateEntityResponse(any(), eq(urn))).thenReturn(null);
+    when(mockEnv.getArgument(eq("input"))).thenReturn(input);
+    when(mockEnv.getContext()).thenReturn(mockContext);
+
+    ReadAfterWriteTestUtils.assertSavedButUnreadable(
+        expectThrows(CompletionException.class, () -> resolver.get(mockEnv).join()));
+  }
 
   @Test
   public void testGetSuccess() throws Exception {
@@ -81,6 +104,7 @@ public class UpsertPageTemplateResolverTest {
     aspect.setValue(new com.linkedin.entity.Aspect(properties.data()));
     aspectMap.put(
         com.linkedin.metadata.Constants.DATAHUB_PAGE_TEMPLATE_PROPERTIES_ASPECT_NAME, aspect);
+    when(mockResponse.hasAspects()).thenReturn(true);
     when(mockResponse.getAspects()).thenReturn(aspectMap);
     when(mockResponse.getUrn()).thenReturn(urn);
     when(mockService.getPageTemplateEntityResponse(any(), eq(urn))).thenReturn(mockResponse);
@@ -136,6 +160,7 @@ public class UpsertPageTemplateResolverTest {
     aspect.setValue(new com.linkedin.entity.Aspect(properties.data()));
     aspectMap.put(
         com.linkedin.metadata.Constants.DATAHUB_PAGE_TEMPLATE_PROPERTIES_ASPECT_NAME, aspect);
+    when(mockResponse.hasAspects()).thenReturn(true);
     when(mockResponse.getAspects()).thenReturn(aspectMap);
     when(mockResponse.getUrn()).thenReturn(urn);
     when(mockService.getPageTemplateEntityResponse(any(), eq(urn))).thenReturn(mockResponse);
@@ -191,6 +216,7 @@ public class UpsertPageTemplateResolverTest {
     aspect.setValue(new com.linkedin.entity.Aspect(properties.data()));
     aspectMap.put(
         com.linkedin.metadata.Constants.DATAHUB_PAGE_TEMPLATE_PROPERTIES_ASPECT_NAME, aspect);
+    when(mockResponse.hasAspects()).thenReturn(true);
     when(mockResponse.getAspects()).thenReturn(aspectMap);
     when(mockResponse.getUrn()).thenReturn(urn);
     when(mockService.getPageTemplateEntityResponse(any(), eq(urn))).thenReturn(mockResponse);
@@ -265,6 +291,7 @@ public class UpsertPageTemplateResolverTest {
     aspect.setValue(new com.linkedin.entity.Aspect(properties.data()));
     aspectMap.put(
         com.linkedin.metadata.Constants.DATAHUB_PAGE_TEMPLATE_PROPERTIES_ASPECT_NAME, aspect);
+    when(mockResponse.hasAspects()).thenReturn(true);
     when(mockResponse.getAspects()).thenReturn(aspectMap);
     when(mockResponse.getUrn()).thenReturn(urn);
     when(mockService.getPageTemplateEntityResponse(any(), eq(urn))).thenReturn(mockResponse);
@@ -358,6 +385,7 @@ public class UpsertPageTemplateResolverTest {
     aspect.setValue(new com.linkedin.entity.Aspect(properties.data()));
     aspectMap.put(
         com.linkedin.metadata.Constants.DATAHUB_PAGE_TEMPLATE_PROPERTIES_ASPECT_NAME, aspect);
+    when(mockResponse.hasAspects()).thenReturn(true);
     when(mockResponse.getAspects()).thenReturn(aspectMap);
     when(mockResponse.getUrn()).thenReturn(urn);
     when(mockService.getPageTemplateEntityResponse(any(), eq(urn))).thenReturn(mockResponse);
@@ -421,6 +449,7 @@ public class UpsertPageTemplateResolverTest {
     aspect.setValue(new com.linkedin.entity.Aspect(properties.data()));
     aspectMap.put(
         com.linkedin.metadata.Constants.DATAHUB_PAGE_TEMPLATE_PROPERTIES_ASPECT_NAME, aspect);
+    when(mockResponse.hasAspects()).thenReturn(true);
     when(mockResponse.getAspects()).thenReturn(aspectMap);
     when(mockResponse.getUrn()).thenReturn(urn);
     when(mockService.getPageTemplateEntityResponse(any(), eq(urn))).thenReturn(mockResponse);
