@@ -7,6 +7,7 @@ from pydantic import Field, field_validator
 from datahub.configuration.common import AllowDenyPattern
 from datahub.configuration.source_common import (
     DatasetSourceConfigMixin,
+    Env,
     EnvConfigMixin,
     LowerCaseDatasetUrnConfigMixin,
     PlatformInstanceConfigMixin,
@@ -152,7 +153,7 @@ class MonteCarloSourceConfig(
         "set the instance per entry instead. Mirrors the dbt/sqlmesh target_platform_instance "
         "convention. Leave unset for no platform instance on auto-mapped warehouse URNs.",
     )
-    target_env: Optional[str] = Field(
+    target_env: Optional[Env] = Field(
         default=None,
         description="Environment to stamp on the warehouse dataset URNs built for auto-mapped "
         "warehouses (those not in connection_to_platform_map). Separate from Monte Carlo's own "

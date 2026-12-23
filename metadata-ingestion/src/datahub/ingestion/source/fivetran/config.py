@@ -14,7 +14,7 @@ from datahub.configuration.common import (
     Filters,
     TransparentSecretStr,
 )
-from datahub.configuration.source_common import DatasetSourceConfigMixin, validate_env
+from datahub.configuration.source_common import DatasetSourceConfigMixin, Env
 from datahub.configuration.validate_field_rename import pydantic_renamed_field
 from datahub.emitter.mce_builder import DEFAULT_ENV
 from datahub.ingestion.agent.verdicts import (
@@ -288,7 +288,7 @@ class PlatformDetail(ConfigModel):
         default=None,
         description="The instance of the platform that all assets produced by this recipe belong to",
     )
-    env: str = pydantic.Field(
+    env: Env = pydantic.Field(
         default=DEFAULT_ENV,
         description="The environment that all assets produced by DataHub platform ingestion source belong to",
     )
@@ -322,11 +322,6 @@ class PlatformDetail(ConfigModel):
             "Schema and table segments are always passed through unchanged."
         ),
     )
-
-    @field_validator("env", mode="after")
-    @classmethod
-    def env_must_be_one_of(cls, v: str) -> str:
-        return validate_env(v)
 
     @property
     def database_for_urn(self) -> Optional[str]:

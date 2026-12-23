@@ -237,11 +237,11 @@ def test_s3_target_env_is_upper_cased_like_the_s3_source() -> None:
     ) == make_s3_urn_for_lineage("s3://my-bucket/my_table", "DEV")
 
 
-def test_s3_target_env_rejects_unknown_values() -> None:
+def test_s3_target_env_rejects_malformed_values() -> None:
     with pytest.raises(pydantic.ValidationError):
         GlueSourceConfig(
             aws_region="us-east-1",
-            target_platform_configs={"s3": {"env": "nope"}},
+            target_platform_configs={"s3": {"env": "my-env"}},
         )
 
 

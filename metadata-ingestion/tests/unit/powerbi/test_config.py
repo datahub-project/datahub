@@ -404,7 +404,7 @@ class TestPowerBiConfig:
         config = PowerBiDashboardSourceConfig.model_validate(override_config("prod"))
         assert config.athena_table_platform_override[0].env == "PROD"
         with pytest.raises(ValidationError):
-            PowerBiDashboardSourceConfig.model_validate(override_config("production"))
+            PowerBiDashboardSourceConfig.model_validate(override_config("my-env"))
 
     def test_bigquery_external_query_unknown_platform_invalid(self):
         """Unknown external platform must be rejected at config validation."""

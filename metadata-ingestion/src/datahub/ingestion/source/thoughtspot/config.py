@@ -6,6 +6,7 @@ from pydantic import Field, SecretStr, field_validator
 
 from datahub.configuration.common import AllowDenyPattern, ConfigModel
 from datahub.configuration.source_common import (
+    Env,
     EnvConfigMixin,
     PlatformInstanceConfigMixin,
 )
@@ -218,7 +219,7 @@ class ExternalConnectionConfig(ConfigModel):
         ),
     )
 
-    env: Optional[str] = Field(
+    env: Optional[Env] = Field(
         default=None,
         description=(
             "DataHub ``env`` (PROD / STAGING / DEV / ...) override for "

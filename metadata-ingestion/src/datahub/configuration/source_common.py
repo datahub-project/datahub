@@ -1,6 +1,8 @@
+import contextlib
+import contextvars
 import logging
 import re
-from typing import Dict, Optional
+from typing import Annotated, Dict, Iterator, Optional, Set
 
 import pydantic
 from pydantic.fields import Field
@@ -13,6 +15,22 @@ logger = logging.getLogger(__name__)
 # The shape of a custom environment id, as the server checks it (FabricTypeNames).
 # Used with fullmatch: `$` alone would also accept a trailing newline.
 _CUSTOM_ENV_PATTERN = re.compile(r"[A-Z][A-Z0-9_]{0,63}")
+
+_custom_envs: contextvars.ContextVar[Optional[Set[str]]] = contextvars.ContextVar(
+    "custom_envs", default=None
+)
+
+
+@contextlib.contextmanager
+def collect_custom_envs() -> Iterator[Set[str]]:
+    """The custom envs of every config parsed inside this context, so that the
+    pipeline can compare them with the ones the server knows."""
+    envs: Set[str] = set()
+    token = _custom_envs.set(envs)
+    try:
+        yield envs
+    finally:
+        _custom_envs.reset(token)
 
 
 def is_env_name(env: str) -> bool:
@@ -39,12 +57,21 @@ def validate_env(env: str) -> str:
             f"env {normalized!r} is not a built-in environment; DataHub accepts it only "
             "if it is a registered custom environment"
         )
+        collected = _custom_envs.get()
+        if collected is not None:
+            collected.add(normalized)
         return normalized
     raise ValueError(
         f"env must be one of {sorted(ALL_ENV_TYPES)}, or a custom environment id "
         "(letters, digits and underscores, starting with a letter, at most 64 "
         f"characters); found {env!r}"
     )
+
+
+# The type of every config field that holds an env. EnvConfigMixin and PlatformDetail
+# keep a validator instead: a subclass that redeclares `env: str` inherits a validator,
+# but would lose this type.
+Env = Annotated[str, pydantic.AfterValidator(validate_env)]
 
 
 class PlatformInstanceConfigMixin(ConfigModel):

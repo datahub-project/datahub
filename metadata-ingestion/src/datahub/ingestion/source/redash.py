@@ -14,6 +14,7 @@ from urllib3.util.retry import Retry
 
 import datahub.emitter.mce_builder as builder
 from datahub.configuration.common import AllowDenyPattern, TransparentSecretStr
+from datahub.configuration.source_common import Env
 from datahub.emitter.mce_builder import DEFAULT_ENV
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
@@ -283,7 +284,7 @@ class RedashConfig(
         default=False, description="See note below."
     )
 
-    env: str = Field(
+    env: Env = Field(
         default=DEFAULT_ENV,
         description="Environment to use in namespace when constructing URNs.",
     )

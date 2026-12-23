@@ -20,7 +20,7 @@ from requests.adapters import HTTPAdapter
 from requests.exceptions import HTTPError
 from urllib3.util.retry import Retry
 
-from datahub.emitter.mce_builder import make_schema_field_urn
+from datahub.emitter.mce_builder import make_dataset_urn, make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.ingestion_job_checkpointing_provider_base import JobId
@@ -6660,6 +6660,28 @@ class TestResolveExternalUpstream:
         assert (
             ref.urn == "urn:li:dataset:(urn:li:dataPlatform:hana,myschema.orders,PROD)"
         )
+
+    def test_connection_env_is_upper_cased_like_the_upstream_connector(self):
+        source, mock_client = self._make_source(
+            {"external_connections": {"c1": {"env": "dev"}}}
+        )
+        mock_client.get_connections.return_value = [
+            ConnectionResponse(id="c1", name="Dev DBX", data_source_type="DATABRICKS")
+        ]
+        table = LogicalTableResponse(
+            id="ts-table-1",
+            name="events",
+            type="LOGICAL_TABLE",
+            data_source_id="c1",
+            data_source_type="DATABRICKS",
+        )
+        table.physical_database_name = "warehouse"
+        table.physical_schema_name = "raw"
+        table.physical_table_name = "events"
+
+        ref = source._resolve_external_upstream(table)
+        assert ref is not None
+        assert ref.urn == make_dataset_urn("databricks", "warehouse.raw.events", "DEV")
 
     def test_connection_override_forces_lowercase_for_preserve_platform(self):
         """``convert_urns_to_lowercase: true`` on a specific connection
