@@ -35,7 +35,7 @@ export default function useSearchFilterDropdown({
     const numActiveFilters = getNumActiveFiltersForFilter(activeFilters, filter);
     const shouldFetchAggregations: boolean = !!filter.field && numActiveFilters > 0 && !shouldUseAggregationsFromFilter;
 
-    const { entityFilters, query, orFilters, viewUrn } = useGetSearchQueryInputs(
+    const { entityFilters, query, orFilters, viewUrn, searchTemplate, searchTemplateReady } = useGetSearchQueryInputs(
         useMemo(() => [filter.field], [filter.field]),
     );
 
@@ -46,7 +46,7 @@ export default function useSearchFilterDropdown({
     useEffect(() => {
         // Fetch the aggregates of the current facet only if there are active filters
         // Otherwise, the aggregates are already fetched by the search query
-        if (shouldFetchAggregations) {
+        if (shouldFetchAggregations && searchTemplateReady) {
             aggregateAcrossEntities({
                 variables: {
                     input: {
@@ -55,6 +55,8 @@ export default function useSearchFilterDropdown({
                         orFilters,
                         ...(shouldApplyView ? { viewUrn } : {}),
                         facets: [filter.field],
+                        // These counts describe the results shown, so they use the same template
+                        ...(searchTemplate ? { searchFlags: { searchTemplate } } : {}),
                     },
                 },
             });
@@ -66,6 +68,8 @@ export default function useSearchFilterDropdown({
         orFilters,
         query,
         viewUrn,
+        searchTemplate,
+        searchTemplateReady,
         shouldFetchAggregations,
         aggregationsEntityTypes,
         shouldApplyView,

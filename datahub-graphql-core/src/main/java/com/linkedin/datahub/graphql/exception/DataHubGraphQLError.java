@@ -54,6 +54,12 @@ public class DataHubGraphQLError implements GraphQLError {
     return extensions;
   }
 
+  /** Adds an extension beside {@code code} and {@code type}, for errors that carry their own. */
+  public DataHubGraphQLError withExtension(String key, Object value) {
+    extensions.put(key, value);
+    return this;
+  }
+
   public int getErrorCode() {
     return errorCode.getCode();
   }

@@ -304,15 +304,19 @@ _OPENSEARCH2_ENV = {
 }
 
 
-def _opensearch2_kept_message(version: str) -> str:
-    # The steps repeat the requested version: an unversioned quickstart uses the v1.9.0 compose,
-    # which stays on OpenSearch 2.x, so step 3 must name the master compose the pin came from.
+def _quickstart_command(version: Optional[str]) -> str:
+    if version is None:
+        return "datahub docker quickstart"
+    return f"datahub docker quickstart --version {version.lower()}"
+
+
+def _opensearch2_kept_message(version: Optional[str]) -> str:
     return f"""
 Found OpenSearch 2.x data in the {OPENSEARCH2_VOLUME} volume, so this install stays on OpenSearch 2.x.
 New installs use OpenSearch 3.x. To move this install to OpenSearch 3.x:
 1. datahub docker quickstart --backup
 2. datahub docker nuke
-3. datahub docker quickstart --version {version.lower()}
+3. {_quickstart_command(version)}
 4. datahub docker quickstart --restore
 """
 
@@ -386,28 +390,23 @@ def _opensearch2_overrides(
     return dict(_OPENSEARCH2_ENV)
 
 
-_SEARCH_ENV_QUICKSTART_VERSIONS = frozenset({"head", "quickstart"})
+def _quickstart_honors_search_env(composefile_git_ref: str) -> bool:
+    """True when the compose file interpolates DATAHUB_SEARCH_*, which only master compose does here."""
+    return composefile_git_ref == "master"
 
 
-def _quickstart_honors_search_env(version: Optional[str]) -> bool:
-    """True when this quickstart uses master compose, which interpolates DATAHUB_SEARCH_*.
-
-    The no-version default downloads the v1.9.0 compose, which already runs OpenSearch 2.19.3 on
-    osdata and does not read DATAHUB_SEARCH_*, so the pin does not apply to it.
-    """
-    if version is None:
-        return False
-    return version.lower() in _SEARCH_ENV_QUICKSTART_VERSIONS
-
-
-def _maybe_keep_existing_opensearch2_install(version: Optional[str]) -> None:
-    if version is None or not _quickstart_honors_search_env(version):
+def _maybe_keep_existing_opensearch2_install(
+    version: Optional[str], composefile_git_ref: str
+) -> None:
+    if not _quickstart_honors_search_env(composefile_git_ref):
         return
     with get_docker_client() as client:
         _keep_existing_opensearch2_install(client, version)
 
 
-def _keep_existing_opensearch2_install(client: DockerClient, version: str) -> None:
+def _keep_existing_opensearch2_install(
+    client: DockerClient, version: Optional[str]
+) -> None:
     major = _search_container_major(client)
     if major == 3:
         return
@@ -945,7 +944,9 @@ def quickstart(
         kafka_broker_port=kafka_broker_port,
         elastic_port=elastic_port,
     )
-    _maybe_keep_existing_opensearch2_install(version)
+    _maybe_keep_existing_opensearch2_install(
+        version, quickstart_execution_plan.composefile_git_ref
+    )
 
     compose = _docker_compose_v2()
     base_command: List[str] = [

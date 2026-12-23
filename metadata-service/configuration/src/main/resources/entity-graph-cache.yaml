@@ -36,7 +36,7 @@ eviction:
     full:
       enabled: true
       # One near-cache slot per FULL graph key in entityGraphSnapshots.full; increase when adding graphs with scope.mode: FULL
-      maxSize: 2
+      maxSize: 3
     partial:
       enabled: false
       # PARTIAL snapshots are often large and numerous; keep off to avoid replicating component blobs on every GMS pod
@@ -135,3 +135,31 @@ graphs:
       # Target ~15k corpusers + ~5k corpGroups + roles; raise via ENTITY_GRAPH_CACHE_CONFIG_JSON
       maxVertices: 21000
       maxEdges: 60000
+  domainDataProduct:
+    # Data products of each domain, for domain Within filters that also match data product
+    # assets (SEARCH_SERVICE_FILTER_DOMAIN_EXPANSION_INCLUDE_DATA_PRODUCTS). LAZY + BACKGROUND
+    # so nothing is built until that option is used, and reads fall back to a graph scroll
+    # until the first build finishes.
+    enabled: true
+    buildSource: search
+    edges:
+      - sourceEntityType: dataProduct
+        destinationEntityType: domain
+        relationshipType: AssociatedWith
+    scope:
+      mode: FULL
+    population:
+      strategy: LAZY
+      rebuildExecution: BACKGROUND
+      intervalSeconds: 600
+    invalidation:
+      # The first read after a write starts a rebuild. Dropping the graph at write time would let
+      # that rebuild scroll the index before its refresh and keep the pre-write graph for the whole
+      # interval, so keep the cached graph until the write is searchable instead.
+      visibility: SUBMIT_BOUND
+      marginSeconds: 1
+      maxWalkSeconds: 120
+    bounds:
+      # Data products plus the domains they belong to; raise via ENTITY_GRAPH_CACHE_CONFIG_JSON
+      maxVertices: 5000
+      maxEdges: 7500

@@ -16,6 +16,7 @@ import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.authorization.ApiOperation;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.entity.versioning.sideeffects.VersionPropertiesSideEffect;
@@ -123,7 +124,10 @@ public class VersionPropertiesAuthorizationValidator extends AbstractAspectAutho
       boolean writesVersionSet = versionSet == null;
       if (versionSet != null && !item.getUrn().equals(versionSet.getLatest())) {
         VersionProperties previousLatest = latestVersions.get(versionSet.getLatest());
-        if (previousLatest == null) {
+        // HEAD is never demoted, and the side effect moves latest off HEAD for any version.
+        final boolean latestIsHead =
+            VersionSnapshotMarker.isHead(versionSet.getLatest(), versionSet);
+        if (previousLatest == null || latestIsHead) {
           writesVersionSet = true;
         } else if (VersionPropertiesSideEffect.supersedes(proposed, previousLatest)) {
           writesVersionSet = true;
