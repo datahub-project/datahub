@@ -6,6 +6,7 @@ from pydantic import Field, SecretStr, field_validator, model_validator
 from datahub.configuration.common import AllowDenyPattern, ConfigModel
 from datahub.configuration.source_common import (
     DatasetSourceConfigMixin,
+    Env,
     EnvConfigMixin,
 )
 from datahub.ingestion.api.incremental_lineage_helper import (
@@ -44,7 +45,7 @@ class PlatformDetail(ConfigModel):
         default=None,
         description="The instance of the platform that all assets belong to",
     )
-    env: Optional[str] = Field(
+    env: Optional[Env] = Field(
         default=None,
         description="Environment to use for dataset URNs (e.g., PROD, DEV, STAGING)",
     )

@@ -7,7 +7,7 @@ from pydantic import ConfigDict, Field, SecretStr, ValidationInfo, field_validat
 
 from datahub.configuration._config_enum import ConfigEnum
 from datahub.configuration.common import AllowDenyPattern, ConfigModel
-from datahub.configuration.source_common import DatasetSourceConfigMixin
+from datahub.configuration.source_common import DatasetSourceConfigMixin, Env
 from datahub.configuration.time_window_config import BaseTimeWindowConfig
 from datahub.emitter.mce_builder import DEFAULT_ENV
 from datahub.ingestion.source.matillion_dpc.constants import (
@@ -51,7 +51,7 @@ class NamespacePlatformMapping(ConfigModel):
         description="DataHub platform instance to use for datasets from this namespace",
     )
 
-    env: str = Field(
+    env: Env = Field(
         default=DEFAULT_ENV,
         description="Environment (PROD, DEV, etc.) to use for datasets from this namespace",
     )

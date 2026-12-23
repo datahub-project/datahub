@@ -8,6 +8,7 @@ from datahub.configuration._config_enum import ConfigEnum
 from datahub.configuration.common import AllowDenyPattern, ConfigModel, Enables
 from datahub.configuration.source_common import (
     DatasetSourceConfigMixin,
+    Env,
     validate_env,
 )
 from datahub.emitter.mce_builder import DEFAULT_ENV
@@ -256,7 +257,7 @@ class CubeSourceConfig(
         default=None,
         description="Platform instance of the upstream warehouse, used when building lineage URNs.",
     )
-    warehouse_env: str = Field(
+    warehouse_env: Env = Field(
         default=DEFAULT_ENV,
         description="Environment of the upstream warehouse datasets referenced by lineage.",
     )
