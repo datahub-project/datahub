@@ -290,16 +290,81 @@ public class VersionSetPropertiesValidatorTest {
         .isPresent();
   }
 
-  /** As before snapshots: the SDK examples write the set's latest before linking the version. */
   @Test
-  public void testLatestOfASetWithoutAHeadIsNotChecked() {
-    Assert.assertFalse(
+  public void testLatestMustBeAMemberOfTheSet() {
+    Assert.assertTrue(
         rejected(OperationFingerprint.EMPTY, plainSetWithStoredV2(null), setProposal(V2)));
-    Assert.assertFalse(
+    Assert.assertTrue(
         rejected(
             OperationFingerprint.EMPTY,
             plainSetWithStoredV2(memberOf(OTHER_SET)),
             setProposal(V2)));
+    Assert.assertFalse(
+        rejected(
+            OperationFingerprint.EMPTY,
+            plainSetWithStoredV2(memberOf(PLAIN_SET)),
+            setProposal(V2)));
+  }
+
+  /** linkLatestVersion writes the new member and the set's latest in one batch. */
+  @Test
+  public void testAMemberLinkedInTheSameBatchCanBecomeLatest() {
+    Assert.assertFalse(
+        rejected(
+            OperationFingerprint.EMPTY,
+            plainSetWithStoredV2(null),
+            versionProposal(V2, memberOf(PLAIN_SET)),
+            setProposal(V2)));
+    // The pending value wins over the stored one: moving V2 to another set in the same batch.
+    Assert.assertTrue(
+        rejected(
+            OperationFingerprint.EMPTY,
+            plainSetWithStoredV2(memberOf(PLAIN_SET)),
+            versionProposal(V2, memberOf(OTHER_SET)),
+            setProposal(V2)));
+  }
+
+  /** An unlink or a patch in the same batch counts, not the link still in storage. */
+  @Test
+  public void testAMemberUnlinkedOrPatchedAwayInTheSameBatchCannotBecomeLatest() {
+    BatchItem unlink = versionProposal(V2, null);
+    when(unlink.getChangeType()).thenReturn(ChangeType.DELETE);
+    Assert.assertTrue(
+        rejected(
+            OperationFingerprint.EMPTY,
+            plainSetWithStoredV2(memberOf(PLAIN_SET)),
+            unlink,
+            setProposal(V2)));
+
+    ChangeItemImpl patched = mock(ChangeItemImpl.class);
+    when(patched.getAspect(VersionProperties.class)).thenReturn(memberOf(OTHER_SET));
+    PatchItemImpl moveAway = mock(PatchItemImpl.class);
+    when(moveAway.getUrn()).thenReturn(V2);
+    when(moveAway.getAspectName()).thenReturn(VERSION_PROPERTIES_ASPECT_NAME);
+    when(moveAway.getChangeType()).thenReturn(ChangeType.PATCH);
+    when(moveAway.applyPatch(any(), any())).thenReturn(patched);
+    Assert.assertTrue(
+        rejected(
+            OperationFingerprint.EMPTY,
+            plainSetWithStoredV2(memberOf(PLAIN_SET)),
+            moveAway,
+            setProposal(V2)));
+  }
+
+  @Test
+  public void testExemptAndSystemUpdateWritesSkipTheMembershipCheck() {
+    OperationFingerprint exempt =
+        VersionSnapshotWriters.markExempt(
+            TestOperationContexts.systemContextNoSearchAuthorization(), "test-writer");
+    Assert.assertFalse(rejected(exempt, plainSetWithStoredV2(null), setProposal(V2)));
+
+    BatchItem restore = setProposal(V2);
+    SystemMetadata sm = new SystemMetadata();
+    sm.setProperties(new StringMap(Map.of(APP_SOURCE, SYSTEM_UPDATE_SOURCE)));
+    when(restore.getSystemMetadata()).thenReturn(sm);
+    OperationFingerprint system = mock(OperationFingerprint.class);
+    when(system.isSystemAuth()).thenReturn(true);
+    Assert.assertFalse(rejected(system, plainSetWithStoredV2(null), restore));
   }
 
   @Test
