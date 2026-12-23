@@ -62,8 +62,11 @@ public class TrackingServiceFactory {
         _mixpanelEventSender != null ? "present" : "null",
         _mixpanelMessageBuilder != null ? "present" : "null");
 
+    boolean analyticsEnabled = _configurationProvider.getPlatformAnalytics().isEnabled();
+
     log.info(
-        "Initializing TrackingService with DataHubUsageProducer: {}",
+        "Initializing TrackingService with analytics enabled: {}, DataHubUsageProducer: {}",
+        analyticsEnabled,
         usageEventPublisher != null ? "present" : "null");
 
     // If telemetry is disabled, pass null for Mixpanel components
@@ -78,7 +81,8 @@ public class TrackingServiceFactory {
             mixpanelEventSender,
             _entityService,
             _gitVersion,
-            usageEventPublisher);
+            // If analytics is disabled, the usage topic may not exist
+            analyticsEnabled ? usageEventPublisher : null);
 
     log.info("TrackingService initialized successfully");
     return trackingService;
