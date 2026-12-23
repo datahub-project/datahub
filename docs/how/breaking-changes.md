@@ -15,22 +15,28 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Ingestion: a malformed `env` in a platform mapping now stops the recipe ([#21459](https://github.com/datahub-project/datahub/pull/21459))
+### Ingestion: more recipe settings check their environment ([#21459](https://github.com/datahub-project/datahub/pull/21459))
 
-**Affected config:** Airbyte, Fivetran, Hightouch and Power BI recipes that set `env` inside a
-platform mapping, such as an entry of `sources_to_platform_instance` or
-`server_to_platform_instance`.
+**Affected config:** the `env` in the platform mappings of Azure Analysis Services, Fivetran,
+Hightouch and Power BI, in Snowplow `warehouse_lineage`, in ThoughtSpot `external_connections` and in
+Unity Catalog `delta_lake_options`; Monte Carlo `target_env`; Redash `env`; Feast `environment`.
 
-**Before:** the value was not checked when the recipe loaded. A value that cannot be an environment
-name, such as `my-env`, went into the lineage URNs, which then matched no dataset.
+**Before:** these values were not checked when the recipe loaded. A value that can't be an
+environment name went into the lineage, which then led nowhere.
 
-**Now:** it is checked like the recipe's top-level `env`, and a malformed or empty value stops the
-recipe with an error. Values in any case still work and give the same URNs as before. A well-formed
-name that is neither built-in nor a registered custom environment, such as the typo `PORD`, still
-passes this check.
+**Now:** they are checked like the recipe's top-level `env`:
 
-**Action:** if a recipe fails after upgrading, correct the value, or remove the key to use the
-default.
+- An empty value, or one that can't be an environment name, such as `my-env`, stops the recipe with
+  an error.
+- Lower case now works in ThoughtSpot `external_connections` as it already did in the other settings.
+  Its lineage used to point to `dev`, where no dataset is; it now points to the dataset in `DEV`.
+
+If any `env` in a recipe is a name that the DataHub server doesn't know, such as the typo `PORD`, the
+run now shows the warning "Environment not known to DataHub" and continues. With `--strict-warnings`
+the command then ends with an error code.
+
+**Action:** if a recipe fails after upgrading, correct the value, or remove the setting to use its
+default. If you see the warning, correct the value or register the environment.
 
 ### Search templates: named word lists, and Mustache tags no longer call Java methods ([#22183](https://github.com/datahub-project/datahub/pull/22183))
 
