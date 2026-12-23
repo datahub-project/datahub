@@ -8,6 +8,7 @@ from datahub.api.entities.dataprocess.dataprocess_instance import (
     DataProcessInstance,
     InstanceRunResult,
 )
+from datahub.emitter.mce_builder import make_dataset_urn_with_platform_instance
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
     SupportStatus,
@@ -30,15 +31,22 @@ from datahub.ingestion.source.fabric.common.models import (
     ItemJobStatus,
     WorkspaceKey,
 )
+from datahub.ingestion.source.fabric.common.pipeline_notebooks import (
+    TRIDENT_NOTEBOOK_ACTIVITY_TYPE,
+    resolve_notebook_target,
+)
 from datahub.ingestion.source.fabric.common.report import report_owner_lookup_gaps
 from datahub.ingestion.source.fabric.common.sensitivity import (
     SENSITIVITY_LABEL_CAPABILITY,
     SensitivityLabelEmitter,
 )
 from datahub.ingestion.source.fabric.common.urn_generator import (
+    FABRIC_ONELAKE_PLATFORM,
     make_activity_job_id,
     make_activity_job_urn,
     make_activity_run_id,
+    make_notebook_flow_urn,
+    make_notebook_name,
     make_pipeline_flow_id,
     make_pipeline_flow_urn,
     make_pipeline_run_id,
@@ -135,7 +143,7 @@ _ACTIVITY_SUBTYPE_MAP: dict[str, str] = {
     "KustoQueryLanguage": DataJobSubTypes.FABRIC_KQL_ACTIVITY,
     "DataLakeAnalyticsScope": DataJobSubTypes.FABRIC_DATA_LAKE_ANALYTICS,
     "AzureMLExecutePipeline": DataJobSubTypes.FABRIC_AZURE_ML_EXECUTE_PIPELINE,
-    "TridentNotebook": DataJobSubTypes.FABRIC_TRIDENT_NOTEBOOK,
+    TRIDENT_NOTEBOOK_ACTIVITY_TYPE: DataJobSubTypes.FABRIC_TRIDENT_NOTEBOOK,
     "RefreshDataFlow": DataJobSubTypes.FABRIC_REFRESH_DATAFLOW,
     "Office365Email": DataJobSubTypes.FABRIC_OFFICE365_EMAIL,
     "Email": DataJobSubTypes.FABRIC_EMAIL_ACTIVITY,
@@ -550,6 +558,8 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
                 input_urns, output_urns = self._extract_activity_lineage(
                     activity, pipeline_item
                 )
+                if activity.type == TRIDENT_NOTEBOOK_ACTIVITY_TYPE:
+                    self._link_notebook_activity(activity, pipeline_item, custom_props)
 
                 datajob_urn_str = str(activity_urn_map[activity.name])
                 self._merge_cross_pipeline_info(
@@ -636,6 +646,51 @@ class FabricDataFactorySource(StatefulIngestionSourceBase):
         if activity.type == "Copy":
             return self._extract_copy_activity_lineage(activity, pipeline_item)
         return [], []
+
+    def _link_notebook_activity(
+        self,
+        activity: PipelineActivity,
+        pipeline_item: FabricItem,
+        custom_props: dict[str, str],
+    ) -> None:
+        """Point a notebook step at the notebook it runs.
+
+        The notebook's tables belong to the Fabric OneLake source, which models
+        each notebook as a pipeline of per-table jobs. The step links to that
+        pipeline and to the notebook dataset rather than copying the tables, so
+        each table keeps one producer.
+        """
+        target = resolve_notebook_target(
+            activity.type_properties, pipeline_item.workspace_id
+        )
+        if target is None:
+            self.report.report_notebook_activity_not_linked(
+                f"{pipeline_item.name}.{activity.name}"
+            )
+            return
+        workspace_id, notebook_id = target
+        custom_props.update(
+            {
+                "notebook_id": notebook_id,
+                "notebook_workspace_id": workspace_id,
+                "notebook_urn": make_dataset_urn_with_platform_instance(
+                    platform=FABRIC_ONELAKE_PLATFORM,
+                    name=make_notebook_name(workspace_id, notebook_id),
+                    platform_instance=self.config.platform_instance,
+                    env=self.config.env,
+                ),
+                "notebook_pipeline_urn": str(
+                    make_notebook_flow_urn(
+                        workspace_id=workspace_id,
+                        notebook_id=notebook_id,
+                        platform=FABRIC_ONELAKE_PLATFORM,
+                        env=self.config.env,
+                        platform_instance=self.config.platform_instance,
+                    )
+                ),
+            }
+        )
+        self.report.report_notebook_activity_linked()
 
     def _extract_copy_activity_lineage(
         self,
