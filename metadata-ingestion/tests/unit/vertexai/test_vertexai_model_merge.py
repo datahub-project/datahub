@@ -1,4 +1,3 @@
-from datetime import timedelta
 from typing import Any, Callable, Dict, List, Optional, Sequence
 from unittest.mock import MagicMock, patch
 
@@ -19,7 +18,10 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     STORED_MODEL_LINKS_NOT_READ_TITLE,
     UNEXPECTED_ERROR_TITLE,
 )
-from datahub.ingestion.source.vertexai.vertexai_utils import merge_links
+from datahub.ingestion.source.vertexai.vertexai_utils import (
+    LabelledVersion,
+    merge_links,
+)
 from datahub.metadata.schema_classes import (
     BaseDataClass,
     MLModelGroupPropertiesClass,
@@ -28,7 +30,6 @@ from datahub.metadata.schema_classes import (
     _Aspect,
 )
 from tests.integration.vertexai.mock_vertexai import (
-    MOCK_UPDATE_TIME,
     StoredAspectsGraph,
     datahub_http_error,
     gen_mock_model,
@@ -42,6 +43,10 @@ from tests.unit.conftest import (
 )
 
 _MODEL_MODULE = "datahub.ingestion.source.vertexai.vertexai_model_extractor"
+
+
+def _labelled(versions: List[VersionInfo]) -> List[LabelledVersion]:
+    return [LabelledVersion(version=version, labels={}) for version in versions]
 
 
 def _source(
@@ -100,7 +105,10 @@ def _run(
         versions = [gen_mock_model_version(models[0])] if models else []
     with (
         patch.object(extractor, "_list_models", return_value=models),
-        patch(f"{_MODEL_MODULE}.list_model_versions", return_value=versions),
+        patch(
+            f"{_MODEL_MODULE}.list_labelled_model_versions",
+            return_value=_labelled(versions),
+        ),
     ):
         return aspects_by_urn(
             [
@@ -142,16 +150,18 @@ def test_full_writes_merge_stored_links() -> None:
     tracker = source.model_usage_tracker
     tracker.track_model_training_job(urns["model"], "urn:job:new")
     tracker.track_model_group_training_job(urns["group"], "urn:job:new")
-    for urn in urns.values():
-        tracker.track_model_usage(urn, "urn:dj:new")
+    tracker.track_model_usage(urns["model"], "urn:dj:new")
 
     written = _run(source)
 
     model = single_aspect(written[urns["model"]], MLModelPropertiesClass)
     group = single_aspect(written[urns["group"]], MLModelGroupPropertiesClass)
-    merged = (["urn:job:old", "urn:job:new"], ["urn:dj:old", "urn:dj:new"])
-    assert (model.trainingJobs, model.downstreamJobs) == merged
-    assert (group.trainingJobs, group.downstreamJobs) == merged
+    jobs = ["urn:job:old", "urn:job:new"]
+    assert (model.trainingJobs, model.downstreamJobs) == (
+        jobs,
+        ["urn:dj:old", "urn:dj:new"],
+    )
+    assert (group.trainingJobs, group.downstreamJobs) == (jobs, ["urn:dj:old"])
     # The rest of a full write still comes from Vertex AI, not from DataHub.
     assert model.name == f"{gen_mock_model(1).display_name}_1"
     assert group.name == gen_mock_model(1).display_name
@@ -168,14 +178,19 @@ def test_group_lineage_only_write_merges_over_stored_aspect() -> None:
             name="kept", description="kept", downstreamJobs=["urn:dj:old"]
         ),
     )
-    source.model_usage_tracker.track_model_usage(urns["group"], "urn:dj:new")
+    source.model_usage_tracker.track_model_group_training_job(
+        urns["group"], "urn:job:new"
+    )
 
     props = single_aspect(
         _run(source, listed=())[urns["group"]], MLModelGroupPropertiesClass
     )
 
     assert (props.name, props.description) == ("kept", "kept")
-    assert props.downstreamJobs == ["urn:dj:old", "urn:dj:new"]
+    assert (props.trainingJobs, props.downstreamJobs) == (
+        ["urn:job:new"],
+        ["urn:dj:old"],
+    )
 
 
 def test_training_data_lineage_only_write_skipped_without_stored_aspect() -> None:
@@ -198,7 +213,7 @@ def _links_for_two_models(source: VertexAISource) -> Dict[str, Dict[str, str]]:
     tracker = source.model_usage_tracker
     tracker.track_model_training_job(listed["model"], "urn:job:new")
     tracker.track_model_training_job(unlisted["model"], "urn:job:new")
-    tracker.track_model_usage(unlisted["group"], "urn:dj:new")
+    tracker.track_model_group_training_job(unlisted["group"], "urn:job:new")
     return {"listed": listed, "unlisted": unlisted}
 
 
@@ -262,8 +277,10 @@ def _run_step(
     with (
         patch.object(extractor, "_list_models", return_value=models),
         patch(
-            f"{_MODEL_MODULE}.list_model_versions",
-            return_value=[gen_mock_model_version(models[0])] if models else [],
+            f"{_MODEL_MODULE}.list_labelled_model_versions",
+            return_value=_labelled(
+                [gen_mock_model_version(models[0])] if models else []
+            ),
         ),
     ):
         workunits = list(source._gen_model_step_workunits("proj-one", "us-central1"))
@@ -337,25 +354,6 @@ def test_error_in_the_connector_during_the_read_keeps_the_unexpected_error_handl
     assert [f.title for f in source.report.failures] == [UNEXPECTED_ERROR_TITLE]
 
 
-@pytest.mark.parametrize("read_fails", [False, True])
-def test_saved_time_moves_only_after_the_stored_links_are_read(
-    read_fails: bool,
-) -> None:
-    graph = StoredAspectsGraph()
-    if read_fails:
-        graph.read_error = requests.exceptions.ConnectionError("DataHub is down")
-    source = _source(graph)
-    saved = MagicMock()
-
-    with (
-        patch.object(source.state_handler, "get_last_update_time", return_value=1),
-        patch.object(source.state_handler, "update_resource_timestamp", saved),
-    ):
-        _run_step(source)
-
-    assert saved.called is not read_fails
-
-
 def test_a_full_write_with_no_tracked_links_keeps_the_stored_ones() -> None:
     graph = StoredAspectsGraph()
     source = _source(graph)
@@ -399,13 +397,17 @@ def test_model_step_lists_every_version_before_first_write() -> None:
     call_log: List[str] = []
     models = [gen_mock_model(num) for num in (1, 2, 3)]
 
-    def list_versions(model: Any, *_args: object, **_kw: object) -> List[VersionInfo]:
+    def list_versions(
+        model: Any, *_args: object, **_kw: object
+    ) -> List[LabelledVersion]:
         call_log.append("list_model_versions")
-        return [gen_mock_model_version(model)]
+        return _labelled([gen_mock_model_version(model)])
 
     with (
         patch.object(extractor, "_list_models", return_value=models),
-        patch(f"{_MODEL_MODULE}.list_model_versions", side_effect=list_versions),
+        patch(
+            f"{_MODEL_MODULE}.list_labelled_model_versions", side_effect=list_versions
+        ),
     ):
         for _ in extractor.get_model_workunits():
             call_log.append("write")
@@ -413,31 +415,6 @@ def test_model_step_lists_every_version_before_first_write() -> None:
     assert call_log.count("list_model_versions") == 3
     last_listing = max(i for i, c in enumerate(call_log) if c == "list_model_versions")
     assert call_log.index("write") > last_listing
-
-
-def test_a_saved_model_time_stops_the_listing_at_the_first_older_model() -> None:
-    source = _source(StoredAspectsGraph())
-    extractor = source.model_extractor
-    newer, older = gen_mock_model(1), gen_mock_model(2)
-    newer.gca_resource.update_time = MOCK_UPDATE_TIME + timedelta(days=1)
-    saved = int((MOCK_UPDATE_TIME + timedelta(hours=1)).timestamp() * 1000)
-    listed: List[str] = []
-
-    def list_versions(model: Any, *_args: object, **_kw: object) -> List[VersionInfo]:
-        listed.append(model.name)
-        return [gen_mock_model_version(model)]
-
-    # Newest first, as the model listing orders them.
-    with (
-        patch.object(extractor, "_list_models", return_value=[newer, older]),
-        patch(f"{_MODEL_MODULE}.list_model_versions", side_effect=list_versions),
-        patch.object(source.state_handler, "get_last_update_time", return_value=saved),
-    ):
-        written = aspects_by_urn(list(extractor.get_model_workunits()))
-
-    assert listed == [newer.name]
-    assert _urns(source, 1)["model"] in written
-    assert _urns(source, 2)["model"] not in written
 
 
 def test_stored_aspects_read_in_one_batched_read() -> None:
@@ -451,7 +428,7 @@ def test_stored_aspects_read_in_one_batched_read() -> None:
     tracker = source.model_usage_tracker
     for n in (1, 2):
         tracker.track_model_usage(other.format(n=n), "urn:dj:new")
-    tracker.track_model_usage(_urns(source, 2)["group"], "urn:dj:new")
+    tracker.track_model_group_training_job(_urns(source, 2)["group"], "urn:job:new")
 
     _run(source, versions=versions)
 
@@ -474,7 +451,7 @@ def test_batched_read_missing_urn_treated_as_not_stored() -> None:
     tracker = source.model_usage_tracker
     tracker.track_model_training_job(stored["model"], "urn:job:new")
     tracker.track_model_training_job(missing["model"], "urn:job:new")
-    tracker.track_model_usage(missing["group"], "urn:dj:new")
+    tracker.track_model_group_training_job(missing["group"], "urn:job:new")
 
     written = _run(source, listed=())
 
@@ -612,13 +589,15 @@ def test_lineage_only_write_over_stored_duplicates_adds_nothing_so_is_not_made()
         graph,
         urns["group"],
         MLModelGroupPropertiesClass(
-            name="kept", downstreamJobs=["urn:dj:old", "urn:dj:old"]
+            name="kept",
+            trainingJobs=["urn:job:old", "urn:job:old"],
+            downstreamJobs=["urn:dj:old", "urn:dj:old"],
         ),
     )
     _store(graph, urns["model"], _training_data("urn:ds:old", "urn:ds:old"))
     tracker = source.model_usage_tracker
     tracker.track_model_training_job(urns["model"], "urn:job:old")
-    tracker.track_model_usage(urns["group"], "urn:dj:old")
+    tracker.track_model_group_training_job(urns["group"], "urn:job:old")
     tracker.track_model_training_data(urns["model"], "urn:ds:old")
 
     written = _run(source, listed=())

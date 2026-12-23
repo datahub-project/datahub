@@ -10,6 +10,7 @@ from typing import (
     Dict,
     Iterable,
     List,
+    Mapping,
     NamedTuple,
     Optional,
     Sequence,
@@ -268,9 +269,16 @@ def rate_limited_gapic_list(
     )
 
 
-def list_model_versions(
+@dataclass(frozen=True)
+class LabelledVersion:
+    version: VersionInfo
+    labels: Dict[str, str]
+
+
+def list_labelled_model_versions(
     model: Model, caller: VertexCaller, *, kind: str
-) -> List[VersionInfo]:
+) -> List[LabelledVersion]:
+    """Each version of `model` with its labels, from one listing."""
     registry = model.versioning_registry
     pager = rate_limited_paged_call(
         registry.client.list_model_versions,
@@ -279,14 +287,17 @@ def list_model_versions(
         kind=kind,
     )
     return [
-        VersionInfo(
-            version_id=m.version_id,
-            version_create_time=m.version_create_time,
-            version_update_time=m.version_update_time,
-            model_display_name=m.display_name,
-            model_resource_name=model.resource_name,
-            version_aliases=m.version_aliases,
-            version_description=m.version_description,
+        LabelledVersion(
+            version=VersionInfo(
+                version_id=m.version_id,
+                version_create_time=m.version_create_time,
+                version_update_time=m.version_update_time,
+                model_display_name=m.display_name,
+                model_resource_name=model.resource_name,
+                version_aliases=m.version_aliases,
+                version_description=m.version_description,
+            ),
+            labels=dict(m.labels) if isinstance(m.labels, Mapping) else {},
         )
         for m in pager
     ]

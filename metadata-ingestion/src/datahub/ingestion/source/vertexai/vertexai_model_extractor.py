@@ -5,8 +5,10 @@ from dataclasses import dataclass, replace
 from numbers import Real
 from operator import attrgetter
 from typing import (
+    AbstractSet,
     Callable,
     Dict,
+    FrozenSet,
     Iterable,
     List,
     Optional,
@@ -40,6 +42,8 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     MODEL_ASPECT_READ_BATCH,
     NON_DATAHUB_SINK_TYPES,
     ORDER_BY_UPDATE_TIME_DESC,
+    PIPELINE_BILLING_LABEL,
+    PIPELINE_RUN_URN,
     STORED_MODEL_LINKS_FILE_SINK,
     STORED_MODEL_LINKS_NO_CONNECTION,
     STORED_MODEL_LINKS_NOT_READ_TITLE,
@@ -59,7 +63,9 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     ModelMetadata,
     ModelUsageTracker,
     StoredModelAspects,
+    WrittenVersion,
     YieldCommonAspectsProtocol,
+    project_number_from_resource_name,
 )
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
 from datahub.ingestion.source.vertexai.vertexai_scope import (
@@ -77,7 +83,7 @@ from datahub.ingestion.source.vertexai.vertexai_utils import (
     filter_by_update_time,
     gen_resource_subfolder_container,
     get_actor_from_labels,
-    list_model_versions,
+    list_labelled_model_versions,
     log_checkpoint_time,
     log_progress,
     merge_links,
@@ -123,27 +129,52 @@ class _PlannedModel:
     versions: Optional[List[VersionInfo]]
 
 
-@dataclass
-class _ModelPlan:
-    writes: List[_PlannedModel]
-    # The newest update time seen, kept for the saved time once the read is done.
-    newest_update_millis: Optional[int] = None
+@dataclass(frozen=True)
+class _SourceRun:
+    urn: Optional[str]
+    # Stored steps this run found tied with another step, so the version no longer
+    # names them.
+    dropped: FrozenSet[str] = frozenset()
 
 
 def _merged_job_links(
-    stored: Optional[P], training_jobs: Sequence[str], downstream_jobs: Sequence[str]
+    stored: Optional[P],
+    training_jobs: Sequence[str],
+    downstream_jobs: Sequence[str] = (),
+    source_run: Optional[str] = None,
+    dropped: AbstractSet[str] = frozenset(),
 ) -> Tuple[Optional[List[str]], Optional[List[str]]]:
     """The stored job links with this run's added, each None when empty. A stored
-    pipeline task run is dropped: it stays only while a run still links it."""
-    task_run = f".{ResourceKinds.PIPELINE_TASK_RUN}."
+    pipeline task run is dropped: it stays only while a run still links it. Given a
+    version's source run (this run's pick, or the AutoML job that names it),
+    stored pipeline producers leave trainingJobs; without one, they stay, except
+    the `dropped` ones."""
     stored_downstream = (stored.downstreamJobs or []) if stored else []
+    training = merge_links(stored.trainingJobs if stored else None, training_jobs)
+    if source_run:
+        training = [
+            urn
+            for urn in training
+            if urn == source_run or _pipeline_run_kind(urn) is None
+        ]
+    training = [urn for urn in training if urn not in dropped]
     return (
-        merge_links(stored.trainingJobs if stored else None, training_jobs) or None,
+        training or None,
         merge_links(
-            [urn for urn in stored_downstream if task_run not in urn], downstream_jobs
+            [
+                urn
+                for urn in stored_downstream
+                if _pipeline_run_kind(urn) != ResourceKinds.PIPELINE_TASK_RUN
+            ],
+            downstream_jobs,
         )
         or None,
     )
+
+
+def _pipeline_run_kind(urn: str) -> Optional[str]:
+    match = PIPELINE_RUN_URN.match(urn)
+    return match.group("kind") if match else None
 
 
 def _same_links(
@@ -206,6 +237,8 @@ class VertexAIModelExtractor:
 
         self.endpoints: Optional[Dict[str, List[Endpoint]]] = None
         self._models_cache: Optional[List[Model]] = None
+        # The version listing keeps the billing-id label, which VersionInfo has no field for.
+        self._billing_ids: Dict[Tuple[str, str], str] = {}
         # None until the region's model step has read DataHub, and after a read
         # that failed or had no connection.
         self._stored_aspects: Optional[Dict[str, StoredModelAspects]] = None
@@ -214,18 +247,23 @@ class VertexAIModelExtractor:
         """Clear the cached models, endpoints and stored aspects, which are region-specific."""
         self._models_cache = None
         self.endpoints = None
+        self._billing_ids = {}
         self._stored_aspects = None
 
     def _read_versions(self, model: Model) -> DetailResult[List[VersionInfo]]:
-        return self._read_detail(
-            DetailCalls.MODEL_LOOKUP,
-            lambda: list_model_versions(
-                model,
-                self._caller,
-                kind=DetailCalls.MODEL_LOOKUP,
-            ),
-            item=model.name,
-        )
+        def read() -> List[VersionInfo]:
+            listed = list_labelled_model_versions(
+                model, self._caller, kind=DetailCalls.MODEL_LOOKUP
+            )
+            for entry in listed:
+                billing_id = entry.labels.get(PIPELINE_BILLING_LABEL)
+                if billing_id:
+                    self._billing_ids[(model.name, entry.version.version_id)] = (
+                        billing_id
+                    )
+            return [entry.version for entry in listed]
+
+        return self._read_detail(DetailCalls.MODEL_LOOKUP, read, item=model.name)
 
     def _list_models(self) -> List:
         if self._models_cache is None:
@@ -237,7 +275,7 @@ class VertexAIModelExtractor:
             )
         return self._models_cache
 
-    def _keep_model(self, model: Model) -> None:
+    def _keep_model(self, model: Model, *, lost_for_good: bool) -> None:
         """Keeps a model's earlier versions, its group and the deployments that
         serve it, and bars lineage-only writes for them: a model group and a
         model version are replaced in full."""
@@ -250,27 +288,30 @@ class VertexAIModelExtractor:
         for deployment_urn in self._build_endpoint_urns(self._search_endpoint(model)):
             self._carry.keep_urn(deployment_urn)
         self.model_usage_tracker.skip_pending_lineage_of_model(model_name, group_urn)
+        scope = self.model_usage_tracker.scope
+        # A model listed twice keeps its first outcome if that was a keep for now, so
+        # a later refusal cannot make it lost.
+        settled = (
+            model.name in scope.kept_model_ids
+            and model.name not in scope.lost_model_ids
+        )
+        scope.kept_model_ids.add(model.name)
+        if lost_for_good and not settled:
+            scope.lost_model_ids.add(model.name)
+        else:
+            scope.lost_model_ids.discard(model.name)
 
     def get_model_workunits(self) -> Iterable[MetadataWorkUnit]:
         logger.info("Fetching Models from Vertex AI")
-        last_checkpoint_millis = self.state_handler.get_last_update_time(
-            ResourceTypes.MODEL
-        )
-        if last_checkpoint_millis:
-            log_checkpoint_time(last_checkpoint_millis, "Model")
 
         # Every version is listed before the first write, so that the links DataHub
         # stores for all of them are read in one batched read. A failed read
         # raises, and nothing has been written or checkpointed by then.
-        planned = self._plan_model_writes(last_checkpoint_millis)
+        planned = self._plan_model_writes()
         self._stored_aspects = self._read_stored_aspects(self._urns_to_merge(planned))
-        if planned.newest_update_millis is not None:
-            self.state_handler.update_resource_timestamp(
-                ResourceTypes.MODEL, planned.newest_update_millis
-            )
 
         total_versions = 0
-        for entry in planned.writes:
+        for entry in planned:
             model = entry.model
             yield from self._gen_ml_group_container(model)
 
@@ -292,24 +333,18 @@ class VertexAIModelExtractor:
                 f"Finished processing {total_versions} model versions from Vertex AI"
             )
 
-    def _plan_model_writes(self, last_checkpoint_millis: Optional[int]) -> _ModelPlan:
-        plan = _ModelPlan(writes=[])
+    def _plan_model_writes(self) -> List[_PlannedModel]:
+        # Every model is read in every run: a model left out would be neither
+        # written nor kept, and the task runs naming it would lose their links.
+        plan: List[_PlannedModel] = []
         for model_idx, model in enumerate(self._list_models(), start=1):
-            if last_checkpoint_millis:
-                update_millis = int(model.gca_resource.update_time.timestamp() * 1000)
-                if update_millis <= last_checkpoint_millis:
-                    logger.info(
-                        f"Reached checkpoint timestamp for Models, stopping early (processed {model_idx - 1} new models)"
-                    )
-                    break
-                plan.newest_update_millis = max(
-                    plan.newest_update_millis or 0, update_millis
-                )
-
+            self.model_usage_tracker.learn_project_number(
+                project_number_from_resource_name(model.resource_name)
+            )
             if not self.config.model_name_pattern.allowed(model.display_name or ""):
                 continue
 
-            plan.writes.append(_PlannedModel(model, self._versions_to_write(model)))
+            plan.append(_PlannedModel(model, self._versions_to_write(model)))
 
             if (
                 self.config.max_models is not None
@@ -318,9 +353,9 @@ class VertexAIModelExtractor:
                 break
         return plan
 
-    def _urns_to_merge(self, plan: _ModelPlan) -> List[str]:
+    def _urns_to_merge(self, plan: List[_PlannedModel]) -> List[str]:
         urns: List[str] = []
-        for entry in plan.writes:
+        for entry in plan:
             if entry.versions is None:
                 continue
             model_name = self.name_formatter.format_model_name(
@@ -406,11 +441,14 @@ class VertexAIModelExtractor:
         """The model's versions, or None when its stored versions and group stay
         as they were: without the versions, or the deployments each version
         lists, they cannot be written."""
+        lost_for_good = False
         if self._stopped.any_transient(self._get_scope(), _MODEL_KEEP_CALLS):
             self.report.report_item_kept_after_stop()
             versions = None
         else:
-            versions = self._read_versions(model).value
+            read = self._read_versions(model)
+            versions = read.value
+            lost_for_good = read.lost_for_good
             if versions:
                 self._load_endpoints()
         # A throttled endpoint listing leaves the deployments unread.
@@ -420,7 +458,7 @@ class VertexAIModelExtractor:
                 self._get_scope(), [DetailCalls.ENDPOINT_LIST]
             )
         ):
-            self._keep_model(model)
+            self._keep_model(model, lost_for_good=lost_for_good)
             return None
         return versions
 
@@ -524,7 +562,6 @@ class VertexAIModelExtractor:
                     training_jobs=self.model_usage_tracker.get_model_group_training_jobs(
                         urn
                     ),
-                    downstream_jobs=self.model_usage_tracker.get_model_group_usage(urn),
                 )
             else:
                 yield from self._pending_model_lineage(urn)
@@ -546,7 +583,8 @@ class VertexAIModelExtractor:
         urn: str,
         kind: Type[P],
         training_jobs: Sequence[str],
-        downstream_jobs: Sequence[str],
+        downstream_jobs: Sequence[str] = (),
+        source_run: Optional[str] = None,
     ) -> Iterable[MetadataWorkUnit]:
         stored = self._stored_properties(urn, kind)
         if stored is None:
@@ -554,7 +592,7 @@ class VertexAIModelExtractor:
             return
         merged = copy.deepcopy(stored)
         merged.trainingJobs, merged.downstreamJobs = _merged_job_links(
-            stored, training_jobs, downstream_jobs
+            stored, training_jobs, downstream_jobs, source_run
         )
         # As sets: a reorder or a stored duplicate is not a change worth a write.
         if _same_links(stored.trainingJobs, merged.trainingJobs) and _same_links(
@@ -574,6 +612,7 @@ class VertexAIModelExtractor:
                 MLModelPropertiesClass,
                 training_jobs=[training_job] if training_job else [],
                 downstream_jobs=downstream_jobs,
+                source_run=training_job,
             )
 
         if training_data_urns:
@@ -711,7 +750,6 @@ class VertexAIModelExtractor:
         training_jobs, downstream_jobs = _merged_job_links(
             self._stored_properties(ml_model_group_urn, MLModelGroupPropertiesClass),
             self.model_usage_tracker.get_model_group_training_jobs(ml_model_group_urn),
-            self.model_usage_tracker.get_model_group_usage(ml_model_group_urn),
         )
 
         # Listed message, not the SDK's update_time property, which fetches.
@@ -827,14 +865,16 @@ class VertexAIModelExtractor:
         model_version: VersionInfo,
         model_urn: str,
         model_group_urn: str,
-        training_job_urn: Optional[str],
+        source_run: _SourceRun,
         downstream_job_urns: Optional[List[str]],
         endpoint_urns: List[str],
     ) -> MetadataWorkUnit:
         training_jobs, downstream_jobs = _merged_job_links(
             self._stored_properties(model_urn, MLModelPropertiesClass),
-            [training_job_urn] if training_job_urn else [],
+            [source_run.urn] if source_run.urn else [],
             downstream_job_urns or [],
+            source_run=source_run.urn,
+            dropped=source_run.dropped,
         )
         return MetadataChangeProposalWrapper(
             entityUrn=model_urn,
@@ -936,11 +976,6 @@ class VertexAIModelExtractor:
             model_version, model_name=model_name
         )
 
-        if model.resource_name:
-            self.model_usage_tracker.resolve_and_track_resource(
-                model.resource_name, model_urn, model_group_urn
-            )
-
         if not training_job_urn:
             training_job_urn = self.model_usage_tracker.get_model_training_job(
                 model_urn
@@ -960,12 +995,16 @@ class VertexAIModelExtractor:
                 model_group_urn, kept_job_urn
             )
 
+        source_run = self._link_producer(
+            model, model_version, model_urn, training_job_urn
+        )
+
         yield self._create_ml_model_properties_aspect(
             model,
             model_version,
             model_urn,
             model_group_urn,
-            training_job_urn,
+            source_run,
             downstream_job_urns,
             endpoint_urns,
         )
@@ -994,6 +1033,65 @@ class VertexAIModelExtractor:
             yield self._create_training_data_aspect(model_urn, training_data_urns)
 
         self.model_usage_tracker.mark_emitted(model_urn)
+
+    def _link_producer(
+        self,
+        model: Model,
+        model_version: VersionInfo,
+        model_urn: str,
+        training_job_urn: Optional[str],
+    ) -> _SourceRun:
+        """Records the written version and the pipeline step or run that made it.
+
+        The model group is left alone: a daily pipeline would add an entry a day to it.
+        """
+        tracker = self.model_usage_tracker
+        version_id = str(model_version.version_id)
+        create_time = model_version.version_create_time
+        version = WrittenVersion(
+            urn=model_urn,
+            model_id=model.name,
+            version_id=version_id,
+            aliases=tuple(model_version.version_aliases or ()),
+            billing_id=self._billing_ids.get((model.name, version_id)),
+            create_millis=datetime_to_ts_millis(create_time) if create_time else None,
+        )
+        tracker.record_written_version(version)
+        if not self.config.include_pipelines:
+            return _SourceRun(training_job_urn)
+        pick = tracker.pick_producer(version)
+        if pick.producer_urn is not None:
+            pipeline_run = tracker.scope.pipeline_runs.get(version.billing_id or "")
+            if (
+                pipeline_run is not None
+                and pipeline_run.run_urn == pick.producer_urn
+                and tracker.scope.producers.get(model_urn) != pick.producer_urn
+            ):
+                self.report.report_model_links_producer_pipeline_run()
+            # Recorded even when an AutoML job stays the producer: the step still
+            # gets the version as an output.
+            tracker.scope.producers[model_urn] = pick.producer_urn
+            tracker.skip_pending_lineage([model_urn])
+            # Never tracked as a training job: that map is shared by every region,
+            # and a later write of this version would read it back as its own.
+            return _SourceRun(training_job_urn or pick.producer_urn)
+        elif training_job_urn is None:
+            if pick.reason == "run_not_read":
+                self.report.report_model_producer_run_not_read()
+            elif pick.reason == "ambiguous":
+                self.report.report_model_producer_ambiguous()
+                # Either tied step could have made the version, so a stored one is
+                # no longer named as its source run.
+                stored = self._stored_properties(model_urn, MLModelPropertiesClass)
+                dropped = pick.tied.intersection(
+                    (stored.trainingJobs or []) if stored else []
+                )
+                if dropped:
+                    self.report.report_model_producer_stored_step_dropped()
+                    return _SourceRun(None, dropped)
+            else:
+                self.report.report_model_versions_without_producer()
+        return _SourceRun(training_job_urn)
 
     def _get_version_set_urn(self, model: Model) -> VersionSetUrn:
         # Include project_id via format_model_name so models with the same numeric ID

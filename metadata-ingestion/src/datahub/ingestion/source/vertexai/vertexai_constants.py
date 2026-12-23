@@ -17,8 +17,39 @@ KUBEFLOW_TIMESTAMP_SUFFIX_PATTERN = re.compile(r"-\d{14}$")
 
 # Label Vertex puts on a pipeline run and on every CustomJob it starts for that run.
 PIPELINE_BILLING_LABEL = "vertex-ai-pipelines-run-billing-id"
+# The alias of the version a reference without a version resolves to.
+DEFAULT_MODEL_ALIAS = "default"
 # Display name of such a CustomJob: the run's billing id, then the task id (can be negative).
 PIPELINE_BACKING_JOB_NAME = re.compile(r"^caip_pipelines_(-?\d+)_(-?\d+)$")
+
+# Forms in which a Vertex AI model is written in an artifact URI. The project is an ID or a
+# number; the part after "@" is a version ID when all digits, else an alias.
+_VERTEX_PARENT = r"projects/(?P<project>[^/?#@\s]+)/locations/(?P<region>[^/?#@\s]+)"
+_MODEL_TAIL = r"models/(?P<model_id>[^/?#@\s]+)(?:@(?P<suffix>[^/?#@\s]+))?"
+_REST_PREFIX = r"https://(?:[a-z0-9-]+-)?aiplatform\.googleapis\.com/v[0-9a-z]+/"
+MODEL_RESOURCE_NAME = re.compile(rf"^{_VERTEX_PARENT}/{_MODEL_TAIL}$")
+MODEL_REST_URL = re.compile(rf"^{_REST_PREFIX}{_VERTEX_PARENT}/{_MODEL_TAIL}$")
+MODEL_CONSOLE_LINK = re.compile(
+    r"^https://console\.cloud\.google\.com/vertex-ai/models/locations/"
+    r"(?P<region>[^/?#@\s]+)/models/(?P<model_id>[^/?#@\s]+)"
+    r"(?:/versions/(?P<suffix>[^/?#@\s]+))?$"
+)
+PROJECT_NUMBER_PREFIX = re.compile(r"^projects/(?P<number>\d+)/")
+VERTEX_DATASET_RESOURCE = re.compile(
+    rf"^(?:{_REST_PREFIX})?{_VERTEX_PARENT}/datasets/(?P<dataset_id>[^/?#@\s]+)$"
+)
+# A Vertex resource that is not a model or a dataset. Under "models" or "datasets" only a
+# sub-resource (models/<id>/evaluations/<n>) counts; a malformed model or dataset reference does not.
+VERTEX_RESOURCE_NAME = re.compile(
+    rf"^(?:{_REST_PREFIX})?{_VERTEX_PARENT}/"
+    r"(?:(?!models/|datasets/)[^/\s]+/.+|(?:models|datasets)/[^/\s]+/[^/\s]+(?:/\S*)?)$"
+)
+
+# Schema titles in task details: the Google upload component's typed model output,
+# and the executions of an importer step and of a wrapper (DAG) step.
+VERTEX_MODEL_SCHEMA_TITLE = "google.VertexModel"
+IMPORTER_EXECUTION_SCHEMA_TITLE = "system.ImporterExecution"
+DAG_EXECUTION_SCHEMA_TITLE = "system.DagExecution"
 
 # Custom properties of a task run, naming the jobs that ran it (resource names and record URNs).
 TASK_RUN_MAIN_JOB = "main_job"
@@ -103,12 +134,22 @@ DETAIL_SWITCHES: Dict[str, str] = {
 }
 
 
-# Only a pipeline's task details name the models its tasks use, so a stopped
-# lookup holds the region's models back; every other kept item's links are
-# rebuilt from its listing or never reach a written model.
+# Only a pipeline's task details name the task runs that produced a model
+# version, so a stopped lookup holds the region's models back to keep their
+# producer links; every other kept item's links are rebuilt from its listing or
+# never reach a written model.
 LINKS_LOST_ON_STOP = frozenset({DetailCalls.PIPELINE_LOOKUP})
-# Only the lost pipeline's own region is held back.
-PIPELINE_LINKS_ELSEWHERE = 'Models in other regions or projects used by these pipelines may lose their pipeline "used by" links until a run reads these pipelines again.'
+# An error of ours in any read of a pipeline's run changes which step produced a
+# version, so it holds the models back as a stopped lookup does. Errors of
+# Google's in the other two reads are not held back.
+LINKS_LOST_ON_BUG = (
+    DetailCalls.PIPELINE_LOOKUP,
+    DetailCalls.PIPELINE_BUILD,
+    DetailCalls.PIPELINE_TASK_ARTIFACTS,
+)
+# Reads whose loss leaves a training job's dataset unknown, so a run that names
+# it cannot be told from one that names no dataset.
+DATASET_READS = (DetailCalls.TRAINING_DATASETS, DetailCalls.AUTOML_JOB_CONFIG)
 MODEL_ASPECT_READ_BATCH = 100
 STORED_MODEL_LINKS_NOT_READ_TITLE = "Stored model links not read"
 STORED_MODEL_LINKS_FILE_SINK = "This run has no DataHub connection to read from, because its sink does not write to DataHub, so the links DataHub already stores for models and model groups are not read. Loading the output of a `file` or `console` sink into DataHub later replaces the stored links of each model and model group with the links found in this run, and no lineage-only update is written for a model or model group this run did not write. To keep the stored links, ingest with a `datahub-rest` sink or set `datahub_api`."
@@ -116,6 +157,8 @@ STORED_MODEL_LINKS_NO_CONNECTION = "The recipe has no DataHub connection the con
 NON_DATAHUB_SINK_TYPES = frozenset({"file", "console", "blackhole", "datahub-lite"})
 LINEAGE_ONLY_WRITE_SKIPPED_TITLE = "Model links not written"
 LINEAGE_ONLY_WRITE_SKIPPED = "This run found new links for a model, model group or training data, and no lineage-only update was written for them, because DataHub does not store the properties or training data they would be added to."
+MODEL_OUTPUT_NO_VERSION_TITLE = "Model output names no version"
+MODEL_OUTPUT_NO_VERSION = "A pipeline step's model output names a model but not a version, so the connector infers which version the step made from the version's pipeline run label, the version the model's alias points to at ingestion time, and the step's run times. When pipeline runs overlap, or the alias moves to a newer version before ingestion, a version can be linked to the wrong step or to no step. Write the versioned resource name (projects/PROJECT/locations/REGION/models/MODEL_ID@VERSION_ID) as the output's URI, or upload with Google's ModelUploadOp (2.4.0 or later)."
 DATAHUB_READ_ERROR_TITLE = "DataHub could not be read"
 DATAHUB_READ_ERROR = "DataHub refused the read of the links it stores for models and model groups, or has no such route at that address, and the error repeats on every run, so this region's models, model groups, deployments and evaluations are kept as they were. The token the recipe uses for DataHub (`datahub_api`, or the sink) needs read access to DataHub, and a 401 can also mean that it is missing or expired. Its server address must point at DataHub GMS, because a 404 can mean a wrong address."
 CHECKPOINT_READ_ERROR = "The state the last run saved could not be read from DataHub, so this project could not be read and its earlier entities are kept. Check that DataHub is reachable at the server address the recipe uses for it (`datahub_api`, or the sink) and that its token has read access to DataHub."
@@ -162,6 +205,10 @@ BACKING_JOBS_SKIPPED_TITLE = "Pipeline-backed jobs skipped"
 BACKING_JOBS_SKIPPED = "Pipeline-backed custom jobs were skipped because their pipeline runs were not read in this ingestion (the run was deleted, was not updated since the last ingestion, or could not be read), or because their run was read but has no task run for them. These jobs get no job record in this run."
 BACKING_JOBS_NOT_LINKED_TITLE = "Pipeline-backed jobs not linked"
 BACKING_JOBS_NOT_LINKED = "Linking pipeline-backed custom jobs to their task runs failed in a region whose training job listing had already failed, so the jobs held from that listing get no job record in this run."
+MODEL_STEP_SKIPPED_TITLE = "Model step skipped"
+MODEL_STEP_HELD_BACK_BY_BUG = "This looks like an error in the connector, not one from Google Cloud, and it held this region's models back, so the model step was skipped in this region. Its earlier entities are kept and not soft-deleted. Report it to DataHub with this entry and the ingestion log run with debug logging."
+MODEL_LINKS_NOT_WRITTEN_TITLE = "Pipeline task run links not fully written"
+MODEL_LINKS_NOT_WRITTEN = "This looks like an error in the connector, not one from Google Cloud, so the model, dataset and producer links of the pipeline task runs and pipeline runs of this region that were not written yet were skipped. They keep the links they had; the ones already written are kept. Report it to DataHub with this entry and the ingestion log run with debug logging."
 # The count is in pipeline_task_details_without_step; the context keeps only a sample.
 UNMATCHED_DETAILS_TITLE = "Pipeline task details match no step"
 UNMATCHED_DETAILS = "Some task details of a pipeline run match no step of its pipeline spec, so they get no task run."
@@ -198,6 +245,15 @@ class ResourceKinds:
     PIPELINE_RUN = "pipeline_run"
     PIPELINE_TASK_RUN = "pipeline_task_run"
     MODEL_EVALUATION = "model_evaluation"
+
+
+# The kind of a pipeline run or task run URN, taken right after the project ID (an
+# optional domain, then no dots), so another source's link that only contains the
+# kind does not match.
+PIPELINE_RUN_URN = re.compile(
+    r"^urn:li:dataProcessInstance:(?:[A-Za-z0-9.-]+:)?[A-Za-z0-9-]+\."
+    rf"(?P<kind>{ResourceKinds.PIPELINE_TASK_RUN}|{ResourceKinds.PIPELINE_RUN})\."
+)
 
 
 class PipelineSpecKeys:
@@ -453,6 +509,11 @@ class URIPatterns:
     # Data warehouse prefixes
     BQ_PREFIX = "bq://"
     SNOWFLAKE_PREFIX = "snowflake://"
+
+    # Schemes that dataset_urns_from_artifact_uri turns into dataset URNs
+    EXTERNAL_PREFIXES = (
+        (GCS_PREFIX, BQ_PREFIX, SNOWFLAKE_PREFIX) + S3_PREFIXES + ABS_PREFIXES
+    )
 
     # Path patterns for full URIs
     DATASET_PATH_PATTERN = "/datasets/"
