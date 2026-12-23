@@ -244,11 +244,11 @@ public class DatasetStatsSummaryBatchLoader {
 
     // queryCountLast30Days: sum of per-day latest totalSqlQueries (col 1), skipping NULL/absent.
     if (queryCountTable != null && queryCountTable.hasRows()) {
-      Integer total = null;
+      Long total = null;
       for (StringArrayRow row : rows(queryCountTable)) {
-        final Integer perDay = parseIntOrNull(row.get(1));
+        final Long perDay = parseLongOrNull(row.get(1));
         if (perDay != null) {
-          total = (total == null ? 0 : total) + perDay;
+          total = (total == null ? 0L : total) + perDay;
         }
       }
       if (total != null) {
@@ -309,6 +309,17 @@ public class DatasetStatsSummaryBatchLoader {
     }
     try {
       return Integer.valueOf(value);
+    } catch (NumberFormatException e) {
+      return null;
+    }
+  }
+
+  private static Long parseLongOrNull(final String value) {
+    if (isNull(value)) {
+      return null;
+    }
+    try {
+      return Long.valueOf(value);
     } catch (NumberFormatException e) {
       return null;
     }

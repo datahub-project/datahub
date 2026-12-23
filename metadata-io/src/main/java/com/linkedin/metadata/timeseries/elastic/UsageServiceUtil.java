@@ -174,11 +174,11 @@ public class UsageServiceUtil {
 
     // 4. Compute totalSqlQuery count from the buckets itself.
     // We want to avoid issuing an additional query with a sum aggregation.
-    Integer totalQueryCount = null;
+    Long totalQueryCount = null;
     for (UsageAggregation bucket : buckets) {
       if (bucket.getMetrics().getTotalSqlQueries() != null) {
         if (totalQueryCount == null) {
-          totalQueryCount = 0;
+          totalQueryCount = 0L;
         }
         totalQueryCount += bucket.getMetrics().getTotalSqlQueries();
       }

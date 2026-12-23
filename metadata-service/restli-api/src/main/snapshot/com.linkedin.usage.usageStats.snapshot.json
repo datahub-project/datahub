@@ -128,7 +128,7 @@
           "optional" : true
         }, {
           "name" : "totalSqlQueries",
-          "type" : "int",
+          "type" : "long",
           "optional" : true
         }, {
           "name" : "users",
