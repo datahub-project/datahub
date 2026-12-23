@@ -75,12 +75,7 @@ record GlossaryRelatedTerms {
       "hasValuesFieldName": "hasGlossaryTerms",
       "v3": {
         "queryByDefault": false,
-        "boostScore": 0.25,
-        "searchLabel": "glossaryTerms",
-        "degree": 1,
-        "mappings": [
-          { "type": "URN" }
-        ]
+        "hasValues": false
       }
     }
   }
