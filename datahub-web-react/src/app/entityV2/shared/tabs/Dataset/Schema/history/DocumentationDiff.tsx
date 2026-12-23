@@ -88,7 +88,8 @@ function DocumentationDiff({ changeEvent, inheritedPreviousDescription }: Props)
     // ADD in all-versions mode: use the prior version's last known description so the diff
     // shows what changed between versions instead of an all-green "everything added" view.
     const inheritedPrev = inheritedPreviousDescription ? stripCodeFences(inheritedPreviousDescription) : '';
-    const oldValue = isAdd ? inheritedPrev : prevText || newText;
+    const addedOver = op === ChangeOperationType.Add ? inheritedPrev : '';
+    const oldValue = isAdd ? addedOver : prevText || newText;
     const newValue = isRemove ? '' : newText || prevText;
 
     let summaryKey: string;

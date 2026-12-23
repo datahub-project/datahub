@@ -3,10 +3,7 @@ import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
 import DocumentationDiff from '@app/entityV2/shared/tabs/Dataset/Schema/history/DocumentationDiff';
-import {
-    PARAM_DESCRIPTION,
-    PARAM_PREVIOUS_DESCRIPTION,
-} from '@app/entityV2/shared/tabs/Dataset/Schema/history/HistorySidebar.utils';
+import { PARAM_DESCRIPTION } from '@app/entityV2/shared/tabs/Dataset/Schema/history/HistorySidebar.utils';
 import { getChangeEventString } from '@app/entityV2/shared/tabs/Dataset/Schema/history/changeEventToString';
 import { processDocumentationString } from '@src/app/lineageV3/utils/lineageUtils';
 
@@ -73,14 +70,6 @@ const ChangeEventComponent: React.FC<ChangeTransactionProps> = ({
         (changeEvent.parameters || []).some((p) => p.key === PARAM_DESCRIPTION);
 
     if (isDocWithParams) {
-        // Some entities, such as glossary terms, are created with an empty description. That is not a change to show.
-        const hasText =
-            !!inheritedPreviousDescription ||
-            changeEvent.parameters?.some(
-                (p) => (p.key === PARAM_DESCRIPTION || p.key === PARAM_PREVIOUS_DESCRIPTION) && !!p.value,
-            );
-        if (!hasText) return null;
-
         return (
             <ChangeEventContainer data-testid="change-event-row">
                 <ChangeEventCircle />

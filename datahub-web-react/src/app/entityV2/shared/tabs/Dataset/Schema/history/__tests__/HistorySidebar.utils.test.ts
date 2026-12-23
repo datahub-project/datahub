@@ -8,6 +8,7 @@ import {
     CATEGORY_STRUCTURED_PROPERTY,
     CATEGORY_VERSIONING,
     CategoryOption,
+    dropEmptyDescriptions,
     filterChangeEntries,
     findDescriptionChange,
     getCategoryOptions,
@@ -229,5 +230,39 @@ describe('resolveActorName', () => {
     it('resolves the system actor to its display name when present in nameMap', () => {
         const systemUrn = 'urn:li:corpuser:__datahub_system';
         expect(resolveActorName(systemUrn, new Map([[systemUrn, 'Datahub System']]))).toBe('Datahub System');
+    });
+});
+
+describe('dropEmptyDescriptions', () => {
+    const description = (value: string, previous?: string) => ({
+        category: ChangeCategoryType.Documentation,
+        operation: ChangeOperationType.Add,
+        parameters: [
+            { key: 'description', value },
+            ...(previous === undefined ? [] : [{ key: 'previousDescription', value: previous }]),
+        ],
+    });
+    const owner = { category: ChangeCategoryType.Ownership, operation: ChangeOperationType.Add };
+    const entry = (changes: any[], inheritedPreviousDescription?: string) => ({
+        transaction: { changes } as any,
+        inheritedPreviousDescription,
+    });
+
+    it('removes only the empty description when the transaction has other changes', () => {
+        const [result] = dropEmptyDescriptions([entry([description(''), owner])]);
+        expect(result.transaction.changes).toEqual([owner]);
+    });
+
+    it('removes the whole entry when an empty description is its only change', () => {
+        expect(dropEmptyDescriptions([entry([description('')])])).toEqual([]);
+    });
+
+    it('keeps added, cleared and version-replacing descriptions', () => {
+        const entries = [
+            entry([description('Text')]),
+            entry([description('', 'Old text')]),
+            entry([description('')], 'Text of the prior version'),
+        ];
+        expect(dropEmptyDescriptions(entries)).toEqual(entries);
     });
 });
