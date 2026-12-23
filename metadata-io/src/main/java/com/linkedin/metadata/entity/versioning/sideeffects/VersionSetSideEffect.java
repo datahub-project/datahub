@@ -1,10 +1,12 @@
 package com.linkedin.metadata.entity.versioning.sideeffects;
 
+import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 
 import com.datahub.context.OperationFingerprint;
 import com.datahub.util.RecordUtils;
+import com.linkedin.common.Status;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.entity.Aspect;
@@ -156,13 +158,29 @@ public class VersionSetSideEffect extends MCPSideEffect {
         return mcpItems.stream();
       }
 
-      // A version without any flag is shown by default search but not marked latest, so anything
-      // but an explicit true is promoted.
-      if (!Boolean.TRUE.equals(newLatestProperties.isIsLatest())) {
+      // The new latest is flagged with its visibility: a hidden or soft-deleted version can be
+      // latest only when nothing is visible, and default search must not show it. A version
+      // without any flag is shown by default search but not marked latest, so anything but an
+      // explicit true is promoted when visible.
+      // Its stored status: this side effect only sees versionSet aspects (see its config), and a
+      // status written in the same batch is decided by the lifecycle side effect.
+      final Aspect storedStatus =
+          retrieverContext
+              .getAspectRetriever()
+              .getLatestAspectObject(operationFingerprint, newLatest, STATUS_ASPECT_NAME);
+      final Status newLatestStatus = storedStatus == null ? null : new Status(storedStatus.data());
+      final boolean visible =
+          VersioningSideEffectSupport.isVisible(
+              operationFingerprint, newLatestStatus, retrieverContext);
+      final boolean flagged =
+          visible
+              ? Boolean.TRUE.equals(newLatestProperties.isIsLatest())
+              : Boolean.FALSE.equals(newLatestProperties.isIsLatest());
+      if (!flagged) {
         GenericJsonPatch.PatchOp currentPatch = new GenericJsonPatch.PatchOp();
         currentPatch.setOp(PatchOperationType.ADD.getValue());
         currentPatch.setPath("/isLatest");
-        currentPatch.setValue(true);
+        currentPatch.setValue(visible);
         mcpItems.add(
             PatchItemImpl.builder()
                 .urn(newLatest)

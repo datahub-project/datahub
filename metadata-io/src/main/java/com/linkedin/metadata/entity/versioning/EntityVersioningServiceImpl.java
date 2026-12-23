@@ -7,7 +7,6 @@ import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_KEY_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
-import static com.linkedin.metadata.Constants.VERSION_SORT_ID_FIELD_NAME;
 import static com.linkedin.metadata.aspect.validation.ConditionalWriteValidator.HTTP_HEADER_IF_VERSION_MATCH;
 import static com.linkedin.metadata.utils.SystemMetadataUtils.createDefaultSystemMetadata;
 import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
@@ -30,7 +29,6 @@ import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.IngestResult;
 import com.linkedin.metadata.entity.RollbackResult;
-import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.versioning.sideeffects.VersioningSideEffectSupport;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotLimits;
@@ -38,13 +36,6 @@ import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotManager;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriters;
 import com.linkedin.metadata.key.VersionSetKey;
-import com.linkedin.metadata.query.filter.Condition;
-import com.linkedin.metadata.query.filter.SortCriterion;
-import com.linkedin.metadata.query.filter.SortOrder;
-import com.linkedin.metadata.search.ScrollResult;
-import com.linkedin.metadata.search.SearchEntityArray;
-import com.linkedin.metadata.search.utils.QueryUtils;
-import com.linkedin.metadata.utils.CriterionUtils;
 import com.linkedin.metadata.utils.EntityKeyUtils;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
@@ -54,8 +45,11 @@ import com.linkedin.versionset.VersioningScheme;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
@@ -336,7 +330,98 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
       throw new IllegalArgumentException(
           linkedVersion + " is HEAD or a snapshot of a snapshot version set and can't be unlinked");
     }
-    // Delete linked version properties
+    // A version pointing at a set without properties is still unlinked, so the caller can retry
+    // or delete the entity.
+    if (versionSetPropertiesAspect == null) {
+      deleteVersionProperties(opContext, linkedVersion, deletedAspects);
+      throw new IllegalStateException(
+          String.format(
+              "Version Set Properties must exist if entity version exists: %s", versionSetUrn));
+    }
+    if (!linkedVersion.equals(versionSetProperties.getLatest())) {
+      deleteVersionProperties(opContext, linkedVersion, deletedAspects);
+      return deletedAspects;
+    }
+
+    // Unlinking the latest: move the pointer first, by the latest rule, then delete the version's
+    // properties. The repair that runs after the delete then finds a valid pointer and writes
+    // nothing, so only this request writes the set.
+    final Optional<Urn> nextLatest =
+        VersioningSideEffectSupport.decideLatest(
+                opContext,
+                versionSetUrn,
+                versionSetProperties,
+                versionSetKey.getEntityType(),
+                Map.of(),
+                Set.of(linkedVersion),
+                false,
+                Map.of(),
+                opContext.getRetrieverContext(),
+                new HashMap<>())
+            .map(VersioningSideEffectSupport.LatestDecision::target)
+            .filter(target -> !target.equals(linkedVersion));
+    if (nextLatest.isEmpty()) {
+      deleteVersionProperties(opContext, linkedVersion, deletedAspects);
+      // No versions left, remove the version set
+      log.info("No more versions in version set: {}, deleting.", versionSetUrn);
+      entityService
+          .deleteAspect(
+              opContext,
+              versionSetUrn.toString(),
+              VERSION_SET_KEY_ASPECT_NAME,
+              Collections.emptyMap(),
+              true,
+              true)
+          .ifPresent(deletedAspects::add);
+      return deletedAspects;
+    }
+
+    // Copy the stored set so custom properties and the server-managed snapshot fields survive;
+    // only latest changes. The If-Version-Match header guards against a concurrent write.
+    final long versionConstraint =
+        versionSetPropertiesAspect
+            .getSystemMetadataVersion()
+            .orElse(versionSetPropertiesAspect.getVersion());
+    log.info("Setting new latest version: {}", nextLatest.get());
+    VersionSetProperties newVersionSetProperties =
+        VersioningSideEffectSupport.copyOf(versionSetProperties).setLatest(nextLatest.get());
+    MetadataChangeProposal versionSetPropertiesProposal = new MetadataChangeProposal();
+    versionSetPropertiesProposal.setEntityUrn(versionSetUrn);
+    versionSetPropertiesProposal.setEntityType(VERSION_SET_ENTITY_NAME);
+    versionSetPropertiesProposal.setAspectName(VERSION_SET_PROPERTIES_ASPECT_NAME);
+    versionSetPropertiesProposal.setAspect(
+        GenericRecordUtils.serializeAspect(newVersionSetProperties));
+    versionSetPropertiesProposal.setChangeType(ChangeType.UPSERT);
+    StringMap headerMap = new StringMap();
+    headerMap.put(HTTP_HEADER_IF_VERSION_MATCH, Long.toString(versionConstraint));
+    versionSetPropertiesProposal.setHeaders(headerMap);
+    SystemMetadata systemMetadata = createDefaultSystemMetadata();
+    StringMap properties = new StringMap();
+    properties.put(APP_SOURCE, UI_SOURCE);
+    systemMetadata.setProperties(properties);
+    versionSetPropertiesProposal.setSystemMetadata(systemMetadata);
+    // The unlink decides the new latest itself, as a named server writer. It moves latest off a
+    // version that is still visible until the delete below, which the latest guard
+    // (VersionSetPropertiesValidator) refuses to callers.
+    final OperationContext unlinkContext =
+        VersionSnapshotWriters.markExempt(opContext, UNLINK_WRITER_NAME);
+    entityService.ingestProposal(
+        unlinkContext,
+        AspectsBatchImpl.builder()
+            .mcps(
+                ImmutableList.of(versionSetPropertiesProposal),
+                opContext.getAuditStamp(),
+                opContext.getRetrieverContext())
+            .build(unlinkContext),
+        false);
+    deleteVersionProperties(opContext, linkedVersion, deletedAspects);
+    return deletedAspects;
+  }
+
+  private void deleteVersionProperties(
+      @Nonnull OperationContext opContext,
+      @Nonnull Urn linkedVersion,
+      @Nonnull List<RollbackResult> deletedAspects) {
     entityService
         .deleteAspect(
             opContext,
@@ -346,103 +431,5 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
             true,
             true)
         .ifPresent(deletedAspects::add);
-    // After the delete, as before snapshots existed: a version pointing at a set without
-    // properties is still unlinked, so the caller can retry or delete the entity.
-    if (versionSetPropertiesAspect == null) {
-      throw new IllegalStateException(
-          String.format(
-              "Version Set Properties must exist if entity version exists: %s", versionSetUrn));
-    }
-
-    long versionConstraint =
-        versionSetPropertiesAspect
-            .getSystemMetadataVersion()
-            .orElse(versionSetPropertiesAspect.getVersion());
-    boolean isLatest = linkedVersion.equals(versionSetProperties.getLatest());
-    SearchRetriever searchRetriever = opContext.getRetrieverContext().getSearchRetriever();
-
-    String updatedLatestVersionUrn = null;
-    if (isLatest) {
-
-      // Find current latest version and previous
-      ScrollResult linkedVersions =
-          searchRetriever.scroll(
-              ImmutableList.of(versionSetKey.getEntityType()),
-              QueryUtils.newConjunctiveFilter(
-                  CriterionUtils.buildCriterion(
-                      "versionSet", Condition.EQUAL, versionSetUrn.toString()),
-                  CriterionUtils.buildCriterion(
-                      VERSION_SORT_ID_FIELD_NAME,
-                      Condition.LESS_THAN,
-                      linkedVersionProperties.getSortId())),
-              null,
-              2,
-              ImmutableList.of(
-                  new SortCriterion()
-                      .setField(VERSION_SORT_ID_FIELD_NAME)
-                      .setOrder(SortOrder.DESCENDING)),
-              SearchRetriever.RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS);
-
-      SearchEntityArray linkedEntities = linkedVersions.getEntities();
-
-      if (!linkedEntities.isEmpty()) {
-        // There is a version left, set to latest linked version that is less than the current sort
-        // id
-        updatedLatestVersionUrn = linkedEntities.get(0).getEntity().toString();
-      } else {
-        // No versions left, remove the version set
-        log.info("No more versions in version set: {}, deleting.", versionSetUrn);
-        entityService
-            .deleteAspect(
-                opContext,
-                versionSetUrn.toString(),
-                VERSION_SET_KEY_ASPECT_NAME,
-                Collections.emptyMap(),
-                true,
-                true)
-            .ifPresent(deletedAspects::add);
-      }
-    }
-
-    if (updatedLatestVersionUrn != null) {
-
-      // Copy the stored set so custom properties and the server-managed snapshot fields survive;
-      // only latest changes. The If-Version-Match header below guards against a concurrent write.
-      log.info("Setting new latest version: {}", updatedLatestVersionUrn);
-      VersionSetProperties newVersionSetProperties =
-          VersioningSideEffectSupport.copyOf(versionSetProperties)
-              .setLatest(UrnUtils.getUrn(updatedLatestVersionUrn));
-      MetadataChangeProposal versionSetPropertiesProposal = new MetadataChangeProposal();
-      versionSetPropertiesProposal.setEntityUrn(versionSetUrn);
-      versionSetPropertiesProposal.setEntityType(VERSION_SET_ENTITY_NAME);
-      versionSetPropertiesProposal.setAspectName(VERSION_SET_PROPERTIES_ASPECT_NAME);
-      versionSetPropertiesProposal.setAspect(
-          GenericRecordUtils.serializeAspect(newVersionSetProperties));
-      versionSetPropertiesProposal.setChangeType(ChangeType.UPSERT);
-      StringMap headerMap = new StringMap();
-      headerMap.put(HTTP_HEADER_IF_VERSION_MATCH, Long.toString(versionConstraint));
-      versionSetPropertiesProposal.setHeaders(headerMap);
-      SystemMetadata systemMetadata = createDefaultSystemMetadata();
-      StringMap properties = new StringMap();
-      properties.put(APP_SOURCE, UI_SOURCE);
-      systemMetadata.setProperties(properties);
-      versionSetPropertiesProposal.setSystemMetadata(systemMetadata);
-      // The unlink decides the new latest itself, as a named server writer; the latest guard
-      // (VersionSetPropertiesValidator) holds callers, not this write, to the newest visible
-      // version.
-      final OperationContext unlinkContext =
-          VersionSnapshotWriters.markExempt(opContext, UNLINK_WRITER_NAME);
-      entityService.ingestProposal(
-          unlinkContext,
-          AspectsBatchImpl.builder()
-              .mcps(
-                  ImmutableList.of(versionSetPropertiesProposal),
-                  opContext.getAuditStamp(),
-                  opContext.getRetrieverContext())
-              .build(unlinkContext),
-          false);
-    }
-
-    return deletedAspects;
   }
 }

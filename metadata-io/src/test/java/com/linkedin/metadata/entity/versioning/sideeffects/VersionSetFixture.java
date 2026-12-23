@@ -94,6 +94,10 @@ public final class VersionSetFixture {
   /** One aspect of one URN read from the primary store. */
   public record Read(Urn urn, String aspectName) {}
 
+  private final Set<Urn> unreadable = new java.util.HashSet<>();
+  private final Set<Urn> indexedAsHidden = new java.util.HashSet<>();
+  private boolean searchFails = false;
+
   public VersionSetFixture() {
     stored(
         HIDDEN_STAGE,
@@ -259,6 +263,27 @@ public final class VersionSetFixture {
     return true;
   }
 
+  /**
+   * The index shows {@code members} soft-deleted, whatever their stored status: a status change
+   * whose index update hasn't been consumed yet (a stale index).
+   */
+  public VersionSetFixture indexedAsHidden(Urn... members) {
+    indexedAsHidden.addAll(List.of(members));
+    return this;
+  }
+
+  /** Every read that includes {@code urn} throws, as a failed primary-store read would. */
+  public VersionSetFixture unreadable(Urn urn) {
+    unreadable.add(urn);
+    return this;
+  }
+
+  /** Every scroll of the index throws. */
+  public VersionSetFixture searchFails() {
+    searchFails = true;
+    return this;
+  }
+
   public MockAspectRetriever aspectRetriever() {
     final MockAspectRetriever retriever =
         new MockAspectRetriever(data) {
@@ -269,6 +294,9 @@ public final class VersionSetFixture {
             recordReads(urns, aspectNames);
             if (urns.contains(UNREADABLE_STAGE)) {
               throw new IllegalStateException("stage settings unavailable");
+            }
+            if (urns.stream().anyMatch(unreadable::contains)) {
+              throw new IllegalStateException("primary store read failed");
             }
             return super.getLatestAspectObjects(context, urns, aspectNames);
           }
@@ -314,19 +342,26 @@ public final class VersionSetFixture {
         .thenAnswer(
             invocation -> {
               scrolls.incrementAndGet();
+              if (searchFails) {
+                throw new IllegalStateException("search unavailable");
+              }
               final Urn set = versionSetOf(invocation.getArgument(1));
               final String scrollId = invocation.getArgument(2);
               final int count = invocation.getArgument(3);
               final SearchFlags flags = invocation.getArgument(5);
               // Default visibility (soft-deleted and hidden-stage members left out) follows the
-              // stored status; asking for them includes every indexed member.
+              // stored status, unless the index is stale ({@link #indexedAsHidden}); asking for
+              // them includes every indexed member.
               final boolean defaultVisibility =
                   flags != null
                       && Boolean.FALSE.equals(flags.isIncludeSoftDeleted())
                       && Boolean.FALSE.equals(flags.isIncludeHiddenLifecycleStages());
               final List<Urn> matching =
                   index.getOrDefault(set, List.of()).stream()
-                      .filter(member -> !defaultVisibility || storedVisible(member))
+                      .filter(
+                          member ->
+                              !defaultVisibility
+                                  || (storedVisible(member) && !indexedAsHidden.contains(member)))
                       .toList();
               final int from = scrollId == null ? 0 : Integer.parseInt(scrollId);
               final int to = Math.min(matching.size(), from + count);
@@ -432,6 +467,26 @@ public final class VersionSetFixture {
       @Nullable RecordTemplate aspect,
       @Nullable RecordTemplate previous,
       SystemMetadata metadata) {
+    return changeLog(urn, aspectName, changeType, aspect, previous, metadata, metadata);
+  }
+
+  /**
+   * A DELETE change log of {@code urn}'s {@code aspectName}, as a delete emits it: no new value,
+   * the removed value and its system metadata as previous.
+   */
+  public static MCLItem deleteLog(
+      Urn urn, String aspectName, RecordTemplate removed, SystemMetadata removedMetadata) {
+    return changeLog(urn, aspectName, ChangeType.DELETE, null, removed, null, removedMetadata);
+  }
+
+  public static MCLItem changeLog(
+      Urn urn,
+      String aspectName,
+      ChangeType changeType,
+      @Nullable RecordTemplate aspect,
+      @Nullable RecordTemplate previous,
+      @Nullable SystemMetadata metadata,
+      @Nullable SystemMetadata previousMetadata) {
     final MockAspectRetriever empty = new MockAspectRetriever(new HashMap<>());
     empty.setEntityRegistry(REGISTRY);
     return MCLItemImpl.builder()
@@ -446,7 +501,7 @@ public final class VersionSetFixture {
                 aspect,
                 metadata,
                 previous,
-                metadata),
+                previousMetadata),
             empty);
   }
 
@@ -489,6 +544,30 @@ public final class VersionSetFixture {
     return sideEffect.applyMCPSideEffect(ctx, List.copyOf(batch), context).toList();
   }
 
+  /**
+   * Both versioning side effects' post-commit step over {@code changeLogs}, as a commit runs them
+   * (filtered by their configs, which list DELETE).
+   */
+  public List<MCPItem> postCommit(
+      OperationFingerprint ctx,
+      RetrieverContext context,
+      @Nullable com.linkedin.metadata.utils.metrics.MetricUtils metricUtils,
+      List<MCLItem> changeLogs) {
+    final VersionPropertiesSideEffect versionProperties = new VersionPropertiesSideEffect();
+    versionProperties.setConfig(VERSION_PROPERTIES_CONFIG).setMetricUtils(metricUtils);
+    final LifecycleVersionSideEffect lifecycle = new LifecycleVersionSideEffect();
+    lifecycle.setConfig(LIFECYCLE_CONFIG).setMetricUtils(metricUtils);
+    return Stream.concat(
+            versionProperties.postApply(ctx, changeLogs, context),
+            lifecycle.postApply(ctx, changeLogs, context))
+        .collect(Collectors.toList());
+  }
+
+  public List<MCPItem> postCommit(List<MCLItem> changeLogs) {
+    return postCommit(
+        TestOperationContexts.systemContextNoSearchAuthorization(), context(), null, changeLogs);
+  }
+
   /** Both in-transaction side effects over one batch, as the batch runs them. */
   public List<ChangeMCP> bothSideEffects(
       OperationFingerprint ctx, RetrieverContext context, List<? extends ChangeMCP> batch) {
@@ -500,6 +579,10 @@ public final class VersionSetFixture {
 
   public List<ChangeMCP> bothSideEffects(List<? extends ChangeMCP> batch) {
     return bothSideEffects(mock(OperationFingerprint.class), context(), batch);
+  }
+
+  public List<ChangeMCP> lifecycleSideEffect(List<? extends ChangeMCP> batch) {
+    return lifecycleSideEffect(mock(OperationFingerprint.class), context(), batch);
   }
 
   public List<ChangeMCP> versionPropertiesSideEffect(List<? extends ChangeMCP> batch) {
@@ -554,7 +637,8 @@ public final class VersionSetFixture {
     return AspectPluginConfig.builder()
         .className(clazz.getName())
         .enabled(true)
-        .supportedOperations(List.of("CREATE", "PATCH", "CREATE_ENTITY", "UPSERT", "RESTATE"))
+        .supportedOperations(
+            List.of("CREATE", "PATCH", "CREATE_ENTITY", "UPSERT", "RESTATE", "DELETE"))
         .supportedEntityAspectNames(
             List.of(
                 AspectPluginConfig.EntityAspectName.builder()

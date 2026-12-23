@@ -270,6 +270,20 @@ public class StandardPluginConfigurationTest extends AbstractTestNGSpringContext
     assertEquals(appliesToSnapshots.invoke(lifecycle), Boolean.TRUE);
   }
 
+  /**
+   * Deletes reach the versioning side effects after commit (the repair of a set's latest after a
+   * hard delete or a status delete); the set step, which runs on the repair's write, does not need
+   * them.
+   */
+  @Test
+  public void testVersioningSideEffectsSeeDeletesAfterCommit() {
+    MCPSideEffect versionProperties =
+        context.getBean("versionPropertiesSideEffect", MCPSideEffect.class);
+    MCPSideEffect lifecycle = context.getBean("lifecycleVersionSideEffect", MCPSideEffect.class);
+    assertTrue(versionProperties.getConfig().getSupportedOperations().contains("DELETE"));
+    assertTrue(lifecycle.getConfig().getSupportedOperations().contains("DELETE"));
+  }
+
   private static java.util.Set<String> aspectNames(MCPSideEffect sideEffect) {
     return sideEffect.getConfig().getSupportedEntityAspectNames().stream()
         .map(

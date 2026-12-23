@@ -13,6 +13,7 @@ import com.linkedin.common.AuditStamp;
 import com.linkedin.common.Status;
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.data.DataMap;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.entity.Aspect;
@@ -22,10 +23,13 @@ import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
+import com.linkedin.metadata.aspect.batch.MCLItem;
 import com.linkedin.metadata.aspect.batch.MCPItem;
+import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
+import com.linkedin.metadata.entity.versioning.validation.VersionSetPropertiesValidator;
 import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriters;
 import com.linkedin.metadata.query.SearchFlags;
 import com.linkedin.metadata.query.filter.Condition;
@@ -36,6 +40,7 @@ import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.utils.QueryUtils;
 import com.linkedin.metadata.utils.AuditStampUtils;
 import com.linkedin.metadata.utils.CriterionUtils;
+import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.versionset.VersionSetProperties;
 import io.datahubproject.metadata.context.OperationContext;
@@ -43,6 +48,7 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -52,6 +58,7 @@ import java.util.Optional;
 import java.util.Set;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import lombok.extern.slf4j.Slf4j;
 
 /**
  * Shared helpers of the versioning side effects: HEAD and snapshot awareness, and the rule for
@@ -63,11 +70,15 @@ import javax.annotation.Nullable;
  * without a HEAD names its highest version overall, which is then flagged not latest; a set with a
  * HEAD keeps its pointer.
  */
+@Slf4j
 public final class VersioningSideEffectSupport {
 
   private VersioningSideEffectSupport() {}
 
   private static final String LIFECYCLE_STAGE_TYPE_INFO_ASPECT_NAME = "lifecycleStageTypeInfo";
+
+  /** Counter of post-commit repairs of a set's latest that failed and wrote nothing. */
+  public static final String REPAIR_FAILED_METRIC = "version_set_latest_repair_failed";
 
   /** Page size of the set queries in {@link #findLatest} and {@link #scanMembers}. */
   static final int FIND_LATEST_PAGE_SIZE = 100;
@@ -532,6 +543,296 @@ public final class VersioningSideEffectSupport {
       scrollId = page.getScrollId();
     } while (scrollId != null && pages < maxPages);
     return new Scan(best, pages);
+  }
+
+  /**
+   * Where a set's latest goes.
+   *
+   * @param current the member the stored pointer names, as this change leaves it; null when the
+   *     pointer names HEAD, a member that is gone, or no member at all
+   * @param winner the member the rule ranks first; null only when a HEAD set has no member left
+   * @param target the set's new pointer (equal to the stored one when nothing moves)
+   */
+  public record LatestDecision(
+      @Nullable Member current, @Nullable Member winner, @Nonnull Urn target) {}
+
+  /**
+   * Applies the latest rule to one set: the stored pointer and the members this change decides are
+   * candidates, and the set is searched only when the pointer is gone or hidden (or {@code
+   * forceSearch}). A set without a HEAD points at its winner, visible or not. A HEAD set points at
+   * a visible winner; with none visible it keeps its pointer, and names HEAD only when the pointer
+   * no longer names a member (it was hard-deleted).
+   *
+   * @param stored the set's stored properties
+   * @param entityType the set's entity type
+   * @param decided members whose state this change fixes, keyed by URN
+   * @param gone members that left the set or were deleted; never candidates
+   * @param forceSearch search even when the pointer is a visible member (its sortId went down)
+   * @param pendingStatus status written in this batch, per URN
+   * @return empty when the set has no candidate left (it keeps its pointer)
+   */
+  @Nonnull
+  public static Optional<LatestDecision> decideLatest(
+      @Nonnull OperationFingerprint operationFingerprint,
+      @Nonnull Urn set,
+      @Nonnull VersionSetProperties stored,
+      @Nonnull String entityType,
+      @Nonnull Map<Urn, Member> decided,
+      @Nonnull Set<Urn> gone,
+      boolean forceSearch,
+      @Nonnull Map<Urn, Status> pendingStatus,
+      @Nonnull RetrieverContext retrieverContext,
+      @Nonnull Map<Urn, Boolean> stageCache) {
+    final Urn head = stored.hasHead() ? stored.getHead() : null;
+    final Urn pointer = stored.hasLatest() ? stored.getLatest() : null;
+    Member current = null;
+    if (pointer != null && !pointer.equals(head) && !gone.contains(pointer)) {
+      current =
+          decided.containsKey(pointer)
+              ? decided.get(pointer)
+              : readMember(
+                  operationFingerprint, set, pointer, pendingStatus, retrieverContext, stageCache);
+    }
+    final Map<Urn, Member> candidates = new LinkedHashMap<>(decided);
+    if (current != null) {
+      candidates.putIfAbsent(current.urn(), current);
+    }
+    if (current == null || !current.visible() || forceSearch) {
+      final Set<Urn> excluded = new HashSet<>(decided.keySet());
+      excluded.addAll(gone);
+      if (current != null) {
+        excluded.add(current.urn());
+      }
+      if (head != null) {
+        excluded.add(head);
+      }
+      // A HEAD set whose pointer still names a member keeps it when nothing is visible, so it
+      // needs no hidden member.
+      final boolean includeHidden = head == null || current == null;
+      findLatest(
+              operationFingerprint,
+              set,
+              entityType,
+              excluded,
+              pendingStatus,
+              retrieverContext,
+              stageCache,
+              includeHidden)
+          .ifPresent(m -> candidates.putIfAbsent(m.urn(), m));
+    }
+    if (candidates.isEmpty()) {
+      // A HEAD set whose last snapshot is gone names HEAD; any other set keeps its pointer (only
+      // an unlink deletes a set).
+      return head != null && current == null && !head.equals(pointer)
+          ? Optional.of(new LatestDecision(null, null, head))
+          : Optional.empty();
+    }
+    final Member winner = candidates.values().stream().min(LATEST_FIRST).get();
+    final Urn target;
+    if (winner.visible() || head == null) {
+      target = winner.urn();
+    } else if (current != null) {
+      // A HEAD set with nothing visible keeps its pointer.
+      target = pointer;
+    } else {
+      // A HEAD set whose stored latest no longer exists: the pointer can't name it.
+      target = head;
+    }
+    return Optional.of(new LatestDecision(current, winner, target));
+  }
+
+  /**
+   * A versionSetProperties upsert of {@code updated} (a {@link #copyOf} of the stored properties,
+   * so HEAD, urnKeyField, lastServerLabel and custom properties are kept).
+   *
+   * @param conditional whether the write carries If-Version-Match with the stored row's version
+   */
+  @Nonnull
+  public static ChangeItemImpl latestWrite(
+      @Nonnull Urn set,
+      @Nonnull SystemAspect storedSetAspect,
+      @Nonnull VersionSetProperties updated,
+      boolean conditional,
+      @Nonnull AuditStamp auditStamp,
+      @Nonnull SystemMetadata systemMetadata,
+      @Nonnull AspectRetriever aspectRetriever) {
+    return ChangeItemImpl.builder()
+        .headers(
+            conditional
+                ? Map.of(
+                    HTTP_HEADER_IF_VERSION_MATCH,
+                    String.valueOf(ConditionalWriteValidator.resolveAspectVersion(storedSetAspect)))
+                : Map.of())
+        .urn(set)
+        .aspectName(VERSION_SET_PROPERTIES_ASPECT_NAME)
+        .changeType(ChangeType.UPSERT)
+        .recordTemplate(updated)
+        .auditStamp(auditStamp)
+        .systemMetadata(systemMetadata)
+        .build(aspectRetriever);
+  }
+
+  /**
+   * The isLatest write on a member that has no versionProperties write in this batch, built from
+   * its stored aspect. A snapshot keeps its own marker; the trigger's marker and hints don't leak.
+   */
+  @Nonnull
+  public static ChangeItemImpl flagWrite(
+      @Nonnull Member member,
+      boolean isLatest,
+      @Nonnull ChangeMCP trigger,
+      @Nonnull RetrieverContext retrieverContext) {
+    return ChangeItemImpl.builder()
+        .urn(member.urn())
+        .aspectName(VERSION_PROPERTIES_ASPECT_NAME)
+        .changeType(ChangeType.UPSERT)
+        .recordTemplate(
+            new VersionProperties(new DataMap(member.properties().data())).setIsLatest(isLatest))
+        .auditStamp(trigger.getAuditStamp())
+        .systemMetadata(systemMetadataFor(member.urn(), member.properties(), trigger))
+        .build(retrieverContext.getAspectRetriever());
+  }
+
+  /** Whether {@code member}'s stored isLatest differs from {@code expected} (unset differs). */
+  public static boolean flagDiffers(@Nonnull Member member, boolean expected) {
+    return !Boolean.valueOf(expected).equals(member.properties().isIsLatest());
+  }
+
+  /**
+   * After a commit removed members of {@code set} (their versionProperties were deleted) or
+   * restored one (its "removed" status was deleted), re-decides the set's pointer from storage. It
+   * writes only the set, always with If-Version-Match: the write is applied later by the consumer,
+   * and a write that landed in between must win. The consumer's {@link VersionSetSideEffect} then
+   * flags the members.
+   *
+   * <p>A failure, or a write the latest guard would refuse, is logged and counted, never thrown or
+   * proposed: the delete is already committed, and the pointer heals on the next version write to
+   * the set.
+   *
+   * @param gone members whose versionProperties were deleted
+   * @param decided members whose state the change fixes, keyed by URN
+   * @param trigger the change log that started the repair
+   * @param metricUtils counter of failed repairs; null when metrics are off
+   * @param owner the side effect class the counter is reported under
+   */
+  @Nonnull
+  public static Optional<MCPItem> postCommitRepair(
+      @Nonnull OperationFingerprint operationFingerprint,
+      @Nonnull Urn set,
+      @Nonnull Set<Urn> gone,
+      @Nonnull Map<Urn, Member> decided,
+      @Nonnull MCLItem trigger,
+      @Nonnull RetrieverContext retrieverContext,
+      @Nullable MetricUtils metricUtils,
+      @Nonnull Class<?> owner) {
+    try {
+      final SystemAspect storedAspect =
+          storedSetAspect(operationFingerprint, set, retrieverContext);
+      if (storedAspect == null) {
+        // Never recreate a set that is gone.
+        return Optional.empty();
+      }
+      final VersionSetProperties stored = setPropertiesOf(storedAspect);
+      final Set<Urn> leaving = new HashSet<>(gone);
+      if (stored.hasHead()) {
+        // HEAD leaving does not change latest.
+        leaving.remove(stored.getHead());
+      }
+      if (leaving.isEmpty() && decided.isEmpty()) {
+        return Optional.empty();
+      }
+      final Urn pointer = stored.hasLatest() ? stored.getLatest() : null;
+      final Optional<LatestDecision> decision =
+          decideLatest(
+              operationFingerprint,
+              set,
+              stored,
+              entityTypeOf(set, pointer, trigger.getUrn()),
+              decided,
+              leaving,
+              false,
+              Map.of(),
+              retrieverContext,
+              new HashMap<>());
+      if (decision.isEmpty() || decision.get().target().equals(pointer)) {
+        return Optional.empty();
+      }
+      final Member current = decision.get().current();
+      if (stored.hasHead() && current != null && current.visible()) {
+        // A HEAD set's guard accepts a move only off a stored latest that is gone or hidden. A
+        // snapshot restored above a visible latest moves it with a status upsert, decided in that
+        // write's transaction.
+        return Optional.empty();
+      }
+      final AuditStamp auditStamp =
+          trigger.getAuditStamp() != null
+              ? trigger.getAuditStamp()
+              : AuditStampUtils.createDefaultAuditStamp();
+      final ChangeItemImpl repair =
+          latestWrite(
+              set,
+              storedAspect,
+              copyOf(stored).setLatest(decision.get().target()),
+              true,
+              auditStamp,
+              new SystemMetadata().setLastObserved(System.currentTimeMillis()),
+              retrieverContext.getAspectRetriever());
+      // The commit validates this write before it is sent, in the request that triggered it. A
+      // refusal there would fail that request, which has already committed, so the repair checks
+      // the guard itself and is counted instead.
+      final Optional<AspectValidationException> refused =
+          VersionSetPropertiesValidator.validateLatestProposals(
+                  operationFingerprint, List.of(repair), retrieverContext)
+              .findFirst();
+      if (refused.isPresent()) {
+        repairFailed(
+            set,
+            trigger.getUrn(),
+            new IllegalStateException("refused: " + refused.get().getMsg()),
+            metricUtils,
+            owner);
+        return Optional.empty();
+      }
+      return Optional.of(repair);
+    } catch (RuntimeException e) {
+      repairFailed(set, trigger.getUrn(), e, metricUtils, owner);
+      return Optional.empty();
+    }
+  }
+
+  /**
+   * Logs and counts a post-commit repair that failed and wrote nothing. The set's latest stays as
+   * it is until the next version write to the set.
+   */
+  public static void repairFailed(
+      @Nonnull Urn subject,
+      @Nonnull Urn changed,
+      @Nonnull RuntimeException e,
+      @Nullable MetricUtils metricUtils,
+      @Nonnull Class<?> owner) {
+    log.warn(
+        "Could not repair the latest of version set {} after a change to {}; it stays until the"
+            + " next version write to the set",
+        subject,
+        changed,
+        e);
+    if (metricUtils != null) {
+      metricUtils.increment(owner, REPAIR_FAILED_METRIC, 1);
+    }
+  }
+
+  /** The entity type of a set's members: the pointer's, else the trigger's. */
+  @Nonnull
+  private static String entityTypeOf(
+      @Nonnull Urn set, @Nullable Urn pointer, @Nullable Urn trigger) {
+    if (pointer != null) {
+      return pointer.getEntityType();
+    }
+    if (trigger != null) {
+      return trigger.getEntityType();
+    }
+    // urn:li:versionSet:(id,entityType)
+    return set.getEntityKey().get(1);
   }
 
   /**
