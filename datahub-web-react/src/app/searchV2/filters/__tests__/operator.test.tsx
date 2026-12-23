@@ -9,6 +9,7 @@ import {
     convertFrontendToBackendOperatorType,
     getOperatorOptionsForPredicate,
     isComparisonOperator,
+    isNumberPredicate,
 } from '@app/searchV2/filters/operator/operator';
 import { FieldType, FilterOperatorType, FilterPredicate } from '@app/searchV2/filters/types';
 import {
@@ -211,6 +212,13 @@ describe('operator', () => {
         const withoutEntity = { ...predicate, field: { ...predicate.field, entity: undefined } };
         const options = getOperatorOptionsForPredicate(withoutEntity, false);
         expect(options.map((o) => o.type)).toContain(FilterOperatorType.LESS_THAN);
+    });
+
+    it('should not treat a strict comparison without a property definition as numeric, since dates use it', () => {
+        const predicate = structuredPropertyPredicate(DATE_TYPE_URN, { operator: FilterOperatorType.GREATER_THAN });
+        const withoutEntity = { ...predicate, field: { ...predicate.field, entity: undefined } };
+        expect(isNumberPredicate(withoutEntity)).toBe(false);
+        expect(isNumberPredicate(predicate)).toBe(false);
     });
 
     it('should keep date structured properties on the date operators', () => {

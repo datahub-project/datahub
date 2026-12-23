@@ -323,15 +323,18 @@ export const operatorRequiresValues = (type: FilterOperatorType): boolean => {
 // Returns true if the operator compares against a single value (>, >=, <, <=).
 export const isComparisonOperator = (type: FilterOperatorType): boolean => COMPARISON_CONDITION_TYPES.includes(type);
 
+// Only numeric ranges use the inclusive comparisons; date ranges are written as strict > and <.
+const INCLUSIVE_COMPARISON_TYPES = [FilterOperatorType.GREATER_THAN_OR_EQUALS, FilterOperatorType.LESS_THAN_OR_EQUALS];
+
 /**
  * Whether a predicate is on a numeric structured property. The property's definition comes from the
- * response facets, which can be missing (for example when a range matches nothing), so a comparison
- * on a structured property without one is treated as numeric too.
+ * response facets, which can be missing (for example when a range matches nothing). Without it, an
+ * inclusive comparison on a structured property is taken as numeric: a date property never has one.
  */
 export function isNumberPredicate(predicate: Pick<FilterPredicate, 'field' | 'operator'>): boolean {
     if (getIsNumberFilter(predicate.field)) return true;
     return (
-        isComparisonOperator(predicate.operator) &&
+        INCLUSIVE_COMPARISON_TYPES.includes(predicate.operator) &&
         !predicate.field.entity &&
         predicate.field.field.startsWith(STRUCTURED_PROPERTIES_FILTER_NAME)
     );
