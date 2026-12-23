@@ -2,9 +2,9 @@ import { Menu } from '@components';
 import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { ItemType } from '@components/components/Menu/types';
+import { ItemType, MenuItemType } from '@components/components/Menu/types';
 
-import { renderFilterMenuItem } from '@app/searchV2/filters/FilterMenuItem';
+import { FilterMenuItem } from '@app/searchV2/filters/FilterMenuItem';
 import MoreFilterOption from '@app/searchV2/filters/MoreFilterOption';
 import { SearchFilterBase } from '@app/searchV2/filters/SearchFilterBase';
 import { mergeFilterChanges } from '@app/searchV2/filters/mergeFilterChanges';
@@ -13,7 +13,11 @@ import { useFilterRendererRegistry } from '@app/searchV2/filters/render/useFilte
 import { FilterPredicate } from '@app/searchV2/filters/types';
 import { useFilterMenuOverlay } from '@app/searchV2/filters/useFilterMenuOverlay';
 import useSearchFilterAnalytics from '@app/searchV2/filters/useSearchFilterAnalytics';
-import { getNumActiveFiltersForGroupOfFilters, useGetFilterDisplayName } from '@app/searchV2/filters/utils';
+import {
+    getNumActiveFiltersForFilter,
+    getNumActiveFiltersForGroupOfFilters,
+    useGetFilterDisplayName,
+} from '@app/searchV2/filters/utils';
 import { FilterMenuProvider, useFilterMenuCommits } from '@app/searchV2/filters/value/FilterMenuContext';
 import { useAppConfig } from '@src/app/useAppConfig';
 
@@ -102,12 +106,13 @@ export default function MoreFilters({ filters, filterPredicates, activeFilters, 
                     (filterRendererRegistry.hasRenderer(filter.field) &&
                         filterRendererRegistry.getName(filter.field)) ||
                     getFilterDisplayName(filter);
+                const activeCount = getNumActiveFiltersForFilter(activeFilters, filter);
                 return {
                     key: filter.field,
                     title,
                     dataTestId: `more-filter-${title.replace(/\s/g, '-')}`,
                     type: 'item',
-                    render: renderFilterMenuItem,
+                    render: (item: MenuItemType) => <FilterMenuItem item={item} activeCount={activeCount} />,
                     children: [
                         {
                             key: `${filter.field}-children`,

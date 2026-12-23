@@ -19,15 +19,23 @@ const Caret = styled.div`
     color: ${(props) => props.theme.colors.icon};
 `;
 
+interface Props {
+    item: MenuItemType;
+    // Number of values applied for this filter; a non-zero count marks the row as active.
+    activeCount?: number;
+}
+
 /**
  * Menu item row for the filter menus (More, Add filter). Matches the option rows in the filter
  * dropdowns rather than the Menu default's semibold title.
  */
-export function FilterMenuItem({ item }: { item: MenuItemType }) {
+export function FilterMenuItem({ item, activeCount }: Props) {
+    const isActive = !!activeCount;
     return (
-        <Wrapper data-testid={item.dataTestId || `menu-item-${item.key}`}>
-            <Text color="text" weight="medium">
+        <Wrapper data-testid={item.dataTestId || `menu-item-${item.key}`} data-active={isActive || undefined}>
+            <Text color={isActive ? 'textBrand' : 'text'} weight="medium">
                 {item.title}
+                {isActive && ` (${activeCount})`}
             </Text>
             {item.children && (
                 <Caret>
