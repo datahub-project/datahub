@@ -16,6 +16,7 @@ URN_PATTERN_SEPARATOR = "."
 
 # Platform name for Fabric OneLake (must match OneLake connector)
 FABRIC_ONELAKE_PLATFORM = "fabric-onelake"
+FABRIC_DATA_FACTORY_PLATFORM = "fabric-data-factory"
 
 # Default schema for schemas-disabled Fabric Lakehouses
 DEFAULT_SCHEMA_FOR_SCHEMALESS = "dbo"

@@ -22,6 +22,8 @@ A notebook activity (`TridentNotebook`) names the notebook it runs but not the t
 
 The activity gets `notebook_id`, `notebook_workspace_id`, `notebook_urn` (the notebook dataset) and `notebook_pipeline_urn` (the notebook's pipeline) custom properties, built from the same `env` and `platform_instance` as this recipe. A notebook or workspace chosen by a pipeline expression is not linked, and the report lists those activities.
 
+When the Fabric OneLake source runs with `include_pipeline_links`, its notebook jobs also take the activities that run them as upstream jobs, so lineage reads pipeline, activity, notebook, then tables.
+
 ##### How Lineage Resolution Works
 
 For lineage to connect properly to datasets ingested from other sources (e.g., Snowflake, BigQuery), the connector resolves Fabric connections to DataHub platforms.

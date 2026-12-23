@@ -62,14 +62,20 @@ from datahub.ingestion.source.common.subtypes import (
 from datahub.ingestion.source.fabric.common.auth import FabricAuthHelper
 from datahub.ingestion.source.fabric.common.constants import FABRIC_APP_BASE_URL
 from datahub.ingestion.source.fabric.common.models import FabricWorkspace, WorkspaceKey
+from datahub.ingestion.source.fabric.common.pipeline_notebooks import (
+    pipeline_notebook_steps,
+)
 from datahub.ingestion.source.fabric.common.report import report_owner_lookup_gaps
 from datahub.ingestion.source.fabric.common.sensitivity import (
     SENSITIVITY_LABEL_CAPABILITY,
     SensitivityLabelEmitter,
 )
 from datahub.ingestion.source.fabric.common.urn_generator import (
+    FABRIC_DATA_FACTORY_PLATFORM,
+    make_activity_job_urn,
     make_lakehouse_name,
     make_notebook_name,
+    make_pipeline_flow_urn,
     make_schema_name,
     make_table_name,
     make_warehouse_name,
@@ -344,6 +350,9 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         self._item_display_names: Dict[Tuple[str, str], Optional[str]] = {}
         # Spark writes only to lakehouses, so only they resolve catalog writes.
         self._lakehouse_names: Dict[Tuple[str, str], Optional[str]] = {}
+        # (workspace id, notebook id) -> Data Factory activity URNs that run it.
+        self._pipeline_notebook_steps: Dict[Tuple[str, str], List[str]] = {}
+        self._pipeline_notebook_steps_complete = True
         # Notebooks are deferred until every workspace is scanned, so their
         # process view is emitted after the tables it links to.
         self._pending_notebooks: list[PendingNotebook] = []
@@ -655,6 +664,8 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         """Ingest workspace notebooks as datasets with subtype Notebook."""
         if not self.config.include_notebooks:
             return
+        if self.config.include_pipeline_links:
+            self._collect_pipeline_notebook_steps(workspace)
 
         folders: dict[str, tuple[str, Optional[str]]] = {}
         try:
@@ -734,6 +745,59 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                         language=language,
                     )
                 )
+
+    def _collect_pipeline_notebook_steps(self, workspace: FabricWorkspace) -> None:
+        """Record which Data Factory activities run which notebooks.
+
+        A pipeline may run a notebook in another workspace, so steps are keyed
+        by the notebook and joined to its jobs once every workspace is read.
+        """
+        try:
+            pipelines = list(self.client.list_data_pipelines(workspace.id))
+        except Exception as e:
+            self.report.warning(
+                title="Failed to List Data Pipelines",
+                message="Notebook jobs keep the pipeline links an earlier run "
+                "wrote; new links in this workspace are missed.",
+                context=f"workspace={workspace.name}",
+                exc=e,
+                log=False,
+            )
+            self._pipeline_notebook_steps_complete = False
+            return
+        for pipeline_id, pipeline_name in pipelines:
+            try:
+                content = self.client.get_data_pipeline_content(
+                    workspace.id, pipeline_id
+                )
+                steps = (
+                    pipeline_notebook_steps(content, workspace.id, pipeline_id)
+                    if content is not None
+                    else []
+                )
+            except Exception as e:
+                self.report.warning(
+                    title="Failed to Get Data Pipeline Definition",
+                    message="Notebook jobs keep the links an earlier run wrote to "
+                    "this pipeline's activities; new ones are missed.",
+                    context=f"workspace={workspace.name}, pipeline={pipeline_name}",
+                    exc=e,
+                    log=False,
+                )
+                self._pipeline_notebook_steps_complete = False
+                continue
+            flow_urn = make_pipeline_flow_urn(
+                workspace_id=workspace.id,
+                pipeline_id=pipeline_id,
+                platform=FABRIC_DATA_FACTORY_PLATFORM,
+                env=self.config.env,
+                platform_instance=self.config.platform_instance,
+            )
+            for step in steps:
+                self.report.report_pipeline_notebook_step_found()
+                self._pipeline_notebook_steps.setdefault(
+                    (step.notebook_workspace_id, step.notebook_id), []
+                ).append(str(make_activity_job_urn(step.activity_name, flow_urn)))
 
     def _create_notebook_dataset(
         self,
@@ -1625,6 +1689,8 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
             owners_fn=self._owners,
             keep_earlier_jobs=self.config.incremental_lineage,
             resolve_catalog=self._catalog_item_resolver(),
+            pipeline_steps=self._pipeline_notebook_steps,
+            pipeline_steps_complete=self._pipeline_notebook_steps_complete,
         )
         yield from emitter.emit(self._pending_notebooks)
 

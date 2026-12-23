@@ -1,5 +1,7 @@
 """REST API client for Microsoft Fabric OneLake."""
 
+import base64
+import json
 import logging
 import math
 import time
@@ -20,6 +22,9 @@ from datahub.ingestion.source.fabric.common.models import (
     SparkSqlPlans,
     item_owner_user_principal_name,
     sensitivity_label_id,
+)
+from datahub.ingestion.source.fabric.common.pipeline_notebooks import (
+    PIPELINE_CONTENT_PART,
 )
 from datahub.ingestion.source.fabric.common.utils import parse_iso_datetime
 from datahub.ingestion.source.fabric.onelake.constants import FABRIC_SYSTEM_SCHEMAS
@@ -318,6 +323,45 @@ class OneLakeClient(BaseFabricClient):
             return self._await_operation_result(response)
         return response.json()
 
+    def list_data_pipelines(self, workspace_id: str) -> Iterator[Tuple[str, str]]:
+        """List Data Pipelines in a workspace as (id, display name).
+
+        Reference: https://learn.microsoft.com/en-us/rest/api/fabric/datapipeline/items/list-data-pipelines
+        """
+        for item in self._paginate(f"workspaces/{workspace_id}/dataPipelines"):
+            pipeline_id = item.get("id")
+            if pipeline_id:
+                yield pipeline_id, item.get("displayName") or ""
+
+    def get_data_pipeline_content(
+        self, workspace_id: str, pipeline_id: str
+    ) -> Optional[dict]:
+        """Return a Data Pipeline's decoded ``pipeline-content.json``, or None
+        when the definition has no such part (a pipeline with no activities).
+        A part that does not decode to an object raises, so the caller treats
+        the pipeline as unread rather than empty.
+
+        Reference: https://learn.microsoft.com/en-us/rest/api/fabric/datapipeline/items/get-data-pipeline-definition
+        """
+        response = self.post(
+            f"workspaces/{workspace_id}/dataPipelines/{pipeline_id}/getDefinition"
+        )
+        body = (
+            self._await_operation_result(response)
+            if response.status_code == 202
+            else response.json()
+        )
+        for part in (body.get("definition") or {}).get("parts") or []:
+            if part.get("path") == PIPELINE_CONTENT_PART:
+                content = json.loads(base64.b64decode(part.get("payload") or ""))
+                if not isinstance(content, dict):
+                    raise ValueError(
+                        f"{PIPELINE_CONTENT_PART} is {type(content).__name__}, "
+                        "not an object"
+                    )
+                return content
+        return None
+
     def _await_operation_result(self, response: requests.Response) -> dict:
         """Poll a Fabric long-running operation until its result is available."""
         operation_id = response.headers.get("x-ms-operation-id")
@@ -339,10 +383,10 @@ class OneLakeClient(BaseFabricClient):
                 return result.json()
             if state in _LRO_TERMINAL_FAILURE_STATES:
                 error = body.get("error") or body
-                raise RuntimeError(f"Notebook definition request {state}: {error}")
+                raise RuntimeError(f"Definition request {state}: {error}")
             if time.monotonic() >= deadline:
                 raise TimeoutError(
-                    f"Timed out waiting for notebook definition operation {operation_id}"
+                    f"Timed out waiting for definition operation {operation_id}"
                 )
             retry_after = status_response.headers.get(
                 "Retry-After"

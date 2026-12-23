@@ -1,7 +1,7 @@
 """Notebook process emission: per-table jobs, job->job chaining, run DPIs."""
 
 import base64
-from typing import List, Optional
+from typing import Dict, List, Optional, Tuple
 from unittest.mock import MagicMock
 
 import pytest
@@ -26,6 +26,8 @@ from datahub.ingestion.source.fabric.onelake.report import FabricOneLakeSourceRe
 from datahub.metadata.schema_classes import (
     DataJobInputOutputClass,
     DataProcessInstanceRelationshipsClass,
+    GenericAspectClass,
+    MetadataChangeProposalClass,
 )
 from datahub.sdk.dataflow import DataFlow
 from datahub.sdk.datajob import DataJob
@@ -200,6 +202,8 @@ def _emit_with(
     keep_earlier_jobs: bool = False,
     pending: Optional[List[PendingNotebook]] = None,
     resolve_catalog: Optional[CatalogResolver] = None,
+    pipeline_steps: Optional[Dict[Tuple[str, str], List[str]]] = None,
+    pipeline_steps_complete: bool = True,
 ) -> tuple:
     report = FabricOneLakeSourceReport()
     emitter = NotebookProcessEmitter(
@@ -212,6 +216,8 @@ def _emit_with(
         owners_fn=lambda _upn: None,
         keep_earlier_jobs=keep_earlier_jobs,
         resolve_catalog=resolve_catalog,
+        pipeline_steps=pipeline_steps,
+        pipeline_steps_complete=pipeline_steps_complete,
     )
     nb = PendingNotebook(
         workspace_id=WS,
@@ -524,3 +530,47 @@ def test_jobs_are_kept_and_reported_when_a_catalog_write_is_unresolved() -> None
 
     assert report.is_kept_from_stale_removal(_flow_job_urn(emitted))
     assert any(w.title == "Spark Catalog Write Not Resolved" for w in report.warnings)
+
+
+def test_notebook_jobs_take_the_pipeline_steps_that_run_them_as_upstreams() -> None:
+    step = "urn:li:dataJob:(urn:li:dataFlow:(fabric-data-factory,ws.pl,PROD),run)"
+    client = MagicMock()
+    client.list_notebook_spark_sessions.return_value = [_SESSION]
+    client.get_spark_sql_plans.return_value = SparkSqlPlans(plans=[_PLAN_MID])
+    client.get_notebook_runs.return_value = []
+
+    emitted, _ = _emit_with(client, pipeline_steps={(WS, NB): [step]})
+
+    jobs = [e for e in emitted if isinstance(e, DataJob)]
+    assert jobs
+    for job in jobs:
+        io = job._get_aspect(DataJobInputOutputClass)
+        assert io is not None and step in (io.inputDatajobs or [])
+
+
+def test_unread_pipelines_add_job_lineage_instead_of_replacing_it() -> None:
+    step = "urn:li:dataJob:(urn:li:dataFlow:(fabric-data-factory,ws.pl,PROD),run)"
+    client = MagicMock()
+    client.list_notebook_spark_sessions.return_value = [_SESSION]
+    client.get_spark_sql_plans.return_value = SparkSqlPlans(plans=[_PLAN_MID])
+    client.get_notebook_runs.return_value = []
+
+    emitted, _ = _emit_with(
+        client, pipeline_steps={(WS, NB): [step]}, pipeline_steps_complete=False
+    )
+
+    jobs = [e for e in emitted if isinstance(e, DataJob)]
+    assert jobs
+    assert all(job._get_aspect(DataJobInputOutputClass) is None for job in jobs)
+    job_urns = {str(job.urn) for job in jobs}
+    patches = [
+        e.metadata.aspect.value.decode()
+        for e in emitted
+        if isinstance(e, MetadataWorkUnit)
+        and isinstance(e.metadata, MetadataChangeProposalClass)
+        and e.metadata.changeType == "PATCH"
+        and e.metadata.entityUrn in job_urns
+        and isinstance(e.metadata.aspect, GenericAspectClass)
+    ]
+    assert len(patches) == len(jobs)
+    assert all(step in p for p in patches)
