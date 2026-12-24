@@ -455,6 +455,48 @@ def test_resolution_ladder_matches_the_shared_vectors() -> None:
         ), case["name"]
 
 
+def test_server_lists_resolve_as_the_shared_vectors_say() -> None:
+    # PlatformInstanceRegistryTest in the OpenLineage converter reads these cases too.
+    cases = json.loads(
+        (Path(__file__).parent / "namespace_test_vectors.json").read_text()
+    )["serverLists"]
+    assert cases
+    for case in cases:
+        entries: List[PlatformInstanceSnapshotEntry] = []
+        for namespace, claim in case["claims"].items():
+            entry = _entry("kafka", namespace, claim["instance"], claim["env"])
+            if claim["dispute"]:
+                entry["dispute"] = claim["dispute"]
+            entries.append(entry)
+        conflicted: List[PlatformInstanceSnapshotConflicted] = []
+        for namespace in case["conflicted"]:
+            off = make_connection_key(namespace, platform="kafka")
+            assert off is not None
+            conflicted.append(
+                {"platform": "kafka", "key": off.id, "dispute": "recipes disagree"}
+            )
+        resolver = PlatformInstanceResolver.from_snapshot(
+            {
+                "normalizerVersion": NORMALIZER_VERSION,
+                "entries": entries,
+                "conflicted": conflicted,
+            }
+        )
+
+        found = resolver.resolve("kafka", case["list"], label="orders topic")
+
+        expect = case["expect"]
+        assert found.resolved == (expect is not None), case["name"]
+        if expect is not None:
+            assert (found.instance, found.env) == (
+                expect["instance"],
+                expect["env"],
+            ), case["name"]
+        assert bool(resolver.report.conflicted) == bool(case["conflicted"]), case[
+            "name"
+        ]
+
+
 def test_the_golden_snapshot_parses_as_the_java_client_parses_it() -> None:
     # The same block pins SnapshotPlatformInstanceRegistry in the OpenLineage converter.
     vectors = json.loads(
