@@ -65,7 +65,7 @@ public class SearchableDegreeRegistryTest {
   private static void assertResolvedDegrees(EntityRegistry registry) {
     EntitySpec dataset = registry.getEntitySpec("dataset");
     assertDegree(field(dataset, "datasetProperties", "description"), "description", 1.0, 1.0, 0);
-    assertDegree(field(dataset, "schemaMetadata", "fieldPaths"), "name_1", 1.0, 1.0, 1);
+    assertDegree(field(dataset, "schemaMetadata", "fieldPaths"), "qualifiedName_1", 1.0, 1.0, 1);
     assertTrue(field(dataset, "schemaMetadata", "fieldPaths").isQueryByDefault());
     assertFalse(field(dataset, "schemaMetadata", "fieldPaths").resolvedForV3().isQueryByDefault());
     assertDegree(field(dataset, "schemaMetadata", "fieldLabels"), "name_1", 1.0, 1.0, 1);

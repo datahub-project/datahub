@@ -25,8 +25,9 @@ import javax.annotation.Nullable;
  */
 public final class UrnSearchIdentity {
 
+  private static final String V2_FIELD_PATH_PREFIX = "[version=";
   private static final Pattern SCHEMA_ANNOTATION =
-      Pattern.compile("\\[(?:version|type)=[^\\]]*\\]\\.?", Pattern.CASE_INSENSITIVE);
+      Pattern.compile("\\[(?:version|type|key)=[^\\]]*\\]\\.?", Pattern.CASE_INSENSITIVE);
   private static final String ENCODED_UNIT_SEPARATOR = "%E2%90%9F";
 
   private UrnSearchIdentity() {}
@@ -64,12 +65,27 @@ public final class UrnSearchIdentity {
     return decoded.toString();
   }
 
-  /** Removes schema-field {@code [version=...]} and {@code [type=...]} annotations. */
+  /**
+   * Removes schema-field {@code [version=...]}, {@code [type=...]}, and {@code [key=...]}
+   * annotations.
+   */
   @Nonnull
   public static String cleanFieldPath(@Nonnull String fieldPath) {
     String cleaned = SCHEMA_ANNOTATION.matcher(fieldPath).replaceAll("");
     cleaned = cleaned.replaceAll("^\\.+|\\.+$", "");
     return cleaned.replaceAll("\\.{2,}", ".");
+  }
+
+  /**
+   * Cleans a v2 schema field path (one starting with {@code [version=}). Paths without that prefix
+   * are v1 and are returned unchanged so column names containing brackets are not altered.
+   */
+  @Nonnull
+  public static String cleanSchemaFieldPath(@Nonnull String fieldPath) {
+    if (!fieldPath.regionMatches(true, 0, V2_FIELD_PATH_PREFIX, 0, V2_FIELD_PATH_PREFIX.length())) {
+      return fieldPath;
+    }
+    return cleanFieldPath(fieldPath);
   }
 
   @Nonnull

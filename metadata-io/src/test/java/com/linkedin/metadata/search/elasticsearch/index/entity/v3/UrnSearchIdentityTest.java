@@ -51,6 +51,16 @@ public class UrnSearchIdentityTest {
     assertEquals(
         identity("urn:li:schemaField:(" + parent + ",[type=array%28string%2Cint%29].order_id)"),
         "order_id");
+    assertEquals(
+        identity("urn:li:schemaField:(" + parent + ",[version=2.0].[key=True].[type=int].id)"),
+        "id");
+    assertEquals(
+        UrnSearchIdentity.cleanSchemaFieldPath("[version=2.0].[type=com.acme.Addr].city"), "city");
+    assertEquals(UrnSearchIdentity.cleanSchemaFieldPath("col[0]"), "col[0]");
+    assertEquals(UrnSearchIdentity.cleanSchemaFieldPath("[type=custom].col"), "[type=custom].col");
+    assertEquals(UrnSearchIdentity.cleanSchemaFieldPath("[version=2.0].[type=string]"), "");
+    assertEquals(UrnSearchIdentity.cleanSchemaFieldPath("[version=2.0].a.[type=string]"), "a");
+    assertEquals(UrnSearchIdentity.cleanSchemaFieldPath("[version=2.0].a.[type=string].b"), "a.b");
     String column = identity("urn:li:schemaField:(" + parent + ",order_id)");
     assertFalse(column.contains("sales"));
     assertFalse(column.contains("hive"));

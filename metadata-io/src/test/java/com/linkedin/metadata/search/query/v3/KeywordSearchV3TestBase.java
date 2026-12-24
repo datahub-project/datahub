@@ -47,6 +47,7 @@ import com.linkedin.common.TagAssociation;
 import com.linkedin.common.TagAssociationArray;
 import com.linkedin.common.TimeStamp;
 import com.linkedin.common.UrnArray;
+import com.linkedin.common.urn.DataPlatformUrn;
 import com.linkedin.common.urn.TagUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -136,6 +137,12 @@ import com.linkedin.metadata.utils.elasticsearch.SearchClusterAccess;
 import com.linkedin.metadata.version.GitVersion;
 import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.mxe.SystemMetadata;
+import com.linkedin.schema.OtherSchema;
+import com.linkedin.schema.SchemaField;
+import com.linkedin.schema.SchemaFieldArray;
+import com.linkedin.schema.SchemaFieldDataType;
+import com.linkedin.schema.SchemaMetadata;
+import com.linkedin.schema.StringType;
 import com.linkedin.search.template.HighlightFieldOverrides;
 import com.linkedin.search.template.RankingNormalization;
 import com.linkedin.search.template.RankingNormalizationType;
@@ -3553,5 +3560,418 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
       assertEquals(
           template.getLadder().getNext().toString(), "urn:li:searchTemplate:fulltext-plain");
     }
+  }
+
+  /**
+   * Opt-in column search ({@code urn:li:searchTemplate:searchColumns}) finds plain, nested, v2 and
+   * {@code [key=True]} columns quoted and unquoted, keeps exact table names above exact columns,
+   * does not match v2 path markers, requires all words for multi-word column queries, preserves
+   * merged {@code exact} table-name clauses, and leaves default {@code searchLight} unchanged.
+   */
+  @Test
+  public void testColumnSearchWithSearchColumnsTemplate() throws Exception {
+    Urn plain = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsearch_plain,PROD)");
+    Urn nested = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsearch_nested,PROD)");
+    Urn v2 = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsearch_v2,PROD)");
+    Urn keyAnnotated =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsearch_pk,PROD)");
+    Urn hyphen = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsearch_hyphen,PROD)");
+    Urn ordersOld =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsearch_archive_a,PROD)");
+    Urn ordersExact =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsearch_archive_b,PROD)");
+    Urn partialWords =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsearch_partial,PROD)");
+    Urn allWords = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsearch_all,PROD)");
+    Urn tableNamedLoanId =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsearch_exact_name,PROD)");
+
+    List<Urn> seeded =
+        List.of(
+            plain,
+            nested,
+            v2,
+            keyAnnotated,
+            hyphen,
+            ordersOld,
+            ordersExact,
+            partialWords,
+            allWords,
+            tableNamedLoanId);
+
+    UpdateIndicesV3Strategy indexer = longQueryIndexer();
+    try {
+      Map<Urn, List<MCLItem>> batch = new java.util.LinkedHashMap<>();
+      batch.put(
+          plain,
+          events(
+              plain,
+              new DatasetProperties().setName("colsearch_plain"),
+              schemaWithFields(
+                  schemaField("loan_id", "Primary loan identifier"),
+                  schemaField("email", "Contact email"))));
+      batch.put(
+          nested,
+          events(
+              nested,
+              new DatasetProperties().setName("colsearch_nested"),
+              schemaWithFields(schemaField("customer.loan_id", "Nested loan identifier"))));
+      batch.put(
+          v2,
+          events(
+              v2,
+              new DatasetProperties().setName("colsearch_v2"),
+              schemaWithFields(
+                  schemaField("[version=2.0].[type=string].v2_account_token", "Account token"),
+                  schemaField("[version=2.0].[type=com.acme.Addr].billing_zip", "Postal code"))));
+      batch.put(
+          keyAnnotated,
+          events(
+              keyAnnotated,
+              new DatasetProperties().setName("colsearch_pk"),
+              schemaWithFields(
+                  schemaField(
+                      "[version=2.0].[key=True].[type=int].ledger_ref_id", "Ledger identifier"))));
+      batch.put(
+          hyphen,
+          events(
+              hyphen,
+              new DatasetProperties().setName("colsearch_hyphen"),
+              schemaWithFields(schemaField("loan-id", "Hyphenated loan identifier"))));
+      batch.put(
+          ordersOld,
+          events(
+              ordersOld,
+              new DatasetProperties().setName("colsearch_archive_a"),
+              schemaWithFields(schemaField("orders2017_old", "Legacy archive column"))));
+      batch.put(
+          ordersExact,
+          events(
+              ordersExact,
+              new DatasetProperties().setName("colsearch_archive_b"),
+              schemaWithFields(schemaField("orders2017", "Current archive column"))));
+      batch.put(
+          partialWords,
+          events(
+              partialWords,
+              new DatasetProperties().setName("colsearch_partial"),
+              schemaWithFields(schemaField("customer_email", "customer email only"))));
+      batch.put(
+          allWords,
+          events(
+              allWords,
+              new DatasetProperties().setName("colsearch_all"),
+              schemaWithFields(
+                  schemaField("customer_email", "primary address for customer email"))));
+      batch.put(
+          tableNamedLoanId,
+          events(
+              tableNamedLoanId,
+              new DatasetProperties().setName("loan_id"),
+              schemaWithFields(schemaField("unrelated_col", "Unrelated field"))));
+
+      indexer.processBatch(opContext, batch, false);
+      syncAfterWrite(getBulkProcessor());
+
+      OperationContext columnsCtx =
+          pagedSearch()
+              .withSearchFlags(
+                  flags ->
+                      flags
+                          .setFulltext(true)
+                          .setSearchTemplate(
+                              UrnUtils.getUrn("urn:li:searchTemplate:searchColumns")));
+      OperationContext defaultLightCtx =
+          pagedSearch().withSearchFlags(flags -> flags.setFulltext(true));
+
+      // Plain, nested (clean full path and leaf), v2, [key=True], and hyphenated columns found
+      // quoted and unquoted
+      for (String query : List.of("loan_id", "\"loan_id\"")) {
+        List<Urn> hits = datasetSearchUrns(columnsCtx, query);
+        assertTrue(hits.contains(plain), query + " -> " + hits);
+        assertTrue(hits.contains(nested), query + " -> " + hits);
+      }
+      for (String query : List.of("customer.loan_id", "\"customer.loan_id\"")) {
+        assertTrue(datasetSearchUrns(columnsCtx, query).contains(nested), query);
+      }
+      for (String query : List.of("v2_account_token", "\"v2_account_token\"")) {
+        assertTrue(datasetSearchUrns(columnsCtx, query).contains(v2), query);
+      }
+      for (String query : List.of("ledger_ref_id", "\"ledger_ref_id\"")) {
+        assertTrue(datasetSearchUrns(columnsCtx, query).contains(keyAnnotated), query);
+      }
+      for (String query : List.of("loan-id", "\"loan-id\"")) {
+        assertTrue(datasetSearchUrns(columnsCtx, query).contains(hyphen), query);
+      }
+      for (String query : List.of("email", "\"email\"")) {
+        assertTrue(datasetSearchUrns(columnsCtx, query).contains(plain), query);
+      }
+
+      // Exact table name ranks above exact column
+      List<Urn> loanIdRanked = datasetSearchUrns(columnsCtx, "loan_id");
+      assertTrue(loanIdRanked.contains(tableNamedLoanId), loanIdRanked.toString());
+      assertTrue(loanIdRanked.contains(plain), loanIdRanked.toString());
+      assertTrue(
+          loanIdRanked.indexOf(tableNamedLoanId) < loanIdRanked.indexOf(plain),
+          "Expected exact table name above exact column: " + loanIdRanked);
+      assertTrue(
+          loanIdRanked.indexOf(tableNamedLoanId) < loanIdRanked.indexOf(nested),
+          "Expected exact table name above nested exact column: " + loanIdRanked);
+
+      // orders2017 does not match orders2017_old as an exact column
+      List<Urn> quotedOrders = datasetSearchUrns(columnsCtx, "\"orders2017\"");
+      assertTrue(quotedOrders.contains(ordersExact), quotedOrders.toString());
+      assertFalse(quotedOrders.contains(ordersOld), quotedOrders.toString());
+
+      ExplainResponse exactExplain =
+          searchService.explain(
+              columnsCtx,
+              "orders2017",
+              ordersExact.toString(),
+              DATASET_ENTITY_NAME,
+              null,
+              null,
+              null,
+              null,
+              10,
+              List.of());
+      assertTrue(exactExplain.isMatch(), "Expected ordersExact to match orders2017");
+      String exactExplainText = exactExplain.getExplanation().toString();
+      assertTrue(
+          exactExplainText.contains("CaseInsensitiveTermQuery{:orders2017}^50.0")
+              || (exactExplainText.contains("name_1:AutomatonQuery")
+                  && exactExplainText.contains("^50.0")),
+          exactExplainText);
+
+      ExplainResponse oldExplain =
+          searchService.explain(
+              columnsCtx,
+              "orders2017",
+              ordersOld.toString(),
+              DATASET_ENTITY_NAME,
+              null,
+              null,
+              null,
+              null,
+              10,
+              List.of());
+      String oldExplainText =
+          oldExplain.getExplanation() != null ? oldExplain.getExplanation().toString() : "";
+      assertFalse(
+          oldExplainText.contains("CaseInsensitiveTermQuery{:orders2017}")
+              || oldExplainText.contains("name_1:AutomatonQuery")
+              || oldExplainText.contains("^50.0"),
+          oldExplainText);
+
+      // v2 path markers do not match
+      assertFalse(datasetSearchUrns(columnsCtx, "string").contains(v2));
+      assertFalse(datasetSearchUrns(columnsCtx, "type").contains(v2));
+
+      // Multi-word column query requires every word
+      List<Urn> multiWord = datasetSearchUrns(columnsCtx, "customer email address");
+      assertTrue(multiWord.contains(allWords), multiWord.toString());
+      assertFalse(multiWord.contains(partialWords), multiWord.toString());
+
+      // Default searchLight does not return column-only matches
+      assertFalse(datasetSearchUrns(defaultLightCtx, "v2_account_token").contains(v2));
+      assertFalse(datasetSearchUrns(defaultLightCtx, "ledger_ref_id").contains(keyAnnotated));
+      assertFalse(datasetSearchUrns(defaultLightCtx, "loan-id").contains(hyphen));
+
+      // exact-columns still finds a table by its own name (proves merged exact clauses)
+      assertTrue(datasetSearchUrns(columnsCtx, "\"colsearch_archive_a\"").contains(ordersOld));
+    } finally {
+      Map<Urn, List<MCLItem>> deletions = new java.util.LinkedHashMap<>();
+      for (Urn urn : seeded) {
+        deletions.put(urn, keyDeletion(urn));
+      }
+      indexer.processBatch(opContext, deletions, false);
+      syncAfterWrite(getBulkProcessor());
+    }
+  }
+
+  /**
+   * Verifies the V3 column split ({@code qualifiedName_1} vs {@code name_1}) end-to-end against the
+   * search engine: filtering and faceting on {@code fieldPaths} see only clean full paths (plus raw
+   * v2 filter expansion), leaf matching uses {@code name_1}, column search finds both leaf and full
+   * paths via the single {@code exactColumn} {@code dis_max}, and removing a column clears its
+   * stale leaf value.
+   */
+  @Test
+  public void testColumnQualifiedNameAndLeafSplitFilterFacetSearchAndRemoval() throws Exception {
+    Urn splitUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,colsplit_orders,PROD)");
+    String rawV2City = "[version=2.0].[type=string].address.city";
+    UpdateIndicesV3Strategy indexer = longQueryIndexer();
+    try {
+      indexer.processBatch(
+          opContext,
+          Map.of(
+              splitUrn,
+              events(
+                  splitUrn,
+                  new DatasetProperties().setName("colsplit_orders"),
+                  schemaWithFields(
+                      schemaField(rawV2City, "Shipping city"),
+                      schemaField("loan_id", "Top-level loan id"),
+                      schemaField("billing.zip", "Billing postal code")))),
+          false);
+      syncAfterWrite(getBulkProcessor());
+
+      // fieldPaths filter resolves to qualifiedName_1: leaf "city" must NOT match address.city,
+      // while clean "address.city" and raw v2 form DO match.
+      assertFalse(
+          searchService
+              .filter(
+                  opContext,
+                  DATASET_ENTITY_NAME,
+                  QueryUtils.newFilter("fieldPaths", "city"),
+                  null,
+                  0,
+                  50)
+              .getEntities()
+              .stream()
+              .map(SearchEntity::getEntity)
+              .toList()
+              .contains(splitUrn),
+          "fieldPaths=city must not match nested address.city");
+      assertTrue(
+          searchService
+              .filter(
+                  opContext,
+                  DATASET_ENTITY_NAME,
+                  QueryUtils.newFilter("fieldPaths", "address.city"),
+                  null,
+                  0,
+                  50)
+              .getEntities()
+              .stream()
+              .map(SearchEntity::getEntity)
+              .toList()
+              .contains(splitUrn),
+          "fieldPaths=address.city must match");
+      assertTrue(
+          searchService
+              .filter(
+                  opContext,
+                  DATASET_ENTITY_NAME,
+                  QueryUtils.newFilter("fieldPaths", rawV2City),
+                  null,
+                  0,
+                  50)
+              .getEntities()
+              .stream()
+              .map(SearchEntity::getEntity)
+              .toList()
+              .contains(splitUrn),
+          "fieldPaths=<raw v2> must match");
+      assertTrue(
+          searchService
+              .filter(
+                  opContext,
+                  DATASET_ENTITY_NAME,
+                  QueryUtils.newFilter("name_1", "city"),
+                  null,
+                  0,
+                  50)
+              .getEntities()
+              .stream()
+              .map(SearchEntity::getEntity)
+              .toList()
+              .contains(splitUrn),
+          "name_1=city must match leaf");
+
+      // Faceting on fieldPaths returns full clean paths only (not leaves); name_1 returns leaves.
+      Filter thisUrn = QueryUtils.newFilter("urn", splitUrn.toString());
+      Map<String, Long> fieldPathsFacet =
+          searchService.aggregateByValue(
+              aggregateOperation(), List.of(DATASET_ENTITY_NAME), "fieldPaths", thisUrn, 50);
+      assertEquals(
+          fieldPathsFacet.keySet(),
+          Set.of("address.city", "loan_id", "billing.zip"),
+          "fieldPaths facet must contain clean full paths only: " + fieldPathsFacet);
+
+      Map<String, Long> name1Facet =
+          searchService.aggregateByValue(
+              aggregateOperation(), List.of(DATASET_ENTITY_NAME), "name_1", thisUrn, 50);
+      assertEquals(
+          name1Facet.keySet(),
+          Set.of("city", "loan_id", "zip"),
+          "name_1 facet must contain leaves only: " + name1Facet);
+
+      // Search matches both leaf and full path (unquoted and quoted) with searchColumns template.
+      OperationContext columnsCtx =
+          pagedSearch()
+              .withSearchFlags(
+                  flags ->
+                      flags
+                          .setFulltext(true)
+                          .setSearchTemplate(
+                              UrnUtils.getUrn("urn:li:searchTemplate:searchColumns")));
+      for (String q : List.of("city", "\"city\"", "address.city", "\"address.city\"")) {
+        assertTrue(datasetSearchUrns(columnsCtx, q).contains(splitUrn), q);
+      }
+
+      // Removing address.city clears the stale leaf from name_1 as well as qualifiedName_1.
+      indexer.processBatch(
+          opContext,
+          Map.of(
+              splitUrn,
+              events(
+                  splitUrn,
+                  new DatasetProperties().setName("colsplit_orders"),
+                  schemaWithFields(schemaField("loan_id", "Top-level loan id")))),
+          false);
+      syncAfterWrite(getBulkProcessor());
+
+      assertFalse(
+          searchService
+              .filter(
+                  opContext,
+                  DATASET_ENTITY_NAME,
+                  QueryUtils.newFilter("name_1", "city"),
+                  null,
+                  0,
+                  50)
+              .getEntities()
+              .stream()
+              .map(SearchEntity::getEntity)
+              .toList()
+              .contains(splitUrn),
+          "Removed column leaf must be cleared from name_1");
+      assertFalse(datasetSearchUrns(columnsCtx, "\"city\"").contains(splitUrn));
+      assertFalse(datasetSearchUrns(columnsCtx, "\"address.city\"").contains(splitUrn));
+      assertTrue(datasetSearchUrns(columnsCtx, "\"loan_id\"").contains(splitUrn));
+    } finally {
+      indexer.processBatch(opContext, Map.of(splitUrn, keyDeletion(splitUrn)), false);
+      syncAfterWrite(getBulkProcessor());
+    }
+  }
+
+  private List<Urn> datasetSearchUrns(OperationContext context, String query) {
+    return searchService
+        .search(context, List.of(DATASET_ENTITY_NAME), query, null, null, 0, 50)
+        .getEntities()
+        .stream()
+        .map(SearchEntity::getEntity)
+        .toList();
+  }
+
+  private static SchemaMetadata schemaWithFields(SchemaField... fields) {
+    return new SchemaMetadata()
+        .setSchemaName("colsearch_schema")
+        .setPlatform(new DataPlatformUrn("hive"))
+        .setVersion(0L)
+        .setHash("")
+        .setPlatformSchema(SchemaMetadata.PlatformSchema.create(new OtherSchema().setRawSchema("")))
+        .setFields(new SchemaFieldArray(Arrays.asList(fields)));
+  }
+
+  private static SchemaField schemaField(String fieldPath, String description) {
+    return new SchemaField()
+        .setFieldPath(fieldPath)
+        .setDescription(description)
+        .setType(
+            new SchemaFieldDataType().setType(SchemaFieldDataType.Type.create(new StringType())))
+        .setNativeDataType("string");
   }
 }

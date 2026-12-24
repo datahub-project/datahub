@@ -874,7 +874,7 @@ public class V3SearchQueryBuilderTest {
                     .buildQuery(
                         OP_CONTEXT, DATASET, STRUCTURED_QUERY_PREFIX + "fieldPaths:user_id", true),
                 QueryStringQueryBuilder.class));
-    assertEquals(structured.queryString(), "name_1:user_id");
+    assertEquals(structured.queryString(), "qualifiedName_1:user_id");
   }
 
   /** A space after the field colon is valid query-string syntax and must keep the split. */

@@ -709,7 +709,27 @@ public class SearchV3QueryBuilder {
         exactPath(fieldResolver, "platform", SearchFieldResolver.Intent.FILTER, "platform_urn"));
     context.put(
         SearchTemplateContextVariables.COLUMN_NAME_FIELD,
-        exactPath(fieldResolver, "fieldPaths", SearchFieldResolver.Intent.EXACT, "name_1"));
+        exactPath(fieldResolver, "name_1", SearchFieldResolver.Intent.EXACT, "name_1"));
+    context.put(
+        SearchTemplateContextVariables.COLUMN_QUALIFIED_NAME_FIELD,
+        exactPath(
+            fieldResolver, "fieldPaths", SearchFieldResolver.Intent.EXACT, "qualifiedName_1"));
+    context.put(
+        SearchTemplateContextVariables.COLUMN_NAME_TEXT, analyzedPath(fieldResolver, "name_1"));
+    context.put(
+        SearchTemplateContextVariables.COLUMN_NAME_STEMMED, stemmedPath(fieldResolver, "name_1"));
+    context.put(
+        SearchTemplateContextVariables.COLUMN_QUALIFIED_NAME_TEXT,
+        analyzedPath(fieldResolver, "qualifiedName_1"));
+    context.put(
+        SearchTemplateContextVariables.COLUMN_QUALIFIED_NAME_STEMMED,
+        stemmedPath(fieldResolver, "qualifiedName_1"));
+    context.put(
+        SearchTemplateContextVariables.COLUMN_DESCRIPTION_TEXT,
+        analyzedPath(fieldResolver, "description_1"));
+    context.put(
+        SearchTemplateContextVariables.COLUMN_DESCRIPTION_STEMMED,
+        stemmedPath(fieldResolver, "description_1"));
     String urnExact = exactPath(fieldResolver, "urn", SearchFieldResolver.Intent.EXACT, "urn");
     context.put(SearchTemplateContextVariables.URN_FIELD, urnExact);
     context.put(SearchTemplateContextVariables.URN_EXACT_FIELD, urnExact);
@@ -1192,6 +1212,22 @@ public class SearchV3QueryBuilder {
     }
     if (resolved.getSubfields().contains(V3SearchFields.STEMMED)) {
       return resolved.getPath() + V3SearchFields.STEMMED_SUFFIX;
+    }
+    return resolved.getPath();
+  }
+
+  @Nonnull
+  private static String stemmedPath(@Nonnull SearchFieldResolver resolver, @Nonnull String field) {
+    if (!resolver.supports(field, SearchFieldResolver.Intent.FULL_TEXT)) {
+      return exactPath(resolver, field, SearchFieldResolver.Intent.EXACT, field);
+    }
+    SearchFieldResolver.Field resolved =
+        resolver.resolve(field, SearchFieldResolver.Intent.FULL_TEXT);
+    if (resolved.getSubfields().contains(V3SearchFields.STEMMED)) {
+      return resolved.getPath() + V3SearchFields.STEMMED_SUFFIX;
+    }
+    if (resolved.getSubfields().contains(V3SearchFields.TEXT)) {
+      return resolved.getPath() + V3SearchFields.TEXT_SUFFIX;
     }
     return resolved.getPath();
   }
