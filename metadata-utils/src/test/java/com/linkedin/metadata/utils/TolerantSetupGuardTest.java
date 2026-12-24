@@ -59,12 +59,13 @@ public class TolerantSetupGuardTest {
   }
 
   @Test
-  public void testAllowlistCoversSubclassesAndNestedClasses() {
+  public void testAllowlistMatchesTheClassDeclaringTheSetupMethod() {
     Set<String> listed = Set.of(TolerantInBeforeMethod.class.getName(), Outer.class.getName());
 
     assertTrue(TolerantSetupAllowlist.allows(TolerantInBeforeMethod.class, listed));
-    assertTrue(TolerantSetupAllowlist.allows(InheritsTolerantSetup.class, listed));
     assertTrue(TolerantSetupAllowlist.allows(Outer.Inner.class, listed));
+    // A subclass of a listed class that declares its own tolerant setup method is not covered.
+    assertFalse(TolerantSetupAllowlist.allows(OwnSetupInSubclass.class, listed));
     assertFalse(TolerantSetupAllowlist.allows(TolerantInTest.class, listed));
   }
 
@@ -124,6 +125,13 @@ public class TolerantSetupGuardTest {
   }
 
   public static class InheritsTolerantSetup extends TolerantInBeforeMethod {}
+
+  public static class OwnSetupInSubclass extends TolerantInBeforeMethod {
+    @BeforeMethod
+    public void useTolerantAgain() {
+      use(TolerantHandling.INSTANCE);
+    }
+  }
 
   public static class EnumOnlyFromHelperInBeforeClass {
     @BeforeClass

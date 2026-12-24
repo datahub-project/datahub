@@ -46,7 +46,8 @@ public final class UnknownDataHandlingsForTests {
         && tolerates(handling)
         && isSetupMethod(result.getMethod())
         && !TolerantSetupAllowlist.allows(
-            result.getMethod().getRealClass(), TolerantSetupAllowlist.LISTED)) {
+            result.getMethod().getConstructorOrMethod().getDeclaringClass(),
+            TolerantSetupAllowlist.LISTED)) {
       throw new IllegalStateException(
           result.getMethod().getQualifiedName()
               + " turns unknown-data tolerance on for every test of the class, so none of them"

@@ -23,17 +23,15 @@ final class TolerantSetupAllowlist {
   private TolerantSetupAllowlist() {}
 
   /**
-   * Whether the test class, a class it extends or a class it is nested in is listed. A setup method
-   * inherited from a listed base class runs for each subclass, so the base class covers them.
+   * Whether the class that declares the setup method, or a class it is nested in, is listed. A
+   * listed base class's setup method also runs for its subclasses, but a subclass that declares its
+   * own setup method is not covered by its base class being listed.
    */
-  static boolean allows(@Nonnull final Class<?> testClass, @Nonnull final Set<String> listed) {
-    for (Class<?> type = testClass; type != null; type = type.getSuperclass()) {
-      for (Class<?> enclosing = type;
-          enclosing != null;
-          enclosing = enclosing.getEnclosingClass()) {
-        if (listed.contains(enclosing.getName())) {
-          return true;
-        }
+  static boolean allows(
+      @Nonnull final Class<?> setupDeclaringClass, @Nonnull final Set<String> listed) {
+    for (Class<?> type = setupDeclaringClass; type != null; type = type.getEnclosingClass()) {
+      if (listed.contains(type.getName())) {
+        return true;
       }
     }
     return false;
