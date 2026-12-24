@@ -33,6 +33,7 @@
     "list.created": "Opprettet {{time}}",
     "list.createdBy": "Opprettet {{time}} av <actor></actor>",
     "list.empty": "Ingen hendelser ennå",
+    "list.emptyDescription": "Opprett en hendelse for å flagge og følge opp et dataproblem på denne ressursen.",
     "list.noAdditionalDetails": "Ingen flere detaljer",
     "list.reopen": "Gjenåpne hendelse",
     "list.resolved": "Løst {{time}}",
