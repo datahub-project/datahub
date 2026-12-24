@@ -33,6 +33,7 @@
     "list.created": "Létrehozva {{time}}",
     "list.createdBy": "Létrehozva {{time}} – <actor></actor> által",
     "list.empty": "Még nincsenek incidensek",
+    "list.emptyDescription": "Hozzon létre egy incidenst, hogy megjelölje és nyomon kövesse az eszköz egy adatproblémáját.",
     "list.noAdditionalDetails": "Nincsenek további részletek",
     "list.reopen": "Incidens újranyitása",
     "list.resolved": "Megoldva {{time}}",

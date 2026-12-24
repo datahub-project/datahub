@@ -5,6 +5,8 @@
     "queriesTab.addUnauthorizedMessage": "Nincs jogosultsága lekérdezéseket hozzáadni ehhez az entitáshoz.",
     "queriesTab.downstreamQueriesTitle": "Céloldali lekérdezések",
     "queriesTab.downstreamQueriesTooltip": "Céloldali eszközöket tápláló lekérdezések",
+    "queriesTab.emptyDescription": "Emelje ki azokat a lekérdezéseket, amelyek segítenek másoknak megérteni és használni ezt az adathalmazt.",
+    "queriesTab.emptyTitle": "Még nincsenek lekérdezések",
     "queriesTab.highlightedQueriesTitle": "Kiemelt lekérdezések",
     "queriesTab.highlightedQueriesTooltip": "Ehhez az adathalmazhoz kapcsolódó, gondozott lekérdezések",
     "queriesTab.noViewPermission": "Nincs jogosultsága megtekinteni ennek az adathalmaznak a lekérdezéseit.",
