@@ -6,6 +6,8 @@ import static org.apache.commons.codec.digest.DigestUtils.sha256Hex;
 import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.DataList;
+import com.linkedin.data.DataMap;
 import com.linkedin.metadata.key.SchemaFieldKey;
 import com.linkedin.schema.SchemaField;
 import com.linkedin.schema.SchemaMetadata;
@@ -61,6 +63,32 @@ public class SchemaFieldUtils {
     final String encodedFieldPath =
         fieldPath.replaceAll("\\(", "%28").replaceAll("\\)", "%29").replaceAll(",", "%2C");
     return Urn.createFromTuple(SCHEMA_FIELD_ENTITY_NAME, parentUrn.toString(), encodedFieldPath);
+  }
+
+  /**
+   * Every schemaField URN a dataset's schemaMetadata names. A v2 field path (nested schemas, {@code
+   * [version=2.0].[type=...]...}) also names its v1 alias, the plain dotted path that lineage and
+   * some writers use, so metadata stored on either URN is found. For a v1 path the alias is the
+   * path itself.
+   *
+   * @param datasetUrn the dataset
+   * @param schemaMetadata the data of its schemaMetadata; fields without a path are ignored
+   */
+  @Nonnull
+  public static Set<Urn> namedSchemaFieldUrns(
+      @Nonnull final Urn datasetUrn, @Nonnull final DataMap schemaMetadata) {
+    if (!(schemaMetadata.get("fields") instanceof DataList fields)) {
+      return Set.of();
+    }
+    final Set<Urn> urns = new HashSet<>();
+    for (Object field : fields) {
+      if (field instanceof DataMap map && map.getString("fieldPath") != null) {
+        final SchemaField schemaField = new SchemaField(map);
+        urns.add(generateSchemaFieldUrn(datasetUrn, schemaField));
+        urns.add(generateSchemaFieldUrn(datasetUrn, downgradeFieldPath(schemaField)));
+      }
+    }
+    return urns;
   }
 
   /**

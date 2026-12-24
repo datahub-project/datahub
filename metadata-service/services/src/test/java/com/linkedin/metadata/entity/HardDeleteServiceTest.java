@@ -23,8 +23,11 @@ import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
+import com.datahub.util.exception.ModelConversionException;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.DataList;
+import com.linkedin.data.DataMap;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntity;
 import com.linkedin.metadata.query.filter.Condition;
@@ -38,7 +41,11 @@ import com.linkedin.metadata.service.HardDeleteRequest;
 import com.linkedin.metadata.service.async.delete.ReliableHardDelete;
 import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import com.linkedin.metadata.utils.CriterionUtils;
+import com.linkedin.metadata.utils.SchemaFieldUtils;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
+import com.linkedin.schema.SchemaField;
+import com.linkedin.schema.SchemaFieldArray;
+import com.linkedin.schema.SchemaMetadata;
 import com.linkedin.timeseries.DeleteAspectValuesResult;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.SystemTelemetryContext;
@@ -49,9 +56,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.function.Consumer;
 import java.util.function.Supplier;
 import org.mockito.InOrder;
 import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 /**
@@ -1123,6 +1133,146 @@ public class HardDeleteServiceTest {
     verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), any(), anyBoolean());
     assertEquals(response.getTotal(), Integer.valueOf(7));
     assertTrue(response.isQueued());
+  }
+
+  // ---- the column entities of a dataset
+
+  private static final Urn COLUMN = SchemaFieldUtils.generateSchemaFieldUrn(URN, "id");
+  private static final DeleteCeiling COLUMN_CAPTURED =
+      new DeleteCeiling(Map.of("schemaFieldKey", 1L), 8L);
+
+  /** The dataset names one column that has an entity. */
+  private void storeColumn(final int limit) {
+    when(deleteEntityService.isDeleteDependentsEnabled()).thenReturn(true);
+    when(deleteEntityService.getDependentDeleteLimit()).thenReturn(limit);
+    final SchemaMetadata schema =
+        new SchemaMetadata().setFields(new SchemaFieldArray(new SchemaField().setFieldPath("id")));
+    when(entityService.getLatestAspectsForUrn(any(), eq(URN), any(), anyBoolean()))
+        .thenReturn(Map.of("schemaMetadata", schema));
+    when(entityService.exists(any(), eq(Set.of(COLUMN)), eq(true))).thenReturn(Set.of(COLUMN));
+    when(entityService.captureDeleteCeiling(any(), eq(COLUMN)))
+        .thenReturn(Optional.of(COLUMN_CAPTURED));
+    when(entityService.deleteUrn(any(), eq(COLUMN), any(DeleteCeiling.class)))
+        .thenReturn(keyDeleted(COLUMN, 1));
+  }
+
+  /** The dataset's schema names the columns, so it goes last and a stopped delete can be rerun. */
+  @Test
+  public void everyEntityDeleteRemovesTheColumnsBeforeTheDataset() {
+    final List<Consumer<HardDeleteService>> deletes =
+        List.of(
+            service -> service.deleteEntity(opContext, URN),
+            service -> service.deleteReferencesThenEntity(opContext, URN, Supplier::get),
+            service ->
+                service.deleteEntityAndTimeseries(opContext, opContext, URN, ASPECTS, START, END));
+    for (Consumer<HardDeleteService> delete : deletes) {
+      setup();
+      storeColumn(LIMIT);
+
+      delete.accept(service(true, null));
+
+      final InOrder inOrder = inOrder(entityService);
+      inOrder.verify(entityService).deleteUrn(any(), eq(COLUMN), eq(COLUMN_CAPTURED));
+      inOrder.verify(entityService).deleteUrn(any(), eq(URN), eq(CAPTURED));
+    }
+  }
+
+  @DataProvider
+  public Object[] reliableHardDelete() {
+    return new Object[] {false, true};
+  }
+
+  @Test(dataProvider = "reliableHardDelete")
+  public void aColumnThatCannotBeDeletedLeavesTheDataset(final boolean reliable) {
+    storeColumn(LIMIT);
+    final IllegalStateException failure = new IllegalStateException("storage down");
+    when(entityService.deleteUrn(any(), eq(COLUMN), any(DeleteCeiling.class))).thenThrow(failure);
+    when(entityService.deleteUrn(any(), eq(COLUMN))).thenThrow(failure);
+
+    expectThrows(
+        IllegalStateException.class, () -> service(reliable, null).deleteEntity(opContext, URN));
+
+    verify(entityService, never()).deleteUrn(any(), eq(URN), any(DeleteCeiling.class));
+    verify(entityService, never()).deleteUrn(any(), eq(URN));
+  }
+
+  @Test
+  public void aRefusedDeleteLeavesTheColumns() {
+    storeColumn(LIMIT);
+    doThrow(new IllegalArgumentException("refused"))
+        .when(entityService)
+        .validateKeyDelete(any(), eq(URN));
+
+    expectThrows(
+        IllegalArgumentException.class, () -> service(true, null).deleteEntity(opContext, URN));
+
+    verifyNoDelete();
+  }
+
+  /** The columns now belong to a dataset this delete never saw. */
+  @Test
+  public void theColumnsOfADatasetCreatedAgainSinceTheRequestStay() {
+    storeColumn(LIMIT);
+    when(entityService.captureDeleteCeiling(any(), eq(URN)))
+        .thenReturn(
+            Optional.of(CAPTURED), Optional.of(new DeleteCeiling(Map.of("datasetKey", 1L), 99L)));
+
+    service(true, null).deleteEntity(opContext, URN);
+
+    verify(entityService, never()).deleteUrn(any(), eq(COLUMN), any(DeleteCeiling.class));
+  }
+
+  /** Nothing could find a column that is left behind, so the dependents' limit is not for them. */
+  @Test
+  public void columnsAreDeletedWhateverTheLimitOnDependents() {
+    for (GraphReferenceOverLimit mode : GraphReferenceOverLimit.values()) {
+      setup();
+      storeColumn(0);
+
+      service(true, null, LIMIT, mode).deleteEntity(opContext, URN);
+
+      verify(entityService).deleteUrn(any(), eq(COLUMN), eq(COLUMN_CAPTURED));
+      verify(entityService).deleteUrn(any(), eq(URN), eq(CAPTURED));
+    }
+  }
+
+  @Test
+  public void columnsStayWhenDependentDeletesAreOff() {
+    storeColumn(LIMIT);
+    when(deleteEntityService.isDeleteDependentsEnabled()).thenReturn(false);
+
+    service(true, null).deleteEntity(opContext, URN);
+
+    verify(entityService, never()).deleteUrn(any(), eq(COLUMN), any(DeleteCeiling.class));
+  }
+
+  @Test
+  public void aMalformedSchemaDoesNotBlockTheDelete() {
+    final SchemaMetadata malformed =
+        new SchemaMetadata(
+            new DataMap(
+                Map.of("fields", new DataList(List.of(new DataMap(Map.of("fieldPath", 5)))))));
+    storeColumn(LIMIT);
+    when(entityService.getLatestAspectsForUrn(any(), eq(URN), any(), anyBoolean()))
+        .thenReturn(Map.of("schemaMetadata", malformed))
+        .thenThrow(new ModelConversionException("not a schema"));
+
+    service(true, null).deleteEntity(opContext, URN);
+    service(true, null).deleteEntity(opContext, URN);
+
+    verify(entityService, times(2)).deleteUrn(any(), eq(URN), eq(CAPTURED));
+  }
+
+  @Test
+  public void aSchemaThatStorageCannotReadBlocksTheDelete() {
+    storeColumn(LIMIT);
+    when(entityService.getLatestAspectsForUrn(any(), eq(URN), any(), anyBoolean()))
+        .thenThrow(new IllegalStateException("storage down"));
+
+    expectThrows(
+        IllegalStateException.class, () -> service(true, null).deleteEntity(opContext, URN));
+
+    verifyNoDelete();
   }
 
   private HardDeleteService service(
