@@ -58,6 +58,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import org.apache.http.HttpEntity;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.opensearch.OpenSearchException;
@@ -4155,6 +4156,7 @@ public class ESIndexBuilderTest {
                 Map.of(),
                 gitVersion,
                 searchClient));
+    doNothing().when(builder).cancelReindexTaskAndConfirm(any(), anyString(), anyLong(), anyLong());
     // A resume would poll the gone destination; report that poll as finished so the test reads
     // which path ran instead of waiting on mocks.
     doReturn(
@@ -4178,6 +4180,284 @@ public class ESIndexBuilderTest {
     verify(builder, never())
         .pollReindexCompletion(
             any(), anyString(), eq(goneDestination), any(), anyInt(), any(), any());
+  }
+
+  /**
+   * A running task whose destination is gone is cancelled before the new reindex is submitted. The
+   * match is a slice, so the cancel goes to its parent, which stops every slice.
+   */
+  @Test
+  void testReindexCancelsSkippedTaskWhoseDestinationIsGone() throws Throwable {
+    when(buildIndicesConfig.isReindexOptimizationEnabled()).thenReturn(false);
+    String goneDestination = TEST_INDEX_NAME + "_1700000000000";
+    TaskInfo previous = mock(TaskInfo.class);
+    when(previous.getTaskId()).thenReturn(new TaskId("node1", 43L));
+    when(previous.getParentTaskId()).thenReturn(new TaskId("node1", 42L));
+    when(previous.getDescription()).thenReturn("reindex");
+    when(previous.getHeaders())
+        .thenReturn(
+            Map.of(
+                ESUtils.OPAQUE_ID_HEADER,
+                ESUtils.getOpaqueIdHeaderValue("1.0.0", TEST_INDEX_NAME, goneDestination)));
+    ListTasksResponse taskListResponse = mock(ListTasksResponse.class);
+    when(taskListResponse.getTasks()).thenReturn(List.of(previous));
+    when(searchClient.listTasks(any(ListTasksRequest.class), any())).thenReturn(taskListResponse);
+    // Every other index exists, so a check on any name but the task's destination would resume.
+    when(searchClient.indexExists(any(), any(GetIndexRequest.class), any())).thenReturn(true);
+    when(searchClient.indexExists(
+            any(),
+            argThat(
+                (GetIndexRequest request) ->
+                    request != null && Arrays.asList(request.indices()).contains(goneDestination)),
+            any()))
+        .thenReturn(false);
+
+    ReindexConfig indexState = mock(ReindexConfig.class);
+    when(indexState.exists()).thenReturn(true);
+    when(indexState.requiresApplyMappings()).thenReturn(true);
+    when(indexState.requiresApplySettings()).thenReturn(true);
+    when(indexState.requiresReindex()).thenReturn(true);
+    when(indexState.name()).thenReturn(TEST_INDEX_NAME);
+    when(indexState.targetMappings()).thenReturn(createTestMappings());
+    when(indexState.targetSettings()).thenReturn(createTestTargetSettings());
+
+    CreateIndexResponse createResponse = mock(CreateIndexResponse.class);
+    when(createResponse.isAcknowledged()).thenReturn(true);
+    when(searchClient.createIndex(
+            any(OperationFingerprint.class),
+            any(CreateIndexRequest.class),
+            any(RequestOptions.class)))
+        .thenReturn(createResponse);
+    CountResponse countResponse = mock(CountResponse.class);
+    when(countResponse.getCount()).thenReturn(5L);
+    when(searchClient.count(
+            any(OperationContext.class), any(CountRequest.class), any(RequestOptions.class)))
+        .thenReturn(countResponse);
+    stubReindexSubmit("node1:99");
+    GetAliasesResponse getAliasesResponse = mock(GetAliasesResponse.class);
+    when(getAliasesResponse.getAliases()).thenReturn(Map.of());
+    when(searchClient.getIndexAliases(
+            any(OperationFingerprint.class),
+            any(GetAliasesRequest.class),
+            any(RequestOptions.class)))
+        .thenReturn(getAliasesResponse);
+    AcknowledgedResponse aliasResponse = mock(AcknowledgedResponse.class);
+    when(aliasResponse.isAcknowledged()).thenReturn(true);
+    when(searchClient.updateIndexAliases(
+            any(OperationFingerprint.class),
+            any(IndicesAliasesRequest.class),
+            any(RequestOptions.class)))
+        .thenReturn(aliasResponse);
+
+    ESIndexBuilder builder =
+        spy(
+            new ESIndexBuilder(
+                searchClient,
+                elasticSearchConfiguration,
+                TEST_ES_STRUCT_PROPS_DISABLED,
+                Map.of(),
+                gitVersion,
+                searchClient));
+    doNothing().when(builder).cancelReindexTaskAndConfirm(any(), anyString(), anyLong(), anyLong());
+    doReturn(
+            new ESIndexBuilder.PollReindexResult(
+                true,
+                new HashMap<>(),
+                Pair.of(5L, 5L),
+                5L,
+                ESIndexBuilder.ReindexTaskLookup.COMPLETED))
+        .when(builder)
+        .pollReindexCompletion(any(), anyString(), anyString(), any(), anyInt(), any(), any());
+
+    builder.buildIndex(opContext, indexState);
+
+    verify(builder, times(1))
+        .cancelReindexTaskAndConfirm(any(), eq("node1:42"), anyLong(), anyLong());
+    verify(builder, never())
+        .cancelReindexTaskAndConfirm(any(), eq("node1:43"), anyLong(), anyLong());
+    ArgumentCaptor<CreateIndexRequest> created = ArgumentCaptor.forClass(CreateIndexRequest.class);
+    verify(searchClient, times(1))
+        .createIndex(any(OperationFingerprint.class), created.capture(), any(RequestOptions.class));
+    assertNotEquals(created.getValue().index(), goneDestination);
+    InOrder order = inOrder(builder, searchClient);
+    order.verify(builder).cancelReindexTaskAndConfirm(any(), eq("node1:42"), anyLong(), anyLong());
+    order
+        .verify(searchClient)
+        .submitReindexTask(any(OperationContext.class), any(ReindexRequest.class), any());
+  }
+
+  /** A failed reindex stops its task before deleting the destination that task writes to. */
+  @Test
+  void testReindexFailureCancelsItsTaskBeforeDeletingDestination() throws Throwable {
+    ReindexConfig indexState = mock(ReindexConfig.class);
+    ESIndexBuilder builder = freshReindexWhosePollFails(indexState);
+    doNothing().when(builder).cancelReindexTaskAndConfirm(any(), anyString(), anyLong(), anyLong());
+
+    assertThrows(RuntimeException.class, () -> builder.buildIndex(opContext, indexState));
+
+    verify(builder).cancelReindexTaskAndConfirm(any(), eq("node1:99"), anyLong(), anyLong());
+    ArgumentCaptor<CreateIndexRequest> created = ArgumentCaptor.forClass(CreateIndexRequest.class);
+    verify(searchClient)
+        .createIndex(any(OperationFingerprint.class), created.capture(), any(RequestOptions.class));
+    String destination = created.getValue().index();
+    ArgumentCaptor<DeleteIndexRequest> deleted = ArgumentCaptor.forClass(DeleteIndexRequest.class);
+    verify(searchClient)
+        .deleteIndex(any(OperationFingerprint.class), deleted.capture(), any(RequestOptions.class));
+    assertTrue(Arrays.asList(deleted.getValue().indices()).contains(destination));
+    InOrder order = inOrder(builder, searchClient);
+    order.verify(builder).cancelReindexTaskAndConfirm(any(), eq("node1:99"), anyLong(), anyLong());
+    order
+        .verify(searchClient)
+        .deleteIndex(
+            any(OperationFingerprint.class),
+            any(DeleteIndexRequest.class),
+            any(RequestOptions.class));
+  }
+
+  /**
+   * A failed reindex whose task cannot be confirmed stopped keeps the destination: a live task
+   * would recreate it with default mappings. The reindex failure is what the caller sees.
+   */
+  @Test
+  void testReindexFailureKeepsDestinationWhenItsTaskCannotBeStopped() throws Throwable {
+    ReindexConfig indexState = mock(ReindexConfig.class);
+    ESIndexBuilder builder = freshReindexWhosePollFails(indexState);
+    doThrow(new IllegalStateException("not stopped"))
+        .when(builder)
+        .cancelReindexTaskAndConfirm(any(), anyString(), anyLong(), anyLong());
+
+    RuntimeException thrown =
+        assertThrows(RuntimeException.class, () -> builder.buildIndex(opContext, indexState));
+
+    ArgumentCaptor<CreateIndexRequest> created = ArgumentCaptor.forClass(CreateIndexRequest.class);
+    verify(searchClient)
+        .createIndex(any(OperationFingerprint.class), created.capture(), any(RequestOptions.class));
+    String destination = created.getValue().index();
+    assertFalse(thrown.getCause() instanceof IllegalStateException);
+    assertTrue(
+        thrown
+            .getCause()
+            .getMessage()
+            .contains("Reindex from " + TEST_INDEX_NAME + " to " + destination + " failed"));
+    verify(searchClient, never())
+        .deleteIndex(
+            any(OperationFingerprint.class),
+            argThat(
+                (DeleteIndexRequest request) ->
+                    request != null && Arrays.asList(request.indices()).contains(destination)),
+            any(RequestOptions.class));
+  }
+
+  /**
+   * A resumed reindex that fails cancels the matched task's parent: the match is a slice, and only
+   * the parent's cancel stops every slice. The poll still follows the slice.
+   */
+  @Test
+  void testReindexResumeFailureCancelsParentOfSlice() throws Throwable {
+    ArgumentCaptor<String> polledTaskId = ArgumentCaptor.forClass(String.class);
+    ESIndexBuilder builder =
+        resumeWhosePollFails(
+            new TaskId("node1", 43L),
+            new TaskId("node1", 42L),
+            new ESIndexBuilder.PollReindexResult(
+                false,
+                new HashMap<>(),
+                Pair.of(1000L, 900L),
+                1000L,
+                ESIndexBuilder.ReindexTaskLookup.COMPLETED),
+            polledTaskId);
+    ReindexConfig indexState = resumeIndexState();
+
+    assertThrows(RuntimeException.class, () -> builder.buildIndex(opContext, indexState));
+
+    assertEquals(polledTaskId.getValue(), "node1:43");
+    verify(builder).cancelReindexTaskAndConfirm(any(), eq("node1:42"), anyLong(), anyLong());
+    verify(builder, never())
+        .cancelReindexTaskAndConfirm(any(), eq("node1:43"), anyLong(), anyLong());
+  }
+
+  /**
+   * A fresh reindex (no matching task) that submits task "node1:99" and then fails its poll with
+   * both mismatch flags on. Stubs {@code indexState} and returns the spy; the caller stubs the
+   * cancel.
+   */
+  private ESIndexBuilder freshReindexWhosePollFails(ReindexConfig indexState) throws Throwable {
+    when(buildIndicesConfig.isAllowDocCountMismatch()).thenReturn(true);
+    when(buildIndicesConfig.isCloneIndices()).thenReturn(true);
+    when(buildIndicesConfig.isReindexOptimizationEnabled()).thenReturn(false);
+
+    ListTasksResponse taskListResponse = mock(ListTasksResponse.class);
+    when(taskListResponse.getTasks()).thenReturn(List.of());
+    when(searchClient.listTasks(any(ListTasksRequest.class), any())).thenReturn(taskListResponse);
+    // The destination exists, so only the cancel outcome decides whether it is deleted.
+    when(searchClient.indexExists(any(), any(GetIndexRequest.class), any())).thenReturn(true);
+
+    when(indexState.exists()).thenReturn(true);
+    when(indexState.requiresApplyMappings()).thenReturn(true);
+    when(indexState.requiresApplySettings()).thenReturn(true);
+    when(indexState.requiresReindex()).thenReturn(true);
+    when(indexState.name()).thenReturn(TEST_INDEX_NAME);
+    when(indexState.targetMappings()).thenReturn(createTestMappings());
+    when(indexState.targetSettings()).thenReturn(createTestTargetSettings());
+
+    CreateIndexResponse createResponse = mock(CreateIndexResponse.class);
+    when(createResponse.isAcknowledged()).thenReturn(true);
+    when(searchClient.createIndex(
+            any(OperationFingerprint.class),
+            any(CreateIndexRequest.class),
+            any(RequestOptions.class)))
+        .thenReturn(createResponse);
+    CountResponse countResponse = mock(CountResponse.class);
+    when(countResponse.getCount()).thenReturn(5L);
+    when(searchClient.count(
+            any(OperationContext.class), any(CountRequest.class), any(RequestOptions.class)))
+        .thenReturn(countResponse);
+    stubReindexSubmit("node1:99");
+    AcknowledgedResponse deleteResponse = mock(AcknowledgedResponse.class);
+    when(deleteResponse.isAcknowledged()).thenReturn(true);
+    when(searchClient.deleteIndex(
+            any(OperationFingerprint.class),
+            any(DeleteIndexRequest.class),
+            any(RequestOptions.class)))
+        .thenReturn(deleteResponse);
+
+    ESIndexBuilder builder =
+        spy(
+            new ESIndexBuilder(
+                searchClient,
+                elasticSearchConfiguration,
+                TEST_ES_STRUCT_PROPS_DISABLED,
+                Map.of(),
+                gitVersion,
+                searchClient));
+    doReturn(
+            new ESIndexBuilder.PollReindexResult(
+                false,
+                new HashMap<>(),
+                Pair.of(1000L, 900L),
+                1000L,
+                ESIndexBuilder.ReindexTaskLookup.COMPLETED))
+        .when(builder)
+        .pollReindexCompletion(any(), anyString(), anyString(), any(), anyInt(), any(), any());
+    return builder;
+  }
+
+  /** The client calls a submitted reindex makes, ending in a task with id {@code taskId}. */
+  private void stubReindexSubmit(String taskId) throws IOException {
+    RefreshResponse refreshResponse = mock(RefreshResponse.class);
+    when(searchClient.refreshIndex(
+            any(OperationFingerprint.class), any(RefreshRequest.class), any(RequestOptions.class)))
+        .thenReturn(refreshResponse);
+    AcknowledgedResponse settingsUpdateResponse = mock(AcknowledgedResponse.class);
+    when(settingsUpdateResponse.isAcknowledged()).thenReturn(true);
+    when(searchClient.updateIndexSettings(
+            any(OperationFingerprint.class),
+            any(UpdateSettingsRequest.class),
+            any(RequestOptions.class)))
+        .thenReturn(settingsUpdateResponse);
+    when(searchClient.submitReindexTask(
+            any(OperationContext.class), any(ReindexRequest.class), any()))
+        .thenReturn(taskId);
   }
 
   /**
@@ -4231,49 +4511,10 @@ public class ESIndexBuilderTest {
    */
   private RuntimeException failReindex(ESIndexBuilder.PollReindexResult pollResult)
       throws Throwable {
-    when(buildIndicesConfig.isAllowDocCountMismatch()).thenReturn(true);
-    when(buildIndicesConfig.isCloneIndices()).thenReturn(true);
-    when(buildIndicesConfig.isReindexOptimizationEnabled()).thenReturn(false);
-
-    TaskInfo previous = mock(TaskInfo.class);
-    when(previous.getTaskId()).thenReturn(new TaskId("node1", 42L));
-    when(previous.getParentTaskId()).thenReturn(TaskId.EMPTY_TASK_ID);
-    when(previous.getDescription()).thenReturn("reindex");
-    when(previous.getHeaders())
-        .thenReturn(
-            Map.of(
-                ESUtils.OPAQUE_ID_HEADER,
-                ESUtils.getOpaqueIdHeaderValue(
-                    "1.0.0", TEST_INDEX_NAME, TEST_INDEX_NAME + "_resume")));
-
-    ListTasksResponse taskListResponse = mock(ListTasksResponse.class);
-    when(taskListResponse.getTasks()).thenReturn(List.of(previous));
-    when(searchClient.listTasks(any(ListTasksRequest.class), any())).thenReturn(taskListResponse);
-    // The resumed task's destination is still there.
-    when(searchClient.indexExists(any(), any(GetIndexRequest.class), any())).thenReturn(true);
-
-    ReindexConfig indexState = mock(ReindexConfig.class);
-    when(indexState.exists()).thenReturn(true);
-    when(indexState.requiresApplyMappings()).thenReturn(true);
-    when(indexState.requiresApplySettings()).thenReturn(true);
-    when(indexState.requiresReindex()).thenReturn(true);
-    when(indexState.name()).thenReturn(TEST_INDEX_NAME);
-    when(indexState.targetSettings()).thenReturn(createTestTargetSettings());
-
-    ESIndexBuilder builder =
-        spy(
-            new ESIndexBuilder(
-                searchClient,
-                elasticSearchConfiguration,
-                TEST_ES_STRUCT_PROPS_DISABLED,
-                Map.of(),
-                gitVersion,
-                searchClient));
     ArgumentCaptor<String> taskId = ArgumentCaptor.forClass(String.class);
-    doReturn(pollResult)
-        .when(builder)
-        .pollReindexCompletion(
-            any(), anyString(), anyString(), any(), anyInt(), any(), taskId.capture());
+    ESIndexBuilder builder =
+        resumeWhosePollFails(new TaskId("node1", 42L), TaskId.EMPTY_TASK_ID, pollResult, taskId);
+    ReindexConfig indexState = resumeIndexState();
 
     RuntimeException thrown =
         assertThrows(RuntimeException.class, () -> builder.buildIndex(opContext, indexState));
@@ -4289,6 +4530,68 @@ public class ESIndexBuilderTest {
             any(CreateIndexRequest.class),
             any(RequestOptions.class));
     return thrown;
+  }
+
+  /**
+   * Resume of running task {@code taskId} (child of {@code parentTaskId}, or of none when it is
+   * {@link TaskId#EMPTY_TASK_ID}) whose destination exists and whose poll returns {@code
+   * pollResult}. Both mismatch flags are on and the cancel is a no-op. Returns the spy; {@code
+   * polledTaskId} captures the task id passed to the poll.
+   */
+  private ESIndexBuilder resumeWhosePollFails(
+      TaskId taskId,
+      TaskId parentTaskId,
+      ESIndexBuilder.PollReindexResult pollResult,
+      ArgumentCaptor<String> polledTaskId)
+      throws Throwable {
+    when(buildIndicesConfig.isAllowDocCountMismatch()).thenReturn(true);
+    when(buildIndicesConfig.isCloneIndices()).thenReturn(true);
+    when(buildIndicesConfig.isReindexOptimizationEnabled()).thenReturn(false);
+
+    TaskInfo previous = mock(TaskInfo.class);
+    when(previous.getTaskId()).thenReturn(taskId);
+    when(previous.getParentTaskId()).thenReturn(parentTaskId);
+    when(previous.getDescription()).thenReturn("reindex");
+    when(previous.getHeaders())
+        .thenReturn(
+            Map.of(
+                ESUtils.OPAQUE_ID_HEADER,
+                ESUtils.getOpaqueIdHeaderValue(
+                    "1.0.0", TEST_INDEX_NAME, TEST_INDEX_NAME + "_resume")));
+
+    ListTasksResponse taskListResponse = mock(ListTasksResponse.class);
+    when(taskListResponse.getTasks()).thenReturn(List.of(previous));
+    when(searchClient.listTasks(any(ListTasksRequest.class), any())).thenReturn(taskListResponse);
+    // The resumed task's destination is still there.
+    when(searchClient.indexExists(any(), any(GetIndexRequest.class), any())).thenReturn(true);
+
+    ESIndexBuilder builder =
+        spy(
+            new ESIndexBuilder(
+                searchClient,
+                elasticSearchConfiguration,
+                TEST_ES_STRUCT_PROPS_DISABLED,
+                Map.of(),
+                gitVersion,
+                searchClient));
+    doNothing().when(builder).cancelReindexTaskAndConfirm(any(), anyString(), anyLong(), anyLong());
+    doReturn(pollResult)
+        .when(builder)
+        .pollReindexCompletion(
+            any(), anyString(), anyString(), any(), anyInt(), any(), polledTaskId.capture());
+    return builder;
+  }
+
+  /** An existing index that needs a reindex, as the resume tests build it. */
+  private ReindexConfig resumeIndexState() {
+    ReindexConfig indexState = mock(ReindexConfig.class);
+    when(indexState.exists()).thenReturn(true);
+    when(indexState.requiresApplyMappings()).thenReturn(true);
+    when(indexState.requiresApplySettings()).thenReturn(true);
+    when(indexState.requiresReindex()).thenReturn(true);
+    when(indexState.name()).thenReturn(TEST_INDEX_NAME);
+    when(indexState.targetSettings()).thenReturn(createTestTargetSettings());
+    return indexState;
   }
 
   @Test

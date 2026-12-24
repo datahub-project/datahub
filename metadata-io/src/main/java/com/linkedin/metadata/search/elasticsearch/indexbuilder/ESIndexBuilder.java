@@ -1868,6 +1868,9 @@ public class ESIndexBuilder {
 
     String tempIndexName = getNextIndexName(indexState.name(), startTime);
     Map<String, Object> reinfo = new HashMap<>();
+    String reindexTaskId = "";
+    // The task a failure must stop: the parent of a resumed slice, else the task itself.
+    String cancelTaskId = "";
     try {
       Optional<TaskInfo> previousTaskInfo =
           getTaskInfoByHeader(opContext, indexState.name(), false);
@@ -1875,20 +1878,28 @@ public class ESIndexBuilder {
         String previousDestination =
             ESUtils.extractTargetIndex(
                 previousTaskInfo.get().getHeaders().get(ESUtils.OPAQUE_ID_HEADER));
-        // Polling a destination that is gone fails on index_not_found. Nothing is left to resume.
+        // Polling a destination that is gone fails on index_not_found, so the task is not resumed.
+        // It is cancelled instead: left running, its next write would recreate the destination
+        // with default mappings next to the new reindex.
         if (!indexExists(opContext, previousDestination)) {
+          String previousTaskId = taskIdToCancel(previousTaskInfo.get());
           log.warn(
-              "Index: {} - Task {} names reindex destination {}, which does not exist. Starting a"
-                  + " new reindex instead of resuming it.",
+              "Index: {} - Task {} names reindex destination {}, which does not exist. Cancelling"
+                  + " task {} and starting a new reindex instead of resuming it.",
               indexState.name(),
               previousTaskInfo.get().getTaskId(),
-              previousDestination);
+              previousDestination,
+              previousTaskId);
+          if (!stopReindexTask(opContext, previousTaskId)
+              && Thread.currentThread().isInterrupted()) {
+            throw new InterruptedException(
+                "Interrupted while cancelling reindex task " + previousTaskId);
+          }
           previousTaskInfo = Optional.empty();
         }
       }
 
       int targetShards = extractTargetShards(indexState);
-      String reindexTaskId = "";
       boolean reindexTaskCompleted = false;
       if (previousTaskInfo.isPresent()) {
         log.info(
@@ -1898,6 +1909,7 @@ public class ESIndexBuilder {
         // Parent id stringifies as "unset" and the poll treats that as a blank task id. The floor
         // exit rejects a blank id, so resume must follow the task that is actually running.
         reindexTaskId = previousTaskInfo.get().getTaskId().toString();
+        cancelTaskId = taskIdToCancel(previousTaskInfo.get());
         tempIndexName =
             ESUtils.extractTargetIndex(
                 previousTaskInfo.get().getHeaders().get(ESUtils.OPAQUE_ID_HEADER));
@@ -1922,6 +1934,7 @@ public class ESIndexBuilder {
                   null,
                   targetShards);
           reindexTaskId = (String) reinfo.get("taskId");
+          cancelTaskId = reindexTaskId;
           result = ReindexResult.REINDEXING;
         }
       }
@@ -1977,7 +1990,16 @@ public class ESIndexBuilder {
           indexState.name(),
           tempIndexName,
           e.toString());
-      deleteActionWithRetry(searchClient, opContext, tempIndexName, requestOptionsLong);
+      if (stopReindexTask(opContext, cancelTaskId)) {
+        deleteActionWithRetry(searchClient, opContext, tempIndexName, requestOptionsLong);
+      } else {
+        log.warn(
+            "Index: {} - Keeping reindex destination {} because task {} could not be confirmed"
+                + " stopped.",
+            indexState.name(),
+            tempIndexName,
+            cancelTaskId);
+      }
       throw e;
     }
 
@@ -2483,7 +2505,7 @@ public class ESIndexBuilder {
     }
   }
 
-  /** How long a cancelled copy's reindex task is given to stop before the copy is left in place. */
+  /** How long a cancelled reindex task is given to stop before its destination is left in place. */
   private static final long REINDEX_CANCEL_CONFIRM_TIMEOUT_MS = 60_000L;
 
   private static final long REINDEX_CANCEL_CONFIRM_POLL_MS = 1_000L;
@@ -2505,6 +2527,39 @@ public class ESIndexBuilder {
         copy.taskId(),
         REINDEX_CANCEL_CONFIRM_TIMEOUT_MS,
         REINDEX_CANCEL_CONFIRM_POLL_MS);
+  }
+
+  /**
+   * The task to cancel to stop {@code info}. The match can be one slice of a sliced reindex, and
+   * cancelling the parent stops every slice.
+   */
+  private static String taskIdToCancel(TaskInfo info) {
+    return info.getParentTaskId().isSet()
+        ? info.getParentTaskId().toString()
+        : info.getTaskId().toString();
+  }
+
+  /**
+   * Cancels a reindex task and confirms it stopped. Returns true when there is no task or it is
+   * confirmed stopped, false otherwise. A task still running would recreate a deleted destination
+   * with default mappings, so callers keep the destination when this returns false.
+   */
+  private boolean stopReindexTask(@Nonnull OperationContext opContext, String taskId) {
+    if (taskId == null || taskId.isBlank()) {
+      return true;
+    }
+    try {
+      cancelReindexTaskAndConfirm(
+          opContext, taskId, REINDEX_CANCEL_CONFIRM_TIMEOUT_MS, REINDEX_CANCEL_CONFIRM_POLL_MS);
+      return true;
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      log.warn("Interrupted while stopping reindex task {}.", taskId, e);
+      return false;
+    } catch (RuntimeException e) {
+      log.warn("Could not confirm reindex task {} stopped.", taskId, e);
+      return false;
+    }
   }
 
   /**
