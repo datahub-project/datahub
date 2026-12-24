@@ -387,6 +387,7 @@
                 "datatype": "ManifestFile"
             },
             "name": "file.txt",
+            "qualifiedName": "auto-ml-job-input-bucket/file.txt",
             "tags": []
         }
     },
@@ -408,6 +409,7 @@
                 "uri": "s3://auto-ml-job-output-bucket/file.txt"
             },
             "name": "file.txt",
+            "qualifiedName": "auto-ml-job-output-bucket/file.txt",
             "tags": []
         }
     },
@@ -431,6 +433,7 @@
                 "framework_version": "string"
             },
             "name": "input-config.tar.gz",
+            "qualifiedName": "compilation-job-bucket/input-config.tar.gz",
             "tags": []
         }
     },
@@ -454,6 +457,7 @@
                 "target_platform": "{'Os': 'ANDROID', 'Arch': 'X86_64', 'Accelerator': 'INTEL_GRAPHICS'}"
             },
             "name": "output-config.tar.gz",
+            "qualifiedName": "compilation-job-bucket/output-config.tar.gz",
             "tags": []
         }
     },
@@ -475,6 +479,7 @@
                 "uri": "s3://labeling-job/data-source.tar.gz"
             },
             "name": "data-source.tar.gz",
+            "qualifiedName": "labeling-job/data-source.tar.gz",
             "tags": []
         }
     },
@@ -496,6 +501,7 @@
                 "uri": "s3://labeling-job/category-config.tar.gz"
             },
             "name": "category-config.tar.gz",
+            "qualifiedName": "labeling-job/category-config.tar.gz",
             "tags": []
         }
     },
@@ -517,6 +523,7 @@
                 "uri": "s3://labeling-job/output-dataset.tar.gz"
             },
             "name": "output-dataset.tar.gz",
+            "qualifiedName": "labeling-job/output-dataset.tar.gz",
             "tags": []
         }
     },
@@ -538,6 +545,7 @@
                 "uri": "s3://labeling-job/output-config.tar.gz"
             },
             "name": "output-config.tar.gz",
+            "qualifiedName": "labeling-job/output-config.tar.gz",
             "tags": []
         }
     },
@@ -564,6 +572,7 @@
                 "name": "string"
             },
             "name": "input-data.tar.gz",
+            "qualifiedName": "processing-job/input-data.tar.gz",
             "tags": []
         }
     },
@@ -589,6 +598,7 @@
                 "channel_name": "string"
             },
             "name": "input-dataset.tar.gz",
+            "qualifiedName": "training-job/input-dataset.tar.gz",
             "tags": []
         }
     },
@@ -610,6 +620,7 @@
                 "uri": "s3://training-job/output-data.tar.gz"
             },
             "name": "output-data.tar.gz",
+            "qualifiedName": "training-job/output-data.tar.gz",
             "tags": []
         }
     },
@@ -631,6 +642,7 @@
                 "uri": "s3://training-job/checkpoint-config.tar.gz"
             },
             "name": "checkpoint-config.tar.gz",
+            "qualifiedName": "training-job/checkpoint-config.tar.gz",
             "tags": []
         }
     },
@@ -652,6 +664,7 @@
                 "uri": "s3://training-job/debug-hook-config.tar.gz"
             },
             "name": "debug-hook-config.tar.gz",
+            "qualifiedName": "training-job/debug-hook-config.tar.gz",
             "tags": []
         }
     },
@@ -673,6 +686,7 @@
                 "uri": "s3://training-job/tensorboard-output-config.tar.gz"
             },
             "name": "tensorboard-output-config.tar.gz",
+            "qualifiedName": "training-job/tensorboard-output-config.tar.gz",
             "tags": []
         }
     },
@@ -694,6 +708,7 @@
                 "uri": "s3://training-job/profiler-config.tar.gz"
             },
             "name": "profiler-config.tar.gz",
+            "qualifiedName": "training-job/profiler-config.tar.gz",
             "tags": []
         }
     },
@@ -715,6 +730,7 @@
                 "uri": "s3://training-job/debug-rule-config.tar.gz"
             },
             "name": "debug-rule-config.tar.gz",
+            "qualifiedName": "training-job/debug-rule-config.tar.gz",
             "tags": []
         }
     },
@@ -736,6 +752,7 @@
                 "uri": "s3://training-job/profiler-rule-config.tar.gz"
             },
             "name": "profiler-rule-config.tar.gz",
+            "qualifiedName": "training-job/profiler-rule-config.tar.gz",
             "tags": []
         }
     },
@@ -760,6 +777,7 @@
                 "split": "None"
             },
             "name": "input-data-source.tar.gz",
+            "qualifiedName": "transform-job/input-data-source.tar.gz",
             "tags": []
         }
     },
@@ -781,6 +799,7 @@
                 "uri": "s3://transform-job/output.tar.gz"
             },
             "name": "output.tar.gz",
+            "qualifiedName": "transform-job/output.tar.gz",
             "tags": []
         }
     },

@@ -127,6 +127,7 @@ class Neo4jSource(StatefulIngestionSourceBase):
                 platform=self.platform,
                 name=dataset,
                 display_name=dataset,
+                qualified_name=dataset,
                 platform_instance=self.config.platform_instance,
                 env=self.config.env,
                 schema=schema_fields,

@@ -7465,6 +7465,7 @@
                 "metabase_url": "http://localhost:3001/model/1"
             },
             "name": "Orders + People",
+            "qualifiedName": "Orders + People",
             "description": "Sample orders joined with products",
             "tags": []
         }
@@ -8538,6 +8539,7 @@
                 "query": "SELECT p.id, p.name, p.category, p.price, SUM(o.quantity) as total_sold FROM products p LEFT JOIN orders o ON p.id = o.product_id GROUP BY p.id, p.name, p.category, p.price"
             },
             "name": "Product Sales Model",
+            "qualifiedName": "Product Sales Model",
             "description": "",
             "tags": []
         }

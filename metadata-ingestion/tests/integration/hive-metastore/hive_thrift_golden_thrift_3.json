@@ -227,6 +227,11 @@
             },
             {
                 "op": "add",
+                "path": "/qualifiedName",
+                "value": "db1.array_struct_test"
+            },
+            {
+                "op": "add",
                 "path": "/description",
                 "value": "This table has array of structs"
             },
@@ -516,6 +521,11 @@
                 "op": "add",
                 "path": "/customProperties/create_date",
                 "value": "2026-03-27"
+            },
+            {
+                "op": "add",
+                "path": "/qualifiedName",
+                "value": "db1.map_test"
             }
         ]
     },
@@ -718,6 +728,11 @@
                 "op": "add",
                 "path": "/customProperties/create_date",
                 "value": "2026-03-27"
+            },
+            {
+                "op": "add",
+                "path": "/qualifiedName",
+                "value": "db1.nested_struct_test"
             }
         ]
     },
@@ -944,6 +959,11 @@
                 "op": "add",
                 "path": "/customProperties/partitioned_columns",
                 "value": "baz"
+            },
+            {
+                "op": "add",
+                "path": "/qualifiedName",
+                "value": "db1.pokes"
             }
         ]
     },
@@ -1155,6 +1175,11 @@
                 "op": "add",
                 "path": "/customProperties/create_date",
                 "value": "2026-03-27"
+            },
+            {
+                "op": "add",
+                "path": "/qualifiedName",
+                "value": "db1.struct_test"
             }
         ]
     },
@@ -1366,6 +1391,11 @@
                 "op": "add",
                 "path": "/customProperties/create_date",
                 "value": "2026-03-27"
+            },
+            {
+                "op": "add",
+                "path": "/qualifiedName",
+                "value": "db1.struct_test_view_materialized"
             }
         ]
     },
@@ -1592,6 +1622,11 @@
                 "op": "add",
                 "path": "/customProperties/create_date",
                 "value": "2026-03-27"
+            },
+            {
+                "op": "add",
+                "path": "/qualifiedName",
+                "value": "db1._test_table_underscore"
             }
         ]
     },
@@ -1790,6 +1825,11 @@
                 "op": "add",
                 "path": "/customProperties/create_date",
                 "value": "2026-03-27"
+            },
+            {
+                "op": "add",
+                "path": "/qualifiedName",
+                "value": "db1.union_test"
             }
         ]
     },
@@ -2109,6 +2149,7 @@
                 "is_view": "True"
             },
             "name": "array_struct_test_view",
+            "qualifiedName": "db1.array_struct_test_view",
             "tags": []
         }
     },

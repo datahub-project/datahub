@@ -772,6 +772,9 @@ class SnowflakeSemanticModelMapper:
                 # Qualified by the view, because a logical table often has the same
                 # name as the physical table it reads.
                 name=f"{semantic_view.name}.{logical_table}",
+                qualifiedName=(
+                    f"{db_name}.{schema_name}.{semantic_view.name}.{logical_table}"
+                ),
                 customProperties=(
                     {f"TABLE_SYNONYM_{logical_table}": ", ".join(table_synonyms)}
                     if table_synonyms

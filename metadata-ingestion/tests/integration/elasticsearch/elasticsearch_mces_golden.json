@@ -151,6 +151,7 @@
                 "num_replicas": "0"
             },
             "name": "my_index",
+            "qualifiedName": "my_index",
             "tags": []
         }
     },
@@ -276,6 +277,7 @@
                 "num_replicas": "0"
             },
             "name": "my_other_index",
+            "qualifiedName": "my_other_index",
             "tags": []
         }
     },
@@ -402,6 +404,7 @@
                 "num_replicas": "0"
             },
             "name": "my_template",
+            "qualifiedName": "my_template",
             "tags": []
         }
     },

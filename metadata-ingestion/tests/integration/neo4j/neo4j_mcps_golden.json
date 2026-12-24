@@ -122,6 +122,7 @@
         "json": {
             "customProperties": {},
             "name": "Order",
+            "qualifiedName": "Order",
             "description": "",
             "tags": []
         }
@@ -312,6 +313,7 @@
         "json": {
             "customProperties": {},
             "name": "User",
+            "qualifiedName": "User",
             "description": "",
             "tags": []
         }
@@ -489,6 +491,7 @@
         "json": {
             "customProperties": {},
             "name": "Product",
+            "qualifiedName": "Product",
             "description": "",
             "tags": []
         }
@@ -574,6 +577,7 @@
         "json": {
             "customProperties": {},
             "name": "PLACED_ORDER",
+            "qualifiedName": "PLACED_ORDER",
             "description": "",
             "tags": []
         }
@@ -659,6 +663,7 @@
         "json": {
             "customProperties": {},
             "name": "SIMILAR_TO",
+            "qualifiedName": "SIMILAR_TO",
             "description": "",
             "tags": []
         }
@@ -744,6 +749,7 @@
         "json": {
             "customProperties": {},
             "name": "FOLLOWS",
+            "qualifiedName": "FOLLOWS",
             "description": "",
             "tags": []
         }
@@ -829,6 +835,7 @@
         "json": {
             "customProperties": {},
             "name": "CONTAINS_ITEM",
+            "qualifiedName": "CONTAINS_ITEM",
             "description": "",
             "tags": []
         }
@@ -914,6 +921,7 @@
         "json": {
             "customProperties": {},
             "name": "VIEWED_PRODUCT",
+            "qualifiedName": "VIEWED_PRODUCT",
             "description": "",
             "tags": []
         }

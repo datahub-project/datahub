@@ -13,6 +13,7 @@
             },
             "externalUrl": "https://s3.console.aws.amazon.com/s3/buckets/my-test-bucket?region=us-east-1&prefix=profiling_input/measurements.csv",
             "name": "measurements.csv",
+            "qualifiedName": "my-test-bucket/profiling_input/measurements.csv",
             "description": "",
             "tags": []
         }

@@ -12,6 +12,7 @@
                 "size_in_bytes": "3539"
             },
             "name": "food_csv",
+            "qualifiedName": "tests/integration/s3/test_data/local_system/folder_a/folder_aa/folder_aaa/food_csv",
             "description": "",
             "tags": []
         }
@@ -1271,6 +1272,7 @@
                 "size_in_bytes": "8412"
             },
             "name": "food_parquet",
+            "qualifiedName": "tests/integration/s3/test_data/local_system/folder_a/folder_aa/folder_aaa/food_parquet",
             "description": "",
             "tags": []
         }

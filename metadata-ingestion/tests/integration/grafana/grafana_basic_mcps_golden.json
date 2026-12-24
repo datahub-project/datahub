@@ -118,6 +118,7 @@
                 "dashboard_title": "Test Integration Dashboard"
             },
             "name": "Response Times by Dimension",
+            "qualifiedName": "Test Integration Dashboard/Response Times by Dimension",
             "description": "Grafana panel 'Response Times by Dimension' in dashboard 'Test Integration Dashboard' using datasource test-postgres",
             "tags": []
         }
@@ -276,6 +277,7 @@
                 "dashboard_title": "Test Integration Dashboard"
             },
             "name": "Recent Metrics",
+            "qualifiedName": "Test Integration Dashboard/Recent Metrics",
             "description": "Grafana panel 'Recent Metrics' in dashboard 'Test Integration Dashboard' using datasource test-postgres",
             "tags": []
         }
@@ -484,6 +486,7 @@
                 "dashboard_title": "Test Integration Dashboard"
             },
             "name": "Total Metrics Count",
+            "qualifiedName": "Test Integration Dashboard/Total Metrics Count",
             "description": "Grafana panel 'Total Metrics Count' in dashboard 'Test Integration Dashboard' using datasource test-postgres",
             "tags": []
         }
@@ -1366,6 +1369,7 @@
                 "dashboard_title": "Test Integration Dashboard"
             },
             "name": "System Metrics",
+            "qualifiedName": "Test Integration Dashboard/System Metrics",
             "description": "Grafana panel 'System Metrics' in dashboard 'Test Integration Dashboard' using datasource test-prometheus",
             "tags": []
         }

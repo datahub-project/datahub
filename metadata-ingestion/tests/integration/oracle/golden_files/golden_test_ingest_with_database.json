@@ -238,6 +238,7 @@
         "json": {
             "customProperties": {},
             "name": "test1",
+            "qualifiedName": "OraDoc.schema1.test1",
             "description": "Some mock comment here ...",
             "tags": []
         }
@@ -379,6 +380,7 @@
         "json": {
             "customProperties": {},
             "name": "test2",
+            "qualifiedName": "OraDoc.schema1.test2",
             "description": "Some mock comment here ...",
             "tags": []
         }
@@ -523,6 +525,7 @@
                 "view_definition": "CREATE VIEW mock_view AS\n                                  SELECT\n                                      mock_column1,\n                                      mock_column2\n                                  FROM mock_table"
             },
             "name": "view1",
+            "qualifiedName": "OraDoc.schema1.view1",
             "description": "Some mock comment here ...",
             "tags": []
         }
@@ -792,6 +795,7 @@
         "json": {
             "customProperties": {},
             "name": "test3",
+            "qualifiedName": "OraDoc.schema2.test3",
             "description": "Some mock comment here ...",
             "tags": []
         }
@@ -933,6 +937,7 @@
         "json": {
             "customProperties": {},
             "name": "test4",
+            "qualifiedName": "OraDoc.schema2.test4",
             "description": "Some mock comment here ...",
             "tags": []
         }
@@ -1077,6 +1082,7 @@
                 "view_definition": "CREATE VIEW mock_view AS\n                                  SELECT\n                                      mock_column1,\n                                      mock_column2\n                                  FROM mock_table"
             },
             "name": "view1",
+            "qualifiedName": "OraDoc.schema2.view1",
             "description": "Some mock comment here ...",
             "tags": []
         }

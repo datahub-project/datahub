@@ -267,6 +267,7 @@
                 "table_size": "0 KB"
             },
             "name": "clicks",
+            "qualifiedName": "Vmart.public.clicks",
             "description": "References the properties of a native table in Vertica.             Vertica physically stores table data in projections, which are collections of table columns.             Projections store data in a format that optimizes query execution.             In order to query or perform any operation on a Vertica table, the table must have one or more projections associated with it. ",
             "tags": []
         }
@@ -463,6 +464,7 @@
                 "table_size": "2119 KB"
             },
             "name": "customer_dimension",
+            "qualifiedName": "Vmart.public.customer_dimension",
             "description": "References the properties of a native table in Vertica.             Vertica physically stores table data in projections, which are collections of table columns.             Projections store data in a format that optimizes query execution.             In order to query or perform any operation on a Vertica table, the table must have one or more projections associated with it. ",
             "tags": []
         }
@@ -893,6 +895,7 @@
                 "table_size": "145 KB"
             },
             "name": "date_dimension",
+            "qualifiedName": "Vmart.public.date_dimension",
             "description": "References the properties of a native table in Vertica.             Vertica physically stores table data in projections, which are collections of table columns.             Projections store data in a format that optimizes query execution.             In order to query or perform any operation on a Vertica table, the table must have one or more projections associated with it. ",
             "tags": []
         }
@@ -1323,6 +1326,7 @@
                 "table_size": "327 KB"
             },
             "name": "employee_dimension",
+            "qualifiedName": "Vmart.public.employee_dimension",
             "description": "References the properties of a native table in Vertica.             Vertica physically stores table data in projections, which are collections of table columns.             Projections store data in a format that optimizes query execution.             In order to query or perform any operation on a Vertica table, the table must have one or more projections associated with it. ",
             "tags": []
         }
@@ -1714,6 +1718,7 @@
                 "table_size": "2567 KB"
             },
             "name": "inventory_fact",
+            "qualifiedName": "Vmart.public.inventory_fact",
             "description": "References the properties of a native table in Vertica.             Vertica physically stores table data in projections, which are collections of table columns.             Projections store data in a format that optimizes query execution.             In order to query or perform any operation on a Vertica table, the table must have one or more projections associated with it. ",
             "tags": []
         }
@@ -1949,6 +1954,7 @@
                 "table_size": "0 KB"
             },
             "name": "phrases",
+            "qualifiedName": "Vmart.public.phrases",
             "description": "References the properties of a native table in Vertica.             Vertica physically stores table data in projections, which are collections of table columns.             Projections store data in a format that optimizes query execution.             In order to query or perform any operation on a Vertica table, the table must have one or more projections associated with it. ",
             "tags": []
         }
@@ -2119,6 +2125,7 @@
                 "table_size": "19 KB"
             },
             "name": "product_dimension",
+            "qualifiedName": "Vmart.public.product_dimension",
             "description": "References the properties of a native table in Vertica.             Vertica physically stores table data in projections, which are collections of table columns.             Projections store data in a format that optimizes query execution.             In order to query or perform any operation on a Vertica table, the table must have one or more projections associated with it. ",
             "tags": []
         }
@@ -2549,6 +2556,7 @@
                 "table_size": "3 KB"
             },
             "name": "promotion_dimension",
+            "qualifiedName": "Vmart.public.promotion_dimension",
             "description": "References the properties of a native table in Vertica.             Vertica physically stores table data in projections, which are collections of table columns.             Projections store data in a format that optimizes query execution.             In order to query or perform any operation on a Vertica table, the table must have one or more projections associated with it. ",
             "tags": []
         }
@@ -2862,6 +2870,7 @@
                 "table_size": "0 KB"
             },
             "name": "readings",
+            "qualifiedName": "Vmart.public.readings",
             "description": "References the properties of a native table in Vertica.             Vertica physically stores table data in projections, which are collections of table columns.             Projections store data in a format that optimizes query execution.             In order to query or perform any operation on a Vertica table, the table must have one or more projections associated with it. ",
             "tags": []
         }
@@ -3058,6 +3067,7 @@
                 "table_size": "1 KB"
             },
             "name": "shipping_dimension",
+            "qualifiedName": "Vmart.public.shipping_dimension",
             "description": "References the properties of a native table in Vertica.             Vertica physically stores table data in projections, which are collections of table columns.             Projections store data in a format that optimizes query execution.             In order to query or perform any operation on a Vertica table, the table must have one or more projections associated with it. ",
             "tags": []
         }
@@ -3267,6 +3277,7 @@
                 "table_size": "1 KB"
             },
             "name": "vendor_dimension",
+            "qualifiedName": "Vmart.public.vendor_dimension",
             "description": "References the properties of a native table in Vertica.             Vertica physically stores table data in projections, which are collections of table columns.             Projections store data in a format that optimizes query execution.             In order to query or perform any operation on a Vertica table, the table must have one or more projections associated with it. ",
             "tags": []
         }
@@ -3528,6 +3539,7 @@
                 "table_size": "0 KB"
             },
             "name": "vmart_load_success",
+            "qualifiedName": "Vmart.public.vmart_load_success",
             "description": "References the properties of a native table in Vertica.             Vertica physically stores table data in projections, which are collections of table columns.             Projections store data in a format that optimizes query execution.             In order to query or perform any operation on a Vertica table, the table must have one or more projections associated with it. ",
             "tags": []
         }
@@ -3698,6 +3710,7 @@
                 "table_size": "2 KB"
             },
             "name": "warehouse_dimension",
+            "qualifiedName": "Vmart.public.warehouse_dimension",
             "description": "References the properties of a native table in Vertica.             Vertica physically stores table data in projections, which are collections of table columns.             Projections store data in a format that optimizes query execution.             In order to query or perform any operation on a Vertica table, the table must have one or more projections associated with it. ",
             "tags": []
         }
@@ -3935,6 +3948,7 @@
                 "is_view": "True"
             },
             "name": "sampleview",
+            "qualifiedName": "Vmart.public.sampleview",
             "description": "References the properties of a native table in Vertica.             Vertica physically stores table data in projections, which are collections of table columns.             Projections store data in a format that optimizes query execution.             In order to query or perform any operation on a Vertica table, the table must have one or more projections associated with it. ",
             "tags": []
         }
@@ -4246,6 +4260,7 @@
                 "table_size": "2 KB"
             },
             "name": "store_dimension",
+            "qualifiedName": "Vmart.store.store_dimension",
             "description": "References the properties of a native table in Vertica.             Vertica physically stores table data in projections, which are collections of table columns.             Projections store data in a format that optimizes query execution.             In order to query or perform any operation on a Vertica table, the table must have one or more projections associated with it. ",
             "tags": []
         }
@@ -4637,6 +4652,7 @@
                 "table_size": "8646 KB"
             },
             "name": "store_orders_fact",
+            "qualifiedName": "Vmart.store.store_orders_fact",
             "description": "References the properties of a native table in Vertica.             Vertica physically stores table data in projections, which are collections of table columns.             Projections store data in a format that optimizes query execution.             In order to query or perform any operation on a Vertica table, the table must have one or more projections associated with it. ",
             "tags": []
         }
@@ -5041,6 +5057,7 @@
                 "table_size": "225096 KB"
             },
             "name": "store_sales_fact",
+            "qualifiedName": "Vmart.store.store_sales_fact",
             "description": "References the properties of a native table in Vertica.             Vertica physically stores table data in projections, which are collections of table columns.             Projections store data in a format that optimizes query execution.             In order to query or perform any operation on a Vertica table, the table must have one or more projections associated with it. ",
             "tags": []
         }
@@ -5529,6 +5546,7 @@
                 "table_size": "6 KB"
             },
             "name": "call_center_dimension",
+            "qualifiedName": "Vmart.online_sales.call_center_dimension",
             "description": "References the properties of a native table in Vertica.             Vertica physically stores table data in projections, which are collections of table columns.             Projections store data in a format that optimizes query execution.             In order to query or perform any operation on a Vertica table, the table must have one or more projections associated with it. ",
             "tags": []
         }
@@ -5842,6 +5860,7 @@
                 "table_size": "9 KB"
             },
             "name": "online_page_dimension",
+            "qualifiedName": "Vmart.online_sales.online_page_dimension",
             "description": "References the properties of a native table in Vertica.             Vertica physically stores table data in projections, which are collections of table columns.             Projections store data in a format that optimizes query execution.             In order to query or perform any operation on a Vertica table, the table must have one or more projections associated with it. ",
             "tags": []
         }
@@ -6077,6 +6096,7 @@
                 "table_size": "182385 KB"
             },
             "name": "online_sales_fact",
+            "qualifiedName": "Vmart.online_sales.online_sales_fact",
             "description": "References the properties of a native table in Vertica.             Vertica physically stores table data in projections, which are collections of table columns.             Projections store data in a format that optimizes query execution.             In order to query or perform any operation on a Vertica table, the table must have one or more projections associated with it. ",
             "tags": []
         }
@@ -6668,6 +6688,7 @@
                 "Projection_Cached": "False"
             },
             "name": "date_dimension_super",
+            "qualifiedName": "Vmart.public.date_dimension_super",
             "description": "Vertica physically stores table data in projections,             which are collections of table columns. Projections store data in a format that optimizes query execution             For more info on projections and corresponding properties check out the Vertica Docs: https://www.vertica.com/docs",
             "tags": []
         }
@@ -7104,6 +7125,7 @@
                 "Projection_Cached": "False"
             },
             "name": "product_dimension_super",
+            "qualifiedName": "Vmart.public.product_dimension_super",
             "description": "Vertica physically stores table data in projections,             which are collections of table columns. Projections store data in a format that optimizes query execution             For more info on projections and corresponding properties check out the Vertica Docs: https://www.vertica.com/docs",
             "tags": []
         }
@@ -7540,6 +7562,7 @@
                 "Projection_Cached": "False"
             },
             "name": "promotion_dimension_super",
+            "qualifiedName": "Vmart.public.promotion_dimension_super",
             "description": "Vertica physically stores table data in projections,             which are collections of table columns. Projections store data in a format that optimizes query execution             For more info on projections and corresponding properties check out the Vertica Docs: https://www.vertica.com/docs",
             "tags": []
         }
@@ -7859,6 +7882,7 @@
                 "Projection_Cached": "False"
             },
             "name": "vendor_dimension_super",
+            "qualifiedName": "Vmart.public.vendor_dimension_super",
             "description": "Vertica physically stores table data in projections,             which are collections of table columns. Projections store data in a format that optimizes query execution             For more info on projections and corresponding properties check out the Vertica Docs: https://www.vertica.com/docs",
             "tags": []
         }
@@ -8126,6 +8150,7 @@
                 "Projection_Cached": "False"
             },
             "name": "customer_dimension_super",
+            "qualifiedName": "Vmart.public.customer_dimension_super",
             "description": "Vertica physically stores table data in projections,             which are collections of table columns. Projections store data in a format that optimizes query execution             For more info on projections and corresponding properties check out the Vertica Docs: https://www.vertica.com/docs",
             "tags": []
         }
@@ -8562,6 +8587,7 @@
                 "Projection_Cached": "False"
             },
             "name": "employee_dimension_super",
+            "qualifiedName": "Vmart.public.employee_dimension_super",
             "description": "Vertica physically stores table data in projections,             which are collections of table columns. Projections store data in a format that optimizes query execution             For more info on projections and corresponding properties check out the Vertica Docs: https://www.vertica.com/docs",
             "tags": []
         }
@@ -8959,6 +8985,7 @@
                 "Projection_Cached": "False"
             },
             "name": "warehouse_dimension_super",
+            "qualifiedName": "Vmart.public.warehouse_dimension_super",
             "description": "Vertica physically stores table data in projections,             which are collections of table columns. Projections store data in a format that optimizes query execution             For more info on projections and corresponding properties check out the Vertica Docs: https://www.vertica.com/docs",
             "tags": []
         }
@@ -9200,6 +9227,7 @@
                 "Projection_Cached": "False"
             },
             "name": "shipping_dimension_super",
+            "qualifiedName": "Vmart.public.shipping_dimension_super",
             "description": "Vertica physically stores table data in projections,             which are collections of table columns. Projections store data in a format that optimizes query execution             For more info on projections and corresponding properties check out the Vertica Docs: https://www.vertica.com/docs",
             "tags": []
         }
@@ -9415,6 +9443,7 @@
                 "Projection_Cached": "False"
             },
             "name": "inventory_fact_super",
+            "qualifiedName": "Vmart.public.inventory_fact_super",
             "description": "Vertica physically stores table data in projections,             which are collections of table columns. Projections store data in a format that optimizes query execution             For more info on projections and corresponding properties check out the Vertica Docs: https://www.vertica.com/docs",
             "tags": []
         }
@@ -9656,6 +9685,7 @@
                 "Projection_Cached": "False"
             },
             "name": "readings_topk",
+            "qualifiedName": "Vmart.public.readings_topk",
             "description": "Vertica physically stores table data in projections,             which are collections of table columns. Projections store data in a format that optimizes query execution             For more info on projections and corresponding properties check out the Vertica Docs: https://www.vertica.com/docs",
             "tags": []
         }
@@ -9858,6 +9888,7 @@
                 "Projection_Cached": "False"
             },
             "name": "clicks_agg",
+            "qualifiedName": "Vmart.public.clicks_agg",
             "description": "Vertica physically stores table data in projections,             which are collections of table columns. Projections store data in a format that optimizes query execution             For more info on projections and corresponding properties check out the Vertica Docs: https://www.vertica.com/docs",
             "tags": []
         }
@@ -10034,6 +10065,7 @@
                 "Projection_Cached": "False"
             },
             "name": "phrases_super",
+            "qualifiedName": "Vmart.public.phrases_super",
             "description": "Vertica physically stores table data in projections,             which are collections of table columns. Projections store data in a format that optimizes query execution             For more info on projections and corresponding properties check out the Vertica Docs: https://www.vertica.com/docs",
             "tags": []
         }
@@ -10302,6 +10334,7 @@
                 "Projection_Cached": "False"
             },
             "name": "store_dimension_super",
+            "qualifiedName": "Vmart.store.store_dimension_super",
             "description": "Vertica physically stores table data in projections,             which are collections of table columns. Projections store data in a format that optimizes query execution             For more info on projections and corresponding properties check out the Vertica Docs: https://www.vertica.com/docs",
             "tags": []
         }
@@ -10699,6 +10732,7 @@
                 "Projection_Cached": "False"
             },
             "name": "store_sales_fact_super",
+            "qualifiedName": "Vmart.store.store_sales_fact_super",
             "description": "Vertica physically stores table data in projections,             which are collections of table columns. Projections store data in a format that optimizes query execution             For more info on projections and corresponding properties check out the Vertica Docs: https://www.vertica.com/docs",
             "tags": []
         }
@@ -11083,6 +11117,7 @@
                 "Projection_Cached": "False"
             },
             "name": "store_orders_fact_super",
+            "qualifiedName": "Vmart.store.store_orders_fact_super",
             "description": "Vertica physically stores table data in projections,             which are collections of table columns. Projections store data in a format that optimizes query execution             For more info on projections and corresponding properties check out the Vertica Docs: https://www.vertica.com/docs",
             "tags": []
         }
@@ -11585,6 +11620,7 @@
                 "Projection_Cached": "False"
             },
             "name": "online_page_dimension_super",
+            "qualifiedName": "Vmart.online_sales.online_page_dimension_super",
             "description": "Vertica physically stores table data in projections,             which are collections of table columns. Projections store data in a format that optimizes query execution             For more info on projections and corresponding properties check out the Vertica Docs: https://www.vertica.com/docs",
             "tags": []
         }
@@ -11826,6 +11862,7 @@
                 "Projection_Cached": "False"
             },
             "name": "call_center_dimension_super",
+            "qualifiedName": "Vmart.online_sales.call_center_dimension_super",
             "description": "Vertica physically stores table data in projections,             which are collections of table columns. Projections store data in a format that optimizes query execution             For more info on projections and corresponding properties check out the Vertica Docs: https://www.vertica.com/docs",
             "tags": []
         }
@@ -12145,6 +12182,7 @@
                 "Projection_Cached": "False"
             },
             "name": "online_sales_fact_super",
+            "qualifiedName": "Vmart.online_sales.online_sales_fact_super",
             "description": "Vertica physically stores table data in projections,             which are collections of table columns. Projections store data in a format that optimizes query execution             For more info on projections and corresponding properties check out the Vertica Docs: https://www.vertica.com/docs",
             "tags": []
         }

@@ -657,6 +657,7 @@
                 "metric_view.field.order_date.synonyms": "date,day"
             },
             "name": "revenue_metrics.source",
+            "qualifiedName": "metric_catalog.analytics.revenue_metrics.source",
             "tags": []
         }
     },
@@ -814,6 +815,7 @@
         "json": {
             "customProperties": {},
             "name": "revenue_metrics.customer",
+            "qualifiedName": "metric_catalog.analytics.revenue_metrics.customer",
             "tags": []
         }
     },

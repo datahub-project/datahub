@@ -276,6 +276,7 @@
                 "looker.model": "data"
             },
             "name": "star_award_winner",
+            "qualifiedName": "lkml_samples.view.star_award_winner",
             "tags": []
         }
     },
@@ -519,6 +520,7 @@
                 "looker.model": "data"
             },
             "name": "star_award_winner_dev",
+            "qualifiedName": "lkml_samples.view.star_award_winner_dev",
             "tags": []
         }
     },

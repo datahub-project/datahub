@@ -1537,6 +1537,7 @@ class Mapper:
                 ds_urn,
                 properties=DatasetPropertiesClass(
                     name=entity.name,
+                    qualifiedName=f"{workspace.name}.{dataflow.name}.{entity.name}",
                     description=dataflow.description,
                     externalUrl=dataflow.webUrl,
                     customProperties={
@@ -2326,6 +2327,7 @@ class Mapper:
                     ds_urn,
                     properties=DatasetPropertiesClass(
                         name=table.name,
+                        qualifiedName=table.full_name,
                         # TMDL `///` table doc comments are more specific than
                         # the dataset description; the scan API never supplies
                         # them.

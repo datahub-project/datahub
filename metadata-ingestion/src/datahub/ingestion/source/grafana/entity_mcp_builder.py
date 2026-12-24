@@ -456,6 +456,7 @@ def build_datasource_mcps(
             entityUrn=dataset_urn,
             aspect=DatasetPropertiesClass(
                 name=panel_title,
+                qualifiedName=f"{dashboard.title}/{panel_title}",
                 description=f"Grafana panel '{panel_title}' in dashboard '{dashboard.title}' using datasource {ds_uid}",
                 customProperties={
                     "type": ds_type,

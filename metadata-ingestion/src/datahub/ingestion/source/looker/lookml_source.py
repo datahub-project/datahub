@@ -760,6 +760,7 @@ class LookMLSource(StatefulIngestionSourceBase):
             platform=self.source_config.platform_name,
             name=looker_view.id.get_view_dataset_name(self.source_config),
             display_name=looker_view.id.view_name,
+            qualified_name=looker_view.id.get_view_dataset_name(self.source_config),
             platform_instance=platform_detail.platform_instance,
             env=platform_detail.env,
             subtype=DatasetSubTypes.VIEW,
