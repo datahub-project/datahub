@@ -7,6 +7,8 @@
                 "aspects": [
                     {
                         "com.linkedin.pegasus2avro.dataset.DatasetProperties": {
+                            "name": "us_border_wait_times",
+                            "qualifiedName": "bigquery-public-data.covid19_geotab_mobility_impact.us_border_wait_times",
                             "description": "This dataset shows hourly average border crossing duration for US-Canada and US-Mexico borders starting from 2020-03-16. Hourly trip volume is compared to average trip volume calculated between Feb.1st and Mar.15th, 2020 as a control group in each country. 테스트",
                             "uri": null,
                             "tags": [],
@@ -389,6 +391,8 @@
                 "aspects": [
                     {
                         "com.linkedin.pegasus2avro.dataset.DatasetProperties": {
+                            "name": "ca_border_wait_times",
+                            "qualifiedName": "bigquery-public-data.covid19_geotab_mobility_impact.ca_border_wait_times",
                             "description": "This dataset shows hourly average border crossing duration for Canada-US border wait times",
                             "uri": null,
                             "tags": [],

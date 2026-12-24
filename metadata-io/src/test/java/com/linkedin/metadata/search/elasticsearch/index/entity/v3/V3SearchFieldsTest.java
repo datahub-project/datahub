@@ -37,7 +37,15 @@ public class V3SearchFieldsTest {
 
     assertEquals(
         fields.keySet(),
-        Set.of(ENTITY_NAME, QUALIFIED_NAME, DESCRIPTION, OTHER, "tags", "glossaryTerms", "text"));
+        Set.of(
+            ENTITY_NAME,
+            QUALIFIED_NAME,
+            DESCRIPTION,
+            "id",
+            OTHER,
+            "tags",
+            "glossaryTerms",
+            "text"));
     // Matched fields follow this order, so the catch-all comes last
     assertEquals(List.copyOf(fields.keySet()).get(fields.size() - 1), OTHER);
     assertTrue(fields.get(ENTITY_NAME).contains("name"), fields.toString());
@@ -62,7 +70,8 @@ public class V3SearchFieldsTest {
     assertEquals(fields.get("glossaryTerms"), List.of("glossaryTerms"), fields.toString());
     assertFalse(fields.containsKey("owners"), fields.toString());
     assertFalse(fields.containsKey("platform"), fields.toString());
-    // Reference fields stay out of the default query and copy their names into other
+    // Reference fields stay out of the default query and copy their names into other; unlabelled
+    // fields copy into other from their aspect paths instead of the shared root
     assertTrue(
         fields
             .get(OTHER)
@@ -70,10 +79,11 @@ public class V3SearchFieldsTest {
                 List.of(
                     "platform",
                     "container",
-                    "customProperties",
+                    "_aspects.datasetProperties.customProperties",
                     "platformInstance",
                     "_aspects.applications.applications__urn_name")),
         fields.get(OTHER).toString());
+    assertFalse(fields.get(OTHER).contains("customProperties"), fields.get(OTHER).toString());
     assertFalse(fields.get(OTHER).contains("tags"), fields.toString());
     // A field that feeds a named shared field does not also land in other
     assertTrue(
@@ -156,7 +166,8 @@ public class V3SearchFieldsTest {
     assertEquals(
         documentFields.get(DESCRIPTION), List.of("description"), documentFields.toString());
     assertFalse(documentFields.get(OTHER).contains("text"), documentFields.toString());
-    List<String> freeText = List.of("semanticText", "customProperties");
+    List<String> freeText =
+        List.of("_aspects.semanticText.semanticText", "_aspects.documentInfo.customProperties");
     assertTrue(documentFields.get(OTHER).containsAll(freeText), documentFields.toString());
     List<String> documentSources = V3SearchFields.matchedFieldSources(documentFields);
     assertTrue(documentSources.contains("_aspects.documentInfo.title"), documentSources.toString());
@@ -246,10 +257,13 @@ public class V3SearchFieldsTest {
     SearchableFieldSpec labeled = fieldSpec(FieldType.TEXT, "name", false);
     SearchableFieldSpec unlabeled = fieldSpec(FieldType.TEXT, null, false);
 
-    // Two sources of one root field: the root copies into the label only
+    // A labeled source routes only to its label, never to other unless copyToOther is set
+    assertEquals(V3SearchFields.destinations(labeled, Set.of()), Set.of(ENTITY_NAME));
+    assertEquals(V3SearchFields.destinations(unlabeled, Set.of()), Set.of(OTHER));
+    // Two sources sharing a root name route independently from their own aspect copies
     assertEquals(
-        V3SearchFields.destinations(List.of(labeled, unlabeled), Set.of()), Set.of(ENTITY_NAME));
-    assertEquals(V3SearchFields.destinations(List.of(unlabeled), Set.of()), Set.of(OTHER));
+        V3SearchFields.destinations(List.of(labeled, unlabeled), Set.of()),
+        Set.of(ENTITY_NAME, OTHER));
     assertEquals(
         V3SearchFields.destinations(List.of(fieldSpec(FieldType.TEXT, null, true)), Set.of()),
         Set.of(OTHER));
@@ -362,6 +376,49 @@ public class V3SearchFieldsTest {
         List.of(DESCRIPTION, OTHER));
     assertTrue(V3SearchFields.copyDestinations(dataset, null).isEmpty());
     assertTrue(V3SearchFields.copyDestinations(dataset, List.of(" ")).isEmpty());
+  }
+
+  /**
+   * A structured property that names a shared root follows its label, not an unrelated fallback.
+   */
+  @Test
+  public void testCopyToPrefersLabelsOverTheFallbackOfAnUnrelatedSource() {
+    SearchableFieldSpec labeled = fieldSpec(FieldType.TEXT, "name", false);
+    SearchableFieldSpec unlabeled = fieldSpec(FieldType.TEXT, null, false);
+    Set<String> fullText = Set.of(ENTITY_NAME, OTHER);
+
+    assertEquals(
+        V3SearchFields.copyDestinations(
+            fullText, Map.of("title", List.of(labeled, unlabeled)), Set.of(), List.of("title")),
+        List.of(ENTITY_NAME));
+    assertEquals(
+        V3SearchFields.copyDestinations(
+            fullText, Map.of("title", List.of(unlabeled)), Set.of(), List.of("title")),
+        List.of(OTHER));
+
+    when(unlabeled.getSearchableAnnotation().isCopyToOther()).thenReturn(true);
+    assertEquals(
+        V3SearchFields.copyDestinations(
+            fullText, Map.of("title", List.of(labeled, unlabeled)), Set.of(), List.of("title")),
+        List.of(ENTITY_NAME, OTHER));
+  }
+
+  /** The unlabelled source keeps the shared root, so the URN source would report that root. */
+  @Test
+  public void testRelabeledUrnArrayDoesNotReportTheSharedRoot() {
+    SearchableFieldSpec urn = fieldSpec(FieldType.URN, "name", false);
+    SearchableFieldSpec text = fieldSpec(FieldType.TEXT, null, false);
+    EntitySpec entity = mock(EntitySpec.class);
+    when(entity.getName()).thenReturn("probe");
+    when(entity.getAspectSpecs()).thenReturn(List.of());
+    when(entity.getSearchableFieldSpecs()).thenReturn(List.of(urn, text));
+    List<EntitySpec> entities = List.of(entity, dataset());
+
+    assertFalse(V3SearchFields.omitsSourceRoot("title", entities));
+    assertTrue(V3SearchFields.fullTextFields(entities).get(ENTITY_NAME).contains("title"));
+
+    when(urn.isArray()).thenReturn(true);
+    assertFalse(V3SearchFields.fullTextFields(entities).get(ENTITY_NAME).contains("title"));
   }
 
   @Test

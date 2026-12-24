@@ -1016,7 +1016,7 @@ Every shared field follows the same rule. Each degree above 0 is indexed as a fl
 
 #### Fields under each aspect
 
-Each aspect keeps its own fields under `_aspects.<aspect>`, unanalyzed. A root name does not collide with an aspect path, and an aspect-scoped filter still addresses the original field. That separation is what adds fields. A dataset and a dashboard share `name` and `description` and otherwise contribute the fields of their own aspects. Embeddings and other non-aspect data use reserved root names.
+Each aspect keeps its own fields under `_aspects.<aspect>`, unanalyzed. A root name does not collide with an aspect path, and an aspect-scoped filter still addresses the original field. That separation is what adds fields. `copy_to` into shared search fields (`searchLabel`, `other`, or `_entityName` fallback to `name`) also lives on `_aspects.<aspect>.<field>` rather than on the shared document root, so opting one entity's field into free text never pulls in values from another entity that happens to share the same root field name. A dataset and a dashboard share `name` and `description` and otherwise contribute the fields of their own aspects. Embeddings and other non-aspect data use reserved root names.
 
 #### Logical children and usage
 
