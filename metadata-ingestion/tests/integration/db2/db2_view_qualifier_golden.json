@@ -238,6 +238,7 @@
         "json": {
             "customProperties": {},
             "name": "MYTABLE",
+            "qualifiedName": "TESTDB.QUALIFIER_TARGET.MYTABLE",
             "tags": []
         }
     },
@@ -490,6 +491,7 @@
                 "view_definition": "create view qualifier_test.myview as select * from mytable"
             },
             "name": "MYVIEW",
+            "qualifiedName": "TESTDB.QUALIFIER_TEST.MYVIEW",
             "tags": []
         }
     },

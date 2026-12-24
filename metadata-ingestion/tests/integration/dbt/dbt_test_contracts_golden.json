@@ -53,6 +53,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "dim_pairs",
+            "qualifiedName": "fixture.main.dim_pairs",
             "description": "",
             "tags": []
         }
@@ -210,6 +211,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "orders",
+            "qualifiedName": "fixture.main.orders",
             "description": "",
             "tags": []
         }
@@ -561,6 +563,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "customers_tbl",
+            "qualifiedName": "fixture.main.customers_tbl",
             "description": "",
             "tags": []
         }

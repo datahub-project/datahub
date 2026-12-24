@@ -94,6 +94,7 @@
             "customProperties": {},
             "externalUrl": "mock://mock-domain.superset.com/explore/?datasource_type=table&datasource_id=1",
             "name": "Test Table 1",
+            "qualifiedName": "test_database1.test_schema1.Test Table 1",
             "description": "",
             "lastModified": {
                 "time": 1704489015650
@@ -336,6 +337,7 @@
             "customProperties": {},
             "externalUrl": "mock://mock-domain.superset.com/explore/?datasource_type=table&datasource_id=3",
             "name": "Test Table 3",
+            "qualifiedName": "test_database1.test_schema3.Test Table 3",
             "description": "",
             "lastModified": {
                 "time": 1707579020123
@@ -578,6 +580,7 @@
             "customProperties": {},
             "externalUrl": "mock://mock-domain.superset.com/explore/?datasource_type=table&datasource_id=2",
             "name": "Test Table 2",
+            "qualifiedName": "test_database1.test_schema2.Test Table 2",
             "description": "Sample description for dataset 2",
             "lastModified": {
                 "time": 1707579020123

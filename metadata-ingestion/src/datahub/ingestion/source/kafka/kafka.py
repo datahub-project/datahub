@@ -1487,6 +1487,7 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
             platform=self.platform,
             name=dataset_name,
             display_name=dataset_name,
+            qualified_name=dataset_name,
             platform_instance=self.source_config.platform_instance,
             env=self.source_config.env,
             subtype=subtype,

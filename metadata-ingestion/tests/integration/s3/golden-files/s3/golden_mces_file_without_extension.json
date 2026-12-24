@@ -30,6 +30,7 @@
             },
             "externalUrl": "https://s3.console.aws.amazon.com/s3/buckets/my-test-bucket?region=us-east-1&prefix=folder_a/folder_aa/folder_aaa/no_extension/small",
             "name": "small",
+            "qualifiedName": "my-test-bucket/folder_a/folder_aa/folder_aaa/no_extension/small",
             "description": "",
             "tags": []
         }

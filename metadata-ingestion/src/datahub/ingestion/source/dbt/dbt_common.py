@@ -5521,6 +5521,8 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         self.report.num_target_display_names_set += 1
         patch = DatasetPatchBuilder(node_datahub_urn)
         patch.set_display_name(node.name)
+        if existing_properties is None or not existing_properties.qualifiedName:
+            patch.set_qualified_name(node.get_db_fqn())
         yield from patch.as_workunits(is_primary_source=False)
 
     def _resolve_container_browse_path_entries(
@@ -5636,6 +5638,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             customProperties=custom_props,
             tags=node.tags,
             name=node.name,
+            qualifiedName=node.get_db_fqn(),
         )
         dbt_properties.externalUrl = self.get_external_url(node)
 

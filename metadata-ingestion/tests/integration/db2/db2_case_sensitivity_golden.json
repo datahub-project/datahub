@@ -238,6 +238,7 @@
         "json": {
             "customProperties": {},
             "name": "lowercase_table",
+            "qualifiedName": "TESTDB.case_sensitive.lowercase_table",
             "tags": []
         }
     },
@@ -380,6 +381,7 @@
                 "view_definition": "create view \"lowercase_view\" as select * from \"lowercase_table\""
             },
             "name": "lowercase_view",
+            "qualifiedName": "TESTDB.case_sensitive.lowercase_view",
             "tags": []
         }
     },

@@ -28,6 +28,7 @@
             },
             "externalUrl": "https://s3.console.aws.amazon.com/s3/buckets/my-test-bucket?region=us-east-1&prefix=folder_a/folder_aa/folder_aaa/food_csv/",
             "name": "food_csv",
+            "qualifiedName": "my-test-bucket/folder_a/folder_aa/folder_aaa/food_csv",
             "description": "",
             "tags": []
         }
@@ -676,6 +677,7 @@
             },
             "externalUrl": "https://s3.console.aws.amazon.com/s3/buckets/my-test-bucket?region=us-east-1&prefix=folder_a/folder_aa/folder_aaa/food_parquet/",
             "name": "food_parquet",
+            "qualifiedName": "my-test-bucket/folder_a/folder_aa/folder_aaa/food_parquet",
             "description": "",
             "tags": []
         }
@@ -884,6 +886,7 @@
             },
             "externalUrl": "https://s3.console.aws.amazon.com/s3/buckets/my-test-bucket-2?region=us-east-1&prefix=folder_a/folder_aa/folder_aaa/food_csv/",
             "name": "food_csv",
+            "qualifiedName": "my-test-bucket-2/folder_a/folder_aa/folder_aaa/food_csv",
             "description": "",
             "tags": []
         }
@@ -1532,6 +1535,7 @@
             },
             "externalUrl": "https://s3.console.aws.amazon.com/s3/buckets/my-test-bucket-2?region=us-east-1&prefix=folder_a/folder_aa/folder_aaa/food_parquet/",
             "name": "food_parquet",
+            "qualifiedName": "my-test-bucket-2/folder_a/folder_aa/folder_aaa/food_parquet",
             "description": "",
             "tags": []
         }

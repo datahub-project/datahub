@@ -549,6 +549,7 @@
             },
             "externalUrl": "https://looker.company.com/explore/model_1/explore_1",
             "name": "Explore 1",
+            "qualifiedName": "model_1.explore.explore_1",
             "description": "First explore from model 1",
             "tags": []
         }
@@ -762,6 +763,7 @@
             },
             "externalUrl": "https://looker.company.com/explore/model_2/explore_2",
             "name": "Explore 2",
+            "qualifiedName": "model_2.explore.explore_2",
             "description": "Second explore from model 2",
             "tags": []
         }

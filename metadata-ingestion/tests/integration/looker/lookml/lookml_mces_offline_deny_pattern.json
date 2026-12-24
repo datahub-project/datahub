@@ -212,6 +212,7 @@
                 "looker.model": "second"
             },
             "name": "include_able_view",
+            "qualifiedName": "lkml_samples.view.include_able_view",
             "tags": []
         }
     },
@@ -366,6 +367,7 @@
                 "looker.model": "second"
             },
             "name": "looker_events",
+            "qualifiedName": "lkml_samples.view.looker_events",
             "tags": []
         }
     },
@@ -589,6 +591,7 @@
                 "looker.model": "second"
             },
             "name": "extending_looker_events",
+            "qualifiedName": "lkml_samples.view.extending_looker_events",
             "tags": []
         }
     },
@@ -743,6 +746,7 @@
                 "looker.model": "second"
             },
             "name": "autodetect_sql_name_based_on_view_name",
+            "qualifiedName": "lkml_samples.view.autodetect_sql_name_based_on_view_name",
             "tags": []
         }
     },
@@ -897,6 +901,7 @@
                 "looker.model": "second"
             },
             "name": "test_include_external_view",
+            "qualifiedName": "lkml_samples.view.test_include_external_view",
             "tags": []
         }
     },

@@ -238,6 +238,7 @@
         "json": {
             "customProperties": {},
             "name": "book",
+            "qualifiedName": "postgresqldb.librarydb.book",
             "tags": []
         }
     },
@@ -573,6 +574,7 @@
         "json": {
             "customProperties": {},
             "name": "issue_history",
+            "qualifiedName": "postgresqldb.librarydb.issue_history",
             "tags": []
         }
     },
@@ -858,6 +860,7 @@
         "json": {
             "customProperties": {},
             "name": "member",
+            "qualifiedName": "postgresqldb.librarydb.member",
             "tags": []
         }
     },
@@ -1097,6 +1100,7 @@
         "json": {
             "customProperties": {},
             "name": "book_in_circulation",
+            "qualifiedName": "postgresqldb.librarydb.book_in_circulation",
             "tags": []
         }
     },

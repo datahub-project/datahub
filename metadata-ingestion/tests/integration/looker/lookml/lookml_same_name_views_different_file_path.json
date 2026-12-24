@@ -418,6 +418,7 @@
                 "looker.model": "data"
             },
             "name": "my_view",
+            "qualifiedName": "lkml_samples.path1.foo.view.my_view",
             "tags": []
         }
     },
@@ -752,6 +753,7 @@
                 "looker.model": "data2"
             },
             "name": "my_view",
+            "qualifiedName": "lkml_samples.path2.foo.view.my_view",
             "tags": []
         }
     },

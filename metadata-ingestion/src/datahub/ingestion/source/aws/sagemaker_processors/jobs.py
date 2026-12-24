@@ -23,7 +23,7 @@ from datahub.emitter import mce_builder
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
-from datahub.ingestion.source.aws.s3_util import make_s3_urn
+from datahub.ingestion.source.aws.s3_util import make_s3_urn, strip_s3_prefix
 from datahub.ingestion.source.aws.sagemaker_processors.common import (
     SagemakerSourceReport,
 )
@@ -51,10 +51,16 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+def _dataset_path(dataset: Mapping[str, Any]) -> Optional[str]:
+    """Bucket and key of an S3 input or output."""
+    uri = dataset.get("uri")
+    return strip_s3_prefix(uri).rstrip("/") if uri else None
+
+
 def _dataset_display_name(dataset: Mapping[str, Any]) -> Optional[str]:
     """Last segment of the S3 path, which is also how the S3 source names a file."""
-    uri = dataset.get("uri")
-    return uri.rstrip("/").rsplit("/", 1)[-1] if uri else None
+    path = _dataset_path(dataset)
+    return path.rsplit("/", 1)[-1] if path else None
 
 
 JobInfo = TypeVar(
@@ -326,6 +332,7 @@ class JobProcessor:
                 entityUrn=dataset_urn,
                 aspect=DatasetPropertiesClass(
                     name=_dataset_display_name(dataset),
+                    qualifiedName=_dataset_path(dataset),
                     customProperties={k: str(v) for k, v in dataset.items()},
                     tags=[],
                 ),

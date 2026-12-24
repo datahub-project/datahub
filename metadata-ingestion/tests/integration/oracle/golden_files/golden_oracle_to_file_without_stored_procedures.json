@@ -238,6 +238,7 @@
         "json": {
             "customProperties": {},
             "name": "case_sensitive_columns",
+            "qualifiedName": "casing_schema.case_sensitive_columns",
             "tags": []
         }
     },
@@ -511,6 +512,7 @@
         "json": {
             "customProperties": {},
             "name": "departments",
+            "qualifiedName": "hr_schema.departments",
             "tags": []
         }
     },
@@ -686,6 +688,7 @@
         "json": {
             "customProperties": {},
             "name": "employees",
+            "qualifiedName": "hr_schema.employees",
             "tags": []
         }
     },
@@ -960,6 +963,7 @@
                 "view_definition": "SELECT\n    department_id,\n    COUNT(*) AS employee_count,\n    AVG(salary) AS avg_salary,\n    MAX(salary) AS max_salary,\n    MIN(salary) AS min_salary\nFROM employees\nGROUP BY department_id"
             },
             "name": "employee_summary",
+            "qualifiedName": "hr_schema.employee_summary",
             "tags": []
         }
     },

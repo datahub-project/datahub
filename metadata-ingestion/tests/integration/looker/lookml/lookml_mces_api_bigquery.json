@@ -418,6 +418,7 @@
                 "looker.model": "data"
             },
             "name": "my_view",
+            "qualifiedName": "lkml_samples.view.my_view",
             "tags": []
         }
     },
@@ -746,6 +747,7 @@
                 "looker.model": "data"
             },
             "name": "my_derived_view",
+            "qualifiedName": "lkml_samples.view.my_derived_view",
             "tags": []
         }
     },
@@ -900,6 +902,7 @@
                 "looker.model": "data"
             },
             "name": "include_able_view",
+            "qualifiedName": "lkml_samples.view.include_able_view",
             "tags": []
         }
     },
@@ -1054,6 +1057,7 @@
                 "looker.model": "data"
             },
             "name": "looker_events",
+            "qualifiedName": "lkml_samples.view.looker_events",
             "tags": []
         }
     },
@@ -1277,6 +1281,7 @@
                 "looker.model": "data"
             },
             "name": "extending_looker_events",
+            "qualifiedName": "lkml_samples.view.extending_looker_events",
             "tags": []
         }
     },
@@ -1431,6 +1436,7 @@
                 "looker.model": "data"
             },
             "name": "autodetect_sql_name_based_on_view_name",
+            "qualifiedName": "lkml_samples.view.autodetect_sql_name_based_on_view_name",
             "tags": []
         }
     },
@@ -1585,6 +1591,7 @@
                 "looker.model": "data"
             },
             "name": "test_include_external_view",
+            "qualifiedName": "lkml_samples.view.test_include_external_view",
             "tags": []
         }
     },
@@ -1835,6 +1842,7 @@
                 "looker.model": "data"
             },
             "name": "fragment_derived_view",
+            "qualifiedName": "lkml_samples.view.fragment_derived_view",
             "tags": []
         }
     },
@@ -2079,6 +2087,7 @@
                 "looker.model": "data"
             },
             "name": "customer_facts",
+            "qualifiedName": "lkml_samples.view.customer_facts",
             "tags": []
         }
     },
@@ -2334,6 +2343,7 @@
                 "looker.model": "data"
             },
             "name": "ability",
+            "qualifiedName": "lkml_samples.view.ability",
             "tags": []
         }
     },
@@ -2591,6 +2601,7 @@
                 "looker.model": "data"
             },
             "name": "owners",
+            "qualifiedName": "lkml_samples.view.owners",
             "tags": []
         }
     },
@@ -2910,6 +2921,7 @@
                 "looker.model": "data"
             },
             "name": "view_derived_explore",
+            "qualifiedName": "lkml_samples.view.view_derived_explore",
             "tags": []
         }
     },
@@ -3151,6 +3163,7 @@
                 "looker.model": "data"
             },
             "name": "flights",
+            "qualifiedName": "lkml_samples.view.flights",
             "tags": []
         }
     },

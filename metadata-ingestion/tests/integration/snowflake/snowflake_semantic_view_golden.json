@@ -3896,6 +3896,7 @@
         "json": {
             "customProperties": {},
             "name": "SALES_MODEL.Orders",
+            "qualifiedName": "TEST_DB.TEST_SCHEMA.SALES_MODEL.Orders",
             "tags": []
         }
     },
@@ -4128,6 +4129,7 @@
         "json": {
             "customProperties": {},
             "name": "SALES_MODEL.CUSTOMERS",
+            "qualifiedName": "TEST_DB.TEST_SCHEMA.SALES_MODEL.CUSTOMERS",
             "tags": []
         }
     },

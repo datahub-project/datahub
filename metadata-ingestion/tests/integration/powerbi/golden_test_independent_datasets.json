@@ -62,6 +62,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/91580e0e-1680-4b1c-bbf9-4f6764d7a5ff/details",
             "name": "employee_ctc",
+            "qualifiedName": "employee-dataset.employee_ctc",
             "description": "Employee Management",
             "tags": []
         }

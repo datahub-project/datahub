@@ -238,6 +238,7 @@
         "json": {
             "customProperties": {},
             "name": "RAW_CUSTOMERS",
+            "qualifiedName": "TESTDB.BASIC.RAW_CUSTOMERS",
             "tags": []
         }
     },
@@ -404,6 +405,7 @@
                 "view_definition": "create view customers as\nselect\n  id,\n  name,\n  created_at\nfrom raw_customers"
             },
             "name": "CUSTOMERS",
+            "qualifiedName": "TESTDB.BASIC.CUSTOMERS",
             "tags": []
         }
     },

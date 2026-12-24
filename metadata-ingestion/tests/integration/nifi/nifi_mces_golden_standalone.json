@@ -122,6 +122,7 @@
                 "s3_uri": "s3://enriched-topical-chat"
             },
             "name": "enriched-topical-chat",
+            "qualifiedName": "enriched-topical-chat",
             "tags": []
         }
     },
@@ -216,6 +217,7 @@
                 "s3_uri": "s3://enriched-topical-chat"
             },
             "name": "enriched-topical-chat",
+            "qualifiedName": "enriched-topical-chat",
             "tags": []
         }
     },

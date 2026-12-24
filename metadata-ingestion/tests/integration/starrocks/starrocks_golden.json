@@ -242,6 +242,7 @@
                 "catalog_type": "Internal"
             },
             "name": "customers",
+            "qualifiedName": "default_catalog.test_db.customers",
             "tags": []
         }
     },
@@ -420,6 +421,7 @@
                 "catalog_type": "Internal"
             },
             "name": "orders",
+            "qualifiedName": "default_catalog.test_db.orders",
             "tags": []
         }
     },
@@ -598,6 +600,7 @@
                 "catalog_type": "Internal"
             },
             "name": "products",
+            "qualifiedName": "default_catalog.test_db.products",
             "tags": []
         }
     },

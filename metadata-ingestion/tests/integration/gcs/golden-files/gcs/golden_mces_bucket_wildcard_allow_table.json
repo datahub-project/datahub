@@ -29,6 +29,7 @@
             },
             "externalUrl": "https://console.cloud.google.com/storage/browser/my-test-bucket/",
             "name": "my-test-bucket",
+            "qualifiedName": "my-test-bucket",
             "description": "",
             "created": {
                 "time": 1586847800000
@@ -340,6 +341,7 @@
             },
             "externalUrl": "https://console.cloud.google.com/storage/browser/my-test-bucket-2/",
             "name": "my-test-bucket-2",
+            "qualifiedName": "my-test-bucket-2",
             "description": "",
             "created": {
                 "time": 1586847800000

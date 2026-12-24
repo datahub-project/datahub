@@ -1506,8 +1506,13 @@ class ModeSource(StatefulIngestionSourceBase):
             else f"{self.config.connect_uri}/{self.config.workspace}/reports/{report_token}/details/queries/{query_token}"
         )
 
+        path = [self.space_tokens.get(space_token), report_info.name]
+        if not is_mode_dataset:
+            path.append(query_data.name)
+
         dataset_props = DatasetPropertiesClass(
             name=report_info.name if is_mode_dataset else query_data.name,
+            qualifiedName="/".join(filter(None, path)),
             description=None,
             externalUrl=externalUrl,
             customProperties=self.get_custom_props_from_dict(

@@ -95,6 +95,7 @@
         "json": {
             "customProperties": {},
             "name": "emptyCollection",
+            "qualifiedName": "mngdb.emptyCollection",
             "tags": []
         }
     },
@@ -365,6 +366,7 @@
                 "schema.totalFields": "22"
             },
             "name": "firstCollection",
+            "qualifiedName": "mngdb.firstCollection",
             "tags": []
         }
     },
@@ -587,6 +589,7 @@
                 "schema.totalFields": "502"
             },
             "name": "largeCollection",
+            "qualifiedName": "mngdb.largeCollection",
             "tags": []
         }
     },
@@ -844,6 +847,7 @@
         "json": {
             "customProperties": {},
             "name": "nativeTypesCollection",
+            "qualifiedName": "mngdb.nativeTypesCollection",
             "tags": []
         }
     },
@@ -1044,6 +1048,7 @@
         "json": {
             "customProperties": {},
             "name": "secondCollection",
+            "qualifiedName": "mngdb.secondCollection",
             "tags": []
         }
     },

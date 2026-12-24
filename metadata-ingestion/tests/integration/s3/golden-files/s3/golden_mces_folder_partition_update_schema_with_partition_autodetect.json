@@ -11,6 +11,7 @@
             },
             "externalUrl": "https://s3.console.aws.amazon.com/s3/buckets/my-test-bucket?region=us-east-1&prefix=folder_a/folder_aa/folder_aaa/food_csv/",
             "name": "folder_aaa.food_csv",
+            "qualifiedName": "my-test-bucket/folder_a/folder_aa/folder_aaa/food_csv",
             "description": "",
             "tags": []
         }
@@ -613,6 +614,7 @@
             },
             "externalUrl": "https://s3.console.aws.amazon.com/s3/buckets/my-test-bucket?region=us-east-1&prefix=folder_a/folder_aa/folder_aaa/food_parquet/",
             "name": "folder_aaa.food_parquet",
+            "qualifiedName": "my-test-bucket/folder_a/folder_aa/folder_aaa/food_parquet",
             "description": "",
             "tags": []
         }
@@ -801,6 +803,7 @@
             },
             "externalUrl": "https://s3.console.aws.amazon.com/s3/buckets/my-test-bucket?region=us-east-1&prefix=folder_a/folder_aa/folder_aaa/pokemon_abilities_json/",
             "name": "folder_aaa.pokemon_abilities_json",
+            "qualifiedName": "my-test-bucket/folder_a/folder_aa/folder_aaa/pokemon_abilities_json",
             "description": "",
             "created": {
                 "time": 1586847980000
