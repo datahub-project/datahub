@@ -168,3 +168,29 @@ def test_an_identity_read_that_may_succeed_next_time_marks_the_run_incomplete(
     )
 
     assert report.claims_incomplete is not None
+
+
+def test_an_account_without_organization_functions_still_claims_its_locator() -> None:
+    def query(sql: str) -> List[Dict[str, str]]:
+        if "ALLOWLIST" in sql:
+            raise SnowflakePermissionError("Insufficient privileges")
+        if "ORGANIZATION" in sql:
+            raise ProgrammingError(
+                "SQL compilation error: Unknown function CURRENT_ORGANIZATION_NAME",
+                errno=2140,
+                sqlstate="42601",
+            )
+        return [{"ACCOUNT_LOCATOR": "XY12345", "REGION": "AWS_US_EAST_1"}]
+
+    connection = MagicMock()
+    connection.query.side_effect = query
+    report = ConnectionClaimReport()
+
+    claims = build_snowflake_connection_claims(
+        make_v2_config(account_id="acme_prod"), connection, report
+    )
+
+    # Tableau and Looker may connect by the locator, which only this query names.
+    assert "snowflake://xy12345.us-east-1.aws" in [c.key.namespace for c in claims]
+    assert claims[0].fingerprints == ["snowflake:locator:xy12345"]
+    assert report.claims_incomplete is None
