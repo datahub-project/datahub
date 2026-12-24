@@ -525,12 +525,25 @@ def test_sets_display_name_when_stub_already_has_instance_only_path() -> None:
     )
 
 
-def test_no_display_name_when_one_is_already_set() -> None:
+@pytest.mark.parametrize(
+    "existing, expected_paths",
+    [
+        (DatasetPropertiesClass(name="existing"), ["/qualifiedName"]),
+        (DatasetPropertiesClass(qualifiedName="a.b.existing"), ["/name"]),
+        (DatasetPropertiesClass(name="existing", qualifiedName="a.b.existing"), []),
+    ],
+)
+def test_only_missing_names_are_filled(
+    existing: DatasetPropertiesClass, expected_paths: List[str]
+) -> None:
     source = create_dbt_source(
         config_overrides=DISPLAY_NAME_ENABLED,
-        graph=make_graph(dataset_properties=DatasetPropertiesClass(name="my_table")),
+        graph=make_graph(dataset_properties=existing),
     )
-    assert dataset_properties_patch_ops(source, create_dbt_node()) == []
+    ops = dataset_properties_patch_ops(source, create_dbt_node())
+
+    assert ops == [op for op in _name_ops("my_table") if op["path"] in expected_paths]
+    assert source.report.num_target_display_names_set == expected_paths.count("/name")
 
 
 def test_upgrades_instance_only_path_once_containers_exist() -> None:

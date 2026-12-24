@@ -5505,23 +5505,30 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         node_datahub_urn: str,
         existing_properties: Optional[DatasetPropertiesClass],
     ) -> Iterable[MetadataWorkUnit]:
-        """Set datasetProperties.name on a target entity the warehouse has not ingested.
+        """Name a target entity the warehouse has not ingested.
+
+        Fills datasetProperties.name and qualifiedName independently.
 
         node.name is the warehouse-side table name (identifier and alias already
         applied) and is the last segment of the entity's urn, so it matches what
         the warehouse connector would write for the same table.
 
-        An existing name is never replaced: the patch only fills a gap. That also
-        keeps re-runs quiet, since the name written by an earlier run is read back
+        Existing values are never replaced: the patch only fills gaps. That also
+        keeps re-runs quiet, since the values written by an earlier run are read back
         (from the prefetch) here rather than proposed again.
         """
-        if existing_properties is not None and existing_properties.name:
+        needs_name = existing_properties is None or not existing_properties.name
+        needs_qualified_name = (
+            existing_properties is None or not existing_properties.qualifiedName
+        )
+        if not needs_name and not needs_qualified_name:
             return
 
-        self.report.num_target_display_names_set += 1
         patch = DatasetPatchBuilder(node_datahub_urn)
-        patch.set_display_name(node.name)
-        if existing_properties is None or not existing_properties.qualifiedName:
+        if needs_name:
+            self.report.num_target_display_names_set += 1
+            patch.set_display_name(node.name)
+        if needs_qualified_name:
             patch.set_qualified_name(node.get_db_fqn())
         yield from patch.as_workunits(is_primary_source=False)
 
