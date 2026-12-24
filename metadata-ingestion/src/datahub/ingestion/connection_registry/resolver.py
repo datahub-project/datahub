@@ -315,7 +315,9 @@ class PlatformInstanceResolver:
         broker it bootstraps from), so a list without a claim of its own takes the one
         its claimed servers agree on; servers nobody claimed say nothing. Servers on
         different instances or envs resolve nothing, and neither does a list with a
-        server whose claim is off, even when the list has a claim of its own. The Java
+        server whose claim is off, even when the list has a claim of its own. Nor does a
+        list with a server this token may not be allowed to see: its claim could be off,
+        or on another instance. The Java
         client's PlatformInstanceRegistry.claimFor does the same: the serverLists block
         of namespace_test_vectors.json pins both."""
         own = self._entries.get((key.platform, key.id))
@@ -323,6 +325,10 @@ class PlatformInstanceResolver:
         if not servers:
             return own
         if self._conflict_for(key) is not None:
+            return None
+        if not self.report.snapshot_complete and any(
+            (server.platform, server.id) not in self._entries for server in servers
+        ):
             return None
         if own is not None:
             return own

@@ -480,6 +480,7 @@ def test_server_lists_resolve_as_the_shared_vectors_say() -> None:
                 "normalizerVersion": NORMALIZER_VERSION,
                 "entries": entries,
                 "conflicted": conflicted,
+                "complete": case.get("complete", True),
             }
         )
 
