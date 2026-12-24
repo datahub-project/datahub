@@ -152,19 +152,7 @@
     "assertion" : {
       "queryFields" : [ {
         "boost" : 1.0,
-        "field" : "scope"
-      }, {
-        "boost" : 1.0,
-        "field" : "aggregation"
-      }, {
-        "boost" : 1.0,
-        "field" : "scheduleType"
-      }, {
-        "boost" : 1.0,
         "field" : "description"
-      }, {
-        "boost" : 1.0,
-        "field" : "type"
       }, {
         "boost" : 0.5,
         "field" : "tags"
@@ -294,10 +282,7 @@
       } ]
     },
     "dataContract" : {
-      "queryFields" : [ {
-        "boost" : 1.0,
-        "field" : "state"
-      } ]
+      "queryFields" : [ ]
     },
     "dataFlow" : {
       "queryFields" : [ {
@@ -340,9 +325,6 @@
         "boost" : 10.0,
         "field" : "name"
       }, {
-        "boost" : 1.0,
-        "field" : "type"
-      }, {
         "boost" : 2.0,
         "field" : "id"
       } ]
@@ -376,9 +358,6 @@
     },
     "dataHubPolicy" : {
       "queryFields" : [ {
-        "boost" : 1.0,
-        "field" : "roles"
-      }, {
         "boost" : 10.0,
         "field" : "name"
       }, {
@@ -417,9 +396,6 @@
       "queryFields" : [ {
         "boost" : 10.0,
         "field" : "name"
-      }, {
-        "boost" : 1.0,
-        "field" : "type"
       }, {
         "boost" : 1.0,
         "field" : "description"
@@ -478,15 +454,6 @@
     },
     "dataProcessInstance" : {
       "queryFields" : [ {
-        "boost" : 1.0,
-        "field" : "parentInstance"
-      }, {
-        "boost" : 1.0,
-        "field" : "parentTemplate"
-      }, {
-        "boost" : 1.0,
-        "field" : "status"
-      }, {
         "boost" : 10.0,
         "field" : "name"
       } ]
@@ -556,9 +523,6 @@
         "boost" : 2.0,
         "field" : "id"
       }, {
-        "boost" : 1.0,
-        "field" : "semanticText"
-      }, {
         "boost" : 0.5,
         "field" : "tags"
       }, {
@@ -600,12 +564,6 @@
       "queryFields" : [ {
         "boost" : 10.0,
         "field" : "name"
-      }, {
-        "boost" : 10.0,
-        "field" : "destination"
-      }, {
-        "boost" : 10.0,
-        "field" : "source"
       }, {
         "boost" : 0.5,
         "field" : "glossaryTerms"
@@ -674,28 +632,10 @@
         "field" : "tags"
       }, {
         "boost" : 1.0,
-        "field" : "state"
-      }, {
-        "boost" : 1.0,
-        "field" : "type"
-      }, {
-        "boost" : 1.0,
         "field" : "customType"
       }, {
         "boost" : 10.0,
         "field" : "name"
-      }, {
-        "boost" : 1.0,
-        "field" : "source_type"
-      }, {
-        "boost" : 1.0,
-        "field" : "entities"
-      }, {
-        "boost" : 1.0,
-        "field" : "stage"
-      }, {
-        "boost" : 1.0,
-        "field" : "startedAt"
       }, {
         "boost" : 1.0,
         "field" : "description"
@@ -723,9 +663,6 @@
       }, {
         "boost" : 10.0,
         "field" : "name"
-      }, {
-        "boost" : 1.0,
-        "field" : "semanticModel"
       }, {
         "boost" : 1.0,
         "field" : "description"
@@ -801,9 +738,6 @@
       }, {
         "boost" : 0.5,
         "field" : "glossaryTerms"
-      }, {
-        "boost" : 1.0,
-        "field" : "type"
       } ]
     },
     "mlModelDeployment" : {
@@ -816,9 +750,6 @@
       }, {
         "boost" : 0.5,
         "field" : "tags"
-      }, {
-        "boost" : 1.0,
-        "field" : "deploymentStatus"
       }, {
         "boost" : 1.0,
         "field" : "description"
@@ -899,12 +830,6 @@
         "field" : "name"
       }, {
         "boost" : 1.0,
-        "field" : "target"
-      }, {
-        "boost" : 1.0,
-        "field" : "type"
-      }, {
-        "boost" : 1.0,
         "field" : "description"
       } ]
     },
@@ -915,9 +840,6 @@
       }, {
         "boost" : 1.0,
         "field" : "description"
-      }, {
-        "boost" : 1.0,
-        "field" : "source"
       } ]
     },
     "relationshipType" : {
@@ -969,9 +891,6 @@
       }, {
         "boost" : 0.5,
         "field" : "tags"
-      }, {
-        "boost" : 1.0,
-        "field" : "schemaFieldAliases"
       }, {
         "boost" : 10.0,
         "field" : "name"
@@ -1034,13 +953,7 @@
         "field" : "name"
       }, {
         "boost" : 1.0,
-        "field" : "entityTypes"
-      }, {
-        "boost" : 1.0,
         "field" : "description"
-      }, {
-        "boost" : 1.0,
-        "field" : "allowedPlatforms"
       } ]
     },
     "tag" : {
@@ -1068,10 +981,7 @@
       } ]
     },
     "versionSet" : {
-      "queryFields" : [ {
-        "boost" : 1.0,
-        "field" : "latest"
-      } ]
+      "queryFields" : [ ]
     },
     "versionSnapshotPolicy" : {
       "queryFields" : [ ]
