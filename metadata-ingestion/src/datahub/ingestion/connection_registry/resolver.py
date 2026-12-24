@@ -298,7 +298,7 @@ class PlatformInstanceResolver:
         return bool(self._entries) or bool(self._conflicted)
 
     def lookup(self, key: ConnectionKey) -> Resolution:
-        entry = self._entries.get((key.platform, key.id)) or self._each_server(key)
+        entry = self._entry_for(key)
         if entry is None:
             return UNRESOLVED
         return Resolution(
@@ -309,26 +309,36 @@ class PlatformInstanceResolver:
             disputed=entry.disputed,
         )
 
-    def _each_server(self, key: ConnectionKey) -> Optional[RegistryEntry]:
-        """A server list names one cluster, but its connector may have claimed each
-        server on its own (a Kafka source claims every broker it bootstraps from). The
-        servers that are claimed decide when they all carry the same claim; servers
-        nobody claimed say nothing, and servers that disagree, or one recipes disagree
-        on, resolve nothing. The Java client's PlatformInstanceRegistry.claimFor does
-        the same."""
+    def _entry_for(self, key: ConnectionKey) -> Optional[RegistryEntry]:
+        """The claim that decides a connection. A server list names one cluster, but its
+        connector may have claimed each server on its own (a Kafka source claims every
+        broker it bootstraps from), so a list without a claim of its own takes the one
+        its claimed servers agree on; servers nobody claimed say nothing. Servers on
+        different instances or envs resolve nothing, and neither does a list with a
+        server whose claim is off, even when the list has a claim of its own. The Java
+        client's PlatformInstanceRegistry.claimFor does the same: the serverLists block
+        of namespace_test_vectors.json pins both."""
+        own = self._entries.get((key.platform, key.id))
         servers = self._server_keys(key)
-        if not servers or (key.platform, key.id) in self._conflicted:
+        if not servers:
+            return own
+        if self._conflict_for(key) is not None:
             return None
+        if own is not None:
+            return own
         agreed: Optional[RegistryEntry] = None
         for server in servers:
-            if (server.platform, server.id) in self._conflicted:
-                return None
             entry = self._entries.get((server.platform, server.id))
             if entry is None:
                 continue
-            if agreed is not None and entry != agreed:
+            if agreed is None:
+                agreed = entry
+            elif (entry.instance, entry.env) != (agreed.instance, agreed.env):
                 return None
-            agreed = entry
+            elif agreed.disputed is None:
+                # Any one dispute is worth a note; which recipes disagree does not
+                # change the answer.
+                agreed = entry
         return agreed
 
     def _conflict_for(self, key: ConnectionKey) -> Optional[str]:

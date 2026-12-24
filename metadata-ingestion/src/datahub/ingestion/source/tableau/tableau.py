@@ -1542,9 +1542,12 @@ class TableauSiteSource:
         try:
             self._populate_database_server_hostname_map()
         except Exception as e:
-            # A partial map would resolve some servers and not others.
+            # A partial map would resolve some servers and not others. The registry goes
+            # off for the whole site: Initial SQL carries its own server address, and
+            # resolving it would name a table differently from table lineage.
             self.database_server_hostname_map.clear()
             self.database_server_address_map.clear()
+            self.platform_instance_resolver = None
             self.report.warning(
                 title="Platform instances not resolved from the registry",
                 message="Reading the Tableau database servers failed, so upstream "

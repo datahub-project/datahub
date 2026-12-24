@@ -157,6 +157,29 @@ def test_failed_server_read_for_the_registry_only_warns(site_source: Any) -> Non
     )
 
 
+def test_failed_server_read_turns_the_registry_off_for_initial_sql_too(
+    site_source: Any,
+) -> None:
+    source = site_source(
+        ingest_initial_sql=True, initial_sql_as_lineage=True, platform_instance_map={}
+    )
+    source.platform_instance_resolver = _postgres_resolver()
+
+    with mock.patch.object(
+        source, "get_connection_objects", side_effect=_servers_then_failure
+    ):
+        source._populate_database_server_hostname_map_for_registry()
+    result = source._initial_sql_result_from_connections(
+        extract_initial_sql_connections(_TDS_WITH_INITIAL_SQL_ON_A_PORT),
+        "urn:li:dataset:(urn:li:dataPlatform:tableau,ds,PROD)",
+    )
+
+    # Table lineage can no longer resolve. Initial SQL carries its own server address,
+    # and resolving it would name the same table under two instances in one run.
+    assert result.upstreams
+    assert all("pg_reporting" not in u.dataset for u in result.upstreams)
+
+
 def _postgres_resolver() -> PlatformInstanceResolver:
     """Two servers on one host, told apart by their port."""
     entries: List[PlatformInstanceSnapshotEntry] = []
