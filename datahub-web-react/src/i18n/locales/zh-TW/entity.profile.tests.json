@@ -1,5 +1,12 @@
 {
     "resultText.failing": "未通過",
     "resultText.passing": "通過",
-    "summary.noTestsRun": "尚未執行任何測試"
+    "summary.failingLabel": "未通過的測試",
+    "summary.noTestsRun": "尚未執行任何測試",
+    "summary.passingLabel": "通過的測試",
+    "table.category": "類別",
+    "table.description": "說明",
+    "table.status": "狀態",
+    "table.test": "測試",
+    "testResults.emptyDescription": "治理測試會依據貴組織的標準檢查此資料資產。測試執行後，結果會顯示在這裡。"
 }

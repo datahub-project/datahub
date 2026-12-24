@@ -42,6 +42,7 @@
     "groups.urnCopied": "已將 URN 複製到剪貼簿",
     "inviteToken.copiedSuccess": "已將邀請連結複製到剪貼簿",
     "inviteToken.copyTooltip": "複製邀請連結。",
+    "inviteToken.expiresAt": "此連結將於 {{date}} 到期。之後開啟此對話框會顯示新的連結。",
     "inviteToken.createError": "無法為角色 {{roleName}} 建立邀請權杖：\n {{error}}",
     "inviteToken.footerText": "複製邀請連結並傳送給你的使用者。使用者加入後，將自動被指派到所選的角色。",
     "inviteToken.footerTextNoRole": "複製邀請連結並傳送給你的使用者。他們可以建立帳號，但不會被指派任何角色。",

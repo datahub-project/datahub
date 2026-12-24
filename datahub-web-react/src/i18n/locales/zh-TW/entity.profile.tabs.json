@@ -35,6 +35,7 @@
     "entity.list.loadError": "無法載入結果！發生非預期的錯誤。",
     "entity.paginationRange": "<bold>{{start}} - {{end}}</bold>，共 <bold>{{total}}</bold>",
     "entity.partOf": "隸屬於 {{entityName}}",
+    "inputFields.empty": "沒有輸入欄位",
     "properties.addProperty.title": "新增屬性",
     "properties.added.success": "已成功新增結構化屬性！",
     "properties.adding.loading": "新增中...",

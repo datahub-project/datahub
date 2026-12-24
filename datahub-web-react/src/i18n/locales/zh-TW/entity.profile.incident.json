@@ -33,6 +33,7 @@
     "list.created": "建立於 {{time}}",
     "list.createdBy": "由 <actor></actor> 建立於 {{time}}",
     "list.empty": "尚無事件",
+    "list.emptyDescription": "建立事件，以標記並追蹤此資料資產上的資料問題。",
     "list.noAdditionalDetails": "沒有其他詳細資料",
     "list.reopen": "重新開啟事件",
     "list.resolved": "解決於 {{time}}",
