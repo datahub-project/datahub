@@ -248,7 +248,7 @@ class FeastRepositorySource(StatefulIngestionSourceBase):
             *self._get_tags(entity),
             *self._get_owners(entity),
             MLPrimaryKeyPropertiesClass(
-                description=entity.description,
+                description=entity.description or None,
                 dataType=self._get_field_type(entity.value_type, entity.name),
                 sources=self._get_data_sources(feature_view),
             ),
@@ -305,7 +305,7 @@ class FeastRepositorySource(StatefulIngestionSourceBase):
 
         aspects.append(
             MLFeaturePropertiesClass(
-                description=field.description or field.tags.get("description"),
+                description=field.description or field.tags.get("description") or None,
                 dataType=self._get_field_type(field.dtype, field.name),
                 sources=feature_sources,
             )
