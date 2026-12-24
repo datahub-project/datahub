@@ -1,5 +1,4 @@
-# Default lifecycle stage types for documents, glossary terms, data contracts, datasets and data
-# products.
+# Default lifecycle stage types for documents, glossary terms and data contracts.
 # Increment the version in bootstrap_mcps.yaml to re-bootstrap after changes.
 #
 # Lifecycle stages control search visibility via the hideInSearch setting and
@@ -9,8 +8,7 @@
 # Each stage is written with CREATE and If-None-Match: *, so a stage that already
 # exists (for example one defined from earlier examples in this file) is left as is.
 # To add stages, change entity types, or add transition policies, edit the stage
-# entities directly or add entries here. When users may set a stage on a new entity type that
-# ingestion also writes, add the type to _USER_STAGED_ENTITY_TYPES in auto_status_aspect.py.
+# entities directly or add entries here.
 #
 # Data contracts use Draft, In Review, Deprecated and Archived. Instances bootstrapped
 # before that get dataContract added to those stages by the system-update step
@@ -48,16 +46,13 @@
     name: Draft
     description: >-
       Entity is being drafted and is not yet ready for review.
-      Users may assign this stage to glossary terms, datasets, and data products;
-      document drafts are internal working copies and cannot be assigned or proposed
-      through lifecycle APIs.
+      Users may assign this stage to glossary terms; document drafts are internal
+      working copies and cannot be assigned or proposed through lifecycle APIs.
       Hidden from default searches but discoverable via explicit lifecycle stage filter.
     entityTypes:
       - document
       - glossaryTerm
       - dataContract
-      - dataset
-      - dataProduct
     settings:
       hideInSearch: true
     created: {{&auditStamp}}
