@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### SQL Queries: `schema_resolver_report` removed from the ingestion report
+### SQL Queries: `schema_resolver_report` removed from the ingestion report ([#22475](https://github.com/datahub-project/datahub/pull/22475))
 
 - **Affected:** anyone who reads `schema_resolver_report` from the run report of a `sql-queries` recipe. Lineage and usage do not change.
 - **Now:** the same counters are only under `sql_aggregator.schema_resolver`, which already repeated them.
