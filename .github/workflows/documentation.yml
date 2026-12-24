@@ -93,6 +93,14 @@ jobs:
           GITHUB_TOKEN: ${{ github.event_name == 'push' && secrets.GITHUB_TOKEN || '' }}
         run: |
           ./gradlew --info docs-website:build
+      # Gradle can report success without producing the site if the task outputs in
+      # docs-website/build.gradle are wrong. Runs on PRs too, not only before a deploy.
+      - name: Check that the site was built
+        run: |
+          if [ ! -s docs-website/build/index.html ]; then
+            echo "::error::docs-website:build succeeded but docs-website/build/index.html is missing or empty."
+            exit 1
+          fi
 
       - name: Deploy
         if: github.event_name == 'push' && github.repository == 'datahub-project/datahub'
