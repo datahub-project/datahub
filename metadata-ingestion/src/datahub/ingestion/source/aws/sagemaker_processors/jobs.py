@@ -50,6 +50,13 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
+
+def _dataset_display_name(dataset: Mapping[str, Any]) -> Optional[str]:
+    """Last segment of the S3 path, which is also how the S3 source names a file."""
+    uri = dataset.get("uri")
+    return uri.rstrip("/").rsplit("/", 1)[-1] if uri else None
+
+
 JobInfo = TypeVar(
     "JobInfo",
     AutoMlJobInfo,
@@ -318,6 +325,7 @@ class JobProcessor:
             yield MetadataChangeProposalWrapper(
                 entityUrn=dataset_urn,
                 aspect=DatasetPropertiesClass(
+                    name=_dataset_display_name(dataset),
                     customProperties={k: str(v) for k, v in dataset.items()},
                     tags=[],
                 ),

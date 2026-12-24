@@ -86,6 +86,7 @@ def test_nifi_s3_provenance_event():
 
         assert workunits[1].metadata.entityType == "dataset"
         assert workunits[2].metadata.entityType == "dataset"
+        assert workunits[2].metadata.aspect.name == "tropical_data"
         assert workunits[3].metadata.entityType == "dataJob"
         assert workunits[4].metadata.entityType == "dataJob"
         assert workunits[5].metadata.entityType == "dataJob"
@@ -160,6 +161,7 @@ def test_nifi_s3_provenance_event():
 
         assert workunits[1].metadata.entityType == "dataset"
         assert workunits[2].metadata.entityType == "dataset"
+        assert workunits[2].metadata.aspect.name == "enriched-topical-chat"
         assert workunits[3].metadata.entityType == "dataJob"
         assert workunits[4].metadata.entityType == "dataJob"
         assert workunits[5].metadata.entityType == "dataJob"

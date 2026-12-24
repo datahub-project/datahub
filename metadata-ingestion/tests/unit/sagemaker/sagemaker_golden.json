@@ -386,6 +386,7 @@
                 "uri": "s3://auto-ml-job-input-bucket/file.txt",
                 "datatype": "ManifestFile"
             },
+            "name": "file.txt",
             "tags": []
         }
     },
@@ -406,6 +407,7 @@
                 "dataset_type": "s3",
                 "uri": "s3://auto-ml-job-output-bucket/file.txt"
             },
+            "name": "file.txt",
             "tags": []
         }
     },
@@ -428,6 +430,7 @@
                 "framework": "TENSORFLOW",
                 "framework_version": "string"
             },
+            "name": "input-config.tar.gz",
             "tags": []
         }
     },
@@ -450,6 +453,7 @@
                 "target_device": "lambda",
                 "target_platform": "{'Os': 'ANDROID', 'Arch': 'X86_64', 'Accelerator': 'INTEL_GRAPHICS'}"
             },
+            "name": "output-config.tar.gz",
             "tags": []
         }
     },
@@ -470,6 +474,7 @@
                 "dataset_type": "s3",
                 "uri": "s3://labeling-job/data-source.tar.gz"
             },
+            "name": "data-source.tar.gz",
             "tags": []
         }
     },
@@ -490,6 +495,7 @@
                 "dataset_type": "s3",
                 "uri": "s3://labeling-job/category-config.tar.gz"
             },
+            "name": "category-config.tar.gz",
             "tags": []
         }
     },
@@ -510,6 +516,7 @@
                 "dataset_type": "s3",
                 "uri": "s3://labeling-job/output-dataset.tar.gz"
             },
+            "name": "output-dataset.tar.gz",
             "tags": []
         }
     },
@@ -530,6 +537,7 @@
                 "dataset_type": "s3",
                 "uri": "s3://labeling-job/output-config.tar.gz"
             },
+            "name": "output-config.tar.gz",
             "tags": []
         }
     },
@@ -555,6 +563,7 @@
                 "compression": "None",
                 "name": "string"
             },
+            "name": "input-data.tar.gz",
             "tags": []
         }
     },
@@ -579,6 +588,7 @@
                 "attribute_names": "['string']",
                 "channel_name": "string"
             },
+            "name": "input-dataset.tar.gz",
             "tags": []
         }
     },
@@ -599,6 +609,7 @@
                 "dataset_type": "s3",
                 "uri": "s3://training-job/output-data.tar.gz"
             },
+            "name": "output-data.tar.gz",
             "tags": []
         }
     },
@@ -619,6 +630,7 @@
                 "dataset_type": "s3",
                 "uri": "s3://training-job/checkpoint-config.tar.gz"
             },
+            "name": "checkpoint-config.tar.gz",
             "tags": []
         }
     },
@@ -639,6 +651,7 @@
                 "dataset_type": "s3",
                 "uri": "s3://training-job/debug-hook-config.tar.gz"
             },
+            "name": "debug-hook-config.tar.gz",
             "tags": []
         }
     },
@@ -659,6 +672,7 @@
                 "dataset_type": "s3",
                 "uri": "s3://training-job/tensorboard-output-config.tar.gz"
             },
+            "name": "tensorboard-output-config.tar.gz",
             "tags": []
         }
     },
@@ -679,6 +693,7 @@
                 "dataset_type": "s3",
                 "uri": "s3://training-job/profiler-config.tar.gz"
             },
+            "name": "profiler-config.tar.gz",
             "tags": []
         }
     },
@@ -699,6 +714,7 @@
                 "dataset_type": "s3",
                 "uri": "s3://training-job/debug-rule-config.tar.gz"
             },
+            "name": "debug-rule-config.tar.gz",
             "tags": []
         }
     },
@@ -719,6 +735,7 @@
                 "dataset_type": "s3",
                 "uri": "s3://training-job/profiler-rule-config.tar.gz"
             },
+            "name": "profiler-rule-config.tar.gz",
             "tags": []
         }
     },
@@ -742,6 +759,7 @@
                 "compression": "None",
                 "split": "None"
             },
+            "name": "input-data-source.tar.gz",
             "tags": []
         }
     },
@@ -762,6 +780,7 @@
                 "dataset_type": "s3",
                 "uri": "s3://transform-job/output.tar.gz"
             },
+            "name": "output.tar.gz",
             "tags": []
         }
     },
