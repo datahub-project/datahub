@@ -61,7 +61,7 @@ from datahub.ingestion.workunit_processors.auto_workunits_reporter import (
     AutoWorkunitsReporterProcessor,
 )
 from datahub.metadata.urns import CorpUserUrn, DatasetUrn
-from datahub.sql_parsing.schema_resolver import SchemaResolver, SchemaResolverReport
+from datahub.sql_parsing.schema_resolver import SchemaResolver
 from datahub.sql_parsing.schema_resolver_provider import make_schema_resolver
 from datahub.sql_parsing.sql_parsing_aggregator import (
     KnownQueryLineageInfo,
@@ -159,7 +159,6 @@ class SqlQueriesSourceReport(SourceReport):
     num_temp_table_matches: int = 0
 
     sql_aggregator: Optional[SqlAggregatorReport] = None
-    schema_resolver_report: Optional[SchemaResolverReport] = None
 
 
 @platform_name("SQL Queries", id="sql-queries")
@@ -194,14 +193,11 @@ class SqlQueriesSource(Source):
         self.report = SqlQueriesSourceReport()
 
         if self.config.use_schema_resolver:
-            self.report.schema_resolver_report = SchemaResolverReport()
-
             self.schema_resolver = make_schema_resolver(
                 platform=self.config.platform,
                 platform_instance=self.config.platform_instance,
                 env=self.config.env,
                 graph=self.graph,
-                report=self.report.schema_resolver_report,
             )
         else:
             self.schema_resolver = None

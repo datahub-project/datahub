@@ -46,6 +46,7 @@ from datahub.ingestion.source_report.ingestion_stage import (
     IngestionHighStage,
     IngestionStageReport,
 )
+from datahub.sql_parsing.schema_resolver_report import SchemaResolverReport
 from datahub.telemetry import stats
 from datahub.utilities.lossy_collections import LossyDict, LossyList
 from datahub.utilities.type_annotations import get_class_from_annotation
@@ -255,6 +256,8 @@ class SourceReport(ExamplesReport, IngestionStageReport):
     workunit_processor_reports: Dict[str, WorkunitProcessorReport] = field(
         default_factory=dict
     )
+    # Set by the pipeline: the run's schema resolvers that no other field reports.
+    graph_schema_resolver: Optional[SchemaResolverReport] = None
 
     _structured_logs: StructuredLogs = field(default_factory=StructuredLogs)
 
