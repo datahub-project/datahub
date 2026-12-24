@@ -4,6 +4,8 @@ import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertSame;
 
+import com.linkedin.metadata.connectionregistry.ConnectionKeys;
+import com.linkedin.metadata.connectionregistry.ConnectionKeys.ConnectionKey;
 import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
 import java.util.List;
 import org.testng.annotations.Test;
@@ -80,5 +82,50 @@ public class ReadAuthorizedPlatformInstanceRegistryTest {
     assertNull(onlyTheAddress.get("postgres", "abc"));
     assertNull(onlyTheAddress.conflict("postgres", "abc"));
     assertEquals(both.get("postgres", "abc").instance(), "pg_core");
+  }
+
+  @Test
+  public void testAServerListResolvesOnlyWhenTheSenderCanReadEveryServer() {
+    ConnectionKey list = ConnectionKeys.connectionKey("kafka://b1:9092,b2:9092", "kafka");
+    String b1 = ConnectionKeys.connectionKey("kafka://b1:9092", "kafka").id();
+    String b2 = ConnectionKeys.connectionKey("kafka://b2:9092", "kafka").id();
+    for (boolean secondIsOff : new boolean[] {true, false}) {
+      PlatformInstanceRegistry registry =
+          new PlatformInstanceRegistry() {
+            @Override
+            public Claim get(String platform, String connectionId) {
+              return connectionId.equals(b1) ? new Claim("kafka_core", "PROD") : null;
+            }
+
+            @Override
+            public String conflict(String platform, String connectionId) {
+              return secondIsOff && connectionId.equals(b2) ? "x uses kafka_x" : null;
+            }
+          };
+
+      PlatformInstanceRegistry onlyTheFirst =
+          new ReadAuthorizedPlatformInstanceRegistry(registry, urn -> urn.getId().equals(b1));
+      // The same answer whether the second server is off or unclaimed: a difference would tell
+      // the sender that a claim it may not read exists.
+      assertNull(onlyTheFirst.claimFor(list));
+      assertNull(onlyTheFirst.conflictFor(list));
+    }
+  }
+
+  @Test
+  public void testASenderWhoCanReadEveryServerResolvesAListWithAnUnclaimedOne() {
+    ConnectionKey list = ConnectionKeys.connectionKey("kafka://b1:9092,b2:9092", "kafka");
+    String b1 = ConnectionKeys.connectionKey("kafka://b1:9092", "kafka").id();
+    PlatformInstanceRegistry registry =
+        (platform, connectionId) ->
+            connectionId.equals(b1)
+                ? new PlatformInstanceRegistry.Claim("kafka_core", "PROD")
+                : null;
+    // The list itself is an address nobody has to be granted: only its servers count.
+    assertEquals(
+        new ReadAuthorizedPlatformInstanceRegistry(registry, urn -> !urn.getId().equals(list.id()))
+            .claimFor(list)
+            .instance(),
+        "kafka_core");
   }
 }

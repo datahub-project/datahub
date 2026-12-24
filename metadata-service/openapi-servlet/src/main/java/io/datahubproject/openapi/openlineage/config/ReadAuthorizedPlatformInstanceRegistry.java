@@ -46,6 +46,12 @@ public final class ReadAuthorizedPlatformInstanceRegistry implements PlatformIns
     return conflict != null && readable(platform, connectionId) ? conflict : null;
   }
 
+  /** Decided by read access alone, so it is the same whether or not the connection has a claim. */
+  @Override
+  public boolean isKnown(@Nonnull String platform, @Nonnull String connectionId) {
+    return registry.isKnown(platform, connectionId) && readable(platform, connectionId);
+  }
+
   /** Warnings dedupe under the shared registry: this wrapper lives for one request only. */
   @Nonnull
   @Override

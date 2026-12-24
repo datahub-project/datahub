@@ -1,6 +1,7 @@
 package io.datahubproject.openlineage;
 
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
@@ -614,6 +615,13 @@ public class PlatformInstanceRegistryTest {
             public String conflict(String platform, String connectionId) {
               return off.contains(connectionId) ? "recipes disagree" : null;
             }
+
+            @Override
+            public boolean isKnown(String platform, String connectionId) {
+              return vector.optBoolean("complete", true)
+                  || get(platform, connectionId) != null
+                  || conflict(platform, connectionId) != null;
+            }
           };
 
       PlatformInstanceResolution.Result result =
@@ -633,6 +641,25 @@ public class PlatformInstanceRegistryTest {
         assertEquals(result.outcome(), PlatformInstanceResolution.Outcome.CONFLICTED, name);
       }
     }
+  }
+
+  @Test
+  public void testAnIncompleteSnapshotKnowsOnlyTheConnectionsItLists() {
+    String listed = "\"platform\": \"kafka\", \"key\": ";
+    String body =
+        "{\"complete\": %s, \"entries\": [{"
+            + listed
+            + "\"a\", \"instance\": \"kafka_core\"}], \"conflicted\": [{"
+            + listed
+            + "\"b\", \"dispute\": \"recipes disagree\"}]}";
+    PlatformInstanceRegistry incomplete =
+        SnapshotPlatformInstanceRegistry.fromJson(String.format(body, "false"));
+    assertTrue(incomplete.isKnown("kafka", "a"));
+    assertTrue(incomplete.isKnown("kafka", "b"));
+    assertFalse(incomplete.isKnown("kafka", "c"));
+    assertTrue(
+        SnapshotPlatformInstanceRegistry.fromJson(String.format(body, "true"))
+            .isKnown("kafka", "c"));
   }
 
   private static PlatformInstanceResolution.Outcome outcome(String name) {

@@ -194,6 +194,12 @@ name for it, such as a Tableau database id or a Looker connection name, never by
 server address can carry a user name or password, and no reading tells them from a host in every
 address.
 
+A connection can name several servers, such as a Kafka bootstrap list or a PostgreSQL failover URL.
+It resolves through the servers in the list that are claimed, if they agree on the instance and env.
+A server nobody claimed is ignored, and one whose claim is disputed but still resolves counts like
+any other. The list does not resolve when the claim of any server in it is off, or when the token
+may not read one of the servers: grant it READ on every `dataPlatformConnection` to avoid that.
+
 Each claim records the version of the key rules that built it. When a consumer runs a CLI whose
 rules differ from the producer's, the run report counts those claims under
 `claims_from_other_normalizer`, since the consumer may build another key for the same server. Run
