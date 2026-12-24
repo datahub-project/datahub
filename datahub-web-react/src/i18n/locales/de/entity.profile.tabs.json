@@ -36,6 +36,7 @@
     "entity.list.loadError": "Ergebnisse konnten nicht geladen werden! Ein unerwarteter Fehler ist aufgetreten.",
     "entity.paginationRange": "<bold>{{start}} - {{end}}</bold> von <bold>{{total}}</bold>",
     "entity.partOf": "Teil von {{entityName}}",
+    "inputFields.empty": "Keine Eingabefelder",
     "properties.addProperty.title": "Eigenschaft hinzufügen",
     "properties.added.success": "Strukturierte Eigenschaft erfolgreich hinzugefügt!",
     "properties.adding.loading": "Wird hinzugefügt...",

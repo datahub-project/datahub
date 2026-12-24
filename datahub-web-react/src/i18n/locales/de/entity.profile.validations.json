@@ -86,6 +86,7 @@
     "contractBuilder.exitEditor": "Editor verlassen",
     "contractBuilder.failedCreate": "Data Contract konnte nicht erstellt werden! Ein unerwarteter Fehler ist aufgetreten",
     "contractBuilder.newContractTitle": "Neuer Data Contract",
+    "contractBuilder.noEditPermission": "Du hast keine Berechtigung, den Contract dieses Assets zu bearbeiten",
     "contractBuilder.selectAssertionsHeader": "Wähle die Assertions aus, die deinen Contract bilden.",
     "contractBuilder.titleEdit": "Data Contract bearbeiten",
     "contractCategory.dataQuality": "Datenqualität",

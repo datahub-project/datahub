@@ -43,6 +43,7 @@
     "groups.urnCopied": "URN in die Zwischenablage kopiert",
     "inviteToken.copiedSuccess": "Einladungslink in die Zwischenablage kopiert",
     "inviteToken.copyTooltip": "Einladungslink kopieren.",
+    "inviteToken.expiresAt": "Dieser Link läuft am {{date}} ab. Wenn du diesen Dialog danach öffnest, wird ein neuer Link angezeigt.",
     "inviteToken.createError": "Einladungstoken für Rolle {{roleName}} konnte nicht erstellt werden: \n {{error}}",
     "inviteToken.footerText": "Kopiere einen Einladungslink und sende ihn an deine Benutzer. Bei der Anmeldung werden Benutzer automatisch der ausgewählten Rolle zugewiesen.",
     "inviteToken.footerTextNoRole": "Kopiere einen Einladungslink und sende ihn an deine Benutzer. Sie können ein Konto erstellen, erhalten aber keine Rolle.",
