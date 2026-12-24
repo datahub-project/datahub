@@ -10,10 +10,11 @@ import javax.annotation.Nullable;
  * delete once; when it is not taken, the delete runs in this process.
  *
  * <p>A taken delete of an entity is the whole delete: what runs it also hard-deletes the entities
- * that depend on that entity, unless {@code hardDelete.delete-dependents-enabled} is off. {@code
- * HardDeleteService} does not delete them here. {@code hardDelete.graph-reference-over-limit} does
- * not apply to them: it bounds the work of one request in this process, so what runs a taken delete
- * deletes every dependent, in parts if it needs to.
+ * that depend on that entity, and before it a dataset's column entities ({@code DatasetColumns}),
+ * unless {@code hardDelete.delete-dependents-enabled} is off. {@code HardDeleteService} does not
+ * delete them here. {@code hardDelete.graph-reference-over-limit} does not apply to them: it bounds
+ * the work of one request in this process, so what runs a taken delete deletes every one of them,
+ * in parts if it needs to.
  */
 public interface HardDeleteDispatcher {
 

@@ -49,6 +49,11 @@ import lombok.extern.slf4j.Slf4j;
  * featureFlags.reliableHardDelete} ({@link ReliableHardDelete#isEnabled()}) picks the delete
  * bounded by the versions or today's unbounded {@code deleteUrn}. An entity that does not exist is
  * not offered; today's code handles it.
+ *
+ * <p>A dataset's column (schemaField) entities are deleted right before the dataset itself ({@link
+ * #deleteColumns}), under the same switch as the entities that depend on it. This is the only place
+ * that does it for an ordinary delete: an ingestion rollback does not come through here, so it
+ * leaves the columns, and what users added to them, in place.
  */
 @Slf4j
 public class HardDeleteService {
@@ -207,6 +212,7 @@ public class HardDeleteService {
                 return nothingDeletedHere();
               }
               final List<Urn> dependents = dependentsInRequest(opContext, urn);
+              deleteColumns(opContext, urn, entityVersions, columnsToDelete(opContext, urn));
               final RollbackRunResult deleted = deleteHere(opContext, urn, entityVersions);
               deleteDependents(opContext, urn, dependents);
               return deleted;
@@ -300,6 +306,8 @@ public class HardDeleteService {
     final AtomicReference<List<RelatedEntity>> skippedSample = new AtomicReference<>(List.of());
     // The entities deleted with this one, read with the count: the graph removal below skips them.
     final AtomicReference<List<Urn>> candidates = new AtomicReference<>(List.of());
+    final AtomicReference<Map<Urn, Optional<DeleteCeiling>>> columns =
+        new AtomicReference<>(Map.of());
     runHere.apply(
         () -> {
           referrers.set(deleteEntityService.countGraphReferrers(opContext, urn));
@@ -308,6 +316,7 @@ public class HardDeleteService {
             skippedSample.set(sampleSkippedReferrers(opContext, urn));
           }
           candidates.set(dependentCandidates(opContext, urn, overRequestLimit()));
+          columns.set(columnsToDelete(opContext, urn));
           return noReferencesDeleted();
         });
     final boolean skipGraphReferences = referrers.get() > graphReferenceCleanupLimit;
@@ -323,6 +332,7 @@ public class HardDeleteService {
           if (!skipGraphReferences) {
             deleteEntityService.deleteGraphReferences(opContext, urn);
           }
+          deleteColumns(opContext, urn, versions, columns.get());
           deleteHere(opContext, urn, versions);
           return noReferencesDeleted();
         });
@@ -459,6 +469,7 @@ public class HardDeleteService {
     }
 
     final List<Urn> dependents = dependentsInRequest(opContext, urn);
+    deleteColumns(opContext, urn, versions, columnsToDelete(opContext, urn));
     final DeleteEntityResponse response = new DeleteEntityResponse();
     if (reliableHardDelete.isEnabled()) {
       response.setRows(reliableHardDelete.delete(opContext, urn, versions).rowsDeleted());
@@ -639,6 +650,66 @@ public class HardDeleteService {
     return reliableHardDelete.isEnabled()
         ? reliableHardDelete.delete(opContext, urn, versions).rollbackRunResult()
         : entityService.deleteUrn(opContext, urn);
+  }
+
+  /**
+   * The column entities to delete with {@code urn}, each with the versions its delete is bounded by
+   * (empty, without a read, when deletes are unbounded). Read before anything is deleted. None with
+   * {@code hardDelete.delete-dependents-enabled} off. Not limited in number, unlike the dependents:
+   * once {@code urn} is gone nothing names the columns, so any left behind could never be found.
+   */
+  @Nonnull
+  private Map<Urn, Optional<DeleteCeiling>> columnsToDelete(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn urn) {
+    if (!deleteEntityService.isDeleteDependentsEnabled()) {
+      return Map.of();
+    }
+    final Set<Urn> columns = DatasetColumns.existing(entityService, opContext, urn);
+    final Map<Urn, Optional<DeleteCeiling>> versions = new LinkedHashMap<>();
+    columns.forEach(
+        column ->
+            versions.put(
+                column,
+                reliableHardDelete.isEnabled()
+                    ? reliableHardDelete.capture(opContext, column)
+                    : Optional.empty()));
+    return versions;
+  }
+
+  /**
+   * Hard-deletes the {@code columns} of {@code urn}, which must go before {@code urn}: its stored
+   * schema is what names them, so a delete that stops part-way can be repeated. Any failure is
+   * thrown and leaves {@code urn} in place. Nothing is removed for a delete the validators refuse.
+   *
+   * <p>A column is bounded exactly as {@code urn} is. When deletes are bounded, a column written
+   * after its versions were read is kept and fails the request, and the columns of an entity that
+   * was deleted and created again since {@code versions} was captured are not touched. When they
+   * are unbounded, {@code urn} goes in whatever state it is in, and its columns with it.
+   */
+  private void deleteColumns(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final Urn urn,
+      @Nonnull final Optional<DeleteCeiling> versions,
+      @Nonnull final Map<Urn, Optional<DeleteCeiling>> columns) {
+    if (columns.isEmpty()) {
+      return;
+    }
+    validateDelete(opContext, urn);
+    if (reliableHardDelete.isEnabled() && !isStillTheEntity(opContext, urn, versions)) {
+      return;
+    }
+    columns.forEach((column, columnVersions) -> deleteHere(opContext, column, columnVersions));
+  }
+
+  /** False when {@code urn} is gone, or was created again, since {@code versions} was captured. */
+  private boolean isStillTheEntity(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final Urn urn,
+      @Nonnull final Optional<DeleteCeiling> versions) {
+    final Optional<Long> capturedKey = versions.map(DeleteCeiling::keyCreatedOnMillis);
+    final Optional<Long> storedKey =
+        reliableHardDelete.capture(opContext, urn).map(DeleteCeiling::keyCreatedOnMillis);
+    return storedKey.isPresent() && storedKey.equals(capturedKey);
   }
 
   /**
