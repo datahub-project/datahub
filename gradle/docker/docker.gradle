@@ -52,7 +52,7 @@ class DockerPluginExtension {
   Project project
   Property<File> dockerfile
   Property<File> contextDirectory
-  CopySpec copySpec
+  ConfigurableFileCollection contextFiles // Files the image build reads, tracked as inputs of the docker task
   MapProperty<String, String> buildArgs
   MapProperty<String, String> tags
   ListProperty<String> platforms
@@ -74,7 +74,7 @@ class DockerPluginExtension {
     dockerfile = project.objects.property(File)
     contextDirectory = project.objects.property(File)
     buildArgs = project.objects.mapProperty(String, String)
-    copySpec = project.copySpec()
+    contextFiles = project.objects.fileCollection()
     tags = project.objects.mapProperty(String, String)
     platforms = project.objects.listProperty(String)
     dependencies = project.objects.listProperty(Object)
@@ -89,7 +89,7 @@ class DockerPluginExtension {
   }
 
   def files(Object... files) {
-    copySpec.from(files)
+    contextFiles.from(files)
   }
 
   def name(String value) {
@@ -156,6 +156,19 @@ project.afterEvaluate {
     // A staged context holds only what the image copies, so track it to rebuild when those files change.
     if (extension.contextDirectory.isPresent()) {
       inputs.dir(buildContext)
+    } else {
+      // The context is the whole repo, so track only what the project declares in `files`, minus what .dockerignore
+      // keeps out of the context (venvs, caches, build dirs). Without that filter, this task's own marker file and
+      // unrelated tasks' outputs would become inputs. The `!` rules only re-include jars, wars and the frontend stage,
+      // which projects pass to `files` directly; their paths are relative to themselves, so no exclude matches them.
+      def ignoreFile = rootProject.file('.dockerignore')
+      def ignored = ignoreFile.readLines()*.trim()
+          .findAll { it && !it.startsWith('#') && !it.startsWith('!') }
+          .collect { it.replaceAll('^/|/$', '') }
+          .collectMany { [it, "${it}/**".toString()] }
+      inputs.files(extension.contextFiles.asFileTree.matching { exclude ignored })
+          .withPropertyName("contextFiles")
+          .withPathSensitivity(PathSensitivity.RELATIVE)
     }
     inputs.property("tags", extension.tags)
     inputs.property("buildArgs", extension.buildArgs)

@@ -215,8 +215,6 @@ plugins {
   // TODO id "org.gradlex.java-ecosystem-capabilities" version "1.0"
 }
 
-apply from: "gradle/docker/docker-utils.gradle"
-
 // Lock shared by every Yarn 1 `yarn install` task (attach with usesService). The installs share the
 // global yarn cache, and Yarn 1 can corrupt a cache entry when two installs extract the same package
 // at once ("the file appears to be corrupt ... ENOENT"). maxParallelUsages = 1 keeps Gradle from
