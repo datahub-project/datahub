@@ -4,10 +4,12 @@ import dataclasses
 import json
 import pathlib
 import pickle
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from unittest.mock import MagicMock
 
 import pytest
+import requests
+import requests_mock as requests_mock_lib
 from requests.exceptions import HTTPError, Timeout
 
 from datahub.configuration.common import (
@@ -23,6 +25,7 @@ from datahub.metadata.schema_classes import (
     DatasetProfileClass,
     MetadataAttributionClass,
     MetadataChangeProposalClass,
+    StatusClass,
     StructuredPropertiesClass,
     StructuredPropertyValueAssignmentClass,
 )
@@ -35,13 +38,51 @@ def _page(elements: List[dict], total: int, count: int) -> MagicMock:
     return resp
 
 
-def _graph(session: MagicMock) -> DataHubGraph:
+def _graph(session: Union[MagicMock, requests.Session]) -> DataHubGraph:
     """A DataHubGraph wired with only the attrs these methods touch."""
     graph = DataHubGraph.__new__(DataHubGraph)
     graph._session = session
     graph._gms_server = "http://localhost:8080"
     graph._entity_aspect_specs = None
     return graph
+
+
+class TestNonJsonResponse:
+    """A server URL without /api/gms gets the frontend's HTML page with a 200."""
+
+    URN = "urn:li:dataset:(urn:li:dataPlatform:hive,my_table,PROD)"
+
+    @pytest.mark.parametrize(
+        "read",
+        [
+            pytest.param(lambda g, urn: g.get_entity_raw(urn), id="get_entity_raw"),
+            pytest.param(
+                lambda g, urn: g.get_aspect(urn, StatusClass), id="get_aspect"
+            ),
+            pytest.param(
+                lambda g, urn: g._get_generic(f"{g._gms_server}/relationships"),
+                id="get_generic",
+            ),
+        ],
+    )
+    def test_reports_the_wrong_server_url(
+        self, requests_mock: Any, read: Callable[[DataHubGraph, str], Any]
+    ) -> None:
+        requests_mock.get(
+            requests_mock_lib.ANY,
+            text="<!doctype html><html></html>",
+            headers={"Content-Type": "text/html"},
+        )
+        with (
+            requests.Session() as session,
+            pytest.raises(OperationalError, match="/api/gms") as exc_info,
+        ):
+            read(_graph(session), self.URN)
+
+        info = exc_info.value.info
+        assert info["url"].startswith("http://localhost:8080/")
+        assert info["status"] == 200
+        assert info["content_type"] == "text/html"
 
 
 class TestPaginateOffset:
