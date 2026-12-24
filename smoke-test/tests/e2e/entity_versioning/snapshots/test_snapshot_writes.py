@@ -127,6 +127,8 @@ def structured_property(auth_session: TestSessionWrapper) -> Iterator[str]:
         },
     )
     assert response.status_code == 200, response.text
+    # A value indexed before the property's search mapping exists can't be found by search.
+    wait_for_writes_to_sync()
     yield urn
     sh.hard_delete(auth_session, "structuredProperty", urn)
 
