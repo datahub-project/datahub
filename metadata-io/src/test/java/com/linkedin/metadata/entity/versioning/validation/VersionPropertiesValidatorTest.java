@@ -30,7 +30,7 @@ import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.key.VersionSetKey;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntityArray;
-import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataHandlingModes;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.test.metadata.aspect.MockAspectRetriever;
@@ -70,11 +70,6 @@ public class VersionPropertiesValidatorTest {
   private MockAspectRetriever mockAspectRetriever;
   private GraphRetriever mockGraphRetriever;
   private RetrieverContext retrieverContext;
-
-  @BeforeMethod
-  public void tolerateUnknownDataByDefault() {
-    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
-  }
 
   @AfterMethod
   public void resetUnknownDataHandling() {
@@ -185,8 +180,12 @@ public class VersionPropertiesValidatorTest {
         exceptions.isEmpty(), exceptions.map(AspectValidationException::getMessage).orElse(null));
   }
 
-  @Test
-  public void testVersionSetWithSchemeFromNewerVersionIsRejected() {
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testVersionSetWithSchemeFromNewerVersionIsRejected(
+      UnknownDataHandlingModes.Mode mode) {
+    mode.use();
     // A version set a newer version created with a scheme this version doesn't know (read after a
     // rollback): adding a version is still rejected. Accepting it would let the version-set side
     // effect replace that scheme with the new version's, losing the newer version's value.

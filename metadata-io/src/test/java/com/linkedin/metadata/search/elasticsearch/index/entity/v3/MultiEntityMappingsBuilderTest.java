@@ -45,7 +45,7 @@ import com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2MappingsBuil
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ReindexConfig;
 import com.linkedin.metadata.search.transformer.SearchDocumentTransformer;
 import com.linkedin.metadata.search.utils.ESUtils;
-import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataHandlingModes;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.util.Pair;
@@ -80,11 +80,6 @@ public class MultiEntityMappingsBuilderTest {
   private OperationContext operationContext;
   private EntityRegistry mockEntityRegistry;
   private EntitySpec mockEntitySpec;
-
-  @BeforeMethod
-  public void tolerateUnknownDataByDefault() {
-    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
-  }
 
   @AfterMethod
   public void resetUnknownDataHandling() {
@@ -1514,8 +1509,12 @@ public class MultiEntityMappingsBuilderTest {
     assertFalse(mappings.isEmpty(), "Should have mappings for new structured property");
   }
 
-  @Test
-  public void testNewStructuredPropertySkipsEntityTypesUnknownToRegistry() {
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testNewStructuredPropertySkipsEntityTypesUnknownToRegistry(
+      UnknownDataHandlingModes.Mode mode) {
+    mode.use();
     // A property listing an entity type only a newer version registered (edited after a rollback)
     // still gets its mapping update for the known types instead of failing as a whole.
     when(mockEntityRegistry.getEntitySpec("entityFromNewerBuild"))
