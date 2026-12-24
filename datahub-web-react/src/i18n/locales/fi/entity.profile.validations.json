@@ -86,6 +86,7 @@
     "contractBuilder.exitEditor": "Poistu editorista",
     "contractBuilder.failedCreate": "Data Contractin luonti epäonnistui! Odottamaton virhe tapahtui",
     "contractBuilder.newContractTitle": "Uusi Data Contract",
+    "contractBuilder.noEditPermission": "Sinulla ei ole käyttöoikeutta muokata tämän kohteen Contractia",
     "contractBuilder.selectAssertionsHeader": "Valitse Assertionit, joista Contract muodostuu.",
     "contractBuilder.titleEdit": "Muokkaa Data Contractia",
     "contractCategory.dataQuality": "Datan laatu",

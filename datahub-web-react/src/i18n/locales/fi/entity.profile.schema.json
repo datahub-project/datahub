@@ -201,5 +201,6 @@
     "fieldLogical.physicalChildrenInfo": "Tämän Loogisen mallin sarakkeen fyysiset toteutukset. Muutokset tämän sarakkeen metatietoihin siirtyvät automaattisesti näihin lapsisarakkeisiin.",
     "fieldLogical.physicalChildrenTitle": "Fyysiset lapset",
     "fieldLogical.viewAllPhysicalChildren": "Katso kaikki fyysiset lapset",
-    "historySidebar.categoryLifecycle": "Elinkaaren vaihe"
+    "historySidebar.categoryLifecycle": "Elinkaaren vaihe",
+    "emptyState.title": "Ei sarakkeita"
 }

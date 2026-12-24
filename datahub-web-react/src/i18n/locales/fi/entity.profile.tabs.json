@@ -36,6 +36,7 @@
     "entity.list.loadError": "Tulosten lataaminen epäonnistui! Tapahtui odottamaton virhe.",
     "entity.paginationRange": "<bold>{{start}} - {{end}}</bold> / <bold>{{total}}</bold>",
     "entity.partOf": "Osa: {{entityName}}",
+    "inputFields.empty": "Ei syötekenttiä",
     "properties.addProperty.title": "Lisää ominaisuus",
     "properties.added.success": "Jäsennelty ominaisuus lisätty onnistuneesti!",
     "properties.adding.loading": "Lisätään...",
