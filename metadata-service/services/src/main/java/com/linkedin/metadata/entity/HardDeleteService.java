@@ -306,8 +306,6 @@ public class HardDeleteService {
     final AtomicReference<List<RelatedEntity>> skippedSample = new AtomicReference<>(List.of());
     // The entities deleted with this one, read with the count: the graph removal below skips them.
     final AtomicReference<List<Urn>> candidates = new AtomicReference<>(List.of());
-    final AtomicReference<Map<Urn, Optional<DeleteCeiling>>> columns =
-        new AtomicReference<>(Map.of());
     runHere.apply(
         () -> {
           referrers.set(deleteEntityService.countGraphReferrers(opContext, urn));
@@ -316,7 +314,6 @@ public class HardDeleteService {
             skippedSample.set(sampleSkippedReferrers(opContext, urn));
           }
           candidates.set(dependentCandidates(opContext, urn, overRequestLimit()));
-          columns.set(columnsToDelete(opContext, urn));
           return noReferencesDeleted();
         });
     final boolean skipGraphReferences = referrers.get() > graphReferenceCleanupLimit;
@@ -332,7 +329,7 @@ public class HardDeleteService {
           if (!skipGraphReferences) {
             deleteEntityService.deleteGraphReferences(opContext, urn);
           }
-          deleteColumns(opContext, urn, versions, columns.get());
+          deleteColumns(opContext, urn, versions, columnsToDelete(opContext, urn));
           deleteHere(opContext, urn, versions);
           return noReferencesDeleted();
         });
@@ -654,9 +651,10 @@ public class HardDeleteService {
 
   /**
    * The column entities to delete with {@code urn}, each with the versions its delete is bounded by
-   * (empty, without a read, when deletes are unbounded). Read before anything is deleted. None with
-   * {@code hardDelete.delete-dependents-enabled} off. Not limited in number, unlike the dependents:
-   * once {@code urn} is gone nothing names the columns, so any left behind could never be found.
+   * (empty, without a read, when deletes are unbounded). Read just before they are deleted. None
+   * with {@code hardDelete.delete-dependents-enabled} off. Not limited in number, unlike the
+   * dependents: once {@code urn} is gone nothing names the columns, so any left behind could never
+   * be found.
    */
   @Nonnull
   private Map<Urn, Optional<DeleteCeiling>> columnsToDelete(
