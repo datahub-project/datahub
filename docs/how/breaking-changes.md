@@ -48,7 +48,7 @@ Separately, writes that name their tables through `IDENTIFIER(...)`, inside or o
 - `CALL` Query entities that were already ingested are not deleted, and neither are the shared Query entities of `IDENTIFIER(...)` writes: stale-entity removal does not cover Query entities. Delete them if you want them gone.
 - If you reuse a saved local audit-log file between runs, delete it before the first run on this version. A file saved by an earlier version cannot be read.
 
-### Hard-deleting a dataset also deletes its columns' own metadata
+### Hard-deleting a dataset also deletes its columns' own metadata ([#22474](https://github.com/datahub-project/datahub/pull/22474))
 
 **Affected:** anyone who hard-deletes datasets with the CLI or through the APIs, and every
 deployment that runs the built-in `datahub-gc` cleanup. That cleanup is on by default. It runs daily
