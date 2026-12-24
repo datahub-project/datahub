@@ -15,6 +15,12 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### SQL Queries: `schema_resolver_report` removed from the ingestion report ([#22475](https://github.com/datahub-project/datahub/pull/22475))
+
+- **Affected:** anyone who reads `schema_resolver_report` from the run report of a `sql-queries` recipe. Lineage and usage do not change.
+- **Now:** the same counters are only under `sql_aggregator.schema_resolver`, which already repeated them.
+- **Action:** read `sql_aggregator.schema_resolver` instead.
+
 ### Hard delete: deleting a form can fail on assets that keep it ([#22465](https://github.com/datahub-project/datahub/pull/22465))
 
 - **Affected:** deployments with `RELIABLE_HARD_DELETE_ENABLED` (`featureFlags.reliableHardDelete`) on, for form deletes; deployments on pgQueue, for async writes; and every deployment, for post-commit side effects.

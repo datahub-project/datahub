@@ -198,7 +198,7 @@ def run(
                 pipeline.run()
             except Exception as e:
                 logger.info(
-                    f"Source ({pipeline.source_type}) report:\n{pipeline.source.get_report().as_string()}"
+                    f"Source ({pipeline.source_type}) report:\n{pipeline.get_source_report().as_string()}"
                 )
                 logger.info(
                     f"Sink ({pipeline.sink_type}) report:\n{pipeline.sink.get_report().as_string()}"
@@ -1029,7 +1029,7 @@ def replay(
                 except Exception as e:
                     logger.info(
                         f"Source ({pipeline.source_type}) report:\n"
-                        f"{pipeline.source.get_report().as_string()}"
+                        f"{pipeline.get_source_report().as_string()}"
                     )
                     logger.info(
                         f"Sink ({pipeline.sink_type}) report:\n"
@@ -1043,7 +1043,7 @@ def replay(
 
                     if report_to:
                         with open(report_to, "w") as f:
-                            f.write(pipeline.source.get_report().as_string())
+                            f.write(pipeline.get_source_report().as_string())
 
                     return ret or 0
         return 0

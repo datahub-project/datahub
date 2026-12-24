@@ -1,13 +1,11 @@
 import contextlib
 import logging
 import pathlib
-from dataclasses import dataclass, field
 from typing import (
     TYPE_CHECKING,
     Dict,
     Iterable,
     List,
-    Literal,
     Optional,
     Protocol,
     Sequence,
@@ -24,7 +22,6 @@ from datahub.emitter.mce_builder import (
     make_dataset_urn_with_platform_instance,
 )
 from datahub.ingestion.api.closeable import Closeable
-from datahub.ingestion.api.report import Report
 from datahub.ingestion.graph.filters import dataset_key_filters
 from datahub.ingestion.source.bigquery_v2.bigquery_audit import BigqueryTableIdentifier
 
@@ -37,10 +34,12 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.metadata.urns import DataPlatformUrn
 from datahub.sql_parsing._models import _TableName as _TableName
+from datahub.sql_parsing.schema_resolver_report import (
+    CasingRule,
+    SchemaResolverReport as SchemaResolverReport,
+)
 from datahub.sql_parsing.sql_parsing_common import PLATFORMS_WITH_CASE_SENSITIVE_TABLES
 from datahub.utilities.file_backed_collections import ConnectionWrapper, FileBackedDict
-from datahub.utilities.lossy_collections import LossyList
-from datahub.utilities.stats_collections import TopKDict
 from datahub.utilities.urns.field_paths import get_simple_field_path_from_v2_field_path
 from datahub.utilities.urns.urn import lowercased_urn
 
@@ -56,56 +55,6 @@ SchemaInfo = Dict[str, str]
 GMS_LOOKUP_ERRORS = (OSError, ValueError, KeyError, GraphError, AssertionError)
 
 _CASINGS_CACHE_SIZE = 10_000
-
-
-CasingRule = Literal[
-    "exact_casing_with_schema",
-    "only_casing",
-    "only_casing_with_schema",
-    "lowercase_casing",
-    "no_casing_chosen",
-]
-
-
-@dataclass
-class SchemaResolverReport(Report):
-    """Report class for tracking SchemaResolver cache performance."""
-
-    num_schema_cache_hits: int = 0
-    num_schema_cache_misses: int = 0
-    # v1 batch fetches by URN that failed; their URNs stay cached without a schema.
-    num_v1_fetch_failures: int = 0
-
-    lookup_version: LookupVersion = "v1"
-    # How each v2 answer was decided, by rule name (see `_AliasLookup._pick`).
-    v2_rule_counts: TopKDict[CasingRule, int] = field(
-        default_factory=lambda: TopKDict(int)
-    )
-    num_v2_searches: int = 0
-    num_v2_search_failures: int = 0
-    # Shadow mode only: v2 errors, which v1's answer survives.
-    num_v2_errors: int = 0
-
-    # The counters below count each table once, as the SQL spells it, on its first
-    # lookup that completes in a resolver; a resolver rebuilt for the same tables
-    # counts them again.
-    # Shadow only: tables compared, and where v2's answer differs from v1's: one
-    # found a schema and the other did not, or both did on different URNs. Two
-    # answers without a schema are no difference, whatever their URNs. Samples read
-    # "v1_urn -> v2_urn (rule)". A table whose v1 fetch or v2 search failed is not
-    # compared but counted in num_v2_comparisons_skipped.
-    num_v2_comparisons: int = 0
-    num_v2_found_v1_missed: int = 0
-    v2_found_v1_missed: LossyList[str] = field(default_factory=LossyList)
-    num_v1_found_v2_missed: int = 0
-    v1_found_v2_missed: LossyList[str] = field(default_factory=LossyList)
-    num_v2_picked_other_dataset: int = 0
-    v2_picked_other_dataset: LossyList[str] = field(default_factory=LossyList)
-    num_v2_comparisons_skipped: int = 0
-    # Shadow and v2: v2 picked a casing without a schema while another casing
-    # had one, also after a failed search. Samples read "sql_urn -> v2_urn (rule)".
-    num_v2_picked_schemaless_over_schema: int = 0
-    v2_picked_schemaless_over_schema: LossyList[str] = field(default_factory=LossyList)
 
 
 class GraphQLSchemaField(TypedDict):
