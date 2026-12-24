@@ -78,11 +78,85 @@ entity_analyzer_config:
               - stem_override
               - snowball
               - min_length
+          # Analyzers of a label whose sources are all RICH_TEXT, such as document bodies and query
+          # text. Compared to the four above, they drop stop-word filtering (so short acronyms such
+          # as IT or IN are searchable) and replace min_length with v3_rich_text_min_length (min 2,
+          # so Q4 and the db of db.sales.orders_daily are searchable while single-character tokens
+          # are still dropped). The phrase analyzers serve match_phrase and query_string phrase
+          # queries (simple_query_string uses search_analyzer). They have no synonyms, so db does
+          # parts share a position with the whole identifier and would let orders_daily match
+          # orders_hourly. v3_camel_words replaces a camelCase token with its words, which the index
+          # holds at consecutive positions. Keeping the whole token too would make a token graph,
+          # and a phrase that continues after one does not match.
+          v3_rich_text:
+            tokenizer: v3_word_tokenizer
+            filter:
+              - v3_max_token_length
+              - asciifolding
+              - v3_camel_parts
+              - flatten_graph
+              - lowercase
+              - v3_underscore_parts
+              - v3_rich_text_min_length
+          v3_rich_text_search:
+            tokenizer: v3_word_tokenizer
+            filter:
+              - v3_max_token_length
+              - asciifolding
+              - lowercase
+              - default_syn_graph
+              - v3_underscore_parts
+              - v3_rich_text_min_length
+          v3_rich_text_phrase:
+            tokenizer: v3_word_tokenizer
+            filter:
+              - v3_max_token_length
+              - asciifolding
+              - v3_camel_words
+              - lowercase
+              - v3_rich_text_min_length
+          v3_rich_text_stemmed:
+            tokenizer: v3_word_tokenizer
+            filter:
+              - v3_max_token_length
+              - asciifolding
+              - v3_camel_parts
+              - flatten_graph
+              - lowercase
+              - v3_underscore_parts
+              - stem_override
+              - snowball
+              - v3_rich_text_min_length
+          v3_rich_text_stemmed_search:
+            tokenizer: v3_word_tokenizer
+            filter:
+              - v3_max_token_length
+              - asciifolding
+              - lowercase
+              - default_syn_graph
+              - v3_underscore_parts
+              - stem_override
+              - snowball
+              - v3_rich_text_min_length
+          v3_rich_text_stemmed_phrase:
+            tokenizer: v3_word_tokenizer
+            filter:
+              - v3_max_token_length
+              - asciifolding
+              - v3_camel_words
+              - lowercase
+              - stem_override
+              - snowball
+              - v3_rich_text_min_length
         filter:
           # 10,922 chars is under Lucene's 32,766-byte term limit at 3 bytes per char.
           v3_max_token_length:
             type: length
             max: 10922
+          # Drop single-character tokens in rich-text labels while keeping 2-char terms like Q4/db.
+          v3_rich_text_min_length:
+            type: length
+            min: 2
           # The parts of a token around its underscores, next to the token itself
           v3_underscore_parts:
             type: pattern_capture
@@ -100,6 +174,15 @@ entity_analyzer_config:
             preserve_original: true
             split_on_case_change: true
             split_on_numerics: false
+            type_table:
+              - "_ => ALPHANUM"
+          # The same words without the whole token, for the phrase analyzers
+          v3_camel_words:
+            type: word_delimiter_graph
+            preserve_original: false
+            split_on_case_change: true
+            split_on_numerics: false
+            stem_english_possessive: false
             type_table:
               - "_ => ALPHANUM"
         tokenizer:

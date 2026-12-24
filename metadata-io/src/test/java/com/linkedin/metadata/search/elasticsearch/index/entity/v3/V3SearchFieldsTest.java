@@ -62,7 +62,8 @@ public class V3SearchFieldsTest {
     assertEquals(fields.get("glossaryTerms"), List.of("glossaryTerms"), fields.toString());
     assertFalse(fields.containsKey("owners"), fields.toString());
     assertFalse(fields.containsKey("platform"), fields.toString());
-    // Reference fields stay out of the default query and copy their names into other
+    // Reference fields stay out of the default query and copy their names into other; unlabelled
+    // fields copy into other from their aspect paths instead of the shared root
     assertTrue(
         fields
             .get(OTHER)
@@ -70,10 +71,11 @@ public class V3SearchFieldsTest {
                 List.of(
                     "platform",
                     "container",
-                    "customProperties",
+                    "_aspects.datasetProperties.customProperties",
                     "platformInstance",
                     "_aspects.applications.applications__urn_name")),
         fields.get(OTHER).toString());
+    assertFalse(fields.get(OTHER).contains("customProperties"), fields.get(OTHER).toString());
     assertFalse(fields.get(OTHER).contains("tags"), fields.toString());
     // A field that feeds a named shared field does not also land in other
     assertTrue(
@@ -152,14 +154,20 @@ public class V3SearchFieldsTest {
 
     Map<String, List<String>> documentFields =
         V3SearchFields.fullTextFields(List.of(REGISTRY.getEntitySpec("document")));
-    assertTrue(documentFields.containsKey("text"), documentFields.toString());
+    // Both sources of the label are rich text: searched through it, never fetched with a hit
+    assertEquals(documentFields.get("text"), List.of(), documentFields.toString());
     assertEquals(
         documentFields.get(DESCRIPTION), List.of("description"), documentFields.toString());
     assertFalse(documentFields.get(OTHER).contains("text"), documentFields.toString());
-    List<String> freeText = List.of("semanticText", "customProperties");
+    assertFalse(
+        documentFields.get(OTHER).contains("_aspects.semanticText.semanticText"),
+        documentFields.toString());
+    List<String> freeText = List.of("_aspects.documentInfo.customProperties");
     assertTrue(documentFields.get(OTHER).containsAll(freeText), documentFields.toString());
     List<String> documentSources = V3SearchFields.matchedFieldSources(documentFields);
     assertTrue(documentSources.contains("_aspects.documentInfo.title"), documentSources.toString());
+    assertFalse(
+        documentSources.contains("_aspects.semanticText.semanticText"), documentSources.toString());
     assertFalse(documentSources.contains("title"), documentSources.toString());
     assertFalse(documentSources.contains("name"), documentSources.toString());
     assertTrue(documentSources.stream().noneMatch(freeText::contains), documentSources.toString());
@@ -246,10 +254,13 @@ public class V3SearchFieldsTest {
     SearchableFieldSpec labeled = fieldSpec(FieldType.TEXT, "name", false);
     SearchableFieldSpec unlabeled = fieldSpec(FieldType.TEXT, null, false);
 
-    // Two sources of one root field: the root copies into the label only
+    // A labeled source routes only to its label, never to other unless copyToOther is set
+    assertEquals(V3SearchFields.destinations(labeled, Set.of()), Set.of(ENTITY_NAME));
+    assertEquals(V3SearchFields.destinations(unlabeled, Set.of()), Set.of(OTHER));
+    // Two sources sharing a root name route independently from their own aspect copies
     assertEquals(
-        V3SearchFields.destinations(List.of(labeled, unlabeled), Set.of()), Set.of(ENTITY_NAME));
-    assertEquals(V3SearchFields.destinations(List.of(unlabeled), Set.of()), Set.of(OTHER));
+        V3SearchFields.destinations(List.of(labeled, unlabeled), Set.of()),
+        Set.of(ENTITY_NAME, OTHER));
     assertEquals(
         V3SearchFields.destinations(List.of(fieldSpec(FieldType.TEXT, null, true)), Set.of()),
         Set.of(OTHER));
@@ -429,6 +440,55 @@ public class V3SearchFieldsTest {
       assertFalse(field.isDocValues(), label);
       assertEquals(
           resolver.analyzedPaths(label), List.of(label + ".text", label + ".stemmed"), label);
+    }
+  }
+
+  /** The labels and their analyzers come from the PDL field type of their sources. */
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testRichTextLabelsUseTheAnalyzersThatKeepShortWords() {
+    Set<String> richText = V3SearchFieldModel.forSearchableEntities(REGISTRY).richTextLabels();
+    assertEquals(richText, Set.of("text", "queryText"));
+
+    Map<String, Object> labels =
+        (Map<String, Object>)
+            MultiEntityMappingsUtils.buildSearchSection(
+                    V3SearchFields.searchableEntitySpecs(REGISTRY), Map.of(), Map.of())
+                .get("properties");
+    for (String label : List.of("text", "queryText", ENTITY_NAME, DESCRIPTION, OTHER)) {
+      Map<String, Object> subfields =
+          (Map<String, Object>) ((Map<String, Object>) labels.get(label)).get("fields");
+      if (richText.contains(label)) {
+        assertEquals(
+            subfields.get("text"),
+            Map.of(
+                "type",
+                "text",
+                "analyzer",
+                "v3_rich_text",
+                "search_analyzer",
+                "v3_rich_text_search",
+                "search_quote_analyzer",
+                "v3_rich_text_phrase"),
+            label);
+        assertEquals(
+            subfields.get("stemmed"),
+            Map.of(
+                "type",
+                "text",
+                "analyzer",
+                "v3_rich_text_stemmed",
+                "search_analyzer",
+                "v3_rich_text_stemmed_search",
+                "search_quote_analyzer",
+                "v3_rich_text_stemmed_phrase"),
+            label);
+      } else {
+        assertEquals(
+            subfields.get("text"),
+            Map.of("type", "text", "analyzer", "v3_text", "search_analyzer", "v3_text_search"),
+            label);
+      }
     }
   }
 }

@@ -23,6 +23,37 @@ the one you are on and the one you are moving to, not just the target.
 - **Post-commit side effects:** when the async write of a side effect (an aspect that another write causes) cannot be produced, the call still succeeds, because the write that caused it is already committed. Before, the call failed and the remaining side effects were skipped. The failure is logged at ERROR with the urn and aspect of every side effect in the failed batch, and counted per side effect in the `post_commit_side_effect_produce_failed` metric. A failed side-effect delete is counted in `post_commit_side_effect_delete_failed`.
 - **Action:** to remove a deleted form from the assets that kept it, run `datahub delete references --urn <form-urn>` once they accept the change. It finds those assets by search, so it works after the form itself is gone, including after a delete from the UI. Side effects that were not produced are not replayed: the ERROR log names each urn and aspect to check.
 
+### Search V3: short words in long text are searchable
+
+**Affected:** deployments using Search V3. Search V2 mappings, filters, and default search fields are unchanged.
+
+**Now:**
+
+- **Short words in long text are searchable:** shared labels fed by `RICH_TEXT` fields (`text`: document bodies, documentation, incident notes and notebook text; `queryText`: chart, view and notebook queries) now keep words of at least 2 characters (including stop words such as `IT`) instead of dropping words shorter than `ELASTICSEARCH_MIN_SEARCH_FILTER_LENGTH`, so `Q4` and `IT` find a document body that contains them while single-character tokens are still dropped. A `match_phrase` or `query_string` phrase on these labels ignores synonyms, so `db.sales.orders_daily` does not match `database.sales.orders_daily` (`simple_query_string` still uses the search analyzer). Names, descriptions and `other` still drop short words and stop words. An index keeps its previous behavior until it is reindexed.
+
+**Custom models:** A `v3.searchLabel` can no longer mix `RICH_TEXT` with other field types: a custom field on `text` or `queryText` must be `RICH_TEXT`, or model validation fails at startup.
+
+**Action:** Search V3 indices must be reindexed.
+
+### Search V3: reconciled `@Searchable` annotations and field mappings
+
+**Affected:** deployments using Search V3, and any custom entity models that reuse the field names listed below. Search V2 mappings, filters, and default search fields are unchanged.
+
+**Now:**
+
+- **Aspect-level `copy_to`:** Search V3 copies opted-in fields into `other` from `_aspects.<aspect>.<field>` instead of the shared document root, so opting one entity's field into free text no longer exposes fields of the same name on other entities.
+- **Enums, types, states, and statuses removed from unqualified free text:** `AssertionResult.type`, `IncidentInfo.type`, `DataHubConnectionDetails.type`, `DataHubViewInfo.type`, `PostInfo.type`, `IncidentStatus.state`, `IncidentStatus.stage`, `DataContractStatus.state`, `DataProcessInstanceRunEvent.status`, `DatasetAssertionInfo.scope`, `DatasetAssertionInfo.aggregation`, `FreshnessAssertionInfo.scheduleType`, `IncidentSource.type`, `MLModelDeploymentProperties.status`, `QueryProperties.source`, and `ERModelRelationshipProperties.source` are no longer matched by unqualified Search V3 queries. Explicit filters and fielded queries on those fields continue to work. `MLModelProperties.type` remains searchable in free text via `copyToOther`.
+- **Glossary relationships filter independently:** `isRelatedTerms`, `hasRelatedTerms`, `values`, and `relatedTerms` on `GlossaryRelatedTerms` now use their own Search V3 URN fields instead of sharing `glossaryTerms` and setting `hasGlossaryTerms`.
+- **URN and date mappings corrected:**
+  - `MetricInfo.semanticModel`, `StructuredPropertyDefinition.allowedPlatforms`, and `ERModelRelationshipProperties.destination` copy their parsed entity or platform name into `other` instead of indexing raw URNs as text.
+  - `StructuredPropertyDefinition.entityTypes`, `InviteToken.role`, `PostInfo.target`, `VersionSetProperties.latest`, `DataProcessInstanceRelationships.parentTemplate`, and `DataProcessInstanceRelationships.parentInstance` are mapped as exact URN fields (`<field>_urn`) and are no longer matched as raw URN text in free text.
+  - `IncidentInfo.startedAt` is mapped as a `date` field on Search V3 so date range filters and sorts work.
+- **Document curated text and write-time stamps:** `SemanticText.text` (`semanticText`) is now `RICH_TEXT` and feeds the `text` shared label (weight 1.0) instead of `other` (weight 0.5). It is no longer returned in matched fields, as with document bodies. Its Search V2 mapping is unchanged, but a value over 32,766 bytes is no longer cut before it is written to Search V2. `lastModifiedSettings` on `StructuredPropertySettings` and `DocumentSettings` is disabled on Search V3 (use `_system.modified.time`).
+
+**Custom models:** The following field names changed their Search V3 type: `entityTypes`, `allowedPlatforms`, `role`, `target`, `latest`, `parentTemplate`, `parentInstance`, `destination` (now URN via `v3.mappings`), and `startedAt` (now `DATETIME`). If a custom entity model declares any of these `fieldName`s with a different Search V3 type — or with `"fieldType": "URN"` alone instead of `"v3": { "mappings": [{ "type": "URN" }] }` — Search V3 mapping or `SearchFieldResolver` startup will fail until the custom model's annotation is aligned.
+
+**Action:** Search V3 indices must be reindexed (and `restore-indices` run for existing documents that need newly projected `__urn_name` fields such as `allowedPlatforms` or `destination`).
+
 ### dbt: runs that can't read part of the project now fail ([#21994](https://github.com/datahub-project/datahub/pull/21994))
 
 - **Affected:** every dbt Core and dbt Cloud recipe. The new failures fire whether or not stateful ingestion is on.

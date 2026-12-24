@@ -17,6 +17,7 @@ import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
 import com.datahub.context.OperationFingerprint;
@@ -1300,9 +1301,14 @@ public class V3SearchQueryBuilderTest {
     Set<String> other = simpleFields(configured, withFieldConfiguration("other"), DATASET);
     assertTrue(other.contains("other.text"), other.toString());
     assertFalse(other.contains("customProperties"), other.toString());
-    assertTrue(
-        structuredFields(configured, withFieldConfiguration("other"), DATASET)
-            .contains("customProperties"));
+    Set<String> structuredOther =
+        structuredFields(configured, withFieldConfiguration("other"), DATASET);
+    assertTrue(structuredOther.contains("other.text"), structuredOther.toString());
+    assertFalse(
+        structuredOther.contains("customProperties"),
+        "Unlabelled fields copy into other from their aspect copy, so unqualified /q reads other"
+            + " instead of the shared root: "
+            + structuredOther);
     assertFalse(other.contains("name.text"), other.toString());
     assertFalse(other.contains("description.text"), other.toString());
 
@@ -1614,6 +1620,42 @@ public class V3SearchQueryBuilderTest {
         names.toString());
   }
 
+  @Test
+  public void testUnqualifiedStructuredAndFreeTextQueriesSkipSharedRootForAspectCopiedFields() {
+    EntitySpec chart = OP_CONTEXT.getEntityRegistry().getEntitySpec(CHART_ENTITY_NAME);
+    EntitySpec mlModel = OP_CONTEXT.getEntityRegistry().getEntitySpec("mlModel");
+    List<EntitySpec> both = List.of(chart, mlModel);
+    V3SearchQueryBuilder queryBuilder = builder(null);
+
+    // mlModelProperties.type opts into other; chartInfo.type does not. Free text and unqualified
+    // /q read other.text/other.stemmed and must not name the shared root field "type".
+    Set<String> freeText = simpleFields(queryBuilder, OP_CONTEXT, both);
+    assertTrue(freeText.contains("other.text"), freeText.toString());
+    assertFalse(freeText.contains("type"), freeText.toString());
+
+    Set<String> unqualifiedStructured = structuredFields(queryBuilder, OP_CONTEXT, both);
+    assertTrue(unqualifiedStructured.contains("other.text"), unqualifiedStructured.toString());
+    assertFalse(unqualifiedStructured.contains("type"), unqualifiedStructured.toString());
+
+    // Non-full-text search also uses the structured query path and must not name the shared root.
+    Set<String> nonFullText =
+        find(queryBuilder.buildQuery(OP_CONTEXT, both, "BAR", false), QueryStringQueryBuilder.class)
+            .stream()
+            .flatMap(query -> query.fields().keySet().stream())
+            .collect(Collectors.toSet());
+    assertTrue(nonFullText.contains("other.text"), nonFullText.toString());
+    assertFalse(nonFullText.contains("type"), nonFullText.toString());
+
+    // An explicit fielded /q query still targets the shared root "type" so both entities match.
+    QueryBuilder fielded =
+        queryBuilder.buildQuery(OP_CONTEXT, both, STRUCTURED_QUERY_PREFIX + "type:BAR", true);
+    List<TermQueryBuilder> typeTerms =
+        find(fielded, TermQueryBuilder.class).stream()
+            .filter(term -> "type".equals(term.fieldName()) && "BAR".equals(term.value()))
+            .toList();
+    assertEquals(typeTerms.size(), 1, fielded.toString());
+  }
+
   private static <T extends QueryBuilder> List<T> find(QueryBuilder query, Class<T> type) {
     List<T> found = new ArrayList<>();
     if (type.isInstance(query)) {
@@ -1659,5 +1701,31 @@ public class V3SearchQueryBuilderTest {
     return find(query, MultiMatchQueryBuilder.class).stream()
         .flatMap(match -> match.fields().keySet().stream())
         .collect(Collectors.toSet());
+  }
+
+  /**
+   * A search can reach an index built before the rich-text analyzers existed, which rejects a query
+   * that names one. The clause leaves the analyzer to each index's mapping.
+   */
+  @Test
+  public void testRichTextClausesDoNotNameTheirAnalyzer() {
+    List<EntitySpec> document = List.of(OP_CONTEXT.getEntityRegistry().getEntitySpec("document"));
+    QueryBuilder query = builder(null).buildQuery(OP_CONTEXT, document, "Q4 plan", true);
+
+    assertFalse(query.toString().contains("v3_rich_text"), query.toString());
+    List<SimpleQueryStringBuilder> body =
+        find(query, SimpleQueryStringBuilder.class).stream()
+            .filter(
+                clause ->
+                    clause.fields().containsKey("text.text")
+                        || clause.fields().containsKey("text.stemmed"))
+            .collect(Collectors.toList());
+    assertFalse(body.isEmpty(), query.toString());
+    for (SimpleQueryStringBuilder clause : body) {
+      assertNull(clause.analyzer(), clause.toString());
+      assertTrue(
+          clause.fields().keySet().stream().allMatch(field -> field.startsWith("text.")),
+          clause.toString());
+    }
   }
 }

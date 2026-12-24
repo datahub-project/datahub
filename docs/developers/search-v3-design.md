@@ -21,7 +21,7 @@ Search V3 is a template-based query builder on shared, unified fields. The build
 
 A query, a filter, a facet, or a template names a shared field. The set is unified: that name means the same thing on every entity.
 
-The traditional PDL model stays. An `@Searchable` annotation maps a PDL field onto a shared field. The shared name, degree, Search V3 weight, and Search V3 query-by-default flag are set on the `v3` object: `v3.searchLabel`, `v3.degree`, `v3.boostScore`, and `v3.queryByDefault`. Unset degree is 0. The top-level `queryByDefault` and `boostScore` stay the Search V2 values. Search V2 ignores `v3`. See [Degrees of separation](#degrees-of-separation). `name` collects title and name. `description` collects every description: info aspects, properties, ingested, edited, and generated. Platform is its own field, separate from the name, because a URN mixes the two. The builder queries the shared field. It does not query the PDL path.
+The traditional PDL model stays. An `@Searchable` annotation maps a PDL field onto a shared field. The shared name, degree, Search V3 weight, and Search V3 query-by-default flag are set on the `v3` object: `v3.searchLabel`, `v3.degree`, `v3.boostScore`, and `v3.queryByDefault`. Unset degree is 0. The top-level `queryByDefault` and `boostScore` stay the Search V2 values. Search V2 ignores `v3`. See [Degrees of separation](#degrees-of-separation) and [Search V3 annotation best practices](../modeling/extending-the-metadata-model.md#search-v3-annotation-best-practices). `name` collects title and name. `description` collects every description: info aspects, properties, ingested, edited, and generated. Platform is its own field, separate from the name, because a URN mixes the two. The builder queries the shared field. It does not query the PDL path.
 
 The per-field V2 query surface is not this contract. A new entity maps its PDL fields onto the unified set with the same annotation. It does not add a builder of its own. Each aspect also keeps its own fields under `_aspects.<aspect>`, unanalyzed. The unified fields sit at the document root. A few root names stay reserved for embeddings and other data that is not an aspect. The mapping is in [Documents](#documents).
 
@@ -1016,7 +1016,7 @@ Every shared field follows the same rule. Each degree above 0 is indexed as a fl
 
 #### Fields under each aspect
 
-Each aspect keeps its own fields under `_aspects.<aspect>`, unanalyzed. A root name does not collide with an aspect path, and an aspect-scoped filter still addresses the original field. That separation is what adds fields. A dataset and a dashboard share `name` and `description` and otherwise contribute the fields of their own aspects. Embeddings and other non-aspect data use reserved root names.
+Each aspect keeps its own fields under `_aspects.<aspect>`, unanalyzed. A root name does not collide with an aspect path, and an aspect-scoped filter still addresses the original field. That separation is what adds fields. `copy_to` into shared search fields (`searchLabel`, `other`, or `_entityName` fallback to `name`) also lives on `_aspects.<aspect>.<field>` rather than on the shared document root, so opting one entity's field into free text never pulls in values from another entity that happens to share the same root field name. A dataset and a dashboard share `name` and `description` and otherwise contribute the fields of their own aspects. Embeddings and other non-aspect data use reserved root names.
 
 #### Logical children and usage
 

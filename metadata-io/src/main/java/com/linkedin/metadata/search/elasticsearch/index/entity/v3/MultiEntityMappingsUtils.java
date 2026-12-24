@@ -381,6 +381,7 @@ public class MultiEntityMappingsUtils {
       }
     }
 
+    Set<String> richTextLabels = V3SearchFields.richTextLabels(entitySpecs);
     Map<String, Object> searchProperties = new HashMap<>();
     for (Map.Entry<String, List<List<FieldMapping>>> entry : byLabel.entrySet()) {
       String fieldName = entry.getKey();
@@ -395,7 +396,8 @@ public class MultiEntityMappingsUtils {
               : FieldTypeMapper.composeLabelMapping(
                   FieldMapping.union(fieldName, entry.getValue()),
                   representative.get(fieldName),
-                  partialNgramConfig));
+                  partialNgramConfig,
+                  richTextLabels.contains(fieldName)));
       if (V3SearchFields.isParsedKeywordLabel(fieldName, entitySpecs)
           || V3SearchFields.labelKeepsFullUrn(fieldName, entitySpecs)) {
         searchProperties.put(
@@ -407,6 +409,11 @@ public class MultiEntityMappingsUtils {
     if (copyToDestinations.contains(V3SearchFields.OTHER) || !entitySpecs.isEmpty()) {
       searchProperties.put(
           V3SearchFields.OTHER, V3SearchFields.mapping(V3SearchFields.OTHER, true));
+    }
+    if (V3SearchFields.isFed(entitySpecs, V3SearchFields.ENTITY_NAME)) {
+      searchProperties.putIfAbsent(
+          V3SearchFields.ENTITY_NAME,
+          new HashMap<>(FieldTypeMapper.getMappingsForKeywordWithIgnoreAbove()));
     }
     for (String destination : copyToDestinations) {
       searchProperties.putIfAbsent(

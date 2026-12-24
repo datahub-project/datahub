@@ -14,9 +14,6 @@ record IncidentSource {
   * Message associated with the incident
   */
   @Searchable = {
-    "v3": {
-      "queryByDefault": true
-    },
     "addToFilters": true,
     "filterNameOverride": "Source"
   }

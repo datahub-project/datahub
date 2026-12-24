@@ -1615,7 +1615,7 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
                             List.of("name", "notSearched", "fieldPaths", "fieldDescriptions"))));
     assertEquals(
         Set.of(getDatasetSearchSource(custom, V3_READ_CONFIG, "test").fetchSource().includes()),
-        fetchedIncluding(storedSourcesOf("name"), "urn", "name", "id", "title"));
+        fetchedIncluding(storedSourcesOf("name"), "urn", "name"));
     // V2 highlight fields name subfields, which V3 reads from their root field
     OperationContext v2Subfields =
         operationContext.withSearchFlags(
@@ -1629,8 +1629,7 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
     assertEquals(
         Set.of(
             getDatasetSearchSource(v2Subfields, V3_READ_CONFIG, "test").fetchSource().includes()),
-        fetchedIncluding(
-            storedSourcesOf("name", "description"), "urn", "name", "id", "title", "description"));
+        fetchedIncluding(storedSourcesOf("name", "description"), "urn", "name", "description"));
 
     CustomSearchConfiguration highlightConfig =
         CustomSearchConfiguration.builder()
@@ -1666,9 +1665,9 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
     for (Map.Entry<String, Set<String>> expected :
         Map.of(
                 "names",
-                fetchedIncluding(storedSourcesOf("name"), "urn", "name", "id", "title"),
+                fetchedIncluding(storedSourcesOf("name"), "urn", "name"),
                 "subfields",
-                fetchedIncluding(storedSourcesOf("name"), "urn", "name", "id", "title"),
+                fetchedIncluding(storedSourcesOf("name"), "urn", "name"),
                 "off",
                 Set.of("urn"))
             .entrySet()) {
@@ -1710,7 +1709,7 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
             getDatasetSearchSource(names, V3_READ_CONFIG, highlightConfig, "the")
                 .fetchSource()
                 .includes()),
-        fetchedIncluding(storedSourcesOf("name"), "urn", "name", "id", "title"));
+        fetchedIncluding(storedSourcesOf("name"), "urn", "name"));
     assertEquals(
         Set.of(
             getDatasetSearchSource(names, V3_READ_CONFIG, highlightConfig, "--")

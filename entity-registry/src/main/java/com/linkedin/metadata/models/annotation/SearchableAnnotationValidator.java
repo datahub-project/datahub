@@ -135,6 +135,7 @@ public class SearchableAnnotationValidator {
     labelGroups.forEach(SearchableAnnotationValidator::validateNonIncreasingBoost);
     validateV3Mappings(annotatedFields);
     validateV3Destinations(annotatedFields, SearchableAnnotation::getEntityFieldName);
+    validateRichTextDestinations(annotatedFields);
   }
 
   /**
@@ -226,23 +227,28 @@ public class SearchableAnnotationValidator {
   }
 
   /**
-   * An indexed field publishes one hasValues boolean. Every source declares that top-level name, or
-   * none do, unless every source declares the same {@code v3.hasValuesFieldName}. That shared name
-   * is an additional boolean, so {@code hasParentNode} and {@code hasParentDomain} can share {@code
+   * An indexed field publishes one hasValues boolean. Every source that participates in has-values
+   * tracking ({@code v3.hasValues != false}) declares that top-level name, or none do, unless every
+   * participating source declares the same {@code v3.hasValuesFieldName}. That shared name is an
+   * additional boolean, so {@code hasParentNode} and {@code hasParentDomain} can share {@code
    * parent} while both also publish {@code hasParent}. Search V3 indexes degree 0 as the declared
    * name and degree n as {@code <name>_<n>}. V2 keeps the top-level name. A source that omits the
-   * boolean while another declares one would make a false filter miss some of the field.
+   * boolean while another declares one would make a false filter miss some of the field, unless it
+   * explicitly sets {@code v3.hasValues: false} (for example, inferred suggestions that should not
+   * mark an entity as having its own value).
    */
   private static void validateHasValuesFieldName(
       @Nonnull String label, @Nonnull List<AnnotatedField> fields) {
-    if (fields.size() <= 1) {
+    List<AnnotatedField> participating =
+        fields.stream().filter(field -> field.getAnnotation().isV3HasValues()).toList();
+    if (participating.size() <= 1) {
       return;
     }
-    AnnotatedField firstField = fields.get(0);
+    AnnotatedField firstField = participating.get(0);
     Optional<String> firstShared = sharedHasValuesName(firstField);
     Optional<String> firstName = firstField.getAnnotation().getHasValuesFieldName();
-    for (int i = 1; i < fields.size(); i++) {
-      AnnotatedField currentField = fields.get(i);
+    for (int i = 1; i < participating.size(); i++) {
+      AnnotatedField currentField = participating.get(i);
       if (!firstShared.equals(sharedHasValuesName(currentField))) {
         throwHasValuesMismatch(label, firstField, firstShared, currentField, true);
       }
@@ -358,6 +364,63 @@ public class SearchableAnnotationValidator {
       contributors.add(resolved.getV3Mappings());
     }
     FieldMapping.union(label, contributors);
+  }
+
+  /**
+   * The analyzers of a label come from its sources' field type, and {@code RICH_TEXT} has its own.
+   * One destination has one set of analyzers, so {@code RICH_TEXT} cannot share it with another
+   * type across {@code searchLabel} and {@code entityFieldName}. {@code copyToOther} is not a label
+   * and is not checked.
+   */
+  private static void validateRichTextDestinations(@Nonnull List<AnnotatedField> annotatedFields) {
+    Map<String, List<AnnotatedField>> groups = new HashMap<>();
+    for (AnnotatedField field : annotatedFields) {
+      if (!field.getAnnotation().isV3Searchable()) {
+        continue;
+      }
+      SearchableAnnotation resolved = field.getAnnotation().resolvedForV3();
+      AnnotatedField resolvedField =
+          new AnnotatedField(resolved, field.getSchemaType(), field.getContext());
+      resolved
+          .getSearchLabel()
+          .filter(name -> !name.isEmpty())
+          .ifPresent(
+              name -> groups.computeIfAbsent(name, key -> new ArrayList<>()).add(resolvedField));
+      resolved
+          .getEntityFieldName()
+          .filter(name -> !name.isEmpty())
+          .ifPresent(
+              name -> groups.computeIfAbsent(name, key -> new ArrayList<>()).add(resolvedField));
+    }
+    for (Map.Entry<String, List<AnnotatedField>> entry : groups.entrySet()) {
+      if (entry.getValue().size() > 1) {
+        validateRichTextLabel(entry.getKey(), entry.getValue());
+      }
+    }
+  }
+
+  private static void validateRichTextLabel(
+      @Nonnull String label, @Nonnull List<AnnotatedField> fields) {
+    AnnotatedField first = fields.get(0);
+    for (AnnotatedField field : fields) {
+      if (isRichText(first) != isRichText(field)) {
+        throw new ModelValidationException(
+            String.format(
+                "Failed to validate @%s annotations: searchLabel '%s' cannot mix RICH_TEXT with"
+                    + " other fieldTypes. Field at %s has fieldType %s, but field at %s has"
+                    + " fieldType %s",
+                SearchableAnnotation.ANNOTATION_NAME,
+                label,
+                first.getContext(),
+                first.getAnnotation().getFieldType(),
+                field.getContext(),
+                field.getAnnotation().getFieldType()));
+      }
+    }
+  }
+
+  private static boolean isRichText(@Nonnull AnnotatedField field) {
+    return field.getAnnotation().getFieldType() == SearchableAnnotation.FieldType.RICH_TEXT;
   }
 
   private static boolean hasDestination(

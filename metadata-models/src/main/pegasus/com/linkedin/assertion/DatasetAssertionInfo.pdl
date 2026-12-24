@@ -27,11 +27,7 @@ record DatasetAssertionInfo {
     /**
     * Scope of the Assertion. What part of the dataset does this assertion apply to?
     **/
-    @Searchable = {
-      "v3": {
-        "queryByDefault": true
-      }
-    }
+    @Searchable = {}
     scope: DatasetAssertionScope
 
     /**
@@ -64,11 +60,7 @@ record DatasetAssertionInfo {
     * Standardized assertion operator
     * This field is left blank if there is no selected aggregation or metric for a particular column.
     */
-    @Searchable = {
-      "v3": {
-        "queryByDefault": true
-      }
-    }
+    @Searchable = {}
     aggregation: optional AssertionStdAggregation
 
     /**

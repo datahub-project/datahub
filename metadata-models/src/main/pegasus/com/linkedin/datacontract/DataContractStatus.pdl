@@ -13,11 +13,7 @@ record DataContractStatus includes CustomProperties {
   /**
    * The latest state of the data contract
    */
-   @Searchable = {
-     "v3": {
-       "queryByDefault": true
-     }
-   }
+   @Searchable = {}
    state: enum DataContractState {
     /**
     * The data contract is active.

@@ -2,6 +2,8 @@ package com.linkedin.metadata.models.annotation;
 
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertThrows;
+import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.expectThrows;
 
 import com.linkedin.data.DataList;
 import com.linkedin.data.DataMap;
@@ -131,6 +133,38 @@ public class SearchableAnnotationValidatorTest {
     assertThrows(
         ModelValidationException.class,
         () -> SearchableAnnotationValidator.validateCrossAnnotationCompatibility(fields));
+  }
+
+  @Test
+  public void testSharedLabelAllowsExplicitV3HasValuesFalse() {
+    DataMap inferredV3 = new DataMap();
+    inferredV3.put("searchLabel", "description");
+    inferredV3.put("hasValues", false);
+    DataMap inferredMap = new DataMap();
+    inferredMap.put("fieldName", "inferredDescriptions");
+    inferredMap.put("fieldType", "TEXT");
+    inferredMap.put("hasValuesFieldName", "hasDescription");
+    inferredMap.put("v3", inferredV3);
+    SearchableAnnotation inferredAnnotation =
+        SearchableAnnotation.fromPegasusAnnotationObject(
+            inferredMap,
+            "inferredDescriptions",
+            DataSchema.Type.STRING,
+            "dataset.inferredMetadata.inferredDescriptions");
+
+    List<SearchableAnnotationValidator.AnnotatedField> fields = new ArrayList<>();
+    fields.add(
+        new SearchableAnnotationValidator.AnnotatedField(
+            inferredAnnotation,
+            DataSchema.Type.STRING,
+            "dataset.inferredMetadata.inferredDescriptions"));
+    fields.add(
+        new SearchableAnnotationValidator.AnnotatedField(
+            createAnnotation("TEXT", Optional.of("description"), Optional.of("hasDescription")),
+            DataSchema.Type.STRING,
+            "dataset.description"));
+
+    SearchableAnnotationValidator.validateCrossAnnotationCompatibility(fields);
   }
 
   @Test
@@ -873,5 +907,71 @@ public class SearchableAnnotationValidatorTest {
         Optional.empty(), // entityFieldName
         Optional.empty(), // eagerGlobalOrdinals
         false);
+  }
+
+  @Test
+  public void testRichTextLabelRejectsOtherFieldTypes() {
+    List<SearchableAnnotationValidator.AnnotatedField> richText =
+        List.of(labelled("RICH_TEXT", "document.text"), labelled("RICH_TEXT", "note.message"));
+    SearchableAnnotationValidator.validateCrossAnnotationCompatibility(richText);
+
+    for (String other : List.of("TEXT", "KEYWORD", "WORD_GRAM")) {
+      List<SearchableAnnotationValidator.AnnotatedField> mixed = new ArrayList<>(richText);
+      mixed.add(labelled(other, "mixed.field"));
+      ModelValidationException thrown =
+          expectThrows(
+              ModelValidationException.class,
+              () -> SearchableAnnotationValidator.validateCrossAnnotationCompatibility(mixed));
+      assertTrue(thrown.getMessage().contains("cannot mix RICH_TEXT"), thrown.getMessage());
+      assertTrue(thrown.getMessage().contains("mixed.field"), thrown.getMessage());
+    }
+  }
+
+  @Test
+  public void testRichTextCannotMixWithTextAcrossSearchLabelAndEntityFieldName() {
+    ModelValidationException error =
+        expectThrows(
+            ModelValidationException.class,
+            () ->
+                SearchableAnnotationValidator.validateCrossAnnotationCompatibility(
+                    List.of(
+                        labelled("RICH_TEXT", "aspectA.body", "searchLabel"),
+                        labelled("TEXT", "aspectB.body", "entityFieldName"))));
+    assertTrue(error.getMessage().contains("cannot mix RICH_TEXT"), error.getMessage());
+  }
+
+  /** Same root and subfields for every type, so only the field type can be rejected. */
+  private static SearchableAnnotationValidator.AnnotatedField labelled(
+      String fieldType, String context) {
+    return labelled(fieldType, context, "searchLabel");
+  }
+
+  private static SearchableAnnotationValidator.AnnotatedField labelled(
+      String fieldType, String context, String destinationKey) {
+    DataMap root = new DataMap();
+    root.put("type", "KEYWORD");
+    root.put("index", false);
+    root.put("docValues", false);
+    DataMap text = new DataMap();
+    text.put("subfield", "text");
+    text.put("type", "TEXT");
+    DataMap v3 = new DataMap();
+    v3.put("queryByDefault", true);
+    v3.put("boostScore", 1.0);
+    if ("searchLabel".equals(destinationKey)) {
+      v3.put("searchLabel", "body");
+    }
+    v3.put("mappings", new DataList(List.of(root, text)));
+    DataMap annotation = new DataMap();
+    annotation.put("fieldType", fieldType);
+    if ("entityFieldName".equals(destinationKey)) {
+      annotation.put("entityFieldName", "body");
+    }
+    annotation.put("v3", v3);
+    return new SearchableAnnotationValidator.AnnotatedField(
+        SearchableAnnotation.fromPegasusAnnotationObject(
+            annotation, "field", DataSchema.Type.STRING, context),
+        DataSchema.Type.STRING,
+        context);
   }
 }

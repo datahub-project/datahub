@@ -5,6 +5,8 @@ import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3Searc
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields.ENTITY_NAME;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields.OTHER;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields.QUALIFIED_NAME;
+import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields.RICH_TEXT_SEARCH_ANALYZER;
+import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields.RICH_TEXT_STEMMED_SEARCH_ANALYZER;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields.STEMMED;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields.STEMMED_SEARCH_ANALYZER;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields.STEMMED_SUFFIX;
@@ -1632,6 +1634,9 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
   // A stemmed match is a looser one, so it counts for less than the same word unstemmed
   private static final float STEMMED_FACTOR = 0.5f;
 
+  private static final Set<String> RICH_TEXT_SEARCH_ANALYZERS =
+      Set.of(RICH_TEXT_SEARCH_ANALYZER, RICH_TEXT_STEMMED_SEARCH_ANALYZER);
+
   // The Stage 1 field a shared field stands for, where its name differs
   private static final Map<String, String> STAGE_1_NAMES = Map.of(ENTITY_NAME, "name");
 
@@ -1746,10 +1751,17 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
     if (!resolved.isV3Searchable()) {
       return Optional.empty();
     }
-    // A field copied into other, with no label of its own, is not a default match. It stays
-    // selectable when a field configuration names other, which is where the value is searched.
-    if (!resolved.isQueryByDefault()
-        && !(resolved.isCopyToOther() && resolved.indexedFieldName().isEmpty())) {
+    // Unlabelled fields copy into other (or name via _entityName fallback) from their aspect
+    // paths instead of the shared root, and relabeled fields whose source name differs from their
+    // label also copy from their aspect paths. Unqualified /q and non-full-text searches read the
+    // shared destination fields rather than a shared root that may also hold unopted entities.
+    final Set<String> declaredLabels = new HashSet<>();
+    resolved.indexedFieldName().ifPresent(declaredLabels::add);
+    resolved.getEntityFieldName().filter(name -> !name.isEmpty()).ifPresent(declaredLabels::add);
+    if (!declaredLabels.contains(resolved.getFieldName())) {
+      return Optional.empty();
+    }
+    if (!resolved.isQueryByDefault()) {
       return Optional.empty();
     }
     return Optional.of(resolved);
@@ -1890,16 +1902,19 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
                         .isQueryByDefault(false)
                         .build())
             .collect(Collectors.toCollection(HashSet::new));
+    final Set<String> richTextLabels = cachedRichTextLabels(opContext.getEntityRegistry());
     for (String name : fullTextFields.keySet()) {
       final Set<String> subfields = analyzerSubfields.getOrDefault(name, Set.of());
+      final boolean richText = richTextLabels.contains(name);
       final float boost = weight(entitySpecs, name) * partialConfiguration.getFactor();
       final String indexed = name;
       if (subfields.contains(TEXT)) {
-        fields.add(sharedField(indexed, name, TEXT, TEXT_SEARCH_ANALYZER, boost));
+        fields.add(sharedField(indexed, name, TEXT, textSearchAnalyzer(richText), boost));
       }
       if (subfields.contains(STEMMED)) {
         fields.add(
-            sharedField(indexed, name, STEMMED, STEMMED_SEARCH_ANALYZER, boost * STEMMED_FACTOR));
+            sharedField(
+                indexed, name, STEMMED, stemmedSearchAnalyzer(richText), boost * STEMMED_FACTOR));
       }
     }
     final float factor = partialConfiguration.getFactor();
@@ -1928,6 +1943,21 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
   @Nonnull
   private Map<String, Set<String>> cachedAnalyzerSubfields(@Nonnull EntityRegistry entityRegistry) {
     return V3SearchFieldModel.forSearchableEntities(entityRegistry).analyzerSubfields();
+  }
+
+  @Nonnull
+  private Set<String> cachedRichTextLabels(@Nonnull EntityRegistry entityRegistry) {
+    return V3SearchFieldModel.forSearchableEntities(entityRegistry).richTextLabels();
+  }
+
+  @Nonnull
+  private static String textSearchAnalyzer(final boolean richText) {
+    return richText ? RICH_TEXT_SEARCH_ANALYZER : TEXT_SEARCH_ANALYZER;
+  }
+
+  @Nonnull
+  private static String stemmedSearchAnalyzer(final boolean richText) {
+    return richText ? RICH_TEXT_STEMMED_SEARCH_ANALYZER : STEMMED_SEARCH_ANALYZER;
   }
 
   @Nonnull
@@ -2058,6 +2088,9 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
    * One simple query per analyzer and identity label. This prevents a hit matching the same input
    * in name, qualifiedName, and id from accumulating each field's score. A structured property may
    * be unmapped on some indices, so it stays on its own lenient clause.
+   *
+   * <p>A rich-text clause does not name its analyzer. An index built before those analyzers existed
+   * would reject the search; without a name, each index applies its own mapping's search analyzer.
    */
   private static void addSimpleQuery(
       @Nonnull DisMaxQueryBuilder disMax,
@@ -2079,7 +2112,9 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
     }
     for (Map.Entry<SimpleQueryGroup, List<SearchFieldConfig>> group : groups.entrySet()) {
       SimpleQueryStringBuilder builder = QueryBuilders.simpleQueryStringQuery(query);
-      builder.analyzer(analyzer);
+      if (!RICH_TEXT_SEARCH_ANALYZERS.contains(analyzer)) {
+        builder.analyzer(analyzer);
+      }
       builder.defaultOperator(Operator.OR);
       if (fuzzy) {
         builder.fuzzyPrefixLength(0);
@@ -2130,13 +2165,15 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
     Set<String> subfields =
         cachedAnalyzerSubfields(opContext.getEntityRegistry()).getOrDefault(label, Set.of());
     float textBoost = weight(searchable, label) * partialConfiguration.getFactor();
+    boolean richText = cachedRichTextLabels(opContext.getEntityRegistry()).contains(label);
     List<SearchFieldConfig> fields = new ArrayList<>();
     if (subfields.contains(TEXT)) {
-      fields.add(sharedField(label, label, TEXT, TEXT_SEARCH_ANALYZER, textBoost));
+      fields.add(sharedField(label, label, TEXT, textSearchAnalyzer(richText), textBoost));
     }
     if (subfields.contains(STEMMED)) {
       fields.add(
-          sharedField(label, label, STEMMED, STEMMED_SEARCH_ANALYZER, textBoost * STEMMED_FACTOR));
+          sharedField(
+              label, label, STEMMED, stemmedSearchAnalyzer(richText), textBoost * STEMMED_FACTOR));
     }
     fields.sort(Comparator.comparing(SearchFieldConfig::fieldName));
     return SearchTemplateFields.analyzedFields(fields);

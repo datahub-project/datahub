@@ -28,6 +28,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -139,6 +140,15 @@ public final class V3SearchFields {
   public static final String TEXT_SEARCH_ANALYZER = "v3_text_search";
   public static final String STEMMED_ANALYZER = "v3_stemmed";
   public static final String STEMMED_SEARCH_ANALYZER = "v3_stemmed_search";
+
+  /** Analyzers of a {@link #richTextLabels rich-text label}. They keep short words. */
+  public static final String RICH_TEXT_ANALYZER = "v3_rich_text";
+
+  public static final String RICH_TEXT_SEARCH_ANALYZER = "v3_rich_text_search";
+  public static final String RICH_TEXT_PHRASE_ANALYZER = "v3_rich_text_phrase";
+  public static final String RICH_TEXT_STEMMED_ANALYZER = "v3_rich_text_stemmed";
+  public static final String RICH_TEXT_STEMMED_SEARCH_ANALYZER = "v3_rich_text_stemmed_search";
+  public static final String RICH_TEXT_STEMMED_PHRASE_ANALYZER = "v3_rich_text_stemmed_phrase";
 
   /** Word tokenizer of those analyzers, unless a main tokenizer is configured. */
   public static final String WORD_TOKENIZER = "v3_word_tokenizer";
@@ -887,25 +897,41 @@ public final class V3SearchFields {
   }
 
   /**
-   * The shared fields the root field of these source fields copies into. A label on any source wins
-   * over the fallback to {@code other}. {@code v3.copyToOther} adds {@code other} beside a label.
+   * The shared fields this source field copies into from its aspect copy. A label names the shared
+   * root; {@code v3.copyToOther} adds {@code other} beside a label. An unlabelled string field
+   * queried by default in V3 copies into {@code other}, or into {@code name} when it is an {@code
+   * _entityName} fallback.
+   */
+  @Nonnull
+  public static Set<String> destinations(
+      @Nonnull final SearchableFieldSpec fieldSpec,
+      @Nonnull final Set<SearchableFieldSpec> entityNameFallbacks) {
+    final SearchableAnnotation annotation = fieldSpec.getSearchableAnnotation();
+    if (!annotation.isV3Searchable()) {
+      return Set.of();
+    }
+    final Set<String> destinations = new LinkedHashSet<>(labels(fieldSpec));
+    if (destinations.isEmpty() && isQueriedByDefault(fieldSpec) && !isExactUrn(fieldSpec)) {
+      destinations.add(entityNameFallbacks.contains(fieldSpec) ? ENTITY_NAME : OTHER);
+    }
+    if (copiesToOther(fieldSpec)) {
+      destinations.add(OTHER);
+    }
+    return destinations;
+  }
+
+  /**
+   * The shared fields any of these source fields copies into. Each source routes from its own
+   * aspect copy independently, so one source's label or opt-in does not redirect another source
+   * that shares the same root name.
    */
   @Nonnull
   public static Set<String> destinations(
       @Nonnull final Collection<SearchableFieldSpec> sourceFieldSpecs,
       @Nonnull final Set<SearchableFieldSpec> entityNameFallbacks) {
     final Set<String> destinations = new LinkedHashSet<>();
-    sourceFieldSpecs.forEach(fieldSpec -> destinations.addAll(labels(fieldSpec)));
-    if (destinations.isEmpty()) {
-      sourceFieldSpecs.stream()
-          .filter(V3SearchFields::isQueriedByDefault)
-          .filter(fieldSpec -> !isExactUrn(fieldSpec))
-          .map(fieldSpec -> entityNameFallbacks.contains(fieldSpec) ? ENTITY_NAME : OTHER)
-          .forEach(destinations::add);
-    }
-    if (sourceFieldSpecs.stream().anyMatch(V3SearchFields::copiesToOther)) {
-      destinations.add(OTHER);
-    }
+    sourceFieldSpecs.forEach(
+        fieldSpec -> destinations.addAll(destinations(fieldSpec, entityNameFallbacks)));
     return destinations;
   }
 
@@ -947,37 +973,16 @@ public final class V3SearchFields {
     rootSourceFieldSpecs(entitySpecs)
         .forEach(
             (rootField, fieldSpecs) -> {
-              final boolean groupHasLabel =
-                  fieldSpecs.stream().anyMatch(spec -> !labels(spec).isEmpty());
               final boolean omitSourceRoot = omitsSourceRoot(rootField, fieldSpecs);
+              final boolean dedicatedParsed = dedicatedParsedNameRoot(rootField, entitySpecs);
               for (String destination : destinations(fieldSpecs, fallbacks)) {
-                // copy_to fills the label in the index only. The value in _source stays on the
-                // aspect when the source root is omitted, which is what matched fields read.
-                if (omitSourceRoot || dedicatedParsedNameRoot(rootField, entitySpecs)) {
-                  for (SearchableFieldSpec spec : fieldSpecs) {
-                    if (!landsIn(spec, destination, fallbacks, groupHasLabel)) {
-                      continue;
-                    }
-                    // A dedicated parsed name is not a root. The aspect keyword is what copies
-                    // into the shared field.
-                    if (dedicatedParsedNameRoot(rootField, entitySpecs)
-                        && !keepsAspectParsedName(spec, entitySpecs)) {
-                      continue;
-                    }
-                    sources
-                        .computeIfAbsent(destination, k -> new LinkedHashSet<>())
-                        .add(
-                            dedicatedParsedNameRoot(rootField, entitySpecs)
-                                ? storedParsedName(entitySpecs, spec)
-                                : storedAspectField(entitySpecs, spec));
-                  }
-                } else {
+                final List<SearchableFieldSpec> landing =
+                    fieldSpecs.stream()
+                        .filter(spec -> landsIn(spec, destination, fallbacks))
+                        .collect(Collectors.toList());
+                if (destination.equals(rootField) && !dedicatedParsed) {
                   // An array is searched through the label. Matched fields do not fetch it whole.
                   // Tags and glossary terms stay, as the short lists matched fields already show.
-                  final List<SearchableFieldSpec> landing =
-                      fieldSpecs.stream()
-                          .filter(spec -> landsIn(spec, destination, fallbacks, groupHasLabel))
-                          .collect(Collectors.toList());
                   boolean arrayOnly = landing.stream().allMatch(SearchableFieldSpec::isArray);
                   // A rich-text body has no length bound, so a hit would carry a whole document
                   // or query. It is searched through the label and never fetched.
@@ -993,13 +998,42 @@ public final class V3SearchFields {
                       || "glossaryTerms".equals(destination)) {
                     sources.computeIfAbsent(destination, k -> new LinkedHashSet<>()).add(rootField);
                   }
+                } else {
+                  // copy_to fills the destination in the index only from each source's aspect
+                  // copy (or parsed-name keyword for URNs). The value in _source stays on the
+                  // aspect, which is what matched fields read.
+                  for (SearchableFieldSpec spec : landing) {
+                    if (dedicatedParsed) {
+                      if (keepsAspectParsedName(spec, entitySpecs)) {
+                        sources
+                            .computeIfAbsent(destination, k -> new LinkedHashSet<>())
+                            .add(storedParsedName(entitySpecs, spec));
+                      }
+                      continue;
+                    }
+                    if (isExactUrn(spec)) {
+                      sources
+                          .computeIfAbsent(destination, k -> new LinkedHashSet<>())
+                          .add(omitSourceRoot ? storedAspectField(entitySpecs, spec) : rootField);
+                      continue;
+                    }
+                    if (spec.getSearchableAnnotation().resolvedForV3().getFieldType()
+                        == FieldType.RICH_TEXT) {
+                      continue;
+                    }
+                    if (spec.isArray()
+                        && !omitSourceRoot
+                        && !"tags".equals(destination)
+                        && !"glossaryTerms".equals(destination)) {
+                      continue;
+                    }
+                    sources
+                        .computeIfAbsent(destination, k -> new LinkedHashSet<>())
+                        .add(storedAspectField(entitySpecs, spec));
+                  }
                 }
-                if (fieldSpecs.stream()
-                    .anyMatch(
-                        spec ->
-                            landsIn(spec, destination, fallbacks, groupHasLabel)
-                                && declaresText(spec)
-                                && isQueriedByDefault(spec))) {
+                if (landing.stream()
+                    .anyMatch(spec -> declaresText(spec) && isQueriedByDefault(spec))) {
                   queried.add(destination);
                 }
               }
@@ -1266,14 +1300,16 @@ public final class V3SearchFields {
     rootSourceFieldSpecs(entitySpecs)
         .forEach(
             (rootField, fieldSpecs) -> {
-              final Set<String> declared = labelSubfields(fieldSpecs);
-              if (declared.isEmpty()) {
-                return;
-              }
-              for (String destination : destinations(fieldSpecs, fallbacks)) {
-                subfields
-                    .computeIfAbsent(destination, key -> new LinkedHashSet<>())
-                    .addAll(declared);
+              for (SearchableFieldSpec fieldSpec : fieldSpecs) {
+                final Set<String> declared = labelSubfields(List.of(fieldSpec));
+                if (declared.isEmpty()) {
+                  continue;
+                }
+                for (String destination : destinations(fieldSpec, fallbacks)) {
+                  subfields
+                      .computeIfAbsent(destination, key -> new LinkedHashSet<>())
+                      .addAll(declared);
+                }
               }
             });
     subfields.put(OTHER, Set.of(TEXT, STEMMED));
@@ -1284,6 +1320,29 @@ public final class V3SearchFields {
       subfields.put(path, Set.of(TEXT, STEMMED));
     }
     return subfields;
+  }
+
+  /**
+   * Labels fed only by {@code RICH_TEXT} sources. Their analyzed subfields keep short words.
+   * Validation rejects a label that mixes {@code RICH_TEXT} with other types, so every subset of
+   * the registry's entities gives a label the same answer. {@code other} is not a label and keeps
+   * the default analyzers.
+   */
+  @Nonnull
+  public static Set<String> richTextLabels(@Nonnull final Collection<EntitySpec> entitySpecs) {
+    final Set<String> richText = new LinkedHashSet<>();
+    final Set<String> mixed = new HashSet<>();
+    entitySpecs.stream()
+        .flatMap(V3SearchFields::sourceFieldSpecs)
+        .forEach(
+            fieldSpec ->
+                (fieldSpec.getSearchableAnnotation().getFieldType() == FieldType.RICH_TEXT
+                        ? richText
+                        : mixed)
+                    .addAll(labels(fieldSpec)));
+    richText.removeAll(mixed);
+    richText.remove(OTHER);
+    return richText;
   }
 
   private static boolean declaresText(@Nonnull final Collection<SearchableFieldSpec> fieldSpecs) {
@@ -1298,26 +1357,12 @@ public final class V3SearchFields {
     return declaresText(List.of(fieldSpec));
   }
 
-  /**
-   * Whether this source copies into {@code destination}. A label on any source of the root field
-   * wins over the fallback to {@code other}, matching {@link #destinations}.
-   */
+  /** Whether this source copies into {@code destination} from its own aspect copy. */
   private static boolean landsIn(
       @Nonnull final SearchableFieldSpec fieldSpec,
       @Nonnull final String destination,
-      @Nonnull final Set<SearchableFieldSpec> entityNameFallbacks,
-      final boolean groupHasLabel) {
-    if (OTHER.equals(destination) && copiesToOther(fieldSpec)) {
-      return true;
-    }
-    final Set<String> specLabels = labels(fieldSpec);
-    if (!specLabels.isEmpty()) {
-      return specLabels.contains(destination);
-    }
-    if (groupHasLabel) {
-      return false;
-    }
-    return destination.equals(entityNameFallbacks.contains(fieldSpec) ? ENTITY_NAME : OTHER);
+      @Nonnull final Set<SearchableFieldSpec> entityNameFallbacks) {
+    return destinations(fieldSpec, entityNameFallbacks).contains(destination);
   }
 
   @Nonnull

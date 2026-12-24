@@ -570,4 +570,59 @@ public class SearchFieldResolverTest {
     when(entity.getAspectSpecs()).thenReturn(List.of(aspect));
     return entity;
   }
+
+  @Test
+  public void testGlossaryRelationshipFieldsFilterOnTheirOwnFields() {
+    EntityRegistry registry = TestOperationContexts.defaultEntityRegistry();
+    SearchFieldResolver resolver =
+        new SearchFieldResolver(List.of(registry.getEntitySpec("glossaryTerm")));
+
+    // A shared label would make a filter on one relationship type match all of them.
+    for (String field : List.of("isRelatedTerms", "hasRelatedTerms", "values", "relatedTerms")) {
+      assertEquals(resolver.resolve(field, Intent.FILTER).getPath(), field);
+    }
+  }
+
+  @Test
+  public void testReconciledMasterFieldsResolveForFilterAndSort() {
+    EntityRegistry registry = TestOperationContexts.defaultEntityRegistry();
+    SearchFieldResolver resolver = new SearchFieldResolver(registry.getEntitySpecs().values());
+
+    // URN fields mapped with v3.mappings type URN filter on their exact URN sibling.
+    for (String urnField :
+        List.of(
+            "entityTypes",
+            "allowedPlatforms",
+            "role",
+            "target",
+            "latest",
+            "parentTemplate",
+            "parentInstance",
+            "destination")) {
+      assertEquals(resolver.exactPath(urnField, Intent.FILTER), urnField + "_urn", urnField);
+    }
+
+    // Incident startedAt is mapped as DATETIME on V3 so range filters and sorts work.
+    assertEquals(resolver.resolve("startedAt", Intent.FILTER).getPath(), "startedAt");
+    assertEquals(resolver.resolve("startedAt", Intent.RANGE).getPath(), "startedAt");
+    assertEquals(resolver.resolve("startedAt", Intent.SORT).getPath(), "startedAt");
+    assertEquals(
+        resolver.resolve("startedAt", Intent.FILTER).getRootType(), FieldMapping.Type.DATETIME);
+
+    // Enum/code fields removed from V3 default search still filter on their own keyword root.
+    for (String filterField :
+        List.of(
+            "type",
+            "state",
+            "status",
+            "scope",
+            "aggregation",
+            "scheduleType",
+            "stage",
+            "deploymentStatus",
+            "source")) {
+      assertEquals(
+          resolver.resolve(filterField, Intent.FILTER).getPath(), filterField, filterField);
+    }
+  }
 }
