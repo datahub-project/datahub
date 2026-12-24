@@ -407,6 +407,12 @@ public final class SearchTemplateFixtures {
         copy.put(field, unwrap(text));
       }
     }
+    if (copy.get("queryFragments") instanceof Map<?, ?> fragments) {
+      Map<String, Object> unwrapped = new LinkedHashMap<>();
+      fragments.forEach(
+          (k, v) -> unwrapped.put(String.valueOf(k), v instanceof String text ? unwrap(text) : v));
+      copy.put("queryFragments", unwrapped);
+    }
     try {
       return RecordUtils.toRecordTemplate(
           SearchTemplateProperties.class, JSON.writeValueAsString(copy));
