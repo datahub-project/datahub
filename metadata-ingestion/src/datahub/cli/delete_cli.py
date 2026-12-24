@@ -13,7 +13,6 @@ from click_default_group import DefaultGroup
 from tabulate import tabulate
 
 from datahub.cli import cli_utils
-from datahub.configuration.common import OperationalError
 from datahub.configuration.datetimes import ClickDatetime
 from datahub.emitter.aspect import ASPECT_MAP, TIMESERIES_ASPECT_MAP
 from datahub.ingestion.graph.client import DataHubGraph, get_default_graph
@@ -27,7 +26,6 @@ logger = logging.getLogger(__name__)
 
 _RUN_TABLE_COLUMNS = ["urn", "aspect name", "created at"]
 _UNKNOWN_NUM_RECORDS = -1
-_VALIDATION_REJECTED = 422
 
 # Types whose references are safe to strip on a hard delete: each reference is a list
 # entry or an optional field. For other types, reference cleanup deletes whole aspects of
@@ -720,12 +718,6 @@ def _validate_batch_size(batch_size: int) -> None:
         raise click.UsageError("Batch size cannot exceed 5,000.")
 
 
-def _is_validation_rejection(error: OperationalError) -> bool:
-    # 422 means a validator rejected some reference removals. Authorization (403),
-    # precondition (412) and server errors have their own status and still fail the delete.
-    return error.info.get("status") == _VALIDATION_REJECTED
-
-
 def _delete_one_urn(
     graph: DataHubGraph,
     urn: str,
@@ -782,23 +774,11 @@ def _delete_one_urn(
 
         # Clean up references before the hard delete: the server finds them through
         # incoming graph edges, which the hard delete's MCL removes asynchronously.
-        references_left = False
         if guess_entity_type(urn) in DELETE_WITH_REFERENCES_TYPES:
-            try:
-                referenced_entities_affected, _ = graph.delete_references_to_urn(
-                    urn=urn,
-                    dry_run=dry_run,
-                )
-            except OperationalError as e:
-                if dry_run or not _is_validation_rejection(e):
-                    raise
-                # A validator kept some references; the server removed the others.
-                # Delete the entity anyway, as the UI does, and say how to finish.
-                logger.warning(
-                    f"Some references to {urn} could not be removed: "
-                    f"{e.info.get('message') or e.message}"
-                )
-                references_left = True
+            referenced_entities_affected, _ = graph.delete_references_to_urn(
+                urn=urn,
+                dry_run=dry_run,
+            )
             if dry_run and referenced_entities_affected > 0:
                 logger.info(
                     f"[Dry-run] Would remove {referenced_entities_affected} references to {urn}"
@@ -808,11 +788,6 @@ def _delete_one_urn(
             rows_affected, ts_rows_affected = graph.hard_delete_entity(
                 urn=urn,
             )
-            if references_left:
-                logger.warning(
-                    f"Deleted {urn}, but some entities still reference it. Remove "
-                    f"those references with: datahub delete references --urn '{urn}'"
-                )
         else:
             logger.info(f"[Dry-run] Would hard-delete {urn}")
             rows_affected = _UNKNOWN_NUM_RECORDS
