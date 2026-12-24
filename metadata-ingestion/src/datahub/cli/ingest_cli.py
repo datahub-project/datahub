@@ -383,14 +383,12 @@ def deploy(
     )
 
     try:
-        response = datahub_graph.execute_graphql(
-            graphql_query, variables=variables, format_exception=False
-        )
+        response = datahub_graph.execute_graphql(graphql_query, variables=variables)
     except GraphError as graph_error:
-        try:
-            error = json.loads(str(graph_error).replace('"', '\\"').replace("'", '"'))
-            click.secho(error[0]["message"], fg="red", err=True)
-        except Exception:
+        message = cli_utils.graphql_error_message(graph_error)
+        if message is not None:
+            click.secho(message, fg="red", err=True)
+        else:
             click.secho(
                 f"Could not create ingestion source:\n{graph_error}", fg="red", err=True
             )

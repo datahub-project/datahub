@@ -417,6 +417,49 @@ class OperationalError(GraphError):
         self.info = info or {}
 
 
+@dataclasses.dataclass(frozen=True)
+class GraphQLErrorDetail:
+    """One error from the ``errors`` list of a GraphQL response."""
+
+    message: str
+    extensions: Dict[str, object] = dataclasses.field(default_factory=dict, hash=False)
+
+    @property
+    def code(self) -> Optional[int]:
+        """The error code in ``extensions.code``, such as 403 or 404.
+
+        None if the error has no code, for example when the query itself is invalid.
+        """
+        code = self.extensions.get("code")
+        if isinstance(code, int) and not isinstance(code, bool):
+            return code
+        return None
+
+
+class GraphQLQueryError(GraphError):
+    """The DataHub server answered a GraphQL request with errors.
+
+    ``errors`` lists the errors the server sent, in order. Each has a ``message``
+    and, if the server sent one, a ``code``. Entries that are not in the standard
+    GraphQL form are left out.
+
+    Other failures of the same request raise other errors:
+
+    - The server answers with an HTTP error status, such as 400, 429 or 503:
+      :class:`OperationalError`, with no ``errors``.
+    - The server cannot be reached, or the request times out: a ``requests``
+      exception.
+
+    ``GraphQLQueryError`` and ``OperationalError`` are both a ``GraphError``.
+    """
+
+    def __init__(
+        self, message: object, errors: Sequence[GraphQLErrorDetail] = ()
+    ) -> None:
+        super().__init__(message)
+        self.errors: Tuple[GraphQLErrorDetail, ...] = tuple(errors)
+
+
 class ConfigurationError(MetaError):
     """A configuration error."""
 
