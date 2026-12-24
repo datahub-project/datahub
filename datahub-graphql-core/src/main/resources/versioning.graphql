@@ -369,7 +369,64 @@ type ListCurrentVersionsResult {
   nextScrollId: String
 }
 
+"""
+Input for deleteVersionSet
+"""
+input DeleteVersionSetInput {
+  """
+  URN of the version set to delete
+  """
+  versionSet: String!
+
+  """
+  Also hard-delete the live entity (HEAD) with its columns and dependents, as any hard delete does.
+  Default false: HEAD stays, as an ordinary unversioned entity.
+  """
+  deleteHead: Boolean
+}
+
+"""
+What deleteVersionSet deleted
+"""
+type DeleteVersionSetResult {
+  """
+  URN of the deleted version set
+  """
+  versionSet: String!
+
+  """
+  URN of the live entity (HEAD), which may no longer exist
+  """
+  head: String!
+
+  """
+  URNs of the deleted snapshots. The assertion snapshots deleted with them are not listed.
+  """
+  deletedSnapshots: [String!]!
+
+  """
+  How many column copies of those snapshots were deleted
+  """
+  deletedColumnCopies: Int!
+
+  """
+  True when this call deleted HEAD; false when HEAD was kept or no longer existed
+  """
+  headDeleted: Boolean!
+}
+
 extend type Mutation {
+  """
+  Permanently delete a version set with all its snapshots, their column copies and the assertion
+  snapshots taken of them. HEAD stays, unversioned, unless deleteHead is true. Needs delete rights
+  on the version set and, while HEAD exists, on HEAD. A version set without a HEAD is refused;
+  delete it like any other entity. Works even when version snapshots are disabled. If the call fails
+  or times out part-way, or reports that the set changed, call it again. A snapshot with a
+  caller-supplied label is found through the search index or the graph, so one created moments
+  before may be missed and left behind.
+  """
+  deleteVersionSet(input: DeleteVersionSetInput!): DeleteVersionSetResult!
+
   """
   Copy a live entity into a new labelled, read-only snapshot
   """

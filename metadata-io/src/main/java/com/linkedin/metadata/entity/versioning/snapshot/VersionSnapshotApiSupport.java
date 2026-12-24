@@ -1,12 +1,15 @@
 package com.linkedin.metadata.entity.versioning.snapshot;
 
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.VERSION_SET_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 
 import com.linkedin.common.VersionProperties;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.featureflags.FeatureFlags;
 import com.linkedin.entity.Aspect;
+import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.versioning.BatchResolveItem;
 import com.linkedin.metadata.entity.versioning.BatchResolveResult;
@@ -17,7 +20,9 @@ import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRequest;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.versionset.VersionSetProperties;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.ReadPreference;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashSet;
@@ -87,6 +92,56 @@ public final class VersionSnapshotApiSupport {
             .getAspectRetriever()
             .getLatestAspectObject(opContext, liveUrn, VERSION_PROPERTIES_ASPECT_NAME);
     return aspect == null ? null : new VersionProperties(aspect.data()).getVersionSet();
+  }
+
+  /**
+   * What the delete of a version set is authorized on.
+   *
+   * @param versionSet the set
+   * @param head its HEAD, or null when it has none that exists; pass it on to {@link
+   *     EntityVersioningService#deleteVersionSet}, which touches no other HEAD
+   */
+  public record SetDeleteTargets(@Nonnull Urn versionSet, @Nullable Urn head) {
+    @Nonnull
+    public Set<Urn> urns() {
+      return head == null ? Set.of(versionSet) : Set.of(versionSet, head);
+    }
+  }
+
+  /**
+   * What a caller must be allowed to DELETE to delete a version set: the set and its recorded HEAD,
+   * whether or not HEAD is deleted with it, since the delete also takes away HEAD's history. A HEAD
+   * that was hard-deleted has nothing left to authorize on, so then it is the set alone. A failed
+   * lookup is thrown, never taken for a missing HEAD.
+   *
+   * @throws IllegalArgumentException when the URN isn't a version set
+   */
+  @Nonnull
+  public static SetDeleteTargets targetsToAuthorizeForSetDelete(
+      @Nonnull OperationContext opContext, @Nonnull final Urn versionSetUrn) {
+    if (!VERSION_SET_ENTITY_NAME.equals(versionSetUrn.getEntityType())) {
+      throw new IllegalArgumentException(versionSetUrn + " is not a version set");
+    }
+    // A lagging replica could miss a new set's HEAD and skip its check.
+    final OperationContext primary = opContext.withReadPreference(ReadPreference.PRIMARY);
+    final AspectRetriever retriever = opContext.getAspectRetriever();
+    final Aspect aspect =
+        retriever.getLatestAspectObject(primary, versionSetUrn, VERSION_SET_PROPERTIES_ASPECT_NAME);
+    final Urn headUrn = aspect == null ? null : new VersionSetProperties(aspect.data()).getHead();
+    final boolean headIsGone = headUrn != null && isGone(primary, retriever, headUrn);
+    return new SetDeleteTargets(versionSetUrn, headIsGone ? null : headUrn);
+  }
+
+  /** True only when the lookup answered that {@code urn} has no rows; soft-deleted still counts. */
+  private static boolean isGone(
+      @Nonnull OperationContext primary,
+      @Nonnull final AspectRetriever retriever,
+      @Nonnull final Urn urn) {
+    // An entity type this build doesn't know is always reported as missing.
+    final boolean isKnownType =
+        primary.getEntityRegistry().findEntitySpec(urn.getEntityType()).isPresent();
+    return isKnownType
+        && Boolean.FALSE.equals(retriever.entityExists(primary, Set.of(urn)).get(urn));
   }
 
   /**

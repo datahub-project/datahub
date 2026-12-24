@@ -1059,6 +1059,10 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
     if (arg.equals("entitytype")) {
       return "dataset";
     }
+    // Named without "urn", but takes one.
+    if (arg.equals("versionset")) {
+      return urnHint(arg);
+    }
     if (arg.contains("email")) {
       return "sweep@example.com";
     }

@@ -5265,6 +5265,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
               && conditions.get("runId") != null;
       processPostCommitMCLSideEffects(
           opContext, mclsForSideEffects, filterSideEffects ? conditions.get("runId") : null);
+      if (entityWideHardDelete && result.getChangeType() == ChangeType.DELETE) {
+        VersionSnapshotMarkers.forget(entityUrn);
+      }
       if (result.getChangeType() == ChangeType.DELETE) {
         // Key-aspect / hard delete → entity-wide invalidation (aspectName null in batch).
         // Intentionally not gated on UI source / sync-index header (unlike ingest/MCL paths):

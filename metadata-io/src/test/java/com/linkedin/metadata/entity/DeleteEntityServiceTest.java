@@ -21,15 +21,20 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.container.Container;
 import com.linkedin.entity.EntityResponse;
+import com.linkedin.entity.EnvelopedAspect;
+import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.file.BucketStorageLocation;
 import com.linkedin.file.DataHubFileInfo;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.EntityAspect;
+import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntities;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntitiesScrollResult;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntity;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.config.EntityServiceConfiguration;
 import com.linkedin.metadata.config.PreProcessHooks;
 import com.linkedin.metadata.entity.ebean.EbeanAspectDao;
@@ -263,6 +268,91 @@ public class DeleteEntityServiceTest {
         _deleteEntityService.deleteReferencesTo(opContext, container, false);
     assertEquals(1, (int) response.getTotal());
     assertFalse(response.getRelatedAspects().isEmpty());
+  }
+
+  /** Snapshots are immutable and keep dangling references: cleanup must not rewrite them. */
+  @Test
+  public void testGraphReferenceCleanupSkipsSnapshotReferrers() throws Exception {
+    final EntityService<?> entityService = Mockito.mock(EntityService.class);
+    final DeleteEntityService service =
+        DeleteEntityService.builder()
+            .entityService(entityService)
+            .graphService(_graphService)
+            .searchService(_mockSearchService)
+            .build();
+    final Urn container = UrnUtils.getUrn("urn:li:container:d1006cf3-3ff9-48e3-85cd-26eb23775ab2");
+    final Urn snapshot = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:snowflake,t~1,DEV)");
+    // Named like a snapshot, but not marked as one.
+    final Urn lookalike = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:snowflake,t~2,DEV)");
+    final AspectRetriever aspectRetriever = Mockito.mock(AspectRetriever.class);
+    Mockito.when(aspectRetriever.getEntityRegistry()).thenReturn(opContext.getEntityRegistry());
+    final OperationContext withStoredKeys = Mockito.spy(opContext);
+    Mockito.doReturn(withStoredKeys).when(withStoredKeys).withReadPreference(any());
+    Mockito.doReturn(aspectRetriever).when(withStoredKeys).getAspectRetriever();
+    for (Urn referrer : List.of(snapshot, lookalike)) {
+      final SystemMetadata keyMetadata = new SystemMetadata();
+      if (referrer.equals(snapshot)) {
+        VersionSnapshotMarker.mark(keyMetadata, snapshot);
+      }
+      final SystemAspect key = Mockito.mock(SystemAspect.class);
+      Mockito.when(key.getSystemMetadata()).thenReturn(keyMetadata);
+      Mockito.when(
+              aspectRetriever.getLatestSystemAspect(
+                  any(), eq(referrer), eq(Constants.DATASET_KEY_ASPECT_NAME)))
+          .thenReturn(key);
+      Mockito.when(
+              entityService.getEntityV2(
+                  any(OperationContext.class),
+                  eq(Constants.DATASET_ENTITY_NAME),
+                  eq(referrer),
+                  any()))
+          .thenReturn(
+              new EntityResponse()
+                  .setUrn(referrer)
+                  .setAspects(
+                      new EnvelopedAspectMap(
+                          Map.of(
+                              Constants.CONTAINER_ASPECT_NAME,
+                              new EnvelopedAspect()
+                                  .setName(Constants.CONTAINER_ASPECT_NAME)
+                                  .setValue(
+                                      new com.linkedin.entity.Aspect(
+                                          new Container().setContainer(container).data()))))));
+    }
+    Mockito.when(
+            _graphService.scrollRelatedEntities(
+                any(OperationContext.class),
+                nullable(Set.class),
+                eq(newFilter("urn", container.toString())),
+                nullable(Set.class),
+                eq(EMPTY_FILTER),
+                eq(ImmutableSet.of()),
+                eq(newRelationshipFilter(EMPTY_FILTER, RelationshipDirection.INCOMING)),
+                eq(Edge.EDGE_SORT_CRITERION),
+                nullable(String.class),
+                eq("5m"),
+                eq(1000),
+                nullable(Long.class),
+                nullable(Long.class)))
+        .thenReturn(
+            scrollGraphResult(
+                2,
+                null,
+                ImmutableList.of(
+                    incomingRelation("IsPartOf", snapshot.toString(), container.toString()),
+                    incomingRelation("IsPartOf", lookalike.toString(), container.toString()))));
+
+    service.deleteReferencesTo(withStoredKeys, container, false);
+
+    Mockito.verify(entityService)
+        .deleteAspect(
+            any(),
+            eq(lookalike.toString()),
+            eq(Constants.CONTAINER_ASPECT_NAME),
+            any(),
+            anyBoolean());
+    Mockito.verify(entityService, Mockito.never())
+        .deleteAspect(any(), eq(snapshot.toString()), anyString(), any(), anyBoolean());
   }
 
   /** This test checks whether updating search references works properly (for forms only for now) */

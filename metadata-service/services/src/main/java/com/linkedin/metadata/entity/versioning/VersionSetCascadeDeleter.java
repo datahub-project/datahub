@@ -3,21 +3,30 @@ package com.linkedin.metadata.entity.versioning;
 import com.linkedin.common.urn.Urn;
 import io.datahubproject.metadata.context.OperationContext;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 
 /**
- * Deletes a version set together with its snapshots and their column copies. Implemented in
- * metadata-io; {@code EntityVersioningService.deleteVersionSet} authorizes the caller and delegates
- * here, so a direct delete of a versionSet entity and the service call share one implementation.
+ * Deletes a version set together with its snapshots, their column copies and the assertion
+ * snapshots taken of them. Implemented in metadata-io; {@code
+ * EntityVersioningService.deleteVersionSet} delegates here.
  *
- * <p>Contract: members (snapshots, with their column copies) are removed before the set; then
- * HEAD's {@code versionProperties} is stripped so HEAD becomes an ordinary entity again, unless
- * {@code deleteHead}, in which case HEAD is deleted last. Safe to re-run after a crash part-way (a
- * second call finishes the job). Runs as the system actor with the caller's audit identity.
- * Authorization is the caller's job.
+ * <p>Contract: the snapshots are removed first; then HEAD's {@code versionProperties} is stripped,
+ * so HEAD becomes an ordinary entity again, and with {@code deleteHead} HEAD is hard-deleted like
+ * any other entity; the set goes last, and only if no snapshot was added to it meanwhile. Safe to
+ * re-run after a crash part-way (a second call finishes the job). Deletes run as the caller, so the
+ * change log names them, except those of assertion snapshots, which run as the system.
+ * Authorization is the caller's job; {@code authorizedHead} is the HEAD it was checked on, null
+ * when the set's HEAD no longer existed, and no other HEAD is touched. Throws {@link
+ * VersionSnapshotException} NOT_FOUND when the set does not exist, NOT_SNAPSHOT_SET when it has no
+ * HEAD, and HEAD_MODIFIED (retryable) when the set's HEAD is not the authorized one or snapshots
+ * keep being added.
  */
 public interface VersionSetCascadeDeleter {
 
   @Nonnull
   VersionSetDeleteResult delete(
-      @Nonnull OperationContext opContext, @Nonnull Urn versionSetUrn, boolean deleteHead);
+      @Nonnull OperationContext opContext,
+      @Nonnull Urn versionSetUrn,
+      boolean deleteHead,
+      @Nullable Urn authorizedHead);
 }

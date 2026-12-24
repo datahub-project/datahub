@@ -65,12 +65,14 @@ import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.PatchOperationType;
 import com.linkedin.metadata.aspect.patch.builder.GlobalTagsPatchBuilder;
 import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs;
 import com.linkedin.metadata.entity.validation.ValidationApiUtils;
 import com.linkedin.metadata.entity.validation.ValidationException;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.graph.cache.EntityGraphCache;
 import com.linkedin.metadata.key.CorpUserKey;
@@ -4037,6 +4039,30 @@ public abstract class EntityServiceTest<T_AD extends AspectDao, T_RS extends Ret
 
     assertEquals(
         _entityServiceImpl.exists(opContext, List.of(datasetUrn, column), true), Set.of(column));
+  }
+
+  @Test
+  public void testHardDeleteOfADatasetSnapshotRemovesItsColumnCopiesAndForgetsItsMarker() {
+    Urn snapshotUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,schemaFieldSnapshot~1,PROD)");
+    Urn columnCopy = SchemaFieldUtils.generateSchemaFieldUrn(snapshotUrn, "col_a");
+    ingestSnapshotAspect(
+        snapshotUrn, SCHEMA_METADATA_ASPECT_NAME, schemaMetadataWithFields("col_a"));
+    ingestSnapshotAspect(columnCopy, STATUS_ASPECT_NAME, new Status().setRemoved(false));
+    assertTrue(VersionSnapshotMarkers.isSnapshot(opContext, snapshotUrn));
+
+    hardDeletes(_entityServiceImpl, true).deleteEntity(opContext, snapshotUrn);
+
+    assertEquals(
+        _entityServiceImpl.exists(opContext, List.of(snapshotUrn, columnCopy), true), Set.of());
+    assertFalse(VersionSnapshotMarkers.isSnapshot(opContext, snapshotUrn));
+  }
+
+  private void ingestSnapshotAspect(Urn urn, String aspectName, RecordTemplate aspect) {
+    SystemMetadata marked = AspectGenerationUtils.createSystemMetadata();
+    VersionSnapshotMarker.mark(marked, urn);
+    _entityServiceImpl.ingestAspects(
+        opContext, urn, List.of(Pair.of(aspectName, aspect)), TEST_AUDIT_STAMP, marked);
   }
 
   private static Map<String, String> upToVersion(long version) {

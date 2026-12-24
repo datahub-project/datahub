@@ -15,9 +15,9 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * The schemaField entities of a dataset. They are separate entities, so a hard delete of the
- * dataset's own rows leaves them behind: {@link HardDeleteService} deletes them first, while the
- * dataset still names them. The schemaField side effect does not do it: it is off by default and
- * ignores a hard delete of the whole dataset.
+ * dataset's own rows leaves them behind: whoever hard-deletes a dataset deletes them first ({@link
+ * HardDeleteService}, the version set delete), while the dataset still names them. The schemaField
+ * side effect does not do it: it is off by default and ignores a hard delete of the whole dataset.
  */
 @Slf4j
 public final class DatasetColumns {

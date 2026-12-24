@@ -5,6 +5,7 @@ import static com.linkedin.metadata.Constants.QUERY_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_ENTITY_NAME;
 import static com.linkedin.metadata.aspect.patch.GenericJsonPatch.PATCH_FIELD;
 import static com.linkedin.metadata.aspect.validation.ConditionalWriteValidator.HTTP_HEADER_IF_VERSION_MATCH;
+import static com.linkedin.metadata.authorization.ApiOperation.DELETE;
 import static com.linkedin.metadata.authorization.ApiOperation.READ;
 import static com.linkedin.metadata.authorization.ApiOperation.UPDATE;
 
@@ -48,6 +49,7 @@ import com.linkedin.metadata.entity.versioning.CurrentVersionsPage;
 import com.linkedin.metadata.entity.versioning.EntityVersioningService;
 import com.linkedin.metadata.entity.versioning.ResolvedVersion;
 import com.linkedin.metadata.entity.versioning.VersionPropertiesInput;
+import com.linkedin.metadata.entity.versioning.VersionSetDeleteResult;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRequest;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotResult;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotApiSupport;
@@ -517,6 +519,14 @@ public class EntityController
   public record ListCurrentVersionsResponse(
       List<ResolvedVersionResponse> results, @Nullable String nextScrollId) {}
 
+  /** What deleteVersionSet deleted; head may no longer exist. */
+  public record DeleteVersionSetResponse(
+      String versionSet,
+      String head,
+      List<String> deletedSnapshots,
+      int deletedColumnCopies,
+      boolean headDeleted) {}
+
   private static ResolvedVersionResponse toResponse(ResolvedVersion resolved) {
     return new ResolvedVersionResponse(
         resolved.liveUrn().toString(),
@@ -607,6 +617,74 @@ public class EntityController
                             pin.to().toString(),
                             pin.status().name()))
                 .collect(Collectors.toList())));
+  }
+
+  @Tag(name = "EntityVersioning")
+  @DeleteMapping(
+      value = "/versioning/versionSet/{versionSetUrn}",
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  @Operation(
+      summary = "Permanently delete a version set with all its snapshots",
+      description =
+          "Also deletes the snapshots' column copies and the assertion snapshots taken of them."
+              + " The live entity (HEAD) stays, unversioned, unless deleteHead is true, which"
+              + " hard-deletes it with its columns and dependents, as the entity delete does."
+              + " A snapshot with a caller-supplied label is found through the search index or the"
+              + " graph, so one created moments before may be missed and left behind. Needs delete rights on the version set"
+              + " and, while HEAD exists, on HEAD. Works even when version snapshots are disabled."
+              + " The work is synchronous and grows"
+              + " with the number of snapshots and columns; if the call fails or times out"
+              + " part-way, call it again.")
+  @ApiResponse(responseCode = "200", description = "What was deleted")
+  @ApiResponse(
+      responseCode = "400",
+      description = "The URN is not a version set, or the set has no HEAD")
+  @ApiResponse(responseCode = "403", description = "Missing delete rights on the set or its HEAD")
+  @ApiResponse(responseCode = "404", description = "The version set does not exist")
+  @ApiResponse(
+      responseCode = "409",
+      description =
+          "The set or its HEAD changed after the authorization check, or snapshots kept being"
+              + " added; call again")
+  public ResponseEntity<DeleteVersionSetResponse> deleteVersionSet(
+      HttpServletRequest request,
+      @PathVariable("versionSetUrn") String versionSetUrnString,
+      @RequestParam(value = "deleteHead", required = false, defaultValue = "false")
+          Boolean deleteHead)
+      throws InvalidUrnException {
+    Authentication authentication = AuthenticationContext.getAuthentication();
+    Urn versionSetUrn = validatedUrn(versionSetUrnString);
+    OperationContext opContext =
+        OperationContext.asSession(
+            systemOperationContext,
+            RequestContext.builder()
+                .buildOpenapi(
+                    authentication.getActor().toUrnStr(),
+                    request,
+                    "deleteVersionSet",
+                    ImmutableSet.of(versionSetUrn.getEntityType()))
+                .withUsageOperation(UsageOperation.ENTITY_DELETE),
+            authorizationChain,
+            authentication,
+            true);
+    VersionSnapshotApiSupport.SetDeleteTargets targets =
+        VersionSnapshotApiSupport.targetsToAuthorizeForSetDelete(opContext, versionSetUrn);
+    if (!EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(opContext, DELETE, targets.urns())) {
+      throw new UnauthorizedException(
+          String.format(
+              "%s is unauthorized to %s version set %s and its HEAD",
+              authentication.getActor().toUrnStr(), DELETE, versionSetUrnString));
+    }
+    VersionSetDeleteResult result =
+        entityVersioningService.deleteVersionSet(
+            opContext, versionSetUrn, deleteHead, targets.head());
+    return ResponseEntity.ok(
+        new DeleteVersionSetResponse(
+            result.versionSetUrn().toString(),
+            result.headUrn().toString(),
+            result.deletedSnapshots().stream().map(Urn::toString).collect(Collectors.toList()),
+            result.deletedColumnCopies(),
+            result.headDeleted()));
   }
 
   @Tag(name = "EntityVersioning")

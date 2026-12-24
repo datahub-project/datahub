@@ -9,14 +9,17 @@ import static com.linkedin.metadata.Constants.SCHEMA_FIELD_KEY_ASPECT;
 import static com.linkedin.metadata.Constants.SCHEMA_METADATA_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertNotSame;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
 import com.datahub.context.OperationFingerprint;
@@ -30,16 +33,19 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.ByteString;
 import com.linkedin.data.DataMap;
+import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.domain.Domains;
 import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.CachingAspectRetriever;
 import com.linkedin.metadata.aspect.GraphRetriever;
+import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCLItem;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.hooks.DomainsSyncMutationHook;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.DeleteItemImpl;
@@ -71,7 +77,9 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import javax.annotation.Nullable;
 import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class SchemaFieldSideEffectTest {
@@ -1656,5 +1664,94 @@ public class SchemaFieldSideEffectTest {
                         .setOwner(UrnUtils.getUrn("urn:li:corpuser:jdoe"))
                         .setType(OwnershipType.TECHNICAL_OWNER))))
         .setLastModified(AuditStampUtils.createDefaultAuditStamp());
+  }
+
+  private static final Urn SNAPSHOT_URN =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created~1,PROD)");
+
+  /** The snapshot's user_id column has a copy, stored under its v1 path; user_name has none. */
+  private static final Urn COLUMN_COPY =
+      SchemaFieldUtils.generateSchemaFieldUrn(SNAPSHOT_URN, "user_id");
+
+  private void storeSnapshotWithOneColumnCopy() {
+    SchemaMetadata schemaMetadata = getTestSchemaMetadata();
+    schemaMetadata
+        .getFields()
+        .get(0)
+        .setFieldPath("[version=2.0].[type=struct].[type=string].user_id");
+    when(mockAspectRetriever.getLatestAspectObject(
+            any(OperationFingerprint.class), eq(SNAPSHOT_URN), eq(SCHEMA_METADATA_ASPECT_NAME)))
+        .thenReturn(new Aspect(schemaMetadata.data()));
+    SystemAspect key = mock(SystemAspect.class);
+    when(key.getSystemMetadata())
+        .thenReturn(VersionSnapshotMarker.mark(new SystemMetadata(), COLUMN_COPY));
+    when(mockAspectRetriever.getLatestSystemAspects(any(OperationFingerprint.class), anyMap()))
+        .thenReturn(Map.of(COLUMN_COPY, Map.of(SCHEMA_FIELD_KEY_ASPECT, key)));
+  }
+
+  private List<MCPItem> applyToSnapshot(
+      String aspectName, @Nullable RecordTemplate previous, @Nullable RecordTemplate current) {
+    SystemMetadata marked =
+        VersionSnapshotMarker.mark(
+            SystemMetadataUtils.createDefaultSystemMetadata("run-1"), SNAPSHOT_URN);
+    marked.getProperties().put(VersionSnapshotMarker.HEAD_KEY, TEST_URN.toString());
+    MetadataChangeLog changeLog =
+        new MetadataChangeLog()
+            .setEntityUrn(SNAPSHOT_URN)
+            .setEntityType(DATASET_ENTITY_NAME)
+            .setAspectName(aspectName)
+            .setChangeType(current == null ? ChangeType.DELETE : ChangeType.UPSERT)
+            .setCreated(AuditStampUtils.createDefaultAuditStamp());
+    if (current != null) {
+      changeLog.setAspect(GenericRecordUtils.serializeAspect(current)).setSystemMetadata(marked);
+    }
+    if (previous != null) {
+      changeLog
+          .setPreviousAspectValue(GenericRecordUtils.serializeAspect(previous))
+          .setPreviousSystemMetadata(marked);
+    }
+    return new SchemaFieldSideEffect()
+        .setConfig(TEST_PLUGIN_CONFIG)
+        .postApply(
+            OperationFingerprint.EMPTY,
+            List.of(MCLItemImpl.builder().metadataChangeLog(changeLog).build(mockAspectRetriever)),
+            retrieverContext)
+        .collect(Collectors.toList());
+  }
+
+  @DataProvider
+  public static Object[][] snapshotStatusChanges() {
+    Status live = new Status().setRemoved(false);
+    Status removed = new Status().setRemoved(true);
+    return new Object[][] {
+      {live, removed, true}, {null, removed, true}, {removed, live, false}, {removed, null, false}
+    };
+  }
+
+  @Test(dataProvider = "snapshotStatusChanges")
+  public void snapshotStatusIsMirroredOntoItsColumnCopiesOnly(
+      Status previous, Status current, boolean expectedRemoved) {
+    storeSnapshotWithOneColumnCopy();
+
+    List<MCPItem> output = applyToSnapshot(STATUS_ASPECT_NAME, previous, current);
+
+    assertEquals(output.size(), 1);
+    MCPItem mirrored = output.get(0);
+    assertEquals(mirrored.getUrn(), COLUMN_COPY);
+    assertEquals(mirrored.getAspectName(), STATUS_ASPECT_NAME);
+    assertEquals(mirrored.getAspect(Status.class).isRemoved(), Boolean.valueOf(expectedRemoved));
+    // The snapshot's own marker is not carried over; the write is rejected with it.
+    assertFalse(VersionSnapshotMarker.hasMarker(mirrored.getSystemMetadata()));
+    assertNull(VersionSnapshotMarker.headOf(mirrored.getSystemMetadata()));
+  }
+
+  @Test
+  public void creatingASnapshotWritesNothingToItsColumns() {
+    storeSnapshotWithOneColumnCopy();
+
+    assertEquals(
+        applyToSnapshot(STATUS_ASPECT_NAME, null, new Status().setRemoved(false)), List.of());
+    assertEquals(
+        applyToSnapshot(SCHEMA_METADATA_ASPECT_NAME, null, getTestSchemaMetadata()), List.of());
   }
 }

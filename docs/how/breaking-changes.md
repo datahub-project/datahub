@@ -68,6 +68,20 @@ dataset. To keep it for longer, raise `soft_deleted_entities_cleanup.retention_d
 `DATAHUB_HARD_DELETE_DELETE_DEPENDENTS_ENABLED=false` on `datahub-gms`. That also keeps the other
 entities that a hard delete removes because they depend on the deleted one.
 
+### A version set with version snapshots can't be hard-deleted directly ([#22457](https://github.com/datahub-project/datahub/pull/22457))
+
+**Affected:** API and CLI users who hard-delete `versionSet` entities. Version sets that never had
+a version snapshot are not affected.
+
+**Before:** hard-deleting the version set left its snapshots behind, belonging to no version set.
+
+**Now:** the delete is refused if the version set records a live entity (its HEAD). It does so from
+its first snapshot on, even after all its snapshots have been deleted.
+
+**Action:** use the `deleteVersionSet` GraphQL mutation or
+`DELETE /openapi/v3/entity/versioning/versionSet/{urn}`. It permanently deletes the version set with
+all its snapshots. The live entity stays, unless you set `deleteHead` to true.
+
 ### Search templates: named word lists, and Mustache tags no longer call Java methods ([#22183](https://github.com/datahub-project/datahub/pull/22183))
 
 Search templates can define named word lists (`lists`) that query synonyms

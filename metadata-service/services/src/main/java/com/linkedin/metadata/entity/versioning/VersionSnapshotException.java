@@ -3,7 +3,9 @@ package com.linkedin.metadata.entity.versioning;
 import javax.annotation.Nonnull;
 import lombok.Getter;
 
-/** A createVersionSnapshot / resolveVersion call that broke a versioning rule. */
+/**
+ * A createVersionSnapshot, resolveVersion or deleteVersionSet call that broke a versioning rule.
+ */
 @Getter
 public class VersionSnapshotException extends RuntimeException {
 
@@ -11,6 +13,11 @@ public class VersionSnapshotException extends RuntimeException {
     NOT_SNAPSHOTTABLE(400),
     NOT_FOUND(404),
     NOT_LIVE(400),
+    /**
+     * deleteVersionSet was asked to delete a set that records no HEAD, so it has no snapshots; it
+     * is deleted like any other entity.
+     */
+    NOT_SNAPSHOT_SET(400),
     LABEL_EXISTS(409),
     LABEL_MODE_MISMATCH(400),
     RESERVED_LABEL(400),
@@ -18,8 +25,9 @@ public class VersionSnapshotException extends RuntimeException {
     SORT_ID_NOT_ABOVE_LATEST(409),
     STALE_LATEST(409),
     /**
-     * HEAD (or a column) was modified after the caller's ifUnmodifiedSince, or HEAD's version set
-     * changed after the create was authorized.
+     * HEAD (or a column) was modified after the caller's ifUnmodifiedSince, HEAD's version set
+     * changed after the create was authorized, the set kept changing while it was being deleted, or
+     * its HEAD is not the one its delete was authorized on.
      */
     HEAD_MODIFIED(409),
     /**
