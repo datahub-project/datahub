@@ -2,6 +2,20 @@
 
 Use the **Important Capabilities** table above as the source of truth for supported features and whether additional configuration is required.
 
+#### Sensitivity labels
+
+Power BI stores a sensitivity label on datasets, reports, and dashboards. The workspace scan returns the label id (`sensitivityLabel.labelId`). When `extract_sensitivity_label.enabled` is true, ingestion resolves that id through Microsoft Graph and stores the label name and description.
+
+`output: tag` (the default) creates a DataHub tag named after the label. `output: glossary_term` creates a glossary term whose id is the label GUID, whose display name is the label name, and whose description is the label description.
+
+A dataset's label is applied to each of its tables, and to the dataset container when `extract_datasets_to_containers` is enabled. Reports and dashboards use their own labels. The app registration needs the Microsoft Graph application permission `SensitivityLabels.Read.All`, in addition to the Power BI API permission.
+
+Endorsements and a sensitivity tag are written as one set of tags, so enabling both does not drop either.
+
+Sensitivity labels need the Admin Scanner API, so `extract_sensitivity_label.enabled` cannot be combined with `metadata_api_mode: workspace_apis`; the config is rejected. Like `extract_endorsements_to_tags`, the labels are written as the entity's whole set of tags or glossary terms, which replaces tags or terms added in the DataHub UI on those entities.
+
+A label that cannot be resolved, for example because the Graph permission is missing, is skipped and reported as a warning in the ingestion report; `sensitivity_labels_resolved` and `sensitivity_labels_failed` count the distinct label ids looked up.
+
 #### User and Ownership Handling
 
 PowerBI Source supports two modes for handling user ownership:
@@ -478,7 +492,7 @@ Personal workspaces are named after their owner. Unless `workspace_type_filter` 
 
 ### Limitations
 
-- Some metadata and lineage fields are only available through admin APIs or specific tenant settings. In `workspace_apis` mode endorsements, apps, `modified_since` and per-item owners are not available, and the service principal needs the `Contributor` role rather than read-only access.
+- Some metadata and lineage fields are only available through admin APIs or specific tenant settings. In `workspace_apis` mode endorsements, sensitivity labels, apps, `modified_since` and per-item owners are not available, and the service principal needs the `Contributor` role rather than read-only access.
 - Lineage quality depends on available model metadata and supported query/source patterns.
 - Large tenants with many workspaces can require longer extraction windows.
 
