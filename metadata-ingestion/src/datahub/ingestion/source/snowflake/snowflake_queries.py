@@ -14,7 +14,12 @@ from typing import Any, Dict, Iterable, List, Optional, Set, Union
 import pydantic
 from typing_extensions import Self
 
-from datahub.configuration.common import AllowDenyPattern, ConfigModel, HiddenFromDocs
+from datahub.configuration.common import (
+    AllowDenyPattern,
+    ConfigModel,
+    ConfigurationError,
+    HiddenFromDocs,
+)
 from datahub.configuration.time_window_config import (
     BaseTimeWindowConfig,
     BucketDuration,
@@ -83,6 +88,7 @@ from datahub.sql_parsing.sqlglot_lineage import (
 from datahub.sql_parsing.sqlglot_utils import get_query_fingerprint
 from datahub.utilities.file_backed_collections import (
     ConnectionWrapper,
+    DeserializationError,
     FileBackedDict,
     FileBackedList,
 )
@@ -443,7 +449,8 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
         with self.report.users_fetch_timer:
             users = self.fetch_users()
 
-        # TODO: Add some logic to check if the cached audit log is stale or not.
+        # TODO: A cached audit log is reused without checking that it covers the
+        # configured time window or is complete. Unreadable rows are reported.
         audit_log_file = self.local_temp_path / "audit_log.sqlite"
         self.report.audit_log_path = str(audit_log_file)
         use_cached_audit_log = audit_log_file.exists()
@@ -493,13 +500,24 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
         )
 
         with self.report.audit_log_load_timer:
-            for i, query in enumerate(queries):
-                if i % 1000 == 0:
-                    logger.info(f"Added {i} query log entries to SQL aggregator")
+            try:
+                for i, query in enumerate(queries):
+                    if i % 1000 == 0:
+                        logger.info(f"Added {i} query log entries to SQL aggregator")
 
-                self.aggregator.add(query)
-                if isinstance(query, PreparsedQuery):
-                    self._link_procedure_pandas_write(query, procedure_reads)
+                    self.aggregator.add(query)
+                    if isinstance(query, PreparsedQuery):
+                        self._link_procedure_pandas_write(query, procedure_reads)
+            except DeserializationError as e:
+                # A file written in this run can't be from another DataHub version.
+                if not use_cached_audit_log:
+                    raise
+                raise ConfigurationError(
+                    f"Failed to load the cached Snowflake audit log at {audit_log_file}. "
+                    "It was probably written by a different version of DataHub, or is corrupted. "
+                    "Delete this file, or set local_temp_path to an empty directory, "
+                    "and re-run ingestion."
+                ) from e
 
         with self.report.aggregator_generate_timer:
             yield from auto_workunit(self.aggregator.gen_metadata())

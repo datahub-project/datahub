@@ -19,6 +19,7 @@ from typing import (
     Literal,
     Mapping,
     Optional,
+    Sequence,
     Set,
     Tuple,
     Union,
@@ -161,7 +162,7 @@ from datahub.metadata.schema_classes import (
     UpstreamLineageClass,
     ViewPropertiesClass,
 )
-from datahub.metadata.urns import ChartUrn, DatasetUrn
+from datahub.metadata.urns import ChartUrn, DatasetUrn, SchemaFieldUrn
 from datahub.sql_parsing.sqlglot_lineage import ColumnLineageInfo, ColumnRef
 from datahub.utilities.dedup_list import deduplicate_list
 from datahub.utilities.file_backed_collections import FileBackedDict
@@ -3332,6 +3333,13 @@ class Mapper:
             name=page.get_urn_part(),
         )
 
+    def make_chart_urn_for_visual(self, visual: powerbi_data_classes.Visual) -> str:
+        return builder.make_chart_urn(
+            platform=self.__config.platform_name,
+            platform_instance=self.__config.platform_instance,
+            name=visual.get_urn_part(),
+        )
+
     def _visual_properties(
         self, visual: powerbi_data_classes.Visual, page: powerbi_data_classes.Page
     ) -> Dict[str, str]:
@@ -3360,11 +3368,7 @@ class Mapper:
         model, so a text box never claims lineage from every table. An empty
         `ds_input` means the page's model was not emitted, and then the
         visual gets no inputs either."""
-        chart_urn = builder.make_chart_urn(
-            platform=self.__config.platform_name,
-            platform_instance=self.__config.platform_instance,
-            name=visual.get_urn_part(),
-        )
+        chart_urn = self.make_chart_urn_for_visual(visual)
         title = visual.title or Constant.VISUAL_TITLE_FALLBACK.format(
             visual_type=visual.visual_type or Constant.VISUAL,
             page=page.displayName or page.name,
@@ -3420,6 +3424,39 @@ class Mapper:
             ),
         ]
 
+    @staticmethod
+    def _page_fields_through_visuals(
+        page_fields: Sequence[InputFieldClass],
+        visual_mcps: Sequence[MetadataChangeProposalWrapper],
+    ) -> List[InputFieldClass]:
+        """The page's inputFields with every field a visual reads sourced from
+        that visual's own field, once per visual. Fields no visual reads (only
+        a page or report filter does) keep pointing at the table."""
+        chained: Dict[str, InputFieldClass] = {}
+        read_by_visuals: Set[str] = set()
+        for mcp in visual_mcps:
+            if not isinstance(mcp.aspect, InputFieldsClass) or mcp.entityUrn is None:
+                continue
+            for visual_field in mcp.aspect.fields:
+                if visual_field.schemaField is None:
+                    continue
+                read_by_visuals.add(visual_field.schemaFieldUrn)
+                visual_field_urn = builder.make_schema_field_urn(
+                    mcp.entityUrn, visual_field.schemaField.fieldPath
+                )
+                # Same-named fields of two tables are one field on the visual.
+                chained.setdefault(
+                    visual_field_urn,
+                    InputFieldClass(
+                        schemaFieldUrn=visual_field_urn,
+                        schemaField=visual_field.schemaField,
+                    ),
+                )
+        return [
+            *chained.values(),
+            *(f for f in page_fields if f.schemaFieldUrn not in read_by_visuals),
+        ]
+
     def pages_to_chart(
         self,
         pages: List[powerbi_data_classes.Page],
@@ -3468,6 +3505,55 @@ class Mapper:
             if ds_input and page.field_usage_complete and resolved.dataset_urns:
                 ds_input = list(resolved.dataset_urns)
 
+            visual_mcps: List[MetadataChangeProposalWrapper] = []
+            if self.__config.extract_report_visuals:
+                for visual in page.visuals:
+                    visual_mcps.extend(
+                        self.visual_to_chart_mcps(
+                            visual, page, report, workspace, ds_input
+                        )
+                    )
+
+            chained_fields: List[InputFieldClass] = []
+            if self.__config.emit_visual_page_report_lineage and ds_input:
+                page_fields = (
+                    resolved.mcp.aspect.fields
+                    if resolved.mcp is not None
+                    and isinstance(resolved.mcp.aspect, InputFieldsClass)
+                    else []
+                )
+                chained_fields = self._page_fields_through_visuals(
+                    page_fields, visual_mcps
+                )
+
+            page_inputs = ds_input
+            visual_edges: Optional[List[EdgeClass]] = None
+            if self.__config.emit_visual_page_report_lineage and visual_mcps:
+                visual_edges = [
+                    EdgeClass(destinationUrn=urn)
+                    for urn in self.to_urn_set(visual_mcps)
+                ]
+                # Tables no visual reads (only a page or report filter does, or
+                # the page's field usage is partial) keep their direct edge, so
+                # chaining through the visuals never drops a table. So does a
+                # table a page field still points at directly (a filter reads
+                # a column no visual reads), so table and column lineage agree.
+                visual_tables = {
+                    table_urn
+                    for mcp in visual_mcps
+                    if isinstance(mcp.aspect, ChartInfoClass)
+                    for table_urn in mcp.aspect.inputs or []
+                }
+                field_tables = {
+                    SchemaFieldUrn.from_string(field.schemaFieldUrn).parent
+                    for field in chained_fields
+                }
+                page_inputs = [
+                    urn
+                    for urn in ds_input
+                    if urn not in visual_tables or urn in field_tables
+                ]
+
             chart_info_instance = ChartInfoClass(
                 title=page.displayName or "",
                 description=page.displayName or "",
@@ -3475,7 +3561,8 @@ class Mapper:
                 chartUrl=self._page_url(report, page)
                 if self.__config.extract_report_page_urls
                 else None,
-                inputs=ds_input,
+                inputs=page_inputs,
+                inputEdges=visual_edges,
                 customProperties=custom_properties,
             )
 
@@ -3487,6 +3574,11 @@ class Mapper:
             # No field edges into a model that was not emitted: they would
             # disagree with the page's (empty) table inputs.
             input_fields_mcp = resolved.mcp if ds_input else None
+            if chained_fields:
+                input_fields_mcp = MetadataChangeProposalWrapper(
+                    entityUrn=chart_urn,
+                    aspect=InputFieldsClass(fields=chained_fields),
+                )
             if (
                 not ds_input
                 and self.__config.extract_report_field_usage
@@ -3517,15 +3609,8 @@ class Mapper:
                     report,
                     input_fields_mcp,
                 ),
+                *visual_mcps,
             ]
-
-            if self.__config.extract_report_visuals:
-                for visual in page.visuals:
-                    list_of_mcps.extend(
-                        self.visual_to_chart_mcps(
-                            visual, page, report, workspace, ds_input
-                        )
-                    )
 
             return list_of_mcps
 
@@ -3552,6 +3637,15 @@ class Mapper:
 
         dashboard_urn = self.make_dashboard_urn_for_report(report)
         chart_urn_list: List[str] = self.to_urn_set(chart_mcps)
+        if self.__config.emit_visual_page_report_lineage:
+            # Visuals reach the report through their page.
+            visual_urns = {
+                mcp.entityUrn
+                for mcp in chart_mcps
+                if isinstance(mcp.aspect, SubTypesClass)
+                and BIAssetSubTypes.POWERBI_VISUAL in mcp.aspect.typeNames
+            }
+            chart_urn_list = [urn for urn in chart_urn_list if urn not in visual_urns]
         user_urn_list: List[str] = self._get_user_urns_for_ownership(
             report.users, user_mcps
         )
@@ -4205,6 +4299,15 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
             report_filter_keys: Optional[Literal["replace", "keep"]] = None
             if self.source_config.extract_report_filters:
                 report_filter_keys = "replace" if report.filters_read else "keep"
+            # The patch only adds charts, so visuals an earlier run listed on
+            # the report would otherwise keep their direct edge to it.
+            unlisted_charts: List[str] = []
+            if self.source_config.emit_visual_page_report_lineage:
+                unlisted_charts = [
+                    self.mapper.make_chart_urn_for_visual(visual)
+                    for page in report.pages
+                    for visual in page.visuals
+                ]
             for work_unit in self.mapper.report_to_datahub_work_units(
                 report, workspace
             ):
@@ -4212,6 +4315,7 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
                     work_unit,
                     report_filter_keys=report_filter_keys,
                     clear_dataset_edges=clear_dataset_edges,
+                    unlisted_charts=unlisted_charts,
                 )
                 if wu is not None:
                     yield wu
@@ -4224,6 +4328,7 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
         *,
         report_filter_keys: Optional[Literal["replace", "keep"]] = None,
         clear_dataset_edges: bool = False,
+        unlisted_charts: Sequence[str] = (),
     ) -> Optional[MetadataWorkUnit]:
         dashboard_info_aspect: Optional[DashboardInfoClass] = (
             work_unit.get_aspect_of_type(DashboardInfoClass)
@@ -4244,6 +4349,7 @@ class PowerBiDashboardSource(StatefulIngestionSourceBase, TestableSource):
         )
         if clear_dataset_edges:
             patch.set_dataset_edges([])
+        patch.remove_charts(unlisted_charts)
         # Only reports carry filter properties; a tile dashboard never gets
         # them from this connector, so a value under one of those keys there
         # is not ours to remove. The patch only adds custom properties, so

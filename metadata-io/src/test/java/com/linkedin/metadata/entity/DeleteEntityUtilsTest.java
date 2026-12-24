@@ -2,6 +2,10 @@ package com.linkedin.metadata.entity;
 
 import com.datahub.util.RecordUtils;
 import com.google.common.collect.ImmutableList;
+import com.linkedin.common.FormAssociationArray;
+import com.linkedin.common.FormVerificationAssociation;
+import com.linkedin.common.FormVerificationAssociationArray;
+import com.linkedin.common.Forms;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.DataList;
@@ -16,6 +20,7 @@ import com.linkedin.form.FormInfo;
 import com.linkedin.form.FormPrompt;
 import com.linkedin.form.FormPromptArray;
 import com.linkedin.form.StructuredPropertyParams;
+import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterion;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
@@ -23,6 +28,7 @@ import com.linkedin.metadata.query.filter.Criterion;
 import com.linkedin.metadata.query.filter.CriterionArray;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.utils.CriterionUtils;
+import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.schema.SchemaMetadata;
 import java.util.ArrayList;
 import java.util.List;
@@ -431,6 +437,51 @@ public class DeleteEntityUtilsTest extends TestCase {
   public void testEntityNamesForStructuredPropDeletion() {
     assertEquals(
         DeleteEntityUtils.getEntityNamesForStructuredPropertyDeletion(), ImmutableList.of("form"));
+  }
+
+  @Test
+  public void testFormDeletionFilterFindsVerificationOnlyAssets() {
+    // Regression: an asset whose only link to the form is a verification was never cleaned.
+    final Urn deletedFormUrn = UrnUtils.getUrn("urn:li:form:verifiedOnly");
+
+    final boolean findsVerifications =
+        DeleteEntityUtils.getFilterForFormDeletion(deletedFormUrn).getOr().stream()
+            .anyMatch(
+                conjunct ->
+                    conjunct.getAnd().size() == 1
+                        && conjunct.getAnd().get(0).getField().equals("verifiedForms")
+                        && conjunct.getAnd().get(0).getCondition() == Condition.EQUAL
+                        && conjunct
+                            .getAnd()
+                            .get(0)
+                            .getValues()
+                            .equals(new StringArray(deletedFormUrn.toString())));
+
+    assertTrue(findsVerifications);
+  }
+
+  @Test
+  public void testRemoveFormProposalOnlyAppliesToExistingFormsAspect() {
+    // Regression: written asynchronously without If-Match: *, the forms proposal recreates an
+    // asset hard-deleted before it is applied.
+    final Urn deletedFormUrn = UrnUtils.getUrn("urn:li:form:deleted");
+    final Forms forms =
+        new Forms()
+            .setIncompleteForms(new FormAssociationArray())
+            .setCompletedForms(new FormAssociationArray())
+            .setVerifications(
+                new FormVerificationAssociationArray(
+                    new FormVerificationAssociation().setForm(deletedFormUrn)));
+
+    final MetadataChangeProposal proposal =
+        DeleteEntityUtils.removeFormFromFormsAspect(
+            forms,
+            UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,asset,PROD)"),
+            deletedFormUrn);
+
+    assertNotNull(proposal);
+    assertNotNull(proposal.getHeaders());
+    assertEquals(proposal.getHeaders().get(MCPItem.HTTP_HEADER_IF_MATCH), MCPItem.IF_MATCH_ANY);
   }
 
   @Test

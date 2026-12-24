@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -225,13 +226,15 @@ public class HardDeleteServiceTest {
     inOrder.verify(deleteEntityService).deleteGraphReferences(opContext, URN);
     inOrder.verify(entityService).deleteUrn(any(), eq(URN), eq(CAPTURED));
     verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), anyBoolean(), anyList());
+    verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), any(), anyBoolean());
     assertEquals(
         references.choice(), HardDeleteService.ReferenceCleanup.Choice.REFERENCES_THEN_ENTITY);
 
     references.run();
 
-    verify(deleteEntityService).deleteReferencesTo(opContext, URN, false, List.of());
+    verify(deleteEntityService).deleteReferencesTo(opContext, URN, List.of(), true);
     verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), anyBoolean());
+    verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), isNull(), anyBoolean());
   }
 
   @Test
@@ -243,7 +246,7 @@ public class HardDeleteServiceTest {
     inOrder.verify(deleteEntityService).countGraphReferrers(opContext, URN);
     inOrder.verify(deleteEntityService).deleteGraphReferences(opContext, URN);
     inOrder.verify(entityService).deleteUrn(any(), eq(URN));
-    inOrder.verify(deleteEntityService).deleteReferencesTo(opContext, URN, false, List.of());
+    inOrder.verify(deleteEntityService).deleteReferencesTo(opContext, URN, List.of(), true);
     verify(entityService, never()).deleteUrn(any(), eq(URN), any(DeleteCeiling.class));
   }
 
@@ -302,7 +305,7 @@ public class HardDeleteServiceTest {
     inOrder.verify(deleteEntityService).countGraphReferrers(opContext, URN);
     inOrder.verify(deleteEntityService).deleteGraphReferences(opContext, URN);
     inOrder.verify(entityService).deleteUrn(any(), eq(URN), eq(CAPTURED));
-    inOrder.verify(deleteEntityService).deleteReferencesTo(opContext, URN, false, List.of());
+    inOrder.verify(deleteEntityService).deleteReferencesTo(opContext, URN, List.of(), true);
     // The count, the graph removal with the entity delete, and the cleanup each run through it.
     assertEquals(ranBy, List.of("caller", "caller", "caller"));
   }
@@ -346,6 +349,7 @@ public class HardDeleteServiceTest {
     verifyNoDelete();
     verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), anyBoolean(), anyList());
     verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), anyBoolean());
+    verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), any(), anyBoolean());
   }
 
   /** The entity delete fails after the graph pages. Non-graph references are left in place. */
@@ -361,6 +365,7 @@ public class HardDeleteServiceTest {
     verify(deleteEntityService).deleteGraphReferences(opContext, URN);
     verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), anyBoolean(), anyList());
     verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), anyBoolean());
+    verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), any(), anyBoolean());
   }
 
   /**
@@ -417,6 +422,7 @@ public class HardDeleteServiceTest {
     verify(deleteEntityService).deleteReferencesTo(opContext, dependent, false);
     verify(entityService).deleteUrn(any(), eq(dependent), any(DeleteCeiling.class));
     verify(deleteEntityService, never()).deleteReferencesTo(any(), eq(URN), anyBoolean());
+    verify(deleteEntityService, never()).deleteReferencesTo(any(), eq(URN), any(), anyBoolean());
     verify(entityService, never()).deleteUrn(any(), eq(URN), any(DeleteCeiling.class));
     verify(entityService, never()).deleteUrn(any(), eq(URN));
   }
@@ -434,11 +440,12 @@ public class HardDeleteServiceTest {
         service(true, dispatcher).deleteReferencesThenEntity(opContext, URN, Supplier::get);
     verify(entityService).deleteUrn(any(), eq(dependent), any(DeleteCeiling.class));
     verify(deleteEntityService, never()).deleteReferencesTo(any(), eq(URN), anyBoolean());
+    verify(deleteEntityService, never()).deleteReferencesTo(any(), eq(URN), any(), anyBoolean());
     references.run();
 
     verify(deleteEntityService).findDependents(any(), eq(URN), anyInt());
     verify(deleteEntityService).deleteReferencesTo(opContext, dependent, false);
-    verify(deleteEntityService).deleteReferencesTo(opContext, URN, false);
+    verify(deleteEntityService).deleteReferencesTo(opContext, URN, null, true);
     verify(deleteEntityService, never()).deleteGraphReferences(any(), any());
     verify(deleteEntityService, never()).countGraphReferrers(any(), any());
     assertEquals(references.choice(), HardDeleteService.ReferenceCleanup.Choice.PENDING);
@@ -463,6 +470,8 @@ public class HardDeleteServiceTest {
         () -> service(true, dispatcher).deleteReferencesThenEntity(opContext, URN, Supplier::get));
 
     verify(deleteEntityService, never()).deleteReferencesTo(any(), eq(dependent), anyBoolean());
+    verify(deleteEntityService, never())
+        .deleteReferencesTo(any(), eq(dependent), any(), anyBoolean());
     verify(timeseriesAspectService, never())
         .deleteAspectValues(any(), anyString(), anyString(), any());
     verify(entityService, never()).deleteUrn(any(), eq(dependent), any(DeleteCeiling.class));
@@ -604,6 +613,7 @@ public class HardDeleteServiceTest {
     verify(deleteEntityService, never()).deleteGraphReferences(any(), any());
     verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), anyBoolean());
     verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), anyBoolean(), anyList());
+    verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), any(), anyBoolean());
   }
 
   /**
@@ -635,7 +645,7 @@ public class HardDeleteServiceTest {
 
     references.run();
 
-    verify(deleteEntityService).deleteReferencesTo(opContext, URN, false, List.of());
+    verify(deleteEntityService).deleteReferencesTo(opContext, URN, List.of(), true);
   }
 
   /** The skip is counted once the entity is deleted. */
@@ -665,6 +675,7 @@ public class HardDeleteServiceTest {
 
     assertEquals(skipped(registry), 0.0);
     verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), anyBoolean(), anyList());
+    verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), any(), anyBoolean());
   }
 
   /** A delete at the limit removes the graph references, so nothing was skipped. */
@@ -735,6 +746,7 @@ public class HardDeleteServiceTest {
     verify(deleteEntityService, never()).deleteGraphReferences(any(), any());
     verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), anyBoolean(), anyList());
     verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), anyBoolean());
+    verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), any(), anyBoolean());
   }
 
   @Test
@@ -997,6 +1009,7 @@ public class HardDeleteServiceTest {
     verify(dispatcher).dispatch(opContext, HardDeleteRequest.references(URN));
     verify(deleteEntityService, times(1)).deleteReferencesTo(opContext, URN, true);
     verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), eq(false));
+    verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), any(), anyBoolean());
     assertEquals(response.getTotal(), Integer.valueOf(7));
     assertTrue(response.isQueued());
   }
@@ -1040,6 +1053,7 @@ public class HardDeleteServiceTest {
     inOrder.verify(deleteEntityService).deleteReferencesTo(opContext, URN, true);
     inOrder.verify(dispatcher).offer(opContext, HardDeleteRequest.references(URN));
     verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), eq(false));
+    verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), any(), anyBoolean());
     assertEquals(response.getTotal(), Integer.valueOf(7));
     assertFalse(response.hasQueued());
   }
@@ -1116,6 +1130,7 @@ public class HardDeleteServiceTest {
     verify(dispatcher).dispatch(opContext, HardDeleteRequest.references(URN));
     verify(deleteEntityService, times(1)).deleteReferencesTo(opContext, URN, true);
     verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), eq(false));
+    verify(deleteEntityService, never()).deleteReferencesTo(any(), any(), any(), anyBoolean());
     assertEquals(response.getTotal(), Integer.valueOf(7));
     assertTrue(response.isQueued());
   }
