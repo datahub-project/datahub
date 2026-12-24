@@ -21,6 +21,25 @@ Document connectors built on the Python SDK (GitHub and GitLab documents, Hex, C
 
 The repository or source system now decides whether an imported document is published. To hide one, remove it at the source or exclude it from ingestion. Custom code that calls `Document.create_document` or `Document.create_external_document` and manages the document's status itself can pass `write_status=False` to keep its own stage.
 
+### Search V3: split column names (`qualifiedName_1` / `name_1`) and opt-in column search ([#22469](https://github.com/datahub-project/datahub/pull/22469))
+
+**Affected:** deployments running Search V3 that filter, facet, or search on `fieldPaths`, or have wide schemas. Search V2/V2.5 mappings, documents, queries, and graph edges are unchanged.
+
+**Before:** Search V3 indexed raw schema field paths (including v2 `[version=2.0].[type=...].[key=...]` wrappers) in `fieldPaths`, capped at `SEARCH_DOCUMENT_MAX_ARRAY_LENGTH`, and copied them into `name_1`. Columns were not in the default Search V3 query (`v3.queryByDefault` was unset), and still are not.
+
+**Now:**
+
+- On Search V3, column names are split into `qualifiedName_1` (full clean column paths such as `address.city`, with v1 paths kept as written) and `name_1` (deduplicated leaf column names such as `city` projected into `_aspects.<aspect>.fieldPaths__leaf_name`, plus `fieldLabels`). Top-level columns appear in both fields. Both `fieldPaths` and `fieldDescriptions` leave `v3.queryByDefault` unset, so default interactive search (`searchLight`) does not search columns; opt in with `searchFlags.searchTemplate = urn:li:searchTemplate:searchColumns` (which matches both `name_1` and `qualifiedName_1`).
+- `SEARCH_DOCUMENT_MAX_COLUMNS` (defaulting to `SEARCH_DOCUMENT_MAX_ARRAY_LENGTH`, `1000`) caps the number of distinct clean full paths indexed per `SchemaFieldPath` aspect (`schemaMetadata`, `apiSignature`, `inputFields`); leaf names are deduplicated separately in `_aspects.<aspect>.fieldPaths__leaf_name`.
+- `fieldPaths` resolves to `qualifiedName_1` for filters, facets, and `/q`. Filtering on `"city"` no longer matches `"address.city"` (use `name_1` for leaf matching). V3 `EQUAL`, `IEQUAL`, and `IN` filters on `fieldPaths` still accept both raw v2 paths and clean paths so saved filters keep working before and after the reindex; `CONTAIN`, `START_WITH`, `END_WITH`, and regex filters are not rewritten and need clean paths. Facets on `fieldPaths` return clean full paths only.
+- **Existing Search V3 indexes must be reindexed. This release does not do it for you.** Moving `fieldPaths` to `qualifiedName_1` and adding `_aspects.<aspect>.fieldPaths__leaf_name` is a mapping change, and leaf names only exist once a document is written again from its source aspect. Until then, existing documents keep raw paths and have no leaf names.
+
+**What to do:**
+
+- Upgrade all MAE consumers first, so an old consumer does not write documents without leaf names.
+- Rebuild existing Search V3 indexes with `ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX=true`, which rebuilds **every index with a pending mapping change**, then re-index `schemaMetadata`, `apiSignature`, and `inputFields` from the database (see [Search and Graph Reindexing](./restore-indices.md)). A mapping rebuild alone copies the old documents and cannot create leaf names.
+- Rewrite any saved `fieldPaths` substring, prefix, suffix, or regex filters that matched raw v2 path markers (`[version=2.0]`, `[type=...]`, `[key=...]`) to use clean paths, and use `name_1` if you want leaf-only filtering on nested columns.
+
 ### Hard delete: deleting a form can fail on assets that keep it ([#22465](https://github.com/datahub-project/datahub/pull/22465))
 
 - **Affected:** deployments with `RELIABLE_HARD_DELETE_ENABLED` (`featureFlags.reliableHardDelete`) on, for form deletes; deployments on pgQueue, for async writes; and every deployment, for post-commit side effects.

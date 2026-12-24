@@ -17,6 +17,8 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.TestEntitySpecBuilder;
 import com.linkedin.metadata.config.search.SearchConfiguration;
 import com.linkedin.metadata.config.search.SearchTemplateSource;
+import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.search.elasticsearch.query.request.SearchQueryBuilder;
 import com.linkedin.metadata.search.elasticsearch.query.v3.SearchV3QueryBuilder;
 import com.linkedin.search.template.SearchTemplateDialect;
 import com.linkedin.search.template.SearchTemplateProperties;
@@ -27,10 +29,12 @@ import com.linkedin.structured.StructuredPropertyDefinition;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ResolvedSearchTemplate;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ForkJoinPool;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -41,6 +45,10 @@ public class SearchTemplateBootstrapTest {
   private static final String SEARCH = "urn:li:searchTemplate:search";
   private static final String FULLTEXT = "urn:li:searchTemplate:fulltext";
   private static final String LIGHT = "urn:li:searchTemplate:light";
+  private static final String EXACT = "urn:li:searchTemplate:exact";
+  private static final String FULLTEXT_COLUMNS = "urn:li:searchTemplate:fulltext-columns";
+  private static final String EXACT_COLUMNS = "urn:li:searchTemplate:exact-columns";
+  private static final String SEARCH_COLUMNS = "urn:li:searchTemplate:searchColumns";
   private static final String SEMANTIC = "urn:li:searchTemplate:semantic";
   private static final String SIMILARITY = "urn:li:searchTemplate:similarity";
   // The description version 18 wrote, before the URN route, which the semantic revert restores
@@ -466,17 +474,244 @@ public class SearchTemplateBootstrapTest {
     assertClause(light, "multi_match", "dataPlatform", "operator", "or", 4);
   }
 
+  @Test
+  public void testExactColumnsMergesExactShouldClausesAndAddsExactColumnTerm() throws Exception {
+    SearchTemplateLoader loader = new SearchTemplateLoader(0, SearchTemplateSource.CLASSPATH);
+    EntitySpec dataset = harness.registry.getEntitySpec("dataset");
+
+    for (String query : List.of("\"loan_id\"", "\"basic information about a customer\"")) {
+      JsonNode exact = SearchTemplateFixtures.JSON.readTree(render(loader, EXACT, query, dataset));
+      JsonNode exactColumns =
+          SearchTemplateFixtures.JSON.readTree(render(loader, EXACT_COLUMNS, query, dataset));
+
+      JsonNode exactBool = exact.path("function_score").path("query").path("bool");
+      JsonNode exactColumnsBool = exactColumns.path("function_score").path("query").path("bool");
+      assertEquals(exactColumnsBool.path("minimum_should_match").asText(), "1", query);
+
+      List<JsonNode> exactShould = arrayElements(exactBool.path("should"));
+      List<JsonNode> exactColumnsShould = arrayElements(exactColumnsBool.path("should"));
+      assertEquals(exactColumnsShould.size(), exactShould.size() + 1, query);
+      for (JsonNode parentClause : exactShould) {
+        assertTrue(exactColumnsShould.contains(parentClause), query + " missing " + parentClause);
+      }
+
+      if (query.split(" ").length >= 4) {
+        assertTrue(exactColumns.toString().contains("description"), query);
+      }
+
+      List<JsonNode> exactColumnClauses = findExactColumnClauses(exactColumns);
+      assertEquals(exactColumnClauses.size(), 1, query);
+      JsonNode disMax = exactColumnClauses.get(0);
+      assertEquals(disMax.path("_name").asText(), "exactColumn", query);
+      List<JsonNode> exactTerms = arrayElements(disMax.path("queries"));
+      assertEquals(exactTerms.size(), 2, disMax.toString());
+      String expectedValue = query.substring(1, query.length() - 1);
+      JsonNode leafTerm = exactTerms.get(0).path("term").get("name_1");
+      JsonNode qualifiedTerm = exactTerms.get(1).path("term").get("qualifiedName_1");
+      assertTrue(leafTerm != null && leafTerm.isObject(), disMax.toString());
+      assertTrue(qualifiedTerm != null && qualifiedTerm.isObject(), disMax.toString());
+      for (JsonNode termField : List.of(leafTerm, qualifiedTerm)) {
+        assertEquals(termField.path("value").asText(), expectedValue, query);
+        assertEquals(termField.path("boost").asDouble(), 8.0d, query);
+        assertTrue(termField.path("case_insensitive").asBoolean(), query);
+        assertTrue(termField.path("_name").isMissingNode(), termField.toString());
+      }
+    }
+  }
+
+  @Test
+  public void testFulltextColumnsKeepsParentClausesAndAddsColumnClauses() throws Exception {
+    SearchTemplateLoader loader = new SearchTemplateLoader(0, SearchTemplateSource.CLASSPATH);
+    EntitySpec dataset = harness.registry.getEntitySpec("dataset");
+
+    JsonNode fulltext =
+        SearchTemplateFixtures.JSON.readTree(render(loader, FULLTEXT, "loan_id", dataset));
+    JsonNode fulltextColumns =
+        SearchTemplateFixtures.JSON.readTree(render(loader, FULLTEXT_COLUMNS, "loan_id", dataset));
+
+    List<JsonNode> parentQueries = disMaxQueries(fulltext);
+    List<JsonNode> childQueries = disMaxQueries(fulltextColumns);
+    assertEquals(childQueries.size(), parentQueries.size() + 2);
+    for (JsonNode parentClause : parentQueries) {
+      assertTrue(childQueries.contains(parentClause), "Missing parent clause: " + parentClause);
+    }
+
+    List<JsonNode> exactColumnClauses = findExactColumnClauses(fulltextColumns);
+    assertEquals(exactColumnClauses.size(), 1);
+    JsonNode exactDisMax = exactColumnClauses.get(0);
+    assertEquals(exactDisMax.path("_name").asText(), "exactColumn");
+    List<JsonNode> exactTerms = arrayElements(exactDisMax.path("queries"));
+    assertEquals(exactTerms.size(), 2, exactDisMax.toString());
+    JsonNode leafTerm = exactTerms.get(0).path("term").get("name_1");
+    JsonNode qualifiedTerm = exactTerms.get(1).path("term").get("qualifiedName_1");
+    assertTrue(leafTerm != null && leafTerm.isObject(), exactDisMax.toString());
+    assertTrue(qualifiedTerm != null && qualifiedTerm.isObject(), exactDisMax.toString());
+    for (JsonNode termBody : List.of(leafTerm, qualifiedTerm)) {
+      assertEquals(termBody.path("value").asText(), "loan_id");
+      assertEquals(termBody.path("boost").asDouble(), 50.0d);
+      assertTrue(termBody.path("case_insensitive").asBoolean());
+      assertTrue(termBody.path("_name").isMissingNode(), termBody.toString());
+    }
+
+    JsonNode columnSimpleQuery = findColumnSimpleQuery(fulltextColumns);
+    assertEquals(
+        columnSimpleQuery.path("default_operator").asText().toLowerCase(Locale.ROOT), "and");
+    List<String> columnFields = new ArrayList<>();
+    columnSimpleQuery.path("fields").forEach(f -> columnFields.add(f.asText()));
+    assertTrue(
+        columnFields.stream().anyMatch(f -> f.startsWith("name_1.text^")), "" + columnFields);
+    assertTrue(
+        columnFields.stream().anyMatch(f -> f.startsWith("name_1.stemmed^")), "" + columnFields);
+    assertTrue(
+        columnFields.stream().anyMatch(f -> f.startsWith("qualifiedName_1.text^")),
+        "" + columnFields);
+    assertTrue(
+        columnFields.stream().anyMatch(f -> f.startsWith("qualifiedName_1.stemmed^")),
+        "" + columnFields);
+    assertTrue(columnFields.stream().anyMatch(f -> f.startsWith("description_1.text^")));
+    assertTrue(columnFields.stream().anyMatch(f -> f.startsWith("description_1.stemmed^")));
+
+    for (String nonColumnTemplate : List.of(FULLTEXT, EXACT, LIGHT)) {
+      String query = EXACT.equals(nonColumnTemplate) ? "\"loan_id\"" : "loan_id";
+      JsonNode rendered =
+          SearchTemplateFixtures.JSON.readTree(render(loader, nonColumnTemplate, query, dataset));
+      assertTrue(
+          findExactColumnClauses(rendered).isEmpty(),
+          nonColumnTemplate + " must not contain exactColumn");
+    }
+  }
+
+  @Test
+  public void testSearchColumnsRoutingAndDefaultLightUnchanged() {
+    harness.installShippedTemplates();
+    harness.templates.getDefaults().put("fulltext", new HashMap<>(Map.of("default", SEARCH)));
+    harness
+        .templates
+        .getSurfaces()
+        .put(
+            SearchTemplateSurfaces.SEARCH_ENTITIES,
+            new HashMap<>(Map.of("fulltext", new HashMap<>(Map.of("default", ENTRY)))));
+    SearchTemplateCoordinator coordinator =
+        new SearchTemplateCoordinator(
+            harness.elastic(),
+            null,
+            harness.loader,
+            ForkJoinPool.commonPool(),
+            SearchTemplateComponentRegistry.empty(),
+            SearchTemplateGates.none());
+
+    OperationContext columnsContext =
+        harness
+            .opContext
+            .withSearchSurface(SearchTemplateSurfaces.SEARCH_ENTITIES)
+            .withSearchFlags(
+                flags ->
+                    flags.setFulltext(true).setSearchTemplate(UrnUtils.getUrn(SEARCH_COLUMNS)));
+
+    Map<String, String> expectedRoutes =
+        Map.of(
+            "loan_id",
+            FULLTEXT_COLUMNS,
+            "customer email address",
+            FULLTEXT_COLUMNS,
+            "\"loan_id\"",
+            EXACT_COLUMNS,
+            "*",
+            "urn:li:searchTemplate:list",
+            "",
+            "urn:li:searchTemplate:list",
+            "urn:li:dataset:(urn:li:dataPlatform:hive,sales.orders,PROD)",
+            "urn:li:searchTemplate:identity",
+            SearchQueryBuilder.STRUCTURED_QUERY_PREFIX + "name:loan",
+            STRUCTURED,
+            SearchQueryBuilder.STRUCTURED_QUERY_PREFIX + "\"loan\"",
+            "urn:li:searchTemplate:structuredExact");
+
+    for (Map.Entry<String, String> entry : expectedRoutes.entrySet()) {
+      OperationContext bound =
+          coordinator.bind(columnsContext, entry.getKey(), false, List.of("dataset"));
+      assertEquals(
+          bound.getSearchContext().getResolvedSearchTemplate().getUrn(),
+          entry.getValue(),
+          "Query: " + entry.getKey());
+    }
+
+    // Without the searchColumns flag, interactive SEARCH_ENTITIES still starts at light
+    OperationContext defaultInteractive =
+        coordinator.bind(
+            harness.opContext.withSearchSurface(SearchTemplateSurfaces.SEARCH_ENTITIES),
+            "loan_id",
+            false,
+            List.of("dataset"));
+    assertEquals(defaultInteractive.getSearchContext().getResolvedSearchTemplate().getUrn(), LIGHT);
+  }
+
   private String render(SearchTemplateLoader loader, String urn) {
     return render(loader, urn, "orders");
   }
 
   private String render(SearchTemplateLoader loader, String urn, String query) {
+    return render(loader, urn, query, TestEntitySpecBuilder.getSpec());
+  }
+
+  private String render(SearchTemplateLoader loader, String urn, String query, EntitySpec spec) {
     OperationContext bound =
         harness.opContext.withResolvedSearchTemplate(
             new ResolvedSearchTemplate(urn, 1L, "fulltext", null));
     return new SearchV3QueryBuilder(loader, new SearchConfiguration(), null)
-        .render(bound, List.of(TestEntitySpecBuilder.getSpec()), query, true)
+        .render(bound, List.of(spec), query, true)
         .toString();
+  }
+
+  private static List<JsonNode> arrayElements(JsonNode array) {
+    List<JsonNode> elements = new ArrayList<>();
+    if (array != null && array.isArray()) {
+      array.forEach(elements::add);
+    }
+    return elements;
+  }
+
+  private static List<JsonNode> disMaxQueries(JsonNode node) {
+    for (JsonNode disMax : node.findValues("dis_max")) {
+      if (disMax.has("queries") && disMax.get("queries").isArray()) {
+        return arrayElements(disMax.get("queries"));
+      }
+    }
+    throw new AssertionError("No dis_max queries in " + node);
+  }
+
+  private static List<JsonNode> findExactColumnClauses(JsonNode node) {
+    List<JsonNode> found = new ArrayList<>();
+    collectNamedClauses(node, "exactColumn", found);
+    return found;
+  }
+
+  private static void collectNamedClauses(JsonNode node, String name, List<JsonNode> found) {
+    if (node == null) {
+      return;
+    }
+    if (node.isObject()) {
+      if (name.equals(node.path("_name").asText())) {
+        found.add(node);
+      }
+      node.fields().forEachRemaining(entry -> collectNamedClauses(entry.getValue(), name, found));
+    } else if (node.isArray()) {
+      node.forEach(child -> collectNamedClauses(child, name, found));
+    }
+  }
+
+  private static JsonNode findColumnSimpleQuery(JsonNode node) {
+    for (JsonNode sqs : node.findValues("simple_query_string")) {
+      JsonNode fields = sqs.path("fields");
+      if (fields.isArray()) {
+        for (JsonNode field : fields) {
+          if (field.asText().startsWith("name_1.")) {
+            return sqs;
+          }
+        }
+      }
+    }
+    throw new AssertionError("No column simple_query_string in " + node);
   }
 
   private static JsonNode descriptionMatch(JsonNode node) {

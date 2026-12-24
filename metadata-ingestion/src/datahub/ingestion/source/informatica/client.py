@@ -1230,14 +1230,14 @@ def parse_taskflow_xml(xml_bytes: bytes) -> Optional[TaskflowDefinition]:
     try:
         # ``defusedxml`` blocks billion-laughs / external-entity / DTD
         # attacks; returns a stdlib ``ET.Element`` on success.
-        root = defusedxml.ElementTree.fromstring(xml_bytes)
+        root = defusedxml.ElementTree.fromstring(xml_bytes, forbid_dtd=True)
     except ET.ParseError as e:
         logger.debug("Taskflow XML parse error: %s", e)
         return None
     except DefusedXmlException as e:
         logger.warning(
             "Rejected potentially malicious Taskflow XML "
-            "(entity expansion or external reference): %s",
+            "(DTD, entity expansion or external reference): %s",
             e,
         )
         return None

@@ -20,6 +20,10 @@ public class SearchDocumentTransformerFactory {
   @Value("${elasticsearch.index.maxArrayLength}")
   private int maxArrayLength;
 
+  @Value("${elasticsearch.index.maxColumns:#{null}}")
+  @Nullable
+  private Integer maxColumns;
+
   @Value("${elasticsearch.index.maxObjectKeys}")
   private int maxObjectKeys;
 
@@ -46,6 +50,9 @@ public class SearchDocumentTransformerFactory {
             structuredProperties.isDropOversizedKeywordValuesFromIndex(),
             keywordMaxLength);
     transformer.setEnrichers(enrichers);
+    if (maxColumns != null && maxColumns > 0) {
+      transformer.setMaxColumns(maxColumns);
+    }
     if (configurationProvider.getElasticSearch() != null
         && configurationProvider.getElasticSearch().getSearch() != null
         && configurationProvider.getElasticSearch().getSearch().getV3() != null

@@ -11,6 +11,7 @@ import com.linkedin.data.schema.DataSchema;
 import com.linkedin.metadata.models.ModelValidationException;
 import com.linkedin.metadata.models.annotation.v3.FieldMapping;
 import java.util.Map;
+import java.util.Optional;
 import org.testng.annotations.Test;
 
 /** Tests the new extensions to {@link SearchableAnnotation} */
@@ -1119,6 +1120,48 @@ public class SearchableAnnotationExtensionTest {
         () ->
             SearchableAnnotation.fromPegasusAnnotationObject(
                 annotationMap, "activeIncidents", DataSchema.Type.STRING, "test context"));
+  }
+
+  @Test
+  public void testV3FieldPathDoesNotImplyLeafSearchLabel() {
+    SearchableAnnotation annotation = fieldPathAnnotation(true, null);
+
+    assertTrue(annotation.isV3FieldPath());
+    assertTrue(annotation.getV3LeafSearchLabel().isEmpty());
+    assertTrue(annotation.resolvedForV3().getV3LeafSearchLabel().isEmpty());
+    assertFalse(fieldPathAnnotation(false, null).isV3FieldPath());
+  }
+
+  @Test
+  public void testV3LeafSearchLabelIsKeptWhenResolvedForV3() {
+    SearchableAnnotation annotation = fieldPathAnnotation(true, "columnName");
+
+    assertEquals(annotation.getV3LeafSearchLabel(), Optional.of("columnName"));
+    assertEquals(annotation.resolvedForV3().getV3LeafSearchLabel(), Optional.of("columnName"));
+  }
+
+  @Test
+  public void testV3LeafSearchLabelRequiresSchemaFieldPath() {
+    assertThrows(ModelValidationException.class, () -> fieldPathAnnotation(false, "name"));
+  }
+
+  @Test
+  public void testV3LeafSearchLabelRejectsInvalidFieldName() {
+    assertThrows(ModelValidationException.class, () -> fieldPathAnnotation(true, "column name"));
+  }
+
+  private static SearchableAnnotation fieldPathAnnotation(
+      boolean schemaFieldPath, String leafSearchLabel) {
+    DataMap v3 = new DataMap();
+    v3.put("searchLabel", "qualifiedName");
+    if (leafSearchLabel != null) {
+      v3.put("leafSearchLabel", leafSearchLabel);
+    }
+    DataMap annotationMap = new DataMap();
+    annotationMap.put("fieldType", "TEXT");
+    annotationMap.put("v3", v3);
+    return SearchableAnnotation.fromPegasusAnnotationObject(
+        annotationMap, "fieldPath", DataSchema.Type.STRING, "test context", schemaFieldPath);
   }
 
   private static DataMap labeled(String fieldType, String searchLabel) {
