@@ -5,6 +5,7 @@ import com.linkedin.metadata.connectionregistry.ConnectionKeys.ConnectionKey;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -60,28 +61,39 @@ public interface PlatformInstanceRegistry {
    * The claim a connection resolves through: its own, or for a server list, the one its claimed
    * servers agree on. A list names one cluster, but its connector may have claimed each server on
    * its own (a Kafka source claims every broker it bootstraps from). Servers nobody claimed say
-   * nothing; servers that disagree, or one recipes disagree on, resolve nothing.
+   * nothing. Servers on different instances or envs resolve nothing, and neither does a list with a
+   * server whose claim is off, even when the list has a claim of its own. A server recipes dispute
+   * but whose claim still resolves counts, as it does alone. The serverLists block of
+   * namespace_test_vectors.json pins this for the Python client too.
    */
   @Nullable
   default Claim claimFor(@Nonnull ConnectionKey key) {
     Claim claim = get(key.platform(), key.id());
     List<String> servers = serverIds(key);
-    if (claim != null || servers.isEmpty() || conflict(key.platform(), key.id()) != null) {
+    if (servers.isEmpty()) {
+      return claim;
+    }
+    if (conflictFor(key) != null) {
+      return null;
+    }
+    if (claim != null) {
       return claim;
     }
     Claim agreed = null;
     for (String server : servers) {
-      if (conflict(key.platform(), server) != null) {
-        return null;
-      }
       Claim serverClaim = get(key.platform(), server);
       if (serverClaim == null) {
         continue;
       }
-      if (agreed != null && !agreed.equals(serverClaim)) {
+      if (agreed == null) {
+        agreed = serverClaim;
+      } else if (!Objects.equals(agreed.instance(), serverClaim.instance())
+          || !Objects.equals(agreed.env(), serverClaim.env())) {
         return null;
+      } else if (agreed.disputed() == null) {
+        // Any one dispute is worth a note; which recipes disagree does not change the answer.
+        agreed = serverClaim;
       }
-      agreed = serverClaim;
     }
     return agreed;
   }

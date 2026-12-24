@@ -1,17 +1,17 @@
 package io.datahubproject.openapi.openlineage.mapping;
 
-import java.util.function.Predicate;
-import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
-import io.datahubproject.openapi.openlineage.config.ReadAuthorizedPlatformInstanceRegistry;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.mxe.MetadataChangeProposal;
+import io.datahubproject.openapi.openlineage.config.ReadAuthorizedPlatformInstanceRegistry;
 import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
 import io.datahubproject.openlineage.converter.OpenLineageToDataHub;
+import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
 import io.openlineage.client.OpenLineage;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URISyntaxException;
 import java.util.HashMap;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 import lombok.Builder;
 import lombok.Getter;

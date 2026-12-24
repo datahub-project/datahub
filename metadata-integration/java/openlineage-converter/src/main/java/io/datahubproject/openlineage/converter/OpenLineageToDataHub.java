@@ -93,6 +93,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.LinkedList;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -206,7 +207,8 @@ public class OpenLineageToDataHub {
         if ("TABLE".equals(symlink.getType())) {
           // Before OpenLineage 0.17.1 the namespace started with "aws:glue:" and after that it was
           // changed to :arn:aws:glue:"
-          if (isGlueSymlink(symlink.getNamespace(), mappingConfig)) {
+          boolean glueSymlink = isGlueSymlink(symlink.getNamespace(), mappingConfig);
+          if (glueSymlink) {
             namespace = "glue";
           } else {
             namespace = mappingConfig.getHivePlatformAlias();
@@ -218,8 +220,12 @@ public class OpenLineageToDataHub {
           }
           // Derive the connection-instance map key from the symlink's own namespace before it is
           // flattened above (e.g. the Glue ARN, which "glue" alone can't recover). toConnectionKey
-          // dispatches on the namespace protocol — it is not Glue-specific.
-          connectionKey = toConnectionKey(symlink.getNamespace());
+          // dispatches on the namespace protocol — it is not Glue-specific. A Glue ARN that is not
+          // read as Glue gets no key: its table keeps the URN it had before, which no configured
+          // connection applied to.
+          boolean unreadGlueArn =
+              !glueSymlink && GLUE_ARN_PATTERN.matcher(symlink.getNamespace()).lookingAt();
+          connectionKey = unreadGlueArn ? null : toConnectionKey(symlink.getNamespace());
         }
       }
       Optional<DatasetUrn> symlinkedUrn =
@@ -434,7 +440,7 @@ public class OpenLineageToDataHub {
     }
     try {
       return registry.lookup(symlinkNamespace, "glue").isPresent();
-    } catch (RuntimeException e) {
+    } catch (RuntimeException | LinkageError e) {
       // The registry only ever adds to a URN; an unreadable one leaves it as it was.
       return false;
     }
