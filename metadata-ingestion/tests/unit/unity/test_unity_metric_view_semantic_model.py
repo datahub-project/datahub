@@ -1062,6 +1062,9 @@ measures:
     customers = props[_dataset("customers")]
     assert isinstance(root, DatasetPropertiesClass)
     assert isinstance(customers, DatasetPropertiesClass)
+    view_name = VIEW.rsplit(".", 1)[-1]
+    assert root.name == f"{view_name}.source"
+    assert customers.name == f"{view_name}.customers"
     root_props = root.customProperties
     assert root_props["metric_view.spec_version"] == "1.1"
     assert root_props["metric_view.materialization.mode"] == "relaxed"

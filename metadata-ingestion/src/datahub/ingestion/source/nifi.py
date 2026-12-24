@@ -361,6 +361,7 @@ class NifiProcessorProvenanceEventAnalyzer:
             dataset_name,
             dict(s3_uri=s3_url),
             dataset_urn,
+            display_name=_last_path_segment(s3_path),
         )
 
     def process_sftp_provenance_event(self, event):
@@ -384,7 +385,12 @@ class NifiProcessorProvenanceEventAnalyzer:
             dataset_name,
             dict(uri=absolute_path),
             dataset_urn,
+            display_name=_last_path_segment(absolute_path),
         )
+
+
+def _last_path_segment(path: str) -> str:
+    return path.rstrip("/").rsplit("/", 1)[-1]
 
 
 @dataclass
@@ -393,6 +399,7 @@ class ExternalDataset:
     dataset_name: str
     dataset_properties: Dict[str, str]
     dataset_urn: str
+    display_name: str
 
 
 @dataclass
@@ -951,6 +958,7 @@ class NifiSource(StatefulIngestionSourceBase):
                         dataset.platform,
                         dataset.dataset_name,
                         dataset.dataset_urn,
+                        display_name=dataset.display_name,
                         datasetProperties=dataset.dataset_properties,
                     )
 
@@ -962,6 +970,7 @@ class NifiSource(StatefulIngestionSourceBase):
                         dataset.platform,
                         dataset.dataset_name,
                         dataset.dataset_urn,
+                        display_name=dataset.display_name,
                         datasetProperties=dataset.dataset_properties,
                     )
 
@@ -976,6 +985,9 @@ class NifiSource(StatefulIngestionSourceBase):
                         dataset_name,
                         dict(nifi_uri=self.config.site_url),
                         dataset_urn,
+                        display_name=self.nifi_flow.remotely_accessible_ports[
+                            incoming_from
+                        ].name,
                     )
                 else:
                     inputJobs.add(
@@ -993,6 +1005,9 @@ class NifiSource(StatefulIngestionSourceBase):
                         dataset_name,
                         dict(nifi_uri=self.config.site_url),
                         dataset_urn,
+                        display_name=self.nifi_flow.remotely_accessible_ports[
+                            outgoing_to
+                        ].name,
                     )
 
             if component.nifi_type is NifiType.REMOTE_INPUT_PORT:
@@ -1011,7 +1026,11 @@ class NifiSource(StatefulIngestionSourceBase):
                             NIFI, dataset_name, self.config.env
                         )
                         component.outlets[dataset_urn] = ExternalDataset(
-                            NIFI, dataset_name, dict(nifi_uri=site_url), dataset_urn
+                            NIFI,
+                            dataset_name,
+                            dict(nifi_uri=site_url),
+                            dataset_urn,
+                            display_name=component.name,
                         )
                         break
 
@@ -1031,7 +1050,11 @@ class NifiSource(StatefulIngestionSourceBase):
                             NIFI, dataset_name, self.config.env
                         )
                         component.inlets[dataset_urn] = ExternalDataset(
-                            NIFI, dataset_name, dict(nifi_uri=site_url), dataset_urn
+                            NIFI,
+                            dataset_name,
+                            dict(nifi_uri=site_url),
+                            dataset_urn,
+                            display_name=component.name,
                         )
                         break
 
@@ -1063,6 +1086,7 @@ class NifiSource(StatefulIngestionSourceBase):
             yield from self.construct_dataset_workunits(
                 dataset_platform,
                 dataset_name,
+                display_name=port.name,
                 external_url=self.make_external_url(port.parent_group_id, port.id),
             )
 
@@ -1361,6 +1385,8 @@ class NifiSource(StatefulIngestionSourceBase):
         dataset_platform: str,
         dataset_name: str,
         dataset_urn: Optional[str] = None,
+        *,
+        display_name: str,
         external_url: Optional[str] = None,
         datasetProperties: Optional[Dict[str, str]] = None,
     ) -> Iterable[MetadataWorkUnit]:
@@ -1379,6 +1405,8 @@ class NifiSource(StatefulIngestionSourceBase):
         yield MetadataChangeProposalWrapper(
             entityUrn=dataset_urn,
             aspect=DatasetPropertiesClass(
-                externalUrl=external_url, customProperties=datasetProperties
+                name=display_name,
+                externalUrl=external_url,
+                customProperties=datasetProperties,
             ),
         ).as_workunit()

@@ -150,6 +150,7 @@
                 "num_shards": "1",
                 "num_replicas": "0"
             },
+            "name": "my_index",
             "tags": []
         }
     },
@@ -274,6 +275,7 @@
                 "num_shards": "1",
                 "num_replicas": "0"
             },
+            "name": "my_other_index",
             "tags": []
         }
     },
@@ -399,6 +401,7 @@
                 "num_shards": "1",
                 "num_replicas": "0"
             },
+            "name": "my_template",
             "tags": []
         }
     },

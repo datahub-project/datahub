@@ -121,6 +121,7 @@
             "customProperties": {
                 "s3_uri": "s3://enriched-topical-chat"
             },
+            "name": "enriched-topical-chat",
             "tags": []
         }
     },
@@ -214,6 +215,7 @@
             "customProperties": {
                 "s3_uri": "s3://enriched-topical-chat"
             },
+            "name": "enriched-topical-chat",
             "tags": []
         }
     },

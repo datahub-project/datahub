@@ -726,7 +726,13 @@ class ElasticsearchSource(StatefulIngestionSourceBase):
             yield MetadataChangeProposalWrapper(
                 entityUrn=dataset_urn,
                 aspect=DatasetPropertiesClass(
-                    customProperties={"numPartitions": str(count)}
+                    # This replaces the aspect emitted by _extract_mcps, so the
+                    # name has to be repeated here.
+                    name=collapse_name(
+                        name=data_stream,
+                        collapse_urns=self.source_config.collapse_urns,
+                    ),
+                    customProperties={"numPartitions": str(count)},
                 ),
             )
 
@@ -850,7 +856,9 @@ class ElasticsearchSource(StatefulIngestionSourceBase):
 
         yield MetadataChangeProposalWrapper(
             entityUrn=dataset_urn,
-            aspect=DatasetPropertiesClass(customProperties=custom_properties),
+            aspect=DatasetPropertiesClass(
+                name=collapsed_index_name, customProperties=custom_properties
+            ),
         )
 
         # 5. Construct and emit platform instance aspect

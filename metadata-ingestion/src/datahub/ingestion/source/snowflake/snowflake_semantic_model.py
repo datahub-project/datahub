@@ -766,15 +766,19 @@ class SnowflakeSemanticModelMapper:
         # registered on dataset), so preserve them on the logical dataset's
         # datasetProperties.customProperties under the legacy key convention.
         table_synonyms = semantic_view.table_synonyms.get(logical_table, [])
-        if table_synonyms:
-            yield MetadataChangeProposalWrapper(
-                entityUrn=logical_dataset_urn,
-                aspect=DatasetPropertiesClass(
-                    customProperties={
-                        f"TABLE_SYNONYM_{logical_table}": ", ".join(table_synonyms)
-                    }
+        yield MetadataChangeProposalWrapper(
+            entityUrn=logical_dataset_urn,
+            aspect=DatasetPropertiesClass(
+                # Qualified by the view, because a logical table often has the same
+                # name as the physical table it reads.
+                name=f"{semantic_view.name}.{logical_table}",
+                customProperties=(
+                    {f"TABLE_SYNONYM_{logical_table}": ", ".join(table_synonyms)}
+                    if table_synonyms
+                    else {}
                 ),
-            ).as_workunit()
+            ),
+        ).as_workunit()
 
     def _build_schema_fields(
         self,

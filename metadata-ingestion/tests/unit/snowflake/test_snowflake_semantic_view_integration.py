@@ -871,10 +871,12 @@ class TestSemanticViewOrchestrationFlow:
         assert any(isinstance(a, SemanticModelInfoClass) for a in aspects)
         assert any(isinstance(a, SchemaMetadata) for a in aspects)
         # The semantic view is not double-emitted as a legacy "Semantic View"
-        # dataset: no legacy DatasetProperties/ViewProperties aspects.
-        assert not any(
-            isinstance(a, (DatasetProperties, ViewProperties)) for a in aspects
-        )
+        # dataset: no ViewProperties, and the only DatasetProperties is the logical
+        # dataset's own.
+        assert not any(isinstance(a, ViewProperties) for a in aspects)
+        assert [a.name for a in aspects if isinstance(a, DatasetProperties)] == [
+            "TEST_VIEW.T1"
+        ]
 
 
 class TestSemanticViewOrchestrationFlowLegacyDatasetMode:

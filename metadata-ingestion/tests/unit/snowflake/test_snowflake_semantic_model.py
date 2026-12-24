@@ -2810,6 +2810,7 @@ def test_table_synonyms_emitted_as_dataset_properties_on_logical_dataset():
     assert props[0].customProperties == {
         "TABLE_SYNONYM_ORDERS": "sales_orders, orders_table"
     }
+    assert props[0].name == f"{semantic_view.name}.ORDERS"
 
 
 def test_no_ai_context_emitted_when_synonyms_absent():
@@ -2857,8 +2858,11 @@ def test_no_ai_context_emitted_when_synonyms_absent():
     )
     assert not _aspects_for(workunits, metric_urn, AiContextClass)
     assert not _aspects_for(workunits, orders_urn, AiContextClass)
-    # And no datasetProperties MCP is emitted when there are no table synonyms.
-    assert not _aspects_for(workunits, orders_urn, DatasetPropertiesClass)
+    # datasetProperties still carries the name when there are no table synonyms.
+    props = _aspects_for(workunits, orders_urn, DatasetPropertiesClass)
+    assert [(p.name, p.customProperties) for p in props] == [
+        (f"{semantic_view.name}.ORDERS", {})
+    ]
 
 
 def _gen(

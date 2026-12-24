@@ -121,6 +121,7 @@
     "aspect": {
         "json": {
             "customProperties": {},
+            "name": "Order",
             "description": "",
             "tags": []
         }
@@ -310,6 +311,7 @@
     "aspect": {
         "json": {
             "customProperties": {},
+            "name": "User",
             "description": "",
             "tags": []
         }
@@ -486,6 +488,7 @@
     "aspect": {
         "json": {
             "customProperties": {},
+            "name": "Product",
             "description": "",
             "tags": []
         }
@@ -570,6 +573,7 @@
     "aspect": {
         "json": {
             "customProperties": {},
+            "name": "PLACED_ORDER",
             "description": "",
             "tags": []
         }
@@ -654,6 +658,7 @@
     "aspect": {
         "json": {
             "customProperties": {},
+            "name": "SIMILAR_TO",
             "description": "",
             "tags": []
         }
@@ -738,6 +743,7 @@
     "aspect": {
         "json": {
             "customProperties": {},
+            "name": "FOLLOWS",
             "description": "",
             "tags": []
         }
@@ -822,6 +828,7 @@
     "aspect": {
         "json": {
             "customProperties": {},
+            "name": "CONTAINS_ITEM",
             "description": "",
             "tags": []
         }
@@ -906,6 +913,7 @@
     "aspect": {
         "json": {
             "customProperties": {},
+            "name": "VIEWED_PRODUCT",
             "description": "",
             "tags": []
         }
