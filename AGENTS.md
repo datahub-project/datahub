@@ -183,7 +183,7 @@ DataHub is a **schema-first, event-driven metadata platform** with three core la
 
 ### Key Modules
 
-- `metadata-models/`: Avro/PDL schemas defining the metadata model
+- `metadata-models/`: Avro/PDL schemas defining the metadata model (when adding or editing `@Searchable` annotations for Search V3, follow [Search V3 annotation best practices](docs/modeling/extending-the-metadata-model.md#search-v3-annotation-best-practices))
 - `metadata-service/`: Backend services, APIs, and business logic
 - `datahub-web-react/`: Frontend React application
 - `metadata-ingestion/`: Python ingestion framework and CLI
