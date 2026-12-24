@@ -18,6 +18,7 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
   // Connections whose claim does not resolve because recipes disagree, with the server's words
   // for who uses which.
   private final Map<String, String> conflicts;
+  private final boolean complete;
 
   public SnapshotPlatformInstanceRegistry(@Nonnull Map<String, Claim> claimsByPlatformAndKey) {
     this(claimsByPlatformAndKey, Map.of());
@@ -26,8 +27,20 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
   public SnapshotPlatformInstanceRegistry(
       @Nonnull Map<String, Claim> claimsByPlatformAndKey,
       @Nonnull Map<String, String> conflictsByPlatformAndKey) {
+    this(claimsByPlatformAndKey, conflictsByPlatformAndKey, true);
+  }
+
+  /**
+   * @param complete whether the snapshot's token may read every claim, so that a connection the
+   *     snapshot does not list has none
+   */
+  private SnapshotPlatformInstanceRegistry(
+      @Nonnull Map<String, Claim> claimsByPlatformAndKey,
+      @Nonnull Map<String, String> conflictsByPlatformAndKey,
+      boolean complete) {
     this.claims = Map.copyOf(claimsByPlatformAndKey);
     this.conflicts = Map.copyOf(conflictsByPlatformAndKey);
+    this.complete = complete;
   }
 
   /** Parses a snapshot response body. */
@@ -42,7 +55,8 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
           serverVersion,
           ConnectionKeys.NORMALIZER_VERSION);
     }
-    if (!snapshot.optBoolean("complete", true)) {
+    boolean complete = snapshot.optBoolean("complete", true);
+    if (!complete) {
       log.warn(
           "The DataHub token may read only some platform instance claims, so connections whose"
               + " claim it cannot read do not resolve. Grant it READ on every"
@@ -88,7 +102,7 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
         conflicts.put(index(platform, key), entry.optString("dispute"));
       }
     }
-    return new SnapshotPlatformInstanceRegistry(claims, conflicts);
+    return new SnapshotPlatformInstanceRegistry(claims, conflicts, complete);
   }
 
   @Nonnull
@@ -110,6 +124,12 @@ public final class SnapshotPlatformInstanceRegistry implements PlatformInstanceR
   @Override
   public String conflict(@Nonnull String platform, @Nonnull String connectionId) {
     return conflicts.get(index(platform, connectionId));
+  }
+
+  @Override
+  public boolean isKnown(@Nonnull String platform, @Nonnull String connectionId) {
+    String index = index(platform, connectionId);
+    return complete || claims.containsKey(index) || conflicts.containsKey(index);
   }
 
   @Nullable

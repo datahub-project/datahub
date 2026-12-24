@@ -38,6 +38,15 @@ public interface PlatformInstanceRegistry {
   }
 
   /**
+   * Whether {@link #get} and {@link #conflict} tell all there is to know about a connection. False
+   * when it may have a claim this caller is not allowed to read. That must not depend on whether
+   * such a claim exists, or it would reveal it.
+   */
+  default boolean isKnown(@Nonnull String platform, @Nonnull String connectionId) {
+    return true;
+  }
+
+  /**
    * What warnings about this registry are deduplicated under. A wrapper made per request returns
    * the registry it wraps, so a connection is warned about once, not once per event.
    */
@@ -63,8 +72,10 @@ public interface PlatformInstanceRegistry {
    * its own (a Kafka source claims every broker it bootstraps from). Servers nobody claimed say
    * nothing. Servers on different instances or envs resolve nothing, and neither does a list with a
    * server whose claim is off, even when the list has a claim of its own. A server recipes dispute
-   * but whose claim still resolves counts, as it does alone. The serverLists block of
-   * namespace_test_vectors.json pins this for the Python client too.
+   * but whose claim still resolves counts, as it does alone. A list with a server that is not
+   * {@linkplain #isKnown known} resolves nothing: that server's claim could be off, or on another
+   * instance. The serverLists block of namespace_test_vectors.json pins this for the Python client
+   * too.
    */
   @Nullable
   default Claim claimFor(@Nonnull ConnectionKey key) {
@@ -73,7 +84,8 @@ public interface PlatformInstanceRegistry {
     if (servers.isEmpty()) {
       return claim;
     }
-    if (conflictFor(key) != null) {
+    if (conflictFor(key) != null
+        || !servers.stream().allMatch(server -> isKnown(key.platform(), server))) {
       return null;
     }
     if (claim != null) {
