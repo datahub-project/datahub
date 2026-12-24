@@ -4349,6 +4349,151 @@ public class ESIndexBuilderTest {
   }
 
   /**
+   * The first task finishes short, so the poll resubmits a second task into the same destination. A
+   * count read then fails while the second task is still running. The failure must stop the second
+   * task before deleting the destination; stopping only the finished first task leaves a live task
+   * writing into a deleted index.
+   */
+  @Test
+  void testReindexFailureAfterShortCopyResubmitStopsResubmittedTask() throws Throwable {
+    ReindexConfig indexState = mock(ReindexConfig.class);
+    RuntimeException countTimeout = new RuntimeException("count timed out");
+    ESIndexBuilder builder = shortCopyResubmitWhoseCountFails(indexState, countTimeout);
+    doNothing().when(builder).cancelReindexTaskAndConfirm(any(), anyString(), anyLong(), anyLong());
+
+    RuntimeException thrown =
+        assertThrows(RuntimeException.class, () -> builder.buildIndex(opContext, indexState));
+
+    // Preconditions: the failure is the third count read, after the resubmit.
+    Assert.assertSame(thrown.getCause(), countTimeout);
+    verify(searchClient, times(2))
+        .submitReindexTask(any(OperationContext.class), any(ReindexRequest.class), any());
+    // The finished first task's cancel does not stop the running second one.
+    verify(builder).cancelReindexTaskAndConfirm(any(), eq("node1:100"), anyLong(), anyLong());
+    InOrder order = inOrder(builder, searchClient);
+    order.verify(builder).cancelReindexTaskAndConfirm(any(), eq("node1:100"), anyLong(), anyLong());
+    order
+        .verify(searchClient)
+        .deleteIndex(
+            any(OperationFingerprint.class),
+            any(DeleteIndexRequest.class),
+            any(RequestOptions.class));
+  }
+
+  /**
+   * Same resubmit as above, but the resubmitted second task cannot be confirmed stopped. It is
+   * still writing into the destination, so the destination is kept even though the first task's
+   * stop is confirmed. The count failure is what the caller sees.
+   */
+  @Test
+  void testReindexFailureKeepsDestinationWhenResubmittedTaskCannotBeStopped() throws Throwable {
+    ReindexConfig indexState = mock(ReindexConfig.class);
+    RuntimeException countTimeout = new RuntimeException("count timed out");
+    ESIndexBuilder builder = shortCopyResubmitWhoseCountFails(indexState, countTimeout);
+    doNothing()
+        .when(builder)
+        .cancelReindexTaskAndConfirm(any(), eq("node1:99"), anyLong(), anyLong());
+    doThrow(new IllegalStateException("not stopped"))
+        .when(builder)
+        .cancelReindexTaskAndConfirm(any(), eq("node1:100"), anyLong(), anyLong());
+
+    RuntimeException thrown =
+        assertThrows(RuntimeException.class, () -> builder.buildIndex(opContext, indexState));
+
+    Assert.assertSame(thrown.getCause(), countTimeout);
+    verify(builder).cancelReindexTaskAndConfirm(any(), eq("node1:100"), anyLong(), anyLong());
+    ArgumentCaptor<CreateIndexRequest> created = ArgumentCaptor.forClass(CreateIndexRequest.class);
+    verify(searchClient)
+        .createIndex(any(OperationFingerprint.class), created.capture(), any(RequestOptions.class));
+    String destination = created.getValue().index();
+    verify(searchClient, never())
+        .deleteIndex(
+            any(OperationFingerprint.class),
+            argThat(
+                (DeleteIndexRequest request) ->
+                    request != null && Arrays.asList(request.indices()).contains(destination)),
+            any(RequestOptions.class));
+  }
+
+  /**
+   * Fresh reindex where the first task (node1:99) finishes short, so the poll resubmits a second
+   * task (node1:100) into the same destination, and the next count read, while node1:100 is
+   * running, throws {@code countTimeout}. Cancel behaviour is left to the caller.
+   */
+  private ESIndexBuilder shortCopyResubmitWhoseCountFails(
+      ReindexConfig indexState, RuntimeException countTimeout) throws Throwable {
+    when(buildIndicesConfig.isReindexOptimizationEnabled()).thenReturn(false);
+
+    ListTasksResponse taskListResponse = mock(ListTasksResponse.class);
+    when(taskListResponse.getTasks()).thenReturn(List.of());
+    when(searchClient.listTasks(any(ListTasksRequest.class), any())).thenReturn(taskListResponse);
+    when(searchClient.indexExists(any(), any(GetIndexRequest.class), any())).thenReturn(true);
+
+    when(indexState.exists()).thenReturn(true);
+    when(indexState.requiresApplyMappings()).thenReturn(true);
+    when(indexState.requiresApplySettings()).thenReturn(true);
+    when(indexState.requiresReindex()).thenReturn(true);
+    when(indexState.name()).thenReturn(TEST_INDEX_NAME);
+    when(indexState.targetMappings()).thenReturn(createTestMappings());
+    when(indexState.targetSettings()).thenReturn(createTestTargetSettings());
+
+    CreateIndexResponse createResponse = mock(CreateIndexResponse.class);
+    when(createResponse.isAcknowledged()).thenReturn(true);
+    when(searchClient.createIndex(
+            any(OperationFingerprint.class),
+            any(CreateIndexRequest.class),
+            any(RequestOptions.class)))
+        .thenReturn(createResponse);
+    CountResponse countResponse = mock(CountResponse.class);
+    when(countResponse.getCount()).thenReturn(5L);
+    when(searchClient.count(
+            any(OperationContext.class), any(CountRequest.class), any(RequestOptions.class)))
+        .thenReturn(countResponse);
+    stubReindexSubmit("node1:99");
+    when(searchClient.submitReindexTask(
+            any(OperationContext.class), any(ReindexRequest.class), any()))
+        .thenReturn("node1:99", "node1:100");
+    AcknowledgedResponse deleteResponse = mock(AcknowledgedResponse.class);
+    when(deleteResponse.isAcknowledged()).thenReturn(true);
+    when(searchClient.deleteIndex(
+            any(OperationFingerprint.class),
+            any(DeleteIndexRequest.class),
+            any(RequestOptions.class)))
+        .thenReturn(deleteResponse);
+
+    // Count reads: 1 before the poll loop, 2 after the first task reports COMPLETED (short, so it
+    // resubmits), 3 after the second task reports RUNNING (fails).
+    AtomicInteger countReads = new AtomicInteger();
+    ESIndexBuilder builder =
+        spy(
+            new ESIndexBuilder(
+                searchClient,
+                elasticSearchConfiguration,
+                TEST_ES_STRUCT_PROPS_DISABLED,
+                Map.of(),
+                gitVersion,
+                searchClient) {
+              @Override
+              protected Pair<Long, Long> getDocumentCounts(
+                  OperationContext ctx,
+                  Callable<Long> expectedCountSupplier,
+                  String destinationIndex) {
+                if (countReads.incrementAndGet() >= 3) {
+                  throw countTimeout;
+                }
+                return Pair.of(1000L, 900L);
+              }
+            });
+    GetTaskResponse completedTask = mock(GetTaskResponse.class);
+    when(completedTask.isCompleted()).thenReturn(true);
+    GetTaskResponse runningTask = mock(GetTaskResponse.class);
+    when(runningTask.isCompleted()).thenReturn(false);
+    doReturn(Optional.of(completedTask)).when(builder).getTaskStatus(any(), eq("node1:99"));
+    doReturn(Optional.of(runningTask)).when(builder).getTaskStatus(any(), eq("node1:100"));
+    return builder;
+  }
+
+  /**
    * A resumed reindex that fails cancels the matched task's parent: the match is a slice, and only
    * the parent's cancel stops every slice. The poll still follows the slice.
    */

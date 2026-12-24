@@ -1606,6 +1606,8 @@ public class ESIndexBuilder {
             final Object resubmittedTaskId = latestReindexInfo.get("taskId");
             if (resubmittedTaskId != null) {
               activeTaskId = (String) resubmittedTaskId;
+              // The caller reads it back to stop the running task when the reindex fails.
+              reindexInfo.put("taskId", activeTaskId);
             }
             reindexCount++;
             documentCountsLastUpdated = System.currentTimeMillis();
@@ -1990,15 +1992,28 @@ public class ESIndexBuilder {
           indexState.name(),
           tempIndexName,
           e.toString());
-      if (stopReindexTask(opContext, cancelTaskId)) {
+      List<String> notStopped = new ArrayList<>();
+      if (!stopReindexTask(opContext, cancelTaskId)) {
+        notStopped.add(cancelTaskId);
+      }
+      // A retry in the poll runs a new task into the same destination; the poll records its id.
+      String liveTaskId = (String) reinfo.get("taskId");
+      if (liveTaskId != null
+          && !liveTaskId.isBlank()
+          && !liveTaskId.equals(cancelTaskId)
+          && !liveTaskId.equals(reindexTaskId)
+          && !stopReindexTask(opContext, liveTaskId)) {
+        notStopped.add(liveTaskId);
+      }
+      if (notStopped.isEmpty()) {
         deleteActionWithRetry(searchClient, opContext, tempIndexName, requestOptionsLong);
       } else {
         log.warn(
-            "Index: {} - Keeping reindex destination {} because task {} could not be confirmed"
+            "Index: {} - Keeping reindex destination {} because task(s) {} could not be confirmed"
                 + " stopped.",
             indexState.name(),
             tempIndexName,
-            cancelTaskId);
+            notStopped);
       }
       throw e;
     }
