@@ -1,14 +1,12 @@
 ---
-description: "Freeze an entity into immutable, labelled version snapshots and read it back at any version."
+description: "Reference for version snapshots: labels, behavior, deleting, rollout, snapshot policies, and the GraphQL and OpenAPI calls."
 ---
 
 # Version Snapshots
 
-This page explains how to freeze an entity as a named, read-only copy (a version snapshot), read it back later, and run the feature safely. The entity you keep editing is called HEAD. A snapshot is a separate entity of the same type, so anything that can read an entity can read a snapshot.
+This page is the reference for version snapshots, for people who call the APIs or run DataHub. If you are new to versioning, start with [Entity Versioning](../features/feature-guides/entity-versioning.md), which explains the concepts and walks through examples.
 
-You can snapshot datasets (with their columns), data products, glossary terms, ML models, AI agents, APIs, agent skills and assertions. [Snapshot policies](#snapshot-policies) decide which aspects are copied.
-
-An entity that already belongs to an ordinary version set, such as a linked ML model version, can't be snapshotted.
+A version snapshot is a labelled, read-only copy of an entity. The entity you keep editing is called HEAD. A snapshot is a separate entity of the same type, so anything that can read an entity can read a snapshot.
 
 The feature is a work in progress and its APIs may still change. It is off by default. Set both `ENTITY_VERSIONING_ENABLED=true` and `ENTITY_SNAPSHOTTING_ENABLED=true` to use it.
 
@@ -16,57 +14,27 @@ The feature is a work in progress and its APIs may still change. It is off by de
 Read [Rolling out](#rolling-out) before you turn snapshots on. Once snapshots exist, both flags must stay on: they keep snapshots read-only and make access follow the live entity.
 :::
 
-## A first example
-
-Create a snapshot of a dataset:
-
-```graphql
-mutation {
-  createVersionSnapshot(
-    input: {
-      urn: "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.table,PROD)"
-      snapshotVersion: { version: "1.0.0", sortId: "001.000.000" }
-    }
-  ) {
-    version
-    snapshot {
-      urn
-    }
-    versionSet {
-      urn
-    }
-  }
-}
-```
-
-Keep editing HEAD as usual. To read the frozen copy later, ask for the live URN at that version:
-
-```graphql
-query {
-  resolveVersion(
-    urn: "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.table,PROD)"
-    version: "1.0.0"
-  ) {
-    urn
-  }
-}
-```
-
-Pass `latest` for the newest snapshot (the live entity if there are none yet), or `HEAD` for the live entity. Always resolve a version this way. The format of a snapshot's URN is not a contract, so don't build or parse one.
-
-Use the [OpenAPI endpoints](#openapi) for AI agents and agent skills. GraphQL can't return those types: `createVersionSnapshot` would create the snapshot and then report an error.
-
 ## How it works
 
+You can snapshot datasets (with their columns), data products, glossary terms, ML models, AI agents, APIs, agent skills and assertions. [Snapshot policies](#snapshot-policies) decide which aspects are copied. An entity that already belongs to an ordinary version set, such as a linked ML model version, can't be snapshotted.
+
 HEAD and its snapshots belong to a version set (`urn:li:versionSet:...`), which records its `head` and its `latest` snapshot. The first snapshot of an entity creates the set and labels the live entity `HEAD`.
+
+**Columns.** A dataset snapshot also copies the columns named in the dataset's schema that have metadata of their own, such as structured properties set on the column. A column without any gets no copy; it is still described by the snapshot's schema.
+
+**References.** When a copied aspect points at another entity that is HEAD of its own version set, the copy points at that set's latest snapshot instead. Snapshot the referenced entities first if you want the copy to point at their current state. The create result lists each versionable reference under `pins`, either `PINNED` (rewritten to a snapshot) or `LIVE` (still pointing at the live entity, which may change). Either kind dangles if its target is deleted later.
+
+## Labels and ordering
 
 **Labels.** Either supply a label and a `sortId`, or supply neither and let the server assign `1`, `2`, `3` and so on. The first snapshot of a set fixes which of the two it uses. A label is 1 to 64 letters, digits and `. + -`. `HEAD` and `latest` are reserved in any letter case.
 
 **Ordering.** A `sortId` is 1 to 64 letters, digits and `. _ + -`, compared as a plain string. Zero-pad numeric parts (`001.002.000`), and encode a pre-release so that it sorts below its release. Each new snapshot must sort above the current latest, so create versions in increasing order.
 
-**Columns.** A dataset snapshot also copies the columns named in the dataset's schema that have metadata of their own, such as structured properties set on the column. A column without any gets no copy; it is still described by the snapshot's schema.
+## Creating snapshots safely
 
-**References.** When a copied aspect points at another entity that is HEAD of its own version set, the copy points at that set's latest snapshot instead. Snapshot the referenced entities first if you want the copy to point at their current state. The create result lists each versionable reference under `pins`, either `PINNED` (rewritten to a snapshot) or `LIVE` (still pointing at the live entity, which may change). Either kind dangles if its target is deleted later.
+**Write first, then snapshot.** A snapshot copies what is committed when it runs, so wait for asynchronous writes to finish first. Pass `ifUnmodifiedSince` with the time of your own last write to catch a later change that slipped in. The check is best effort and can't see a write that is still queued.
+
+**Retries.** A create with your own label is idempotent: a retry with the same label and `sortId` returns the existing snapshot with `alreadyExisted: true`, even if that snapshot was soft-deleted since. A create with a server-assigned label is not, so pass `expectedLatest` if you may retry it.
 
 ## Deleting
 
@@ -108,12 +76,6 @@ Other snapshots may point at the ones you delete. A data product snapshot, for e
 **Hidden from search.** Search, autocomplete and browse return HEAD only. A snapshot is returned when the filter names it by URN, or when `filterNonLatestVersions` is `false`. To find the newest snapshot, use `resolveVersion` with `latest`.
 
 **No hints about hidden versions.** A version you may not view is reported as if it did not exist. The OpenAPI resolve calls return 403 if you may not read the live entity, whether or not it exists.
-
-## Things to know
-
-**Write first, then snapshot.** A snapshot copies what is committed when it runs, so wait for asynchronous writes to finish first. Pass `ifUnmodifiedSince` with the time of your own last write to catch a later change that slipped in. The check is best effort and can't see a write that is still queued.
-
-**Retries.** A create with your own label is idempotent: a retry with the same label and `sortId` returns the existing snapshot with `alreadyExisted: true`, even if that snapshot was soft-deleted since. A create with a server-assigned label is not, so pass `expectedLatest` if you may retry it.
 
 **Soft delete.** A soft-deleted snapshot resolves as not found. `latest` does not fall back to an older snapshot. Its column copies are soft-deleted with it only when `MCP_SIDE_EFFECTS_SCHEMA_FIELD_ENABLED=true`, which is off by default.
 
@@ -176,6 +138,10 @@ Every server picks up a stored change within 30 seconds. A change to `includedRe
 ## APIs
 
 ### GraphQL
+
+[Entity Versioning](../features/feature-guides/entity-versioning.md#example-a-dataset-that-changes-over-time) shows `createVersionSnapshot` and `resolveVersion` in use. Resolve a version with `resolveVersion` or `batchResolveVersions`: the format of a snapshot's URN is not a contract, so don't build or parse one.
+
+GraphQL can't return AI agents and agent skills. `createVersionSnapshot` would create the snapshot and then report an error, so use the [OpenAPI endpoints](#openapi) for those types.
 
 `createVersionSnapshot` also accepts two optional preconditions:
 

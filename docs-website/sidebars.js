@@ -943,6 +943,11 @@ module.exports = {
               ],
             },
             {
+              label: "Entity Versioning",
+              type: "doc",
+              id: "docs/features/feature-guides/entity-versioning",
+            },
+            {
               label: "Internationalization",
               type: "doc",
               id: "docs/features/feature-guides/multi-language-support",
