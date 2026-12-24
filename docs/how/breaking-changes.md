@@ -34,6 +34,29 @@ the one you are on and the one you are moving to, not just the target.
 - Rebuild existing Search V3 indexes with `ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX=true`, which rebuilds **every index with a pending mapping change**, then re-index `schemaMetadata`, `apiSignature`, and `inputFields` from the database (see [Search and Graph Reindexing](./restore-indices.md)). A mapping rebuild alone copies the old documents and cannot create leaf names.
 - Rewrite any saved `fieldPaths` substring, prefix, suffix, or regex filters that matched raw v2 path markers (`[version=2.0]`, `[type=...]`, `[key=...]`) to use clean paths, and use `name_1` if you want leaf-only filtering on nested columns.
 
+### Search V3: a dataset's key no longer counts as its name ([#22493](https://github.com/datahub-project/datahub/pull/22493))
+
+**Affected:** deployments that read from Search V3 and have datasets without
+`datasetProperties.name`. Search V2 does not change.
+
+**Before:** the name in the dataset URN was indexed as both the dataset's id and its name.
+
+**Now:** it is indexed as the id only. A dataset without `datasetProperties.name` has no name in
+search, so:
+
+- Autocomplete does not suggest it.
+- Search does not match the start of a word in its key. For the key
+  `bigquery-public-data.covid19_geotab_mobility_impact.us_border_wait_times`, `covid` finds nothing
+  without `qualifiedName`. Whole words, including `covid19` and `geotab`, and the full key still
+  match.
+- Sorting by name puts it last in both directions.
+
+Datasets that have a name can also rank lower than before against other entity types, because a word
+in both the name and the key no longer counts twice.
+
+**Action:** have ingestion send `datasetProperties.name`, and `qualifiedName` if users search by the
+full path. Existing Search V3 indices need a reindex to pick up this change.
+
 ### Hard delete: deleting a form can fail on assets that keep it ([#22465](https://github.com/datahub-project/datahub/pull/22465))
 
 - **Affected:** deployments with `RELIABLE_HARD_DELETE_ENABLED` (`featureFlags.reliableHardDelete`) on, for form deletes; deployments on pgQueue, for async writes; and every deployment, for post-commit side effects.

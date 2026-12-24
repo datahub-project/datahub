@@ -1142,12 +1142,10 @@ def sort_judgments() -> list[dict[str, Any]]:
     charlie = dataset_urn("catalogprobe", "sort_charlie")
     chart = "urn:li:chart:(catalogprobe,sort_unmapped)"
     # Comma sorts before underscore, so sort_bravo precedes sort_bravo_tie.
-    # Ascending name uses the least value. Both Bravo rows share "Sort Bravo", which
-    # sorts before the dataset key, so the tie breaks on the URN.
-    # Descending name uses the greatest value. The key is also labeled name, and
-    # sort_bravo_tie sorts after sort_bravo, so that row comes first.
+    # Both Bravo rows share "Sort Bravo". The dataset key is labeled id, so it is not a
+    # name value, and the tie breaks on the URN, ascending in both directions.
     name_ascending = [alpha, bravo, bravo_tie, charlie]
-    name_descending = [charlie, bravo_tie, bravo, alpha]
+    name_descending = [charlie, bravo, bravo_tie, alpha]
     # The dataset with no number is last in both directions. Engine default is _last.
     count_ascending = [alpha, bravo, bravo_tie, charlie]
     count_descending = [bravo, bravo_tie, alpha, charlie]
@@ -2980,7 +2978,8 @@ def quickstart_search_judgments() -> list[dict[str, Any]]:
             "surfaces": ["keyword"],
             "entityTypes": [],
             "grades": [],
-            "containsInTop": {"n": 10, "values": urns},
+            # The three tie below eight other assets named "sample", so they fill ranks 9 to 11.
+            "containsInTop": {"n": 12, "values": urns},
         },
     ]
 
