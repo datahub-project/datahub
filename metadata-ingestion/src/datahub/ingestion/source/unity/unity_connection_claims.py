@@ -26,9 +26,9 @@ def build_unity_workspace_claims(
         return []
 
     def read_metastore_id() -> Optional[str]:
-        metastore = proxy.assigned_metastore()
-        if metastore and metastore.metastore_id:
-            return make_fingerprint("databricks:metastore", metastore.metastore_id)
+        metastore_id = proxy.assigned_metastore_id()
+        if metastore_id:
+            return make_fingerprint("databricks:metastore", metastore_id)
         return None
 
     return [

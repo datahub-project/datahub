@@ -41,6 +41,8 @@ from datahub.ingestion.source.sql.sql_connection_claims import (
     read_fingerprint,
 )
 from datahub.ingestion.source.unity.config import UnityCatalogSourceConfig
+from datahub.ingestion.source.unity.proxy import UnityCatalogApiProxy
+from datahub.ingestion.source.unity.report import UnityCatalogReport
 from datahub.ingestion.source.unity.source import UnityCatalogSource
 from tests.unit.connection_registry.test_claims import _FakeGraph
 
@@ -701,12 +703,20 @@ def _claim(
     )
 
 
+def _unity_proxy(read_metastore: MagicMock) -> UnityCatalogApiProxy:
+    """The real proxy over a stub SDK client: a bare mock of the proxy would accept a
+    method that it no longer has."""
+    client = MagicMock()
+    client.metastores.summary = read_metastore
+    return UnityCatalogApiProxy(client, report=UnityCatalogReport())
+
+
 def test_unity_claims_the_workspace_with_the_metastore_id(
     unity_source: UnityCatalogSource,
 ) -> None:
-    proxy = MagicMock()
-    proxy.assigned_metastore.return_value = MagicMock(metastore_id="MS-1")
-    unity_source.unity_catalog_api_proxy = proxy
+    unity_source.unity_catalog_api_proxy = _unity_proxy(
+        MagicMock(return_value=MagicMock(metastore_id="MS-1"))
+    )
 
     _claim(unity_source, unity_source._build_workspace_claims, "Databricks workspace")
 
@@ -720,9 +730,9 @@ def test_unity_claims_the_workspace_with_the_metastore_id(
 def test_unity_claims_the_workspace_when_the_metastore_cannot_be_read(
     unity_source: UnityCatalogSource,
 ) -> None:
-    proxy = MagicMock()
-    proxy.assigned_metastore.side_effect = RuntimeError("PERMISSION_DENIED")
-    unity_source.unity_catalog_api_proxy = proxy
+    unity_source.unity_catalog_api_proxy = _unity_proxy(
+        MagicMock(side_effect=RuntimeError("PERMISSION_DENIED"))
+    )
 
     _claim(unity_source, unity_source._build_workspace_claims, "Databricks workspace")
 
