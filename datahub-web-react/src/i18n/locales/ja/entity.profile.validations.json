@@ -82,6 +82,7 @@
     "contractBuilder.exitEditor": "エディタを終了",
     "contractBuilder.failedCreate": "Data Contractの作成に失敗しました!予期しないエラーが発生しました",
     "contractBuilder.newContractTitle": "新しいData Contract",
+    "contractBuilder.noEditPermission": "このAssetの契約を編集する権限がありません",
     "contractBuilder.selectAssertionsHeader": "契約を構成するAssertionを選択してください。",
     "contractBuilder.titleEdit": "Data Contractを編集",
     "contractCategory.dataQuality": "データ品質",

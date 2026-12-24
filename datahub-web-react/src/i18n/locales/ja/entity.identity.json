@@ -42,6 +42,7 @@
     "groups.urnCopied": "URNをクリップボードにコピーしました",
     "inviteToken.copiedSuccess": "招待リンクをクリップボードにコピーしました",
     "inviteToken.copyTooltip": "招待リンクをコピー。",
+    "inviteToken.expiresAt": "このリンクの有効期限は{{date}}です。それ以降にこのダイアログを開くと、新しいリンクが表示されます。",
     "inviteToken.createError": "ロール{{roleName}}の招待トークンの作成に失敗しました: \n {{error}}",
     "inviteToken.footerText": "ユーザーに送信する招待リンクをコピーします。参加すると、ユーザーは選択したロールに自動的に割り当てられます。",
     "inviteToken.footerTextNoRole": "ユーザーに送信する招待リンクをコピーします。ユーザーはアカウントを作成できますが、ロールは割り当てられません。",
