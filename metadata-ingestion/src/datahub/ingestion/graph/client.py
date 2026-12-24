@@ -238,20 +238,25 @@ def _parse_graphql_errors(value: object) -> Tuple[GraphQLErrorDetail, ...]:
     """Turn the response's ``errors`` into ``GraphQLErrorDetail`` entries.
 
     Entries that are not in the standard GraphQL form are left out: an entry needs a
-    text ``message``, and its ``extensions``, if any, must be a dict. Returns an
-    empty tuple if the value is not a list.
+    text ``message``, and its ``extensions``, if any, must be a dict. A ``null``
+    ``extensions`` counts as none. Returns an empty tuple if the value is not a list.
     """
     if not isinstance(value, list):
         return ()
-    return tuple(
-        GraphQLErrorDetail(
-            message=entry["message"], extensions=dict(entry.get("extensions", {}))
-        )
-        for entry in value
-        if isinstance(entry, dict)
-        and isinstance(entry.get("message"), str)
-        and isinstance(entry.get("extensions", {}), dict)
-    )
+    details: List[GraphQLErrorDetail] = []
+    for entry in value:
+        if not isinstance(entry, dict) or not isinstance(entry.get("message"), str):
+            continue
+        extensions = entry.get("extensions")
+        if extensions is None:
+            extensions = {}
+        if isinstance(extensions, dict):
+            details.append(
+                GraphQLErrorDetail(
+                    message=entry["message"], extensions=dict(extensions)
+                )
+            )
+    return tuple(details)
 
 
 class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):

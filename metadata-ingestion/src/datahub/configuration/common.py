@@ -417,12 +417,12 @@ class OperationalError(GraphError):
         self.info = info or {}
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(frozen=True)
 class GraphQLErrorDetail:
     """One error from the ``errors`` list of a GraphQL response."""
 
     message: str
-    extensions: Dict[str, object] = dataclasses.field(default_factory=dict)
+    extensions: Dict[str, object] = dataclasses.field(default_factory=dict, hash=False)
 
     @property
     def code(self) -> Optional[int]:

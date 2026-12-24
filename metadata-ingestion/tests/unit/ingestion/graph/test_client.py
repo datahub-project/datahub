@@ -1,5 +1,6 @@
 """Unit tests for DataHubGraph: offset pagination and entity aspect specs fetch."""
 
+import dataclasses
 import json
 import pathlib
 import pickle
@@ -710,10 +711,29 @@ class TestExecuteGraphqlErrors:
             GraphQLErrorDetail(message="denied", extensions={"code": 403}),
         )
 
+    def test_null_extensions_is_kept_as_empty(self) -> None:
+        graph = _graphql_graph({"errors": [{"message": "failed", "extensions": None}]})
+
+        with pytest.raises(GraphQLQueryError) as excinfo:
+            graph.execute_graphql("query { me }")
+
+        (detail,) = excinfo.value.errors
+        assert detail == GraphQLErrorDetail(message="failed", extensions={})
+        assert detail.code is None
+
     def test_code_is_none_for_a_bool(self) -> None:
         detail = GraphQLErrorDetail(message="denied", extensions={"code": True})
 
         assert detail.code is None
+
+    def test_error_detail_is_frozen_and_hashable(self) -> None:
+        detail = GraphQLErrorDetail(message="denied", extensions={"code": 403})
+
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            detail.message = "allowed"  # type: ignore[misc]
+        assert hash(detail) == hash(
+            GraphQLErrorDetail(message="denied", extensions={"code": 403})
+        )
 
     def test_http_error_status_raises_operational_error(self) -> None:
         session = MagicMock()
