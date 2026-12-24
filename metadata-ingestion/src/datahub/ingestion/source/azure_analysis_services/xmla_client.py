@@ -97,7 +97,7 @@ def _parse_xml(response_text: str) -> Element:
     # external-entity attacks are rejected; malformed or malicious payloads are
     # surfaced as XmlaClientError so callers can degrade gracefully.
     try:
-        return DET.fromstring(response_text)
+        return DET.fromstring(response_text, forbid_dtd=True)
     except (ParseError, DefusedXmlException) as e:
         raise XmlaClientError(f"Failed to parse XMLA response: {e}") from e
 

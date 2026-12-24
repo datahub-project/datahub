@@ -1,4 +1,5 @@
 import datetime
+import logging
 from typing import Any, Dict, List, cast
 from unittest.mock import MagicMock
 
@@ -339,6 +340,16 @@ def test_parser_rejects_xml_bomb():
         "</Calculation:scenario>"
     )
     assert SAPCalculationViewParser().column_lineage("Bomb", xml_bomb) == []
+
+
+def test_parser_rejects_dtd_without_entities(caplog):
+    xml = (
+        "<!DOCTYPE x [<!ATTLIST Calculation:scenario a CDATA #IMPLIED>]>\n"
+        + _SIMPLE_CALC_VIEW_XML
+    )
+    with caplog.at_level(logging.WARNING):
+        assert SAPCalculationViewParser().column_lineage("WithDtd", xml) == []
+    assert "DTDForbidden" in caplog.text
 
 
 def test_parser_returns_empty_lineage_when_collector_raises(monkeypatch):
