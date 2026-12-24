@@ -10,6 +10,7 @@
     "nav.myNotifications": "Мои уведомления",
     "nav.mySubscriptions": "Мои подписки",
     "nav.ownershipTypes": "Типы владения",
+    "nav.environments": "Окружения",
     "nav.permissions": "Права доступа",
     "nav.personal": "Личное",
     "nav.preferences": "Настройки",
@@ -18,5 +19,7 @@
     "nav.collapseSidebar": "Свернуть боковую панель настроек",
     "nav.expandSidebar": "Развернуть боковую панель настроек",
     "subTitle": "Управление настройками",
-    "title": "Настройки"
+    "title": "Настройки",
+    "nav.ai": "AI",
+    "nav.platform": "Платформа"
 }

@@ -217,5 +217,6 @@
     "fieldLogical.physicalChildrenInfo": "Физические реализации этого столбца логической модели. Изменения метаданных этого столбца автоматически распространяются на эти дочерние столбцы.",
     "fieldLogical.physicalChildrenTitle": "Физические дочерние",
     "fieldLogical.viewAllPhysicalChildren": "Показать все физические дочерние",
-    "historySidebar.categoryLifecycle": "Стадия жизненного цикла"
+    "historySidebar.categoryLifecycle": "Стадия жизненного цикла",
+    "emptyState.title": "Нет столбцов"
 }

@@ -38,6 +38,7 @@
     "entity.list.loadError": "Не удалось загрузить результаты! Произошла непредвиденная ошибка.",
     "entity.paginationRange": "<bold>{{start}} - {{end}}</bold> из <bold>{{total}}</bold>",
     "entity.partOf": "Часть {{entityName}}",
+    "inputFields.empty": "Нет входных полей",
     "properties.addProperty.title": "Добавить свойство",
     "properties.added.success": "Структурированное свойство успешно добавлено!",
     "properties.adding.loading": "Добавление...",

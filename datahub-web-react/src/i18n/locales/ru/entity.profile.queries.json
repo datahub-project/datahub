@@ -5,6 +5,8 @@
     "queriesTab.addUnauthorizedMessage": "У вас нет прав добавлять запросы к этому объекту.",
     "queriesTab.downstreamQueriesTitle": "Нижестоящие запросы",
     "queriesTab.downstreamQueriesTooltip": "Запросы, которые формируют нижестоящие ассеты",
+    "queriesTab.emptyDescription": "Отмечайте запросы, которые помогают понять и использовать этот датасет.",
+    "queriesTab.emptyTitle": "Запросов пока нет",
     "queriesTab.highlightedQueriesTitle": "Отмеченные запросы",
     "queriesTab.highlightedQueriesTooltip": "Отобранные запросы, относящиеся к этому датасету",
     "queriesTab.noViewPermission": "Нет прав на просмотр запросов к этому датасету.",

@@ -94,6 +94,7 @@
     "contractBuilder.exitEditor": "Выйти из редактора",
     "contractBuilder.failedCreate": "Не удалось создать контракт данных! Произошла непредвиденная ошибка",
     "contractBuilder.newContractTitle": "Новый контракт данных",
+    "contractBuilder.noEditPermission": "Нет прав на изменение контракта этого ассета",
     "contractBuilder.selectAssertionsHeader": "Выберите проверки, которые составят ваш контракт.",
     "contractBuilder.titleEdit": "Изменить контракт данных",
     "contractCategory.dataQuality": "Качество данных",
