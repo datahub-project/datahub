@@ -24,6 +24,7 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import org.opensearch.index.query.AbstractQueryBuilder;
 import org.opensearch.index.query.BoolQueryBuilder;
+import org.opensearch.index.query.DisMaxQueryBuilder;
 import org.opensearch.index.query.MatchNoneQueryBuilder;
 import org.opensearch.index.query.Operator;
 import org.opensearch.index.query.QueryBuilder;
@@ -99,8 +100,11 @@ public final class StructuredQueryRouting {
       @Nonnull String query,
       @Nonnull List<SearchFieldConfig> shared,
       @Nonnull List<SearchFieldConfig> properties) {
-    QueryBuilder sharedQuery = sharedClause(query, shared);
-    QueryStringQueryBuilder propertyQuery = clause(query, properties, true, false);
+    // Empty when the exclusions cannot be taken apart from the rest, or nothing else is left
+    Optional<SplitQuery> split =
+        splitExclusions(query).filter(parts -> !parts.positive().isEmpty());
+    QueryBuilder sharedQuery = sharedClause(query, split, shared);
+    QueryBuilder propertyQuery = propertyClause(query, split, properties);
     if (sharedQuery != null && propertyQuery != null) {
       return Optional.of(
           QueryBuilders.boolQuery()
@@ -118,36 +122,83 @@ public final class StructuredQueryRouting {
   /**
    * Shared-field query for unqualified text. When {@code shared} mixes rich-text fields (which keep
    * short words and stop words) with standard fields (which drop them), a single {@code AND} {@code
-   * query_string} turns a short/stop word into a requirement only rich-text fields can satisfy.
-   * Wrapping the full shared clause and the non-rich-text clause in a {@code dis_max} preserves
-   * cross-field {@code AND} while letting standard fields match on their own terms without
-   * double-scoring. The non-rich-text clause cannot see an excluded word that only a rich-text
-   * field holds, so each exclusion also applies to the whole {@code dis_max} over every shared
-   * field.
+   * query_string} turns a short/stop word into a requirement only rich-text fields can satisfy. So
+   * a {@code dis_max} takes the best of that clause and two that do not require such a word:
+   *
+   * <ul>
+   *   <li>the fields that are not rich text, so a name matches on its own terms;
+   *   <li>the {@code .text} fields with the analyzer that drops those words, so a name and a body
+   *       can each hold some of the terms.
+   * </ul>
+   *
+   * <p>Those two clauses take the query without its exclusions. With its short words dropped, a
+   * query that kept them could be left with only exclusions, which match nearly everything. Each
+   * exclusion applies to the whole {@code dis_max} instead, over every shared field.
    */
   @Nullable
   private static QueryBuilder sharedClause(
-      @Nonnull String query, @Nonnull List<SearchFieldConfig> shared) {
+      @Nonnull String query,
+      @Nonnull Optional<SplitQuery> split,
+      @Nonnull List<SearchFieldConfig> shared) {
     QueryStringQueryBuilder allShared = clause(query, shared, false, false);
-    if (allShared == null) {
-      return null;
+    if (allShared == null || split.isEmpty()) {
+      return allShared;
     }
     List<SearchFieldConfig> nonRichText =
         shared.stream().filter(field -> !isRichTextField(field)).toList();
     if (nonRichText.isEmpty() || nonRichText.size() == shared.size()) {
       return allShared;
     }
-    Optional<List<String>> exclusions = topLevelExclusions(query);
-    if (exclusions.isEmpty()) {
-      return allShared;
+    String positive = split.get().positive();
+    DisMaxQueryBuilder either =
+        QueryBuilders.disMaxQuery().add(allShared).add(clause(positive, nonRichText, false, false));
+    QueryStringQueryBuilder textOnly =
+        clause(
+            positive,
+            shared.stream()
+                .filter(field -> field.fieldName().endsWith(V3SearchFields.TEXT_SUFFIX))
+                .toList(),
+            false,
+            false);
+    if (textOnly != null) {
+      either.add(
+          textOnly
+              .analyzer(V3SearchFields.TEXT_SEARCH_ANALYZER)
+              .quoteAnalyzer(V3SearchFields.TEXT_SEARCH_ANALYZER));
     }
-    QueryBuilder either =
-        QueryBuilders.disMaxQuery().add(allShared).add(clause(query, nonRichText, false, false));
-    if (exclusions.get().isEmpty()) {
-      return either;
+    return split.get().excluded().isEmpty()
+        ? either
+        : excluding(either, split.get(), shared, false);
+  }
+
+  /**
+   * The lenient property-field query. Property analyzers drop short words and stop words, so it
+   * takes exclusions apart for the same reason {@link #sharedClause} does.
+   */
+  @Nullable
+  private static QueryBuilder propertyClause(
+      @Nonnull String query,
+      @Nonnull Optional<SplitQuery> split,
+      @Nonnull List<SearchFieldConfig> properties) {
+    Optional<SplitQuery> exclusions = split.filter(parts -> !parts.excluded().isEmpty());
+    if (properties.isEmpty() || exclusions.isEmpty()) {
+      return clause(query, properties, true, false);
     }
-    BoolQueryBuilder bool = QueryBuilders.boolQuery().must(either);
-    exclusions.get().forEach(excluded -> bool.mustNot(clause(excluded, shared, false, false)));
+    return excluding(
+        clause(exclusions.get().positive(), properties, true, false),
+        exclusions.get(),
+        properties,
+        true);
+  }
+
+  @Nonnull
+  private static QueryBuilder excluding(
+      @Nonnull QueryBuilder positive,
+      @Nonnull SplitQuery split,
+      @Nonnull List<SearchFieldConfig> fields,
+      boolean lenient) {
+    BoolQueryBuilder bool = QueryBuilders.boolQuery().must(positive);
+    split.excluded().forEach(text -> bool.mustNot(clause(text, fields, lenient, false)));
     return bool;
   }
 
@@ -157,15 +208,27 @@ public final class StructuredQueryRouting {
   }
 
   /**
-   * The clauses {@code query_string} excludes at the top level of unqualified text, without their
-   * operator. Lucene excludes such a clause from the whole query, even next to an {@code OR}. Token
-   * boundaries follow Lucene's grammar: {@code "a"-b} and {@code NOT"b"} exclude, while {@code
-   * a-b}, {@code NOT-b} and {@code - b} do not. Empty when an exclusion is inside a group, where it
-   * does not apply to the whole query, or when its clause cannot be read.
+   * Unqualified text apart from its top-level exclusions.
+   *
+   * @param positive the query without them or the operator that joined each one, possibly empty
+   * @param excluded the excluded clauses, without their negation operator
+   */
+  private record SplitQuery(@Nonnull String positive, @Nonnull List<String> excluded) {}
+
+  private static final List<String> BINARY_OPERATORS = List.of("AND", "OR", "&&", "||");
+
+  /**
+   * Separates the clauses {@code query_string} excludes at the top level. Lucene excludes such a
+   * clause from the whole query, even next to an {@code OR}. Token boundaries follow Lucene's
+   * grammar: {@code "a"-b} and {@code NOT"b"} exclude, while {@code a-b}, {@code NOT-b} and {@code
+   * - b} do not. Empty when an exclusion is inside a group, where it does not apply to the whole
+   * query, or when its clause cannot be read.
    */
   @Nonnull
-  private static Optional<List<String>> topLevelExclusions(@Nonnull String query) {
-    List<String> exclusions = new ArrayList<>();
+  private static Optional<SplitQuery> splitExclusions(@Nonnull String query) {
+    List<String> excluded = new ArrayList<>();
+    StringBuilder positive = new StringBuilder();
+    int kept = 0;
     int depth = 0;
     int i = 0;
     while (i < query.length()) {
@@ -180,7 +243,9 @@ public final class StructuredQueryRouting {
         if (end < 0) {
           return Optional.empty();
         }
-        exclusions.add(query.substring(start, end));
+        excluded.add(query.substring(start, end));
+        positive.append(withoutTrailingOperator(query.substring(kept, i))).append(' ');
+        kept = end;
         i = end;
         continue;
       }
@@ -191,7 +256,37 @@ public final class StructuredQueryRouting {
       }
       i = tokenEnd(query, i);
     }
-    return Optional.of(exclusions);
+    if (excluded.isEmpty()) {
+      return Optional.of(new SplitQuery(query, excluded));
+    }
+    positive.append(query.substring(kept).strip());
+    return Optional.of(
+        new SplitQuery(withoutLeadingOperator(positive.toString().strip()), excluded));
+  }
+
+  @Nonnull
+  private static String withoutTrailingOperator(@Nonnull String text) {
+    String trimmed = text.strip();
+    for (String operator : BINARY_OPERATORS) {
+      int at = trimmed.length() - operator.length();
+      if (trimmed.endsWith(operator)
+          && (at == 0
+              || isWhitespace(trimmed.charAt(at - 1))
+              || ")]}\"/".indexOf(trimmed.charAt(at - 1)) >= 0)) {
+        return trimmed.substring(0, at).strip();
+      }
+    }
+    return trimmed;
+  }
+
+  @Nonnull
+  private static String withoutLeadingOperator(@Nonnull String text) {
+    for (String operator : BINARY_OPERATORS) {
+      if (text.startsWith(operator) && termEnd(text, 0) == operator.length()) {
+        return text.substring(operator.length()).strip();
+      }
+    }
+    return text;
   }
 
   /** Length of the negation operator that starts at token boundary {@code i}, or 0. */

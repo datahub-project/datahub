@@ -691,8 +691,8 @@ public class V3SearchQueryBuilderTest {
     QueryBuilder mixedQuery =
         queryBuilder.buildQuery(context, dataset, "orders AND name:foo", false);
     List<QueryStringQueryBuilder> mixed = queryStrings(mixedQuery);
-    assertEquals(mixed.size(), 3, mixed.toString());
-    assertEquals(mixed.stream().filter(clause -> clause.queryString().equals("orders")).count(), 3);
+    assertEquals(mixed.size(), 4, mixed.toString());
+    assertEquals(mixed.stream().filter(clause -> clause.queryString().equals("orders")).count(), 4);
     assertTrue(
         mixed.stream().noneMatch(clause -> clause.queryString().startsWith("name:")),
         mixed.toString());
@@ -1154,6 +1154,24 @@ public class V3SearchQueryBuilderTest {
     assertFalse(find(query, MatchNoneQueryBuilder.class).isEmpty(), query.toString());
   }
 
+  /** A property analyzer drops short words too, so its clause takes exclusions apart. */
+  @Test
+  public void testUnqualifiedPropertyClauseTakesExclusionsApart() {
+    OperationContext context = propertyContext();
+    List<EntitySpec> dataset =
+        List.of(context.getEntityRegistry().getEntitySpec(DATASET_ENTITY_NAME));
+
+    List<QueryStringQueryBuilder> property =
+        queryStrings(builder(null).buildQuery(context, dataset, "q4 AND NOT draft", false)).stream()
+            .filter(clause -> Boolean.TRUE.equals(clause.lenient()))
+            .toList();
+
+    assertEquals(
+        property.stream().map(QueryStringQueryBuilder::queryString).toList(),
+        List.of("q4", "draft"));
+    assertEquals(property.get(1).fields(), property.get(0).fields(), property.toString());
+  }
+
   @Test
   public void testUnqualifiedStructuredQueryStaysOneSplit() {
     OperationContext context = propertyContext();
@@ -1171,7 +1189,7 @@ public class V3SearchQueryBuilderTest {
             "/a:b/ AND orders")) {
       List<QueryStringQueryBuilder> clauses =
           queryStrings(queryBuilder.buildQuery(context, dataset, input, false));
-      assertEquals(clauses.size(), 3, input + " " + clauses);
+      assertEquals(clauses.size(), 4, input + " " + clauses);
       assertTrue(
           clauses.stream().allMatch(clause -> clause.queryString().equals(input)),
           clauses.toString());
@@ -1705,7 +1723,7 @@ public class V3SearchQueryBuilderTest {
         builder(null).buildQuery(OP_CONTEXT, entities, "(sales OR revenue)+q4", false);
 
     List<QueryStringQueryBuilder> clauses = queryStrings(query);
-    assertEquals(clauses.size(), 2, clauses.toString());
+    assertEquals(clauses.size(), 3, clauses.toString());
 
     QueryStringQueryBuilder allShared = clauses.get(0);
     QueryStringQueryBuilder nonRichText = clauses.get(1);
@@ -1718,44 +1736,66 @@ public class V3SearchQueryBuilderTest {
     assertFalse(nonRichText.fields().containsKey("text.text"), nonRichText.toString());
     assertFalse(nonRichText.fields().containsKey("text.stemmed"), nonRichText.toString());
     assertTrue(nonRichText.fields().containsKey("name.text"), nonRichText.toString());
+    assertNull(allShared.analyzer(), allShared.toString());
+    assertNull(nonRichText.analyzer(), nonRichText.toString());
+
+    QueryStringQueryBuilder textOnly = clauses.get(2);
+    assertEquals(textOnly.analyzer(), TEXT_SEARCH_ANALYZER);
+    assertEquals(textOnly.quoteAnalyzer(), TEXT_SEARCH_ANALYZER);
+    assertTrue(textOnly.fields().containsKey("text.text"), textOnly.toString());
+    assertTrue(textOnly.fields().containsKey("name.text"), textOnly.toString());
+    assertTrue(
+        textOnly.fields().keySet().stream().allMatch(field -> field.endsWith(".text")),
+        textOnly.toString());
   }
 
   @DataProvider(name = "structuredExclusions")
   public Object[][] structuredExclusions() {
     return new Object[][] {
-      {"revenue -q4", List.of("q4")},
-      {"revenue !q4", List.of("q4")},
-      {"revenue!q4", List.of("q4")},
-      {"revenue NOT IT", List.of("IT")},
-      {"revenue NOT\"draft\"", List.of("\"draft\"")},
-      {"revenue NOT/dra.*/", List.of("/dra.*/")},
-      {"revenue NOT[a TO b]", List.of("[a TO b]")},
-      {"revenue NOT(q4 OR \"a ) b\")^2", List.of("(q4 OR \"a ) b\")^2")},
-      {"\"revenue\"-q4", List.of("q4")},
-      {"\"revenue\"NOT q4", List.of("q4")},
-      {"(revenue)-q4", List.of("q4")},
-      {"(revenue)NOT q4", List.of("q4")},
-      {"revenue^2-q4", List.of("q4")},
-      {"(sales OR revenue)+q4 -draft -\"on hold\"~2", List.of("draft", "\"on hold\"~2")},
-      {"sales OR revenue -q4", List.of("q4")},
+      {"revenue -q4", "revenue", List.of("q4")},
+      {"revenue !q4", "revenue", List.of("q4")},
+      {"revenue!q4", "revenue", List.of("q4")},
+      {"revenue NOT IT", "revenue", List.of("IT")},
+      {"revenue AND NOT q4", "revenue", List.of("q4")},
+      {"revenue && !q4", "revenue", List.of("q4")},
+      {"NOT q4 AND revenue", "revenue", List.of("q4")},
+      {"-draft OR revenue", "revenue", List.of("draft")},
+      {"revenue AND NOT q4 OR sales", "revenue OR sales", List.of("q4")},
+      {"NOT a1 AND NOT b1 AND revenue", "revenue", List.of("a1", "b1")},
+      {"BRAND -q4", "BRAND", List.of("q4")},
+      {"revenue NOT\"draft\"", "revenue", List.of("\"draft\"")},
+      {"revenue NOT/dra.*/", "revenue", List.of("/dra.*/")},
+      {"revenue NOT[a TO b]", "revenue", List.of("[a TO b]")},
+      {"revenue NOT(q4 OR \"a ) b\")^2", "revenue", List.of("(q4 OR \"a ) b\")^2")},
+      {"\"revenue\"-q4", "\"revenue\"", List.of("q4")},
+      {"\"revenue\"NOT q4", "\"revenue\"", List.of("q4")},
+      {"(revenue)-q4", "(revenue)", List.of("q4")},
+      {"(revenue)NOT q4", "(revenue)", List.of("q4")},
+      {"revenue^2-q4", "revenue^2", List.of("q4")},
+      {
+        "(sales OR revenue)+q4 -draft -\"on hold\"~2",
+        "(sales OR revenue)+q4",
+        List.of("draft", "\"on hold\"~2")
+      },
+      {"sales OR revenue -q4", "sales OR revenue", List.of("q4")},
       // None of these is a negation in Lucene's grammar
-      {"sales-q4", List.of()},
-      {"revenue~1-q4", List.of()},
-      {"revenue - q4", List.of()},
-      {"revenue NOT-q4", List.of()},
-      {"revenue NOTq4", List.of()},
-      {"revenue \\-q4", List.of()},
-      {"\"revenue -q4 NOT it\"", List.of()},
+      {"sales-q4", "sales-q4", List.of()},
+      {"revenue~1-q4", "revenue~1-q4", List.of()},
+      {"revenue - q4", "revenue - q4", List.of()},
+      {"revenue NOT-q4", "revenue NOT-q4", List.of()},
+      {"revenue NOTq4", "revenue NOTq4", List.of()},
+      {"revenue \\-q4", "revenue \\-q4", List.of()},
+      {"\"revenue -q4 NOT it\"", "\"revenue -q4 NOT it\"", List.of()},
     };
   }
 
   /**
-   * The fallback without rich text cannot see an excluded short word in a body, so the exclusion
-   * also applies to both clauses, over every shared field.
+   * The clauses that drop short words take the query without its exclusions, which would otherwise
+   * be all that is left of it. The exclusions apply to all of them, over every shared field.
    */
   @Test(dataProvider = "structuredExclusions")
   public void testStructuredQueryExclusionsApplyToEverySharedField(
-      String input, List<String> excluded) {
+      String input, String positive, List<String> excluded) {
     List<EntitySpec> entities =
         List.of(
             OP_CONTEXT.getEntityRegistry().getEntitySpec("dataset"),
@@ -1765,11 +1805,24 @@ public class V3SearchQueryBuilderTest {
 
     assertEquals(
         clauses.stream().map(QueryStringQueryBuilder::queryString).toList(),
-        Stream.concat(Stream.of(input, input), excluded.stream()).toList());
-    assertTrue(clauses.get(0).fields().containsKey("text.text"), clauses.toString());
-    assertFalse(clauses.get(1).fields().containsKey("text.text"), clauses.toString());
-    for (QueryStringQueryBuilder exclusion : clauses.subList(2, clauses.size())) {
+        Stream.concat(Stream.of(input, positive, positive), excluded.stream()).toList());
+    for (QueryStringQueryBuilder exclusion : clauses.subList(3, clauses.size())) {
       assertEquals(exclusion.fields(), clauses.get(0).fields(), exclusion.toString());
+    }
+  }
+
+  /** With nothing left to require, the one clause over every shared field is the whole query. */
+  @Test
+  public void testStructuredQueryOfOnlyExclusionsHasNoFallback() {
+    List<EntitySpec> entities =
+        List.of(
+            OP_CONTEXT.getEntityRegistry().getEntitySpec("dataset"),
+            OP_CONTEXT.getEntityRegistry().getEntitySpec("document"));
+    for (String input : List.of("-q4", "NOT q4 AND NOT draft")) {
+      List<QueryStringQueryBuilder> clauses =
+          queryStrings(builder(null).buildQuery(OP_CONTEXT, entities, input, false));
+      assertEquals(
+          clauses.stream().map(QueryStringQueryBuilder::queryString).toList(), List.of(input));
     }
   }
 

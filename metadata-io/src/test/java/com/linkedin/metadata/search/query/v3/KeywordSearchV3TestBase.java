@@ -36,6 +36,9 @@ import com.linkedin.common.BrowsePathEntryArray;
 import com.linkedin.common.BrowsePaths;
 import com.linkedin.common.BrowsePathsV2;
 import com.linkedin.common.ChangeAuditStamps;
+import com.linkedin.common.Documentation;
+import com.linkedin.common.DocumentationAssociation;
+import com.linkedin.common.DocumentationAssociationArray;
 import com.linkedin.common.GlobalTags;
 import com.linkedin.common.Owner;
 import com.linkedin.common.OwnerArray;
@@ -2991,18 +2994,25 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
   }
 
   /**
-   * Names drop short words and stop words while document bodies keep them. A {@code /q} query that
-   * requires one still finds a table by name, and one that excludes it still excludes a body.
+   * Names drop short words and stop words while documentation keeps them. A {@code /q} query that
+   * requires one still finds a table by name, also when another word is only in its documentation.
+   * One that excludes a word still excludes a body, and does not match what only lacks that word.
    */
   @Test
   public void testStructuredShortWordsMatchNamesAndExcludeBodies() throws Exception {
     Urn revenue = shortWordTable("zzrevenue_q4");
     Urn customer = shortWordTable("zzcustomer_id_map");
     Urn cost = shortWordTable("zzcost_of_zzincome");
+    Urn split = shortWordTable("zzsplit_q4");
     Urn withShortWord = UrnUtils.getUrn("urn:li:document:short_words_excluded");
     Urn withoutShortWord = UrnUtils.getUrn("urn:li:document:short_words_kept");
     Map<Urn, List<MCLItem>> entities =
         Map.of(
+            split,
+            events(
+                split,
+                new DatasetProperties().setName("zzsplit_q4"),
+                documentation("The zzmargin report")),
             revenue,
             events(revenue, new DatasetProperties().setName("zzrevenue_q4")),
             customer,
@@ -3022,6 +3032,10 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
       assertEquals(searchStructured("(zzsales OR zzrevenue)+q4 -zzdraft"), Set.of(revenue));
       assertEquals(searchStructured("(zzcustomer OR zzaccount)+id"), Set.of(customer));
       assertEquals(searchStructured("zzcost AND of AND zzincome"), Set.of(cost));
+      assertEquals(searchStructured("zzmargin q4"), Set.of(split));
+      assertEquals(searchStructured("zzmargin q4 AND NOT zzdraft"), Set.of(split));
+      assertEquals(searchStructured("zzmargin AND NOT q4"), Set.of(split));
+      assertEquals(searchStructured("q4 AND NOT zzdraft"), Set.of(withShortWord));
 
       assertEquals(searchStructured("zzforecast"), Set.of(withShortWord, withoutShortWord));
       for (String query :
@@ -3039,6 +3053,13 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
           false);
       syncAfterWrite(getBulkProcessor());
     }
+  }
+
+  private static Documentation documentation(String text) {
+    return new Documentation()
+        .setDocumentations(
+            new DocumentationAssociationArray(
+                new DocumentationAssociation().setDocumentation(text)));
   }
 
   private static Urn shortWordTable(String name) {
