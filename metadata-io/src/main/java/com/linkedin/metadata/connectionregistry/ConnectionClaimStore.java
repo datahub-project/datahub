@@ -70,15 +70,15 @@ public class ConnectionClaimStore {
 
   /**
    * One connection's claim read from storage now, or null when it has none: for an operator asking
-   * about it, who would otherwise see what it was at the last refresh.
+   * about it, who would otherwise see what it was at the last refresh. An expired claim resolves to
+   * nothing here too.
    */
   @Nullable
   public ConnectionClaim load(@Nonnull Urn connection) {
     for (EnvelopedAspect aspect : latest(Set.of(connection)).getOrDefault(connection, List.of())) {
       if (DATA_PLATFORM_CONNECTION_INFO_ASPECT_NAME.equals(aspect.getName())) {
-        ConnectionClaim claim =
-            ConnectionClaim.of(
-                connection, new DataPlatformConnectionInfo(aspect.getValue().data()));
+        DataPlatformConnectionInfo info = new DataPlatformConnectionInfo(aspect.getValue().data());
+        ConnectionClaim claim = asServed(connection, info, expired(info, writtenAt(aspect)));
         return entityService.exists(systemOperationContext, Set.of(connection), false).isEmpty()
             ? claim.toBuilder().removed(true).build()
             : claim;
@@ -133,19 +133,10 @@ public class ConnectionClaimStore {
           }
           DataPlatformConnectionInfo info =
               new DataPlatformConnectionInfo(aspect.getValue().data());
-          // The write time comes from the same row as the claim: a claim retired after the page
-          // was listed must not take the earlier row's time and expire at once.
-          Long written =
-              aspect.hasCreated() && aspect.getCreated().hasTime()
-                  ? aspect.getCreated().getTime()
-                  : null;
-          boolean expired = expired(info, written);
+          boolean expired = expired(info, writtenAt(aspect));
           if (!expired || !info.getParticipants().isEmpty()) {
             try {
-              ConnectionClaim claim = ConnectionClaim.of(urn, info);
-              if (expired && claim.resolves()) {
-                claim = claim.toBuilder().resolution(ClaimResolution.WITHDRAWN).build();
-              }
+              ConnectionClaim claim = asServed(urn, info, expired);
               loaded.put(urn, live.contains(urn) ? claim : claim.toBuilder().removed(true).build());
             } catch (RuntimeException e) {
               // A claim written before the validator checked its shape must not keep every
@@ -170,6 +161,27 @@ public class ConnectionClaimStore {
     } catch (URISyntaxException e) {
       throw new IllegalStateException("Failed to read platform instance claims", e);
     }
+  }
+
+  /** The claim as consumers see it: one that has expired resolves to nothing. */
+  @Nonnull
+  private static ConnectionClaim asServed(
+      @Nonnull Urn urn, @Nonnull DataPlatformConnectionInfo info, boolean expired) {
+    ConnectionClaim claim = ConnectionClaim.of(urn, info);
+    return expired && claim.resolves()
+        ? claim.toBuilder().resolution(ClaimResolution.WITHDRAWN).build()
+        : claim;
+  }
+
+  /**
+   * When the row the claim was read from was written. Never a listing's time: a claim retired after
+   * the page was listed must not take the earlier row's time and expire at once.
+   */
+  @Nullable
+  private static Long writtenAt(@Nonnull EnvelopedAspect aspect) {
+    return aspect.hasCreated() && aspect.getCreated().hasTime()
+        ? aspect.getCreated().getTime()
+        : null;
   }
 
   private boolean expired(@Nonnull DataPlatformConnectionInfo info, @Nullable Long lastWritten) {

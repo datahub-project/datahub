@@ -32,6 +32,9 @@ def test_claim_is_the_server_with_instance_and_env() -> None:
         "localhost:5432",
         "127.0.0.1:5432",
         "[::1]:5432",
+        # Python before 3.11 does not see the IPv4 address inside these.
+        "[::ffff:127.0.0.1]:5432",
+        "[::ffff:0.0.0.0]:5432",
         "host.docker.internal:5432",
     ],
 )

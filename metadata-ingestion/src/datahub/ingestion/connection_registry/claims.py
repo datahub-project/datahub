@@ -208,8 +208,8 @@ def _claim_and_report(
 
 def is_local_address(namespace: str) -> bool:
     """Whether an address only ever means the machine the client runs on: ``localhost``,
-    a loopback IP, or Docker's name for the host of a container. Every local setup uses these, so claiming one would point
-    unrelated jobs at this recipe's instance. A single-label host (``SQLPROD01``) is
+    a loopback IP, or Docker's name for the host of a container. Every local setup uses
+    these, so claiming one would point unrelated jobs at this recipe's instance. A single-label host (``SQLPROD01``) is
     claimed: on a corporate network it names one server, and a docker-compose service
     name that two recipes share shows up as a conflict."""
     host = urlsplit(namespace).hostname
@@ -221,6 +221,8 @@ def is_local_address(namespace: str) -> bool:
         ip = ipaddress.ip_address(host)
     except ValueError:
         return host == "localhost" or host.endswith((".localhost", ".docker.internal"))
+    # Python 3.10 does not look at the IPv4 address inside ::ffff:127.0.0.1.
+    ip = getattr(ip, "ipv4_mapped", None) or ip
     return ip.is_loopback or ip.is_unspecified
 
 

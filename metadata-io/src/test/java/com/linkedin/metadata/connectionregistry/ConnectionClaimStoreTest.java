@@ -283,4 +283,29 @@ public class ConnectionClaimStoreTest {
     assertTrue(claims.stream().allMatch(claim -> claim.isListing("paused")));
     assertTrue(claims.stream().noneMatch(ConnectionClaim::resolves));
   }
+
+  @Test
+  public void testOneExpiredClaimIsReadAsItIsServed() throws Exception {
+    OperationContext opContext = mock(OperationContext.class);
+    long now = 1_000L * DAY;
+    DataPlatformConnectionInfo retired =
+        ClaimFixtures.claim("prod_a", DataPlatformConnectionClaimOrigin.CONNECTOR)
+            .setState(DataPlatformConnectionClaimState.RETIRED);
+    EntityService<?> entityService = mock(EntityService.class);
+    when(entityService.getLatestEnvelopedAspects(
+            eq(opContext), any(), eq(Set.of(ASPECT)), eq(false)))
+        .thenReturn(
+            Map.of(
+                LIVE, stored(retired, now - 100 * DAY),
+                OTHER, stored(retired, now - DAY)));
+    when(entityService.exists(eq(opContext), anyCollection(), eq(false)))
+        .thenReturn(Set.of(LIVE, OTHER));
+    ConnectionClaimStore store =
+        new ConnectionClaimStore(
+            entityService, opContext, 90, Clock.fixed(Instant.ofEpochMilli(now), ZoneOffset.UTC));
+
+    // Consumers no longer get the expired one, so an operator must not be told it resolves.
+    assertEquals(store.load(LIVE).getResolution(), ClaimResolution.WITHDRAWN);
+    assertTrue(store.load(OTHER).resolves());
+  }
 }
