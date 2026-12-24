@@ -60,6 +60,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import org.opensearch.index.query.BoolQueryBuilder;
@@ -78,6 +79,7 @@ import org.opensearch.index.query.SimpleQueryStringBuilder;
 import org.opensearch.index.query.TermQueryBuilder;
 import org.opensearch.index.query.WildcardQueryBuilder;
 import org.opensearch.index.query.functionscore.FunctionScoreQueryBuilder;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 /** The Stage 1 query over the shared {@code _search} fields of the Search V3 indices. */
@@ -1716,13 +1718,72 @@ public class V3SearchQueryBuilderTest {
     assertFalse(nonRichText.fields().containsKey("text.text"), nonRichText.toString());
     assertFalse(nonRichText.fields().containsKey("text.stemmed"), nonRichText.toString());
     assertTrue(nonRichText.fields().containsKey("name.text"), nonRichText.toString());
+  }
 
-    // Negated queries skip the non-rich-text fallback so excluded short words still exclude rich
-    // text matches.
-    for (String negated : List.of("revenue -q4", "revenue NOT IT", "revenue !q4")) {
-      List<QueryStringQueryBuilder> negatedClauses =
-          queryStrings(builder(null).buildQuery(OP_CONTEXT, entities, negated, false));
-      assertEquals(negatedClauses.size(), 1, negated + " " + negatedClauses);
+  @DataProvider(name = "structuredExclusions")
+  public Object[][] structuredExclusions() {
+    return new Object[][] {
+      {"revenue -q4", List.of("q4")},
+      {"revenue !q4", List.of("q4")},
+      {"revenue!q4", List.of("q4")},
+      {"revenue NOT IT", List.of("IT")},
+      {"revenue NOT\"draft\"", List.of("\"draft\"")},
+      {"revenue NOT/dra.*/", List.of("/dra.*/")},
+      {"revenue NOT[a TO b]", List.of("[a TO b]")},
+      {"revenue NOT(q4 OR \"a ) b\")^2", List.of("(q4 OR \"a ) b\")^2")},
+      {"\"revenue\"-q4", List.of("q4")},
+      {"\"revenue\"NOT q4", List.of("q4")},
+      {"(revenue)-q4", List.of("q4")},
+      {"(revenue)NOT q4", List.of("q4")},
+      {"revenue^2-q4", List.of("q4")},
+      {"(sales OR revenue)+q4 -draft -\"on hold\"~2", List.of("draft", "\"on hold\"~2")},
+      {"sales OR revenue -q4", List.of("q4")},
+      // None of these is a negation in Lucene's grammar
+      {"sales-q4", List.of()},
+      {"revenue~1-q4", List.of()},
+      {"revenue - q4", List.of()},
+      {"revenue NOT-q4", List.of()},
+      {"revenue NOTq4", List.of()},
+      {"revenue \\-q4", List.of()},
+      {"\"revenue -q4 NOT it\"", List.of()},
+    };
+  }
+
+  /**
+   * The fallback without rich text cannot see an excluded short word in a body, so the exclusion
+   * also applies to both clauses, over every shared field.
+   */
+  @Test(dataProvider = "structuredExclusions")
+  public void testStructuredQueryExclusionsApplyToEverySharedField(
+      String input, List<String> excluded) {
+    List<EntitySpec> entities =
+        List.of(
+            OP_CONTEXT.getEntityRegistry().getEntitySpec("dataset"),
+            OP_CONTEXT.getEntityRegistry().getEntitySpec("document"));
+    List<QueryStringQueryBuilder> clauses =
+        queryStrings(builder(null).buildQuery(OP_CONTEXT, entities, input, false));
+
+    assertEquals(
+        clauses.stream().map(QueryStringQueryBuilder::queryString).toList(),
+        Stream.concat(Stream.of(input, input), excluded.stream()).toList());
+    assertTrue(clauses.get(0).fields().containsKey("text.text"), clauses.toString());
+    assertFalse(clauses.get(1).fields().containsKey("text.text"), clauses.toString());
+    for (QueryStringQueryBuilder exclusion : clauses.subList(2, clauses.size())) {
+      assertEquals(exclusion.fields(), clauses.get(0).fields(), exclusion.toString());
+    }
+  }
+
+  /** An exclusion inside a group does not apply to the whole query, so there is no fallback. */
+  @Test
+  public void testStructuredQueryNestedExclusionHasNoFallback() {
+    List<EntitySpec> entities =
+        List.of(
+            OP_CONTEXT.getEntityRegistry().getEntitySpec("dataset"),
+            OP_CONTEXT.getEntityRegistry().getEntitySpec("document"));
+    for (String input : List.of("(revenue -q4) OR sales", "sales (revenue NOT\"q4\")")) {
+      List<QueryStringQueryBuilder> clauses =
+          queryStrings(builder(null).buildQuery(OP_CONTEXT, entities, input, false));
+      assertEquals(clauses.size(), 1, input + " " + clauses);
     }
   }
 }

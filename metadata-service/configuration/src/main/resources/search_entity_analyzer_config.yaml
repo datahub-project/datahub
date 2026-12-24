@@ -84,6 +84,7 @@ entity_analyzer_config:
           # so Q4 and the db of db.sales.orders_daily are searchable while single-character tokens
           # are still dropped). The phrase analyzers serve match_phrase and query_string phrase
           # queries (simple_query_string uses search_analyzer). They have no synonyms, so db does
+          # not match database, and no v3_underscore_parts, whose
           # parts share a position with the whole identifier and would let orders_daily match
           # orders_hourly. v3_camel_words replaces a camelCase token with its words, which the index
           # holds at consecutive positions. Keeping the whole token too would make a token graph,

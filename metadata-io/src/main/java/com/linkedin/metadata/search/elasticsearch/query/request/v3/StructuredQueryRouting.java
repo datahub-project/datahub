@@ -121,21 +121,34 @@ public final class StructuredQueryRouting {
    * query_string} turns a short/stop word into a requirement only rich-text fields can satisfy.
    * Wrapping the full shared clause and the non-rich-text clause in a {@code dis_max} preserves
    * cross-field {@code AND} while letting standard fields match on their own terms without
-   * double-scoring.
+   * double-scoring. The non-rich-text clause cannot see an excluded word that only a rich-text
+   * field holds, so each exclusion also applies to the whole {@code dis_max} over every shared
+   * field.
    */
   @Nullable
   private static QueryBuilder sharedClause(
       @Nonnull String query, @Nonnull List<SearchFieldConfig> shared) {
     QueryStringQueryBuilder allShared = clause(query, shared, false, false);
-    if (allShared == null || hasNegation(query)) {
-      return allShared;
+    if (allShared == null) {
+      return null;
     }
     List<SearchFieldConfig> nonRichText =
         shared.stream().filter(field -> !isRichTextField(field)).toList();
     if (nonRichText.isEmpty() || nonRichText.size() == shared.size()) {
       return allShared;
     }
-    return QueryBuilders.disMaxQuery().add(allShared).add(clause(query, nonRichText, false, false));
+    Optional<List<String>> exclusions = topLevelExclusions(query);
+    if (exclusions.isEmpty()) {
+      return allShared;
+    }
+    QueryBuilder either =
+        QueryBuilders.disMaxQuery().add(allShared).add(clause(query, nonRichText, false, false));
+    if (exclusions.get().isEmpty()) {
+      return either;
+    }
+    BoolQueryBuilder bool = QueryBuilders.boolQuery().must(either);
+    exclusions.get().forEach(excluded -> bool.mustNot(clause(excluded, shared, false, false)));
+    return bool;
   }
 
   private static boolean isRichTextField(@Nonnull SearchFieldConfig field) {
@@ -144,44 +157,142 @@ public final class StructuredQueryRouting {
   }
 
   /**
-   * Whether {@code query} contains a {@code query_string} negation operator ({@code NOT}, leading
-   * {@code -}, or {@code !}) outside quotes.
+   * The clauses {@code query_string} excludes at the top level of unqualified text, without their
+   * operator. Lucene excludes such a clause from the whole query, even next to an {@code OR}. Token
+   * boundaries follow Lucene's grammar: {@code "a"-b} and {@code NOT"b"} exclude, while {@code
+   * a-b}, {@code NOT-b} and {@code - b} do not. Empty when an exclusion is inside a group, where it
+   * does not apply to the whole query, or when its clause cannot be read.
    */
-  private static boolean hasNegation(@Nonnull String query) {
-    boolean quoted = false;
-    int len = query.length();
-    for (int i = 0; i < len; i++) {
+  @Nonnull
+  private static Optional<List<String>> topLevelExclusions(@Nonnull String query) {
+    List<String> exclusions = new ArrayList<>();
+    int depth = 0;
+    int i = 0;
+    while (i < query.length()) {
+      char c = query.charAt(i);
+      int operator = negationLength(query, i);
+      if (operator > 0) {
+        int start = i + operator;
+        while (start < query.length() && isWhitespace(query.charAt(start))) {
+          start++;
+        }
+        int end = depth == 0 ? excludedClauseEnd(query, start) : -1;
+        if (end < 0) {
+          return Optional.empty();
+        }
+        exclusions.add(query.substring(start, end));
+        i = end;
+        continue;
+      }
+      if (c == '(') {
+        depth++;
+      } else if (c == ')') {
+        depth--;
+      }
+      i = tokenEnd(query, i);
+    }
+    return Optional.of(exclusions);
+  }
+
+  /** Length of the negation operator that starts at token boundary {@code i}, or 0. */
+  private static int negationLength(@Nonnull String query, int i) {
+    char c = query.charAt(i);
+    if (c == '-' || c == '!') {
+      boolean bare = i + 1 < query.length() && isWhitespace(query.charAt(i + 1));
+      return bare ? 0 : 1;
+    }
+    if (query.startsWith("NOT", i) && termEnd(query, i) == i + 3) {
+      return 3;
+    }
+    return 0;
+  }
+
+  /** End of the group or operand at {@code start} with its suffixes, or -1 when there is none. */
+  private static int excludedClauseEnd(@Nonnull String query, int start) {
+    if (start >= query.length()) {
+      return -1;
+    }
+    int end;
+    char first = query.charAt(start);
+    if (first == '(') {
+      int depth = 0;
+      end = start;
+      do {
+        if (end >= query.length()) {
+          return -1;
+        }
+        char c = query.charAt(end);
+        depth += c == '(' ? 1 : c == ')' ? -1 : 0;
+        end = tokenEnd(query, end);
+      } while (depth > 0);
+    } else if (first == '-' || first == '+') {
+      return -1;
+    } else if ("\"/[{".indexOf(first) >= 0 || termEnd(query, start) > start) {
+      end = tokenEnd(query, start);
+    } else {
+      return -1;
+    }
+    while (end < query.length() && (query.charAt(end) == '^' || query.charAt(end) == '~')) {
+      end = tokenEnd(query, end);
+    }
+    return end;
+  }
+
+  /**
+   * End of the token at {@code i}: a quoted phrase, regex, range, suffix, term or one character.
+   */
+  private static int tokenEnd(@Nonnull String query, int i) {
+    char c = query.charAt(i);
+    if (c == '"' || c == '/') {
+      return delimitedEnd(query, i, String.valueOf(c));
+    }
+    if (c == '[' || c == '{') {
+      return delimitedEnd(query, i, "]}");
+    }
+    int end = i + 1;
+    if (c == '~') {
+      // The characters after a fuzzy distance are part of it, so ~1-b does not exclude b
+      return Math.max(end, termEnd(query, end));
+    }
+    if (c == '^') {
+      while (end < query.length()
+          && (Character.isDigit(query.charAt(end)) || query.charAt(end) == '.')) {
+        end++;
+      }
+      return end;
+    }
+    if (c == '-' || c == '+') {
+      return end;
+    }
+    return Math.max(end, termEnd(query, i));
+  }
+
+  private static int delimitedEnd(@Nonnull String query, int start, @Nonnull String closers) {
+    for (int i = start + 1; i < query.length(); i++) {
       char c = query.charAt(i);
       if (c == '\\') {
         i++;
-        continue;
-      }
-      if (c == '"') {
-        quoted = !quoted;
-        continue;
-      }
-      if (quoted) {
-        continue;
-      }
-      if (c == '!') {
-        return true;
-      }
-      boolean atTermStart =
-          i == 0 || Character.isWhitespace(query.charAt(i - 1)) || query.charAt(i - 1) == '(';
-      if (c == '-' && atTermStart && i + 1 < len && !Character.isWhitespace(query.charAt(i + 1))) {
-        return true;
-      }
-      if (c == 'N'
-          && atTermStart
-          && i + 3 <= len
-          && query.startsWith("NOT", i)
-          && (i + 3 == len
-              || Character.isWhitespace(query.charAt(i + 3))
-              || query.charAt(i + 3) == '(')) {
-        return true;
+      } else if (closers.indexOf(c) >= 0) {
+        return i + 1;
       }
     }
-    return false;
+    return query.length();
+  }
+
+  /** End of the run of term characters at {@code i}. {@code -} and {@code +} may be inside it. */
+  private static int termEnd(@Nonnull String query, int i) {
+    int end = i;
+    while (end < query.length()) {
+      char c = query.charAt(end);
+      if (c == '\\') {
+        end = Math.min(end + 2, query.length());
+      } else if (isWhitespace(c) || "!():^[]\"{}~/".indexOf(c) >= 0) {
+        break;
+      } else {
+        end++;
+      }
+    }
+    return end;
   }
 
   @Nullable

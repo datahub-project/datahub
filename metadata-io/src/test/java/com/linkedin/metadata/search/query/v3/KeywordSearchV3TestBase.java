@@ -2990,6 +2990,77 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
     }
   }
 
+  /**
+   * Names drop short words and stop words while document bodies keep them. A {@code /q} query that
+   * requires one still finds a table by name, and one that excludes it still excludes a body.
+   */
+  @Test
+  public void testStructuredShortWordsMatchNamesAndExcludeBodies() throws Exception {
+    Urn revenue = shortWordTable("zzrevenue_q4");
+    Urn customer = shortWordTable("zzcustomer_id_map");
+    Urn cost = shortWordTable("zzcost_of_zzincome");
+    Urn withShortWord = UrnUtils.getUrn("urn:li:document:short_words_excluded");
+    Urn withoutShortWord = UrnUtils.getUrn("urn:li:document:short_words_kept");
+    Map<Urn, List<MCLItem>> entities =
+        Map.of(
+            revenue,
+            events(revenue, new DatasetProperties().setName("zzrevenue_q4")),
+            customer,
+            events(customer, new DatasetProperties().setName("zzcustomer_id_map")),
+            cost,
+            events(cost, new DatasetProperties().setName("zzcost_of_zzincome")),
+            withShortWord,
+            events(withShortWord, body("first", "The zzforecast Q4 numbers")),
+            withoutShortWord,
+            events(withoutShortWord, body("second", "The zzforecast yearly numbers")));
+    UpdateIndicesV3Strategy indexer = longQueryIndexer();
+    try {
+      indexer.processBatch(opContext, entities, false);
+      syncAfterWrite(getBulkProcessor());
+
+      assertEquals(searchStructured("(zzsales OR zzrevenue)+q4"), Set.of(revenue));
+      assertEquals(searchStructured("(zzsales OR zzrevenue)+q4 -zzdraft"), Set.of(revenue));
+      assertEquals(searchStructured("(zzcustomer OR zzaccount)+id"), Set.of(customer));
+      assertEquals(searchStructured("zzcost AND of AND zzincome"), Set.of(cost));
+
+      assertEquals(searchStructured("zzforecast"), Set.of(withShortWord, withoutShortWord));
+      for (String query :
+          List.of(
+              "zzforecast AND NOT q4",
+              "zzforecast AND NOT\"q4\"",
+              "(zzforecast)-q4",
+              "(zzforecast OR zzsales) -q4")) {
+        assertEquals(searchStructured(query), Set.of(withoutShortWord), query);
+      }
+    } finally {
+      indexer.processBatch(
+          opContext,
+          entities.keySet().stream().collect(Collectors.toMap(urn -> urn, this::keyDeletion)),
+          false);
+      syncAfterWrite(getBulkProcessor());
+    }
+  }
+
+  private static Urn shortWordTable(String name) {
+    return UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive," + name + ",PROD)");
+  }
+
+  private Set<Urn> searchStructured(String query) {
+    return searchService
+        .search(
+            opContext.withSearchFlags(flags -> flags.setFulltext(true)),
+            List.of(DATASET_ENTITY_NAME, "document"),
+            STRUCTURED_QUERY_PREFIX + query,
+            null,
+            null,
+            0,
+            10)
+        .getEntities()
+        .stream()
+        .map(SearchEntity::getEntity)
+        .collect(Collectors.toSet());
+  }
+
   private static DocumentInfo body(String title, String text) {
     AuditStamp stamp = new AuditStamp().setActor(UrnUtils.getUrn(SYSTEM_ACTOR)).setTime(1L);
     return new DocumentInfo()
