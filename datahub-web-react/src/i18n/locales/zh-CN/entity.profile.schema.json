@@ -77,6 +77,7 @@
     "fieldLogical.physicalChildrenTitle": "物理子列",
     "fieldLogical.viewAllPhysicalChildren": "查看所有物理子列",
     "historySidebar.categoryLifecycle": "生命周期阶段",
+    "emptyState.title": "无列",
     "fieldPath.levelsNested_other": "嵌套 {{count}} 层",
     "fieldPopularity.noUsageData": "暂无列使用数据",
     "fieldPopularity.queriesPerMonth": "{{count}} 次查询 / 月",

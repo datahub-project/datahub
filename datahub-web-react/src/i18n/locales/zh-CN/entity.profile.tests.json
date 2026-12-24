@@ -1,5 +1,12 @@
 {
     "resultText.failing": "未通过",
     "resultText.passing": "已通过",
-    "summary.noTestsRun": "尚未运行任何测试"
+    "summary.failingLabel": "未通过的测试",
+    "summary.noTestsRun": "尚未运行任何测试",
+    "summary.passingLabel": "已通过的测试",
+    "table.category": "类别",
+    "table.description": "描述",
+    "table.status": "状态",
+    "table.test": "测试",
+    "testResults.emptyDescription": "治理测试会根据你组织的标准检查此数据资产。测试运行后，结果将显示在此处。"
 }
