@@ -466,7 +466,7 @@ public class MultiEntityMappingsBuilderTest {
           checked++;
         }
       }
-      // Independently of the query's view: every string field V2 queries by default reaches a
+      // Independently of the query's view: every string field V3 queries by default reaches a
       // shared field
       for (AspectSpec aspectSpec : entitySpec.getAspectSpecs()) {
         if (STRUCTURED_PROPERTIES_ASPECT_NAME.equals(aspectSpec.getName())) {
@@ -475,8 +475,8 @@ public class MultiEntityMappingsBuilderTest {
         for (SearchableFieldSpec fieldSpec : aspectSpec.getSearchableFieldSpecs()) {
           SearchableAnnotation annotation = fieldSpec.getSearchableAnnotation();
           if (annotation.isV3Searchable()
-              && annotation.isQueryByDefault()
-              && V3SearchFields.isStringFieldType(annotation.getFieldType())) {
+              && annotation.resolvedForV3().isQueryByDefault()
+              && V3SearchFields.isStringFieldType(annotation.resolvedForV3().getFieldType())) {
             String fieldName = annotation.getFieldName();
             if (V3SearchFields.dedicatedParsedNameRoot(fieldName, searchable)) {
               assertFalse(
@@ -984,6 +984,8 @@ public class MultiEntityMappingsBuilderTest {
         "createdAt", "access-token times are dates on V3; V2 counted them as longs");
     expectedDifferences.put(
         "expiresAt", "access-token times are dates on V3; V2 counted them as longs");
+    expectedDifferences.put(
+        "startedAt", "incident start time is a date on V3; V2 mapped it as text");
     Set<String> v2SystemModifiedSidecars =
         Set.of(
             "termsModifiedAt",
@@ -3497,6 +3499,152 @@ public class MultiEntityMappingsBuilderTest {
     when(spec.getSearchableAnnotation()).thenReturn(annotation);
     when(spec.getPath()).thenReturn(new com.linkedin.data.schema.PathSpec(fieldName));
     return spec;
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testReconciledMasterAnnotations() throws IOException {
+    when(mockV3Config.getMappingConfig()).thenReturn("search_entity_mapping_config.yaml");
+    OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
+    Map<String, Map<String, Object>> propertiesByEntity = new HashMap<>();
+    Map<String, Map<String, Object>> propertiesByIndex = new HashMap<>();
+    for (IndexMapping mapping :
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
+            .getIndexMappings(registryContext)) {
+      propertiesByIndex.put(mapping.getIndexName(), getProperties(mapping.getMappings()));
+    }
+    for (EntitySpec entitySpec : registryContext.getEntityRegistry().getEntitySpecs().values()) {
+      String indexName =
+          registryContext
+              .getSearchContext()
+              .getIndexConvention()
+              .getEntityIndexNameV3(registryContext, V3IndexKeys.resolve(entitySpec));
+      if (propertiesByIndex.containsKey(indexName)) {
+        propertiesByEntity.put(entitySpec.getName(), propertiesByIndex.get(indexName));
+      }
+    }
+
+    // M1: MetricInfo.semanticModel copies parsed name to other
+    Map<String, Object> metricProps = propertiesByEntity.get("metric");
+    assertNotNull(metricProps.get("semanticModel_urn"));
+    assertTrue(
+        aspectBooleanCopyTo(metricProps, "metricInfo", "semanticModel__urn_name")
+            .contains(V3SearchFields.OTHER));
+
+    // M4 & M5: StructuredPropertyDefinition entityTypes (URN only) and allowedPlatforms (URN +
+    // copyToOther)
+    Map<String, Object> spProps = propertiesByEntity.get("structuredProperty");
+    assertNotNull(spProps.get("entityTypes_urn"));
+    assertFalse(
+        aspectBooleanCopyTo(spProps, "propertyDefinition", "entityTypes")
+            .contains(V3SearchFields.OTHER));
+    assertNotNull(spProps.get("allowedPlatforms_urn"));
+    assertTrue(
+        aspectBooleanCopyTo(spProps, "propertyDefinition", "allowedPlatforms__urn_name")
+            .contains(V3SearchFields.OTHER));
+
+    // F8: InviteToken.role mapped as URN without copying to other
+    Map<String, Object> inviteProps = propertiesByEntity.get("inviteToken");
+    assertNotNull(inviteProps.get("role_urn"));
+    assertFalse(
+        aspectBooleanCopyTo(inviteProps, "inviteToken", "role").contains(V3SearchFields.OTHER));
+
+    // M7-M10: GlossaryRelatedTerms fields keep their own URN roots instead of glossaryTerms
+    Map<String, Object> glossaryProps = propertiesByEntity.get("glossaryTerm");
+    for (String field : List.of("isRelatedTerms", "hasRelatedTerms", "values", "relatedTerms")) {
+      assertNotNull(glossaryProps.get(field + "_urn"), field);
+      assertFalse(
+          aspectBooleanCopyTo(glossaryProps, "glossaryRelatedTerms", field)
+              .contains("glossaryTerms_urn"),
+          field);
+    }
+
+    // M11-M16: type enums do not copy to other; MLModelProperties.type copies to other
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("assertion"), "assertionRunEvent", "type")
+            .contains(V3SearchFields.OTHER));
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("incident"), "incidentInfo", "type")
+            .contains(V3SearchFields.OTHER));
+    assertFalse(
+        aspectBooleanCopyTo(
+                propertiesByEntity.get("dataHubConnection"), "dataHubConnectionDetails", "type")
+            .contains(V3SearchFields.OTHER));
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("dataHubView"), "dataHubViewInfo", "type")
+            .contains(V3SearchFields.OTHER));
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("post"), "postInfo", "type")
+            .contains(V3SearchFields.OTHER));
+    assertTrue(
+        aspectBooleanCopyTo(propertiesByEntity.get("mlModel"), "mlModelProperties", "type")
+            .contains(V3SearchFields.OTHER));
+
+    // M17-M26 & M39: enums and erModelRelationship.source do not copy to other
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("incident"), "incidentInfo", "state")
+            .contains(V3SearchFields.OTHER));
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("incident"), "incidentInfo", "stage")
+            .contains(V3SearchFields.OTHER));
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("dataContract"), "dataContractStatus", "state")
+            .contains(V3SearchFields.OTHER));
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("query"), "queryProperties", "source")
+            .contains(V3SearchFields.OTHER));
+    assertFalse(
+        aspectBooleanCopyTo(
+                propertiesByEntity.get("erModelRelationship"),
+                "erModelRelationshipProperties",
+                "source")
+            .contains(V3SearchFields.OTHER));
+
+    // M30-M33: URN fields mapped as URN without copying raw URNs to other
+    assertNotNull(propertiesByEntity.get("post").get("target_urn"));
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("post"), "postInfo", "target")
+            .contains(V3SearchFields.OTHER));
+    assertNotNull(propertiesByEntity.get("versionSet").get("latest_urn"));
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("versionSet"), "versionSetProperties", "latest")
+            .contains(V3SearchFields.OTHER));
+    Map<String, Object> dpiProps = propertiesByEntity.get("dataProcessInstance");
+    assertNotNull(dpiProps.get("parentTemplate_urn"));
+    assertNotNull(dpiProps.get("parentInstance_urn"));
+    assertFalse(
+        aspectBooleanCopyTo(dpiProps, "dataProcessInstanceRelationships", "parentTemplate")
+            .contains(V3SearchFields.OTHER));
+    assertFalse(
+        aspectBooleanCopyTo(dpiProps, "dataProcessInstanceRelationships", "parentInstance")
+            .contains(V3SearchFields.OTHER));
+
+    // M34: IncidentInfo.startedAt mapped as date
+    Map<String, Object> startedAt =
+        (Map<String, Object>) propertiesByEntity.get("incident").get("startedAt");
+    assertEquals(startedAt.get("type"), "date");
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("incident"), "incidentInfo", "startedAt")
+            .contains(V3SearchFields.OTHER));
+
+    // M36-M37: lastModifiedSettings disabled on V3
+    assertFalse(spProps.containsKey("lastModifiedSettings"));
+    assertFalse(propertiesByEntity.get("document").containsKey("lastModifiedSettings"));
+
+    // M38: SemanticText.text copies to text instead of other
+    Map<String, Object> docProps = propertiesByEntity.get("document");
+    assertTrue(aspectBooleanCopyTo(docProps, "semanticText", "semanticText").contains("text"));
+    assertFalse(
+        aspectBooleanCopyTo(docProps, "semanticText", "semanticText")
+            .contains(V3SearchFields.OTHER));
+
+    // M40: ERModelRelationshipProperties.destination mapped as URN with copyToOther
+    Map<String, Object> erProps = propertiesByEntity.get("erModelRelationship");
+    assertNotNull(erProps.get("destination_urn"));
+    assertTrue(
+        aspectBooleanCopyTo(erProps, "erModelRelationshipProperties", "destination__urn_name")
+            .contains(V3SearchFields.OTHER));
   }
 
   private static SearchableFieldSpec keywordSpec(boolean lowercase) {
