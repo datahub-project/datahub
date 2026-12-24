@@ -10,6 +10,7 @@ import {
     type McpConnectorSetup,
     type McpSnippetSetup,
     isPublicHttpsUrl,
+    writeToClipboard,
 } from '@app/settingsV2/platform/ai/mcpServers/McpConnectCard.utils';
 import { Alert, Button, Text, toast } from '@src/alchemy-components';
 
@@ -119,10 +120,12 @@ const SwitchClientButton = styled.button`
 
 function useCopy() {
     const { t } = useTranslation('settings.ai');
-    return (value: string) => {
-        navigator.clipboard?.writeText(value);
-        toast.success(t('platform.ai.mcpConnect.copied'));
-    };
+    return (value: string) =>
+        writeToClipboard(value).then((copied) =>
+            copied
+                ? toast.success(t('platform.ai.mcpConnect.copied'))
+                : toast.error(t('platform.ai.mcpConnect.copyFailed')),
+        );
 }
 
 /** How requests to DataHub's MCP server authenticate, following DataHub's token auth setting. */

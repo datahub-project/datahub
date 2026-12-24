@@ -3,6 +3,54 @@
 This is the canonical reference for working with the DataHub codebase. It applies to all coding
 agents (Claude Code, Cursor, Codex CLI, Devin, etc.) and human developers alike.
 
+## cclaude PR testing
+
+cclaude is a maintainer-run bot that tests ingestion PRs end to end on a DataHub box. External
+contributors can ignore this section.
+
+Add the label `cclaude_test` when your PR changes any file under:
+
+- `metadata-ingestion/src/datahub/ingestion/source/`
+- `metadata-ingestion/src/datahub/ingestion/api/`
+- `metadata-ingestion/src/datahub/sql_parsing/`
+- `metadata-ingestion/src/datahub/utilities/`
+- `metadata-ingestion/tests/integration/`
+- `metadata-ingestion/setup.py`
+
+Rules:
+
+- Only for PRs from branches pushed to this repo (fork PRs are refused). Skip it if you can't add
+  labels: only users with write access and allowlisted bots can trigger a run.
+- Label once the PR is ready. Don't label drafts or PRs that only change docs or comments: each run
+  starts a large test box, and at most 3 run at once (over that, the bot asks you to re-add the
+  label later).
+- Re-label only after a fix or to retry. One run per PR at a time; re-labelling while a run is
+  still going gets a comment saying so.
+
+```bash
+gh pr create ... --label cclaude_test
+# or, on an existing PR:
+gh pr edit <number> --add-label cclaude_test
+```
+
+cclaude comments a verdict line, exactly `🤖 **cclaude PR test: ✅ Working**` (or `❌ Breaking` /
+`⚠️ Inconclusive`), with evidence:
+
+- ✅ Working: the touched checks and tests pass, and ingestion into a running DataHub showed the
+  PR does what it claims.
+- ❌ Breaking: something fails because of the PR (it passes on the base branch). Fix the cause,
+  push, then re-label.
+- ⚠️ Inconclusive: nothing broke, but the claim couldn't be shown end to end (no source system,
+  mocked-only tests, an unrelated setup failure, or a timeout). Read the evidence; re-label to
+  retry if the cause looks transient.
+
+Re-labelling after the previous run finishes tests the current head commit, whether or not it
+changed:
+
+```bash
+gh pr edit <number> --remove-label cclaude_test && gh pr edit <number> --add-label cclaude_test
+```
+
 ## Code Navigation (LSP)
 
 Prefer LSP tools over Grep for code navigation tasks:
@@ -91,8 +139,8 @@ Format and lint through the Gradle tasks below, not by calling prettier or eslin
 
 If you see CI failures like:
 
-- `markdown_format / markdown_format_check (pull_request)` - Use `./gradlew :datahub-web-react:mdPrettierWrite`
-- `graphql_prettier_check` - Use `./gradlew :datahub-web-react:graphqlPrettierWrite`
+- `lint / markdown_format_check (pull_request)` - Use `./gradlew :datahub-web-react:mdPrettierWrite`
+- `lint / datahub-web-react-lint` (step "Check GraphQL prettier") - Use `./gradlew :datahub-web-react:graphqlPrettierWrite`
 - `spotless-check` - Use `./gradlew spotlessApply`
 - Python linting failures - Use `./gradlew :metadata-ingestion:lintFix`, then `./gradlew :metadata-ingestion:lint` to confirm (mypy errors need a manual fix)
 
@@ -140,8 +188,10 @@ DataHub is a **schema-first, event-driven metadata platform** with three core la
 - `datahub-web-react/`: Frontend React application
 - `metadata-ingestion/`: Python ingestion framework and CLI
 - `datahub-graphql-core/`: GraphQL schema and resolvers
+- `packages/datahub-core-mcp-tools/`: DataHub Core's MCP tools; its `AGENTS.md` says what goes
+  there and what goes in `datahub-agent-context/`
 
-Most of the non-frontend modules are written in Java. The modules written in Python are:
+Most backend modules use Java. Python projects include:
 
 - `metadata-ingestion/`
 - `datahub-actions/`
@@ -149,8 +199,8 @@ Most of the non-frontend modules are written in Java. The modules written in Pyt
 - `metadata-ingestion-modules/gx-plugin/`
 - `metadata-ingestion-modules/dagster-plugin/`
 - `metadata-ingestion-modules/prefect-plugin/`
-
-Each Python module has a gradle setup similar to `metadata-ingestion/` (documented above)
+- `datahub-agent-context/`, `packages/datahub-core-mcp-tools/`, `packages/datahub-ai-service/`
+- `smoke-test/`, `metadata-service/iceberg-catalog/`
 
 ### Metadata Model Concepts
 
@@ -470,7 +520,7 @@ Use `scripts/dev/datahub-dev.sh` for **ALL** environment operations.
 
 ### `datahub-dev` CLI Tool
 
-A stdlib-only Python CLI for agent-driven development. No venv needed — runs with system `python3`.
+The wrapper runs the CLI with `uv run --python 3.11 --no-project`. No venv setup needed.
 
 **Always use the shell wrapper as the entry point:**
 
@@ -479,7 +529,7 @@ scripts/dev/datahub-dev.sh <command>
 ```
 
 Run `scripts/dev/datahub-dev.sh --help` to see all available subcommands (`start`, `stop`, `suspend`,
-`setup`, `frontend`, `docs`, `status`, `wait`, `rebuild`, `test`, `flag list/get`, `env`,
+`setup`, `frontend`, `docs`, `status`, `logs`, `wait`, `rebuild`, `test`, `flag list/get`, `env`,
 `sync-flags`, `reset`, `nuke`, `instances list/clean/repair`, `indices list/drop/prune`, `shell-env`).
 
 ### Local mode, remote runners, recovery

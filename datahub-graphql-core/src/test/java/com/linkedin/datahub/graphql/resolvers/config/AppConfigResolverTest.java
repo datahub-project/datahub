@@ -111,6 +111,7 @@ public class AppConfigResolverTest {
             mockSettingsService,
             false, // isS3Enabled
             mockSemanticSearchConfiguration,
+            false,
             false);
   }
 
@@ -137,6 +138,7 @@ public class AppConfigResolverTest {
     when(mockFeatureFlags.isShowNavBarRedesign()).thenReturn(false);
     when(mockFeatureFlags.isShowAutoCompleteResults()).thenReturn(false);
     when(mockFeatureFlags.isEntityVersioning()).thenReturn(false);
+    when(mockFeatureFlags.isEntitySnapshotting()).thenReturn(false);
     when(mockFeatureFlags.isShowHasSiblingsFilter()).thenReturn(false);
     when(mockFeatureFlags.isShowSearchBarAutocompleteRedesign()).thenReturn(false);
     when(mockFeatureFlags.isShowManageTags()).thenReturn(false);
@@ -221,12 +223,48 @@ public class AppConfigResolverTest {
             mockSettingsService,
             false, // isS3Enabled
             mockSemanticSearchConfiguration,
+            false,
             false);
 
     AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
 
     assertNotNull(result.getAnalyticsConfig());
     assertFalse(result.getAnalyticsConfig().getEnabled());
+  }
+
+  @Test
+  public void testSearchTemplateFlags() throws Exception {
+    AppConfig defaults = resolver.get(mockDataFetchingEnvironment).get();
+    assertFalse(defaults.getSearchFlagsConfig().getSearchTemplatesEnabled());
+
+    resolver =
+        new AppConfigResolver(
+            mockGitVersion,
+            true,
+            mockIngestionConfiguration,
+            mockAuthenticationConfiguration,
+            mockAuthorizationConfiguration,
+            true,
+            mockVisualConfiguration,
+            mockTelemetryConfiguration,
+            mockTestsConfiguration,
+            mockDatahubConfiguration,
+            mockViewsConfiguration,
+            mockSearchBarConfiguration,
+            mockSearchCardConfiguration,
+            mockSearchFlagsConfiguration,
+            mockHomePageConfiguration,
+            mockFeatureFlags,
+            mockChromeExtensionConfiguration,
+            mockSettingsService,
+            false,
+            mockSemanticSearchConfiguration,
+            true,
+            true);
+
+    AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
+
+    assertTrue(result.getSearchFlagsConfig().getSearchTemplatesEnabled());
   }
 
   @Test
@@ -394,6 +432,7 @@ public class AppConfigResolverTest {
             null, // null settings service
             false,
             mockSemanticSearchConfiguration,
+            false,
             false);
 
     AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
@@ -427,6 +466,7 @@ public class AppConfigResolverTest {
             mockSettingsService,
             false,
             mockSemanticSearchConfiguration,
+            false,
             false);
 
     AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
@@ -512,6 +552,7 @@ public class AppConfigResolverTest {
             mockSettingsService,
             true, // isS3Enabled
             mockSemanticSearchConfiguration,
+            false,
             false);
 
     AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
@@ -547,6 +588,7 @@ public class AppConfigResolverTest {
             mockSettingsService,
             true, // isS3Enabled
             mockSemanticSearchConfiguration,
+            false,
             false);
 
     AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
@@ -625,6 +667,7 @@ public class AppConfigResolverTest {
             mockSettingsService,
             false,
             semanticSearchConfig,
+            false,
             false);
 
     AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
@@ -691,6 +734,7 @@ public class AppConfigResolverTest {
             mockSettingsService,
             false,
             semanticSearchConfig,
+            false,
             false);
 
     AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
@@ -742,6 +786,7 @@ public class AppConfigResolverTest {
             mockSettingsService,
             false,
             semanticSearchConfig,
+            false,
             false);
 
     AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
@@ -804,6 +849,7 @@ public class AppConfigResolverTest {
             mockSettingsService,
             false,
             semanticSearchConfig,
+            false,
             false);
 
     AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
@@ -879,6 +925,7 @@ public class AppConfigResolverTest {
             mockSettingsService,
             false,
             semanticSearchConfig,
+            false,
             false);
 
     AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
@@ -914,6 +961,7 @@ public class AppConfigResolverTest {
             mockSettingsService,
             false,
             null,
+            false,
             false);
 
     AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
@@ -964,6 +1012,7 @@ public class AppConfigResolverTest {
         mockSettingsService,
         false,
         semanticSearchConfig,
+        false,
         false);
   }
 
@@ -1220,6 +1269,7 @@ public class AppConfigResolverTest {
               mockSettingsService,
               false,
               semanticSearchConfig,
+              false,
               false);
 
       AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
@@ -1257,7 +1307,8 @@ public class AppConfigResolverTest {
             mockSettingsService,
             false,
             mockSemanticSearchConfiguration,
-            true);
+            true,
+            false);
 
     AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
     assertNotNull(result.getEntityIndexV3());

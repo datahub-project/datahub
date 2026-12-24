@@ -28,13 +28,16 @@ import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
+import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 import static org.testng.Assert.fail;
 
 import com.codahale.metrics.Counter;
+import com.codahale.metrics.MetricRegistry;
 import com.datahub.authorization.config.ViewAuthorizationConfiguration;
+import com.datahub.context.OperationFingerprint;
 import com.datahub.util.RecordUtils;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.Owner;
@@ -43,8 +46,10 @@ import com.linkedin.common.Ownership;
 import com.linkedin.common.OwnershipType;
 import com.linkedin.common.Status;
 import com.linkedin.common.UrnArray;
+import com.linkedin.common.urn.DataPlatformUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.DataMap;
 import com.linkedin.data.template.DataTemplateUtil;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.dataset.DatasetProfile;
@@ -54,10 +59,19 @@ import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.identity.CorpUserInfo;
 import com.linkedin.metadata.AspectGenerationUtils;
 import com.linkedin.metadata.aspect.EntityAspect;
+import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
+import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
+import com.linkedin.metadata.aspect.batch.MCLItem;
 import com.linkedin.metadata.aspect.batch.MCPItem;
+import com.linkedin.metadata.aspect.batch.PatchMCP;
+import com.linkedin.metadata.aspect.patch.builder.OwnershipPatchBuilder;
+import com.linkedin.metadata.aspect.patch.builder.StructuredPropertyDefinitionPatchBuilder;
+import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
+import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
+import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.config.EntityServiceConfiguration;
 import com.linkedin.metadata.config.PreProcessHooks;
 import com.linkedin.metadata.datahubusage.DataHubUsageEventType;
@@ -70,30 +84,42 @@ import com.linkedin.metadata.entity.ebean.batch.DeleteItemImpl;
 import com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs;
 import com.linkedin.metadata.entity.restoreindices.RestoreIndicesResult;
 import com.linkedin.metadata.entity.retention.buffer.RetentionBuffer;
+import com.linkedin.metadata.entity.validation.UnknownReferenceAddedException;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.key.CorpUserKey;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.query.ListUrnsResult;
 import com.linkedin.metadata.run.AspectRowSummary;
+import com.linkedin.metadata.schemafields.sideeffects.SchemaFieldSideEffect;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.PegasusUtils;
 import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataGuard;
+import com.linkedin.metadata.utils.UnknownDataHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.mxe.SystemMetadata;
+import com.linkedin.schema.OtherSchema;
+import com.linkedin.schema.SchemaField;
+import com.linkedin.schema.SchemaFieldArray;
+import com.linkedin.schema.SchemaFieldDataType;
+import com.linkedin.schema.SchemaMetadata;
+import com.linkedin.schema.StringType;
 import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.structured.StructuredPropertyKey;
+import com.linkedin.structured.StructuredPropertySettings;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.OperationContextConfig;
 import io.datahubproject.metadata.context.ReadPreference;
 import io.datahubproject.metadata.context.SystemTelemetryContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.opentelemetry.api.common.AttributeKey;
 import io.opentelemetry.api.common.Attributes;
 import io.opentelemetry.api.common.AttributesBuilder;
@@ -101,22 +127,42 @@ import io.opentelemetry.api.trace.Tracer;
 import jakarta.persistence.EntityNotFoundException;
 import java.net.URISyntaxException;
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Future;
 import java.util.function.Function;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.annotation.Nullable;
 import org.mockito.ArgumentCaptor;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class EntityServiceImplTest {
+
+  /**
+   * The unknown-data handlings a deployment can select with its flags: strict (flags off), both
+   * kinds tolerated, and each kind alone.
+   */
+  @DataProvider(name = "unknownDataHandlingModes")
+  public static Object[][] unknownDataHandlingModes() {
+    return new Object[][] {
+      {StrictHandling.INSTANCE},
+      {TolerantHandling.INSTANCE},
+      {TolerantHandling.of(true, false, entityType -> true)},
+      {TolerantHandling.of(false, true, entityType -> true)},
+    };
+  }
 
   private final AuditStamp TEST_AUDIT_STAMP = AspectGenerationUtils.createAuditStamp();
   private final OperationContext opContext =
@@ -298,6 +344,262 @@ public class EntityServiceImplTest {
         () ->
             EntityServiceImpl.applyUpsert(
                 changeMCP, latestAspect, Collections.emptyList(), null, opContext));
+  }
+
+  private static final Urn PROPERTY_URN = UrnUtils.getUrn("urn:li:structuredProperty:fieldsFromN");
+
+  /**
+   * A stored row holding {@code stored} as written, fields this version doesn't define included,
+   * written at this version's schema version of the aspect (a newer version that only added fields
+   * keeps the same schema version).
+   */
+  private SystemAspect storedRow(final String aspectName, final RecordTemplate stored) {
+    return storedRow(aspectName, stored, currentSchemaVersion(aspectName));
+  }
+
+  private long currentSchemaVersion(final String aspectName) {
+    return testEntityRegistry
+        .getEntitySpec(STRUCTURED_PROPERTY_ENTITY_NAME)
+        .getAspectSpec(aspectName)
+        .getSchemaVersion();
+  }
+
+  /** As above, written at {@code schemaVersion}; null for a row with none recorded. */
+  private SystemAspect storedRow(
+      final String aspectName, final RecordTemplate stored, @Nullable final Long schemaVersion) {
+    final SystemMetadata systemMetadata = new SystemMetadata().setRunId("run-1").setVersion("1");
+    if (schemaVersion != null) {
+      systemMetadata.setSchemaVersion(schemaVersion);
+    }
+    return EbeanSystemAspect.builder()
+        .forUpdate(
+            new EbeanAspectV2(
+                PROPERTY_URN.toString(),
+                aspectName,
+                0L,
+                RecordUtils.toJsonString(stored),
+                new Timestamp(TEST_AUDIT_STAMP.getTime()),
+                TEST_AUDIT_STAMP.getActor().toString(),
+                null,
+                RecordUtils.toJsonString(systemMetadata)),
+            testEntityRegistry);
+  }
+
+  private ChangeMCP propertyWrite(final String aspectName, final RecordTemplate request) {
+    return ChangeItemImpl.builder()
+        .urn(PROPERTY_URN)
+        .aspectName(aspectName)
+        .recordTemplate(request)
+        .systemMetadata(new SystemMetadata().setRunId("run-2"))
+        .auditStamp(TEST_AUDIT_STAMP)
+        .nextAspectVersion(2)
+        .build(opContext.getAspectRetriever());
+  }
+
+  private static StructuredPropertySettings settingsWithFieldFromN() {
+    final StructuredPropertySettings settings =
+        new StructuredPropertySettings().setShowInSearchFilters(true).setIsHidden(false);
+    settings.data().put("badgeColorFromN", "#E5484D");
+    return settings;
+  }
+
+  @Test(dataProvider = "unknownDataHandlingModes")
+  public void testApplyUpsertKeepsStoredUnknownFields(UnknownDataHandling mode) {
+    UnknownDataHandlingsForTests.use(mode);
+    final SystemAspect latestAspect =
+        storedRow(STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME, settingsWithFieldFromN());
+    final ChangeMCP changeMCP =
+        propertyWrite(
+            STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
+            new StructuredPropertySettings().setShowInSearchFilters(false).setIsHidden(false));
+
+    final SystemAspect result =
+        EntityServiceImpl.applyUpsert(
+            changeMCP, latestAspect, Collections.emptyList(), null, opContext);
+
+    final StructuredPropertySettings written =
+        (StructuredPropertySettings) result.getRecordTemplate();
+    assertFalse(written.isShowInSearchFilters());
+    if (!mode.toleratesUnknownEnum()) {
+      // As before: the write drops the field only a newer version defines.
+      assertNull(written.data().get("badgeColorFromN"));
+      return;
+    }
+    assertEquals(written.data().get("badgeColorFromN"), "#E5484D");
+  }
+
+  @Test
+  public void testKeptUnknownFieldsCountedOncePerWrite() {
+    UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
+    final MetricUtils metrics = mock(MetricUtils.class);
+    final OperationContext context = spy(opContext);
+    when(context.getMetricUtils()).thenReturn(Optional.of(metrics));
+    final ChangeMCP changeMCP =
+        propertyWrite(
+            STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
+            new StructuredPropertySettings().setShowInSearchFilters(false).setIsHidden(false));
+
+    // A write is applied when its batch is built and again when it is persisted.
+    for (int pass = 0; pass < 2; pass++) {
+      final SystemAspect result =
+          EntityServiceImpl.applyUpsert(
+              changeMCP,
+              storedRow(STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME, settingsWithFieldFromN()),
+              Collections.emptyList(),
+              null,
+              context);
+      assertEquals(result.getRecordTemplate().data().get("badgeColorFromN"), "#E5484D");
+    }
+
+    verify(metrics, times(1))
+        .increment(any(Class.class), eq(UnknownDataGuard.KEPT_METRIC), eq(1.0));
+  }
+
+  @Test(dataProvider = "unknownDataHandlingModes")
+  public void testApplyUpsertDropsUnknownFieldsOfARowAnotherSchemaVersionWrote(
+      UnknownDataHandling mode) {
+    UnknownDataHandlingsForTests.use(mode);
+    final long current = currentSchemaVersion(STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME);
+    // An older version: a field it had and this one removed, which bumped the version. No version
+    // recorded: the row predates any newer version. A newer version: its change bumped the version,
+    // so its fields may be derived from fields this write changes, and a migration from this
+    // version would not rebuild them.
+    for (Long otherVersion : Arrays.asList(current - 1, null, current + 1)) {
+      final ChangeMCP changeMCP =
+          propertyWrite(
+              STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
+              new StructuredPropertySettings().setShowInSearchFilters(false).setIsHidden(false));
+
+      final SystemAspect result =
+          EntityServiceImpl.applyUpsert(
+              changeMCP,
+              storedRow(
+                  STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME, settingsWithFieldFromN(), otherVersion),
+              Collections.emptyList(),
+              null,
+              opContext);
+
+      assertNull(result.getRecordTemplate().data().get("badgeColorFromN"), "" + otherVersion);
+    }
+  }
+
+  @Test(dataProvider = "unknownDataHandlingModes")
+  public void testApplyUpsertOfWhatWasReadIsNoOpWithStoredUnknownFields(UnknownDataHandling mode) {
+    UnknownDataHandlingsForTests.use(mode);
+    final SystemAspect latestAspect =
+        storedRow(STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME, settingsWithFieldFromN());
+    // What a client on this version reads: the stored value without the newer field.
+    final ChangeMCP changeMCP =
+        propertyWrite(
+            STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME,
+            new StructuredPropertySettings().setShowInSearchFilters(true).setIsHidden(false));
+
+    EntityServiceImpl.applyUpsert(
+        changeMCP, latestAspect, Collections.emptyList(), null, opContext);
+
+    // A no-op keeps the stored version; otherwise a new version is written.
+    assertEquals(changeMCP.getNextAspectVersion(), mode.toleratesUnknownEnum() ? 1 : 2);
+  }
+
+  @Test(dataProvider = "unknownDataHandlingModes")
+  public void testPatchKeepsStoredUnknownFields(UnknownDataHandling mode) {
+    UnknownDataHandlingsForTests.use(mode);
+    final StructuredPropertyDefinition stored =
+        new StructuredPropertyDefinition()
+            .setQualifiedName("fieldsFromN")
+            .setDisplayName("before")
+            .setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.string"))
+            .setEntityTypes(new UrnArray(UrnUtils.getUrn("urn:li:entityType:datahub.dataset")));
+    stored.data().put("searchBoostFromN", 2.5);
+    final MetadataChangeProposal patch =
+        new StructuredPropertyDefinitionPatchBuilder()
+            .urn(PROPERTY_URN)
+            .setDisplayName("after")
+            .build();
+    final AspectsBatchImpl batch =
+        AspectsBatchImpl.builder()
+            .mcpsRecordingRejected(
+                List.of(patch), TEST_AUDIT_STAMP, opContext.getRetrieverContext(), false, true)
+            .buildSkippingRejected(opContext);
+    final ChangeMCP changeMCP =
+        ((PatchMCP) List.copyOf(batch.getItems()).get(0))
+            .applyPatch(stored, opContext.getAspectRetriever());
+
+    final SystemAspect result =
+        EntityServiceImpl.applyUpsert(
+            changeMCP,
+            storedRow(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME, stored),
+            Collections.emptyList(),
+            null,
+            opContext);
+
+    final StructuredPropertyDefinition written =
+        (StructuredPropertyDefinition) result.getRecordTemplate();
+    assertEquals(written.getDisplayName(), "after");
+    if (!mode.toleratesUnknownEnum()) {
+      assertNull(written.data().get("searchBoostFromN"));
+      return;
+    }
+    assertEquals(written.data().get("searchBoostFromN"), 2.5);
+  }
+
+  @Test
+  public void testAddedUnknownReferenceRejectionNamesTheProposalOfABatch() {
+    // Built as the batch MCP consumer's client builds a group: two proposals for the same urn and
+    // aspect, the later one adding the reference. The rejection names that proposal object.
+    final MetadataChangeProposal valid = ownershipProposal(ownershipOf(ALICE));
+    final MetadataChangeProposal adding = ownershipProposal(ownershipOf(ALICE, NEWER_BOT));
+
+    final UnknownReferenceAddedException rejection =
+        expectThrows(
+            UnknownReferenceAddedException.class,
+            () -> applyBuiltItem(List.of(valid, adding), 1, ownershipOf(ALICE)));
+
+    assertSame(rejection.getProposal(), adding);
+  }
+
+  @Test
+  public void testAddedUnknownReferenceRejectionNamesThePatchProposal() {
+    final MetadataChangeProposal valid = ownershipProposal(ownershipOf(ALICE));
+    final MetadataChangeProposal adding =
+        new OwnershipPatchBuilder()
+            .urn(OWNED_DATASET)
+            .addOwner(NEWER_BOT, OwnershipType.TECHNICAL_OWNER)
+            .build();
+
+    final UnknownReferenceAddedException rejection =
+        expectThrows(
+            UnknownReferenceAddedException.class,
+            () -> applyBuiltItem(List.of(valid, adding), 1, ownershipOf(ALICE)));
+
+    assertSame(rejection.getProposal(), adding);
+  }
+
+  private MetadataChangeProposal ownershipProposal(final Ownership ownership) {
+    return new MetadataChangeProposal()
+        .setEntityUrn(OWNED_DATASET)
+        .setEntityType(OWNED_DATASET.getEntityType())
+        .setAspectName(OWNERSHIP_ASPECT_NAME)
+        .setChangeType(ChangeType.UPSERT)
+        .setAspect(GenericRecordUtils.serializeAspect(ownership));
+  }
+
+  /** Builds the proposals into a batch as the client does and applies the item at {@code index}. */
+  private void applyBuiltItem(
+      final List<MetadataChangeProposal> proposals, final int index, final Ownership stored) {
+    final AspectsBatchImpl batch =
+        AspectsBatchImpl.builder()
+            .mcpsRecordingRejected(
+                proposals, TEST_AUDIT_STAMP, opContext.getRetrieverContext(), false, true)
+            .buildSkippingRejected(opContext);
+    assertTrue(batch.getRejectedProposals().isEmpty());
+    final BatchItem item = List.copyOf(batch.getItems()).get(index);
+    final ChangeMCP changeMCP =
+        item instanceof PatchMCP patch
+            ? patch.applyPatch(stored, opContext.getAspectRetriever())
+            : (ChangeMCP) item;
+    EntityServiceImpl.applyUpsert(
+        changeMCP, storedOwnership(stored), Collections.emptyList(), null, opContext);
   }
 
   @Test
@@ -738,6 +1040,445 @@ public class EntityServiceImplTest {
   }
 
   @Test
+  public void testProduceMCLAsyncRunsSideEffectsWhenThePreviousValueIsFromANewerVersion()
+      throws Exception {
+    // The write is committed and its MCL produced; a previous value only a newer version can
+    // validate (an owner type it added) must not turn the save into an error.
+    List<MCLEmitResult> results =
+        entityService.produceMCLAsync(
+            opContext, List.of(ownershipChangeAwayFromNewerOwnerType("postcommit.newer")));
+
+    assertEquals(results.size(), 1);
+    assertTrue(results.get(0).isEmitted());
+  }
+
+  @Test
+  public void testSideEffectsGetThePreviousValueFromANewerVersionSoTheySeeRemovals() {
+    // Side effects diff old against new: without the previous value they would see only
+    // additions. They get it unvalidated, so the owner the save removed is still there, without
+    // the owner of an entity type this version doesn't know, and with its system metadata.
+    MetadataChangeLog mcl = ownershipChangeAwayFromNewerOwnerType("postcommit.previous");
+    MCLItem item = EntityServiceImpl.sideEffectItem(opContext, mcl);
+    Ownership previous = item.getPreviousAspect(Ownership.class);
+
+    assertNotNull(previous);
+    assertEquals(previous.getOwners().size(), 1);
+    assertEquals(previous.getOwners().get(0).getOwner().toString(), "urn:li:corpuser:alice");
+    assertEquals(previous.getOwners().get(0).data().get("type"), "OWNER_TYPE_FROM_NEWER_BUILD");
+    assertEquals(item.getPreviousSystemMetadata(), mcl.getPreviousSystemMetadata());
+  }
+
+  @Test
+  public void testSideEffectsMarkAFieldRemovedFromASchemaWhosePreviousValueIsFromANewerVersion() {
+    // The post-commit path end to end: the stored schema holds a field type only a newer version
+    // defines, and the save removes that field. The schema field side effect, run on the item
+    // sideEffectItem builds, still marks the field removed.
+    Urn dataset =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,postcommit.schema,PROD)");
+    SchemaField keptField = stringField("user_id");
+    SchemaField removedField = stringField("user_name");
+    removedField
+        .getType()
+        .data()
+        .put("type", new DataMap(Map.of("com.linkedin.schema.TypeFromNewerBuild", new DataMap())));
+    MetadataChangeLog mcl =
+        schemaChange(
+            dataset,
+            schemaWith(keptField, removedField),
+            SystemMetadataUtils.createDefaultSystemMetadata(),
+            schemaWith(stringField("user_id")));
+
+    List<MCPItem> produced =
+        schemaFieldSideEffect()
+            .postApply(
+                OperationFingerprint.EMPTY,
+                List.of(EntityServiceImpl.sideEffectItem(opContext, mcl)),
+                opContext.getRetrieverContext())
+            .toList();
+
+    Urn removedFieldUrn = UrnUtils.getUrn("urn:li:schemaField:(" + dataset + ",user_name)");
+    assertTrue(
+        produced.stream()
+            .anyMatch(
+                item ->
+                    item.getUrn().equals(removedFieldUrn)
+                        && STATUS_ASPECT_NAME.equals(item.getAspectName())
+                        && new Status().setRemoved(true).equals(item.getRecordTemplate())),
+        "The field the save removed is not marked removed");
+  }
+
+  @Test
+  public void
+      testSideEffectsRunWithoutAPreviousValueFromANewerVersionThatIsInvalidForAnotherReason() {
+    // The stored schema has a newer schema version, so its validation failure is blamed on the
+    // newer version, but it fails on a missing required field, not on a value this version doesn't
+    // know. The side effects read fields through typed getters and would throw on it, so they run
+    // without it, as before, and the omission is counted.
+    MetricUtils metrics = mock(MetricUtils.class);
+    OperationContext context = spy(opContext);
+    when(context.getMetricUtils()).thenReturn(Optional.of(metrics));
+    Urn dataset =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,postcommit.invalid,PROD)");
+    SchemaField keptField = stringField("user_id");
+    keptField.data().remove("nativeDataType");
+    MetadataChangeLog mcl =
+        schemaChange(
+            dataset,
+            schemaWith(keptField, stringField("user_name")),
+            SystemMetadataUtils.createDefaultSystemMetadata()
+                .setSchemaVersion(schemaMetadataSchemaVersion() + 1),
+            schemaWith(stringField("user_id")));
+
+    MCLItem item = EntityServiceImpl.sideEffectItem(context, mcl);
+    List<MCPItem> produced =
+        schemaFieldSideEffect()
+            .postApply(OperationFingerprint.EMPTY, List.of(item), context.getRetrieverContext())
+            .toList();
+
+    assertNull(item.getPreviousRecordTemplate());
+    assertEquals(item.getPreviousSystemMetadata(), mcl.getPreviousSystemMetadata());
+    assertFalse(produced.isEmpty());
+    verify(metrics)
+        .increment(
+            EntityServiceImpl.class,
+            EntityServiceImpl.PREVIOUS_FROM_NEWER_VERSION_OMITTED_METRIC,
+            1);
+  }
+
+  @Test
+  public void
+      testDeleteSideEffectsKeepAPreviousValueFromANewerVersionThatIsInvalidForAnotherReason() {
+    // A delete's side effects remove what the previous value holds (here every field's schemaField
+    // entity), so the value is kept even when it fails on a missing required field, and nothing is
+    // counted as left out.
+    MetricUtils metrics = mock(MetricUtils.class);
+    OperationContext context = spy(opContext);
+    when(context.getMetricUtils()).thenReturn(Optional.of(metrics));
+    Urn dataset =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,postcommit.delete.invalid,PROD)");
+    SchemaField invalidField = stringField("user_id");
+    invalidField.data().remove("nativeDataType");
+    MetadataChangeLog mcl =
+        PegasusUtils.constructMCL(
+            new MetadataChangeProposal()
+                .setEntityUrn(dataset)
+                .setEntityType(DATASET_ENTITY_NAME)
+                .setAspectName(SCHEMA_METADATA_ASPECT_NAME)
+                .setChangeType(ChangeType.DELETE),
+            DATASET_ENTITY_NAME,
+            dataset,
+            ChangeType.DELETE,
+            SCHEMA_METADATA_ASPECT_NAME,
+            TEST_AUDIT_STAMP,
+            null,
+            null,
+            schemaWith(invalidField, stringField("user_name")),
+            SystemMetadataUtils.createDefaultSystemMetadata()
+                .setSchemaVersion(schemaMetadataSchemaVersion() + 1));
+
+    MCLItem item = EntityServiceImpl.sideEffectItem(context, mcl);
+    Set<String> deletedFields =
+        schemaFieldSideEffect()
+            .postApply(OperationFingerprint.EMPTY, List.of(item), context.getRetrieverContext())
+            .filter(produced -> produced.getChangeType() == ChangeType.DELETE)
+            .map(produced -> produced.getUrn().getEntityKey().get(1))
+            .collect(Collectors.toSet());
+
+    assertEquals(deletedFields, Set.of("user_id", "user_name"));
+    verify(metrics, never())
+        .increment(
+            EntityServiceImpl.class,
+            EntityServiceImpl.PREVIOUS_FROM_NEWER_VERSION_OMITTED_METRIC,
+            1);
+  }
+
+  @Test
+  public void testSideEffectsGetThePreviousValueFromANewerVersionTrimmed() {
+    // As when the item is built, a field only the newer version defines is trimmed, so side
+    // effects that compare whole values don't see it as removed. Nothing is left out.
+    MetricUtils metrics = mock(MetricUtils.class);
+    OperationContext context = spy(opContext);
+    when(context.getMetricUtils()).thenReturn(Optional.of(metrics));
+    Ownership previous = new Ownership().setOwners(new OwnerArray(ownerWithNewerType()));
+    previous.data().put("fieldFromNewerBuild", "value");
+
+    MCLItem item =
+        EntityServiceImpl.sideEffectItem(
+            context,
+            ownershipChangeFrom(
+                "postcommit.trim", previous, SystemMetadataUtils.createDefaultSystemMetadata()));
+
+    assertEquals(item.getPreviousRecordTemplate().data().keySet(), Set.of("owners"));
+    verify(metrics, never())
+        .increment(
+            EntityServiceImpl.class,
+            EntityServiceImpl.PREVIOUS_FROM_NEWER_VERSION_OMITTED_METRIC,
+            1);
+  }
+
+  @Test
+  public void testSideEffectsGetThePreviousValueFromANewerVersionValidOnceStripped() {
+    // The only value this version doesn't know (an owner type) is on an owner of an entity type
+    // only the newer version registered. Removing that reference removes the owner with it, so
+    // the rest of the value is valid and the side effects get it.
+    MetricUtils metrics = mock(MetricUtils.class);
+    OperationContext context = spy(opContext);
+    when(context.getMetricUtils()).thenReturn(Optional.of(metrics));
+    Owner newerEntityOwner =
+        new Owner()
+            .setOwner(UrnUtils.getUrn("urn:li:entityTypeFromNewerBuild:carol"))
+            .setType(OwnershipType.NONE);
+    newerEntityOwner.data().put("type", "OWNER_TYPE_FROM_NEWER_BUILD");
+    Owner alice =
+        new Owner().setOwner(UrnUtils.getUrn("urn:li:corpuser:alice")).setType(OwnershipType.NONE);
+    MetadataChangeLog mcl =
+        ownershipChangeFrom(
+            "postcommit.stripped",
+            new Ownership().setOwners(new OwnerArray(alice, newerEntityOwner)),
+            SystemMetadataUtils.createDefaultSystemMetadata());
+
+    MCLItem item = EntityServiceImpl.sideEffectItem(context, mcl);
+
+    assertEquals(
+        item.getPreviousAspect(Ownership.class).getOwners().stream()
+            .map(owner -> owner.getOwner().toString())
+            .toList(),
+        List.of("urn:li:corpuser:alice"));
+    verify(metrics, never())
+        .increment(
+            EntityServiceImpl.class,
+            EntityServiceImpl.PREVIOUS_FROM_NEWER_VERSION_OMITTED_METRIC,
+            1);
+  }
+
+  @DataProvider
+  Object[][] flagsAndStoredSchemaVersions() {
+    // entity/aspect tolerance, enum tolerance, stored schema version newer, previous value attached
+    return new Object[][] {
+      {false, true, false, true},
+      {true, false, true, true},
+      {true, false, false, false},
+    };
+  }
+
+  @Test(dataProvider = "flagsAndStoredSchemaVersions")
+  public void testSideEffectsGetAPreviousValueWithANewerOwnerTypePerFlags(
+      boolean entityAspectTolerance,
+      boolean enumTolerance,
+      boolean newerSchemaVersion,
+      boolean attached) {
+    // With only entity/aspect tolerance, a value holding a newer enum symbol counts as the newer
+    // version's only when its schema version is newer; otherwise the save fails, as before.
+    UnknownDataHandlingsForTests.use(
+        TolerantHandling.of(entityAspectTolerance, enumTolerance, entityType -> true));
+    SystemMetadata previousSystemMetadata = SystemMetadataUtils.createDefaultSystemMetadata();
+    if (newerSchemaVersion) {
+      previousSystemMetadata.setSchemaVersion(ownershipSchemaVersion() + 1);
+    }
+    MetadataChangeLog mcl =
+        ownershipChangeFrom(
+            "postcommit.flags",
+            new Ownership().setOwners(new OwnerArray(ownerWithNewerType())),
+            previousSystemMetadata);
+
+    if (!attached) {
+      assertThrows(
+          ValidationException.class, () -> EntityServiceImpl.sideEffectItem(opContext, mcl));
+      return;
+    }
+    Ownership previous =
+        EntityServiceImpl.sideEffectItem(opContext, mcl).getPreviousAspect(Ownership.class);
+    assertEquals(previous.getOwners().get(0).data().get("type"), "OWNER_TYPE_FROM_NEWER_BUILD");
+  }
+
+  private long schemaMetadataSchemaVersion() {
+    return testEntityRegistry
+        .getEntitySpec(DATASET_ENTITY_NAME)
+        .getAspectSpec(SCHEMA_METADATA_ASPECT_NAME)
+        .getSchemaVersion();
+  }
+
+  private long ownershipSchemaVersion() {
+    return testEntityRegistry
+        .getEntitySpec(DATASET_ENTITY_NAME)
+        .getAspectSpec(OWNERSHIP_ASPECT_NAME)
+        .getSchemaVersion();
+  }
+
+  private MetadataChangeLog schemaChange(
+      Urn dataset,
+      SchemaMetadata previous,
+      SystemMetadata previousSystemMetadata,
+      SchemaMetadata current) {
+    return PegasusUtils.constructMCL(
+        new MetadataChangeProposal()
+            .setEntityUrn(dataset)
+            .setEntityType(DATASET_ENTITY_NAME)
+            .setAspectName(SCHEMA_METADATA_ASPECT_NAME)
+            .setChangeType(ChangeType.UPSERT)
+            .setAspect(GenericRecordUtils.serializeAspect(current)),
+        DATASET_ENTITY_NAME,
+        dataset,
+        SCHEMA_METADATA_ASPECT_NAME,
+        TEST_AUDIT_STAMP,
+        current,
+        SystemMetadataUtils.createDefaultSystemMetadata(),
+        previous,
+        previousSystemMetadata);
+  }
+
+  private static SchemaFieldSideEffect schemaFieldSideEffect() {
+    SchemaFieldSideEffect sideEffect = new SchemaFieldSideEffect();
+    sideEffect.setConfig(
+        AspectPluginConfig.builder()
+            .className(SchemaFieldSideEffect.class.getName())
+            .enabled(true)
+            .supportedOperations(
+                List.of(ChangeType.UPSERT.toString(), ChangeType.DELETE.toString()))
+            .supportedEntityAspectNames(
+                List.of(
+                    AspectPluginConfig.EntityAspectName.builder()
+                        .entityName(DATASET_ENTITY_NAME)
+                        .aspectName(SCHEMA_METADATA_ASPECT_NAME)
+                        .build()))
+            .build());
+    return sideEffect;
+  }
+
+  private static SchemaField stringField(String fieldPath) {
+    return new SchemaField()
+        .setFieldPath(fieldPath)
+        .setNativeDataType("varchar(100)")
+        .setType(
+            new SchemaFieldDataType().setType(SchemaFieldDataType.Type.create(new StringType())));
+  }
+
+  private static SchemaMetadata schemaWith(SchemaField... fields) {
+    return new SchemaMetadata()
+        .setSchemaName("postcommit_schema")
+        .setPlatform(new DataPlatformUrn("hive"))
+        .setVersion(0)
+        .setHash("")
+        .setPlatformSchema(SchemaMetadata.PlatformSchema.create(new OtherSchema().setRawSchema("")))
+        .setFields(new SchemaFieldArray(List.of(fields)));
+  }
+
+  @Test
+  public void testProduceMCLAsyncStrictHandlingFailsWhenThePreviousValueIsFromANewerVersion() {
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+    MetadataChangeLog mcl = ownershipChangeAwayFromNewerOwnerType("postcommit.strict");
+
+    assertThrows(
+        ValidationException.class, () -> entityService.produceMCLAsync(opContext, List.of(mcl)));
+  }
+
+  @DataProvider
+  Object[][] storedOwnershipFromEitherVersion() {
+    return new Object[][] {{false}, {true}};
+  }
+
+  @Test(dataProvider = "storedOwnershipFromEitherVersion")
+  public void testDeleteSideEffectsGetThePreviousValueInFull(boolean ownerTypeFromNewerVersion) {
+    // A DELETE removes the stored value in full, so its side effects see every reference it held,
+    // including those to entity types this version doesn't know, whether the value is valid here
+    // or holds an owner type only a newer version defines.
+    MetadataChangeLog mcl = ownershipDelete("postcommit.delete", ownerTypeFromNewerVersion);
+    MCLItem item = EntityServiceImpl.sideEffectItem(opContext, mcl);
+    Ownership previous = item.getPreviousAspect(Ownership.class);
+
+    assertEquals(item.getChangeType(), ChangeType.DELETE);
+    assertNotNull(previous);
+    assertEquals(
+        previous.getOwners().stream().map(owner -> owner.getOwner().toString()).toList(),
+        List.of("urn:li:corpuser:alice", "urn:li:entityTypeFromNewerBuild:carol"));
+    assertEquals(item.getPreviousSystemMetadata(), mcl.getPreviousSystemMetadata());
+  }
+
+  @Test
+  public void testDeleteStrictHandlingFailsWhenThePreviousValueIsFromANewerVersion() {
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+    MetadataChangeLog mcl = ownershipDelete("postcommit.delete.strict", true);
+
+    assertThrows(ValidationException.class, () -> EntityServiceImpl.sideEffectItem(opContext, mcl));
+  }
+
+  private MetadataChangeLog ownershipDelete(String name, boolean ownerTypeFromNewerVersion) {
+    Urn urn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive," + name + ",PROD)");
+    Owner alice =
+        new Owner().setOwner(UrnUtils.getUrn("urn:li:corpuser:alice")).setType(OwnershipType.NONE);
+    if (ownerTypeFromNewerVersion) {
+      alice.data().put("type", "OWNER_TYPE_FROM_NEWER_BUILD");
+    }
+    Owner newerEntityOwner =
+        new Owner()
+            .setOwner(UrnUtils.getUrn("urn:li:entityTypeFromNewerBuild:carol"))
+            .setType(OwnershipType.TECHNICAL_OWNER);
+    return PegasusUtils.constructMCL(
+        new MetadataChangeProposal()
+            .setEntityUrn(urn)
+            .setEntityType(urn.getEntityType())
+            .setAspectName(OWNERSHIP_ASPECT_NAME)
+            .setChangeType(ChangeType.DELETE),
+        PegasusUtils.urnToEntityName(urn),
+        urn,
+        ChangeType.DELETE,
+        OWNERSHIP_ASPECT_NAME,
+        TEST_AUDIT_STAMP,
+        null,
+        null,
+        new Ownership().setOwners(new OwnerArray(alice, newerEntityOwner)),
+        SystemMetadataUtils.createDefaultSystemMetadata().setVersion("7"));
+  }
+
+  private MetadataChangeLog ownershipChangeAwayFromNewerOwnerType(String name) {
+    // An owner of an entity type only the newer version registered.
+    Owner newerEntityOwner =
+        new Owner()
+            .setOwner(UrnUtils.getUrn("urn:li:entityTypeFromNewerBuild:carol"))
+            .setType(OwnershipType.TECHNICAL_OWNER);
+    return ownershipChangeFrom(
+        name,
+        new Ownership().setOwners(new OwnerArray(ownerWithNewerType(), newerEntityOwner)),
+        SystemMetadataUtils.createDefaultSystemMetadata().setVersion("7"));
+  }
+
+  /** Alice, with an owner type this build doesn't define, as a newer version wrote it. */
+  private static Owner ownerWithNewerType() {
+    Owner owner =
+        new Owner().setOwner(UrnUtils.getUrn("urn:li:corpuser:alice")).setType(OwnershipType.NONE);
+    owner.data().put("type", "OWNER_TYPE_FROM_NEWER_BUILD");
+    return owner;
+  }
+
+  /** A save that replaces the stored {@code previous} ownership with Bob as the only owner. */
+  private MetadataChangeLog ownershipChangeFrom(
+      String name, Ownership previous, SystemMetadata previousSystemMetadata) {
+    Urn urn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive," + name + ",PROD)");
+    Ownership current =
+        new Ownership()
+            .setOwners(
+                new OwnerArray(
+                    new Owner()
+                        .setOwner(UrnUtils.getUrn("urn:li:corpuser:bob"))
+                        .setType(OwnershipType.TECHNICAL_OWNER)));
+    return PegasusUtils.constructMCL(
+        new MetadataChangeProposal()
+            .setEntityUrn(urn)
+            .setEntityType(urn.getEntityType())
+            .setAspectName(OWNERSHIP_ASPECT_NAME)
+            .setChangeType(ChangeType.UPSERT)
+            .setAspect(GenericRecordUtils.serializeAspect(current)),
+        PegasusUtils.urnToEntityName(urn),
+        urn,
+        OWNERSHIP_ASPECT_NAME,
+        TEST_AUDIT_STAMP,
+        current,
+        SystemMetadataUtils.createDefaultSystemMetadata(),
+        previous,
+        previousSystemMetadata);
+  }
+
+  @Test
   public void testProduceMCLAsyncSkipsAspectUnknownToRegistry() throws Exception {
     SystemMetadata systemMetadata = SystemMetadataUtils.createDefaultSystemMetadata();
     MetadataChangeLog knownMcl =
@@ -1147,6 +1888,191 @@ public class EntityServiceImplTest {
   }
 
   @Test
+  public void postCommitSideEffectProduceFailureIsCounted() {
+    // Regression: a failed produce of one side-effect chunk, after the source write committed,
+    // failed the write and skipped the later chunks; swallowed, it left only a log line, or was
+    // counted once per chunk rather than once per item it may have lost.
+    final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+    final OperationContext countingContext = contextCountingInto(meterRegistry);
+    final int sideEffectCount = EntityServiceImpl.MCP_SIDE_EFFECT_KAFKA_BATCH_SIZE + 1;
+    final List<MCPItem> sideEffects = statusSideEffects(sideEffectCount);
+    final Set<Urn> firstChunk =
+        sideEffects.stream()
+            .limit(EntityServiceImpl.MCP_SIDE_EFFECT_KAFKA_BATCH_SIZE)
+            .map(MCPItem::getUrn)
+            .collect(Collectors.toSet());
+    final Urn secondChunkUrn = sideEffects.get(sideEffectCount - 1).getUrn();
+    when(mockEventProducer.produceMetadataChangeProposal(
+            any(OperationContext.class), any(Urn.class), any(MCPItem.class)))
+        .thenAnswer(
+            invocation ->
+                firstChunk.contains(invocation.<Urn>getArgument(1))
+                    ? CompletableFuture.failedFuture(new RuntimeException("produce failed"))
+                    : CompletableFuture.completedFuture(null));
+
+    entityService.applyPostCommitMcpSideEffects(countingContext, sideEffects, false);
+
+    verify(mockEventProducer, times(1))
+        .produceMetadataChangeProposal(
+            any(OperationContext.class), eq(secondChunkUrn), any(MCPItem.class));
+    assertEquals(
+        sideEffectProduceFailures(meterRegistry),
+        (double) EntityServiceImpl.MCP_SIDE_EFFECT_KAFKA_BATCH_SIZE);
+  }
+
+  @Test
+  public void postCommitSideEffectDeleteFailureIsCounted() {
+    // Regression: a failed side-effect delete, after the source write committed, left only a log
+    // line.
+    final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+    final EntityServiceImpl entityServiceSpy = spy(entityService);
+    doThrow(new RuntimeException("delete failed"))
+        .when(entityServiceSpy)
+        .deleteAspect(any(), anyString(), anyString(), any(), anyBoolean());
+    final Urn fieldUrn =
+        UrnUtils.getUrn(
+            "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD),col_a)");
+    final List<MCPItem> deletes = new ArrayList<>();
+    for (String aspectName : List.of(DOMAINS_ASPECT_NAME, STATUS_ASPECT_NAME)) {
+      final MCPItem delete = mock(MCPItem.class);
+      when(delete.getChangeType()).thenReturn(ChangeType.DELETE);
+      when(delete.getUrn()).thenReturn(fieldUrn);
+      when(delete.getAspectName()).thenReturn(aspectName);
+      deletes.add(delete);
+    }
+
+    entityServiceSpy.applyPostCommitMcpSideEffects(
+        contextCountingInto(meterRegistry), deletes, false);
+
+    assertEquals(counted(meterRegistry, "post_commit_side_effect_delete_failed"), 2.0);
+  }
+
+  @Test
+  public void postCommitSideEffectValidationFailureFailsWrite() {
+    // Regression: the catch around the produce also swallowed a validator refusing a side effect,
+    // so the write reported success and the side effect was never produced.
+    final EntityRegistry registry = spy(TestOperationContexts.defaultEntityRegistry());
+    doReturn(List.of(new RejectingStatusValidator()))
+        .when(registry)
+        .getAllAspectPayloadValidators();
+    final OperationContext rejectingContext =
+        TestOperationContexts.systemContextNoSearchAuthorization(registry);
+
+    assertThrows(
+        ValidationException.class,
+        () ->
+            entityService.applyPostCommitMcpSideEffects(
+                rejectingContext, statusSideEffects(1), false));
+  }
+
+  @Test
+  public void postCommitSideEffectInterruptIsNotSwallowed() throws Exception {
+    // Regression: an interrupt while waiting on the produce was swallowed with the flag cleared,
+    // and the next chunk was produced.
+    final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+    // What Future.get() does when the waiting thread is interrupted.
+    final Future<?> interrupted = mock(Future.class);
+    doThrow(new InterruptedException("interrupted")).when(interrupted).get();
+    doReturn(interrupted)
+        .when(mockEventProducer)
+        .produceMetadataChangeProposal(
+            any(OperationContext.class), any(Urn.class), any(MCPItem.class));
+    try {
+      final RuntimeException thrown =
+          expectThrows(
+              RuntimeException.class,
+              () ->
+                  entityService.applyPostCommitMcpSideEffects(
+                      contextCountingInto(meterRegistry),
+                      statusSideEffects(EntityServiceImpl.MCP_SIDE_EFFECT_KAFKA_BATCH_SIZE * 2),
+                      false));
+
+      assertTrue(thrown.getCause() instanceof InterruptedException);
+      assertTrue(Thread.currentThread().isInterrupted());
+      assertEquals(sideEffectProduceFailures(meterRegistry), 0.0);
+    } finally {
+      Thread.interrupted();
+    }
+  }
+
+  private List<MCPItem> statusSideEffects(final int count) {
+    final List<MCPItem> sideEffects = new ArrayList<>(count);
+    for (int i = 0; i < count; i++) {
+      sideEffects.add(
+          ChangeItemImpl.builder()
+              .urn(UrnUtils.getUrn("urn:li:corpuser:sideEffect" + i))
+              .aspectName(STATUS_ASPECT_NAME)
+              .recordTemplate(new Status().setRemoved(false))
+              .systemMetadata(new SystemMetadata())
+              .auditStamp(TEST_AUDIT_STAMP)
+              .build(opContext.getAspectRetriever()));
+    }
+    return sideEffects;
+  }
+
+  /** {@link #opContext} with its metrics recorded in {@code meterRegistry}. */
+  private OperationContext contextCountingInto(final SimpleMeterRegistry meterRegistry) {
+    return opContext.toBuilder()
+        .systemTelemetryContext(
+            SystemTelemetryContext.builder()
+                .tracer(SystemTelemetryContext.TEST.getTracer())
+                .metricUtils(MetricUtils.builder().registry(meterRegistry).build())
+                .build())
+        .build(opContext.getSystemActorContext().getAuthentication(), false);
+  }
+
+  private static double sideEffectProduceFailures(final SimpleMeterRegistry meterRegistry) {
+    return counted(meterRegistry, "post_commit_side_effect_produce_failed");
+  }
+
+  private static double counted(final SimpleMeterRegistry meterRegistry, final String metricName) {
+    return Optional.ofNullable(
+            meterRegistry.find(MetricRegistry.name(EntityServiceImpl.class, metricName)).counter())
+        .map(counter -> counter.count())
+        .orElse(0.0);
+  }
+
+  /** Refuses every proposed status write. */
+  private static final class RejectingStatusValidator extends AspectPayloadValidator {
+    private AspectPluginConfig config =
+        AspectPluginConfig.builder()
+            .className(RejectingStatusValidator.class.getName())
+            .enabled(true)
+            .supportedOperations(List.of(ChangeType.UPSERT.toString()))
+            .supportedEntityAspectNames(List.of(AspectPluginConfig.EntityAspectName.ALL))
+            .build();
+
+    @Override
+    public AspectPluginConfig getConfig() {
+      return config;
+    }
+
+    @Override
+    public AspectPayloadValidator setConfig(AspectPluginConfig config) {
+      this.config = config;
+      return this;
+    }
+
+    @Override
+    protected Stream<AspectValidationException> validateProposedAspects(
+        OperationFingerprint operationContext,
+        Collection<? extends BatchItem> mcpItems,
+        RetrieverContext retrieverContext) {
+      return mcpItems.stream()
+          .filter(item -> item.getAspectName().equals(STATUS_ASPECT_NAME))
+          .map(item -> AspectValidationException.forItem(item, "status write refused"));
+    }
+
+    @Override
+    protected Stream<AspectValidationException> validatePreCommitAspects(
+        OperationFingerprint operationContext,
+        Collection<ChangeMCP> changeMCPs,
+        RetrieverContext retrieverContext) {
+      return Stream.empty();
+    }
+  }
+
+  @Test
   public void testIngestTimeseriesProposalUnsupported() {
     // Create a spy of the EntityServiceImpl to track method calls
     EntityServiceImpl entityServiceSpy = spy(entityService);
@@ -1174,8 +2100,8 @@ public class EntityServiceImplTest {
 
     try {
       entityServiceSpy.ingestTimeseriesProposal(opContext, mockBatch, true);
-      fail("Should throw UnsupportedOperationException for non-UPSERT change types");
-    } catch (UnsupportedOperationException e) {
+      fail("Should throw IllegalArgumentException for non-UPSERT change types");
+    } catch (IllegalArgumentException e) {
       // Expected
     }
   }
@@ -1461,15 +2387,16 @@ public class EntityServiceImplTest {
 
     // Verify results
     assertNotNull(results);
-    // We should get exactly 2 results - one for each successful batch
-    assertEquals(2, results.size());
+    // One result per batch: processing continues past the failing batch, which is reported as
+    // failed instead of being dropped so callers can tell it from end-of-data
+    assertEquals(3, results.size());
 
-    // We expect to see rowsMigrated = 1 in each successful result
+    assertFalse(results.get(0).failed);
     assertEquals(1, results.get(0).rowsMigrated);
-    assertEquals(1, results.get(1).rowsMigrated);
-
-    // The failing aspect should not generate a result at all, as the implementation
-    // filters out null results (batches that throw exceptions)
+    assertTrue(results.get(1).failed);
+    assertEquals(0, results.get(1).rowsMigrated);
+    assertFalse(results.get(2).failed);
+    assertEquals(1, results.get(2).rowsMigrated);
 
     // Verify total calls to produceMetadataChangeLog (one for each successful aspect)
     verify(mockEventProducer, times(2))
@@ -1681,6 +2608,163 @@ public class EntityServiceImplTest {
     assertNotNull(results);
     assertEquals(1, results.size());
     assertEquals(1, results.get(0).rowsMigrated);
+  }
+
+  @Test
+  public void testRestoreIndicesPopulatesLastCreatedOnWhenTrailingRowSkipped() {
+    AspectDao mockAspectDao = mock(AspectDao.class);
+    PartitionedStream<EbeanAspectV2> mockStream = mock(PartitionedStream.class);
+
+    Timestamp t1 = Timestamp.from(Instant.parse("2026-12-17T00:00:01Z"));
+    Timestamp t2 = Timestamp.from(Instant.parse("2026-12-17T00:00:02.500Z"));
+
+    List<EbeanAspectV2> batch = new ArrayList<>();
+    batch.add(
+        new EbeanAspectV2(
+            "urn:li:dataset:(urn:li:dataPlatform:hdfs,test,PROD)",
+            DATASET_KEY_ASPECT_NAME,
+            0L,
+            "{\"platform\":\"urn:li:dataPlatform:hdfs\",\"name\":\"test\",\"origin\":\"PROD\"}",
+            t1,
+            "urn:li:corpuser:tester",
+            null,
+            null));
+    // Trailing row with an entity type absent from the registry, which
+    // EntityUtils.toSystemAspectFromEbeanAspects filters out.
+    batch.add(
+        new EbeanAspectV2(
+            "urn:li:unknownFutureEntity:1",
+            "unknownFutureAspect",
+            0L,
+            "{}",
+            t2,
+            "urn:li:corpuser:tester",
+            null,
+            null));
+
+    when(mockStream.partition(anyInt())).thenReturn(Stream.of(batch.stream()));
+    when(mockAspectDao.streamAspectBatches(any(), any(), any()))
+        .thenAnswer(
+            inv ->
+                ((java.util.function.Function<PartitionedStream<EbeanAspectV2>, Object>)
+                        inv.getArgument(2))
+                    .apply(mockStream));
+
+    EventProducer mockEventProducer = mock(EventProducer.class);
+    when(mockEventProducer.produceMetadataChangeLog(
+            any(OperationContext.class), any(), any(), any()))
+        .thenReturn(CompletableFuture.completedFuture(null));
+
+    EntityServiceImpl entityServiceSpy =
+        spy(
+            new EntityServiceImpl(
+                mockAspectDao,
+                mockEventProducer,
+                mock(PreProcessHooks.class),
+                testConfig(false, false),
+                metricUtils));
+
+    RestoreIndicesArgs args =
+        new RestoreIndicesArgs()
+            .start(0)
+            .limit(100)
+            .batchSize(50)
+            .batchDelayMs(0L)
+            .orderByCreatedOn(true);
+
+    List<RestoreIndicesResult> results =
+        entityServiceSpy.restoreIndices(opContext, args, message -> {});
+
+    assertEquals(results.size(), 1);
+    RestoreIndicesResult res = results.get(0);
+    assertEquals(res.rowsMigrated, 1);
+    assertEquals(res.ignored, 1);
+    assertEquals(res.lastCreatedOn, t2);
+    assertEquals(res.lastUrn, "urn:li:unknownFutureEntity:1");
+    assertEquals(res.lastAspect, "unknownFutureAspect");
+  }
+
+  private List<RestoreIndicesResult> restoreIndicesFromBatches(
+      RestoreIndicesArgs args, Stream<EbeanAspectV2> batch) {
+    AspectDao mockAspectDao = mock(AspectDao.class);
+    PartitionedStream<EbeanAspectV2> mockStream = mock(PartitionedStream.class);
+    when(mockStream.partition(anyInt())).thenReturn(Stream.of(batch));
+    when(mockAspectDao.streamAspectBatches(any(), any(), any()))
+        .thenAnswer(
+            inv ->
+                ((java.util.function.Function<PartitionedStream<EbeanAspectV2>, Object>)
+                        inv.getArgument(2))
+                    .apply(mockStream));
+
+    EventProducer mockEventProducer = mock(EventProducer.class);
+    when(mockEventProducer.produceMetadataChangeLog(
+            any(OperationContext.class), any(), any(), any()))
+        .thenReturn(CompletableFuture.completedFuture(null));
+
+    EntityServiceImpl service =
+        new EntityServiceImpl(
+            mockAspectDao,
+            mockEventProducer,
+            mock(PreProcessHooks.class),
+            testConfig(false, false),
+            metricUtils);
+    return service.restoreIndices(opContext, args, message -> {});
+  }
+
+  @Test
+  public void testRestoreIndicesFullySkippedBatchStillAdvancesUrnCursor() {
+    Timestamp t1 = Timestamp.from(Instant.parse("2026-12-17T00:00:01Z"));
+    Timestamp t2 = Timestamp.from(Instant.parse("2026-12-17T00:00:02Z"));
+    Stream<EbeanAspectV2> batch =
+        Stream.of(
+            new EbeanAspectV2(
+                "urn:li:unknownFutureEntity:1",
+                "unknownFutureAspect",
+                0L,
+                "{}",
+                t1,
+                "urn:li:corpuser:tester",
+                null,
+                null),
+            new EbeanAspectV2(
+                "urn:li:unknownFutureEntity:2",
+                "unknownFutureAspect",
+                0L,
+                "{}",
+                t2,
+                "urn:li:corpuser:tester",
+                null,
+                null));
+
+    RestoreIndicesArgs args =
+        new RestoreIndicesArgs().limit(100).batchSize(50).batchDelayMs(0L).urnBasedPagination(true);
+
+    List<RestoreIndicesResult> results = restoreIndicesFromBatches(args, batch);
+
+    assertEquals(results.size(), 1);
+    RestoreIndicesResult res = results.get(0);
+    assertFalse(res.failed);
+    assertEquals(res.rowsMigrated, 0);
+    assertEquals(res.ignored, 2, "skipped rows must count as processed so paging continues");
+    assertEquals(res.lastUrn, "urn:li:unknownFutureEntity:2");
+    assertEquals(res.lastAspect, "unknownFutureAspect");
+  }
+
+  @Test
+  public void testRestoreIndicesBatchFailureIsMarkedFailedNotDropped() {
+    Stream<EbeanAspectV2> failingBatch =
+        Stream.generate(
+            () -> {
+              throw new RuntimeException("simulated batch failure");
+            });
+
+    RestoreIndicesArgs args =
+        new RestoreIndicesArgs().limit(100).batchSize(50).batchDelayMs(0L).orderByCreatedOn(true);
+
+    List<RestoreIndicesResult> results = restoreIndicesFromBatches(args, failingBatch);
+
+    assertEquals(results.size(), 1, "a failed batch must stay visible instead of being dropped");
+    assertTrue(results.get(0).failed);
   }
 
   @Test

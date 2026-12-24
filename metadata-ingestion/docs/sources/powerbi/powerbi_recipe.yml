@@ -22,10 +22,39 @@ source:
     # enable it, also remove modified_since and filter_dataset_endorsements below
     # (and extract_app / extract_endorsements_to_tags if set), or the recipe is rejected.
     # metadata_api_mode: workspace_apis
-    # Enrichment read from the semantic-model and report definitions (workspace_apis only)
+    # Optional -- keep the admin scan but also read the semantic-model and report definitions
+    # to overlay sourceColumn lineage, DAX references, descriptions (where the scan has
+    # none), relationships, model properties and report field usage onto the scanned
+    # tables. Same Contributor role and Fabric tenant setting as workspace_apis; not with
+    # admin_apis_only.
+    # enrich_from_item_definitions: true
+    # Enrichment read from the semantic-model and report definitions
+    # (workspace_apis or enrich_from_item_definitions)
     # extract_model_relationships: true
     # extract_report_field_usage: true
-    # Latest dataset refresh as an Operation aspect (works in both modes)
+    # Report, page and visual filters as properties; their conditions hold
+    # literal values. Requires extract_report_field_usage: true.
+    # extract_report_filters: true
+    # One Chart entity per named, non-group report visual (groups, unnamed and
+    # duplicate-named visuals are skipped); requires extract_report_field_usage
+    # extract_report_visuals: true
+    # Lineage as table -> visual -> page -> report; requires extract_report_visuals
+    # emit_visual_page_report_lineage: true
+    # Lineage from the rest of the DAX: calculated columns and measure-to-measure
+    # references (calculated tables are always covered). workspace_apis only, and
+    # requires extract_column_level_lineage: true, or the recipe is rejected.
+    # extract_dax_reference_lineage: true
+    # Field properties (formatString, displayFolder, isHidden, ...), storage mode, partitions,
+    # incremental refresh, RLS role filters (never members) and masked dataset parameters.
+    # workspace_apis only, and requires extract_dataset_schema: true.
+    # extract_model_properties: true
+    # Lineage from a composite model's remote tables to the semantic model they read
+    # extract_composite_model_lineage: true
+    # Dataflow Gen2 items as containers of datasets, with lineage to and from them when
+    # extract_lineage is on (workspace_apis only)
+    # extract_dataflows: true
+    # Latest completed and latest failed dataset refresh as Operation aspects, and the
+    # refresh schedule as refreshSchedule.* custom properties (works in both modes)
     # extract_refresh_history: true
 
     # Enable / Disable ingestion of ownership information for dashboards
@@ -84,6 +113,10 @@ source:
     extract_dashboards: false
     # extract powerbi dataset table schema
     extract_dataset_schema: true
+
+    # Lowercase upstream column-level lineage field paths. Leave false unless the
+    # warehouse source was ingested with convert_column_urns_to_lowercase.
+    # convert_column_urns_to_lowercase: true
 
     # Enable PowerBI dataset profiling
     profiling:

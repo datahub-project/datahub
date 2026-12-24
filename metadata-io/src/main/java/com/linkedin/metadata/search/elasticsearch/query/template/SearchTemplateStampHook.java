@@ -19,8 +19,9 @@ import lombok.Setter;
 import lombok.experimental.Accessors;
 
 /**
- * Stores contract version 1 when a write omits {@code apiVersion}, including a JSON patch once it
- * has been applied to the stored aspect. Write time stays on system metadata.
+ * Stores contract version 1 when a write omits {@code apiVersion}, and recomputes {@code
+ * referencedTemplates}, including on a JSON patch once it has been applied to the stored aspect.
+ * Write time stays on system metadata.
  */
 @Setter
 @Getter

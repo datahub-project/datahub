@@ -10,6 +10,10 @@ ext {
 
 ext.venv_activate_command = "set +x && source ${venv_name}/bin/activate && set -x && "
 
+// Docusaurus owns build/ and empties it before each build, so keep Gradle's own files
+// (temporary files, distribution archives) out of it.
+layout.buildDirectory = file('.gradle/build')
+
 node {
 
   // Download Node unless the root build says to use the one on PATH (the default in CI).
@@ -75,13 +79,27 @@ def projectMdFiles = project.fileTree("${project.projectDir}") {
     include '**/*.md'
     include '**/*.js'
     include '**/*.ts'
-    exclude 'node_modules'
-    exclude '**/dist/**'
+    // Generated and tool-managed directories. The tasks that use this tree write some of
+    // these, so including them would change the inputs on every run.
+    exclude 'node_modules/**'
+    exclude '.gradle/**'
+    exclude '.docusaurus/**'
+    exclude 'build/**'
+    exclude 'docs/**'
+    exclude 'genDocs/**'
+    exclude 'genStatic/**'
+    exclude 'static/docs/**'
+    exclude "${venv_name}/**"
+    exclude 'sphinx/venv/**'
+    exclude 'sphinx/_build/**'
 }
 
 // Combine GraphQL schemas for documentation.
 task generateGraphQLSchema(type: Exec) {
   workingDir "$projectDir/graphql"
+  outputs.file('graphql/combined.graphql')
+  // The schemas it reads are not declared as inputs, so always run.
+  outputs.upToDateWhen { false }
   commandLine './generateGraphQLSchema.sh'
 }
 
@@ -120,7 +138,12 @@ task yarnGenerate(type: YarnTask, dependsOn: [yarnInstall,
     ':metadata-ingestion:modelDocGen', ':metadata-ingestion:docGen',
     ]) {
   inputs.files(projectMdFiles)
-  outputs.cacheIf { true }
+  inputs.property('docsLastUpdated', providers.environmentVariable('DOCS_LAST_UPDATED').orElse(''))
+  outputs.dir('genDocs')
+  outputs.dir('static/docs')
+  // Always run, and never cache: this reads markdown from the whole repo, the Python SDK
+  // sources, git history and the GitHub releases API, which are not all declared as inputs.
+  outputs.upToDateWhen { false }
   args = ['run', 'generate']
 }
 
@@ -157,12 +180,37 @@ task serve(type: YarnTask, dependsOn: [yarnInstall] ) {
 task yarnBuild(type: YarnTask, dependsOn: [yarnInstall, yarnGenerate]) {
   inputs.files(projectMdFiles)
   inputs.file("package.json").withPathSensitivity(PathSensitivity.RELATIVE)
+  inputs.dir("genDocs").withPathSensitivity(PathSensitivity.RELATIVE)
+  inputs.file("graphql/combined.graphql").withPathSensitivity(PathSensitivity.RELATIVE)
+  // Files outside docs-website that the site bundles: the integrations page data, and
+  // assets that docs link to by relative path (rewritten by generateDocsDir.ts).
+  inputs.file("${rootProject.projectDir}/docs/generated/ingestion/integrations.json")
+      .withPathSensitivity(PathSensitivity.RELATIVE)
+  // A closure, so that Gradle reads genDocs after yarnGenerate has written it.
+  inputs.files({
+    project.fileTree('genDocs') { include '**/*.md', '**/*.mdx' }.files.collectMany { page ->
+      (page.getText('UTF-8') =~ /\](?:\(|:)\s*((?:\.\.\/)+\S+?\.(?:png|svg|gif|pdf))(?=[)\s#]|$)/)
+          .collect { new File(page.parentFile, it[1]).canonicalFile }
+    }
+  }).withPathSensitivity(PathSensitivity.RELATIVE)
+  // docusaurus.config.js puts the current year in the footer.
+  inputs.property('copyrightYear', java.time.Year.now().value)
+  // Read by docusaurus.config.js and sidebars.js (from the environment or .env) and by
+  // Docusaurus itself.
+  inputs.files('.env', providers.environmentVariable('DOCUSAURUS_BABEL_CONFIG_FILE_NAME').orElse('babel.config.js'))
+      .withPathSensitivity(PathSensitivity.RELATIVE)
+  ['DOCS_LAST_UPDATED', 'DOCS_SKIP_RELEASES',
+   'DOCUSAURUS_IS_SAAS', 'DOCUSAURUS_CONFIG_TITLE', 'DOCUSAURUS_CONFIG_URL', 'DOCUSAURUS_CONFIG_BASE_URL',
+   'DOCUSAURUS_BABEL_CONFIG_FILE_NAME', 'SKIP_HTML_MINIFICATION', 'USE_SIMPLE_CSS_MINIFIER', 'WEBPACK_URL_LOADER_LIMIT'].each {
+    // Optional rather than defaulted: dotenv treats unset and empty differently.
+    inputs.property(it, providers.environmentVariable(it)).optional(true)
+  }
   inputs.dir("src").withPathSensitivity(PathSensitivity.RELATIVE)
   inputs.dir("static").withPathSensitivity(PathSensitivity.RELATIVE)
   inputs.file("yarn.lock").withPathSensitivity(PathSensitivity.RELATIVE)
-  outputs.dir("dist")
-  // tell gradle to apply the build cache
-  outputs.cacheIf { true }
+  // Docusaurus writes the site to build/. It is not stored in the build cache: the site is
+  // large, and its inputs change with almost every docs commit.
+  outputs.dir("build")
   // See https://stackoverflow.com/questions/53230823/fatal-error-ineffective-mark-compacts-near-heap-limit-allocation-failed-java
   // and https://github.com/facebook/docusaurus/issues/8329.
   // TODO: As suggested in https://github.com/facebook/docusaurus/issues/4765, try switching to swc-loader or esbuild minification.
@@ -174,14 +222,23 @@ task yarnBuild(type: YarnTask, dependsOn: [yarnInstall, yarnGenerate]) {
   args = ['run', 'build']
 
 }
+
+// The releases page calls the GitHub API, which stalls builds on rate-limited shared runner IPs.
+// Builds can opt out with DOCS_SKIP_RELEASES=true; generateDocsDir.ts and sidebars.js both read it,
+// so a build with it must not count as up to date for one without it, or the reverse.
+def docsSkipReleases = providers.environmentVariable('DOCS_SKIP_RELEASES').map { it == 'true' }.orElse(false)
+[yarnGenerate, yarnBuild].each { t ->
+  t.inputs.property('docsSkipReleases', docsSkipReleases)
+}
+
 task yarnClear(type: YarnTask) {
   args = ['run','clear']
 }
 clean {
   delete 'node_modules'
-  delete 'dist'
   delete 'tmp'
   delete 'build'
+  delete '.docusaurus'
   delete 'just'
   delete 'sphinx/venv'
   delete 'sphinx/_build'
@@ -189,8 +246,9 @@ clean {
   delete fileTree(dir: 'genDocs', exclude: '.gitignore')
   delete fileTree(dir: 'docs', exclude: '.gitignore')
   delete fileTree(dir: 'genStatic', exclude: '.gitignore')
+  delete 'static/docs'
+  delete 'static/schemas/datahub_ingestion_schema.json'
   delete 'graphql/combined.graphql'
-  yarnClear
 }
 
 build {

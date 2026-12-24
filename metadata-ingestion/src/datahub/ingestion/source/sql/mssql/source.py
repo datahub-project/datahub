@@ -68,7 +68,7 @@ from datahub.ingestion.api.decorators import (
     support_status,
 )
 from datahub.ingestion.api.incremental_lineage_helper import (
-    convert_datajob_input_output_to_patch,
+    convert_datajob_input_output_to_patch_mcps,
     datajob_lineage_is_empty,
 )
 from datahub.ingestion.api.source import (
@@ -1619,10 +1619,7 @@ class SQLServerSource(SQLAlchemySource):
             data_job.add_property(property_name, str(property_value))
         if self.config.include_lineage:
             self.stored_procedures.append(procedure)
-        yield from self.construct_job_workunits(
-            data_job,
-            include_lineage=False,
-        )
+        yield from self.construct_job_workunits(data_job)
 
     def _get_procedure_dependencies(
         self, conn: Connection, procedure: StoredProcedure
@@ -1894,7 +1891,6 @@ class SQLServerSource(SQLAlchemySource):
     def construct_job_workunits(
         self,
         data_job: MSSQLDataJob,
-        include_lineage: bool = True,
     ) -> Iterable[MetadataWorkUnit]:
         yield MetadataChangeProposalWrapper(
             entityUrn=data_job.urn,
@@ -1917,12 +1913,6 @@ class SQLServerSource(SQLAlchemySource):
             yield MetadataChangeProposalWrapper(
                 entityUrn=data_job.urn,
                 aspect=data_job.as_container_aspect,
-            ).as_workunit()
-
-        if include_lineage:
-            yield MetadataChangeProposalWrapper(
-                entityUrn=data_job.urn,
-                aspect=data_job.as_datajob_input_output_aspect,
             ).as_workunit()
 
         if (
@@ -2233,13 +2223,13 @@ class SQLServerSource(SQLAlchemySource):
                 continue
 
             if datajob_lineage_is_empty(aspect):
-                # Job steps always emit one of these; an empty upsert would wipe
-                # manual edges, so dropping it is both correct and unremarkable.
+                # An empty upsert would wipe manual edges, so dropping it is both
+                # correct and unremarkable.
                 logger.debug("Skipping empty lineage aspect for %s", urn)
                 continue
 
             try:
-                patch = convert_datajob_input_output_to_patch(
+                patch = convert_datajob_input_output_to_patch_mcps(
                     urn, aspect, workunit.metadata.systemMetadata
                 )
             except Exception as e:
@@ -2255,8 +2245,8 @@ class SQLServerSource(SQLAlchemySource):
                 )
                 continue
 
-            if patch.workunits:
-                yield from patch.workunits
+            if patch.mcps:
+                yield from (workunit.as_workunit(mcp) for mcp in patch.mcps)
                 if patch.skipped:
                     # The rest converted, so the aspect is still emitted and the run
                     # looks clean. Without this the partial loss is log-only.

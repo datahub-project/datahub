@@ -1,5 +1,5 @@
 import isEqual from 'lodash/isEqual';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Dropdown } from '@components/components/Dropdown';
@@ -98,6 +98,7 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
     const [selectedValues, setSelectedValues] = useState<string[]>(initialValues || values || []);
     const selectRef = useRef<HTMLDivElement>(null);
     const dropdownRef = useRef<HTMLDivElement>(null);
+    const triggerRef = useRef<HTMLDivElement>(null);
     const {
         isOpen,
         isVisible,
@@ -105,6 +106,20 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
         toggle: toggleDropdown,
     } = useSelectDropdown(defaultOpen, selectRef, dropdownRef, visibilityDeps);
     const [areAllSelected, setAreAllSelected] = useState(false);
+    // The popup would copy the field's on-screen width when it opens, which is too narrow if that
+    // happens mid-animation (a modal zooming in, say). Measure the bordered trigger's layout width,
+    // unaffected by transforms, once it has mounted: on defaultOpen it mounts in the same render.
+    const [triggerWidth, setTriggerWidth] = useState<number>();
+    // While open, keep following it: a multi-select's trigger grows as pills are added.
+    useLayoutEffect(() => {
+        const trigger = triggerRef.current;
+        if (!isOpen || !isVisible || !trigger) return undefined;
+        setTriggerWidth(trigger.offsetWidth);
+        if (typeof ResizeObserver === 'undefined') return undefined;
+        const observer = new ResizeObserver(() => setTriggerWidth(trigger.offsetWidth));
+        observer.observe(trigger);
+        return () => observer.disconnect();
+    }, [isOpen, isVisible]);
     const [openSelectedValues, setOpenSelectedValues] = useState<string[]>([]);
 
     useEffect(() => {
@@ -222,6 +237,7 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
                     dropdownRender={() => (
                         <DropdownContainer
                             ref={dropdownRef}
+                            style={{ minWidth: triggerWidth }}
                             ignoreMaxHeight={ignoreMaxHeight}
                             data-testid={dataTestId ? `${dataTestId}-dropdown` : undefined}
                         >
@@ -317,6 +333,7 @@ export const SimpleSelect = <OptionType extends SelectOption = SelectOption>({
                         })
                     ) : (
                         <SelectBase
+                            ref={triggerRef}
                             isDisabled={isDisabled}
                             isReadOnly={isReadOnly}
                             isRequired={isRequired}

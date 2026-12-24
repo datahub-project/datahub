@@ -946,6 +946,45 @@ public class CreateGlossaryTermVersionResolverTest {
   }
 
   @Test
+  public void testIgnoresVersionSnapshotsWhenLookingForNewerVersions() throws Exception {
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+    EntityVersioningService mockVersioningService = Mockito.mock(EntityVersioningService.class);
+    CreateGlossaryTermVersionResolver resolver =
+        resolverWithPreviousMetadata(mockClient, mockVersioningService, List.of("glossaryTerm"));
+    // The snapshot sorts highest, but a search that leaves out snapshots finds the latest version.
+    stubVersionSet(mockClient, TEST_PREV_TERM_URN, TEST_PREV_TERM_URN + "~v1");
+    Mockito.when(
+            mockClient.search(
+                any(),
+                eq(GLOSSARY_TERM_ENTITY_NAME),
+                any(),
+                Mockito.argThat(CreateGlossaryTermVersionResolverTest::excludesSnapshots),
+                any(),
+                eq(0),
+                eq(1)))
+        .thenReturn(
+            new SearchResult()
+                .setEntities(
+                    new SearchEntityArray(
+                        new SearchEntity().setEntity(UrnUtils.getUrn(TEST_PREV_TERM_URN)))));
+
+    resolver.get(envFor(newVersionInput())).get();
+
+    Mockito.verify(mockVersioningService)
+        .linkLatestVersion(any(), any(), eq(UrnUtils.getUrn(TEST_TERM_URN)), any());
+  }
+
+  private static boolean excludesSnapshots(com.linkedin.metadata.query.filter.Filter filter) {
+    return filter != null
+        && filter.getOr().stream()
+            .allMatch(
+                branch ->
+                    branch.getAnd().stream()
+                        .anyMatch(
+                            c -> IS_SNAPSHOT_FIELD_NAME.equals(c.getField()) && c.isNegated()));
+  }
+
+  @Test
   public void testAllowsNewVersionWhenLatestIsNewest() throws Exception {
     EntityClient mockClient = Mockito.mock(EntityClient.class);
     EntityVersioningService mockVersioningService = Mockito.mock(EntityVersioningService.class);

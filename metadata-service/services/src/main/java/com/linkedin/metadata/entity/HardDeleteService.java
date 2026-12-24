@@ -285,7 +285,9 @@ public class HardDeleteService {
       }
       deleteDependentsStep(opContext, urn, dependents, runHere);
       return ReferenceCleanup.pending(
-          () -> runHere.apply(() -> deleteEntityService.deleteReferencesTo(opContext, urn, false)));
+          () ->
+              runHere.apply(
+                  () -> deleteEntityService.deleteReferencesTo(opContext, urn, null, true)));
     }
 
     // A delete that validation refuses must not have removed a reference first.
@@ -339,7 +341,7 @@ public class HardDeleteService {
             : ReferenceCleanup.Choice.REFERENCES_THEN_ENTITY,
         () ->
             runHere.apply(
-                () -> deleteEntityService.deleteReferencesTo(opContext, urn, false, List.of())));
+                () -> deleteEntityService.deleteReferencesTo(opContext, urn, List.of(), true)));
   }
 
   /**

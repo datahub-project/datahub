@@ -64,7 +64,9 @@ test.describe('Metrics global search', () => {
       const typeDropdown = page.getByTestId('filter-dropdown-Type');
       await typeDropdown.click();
       // Option checkboxes have no accessible name; clicking the option row toggles it.
-      const semanticOption = searchPage.filterDropdownMenu.getByText(/Semantic Model/i).first();
+      // Anchored so it cannot match the "Semantic Model Dataset" subtype nested under Dataset, which
+      // renders above this row once the dropdown's aggregation query returns.
+      const semanticOption = searchPage.filterDropdownMenu.getByText(/^Semantic Models?$/i).first();
       const metricOption = searchPage.filterDropdownMenu.getByText(/^Metrics?$/i).first();
 
       if (await semanticOption.isVisible().catch(() => false)) {

@@ -1,6 +1,7 @@
 package com.linkedin.gms.factory.search.filter;
 
 import com.linkedin.gms.factory.config.ConfigurationProvider;
+import com.linkedin.metadata.config.search.DomainExpansionRewriterConfiguration;
 import com.linkedin.metadata.search.elasticsearch.query.filter.ContainerExpansionRewriter;
 import com.linkedin.metadata.search.elasticsearch.query.filter.DocumentExpansionRewriter;
 import com.linkedin.metadata.search.elasticsearch.query.filter.DomainExpansionRewriter;
@@ -47,14 +48,9 @@ public class QueryFilterRewriterChainFactory {
       havingValue = "true")
   public QueryFilterRewriter domainExpansionRewriter(
       final ConfigurationProvider configurationProvider) {
-    DomainExpansionRewriter rewriter =
-        DomainExpansionRewriter.builder()
-            .config(
-                configurationProvider
-                    .getSearchService()
-                    .getQueryFilterRewriter()
-                    .getDomainExpansion())
-            .build();
+    DomainExpansionRewriterConfiguration config =
+        configurationProvider.getSearchService().getQueryFilterRewriter().getDomainExpansion();
+    DomainExpansionRewriter rewriter = DomainExpansionRewriter.builder().config(config).build();
     rewriter.setMetricUtils(metricUtils);
     return rewriter;
   }

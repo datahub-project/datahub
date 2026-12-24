@@ -21,7 +21,7 @@ docker {
     dockerfile file("${rootProject.projectDir}/docker/${docker_dir}/Dockerfile")
   files fileTree(rootProject.projectDir) {
     include '.dockerignore'
-    include 'docker/snippets/wait_for_deps.sh'
+    include 'docker/snippets/*'
     include "docker/${docker_dir}/*"
   }.exclude {
         i -> (!i.file.name.endsWith(".dockerignore") && i.file.isHidden())

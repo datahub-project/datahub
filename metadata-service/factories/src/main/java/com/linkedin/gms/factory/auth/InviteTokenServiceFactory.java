@@ -2,6 +2,7 @@ package com.linkedin.gms.factory.auth;
 
 import com.datahub.authentication.invite.InviteTokenService;
 import com.linkedin.entity.client.EntityClient;
+import com.linkedin.gms.factory.config.ConfigurationProvider;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.services.SecretService;
 import javax.annotation.Nonnull;
@@ -22,11 +23,17 @@ public class InviteTokenServiceFactory {
   @Qualifier("systemOperationContext")
   private OperationContext _systemOperationContext;
 
+  @Autowired private ConfigurationProvider _configurationProvider;
+
   @Bean(name = "inviteTokenService")
   @Scope("singleton")
   @Nonnull
   protected InviteTokenService getInstance(
       @Qualifier("entityClient") final EntityClient entityClient) throws Exception {
-    return new InviteTokenService(entityClient, _secretService, _systemOperationContext);
+    return new InviteTokenService(
+        entityClient,
+        _secretService,
+        _systemOperationContext,
+        _configurationProvider.getAuthentication().getInviteTokens());
   }
 }

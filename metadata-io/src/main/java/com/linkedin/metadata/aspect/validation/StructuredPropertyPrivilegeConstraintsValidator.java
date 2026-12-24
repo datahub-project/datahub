@@ -6,6 +6,7 @@ import com.datahub.authorization.AuthUtil;
 import com.datahub.authorization.AuthorizationSession;
 import com.datahub.context.OperationFingerprint;
 import com.datahub.util.RecordUtils;
+import com.linkedin.assertion.AssertionInfo;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
@@ -15,11 +16,14 @@ import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.authorization.ApiOperation;
+import com.linkedin.metadata.authorization.AssertionAuthorizationUtils;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.StructuredProperties;
 import com.linkedin.structured.StructuredPropertyValueAssignment;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
+import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.ReadPreference;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
@@ -72,7 +76,12 @@ public class StructuredPropertyPrivilegeConstraintsValidator
       }
       failures.addAll(
           validateStructuredProperties(
-              session, item, aspectRetriever, currentAspects.get(item.getUrn()), entityExists));
+              operationContext,
+              session,
+              item,
+              aspectRetriever,
+              currentAspects.get(item.getUrn()),
+              entityExists));
     }
     return failures;
   }
@@ -104,6 +113,7 @@ public class StructuredPropertyPrivilegeConstraintsValidator
   }
 
   private List<AspectValidationException> validateStructuredProperties(
+      @Nonnull OperationFingerprint operationContext,
       AuthorizationSession session,
       BatchItem item,
       AspectRetriever aspectRetriever,
@@ -137,15 +147,45 @@ public class StructuredPropertyPrivilegeConstraintsValidator
       return Collections.emptyList();
     }
     if (!AuthUtil.isAPIAuthorizedForStructuredPropertyModification(
-        session,
-        item.getUrn(),
-        difference,
-        operationFor(item.getUrn(), item.getChangeType(), entityExists))) {
+            session,
+            item.getUrn(),
+            difference,
+            operationFor(item.getUrn(), item.getChangeType(), entityExists))
+        && !isAuthorizedViaAssertedEntities(
+            operationContext, session, aspectRetriever, item.getUrn())) {
       return List.of(
           AspectValidationException.forAuth(
               item, "Unauthorized to modify one or more structured property Urns: " + difference));
     }
     return Collections.emptyList();
+  }
+
+  /**
+   * An assertion's properties may also be set by an actor who manages the assertion through the
+   * entities it asserts: Edit Entity Assertions or Edit Entity on every one of them, as for the
+   * other assertion writes. This covers every property, whatever the property privilege's
+   * sub-resource list. An assertion with no stored target has nothing to authorize against.
+   */
+  private static boolean isAuthorizedViaAssertedEntities(
+      @Nonnull OperationFingerprint operationContext,
+      @Nonnull AuthorizationSession session,
+      @Nonnull AspectRetriever aspectRetriever,
+      @Nonnull Urn urn) {
+    if (!AssertionAuthorizationUtils.isAssertionEntity(urn)) {
+      return false;
+    }
+    // Stored targets decide, so a lagging replica must not hide them.
+    OperationFingerprint primary =
+        operationContext instanceof OperationContext opContext
+            ? opContext.withReadPreference(ReadPreference.PRIMARY)
+            : operationContext;
+    AssertionInfo info =
+        AssertionAuthorizationUtils.fetchAssertionInfos(primary, aspectRetriever, Set.of(urn))
+            .get(urn);
+    return AssertionAuthorizationUtils.isAuthorizedToEditAssertionsOnEntities(
+        session,
+        AssertionAuthorizationUtils.resolveAssertedEntityUrns(
+            aspectRetriever.getEntityRegistry(), info));
   }
 
   /** A property URN is "changed" if it was added, removed, or its values differ. */

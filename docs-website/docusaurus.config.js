@@ -11,6 +11,7 @@ const EXTERNAL_LINK_ICON =
 // /features page EXCEPT 0.13.1, which has no features page in the archive and
 // so points to its version home instead.
 const ARCHIVED_VERSIONS = [
+  ["1.9.0", "1.9.0/features"],
   ["1.8.0", "1.8.0/features"],
   ["1.7.0", "1.7.0/features"],
   ["1.6.0", "1.6.0/features"],
@@ -72,23 +73,6 @@ module.exports = {
     },
     {
       src: "/scripts/reo.js",
-    },
-    {
-      id: "runllm-widget-script",
-      type: "module",
-      src: "https://widget.runllm.com",
-      crossorigin: "true",
-      "runllm-name": "DataHub",
-      "runllm-assistant-id": "81",
-      "runllm-position": "BOTTOM_RIGHT",
-      "runllm-keyboard-shortcut": "Mod+j",
-      "runllm-preset": "docusaurus",
-      "runllm-theme-color": "#1890FF",
-      "runllm-brand-logo": "https://docs.datahub.com/img/datahub-logo-color-mark.svg",
-      "runllm-community-url": "https://datahub.com/slack",
-      "runllm-community-type": "slack",
-      "runllm-disable-ask-a-person": "true",
-      async: true,
     },
   ],
   noIndex: isSaas,
@@ -314,7 +298,7 @@ module.exports = {
           lastVersion: "current",
           versions: {
             current: {
-              label: "1.9.0",
+              label: "1.10.0",
               banner: 'none',
             },
           },
@@ -333,9 +317,12 @@ module.exports = {
             },
           }),
           numberPrefixParser: false,
-          // TODO: make these work correctly with the doc generation
+          // Dates come from generateDocsDir.ts (last_update front matter from each
+          // source file's git history); the footer shows the date, not the author.
+          // Only the production build turns them on (vercel-build.sh). Elsewhere this
+          // stays off, or Docusaurus would run git for every untracked genDocs file.
           showLastUpdateAuthor: false,
-          showLastUpdateTime: false,
+          showLastUpdateTime: process.env.DOCS_LAST_UPDATED === "true",
           // Exclude internal files from public docs
           // Note: We must include Docusaurus defaults since providing exclude overrides them
           exclude: [

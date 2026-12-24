@@ -25,7 +25,6 @@ class FabricItem:
     type: FabricItemType
     workspace_id: str
     description: Optional[str] = None
-    # TODO: Add support for shortcuts when available in API
 
 
 @dataclass
@@ -111,3 +110,4 @@ class FabricQueryInsightsRow:
     command: str
     login_name: Optional[str]
     row_count: Optional[int]
+    program_name: Optional[str] = None

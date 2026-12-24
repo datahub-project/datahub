@@ -25,7 +25,7 @@ logger = logging.getLogger(__name__)
 class IncrementalMixin(DataConnectionMixin):
     def _skips_unchanged_apps(self) -> bool:
         return (
-            self.config.skips_unchanged_apps()
+            self.config.skip_unchanged_apps
             and self.app_state.is_checkpointing_enabled()
         )
 
@@ -41,7 +41,7 @@ class IncrementalMixin(DataConnectionMixin):
                         "stateful_ingestion": True,
                         "max_workers": True,
                         "max_partial_reads_kept": True,
-                        "on_prem": {"skip_unchanged_apps"},
+                        "skip_unchanged_apps": True,
                     },
                 ),
                 "connections": {

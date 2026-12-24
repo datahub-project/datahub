@@ -106,6 +106,11 @@ public class UpdateIndicesHook implements MetadataChangeLogHook {
   }
 
   @Override
+  public boolean appliesToVersionSnapshots() {
+    return true;
+  }
+
+  @Override
   public boolean isEnabled() {
     return isEnabled;
   }

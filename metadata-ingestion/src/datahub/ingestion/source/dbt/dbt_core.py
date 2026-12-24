@@ -250,6 +250,18 @@ class DBTCoreConfig(DBTCommonConfig):
             )
         return self
 
+    @model_validator(mode="after")
+    def catalog_must_be_set_when_required(self) -> "DBTCoreConfig":
+        if (
+            not is_glob_pattern(self.manifest_path)
+            and self.only_include_if_in_catalog
+            and self.catalog_path is None
+        ):
+            raise ValueError(
+                "catalog_path must be set when only_include_if_in_catalog is enabled"
+            )
+        return self
+
 
 def _artifact_directory(path: str) -> str:
     """Directory key used to pair run_results files with a manifest.
@@ -401,7 +413,14 @@ def extract_dbt_entities(
         try:
             name = manifest_node["name"]
 
-            if use_identifiers and manifest_node.get("identifier"):
+            # A dbt source's physical table name is carried in `identifier` (sources
+            # have no `alias`), so always resolve to it; without this a renamed source
+            # (identifier != name) yields a warehouse URN built from the logical name,
+            # so its lineage/siblings never link to the real table. The legacy
+            # `use_identifiers` flag additionally applies `identifier` to models.
+            if manifest_node.get("identifier") and (
+                use_identifiers or manifest_node.get("resource_type") == "source"
+            ):
                 name = manifest_node["identifier"]
 
             if (
@@ -1021,6 +1040,7 @@ class _ProjectArtifactPaths:
 @config_class(DBTCoreConfig)
 @support_status(SupportStatus.GA)
 @capability(SourceCapability.TEST_CONNECTION, "Enabled by default")
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class DBTCoreSource(DBTSourceBase, TestableSource):
     config: DBTCoreConfig
     report: DBTCoreReport
@@ -1309,6 +1329,12 @@ class DBTCoreSource(DBTSourceBase, TestableSource):
                         context=f"{redact_url_credentials(paths.manifest)}: {generated_at_str}",
                         exc=e,
                     )
+        elif paths.catalog is None and self.config.only_include_if_in_catalog:
+            self.report.failure(
+                title="No catalog file configured",
+                message="Set catalog_path when only_include_if_in_catalog is enabled. "
+                "Nodes that require a catalog entry will not be ingested.",
+            )
         elif paths.catalog is None:
             self.report.warning(
                 title="No catalog file configured",

@@ -11,6 +11,7 @@ from typing import Any, Dict, List, Optional, Sequence, Union, cast
 from confluent_kafka.schema_registry import SchemaRegistryClient
 from confluent_kafka.schema_registry.avro import AvroDeserializer
 from confluent_kafka.serialization import MessageField, SerializationContext
+from typing_extensions import deprecated
 
 from datahub.emitter.kafka_emitter import MCE_KEY, MCP_KEY
 from datahub.ingestion.api.closeable import Closeable
@@ -29,6 +30,7 @@ from datahub.pgqueue.repository import (
     PgQueueReceivedMessage,
     PgQueueRepository,
 )
+from datahub.utilities.deprecation import deprecation_message, warn_deprecated_once
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +112,7 @@ class DatahubPgQueueConsumer(Closeable):
         """Drain up to ``max_messages`` messages with acquired per-group leases."""
         if route_key not in self.config.topic_routes:
             raise ValueError(f"route_key {route_key!r} missing from topic_routes")
+        self._warn_on_mce_routes([route_key])
 
         topic_name = self.config.topic_routes[route_key]
         meta = self._repo.fetch_topic_row(self._conn, topic_name)
@@ -163,6 +166,7 @@ class DatahubPgQueueConsumer(Closeable):
         partition_ids: Optional[Sequence[int]] = None,
     ) -> List[PgQueueConsumedRecord]:
         """Drain each route key in order, up to ``max_messages`` per key."""
+        self._warn_on_mce_routes(route_keys)
         out: List[PgQueueConsumedRecord] = []
         any_cataloged = False
         for rk in route_keys:
@@ -214,6 +218,15 @@ class DatahubPgQueueConsumer(Closeable):
             extend_by=extend_by,
         )
 
+    def _warn_on_mce_routes(self, route_keys: Sequence[str]) -> None:
+        # Before any row is locked, for every route of the poll: with warnings turned into
+        # errors, raising after a lease would leave its rows locked until the visibility
+        # timeout, on every poll.
+        if any(
+            self.config.payload_kind_by_route_key.get(rk) == "mce" for rk in route_keys
+        ):
+            warn_deprecated_once(deprecation_message(poll_mce_messages))
+
     def _deserialize(
         self, route_key: str, topic_name: str, payload: bytes
     ) -> Union[
@@ -254,12 +267,23 @@ def poll_mcp_messages(
     )
 
 
+# category=None marks it for type checkers only; the body warns once per process with the
+# message poll_route_key uses for the "mce" payload kind, so a poll reports one message.
+@deprecated(
+    (
+        'Reading MetadataChangeEvents from pgQueue (poll_mce_messages or the "mce" payload '
+        "kind) is deprecated and will be removed no earlier than June 2027. "
+        'Use the "mcp" payload kind and poll_mcp_messages instead.'
+    ),
+    category=None,
+)
 def poll_mce_messages(
     consumer: DatahubPgQueueConsumer,
     *,
     max_messages: int = 100,
     partition_ids: Optional[Sequence[int]] = None,
 ) -> List[PgQueueConsumedRecord]:
+    warn_deprecated_once(deprecation_message(poll_mce_messages))
     return consumer.poll_route_key(
         MCE_KEY, max_messages=max_messages, partition_ids=partition_ids
     )
