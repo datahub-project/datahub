@@ -352,9 +352,16 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
             # provisioned cluster and a serverless workgroup, survives endpoint
             # changes and needs no grant.
             with closing(RedshiftSource.get_redshift_connection(self.config)) as conn:
-                namespace = RedshiftDataDictionary.get_query_result(
-                    conn, "select current_namespace"
-                ).fetchone()
+                # Without the source's retries: a run can do without the namespace id,
+                # so it does not wait for a cluster that is short of resources.
+                namespace = (
+                    RedshiftDataDictionary(
+                        is_serverless=self.config.is_serverless,
+                        query_retry=RedshiftQueryRetry.disabled(),
+                    )
+                    .get_query_result(conn, "select current_namespace")
+                    .fetchone()
+                )
             if namespace and namespace[0]:
                 return make_fingerprint("redshift:namespace", namespace[0])
             return None
