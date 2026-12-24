@@ -319,7 +319,8 @@ public class FieldTypeMapperTest {
                     FieldMapping.subfield("stemmed", FieldMapping.Type.STEMMED),
                     FieldMapping.subfield("ngram", FieldMapping.Type.TEXT_PARTIAL))));
     Map<String, Object> label =
-        FieldTypeMapper.composeLabelMapping(resolved, null, Map.of("type", "search_as_you_type"));
+        FieldTypeMapper.composeLabelMapping(
+            resolved, null, Map.of("type", "search_as_you_type"), false);
     assertEquals(label.get("type"), "keyword");
     assertEquals(label.get("ignore_above"), keywordIgnoreAboveForMaxBytes(KEYWORD_MAXLENGTH));
     Map<String, Object> fields = (Map<String, Object>) label.get("fields");

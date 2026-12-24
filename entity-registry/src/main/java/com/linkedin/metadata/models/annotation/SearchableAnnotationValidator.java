@@ -135,6 +135,7 @@ public class SearchableAnnotationValidator {
     labelGroups.forEach(SearchableAnnotationValidator::validateNonIncreasingBoost);
     validateV3Mappings(annotatedFields);
     validateV3Destinations(annotatedFields, SearchableAnnotation::getEntityFieldName);
+    validateRichTextDestinations(annotatedFields);
   }
 
   /**
@@ -358,6 +359,62 @@ public class SearchableAnnotationValidator {
       contributors.add(resolved.getV3Mappings());
     }
     FieldMapping.union(label, contributors);
+  }
+
+  /**
+   * The analyzers of a label come from its sources' field type, and {@code RICH_TEXT} has its own.
+   * One destination has one set of analyzers, so {@code RICH_TEXT} cannot share it with another
+   * type across {@code searchLabel} and {@code entityFieldName}. {@code copyToOther} is not a label
+   * and is not checked.
+   */
+  private static void validateRichTextDestinations(@Nonnull List<AnnotatedField> annotatedFields) {
+    Map<String, List<AnnotatedField>> groups = new HashMap<>();
+    for (AnnotatedField field : annotatedFields) {
+      if (!field.getAnnotation().isV3Searchable()) {
+        continue;
+      }
+      SearchableAnnotation resolved = field.getAnnotation().resolvedForV3();
+      AnnotatedField resolvedField =
+          new AnnotatedField(resolved, field.getSchemaType(), field.getContext());
+      resolved
+          .indexedFieldName()
+          .ifPresent(
+              name -> groups.computeIfAbsent(name, key -> new ArrayList<>()).add(resolvedField));
+      resolved
+          .getEntityFieldName()
+          .filter(name -> !name.isEmpty())
+          .ifPresent(
+              name -> groups.computeIfAbsent(name, key -> new ArrayList<>()).add(resolvedField));
+    }
+    for (Map.Entry<String, List<AnnotatedField>> entry : groups.entrySet()) {
+      if (entry.getValue().size() > 1) {
+        validateRichTextLabel(entry.getKey(), entry.getValue());
+      }
+    }
+  }
+
+  private static void validateRichTextLabel(
+      @Nonnull String label, @Nonnull List<AnnotatedField> fields) {
+    AnnotatedField first = fields.get(0);
+    for (AnnotatedField field : fields) {
+      if (isRichText(first) != isRichText(field)) {
+        throw new ModelValidationException(
+            String.format(
+                "Failed to validate @%s annotations: searchLabel '%s' cannot mix RICH_TEXT with"
+                    + " other fieldTypes. Field at %s has fieldType %s, but field at %s has"
+                    + " fieldType %s",
+                SearchableAnnotation.ANNOTATION_NAME,
+                label,
+                first.getContext(),
+                first.getAnnotation().getFieldType(),
+                field.getContext(),
+                field.getAnnotation().getFieldType()));
+      }
+    }
+  }
+
+  private static boolean isRichText(@Nonnull AnnotatedField field) {
+    return field.getAnnotation().getFieldType() == SearchableAnnotation.FieldType.RICH_TEXT;
   }
 
   private static boolean hasDestination(

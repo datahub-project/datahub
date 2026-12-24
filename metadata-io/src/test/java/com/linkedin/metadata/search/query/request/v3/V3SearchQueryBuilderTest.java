@@ -17,6 +17,7 @@ import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
 import com.datahub.context.OperationFingerprint;
@@ -688,8 +689,8 @@ public class V3SearchQueryBuilderTest {
     QueryBuilder mixedQuery =
         queryBuilder.buildQuery(context, dataset, "orders AND name:foo", false);
     List<QueryStringQueryBuilder> mixed = queryStrings(mixedQuery);
-    assertEquals(mixed.size(), 2, mixed.toString());
-    assertEquals(mixed.stream().filter(clause -> clause.queryString().equals("orders")).count(), 2);
+    assertEquals(mixed.size(), 3, mixed.toString());
+    assertEquals(mixed.stream().filter(clause -> clause.queryString().equals("orders")).count(), 3);
     assertTrue(
         mixed.stream().noneMatch(clause -> clause.queryString().startsWith("name:")),
         mixed.toString());
@@ -1168,7 +1169,7 @@ public class V3SearchQueryBuilderTest {
             "/a:b/ AND orders")) {
       List<QueryStringQueryBuilder> clauses =
           queryStrings(queryBuilder.buildQuery(context, dataset, input, false));
-      assertEquals(clauses.size(), 2, input + " " + clauses);
+      assertEquals(clauses.size(), 3, input + " " + clauses);
       assertTrue(
           clauses.stream().allMatch(clause -> clause.queryString().equals(input)),
           clauses.toString());
@@ -1659,5 +1660,69 @@ public class V3SearchQueryBuilderTest {
     return find(query, MultiMatchQueryBuilder.class).stream()
         .flatMap(match -> match.fields().keySet().stream())
         .collect(Collectors.toSet());
+  }
+
+  /**
+   * A search can reach an index built before the rich-text analyzers existed, which rejects a query
+   * that names one. The clause leaves the analyzer to each index's mapping.
+   */
+  @Test
+  public void testRichTextClausesDoNotNameTheirAnalyzer() {
+    List<EntitySpec> document = List.of(OP_CONTEXT.getEntityRegistry().getEntitySpec("document"));
+    QueryBuilder query = builder(null).buildQuery(OP_CONTEXT, document, "Q4 plan", true);
+
+    assertFalse(query.toString().contains("v3_rich_text"), query.toString());
+    List<SimpleQueryStringBuilder> body =
+        find(query, SimpleQueryStringBuilder.class).stream()
+            .filter(
+                clause ->
+                    clause.fields().containsKey("text.text")
+                        || clause.fields().containsKey("text.stemmed"))
+            .collect(Collectors.toList());
+    assertFalse(body.isEmpty(), query.toString());
+    for (SimpleQueryStringBuilder clause : body) {
+      assertNull(clause.analyzer(), clause.toString());
+      assertTrue(
+          clause.fields().keySet().stream().allMatch(field -> field.startsWith("text.")),
+          clause.toString());
+    }
+  }
+
+  /**
+   * Unqualified {@code /q} queries across mixed standard and rich-text fields wrap the full shared
+   * clause and a non-rich-text fallback clause in a {@code dis_max} so short words and stop words
+   * kept by rich-text analyzers do not prevent standard fields (like dataset names) from matching.
+   */
+  @Test
+  public void testStructuredQueryDisMaxesNonRichTextFallback() {
+    List<EntitySpec> entities =
+        List.of(
+            OP_CONTEXT.getEntityRegistry().getEntitySpec("dataset"),
+            OP_CONTEXT.getEntityRegistry().getEntitySpec("document"));
+    QueryBuilder query =
+        builder(null).buildQuery(OP_CONTEXT, entities, "(sales OR revenue)+q4", false);
+
+    List<QueryStringQueryBuilder> clauses = queryStrings(query);
+    assertEquals(clauses.size(), 2, clauses.toString());
+
+    QueryStringQueryBuilder allShared = clauses.get(0);
+    QueryStringQueryBuilder nonRichText = clauses.get(1);
+
+    assertTrue(
+        allShared.fields().containsKey("text.text")
+            || allShared.fields().containsKey("text.stemmed"),
+        allShared.toString());
+    assertTrue(allShared.fields().containsKey("name.text"), allShared.toString());
+    assertFalse(nonRichText.fields().containsKey("text.text"), nonRichText.toString());
+    assertFalse(nonRichText.fields().containsKey("text.stemmed"), nonRichText.toString());
+    assertTrue(nonRichText.fields().containsKey("name.text"), nonRichText.toString());
+
+    // Negated queries skip the non-rich-text fallback so excluded short words still exclude rich
+    // text matches.
+    for (String negated : List.of("revenue -q4", "revenue NOT IT", "revenue !q4")) {
+      List<QueryStringQueryBuilder> negatedClauses =
+          queryStrings(builder(null).buildQuery(OP_CONTEXT, entities, negated, false));
+      assertEquals(negatedClauses.size(), 1, negated + " " + negatedClauses);
+    }
   }
 }

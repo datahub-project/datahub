@@ -58,6 +58,10 @@ import com.linkedin.dataset.DatasetProperties;
 import com.linkedin.dataset.EditableDatasetProperties;
 import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
+import com.linkedin.knowledge.DocumentContents;
+import com.linkedin.knowledge.DocumentInfo;
+import com.linkedin.knowledge.DocumentState;
+import com.linkedin.knowledge.DocumentStatus;
 import com.linkedin.metadata.aspect.CachingAspectRetriever;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.SystemAspect;
@@ -184,9 +188,12 @@ import org.opensearch.action.admin.indices.delete.DeleteIndexRequest;
 import org.opensearch.action.explain.ExplainResponse;
 import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.get.GetResponse;
+import org.opensearch.action.search.SearchRequest;
 import org.opensearch.client.RequestOptions;
 import org.opensearch.client.indices.GetIndexRequest;
 import org.opensearch.client.indices.GetMappingsRequest;
+import org.opensearch.index.query.QueryBuilders;
+import org.opensearch.search.builder.SearchSourceBuilder;
 import org.springframework.test.context.testng.AbstractTestNGSpringContextTests;
 import org.testng.annotations.AfterClass;
 import org.testng.annotations.BeforeClass;
@@ -217,7 +224,7 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
   private static final Urn NIGHTLY_JOB =
       UrnUtils.getUrn("urn:li:dataJob:(urn:li:dataFlow:(airflow,nightly,PROD),refresh)");
   private static final List<String> EXTRA_ENTITY_TYPES =
-      List.of(DATA_JOB_ENTITY_NAME, "service", "agentSkill");
+      List.of(DATA_JOB_ENTITY_NAME, "service", "agentSkill", "document");
   private static final String BROWSE_DELIMITER = "␟";
   private static final String SEARCH_TEMPLATE = "urn:li:searchTemplate:search";
   private static final String LIST_BY_URN_TEMPLATE = "urn:li:searchTemplate:listUrn";
@@ -2933,6 +2940,100 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
       indexer.processBatch(opContext, Map.of(skill, keyDeletion(skill)), false);
       syncAfterWrite(getBulkProcessor());
     }
+  }
+
+  /**
+   * A document body keeps short words, so a two-letter term finds it, and a phrase tells apart
+   * names that differ only in a short part, a synonym or one side of an underscore. A title keeps
+   * dropping short words.
+   */
+  @Test
+  public void testDocumentBodiesKeepShortWords() throws Exception {
+    Urn sales = UrnUtils.getUrn("urn:li:document:short_words_sales");
+    Urn otherPrefix = UrnUtils.getUrn("urn:li:document:short_words_prefix");
+    Urn synonym = UrnUtils.getUrn("urn:li:document:short_words_synonym");
+    Urn hourly = UrnUtils.getUrn("urn:li:document:short_words_hourly");
+    Map<Urn, List<MCLItem>> documents =
+        Map.of(
+            sales,
+            events(sales, body("plan", "The Q4 IT plan reads db.sales.orders_daily each night")),
+            otherPrefix,
+            events(
+                otherPrefix, body("Z9", "Reads xx.sales.orders_daily and standalone q each night")),
+            synonym,
+            events(synonym, body("synonym", "Reads database.sales.orders_daily each night")),
+            hourly,
+            events(hourly, body("hourly", "Reads db.sales.orders_hourly and db.salesData.raw_x")));
+    UpdateIndicesV3Strategy indexer = longQueryIndexer();
+    try {
+      indexer.processBatch(opContext, documents, false);
+      syncAfterWrite(getBulkProcessor());
+
+      assertEquals(searchDocuments("Q4"), List.of(sales));
+      assertEquals(searchDocuments("IT"), List.of(sales));
+      assertEquals(searchDocuments("q"), List.of());
+
+      for (String field : List.of("text.text", "text.stemmed")) {
+        assertEquals(phraseMatches(field, "db.sales.orders_daily"), Set.of(sales), field);
+        assertEquals(phraseMatches(field, "xx.sales.orders_daily"), Set.of(otherPrefix), field);
+        assertEquals(phraseMatches(field, "database.sales.orders_daily"), Set.of(synonym), field);
+        assertEquals(phraseMatches(field, "db.sales.orders_hourly"), Set.of(hourly), field);
+        assertEquals(phraseMatches(field, "db.salesData.raw_x"), Set.of(hourly), field);
+      }
+      assertEquals(phraseMatches("name.text", "Z9"), Set.of());
+    } finally {
+      indexer.processBatch(
+          opContext,
+          documents.keySet().stream().collect(Collectors.toMap(urn -> urn, this::keyDeletion)),
+          false);
+      syncAfterWrite(getBulkProcessor());
+    }
+  }
+
+  private static DocumentInfo body(String title, String text) {
+    AuditStamp stamp = new AuditStamp().setActor(UrnUtils.getUrn(SYSTEM_ACTOR)).setTime(1L);
+    return new DocumentInfo()
+        .setTitle(title)
+        .setStatus(new DocumentStatus().setState(DocumentState.PUBLISHED))
+        .setContents(new DocumentContents().setText(text))
+        .setCreated(stamp)
+        .setLastModified(stamp);
+  }
+
+  private List<Urn> searchDocuments(String query) {
+    return searchService
+        .search(
+            opContext.withSearchFlags(flags -> flags.setFulltext(true)),
+            List.of("document"),
+            query,
+            null,
+            null,
+            0,
+            10)
+        .getEntities()
+        .stream()
+        .map(SearchEntity::getEntity)
+        .collect(Collectors.toList());
+  }
+
+  private Set<Urn> phraseMatches(String field, String phrase) throws IOException {
+    String index =
+        opContext
+            .getSearchContext()
+            .getIndexConvention()
+            .getEntityIndexNameV3(
+                opContext,
+                V3IndexKeys.resolve(opContext.getEntityRegistry().getEntitySpec("document")));
+    SearchRequest request =
+        new SearchRequest(index)
+            .source(new SearchSourceBuilder().query(QueryBuilders.matchPhraseQuery(field, phrase)));
+    return Arrays.stream(
+            getSearchClient()
+                .search(opContext, request, RequestOptions.DEFAULT)
+                .getHits()
+                .getHits())
+        .map(hit -> UrnUtils.getUrn(String.valueOf(hit.getSourceAsMap().get("urn"))))
+        .collect(Collectors.toSet());
   }
 
   private List<Urn> searchSkills(String query) {

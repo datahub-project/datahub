@@ -99,7 +99,7 @@ public final class StructuredQueryRouting {
       @Nonnull String query,
       @Nonnull List<SearchFieldConfig> shared,
       @Nonnull List<SearchFieldConfig> properties) {
-    QueryStringQueryBuilder sharedQuery = clause(query, shared, false, false);
+    QueryBuilder sharedQuery = sharedClause(query, shared);
     QueryStringQueryBuilder propertyQuery = clause(query, properties, true, false);
     if (sharedQuery != null && propertyQuery != null) {
       return Optional.of(
@@ -113,6 +113,75 @@ public final class StructuredQueryRouting {
       return Optional.of(propertyQuery);
     }
     return Optional.empty();
+  }
+
+  /**
+   * Shared-field query for unqualified text. When {@code shared} mixes rich-text fields (which keep
+   * short words and stop words) with standard fields (which drop them), a single {@code AND} {@code
+   * query_string} turns a short/stop word into a requirement only rich-text fields can satisfy.
+   * Wrapping the full shared clause and the non-rich-text clause in a {@code dis_max} preserves
+   * cross-field {@code AND} while letting standard fields match on their own terms without
+   * double-scoring.
+   */
+  @Nullable
+  private static QueryBuilder sharedClause(
+      @Nonnull String query, @Nonnull List<SearchFieldConfig> shared) {
+    QueryStringQueryBuilder allShared = clause(query, shared, false, false);
+    if (allShared == null || hasNegation(query)) {
+      return allShared;
+    }
+    List<SearchFieldConfig> nonRichText =
+        shared.stream().filter(field -> !isRichTextField(field)).toList();
+    if (nonRichText.isEmpty() || nonRichText.size() == shared.size()) {
+      return allShared;
+    }
+    return QueryBuilders.disMaxQuery().add(allShared).add(clause(query, nonRichText, false, false));
+  }
+
+  private static boolean isRichTextField(@Nonnull SearchFieldConfig field) {
+    return V3SearchFields.RICH_TEXT_SEARCH_ANALYZER.equals(field.analyzer())
+        || V3SearchFields.RICH_TEXT_STEMMED_SEARCH_ANALYZER.equals(field.analyzer());
+  }
+
+  /**
+   * Whether {@code query} contains a {@code query_string} negation operator ({@code NOT}, leading
+   * {@code -}, or {@code !}) outside quotes.
+   */
+  private static boolean hasNegation(@Nonnull String query) {
+    boolean quoted = false;
+    int len = query.length();
+    for (int i = 0; i < len; i++) {
+      char c = query.charAt(i);
+      if (c == '\\') {
+        i++;
+        continue;
+      }
+      if (c == '"') {
+        quoted = !quoted;
+        continue;
+      }
+      if (quoted) {
+        continue;
+      }
+      if (c == '!') {
+        return true;
+      }
+      boolean atTermStart =
+          i == 0 || Character.isWhitespace(query.charAt(i - 1)) || query.charAt(i - 1) == '(';
+      if (c == '-' && atTermStart && i + 1 < len && !Character.isWhitespace(query.charAt(i + 1))) {
+        return true;
+      }
+      if (c == 'N'
+          && atTermStart
+          && i + 3 <= len
+          && query.startsWith("NOT", i)
+          && (i + 3 == len
+              || Character.isWhitespace(query.charAt(i + 3))
+              || query.charAt(i + 3) == '(')) {
+        return true;
+      }
+    }
+    return false;
   }
 
   @Nullable

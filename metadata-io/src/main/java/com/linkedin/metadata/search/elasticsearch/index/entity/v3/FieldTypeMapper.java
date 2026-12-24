@@ -6,6 +6,7 @@ import static com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2Legac
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2LegacySettingsBuilder.FIELDDATA;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2LegacySettingsBuilder.PARTIAL_ANALYZER;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2LegacySettingsBuilder.SEARCH_ANALYZER;
+import static com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2LegacySettingsBuilder.SEARCH_QUOTE_ANALYZER;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2LegacySettingsBuilder.SLASH_PATTERN_ANALYZER;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2LegacySettingsBuilder.WORD_GRAM_2_ANALYZER;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2MappingsBuilder.LENGTH;
@@ -623,12 +624,15 @@ public class FieldTypeMapper {
    * A shared label: one exact root plus the alternate representations its contributors declared.
    * Analyzed subfields have no {@code doc_values}. A long value skipped by keyword {@code
    * ignore_above} is still available to those subfields.
+   *
+   * @param richText whether the label is one of {@link V3SearchFields#richTextLabels}
    */
   @Nonnull
   public static Map<String, Object> composeLabelMapping(
       @Nonnull FieldMapping.Resolved resolved,
       @Nullable SearchableFieldSpec searchableFieldSpec,
-      @Nonnull Map<String, String> partialNgramConfig) {
+      @Nonnull Map<String, String> partialNgramConfig,
+      boolean richText) {
     Map<String, Object> mapping =
         new HashMap<>(mappingForRoot(resolved.getRoot(), searchableFieldSpec));
     if (resolved.getSubfields().isEmpty()) {
@@ -640,7 +644,8 @@ public class FieldTypeMapper {
             ? new HashMap<>((Map<String, Object>) mapping.get(FIELDS))
             : new HashMap<>();
     for (FieldMapping subfield : resolved.getSubfields()) {
-      subfields.put(subfield.getSubfield(), mappingForSubfield(subfield, partialNgramConfig));
+      subfields.put(
+          subfield.getSubfield(), mappingForSubfield(subfield, partialNgramConfig, richText));
     }
     mapping.put(FIELDS, subfields);
     return mapping;
@@ -648,24 +653,26 @@ public class FieldTypeMapper {
 
   @Nonnull
   public static Map<String, Object> mappingForSubfield(
-      @Nonnull FieldMapping subfield, @Nonnull Map<String, String> partialNgramConfig) {
+      @Nonnull FieldMapping subfield,
+      @Nonnull Map<String, String> partialNgramConfig,
+      boolean richText) {
     switch (subfield.getType()) {
       case TEXT:
-        return Map.of(
-            "type",
-            ESUtils.TEXT_FIELD_TYPE,
-            ANALYZER,
-            V3SearchFields.TEXT_ANALYZER,
-            SEARCH_ANALYZER,
-            V3SearchFields.TEXT_SEARCH_ANALYZER);
+        return richText
+            ? analyzedMapping(
+                V3SearchFields.RICH_TEXT_ANALYZER,
+                V3SearchFields.RICH_TEXT_SEARCH_ANALYZER,
+                V3SearchFields.RICH_TEXT_PHRASE_ANALYZER)
+            : analyzedMapping(
+                V3SearchFields.TEXT_ANALYZER, V3SearchFields.TEXT_SEARCH_ANALYZER, null);
       case STEMMED:
-        return Map.of(
-            "type",
-            ESUtils.TEXT_FIELD_TYPE,
-            ANALYZER,
-            V3SearchFields.STEMMED_ANALYZER,
-            SEARCH_ANALYZER,
-            V3SearchFields.STEMMED_SEARCH_ANALYZER);
+        return richText
+            ? analyzedMapping(
+                V3SearchFields.RICH_TEXT_STEMMED_ANALYZER,
+                V3SearchFields.RICH_TEXT_STEMMED_SEARCH_ANALYZER,
+                V3SearchFields.RICH_TEXT_STEMMED_PHRASE_ANALYZER)
+            : analyzedMapping(
+                V3SearchFields.STEMMED_ANALYZER, V3SearchFields.STEMMED_SEARCH_ANALYZER, null);
       case TEXT_PARTIAL:
         Map<String, Object> partial = new HashMap<>(partialNgramConfig);
         partial.put(ANALYZER, PARTIAL_ANALYZER);
@@ -679,6 +686,19 @@ public class FieldTypeMapper {
       default:
         throw new IllegalArgumentException(subfield.getType() + " is not a subfield type");
     }
+  }
+
+  @Nonnull
+  private static Map<String, Object> analyzedMapping(
+      @Nonnull String analyzer, @Nonnull String searchAnalyzer, @Nullable String quoteAnalyzer) {
+    Map<String, Object> mapping = new HashMap<>();
+    mapping.put("type", ESUtils.TEXT_FIELD_TYPE);
+    mapping.put(ANALYZER, analyzer);
+    mapping.put(SEARCH_ANALYZER, searchAnalyzer);
+    if (quoteAnalyzer != null) {
+      mapping.put(SEARCH_QUOTE_ANALYZER, quoteAnalyzer);
+    }
+    return mapping;
   }
 
   @Nonnull
