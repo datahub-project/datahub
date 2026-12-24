@@ -91,18 +91,6 @@ public class UnsafeEnumValueOfLintTest {
               1),
           Map.entry(
               violation(
-                  "java/com/linkedin/datahub/graphql/types/dataset/mappers/DatasetMapper.java",
-                  "FabricType",
-                  "FabricType.valueOf(gmsKey.getOrigin().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/dataset/mappers/VersionedDatasetMapper.java",
-                  "FabricType",
-                  "FabricType.valueOf(gmsKey.getOrigin().toString())"),
-              1),
-          Map.entry(
-              violation(
                   "java/com/linkedin/datahub/graphql/types/file/DataHubFileMapper.java",
                   "UploadDownloadScenario",
                   "com.linkedin.datahub.graphql.generated.UploadDownloadScenario.valueOf( gmsFileInfo.getScenario().toString())"),
@@ -154,18 +142,6 @@ public class UnsafeEnumValueOfLintTest {
                   "java/com/linkedin/datahub/graphql/types/mappers/UrnSearchAcrossLineageResultsMapper.java",
                   "LineageSearchPath",
                   "LineageSearchPath.valueOf(input.getLineageSearchPath().name())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/mlmodel/mappers/MLModelGroupMapper.java",
-                  "FabricType",
-                  "FabricType.valueOf(mlModelGroupKey.getOrigin().toString())"),
-              1),
-          Map.entry(
-              violation(
-                  "java/com/linkedin/datahub/graphql/types/mlmodel/mappers/MLModelMapper.java",
-                  "FabricType",
-                  "FabricType.valueOf(mlModelKey.getOrigin().toString())"),
               1),
           Map.entry(
               violation(
