@@ -194,6 +194,22 @@ public class StructuredPropertiesSyncMutatorTest {
   }
 
   @Test
+  public void testValuesOfOneSourceKeepTheirOwnActors() throws Exception {
+    StructuredProperties stored = patch(null, ui(LABELS, "c"));
+    stored = patch(stored, add(StructuredPropertyUtils.UI_SOURCE_URN, "b"));
+
+    StructuredPropertyValueAssignment entry = entry(stored, LABELS);
+    assertEquals(Set.copyOf(strings(entry.getValues())), Set.of("b", "c"));
+    assertEquals(
+        entry.getAllAttributedValues().stream()
+            .collect(
+                Collectors.toMap(
+                    item -> item.getValue().getString(),
+                    item -> item.getAttribution().getActor().getId())),
+        Map.of("b", "__datahub_system", "c", "person"));
+  }
+
+  @Test
   public void testAddKeepsOtherValuesAndSetIsExact() throws Exception {
     StructuredProperties stored = patch(null, add(INGESTION, "a", "x"));
 

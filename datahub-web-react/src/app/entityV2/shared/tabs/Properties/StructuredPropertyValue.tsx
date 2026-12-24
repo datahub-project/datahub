@@ -14,7 +14,7 @@ import { Tooltip } from '@src/alchemy-components';
 import { getSchemaFieldParentLink } from '@src/app/entityV2/schemaField/utils';
 import { CompactEntityNameComponent } from '@src/app/recommendations/renderer/component/CompactEntityNameComponent';
 import ActorPill from '@src/app/sharedV2/owners/ActorPill';
-import { Entity, EntityType, MetadataAttribution, OwnerType } from '@src/types.generated';
+import { Entity, EntityType, OwnerType } from '@src/types.generated';
 
 const ValueText = styled(Typography.Text)<{ size: number; $isProposed?: boolean }>`
     font-family: 'Manrope';
@@ -119,7 +119,6 @@ interface Props {
     size?: number;
     hydratedEntityMap?: Record<string, Entity>;
     dataTestId?: string;
-    attribution?: MetadataAttribution | null;
 }
 
 export default function StructuredPropertyValue({
@@ -131,9 +130,9 @@ export default function StructuredPropertyValue({
     size = 12,
     hydratedEntityMap,
     dataTestId,
-    attribution,
 }: Props) {
     const entityRegistry = useEntityRegistry();
+    const { attribution } = value;
 
     const getEntityLink = (entity: Entity) =>
         entity.type === EntityType.SchemaField
