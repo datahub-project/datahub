@@ -8,6 +8,7 @@ import static com.linkedin.metadata.aspect.validation.ConditionalWriteValidator.
 
 import com.linkedin.common.Status;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
@@ -31,6 +32,7 @@ import java.util.Map;
 import java.util.Set;
 import java.util.function.BiPredicate;
 import java.util.function.Function;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -118,6 +120,23 @@ public class PlatformInstanceClaimService {
       List<ClaimRelease> unauthorized) {
     Releases() {
       this(new ArrayList<>(), new ArrayList<>(), new ArrayList<>(), new ArrayList<>());
+    }
+
+    /**
+     * What the caller is told. The candidates come from a cache read as the system, and any caller
+     * may name any pipeline, so a connection the caller may not read is left out whatever its
+     * release did: even a count would tell them it exists.
+     */
+    private Releases readableBy(
+        @Nonnull OperationContext caller, @Nonnull ClaimAuthorizer authorizer) {
+      Releases readable = new Releases();
+      Predicate<ClaimRelease> mayRead =
+          release -> authorizer.mayRead(caller, UrnUtils.getUrn(release.urn()));
+      released.stream().filter(mayRead).forEach(readable.released::add);
+      retired.stream().filter(mayRead).forEach(readable.retired::add);
+      failed.stream().filter(mayRead).forEach(readable.failed::add);
+      unauthorized.stream().filter(mayRead).forEach(readable.unauthorized::add);
+      return readable;
     }
   }
 
@@ -232,12 +251,13 @@ public class PlatformInstanceClaimService {
       releaseUnpresented(caller, authorizer, pipeline, unique.keySet(), scope, releases);
     }
     count(outcomes, releases);
+    Releases visible = releases.readableBy(caller, authorizer);
     return new RunResult(
         outcomes,
-        releases.released(),
-        releases.retired(),
-        releases.failed(),
-        releases.unauthorized(),
+        visible.released(),
+        visible.retired(),
+        visible.failed(),
+        visible.unauthorized(),
         notReleased);
   }
 
@@ -461,12 +481,7 @@ public class PlatformInstanceClaimService {
         continue;
       }
       if (!authorizer.mayUpdate(caller, urn, true)) {
-        // The candidates come from a cache read as the system, and any caller may name any
-        // pipeline: a connection the caller may not read is left out entirely, since even a
-        // count would tell them it exists.
-        if (authorizer.mayRead(caller, urn)) {
-          releases.unauthorized().add(new ClaimRelease(urn.toString(), null, null));
-        }
+        releases.unauthorized().add(new ClaimRelease(urn.toString(), null, null));
         continue;
       }
       release(caller, authorizer, urn, pipeline, platforms, releases, reads);
@@ -498,11 +513,7 @@ public class PlatformInstanceClaimService {
               : releases.released())
           .add(new ClaimRelease(urn.toString(), namespace, null));
     } catch (NotAllowed e) {
-      // Refused because another actor reported the participant; the caller may still be unable
-      // to read the connection, and naming it would reveal it.
-      if (authorizer.mayRead(caller, urn)) {
-        releases.unauthorized().add(new ClaimRelease(urn.toString(), null, e.getMessage()));
-      }
+      releases.unauthorized().add(new ClaimRelease(urn.toString(), null, e.getMessage()));
     } catch (Exception e) {
       log.warn("Failed to release {} from {}", pipeline, urn, e);
       releases.failed().add(new ClaimRelease(urn.toString(), null, NOT_RELEASED));

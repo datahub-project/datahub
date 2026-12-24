@@ -240,4 +240,47 @@ public class ConnectionClaimStoreTest {
   private static DataPlatformConnectionInfo retired() {
     return info().setState(DataPlatformConnectionClaimState.RETIRED);
   }
+
+  @Test
+  public void testAnExpiredClaimWithRecipesStopsResolvingButStaysListed() throws Exception {
+    OperationContext opContext = mock(OperationContext.class);
+    long now = 1_000L * DAY;
+    DataPlatformConnectionInfo withdrawn =
+        ClaimFixtures.claim(
+                null,
+                DataPlatformConnectionClaimOrigin.CONNECTOR,
+                ClaimFixtures.participant("paused", null, "PROD"))
+            .setState(DataPlatformConnectionClaimState.WITHDRAWN);
+    // A manual claim is never disputed, so only its expiry can turn it off.
+    DataPlatformConnectionInfo retiredManual =
+        ClaimFixtures.claim(
+                "prod_a",
+                DataPlatformConnectionClaimOrigin.MANUAL,
+                ClaimFixtures.participant("paused", "prod_a", "PROD"))
+            .setState(DataPlatformConnectionClaimState.RETIRED);
+    EntityService<?> entityService = mock(EntityService.class);
+    when(entityService.listLatestAspects(any(), anyString(), anyString(), anyInt(), anyInt()))
+        .thenReturn(page(List.of(withdrawn, retiredManual), List.of(LIVE, OTHER), false, 0));
+    Set<Urn> all = Set.of(LIVE, OTHER);
+    when(entityService.exists(eq(opContext), eq(all), eq(false))).thenReturn(all);
+    when(entityService.getLatestEnvelopedAspects(
+            eq(opContext), eq(all), eq(Set.of(ASPECT)), eq(false)))
+        .thenReturn(
+            Map.of(
+                LIVE, stored(withdrawn, now - 100 * DAY),
+                OTHER, stored(retiredManual, now - 100 * DAY)));
+
+    List<ConnectionClaim> claims =
+        new ConnectionClaimStore(
+                entityService,
+                opContext,
+                90,
+                Clock.fixed(Instant.ofEpochMilli(now), ZoneOffset.UTC))
+            .load();
+
+    // The release sweep finds a recipe's claims here: hiding them would keep it listed forever.
+    assertEquals(claims.size(), 2);
+    assertTrue(claims.stream().allMatch(claim -> claim.isListing("paused")));
+    assertTrue(claims.stream().noneMatch(ConnectionClaim::resolves));
+  }
 }

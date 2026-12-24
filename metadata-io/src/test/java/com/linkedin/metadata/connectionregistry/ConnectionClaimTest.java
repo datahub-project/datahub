@@ -200,9 +200,7 @@ public class ConnectionClaimTest {
                 c.get("holderServer")));
       }
       DataPlatformConnectionInfo info =
-          info(c.path("sharedAddress").asBoolean()
-                  ? ClaimFixtures.SHARED_NAMESPACE
-                  : ClaimFixtures.NAMESPACE)
+          info(ClaimFixtures.NAMESPACE)
               .setOrigin(DataPlatformConnectionClaimOrigin.valueOf(c.get("origin").asText()))
               .setState(DataPlatformConnectionClaimState.valueOf(c.get("state").asText()))
               .setEstablished(c.get("established").asBoolean())

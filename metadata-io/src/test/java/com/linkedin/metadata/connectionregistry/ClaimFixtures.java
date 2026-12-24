@@ -22,9 +22,6 @@ final class ClaimFixtures {
   static final Urn PLATFORM = UrnUtils.getUrn("urn:li:dataPlatform:postgres");
   static final String NAMESPACE = "postgres://pg.internal:5432";
 
-  /** An address many servers share: every AWS account in the region uses this endpoint. */
-  static final String SHARED_NAMESPACE = "athena://athena.us-east-1.amazonaws.com";
-
   static final Urn ACTOR = UrnUtils.getUrn("urn:li:corpuser:ingestion");
   static final long DAY = 20_000L * 86_400_000L;
 

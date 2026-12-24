@@ -214,10 +214,10 @@ release.
   instance, which both recipes' tables already use, and the joining recipe's run reports
   `Two servers use the same platform instance` on every run. Tables with the same name and env
   on the two servers overwrite each other in DataHub; give each server its own
-  `platform_instance`. The claim records each recipe's server. On an address known to be shared (see
-  below), if one of them still ingests it but changes or drops its instance, the claim turns off for
-  as long as they disagree and read different servers. A recipe that stops ingesting the address is released and takes
-  its server with it.
+  `platform_instance`. The claim records each recipe's server. If one of them still ingests the address
+  but changes or drops its instance, the claim turns off for as long as they disagree and read
+  different servers. A recipe that stops ingesting the address is released and takes its server
+  with it.
 - **Two recipes, same server, different instances.** A server should have one platform instance.
   The claim lists the second recipe as a conflict, and every run of either recipe reports
   `Platform instance differs between recipes`. Ingestion is not affected. A claim that has already
@@ -227,17 +227,19 @@ release.
   `disputed_connections` in their run report, so whoever owns that lineage can see why. A claim that has never resolved with every recipe agreeing, such as one
   a disagreeing recipe took over while another still disagrees, does not resolve: consumers build
   URNs exactly as they would without the registry and report the connection as conflicted, naming
-  the recipes and their instances. The same happens on an address known to be shared, when
-  the recipes' server fingerprints show that they reach different servers: no recipe wins there. The
-  shared addresses are Athena's region endpoint, which every AWS account in the region uses, and
-  Redshift's short OpenLineage name, which leaves out the account. A claim that resolved before
-  resolves again as soon as the recipes report the same server. On any other address a different
-  fingerprint does not turn the claim off, because it usually means the server was replaced. If you
-  reuse one private address on two networks, the recipe that claimed it first keeps it, and the other
-  server's tables can resolve to the wrong instance. The conflict ends once the recipes agree, or once one of them
+  the recipes and their instances. The conflict ends once the recipes agree, or once one of them
   stops ingesting the server. A manual claim resolves regardless. Which recipe's instance a
   disputed claim keeps depends on which recipe claimed the server first, so give every recipe
   that ingests a server the same instance, or pin it with a manual claim.
+- **Two recipes, two servers behind one address, different instances.** Two networks can reuse one
+  private host name, and every AWS account in a region uses the same Athena endpoint. When the
+  recipes' server fingerprints show this, no recipe wins: the claim turns off, even if it has
+  resolved before, because either instance would be wrong for the other server's tables. It resolves
+  again as soon as the recipes report the same server or the same instance.
+- **A server is rebuilt or replaced behind its address.** Nothing changes when one recipe ingests it,
+  or when every recipe uses the same instance. When recipes disagree on the instance and only some
+  have run since, DataHub cannot tell the new server from a second one, so the claim turns off until
+  the others run. If a recipe is paused, release it or pin the server with a manual claim.
 - **The recipe that claimed first has the wrong instance**, for example a test source, or a recipe
   that a new one with the right instance was meant to replace. Its claim keeps resolving, so the
   other recipe's tables resolve to the wrong instance. Fix the instance in the recipe that claimed
@@ -249,7 +251,8 @@ release.
   a conflict until they agree again; once every recipe on the claim has changed, the last one moves
   it and the others join on their next run.
 - **A recipe stops ingesting a server**, or turns claiming off. Its claim is released. When no
-  recipe presents it any more, the claim is retired. A retired claim still resolves, so consumers that still see the old
+  recipe presents it any more, the claim is retired. A retired claim still resolves unless a recipe that reaches the server
+  disagrees with it, so consumers that still see the old
   address keep matching, and a later active claim replaces it. A retired claim that has not been
   written for 90 days stops resolving; set `PLATFORM_INSTANCE_REGISTRY_RETIRED_CLAIM_TTL_DAYS` on
   GMS to change that, or `0` to keep them.

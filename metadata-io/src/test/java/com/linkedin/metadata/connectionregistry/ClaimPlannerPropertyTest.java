@@ -35,9 +35,8 @@ import org.testng.annotations.Test;
  * checked against what the claim must say after every step. A recipe runs with an instance (or
  * none), an env, and the server it read: one fingerprint, two overlapping ones, or none when it
  * could not read its server. After each step the claim must list every recipe it has seen exactly
- * once, with the instance and server that recipe last reported. On an address several servers share
- * it must never resolve while a recipe that disagrees reads a server none of its holders read; on
- * any other address an established claim resolves whatever server the others report.
+ * once, with the instance and server that recipe last reported. It must never resolve while a
+ * recipe that disagrees reads a server none of its holders read.
  */
 public class ClaimPlannerPropertyTest {
 
@@ -111,7 +110,7 @@ public class ClaimPlannerPropertyTest {
 
   @Test
   public void testADisputeOnOneOfTheClaimsServersKeepsItResolving() {
-    Store store = new Store(ClaimFixtures.SHARED_NAMESPACE);
+    Store store = new Store();
     for (Step step :
         List.of(
             new Run("a", "marketing", "x", "PROD"),
@@ -170,13 +169,7 @@ public class ClaimPlannerPropertyTest {
   }
 
   private static void check(List<Step> steps) {
-    check(steps, false);
-    check(steps, true);
-  }
-
-  private static void check(List<Step> steps, boolean sharedAddress) {
-    Store store =
-        new Store(sharedAddress ? ClaimFixtures.SHARED_NAMESPACE : ClaimFixtures.NAMESPACE);
+    Store store = new Store();
     Map<String, Seen> seen = new HashMap<>();
     Urn lastClaimed = null;
     String lastEnv = null;
@@ -267,11 +260,10 @@ public class ClaimPlannerPropertyTest {
       lastClaimed = claimed;
       lastEnv = expectedEnv;
 
-      // On a shared address, never resolve while a recipe that disagrees reads a server no holder
+      // Never resolve while a recipe that disagrees reads a server no holder
       // reads.
       boolean onAnotherServer =
-          sharedAddress
-              && !identity.isEmpty()
+          !identity.isEmpty()
               && conflicts.values().stream()
                   .anyMatch(
                       c ->

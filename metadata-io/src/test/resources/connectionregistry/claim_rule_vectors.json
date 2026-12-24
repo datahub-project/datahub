@@ -541,7 +541,7 @@
       "resolution": "CONFLICTED"
     },
     {
-      "name": "established, the other recipe reads another server behind a shared address",
+      "name": "established, the other recipe reads another server",
       "origin": "CONNECTOR",
       "state": "ACTIVE",
       "instance": "a",
@@ -555,25 +555,7 @@
       ],
       "disputed": true,
       "conflicted": true,
-      "resolution": "CONFLICTED",
-      "sharedAddress": true
-    },
-    {
-      "name": "established, a server mismatch on an ordinary address",
-      "origin": "CONNECTOR",
-      "state": "ACTIVE",
-      "instance": "a",
-      "established": true,
-      "others": [
-        "b"
-      ],
-      "holderServer": "x",
-      "otherServers": [
-        "y"
-      ],
-      "disputed": true,
-      "conflicted": false,
-      "resolution": "RESOLVES_DISPUTED"
+      "resolution": "CONFLICTED"
     },
     {
       "name": "established, the other recipe reads the same server",
@@ -627,7 +609,7 @@
       "resolution": "RESOLVES_DISPUTED"
     },
     {
-      "name": "established, one of two other recipes reads another server behind a shared address",
+      "name": "established, one of two other recipes reads another server",
       "origin": "CONNECTOR",
       "state": "ACTIVE",
       "instance": "a",
@@ -643,8 +625,7 @@
       ],
       "disputed": true,
       "conflicted": true,
-      "resolution": "CONFLICTED",
-      "sharedAddress": true
+      "resolution": "CONFLICTED"
     },
     {
       "name": "manual, another server",

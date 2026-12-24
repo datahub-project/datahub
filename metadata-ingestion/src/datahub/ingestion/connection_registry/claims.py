@@ -215,6 +215,8 @@ def is_local_address(namespace: str) -> bool:
     host = urlsplit(namespace).hostname
     if not host:
         return False
+    # A SQL Server named instance (host\\instance) is on the host before the backslash.
+    host = host.partition("\\")[0]
     try:
         ip = ipaddress.ip_address(host)
     except ValueError:

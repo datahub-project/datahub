@@ -5,6 +5,8 @@ from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.connection_registry.claim_report import (
     ConnectionClaimReport,
 )
+from datahub.ingestion.connection_registry.claims import is_local_address
+from datahub.ingestion.connection_registry.namespace import make_connection_key
 from datahub.ingestion.source.redshift.config import RedshiftConfig
 from datahub.ingestion.source.sql.mysql import MySQLConfig, MySQLSource
 from datahub.ingestion.source.sql.postgres.source import PostgresConfig
@@ -42,6 +44,20 @@ def test_a_local_address_is_not_claimed(host_port: str) -> None:
 
     assert claims == []
     assert len(report.addresses_not_claimed) == 1
+
+
+@pytest.mark.parametrize(
+    "address, local",
+    [
+        ("host.docker.internal\\reporting:1433", True),
+        ("sql.internal\\reporting:1433", False),
+    ],
+)
+def test_a_named_instance_is_as_local_as_its_host(address: str, local: bool) -> None:
+    key = make_connection_key(address, platform="mssql")
+    assert key is not None
+
+    assert is_local_address(key.namespace) is local
 
 
 def test_a_single_label_host_is_claimed() -> None:

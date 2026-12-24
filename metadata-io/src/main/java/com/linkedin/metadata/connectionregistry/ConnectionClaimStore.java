@@ -58,7 +58,11 @@ public class ConnectionClaimStore {
     this.clock = clock;
   }
 
-  /** Every claim that can resolve: soft-deleted connections and expired claims are left out. */
+  /**
+   * Every claim in use: soft-deleted connections are left out, and so are expired claims no
+   * pipeline is on. An expired claim that lists pipelines is kept but no longer resolves: the
+   * release of a pipeline finds its claims here, and one it cannot find would list it forever.
+   */
   @Nonnull
   public List<ConnectionClaim> load() {
     return load(false);
@@ -135,9 +139,13 @@ public class ConnectionClaimStore {
               aspect.hasCreated() && aspect.getCreated().hasTime()
                   ? aspect.getCreated().getTime()
                   : null;
-          if (!expired(info, written)) {
+          boolean expired = expired(info, written);
+          if (!expired || !info.getParticipants().isEmpty()) {
             try {
               ConnectionClaim claim = ConnectionClaim.of(urn, info);
+              if (expired && claim.resolves()) {
+                claim = claim.toBuilder().resolution(ClaimResolution.WITHDRAWN).build();
+              }
               loaded.put(urn, live.contains(urn) ? claim : claim.toBuilder().removed(true).build());
             } catch (RuntimeException e) {
               // A claim written before the validator checked its shape must not keep every

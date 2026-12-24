@@ -73,15 +73,12 @@ public class ClaimPlannerSettleTest {
   public void testADisputeFromAnotherServerTurnsTheClaimOffWithoutForgettingItResolved() {
     DataPlatformConnectionInfo settled =
         ClaimPlanner.settle(
-            claim("a", CONNECTOR, participant("p1", "a", null, "server:x"))
-                .setConnectionNamespace(ClaimFixtures.SHARED_NAMESPACE)
-                .setEstablished(true),
+            claim("a", CONNECTOR, participant("p1", "a", null, "server:x")).setEstablished(true),
             claim(
-                    "a",
-                    CONNECTOR,
-                    participant("p1", "a", null, "server:x"),
-                    participant("p2", "b", null, "server:y"))
-                .setConnectionNamespace(ClaimFixtures.SHARED_NAMESPACE));
+                "a",
+                CONNECTOR,
+                participant("p1", "a", null, "server:x"),
+                participant("p2", "b", null, "server:y")));
 
     assertTrue(settled.isEstablished());
     assertTrue(ClaimParticipants.isConflicted(settled));

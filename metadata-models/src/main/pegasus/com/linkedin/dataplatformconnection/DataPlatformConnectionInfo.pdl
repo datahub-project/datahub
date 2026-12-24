@@ -54,8 +54,7 @@ record DataPlatformConnectionInfo {
    * established ACTIVE connector claim keeps resolving when a participant disagrees, so a
    * newcomer cannot take away an instance consumers already use. A connector claim that is not
    * established does not resolve while any participant disagrees: consumers build URNs exactly as
-   * they would without a claim. On an address known to be shared by several servers, such as
-   * Athena's region endpoint, an established claim does not resolve either while a disagreeing
+   * they would without a claim. An established claim does not resolve either while a disagreeing
    * participant's fingerprints name a server none of the holders read; that is read from the
    * participants, so it ends when they do. A manual claim always resolves. Set on every write.
    */

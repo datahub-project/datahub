@@ -85,7 +85,7 @@ public final class ClaimParticipants {
    * Whether the claim must not resolve because recipes disagree on its instance. An established
    * ACTIVE claim keeps resolving: consumers already use its instance, and a newcomer must not turn
    * their lineage into ghosts. One that never resolved stays off until the recipes agree, and so
-   * does one on a shared address whose recipes reach different servers, for as long as they do.
+   * does one whose recipes read different servers, for as long as they do.
    */
   public static boolean isConflicted(@Nonnull DataPlatformConnectionInfo info) {
     return isDisputed(info)
@@ -95,16 +95,14 @@ public final class ClaimParticipants {
   }
 
   /**
-   * Whether a participant that disagrees read a server none of the holders read, on an address
-   * known to stand for several: one Athena region endpoint for two AWS accounts, say. The claim's
-   * instance is then wrong for that participant's tables, so no recipe wins. Read from what each
-   * participant last reported, not stored: once they report the same server again, the claim
-   * resolves again.
+   * Whether a participant that disagrees read a server none of the holders read: two networks that
+   * reuse a host name, or one Athena region endpoint for two AWS accounts. The claim's instance is
+   * then wrong for that participant's tables, so no recipe wins. An address cannot tell that from a
+   * server that was replaced while the participant was paused, and a missing instance is easier to
+   * notice and undo than a wrong one. Read from what each participant last reported, not stored:
+   * once they report the same server again, the claim resolves again.
    */
   private static boolean namesAnotherServer(@Nonnull DataPlatformConnectionInfo info) {
-    if (!SharedAddresses.contains(info.getConnectionNamespace())) {
-      return false;
-    }
     Set<String> identity = identity(info);
     return !identity.isEmpty()
         && disagreeing(info).stream()

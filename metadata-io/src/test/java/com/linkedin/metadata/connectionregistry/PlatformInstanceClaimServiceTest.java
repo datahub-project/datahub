@@ -886,4 +886,52 @@ public class PlatformInstanceClaimServiceTest {
     }
     org.mockito.Mockito.verifyNoInteractions(entityService);
   }
+
+  /** May update every connection and read none. */
+  private static final ClaimAuthorizer BLIND =
+      new ClaimAuthorizer() {
+        @Override
+        public boolean mayUpdate(OperationContext caller, Urn connection, boolean exists) {
+          return true;
+        }
+
+        @Override
+        public boolean mayRead(OperationContext caller, Urn connection) {
+          return false;
+        }
+      };
+
+  @Test
+  public void testAReleaseTheCallerMayNotReadIsWrittenButNotNamed() {
+    ClaimIntent retired = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    ClaimIntent shared = intent(OTHER_NAMESPACE, "prod_a");
+    run("sf-prod", true, retired, shared);
+    run("other", true, shared);
+    refreshCache();
+    MeterRegistry registry = SYSTEM.getMetricUtils().orElseThrow().getRegistry();
+    double counted = count(registry, "datahub.platform_instance.releases", "RETIRED");
+
+    RunResult result = service.reportRun(CALLER, BLIND, "sf-prod", List.of(), true, null, null);
+
+    assertTrue(holders(stored.get(retired.connectionUrn())).isEmpty());
+    assertEquals(holders(stored.get(shared.connectionUrn())), List.of("other"));
+    assertTrue(result.retired().isEmpty());
+    assertTrue(result.released().isEmpty());
+    // GMS's own metrics are for its operator and still count it.
+    assertEquals(count(registry, "datahub.platform_instance.releases", "RETIRED"), counted + 1);
+  }
+
+  @Test
+  public void testAFailedReleaseTheCallerMayNotReadIsNotNamed() {
+    run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
+    refreshCache();
+    beforeNextWrite =
+        () -> {
+          throw new IllegalStateException("storage is down");
+        };
+
+    RunResult result = service.reportRun(CALLER, BLIND, "sf-prod", List.of(), true, null, null);
+
+    assertTrue(result.failed().isEmpty());
+  }
 }
