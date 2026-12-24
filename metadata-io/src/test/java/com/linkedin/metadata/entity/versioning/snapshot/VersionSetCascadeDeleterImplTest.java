@@ -544,6 +544,15 @@ public class VersionSetCascadeDeleterImplTest {
     assertFalse(result.headDeleted());
   }
 
+  @Test
+  public void aSetWithoutALatestIsDeleted() {
+    ((VersionSetProperties) stored.get(SET).get(VERSION_SET_PROPERTIES_ASPECT_NAME)).removeLatest();
+
+    deleter.delete(caller, SET, false, HEAD);
+
+    assertEquals(stored.keySet(), Set.of(HEAD));
+  }
+
   /** The latest snapshot's label is free again once it is deleted, and the set still names it. */
   @Test
   public void aLatestSnapshotCreatedAgainWhileTheSetIsDeletedGoesToo() {

@@ -65,6 +65,9 @@ import lombok.extern.slf4j.Slf4j;
  *       that is in neither index yet can be missed.
  * </ul>
  *
+ * <p>Assertion snapshots are found through search only, so one that isn't indexed yet can be missed
+ * as well. It stays in its own assertion's version set and can be deleted with that set.
+ *
  * <p>Each entity is removed before the one it is found through: assertion snapshots and column
  * copies, then their snapshot, then HEAD, then the set. A run that stops part-way therefore leaves
  * nothing that a second run can't find.
@@ -260,7 +263,10 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
    */
   private void deleteRecreatedLatest(
       @Nonnull final Run run, @Nonnull final VersionSetProperties deletedSet) {
-    final Set<Urn> candidates = new LinkedHashSet<>(List.of(run.head, deletedSet.getLatest()));
+    final Set<Urn> candidates = new LinkedHashSet<>(Set.of(run.head));
+    if (deletedSet.hasLatest()) {
+      candidates.add(deletedSet.getLatest());
+    }
     final Set<Urn> members = membersAmong(run.primary, run.versionSet, candidates);
     if (members.isEmpty() || entityService.exists(run.primary, run.versionSet, true)) {
       return;
