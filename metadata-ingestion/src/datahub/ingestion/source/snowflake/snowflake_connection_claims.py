@@ -28,8 +28,12 @@ _PLATFORM = "snowflake"
 
 _ACCOUNT_IDENTITY_QUERY = (
     "select CURRENT_ORGANIZATION_NAME() as ORG_NAME, "
-    "CURRENT_ACCOUNT_NAME() as ACCOUNT_NAME, CURRENT_ACCOUNT() as ACCOUNT_LOCATOR, "
-    "CURRENT_REGION() as REGION"
+    "CURRENT_ACCOUNT_NAME() as ACCOUNT_NAME"
+)
+# On its own: an account without the organization functions fails the query above, and
+# still has a locator.
+_ACCOUNT_LOCATOR_QUERY = (
+    "select CURRENT_ACCOUNT() as ACCOUNT_LOCATOR, CURRENT_REGION() as REGION"
 )
 _ALLOWLIST_QUERY = "select SYSTEM$ALLOWLIST() as ALLOWLIST"
 # The account's own URLs: the locator host and the org-account host.
@@ -80,8 +84,6 @@ def _read_account_identity(
         for row in connection.query(_ACCOUNT_IDENTITY_QUERY):
             identity.org = row["ORG_NAME"]
             identity.account_name = row["ACCOUNT_NAME"]
-            identity.locator = row["ACCOUNT_LOCATOR"]
-            identity.region = row["REGION"]
     except Exception as e:
         # Older accounts and some roles cannot call the organization functions. The
         # claim still goes ahead for the account id the recipe connects with.
@@ -90,6 +92,16 @@ def _read_account_identity(
             problems.append(
                 "Could not read the account identity (CURRENT_ORGANIZATION_NAME, "
                 f"CURRENT_ACCOUNT_NAME): {e}"
+            )
+    try:
+        for row in connection.query(_ACCOUNT_LOCATOR_QUERY):
+            identity.locator = row["ACCOUNT_LOCATOR"]
+            identity.region = row["REGION"]
+    except Exception as e:
+        logger.info(f"Could not read the Snowflake account locator: {e}")
+        if not _fails_every_run(e):
+            problems.append(
+                f"Could not read the account locator (CURRENT_ACCOUNT, CURRENT_REGION): {e}"
             )
     try:
         for row in connection.query(_ALLOWLIST_QUERY):
