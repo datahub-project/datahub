@@ -41,16 +41,18 @@ public class ValidationFormReferenceRejectionsTest {
       new ValidationFormReferenceRejections();
 
   @Test
-  public void preconditionAndAuthorizationEndThePass() {
-    // Regression: a precondition failure or a missing privilege is counted as a rejection and
-    // reported as a 422 after the pass, instead of ending the pass so the caller sees it at once.
-    assertTrue(rejections.endsPass(rejection(ValidationSubType.PRECONDITION)));
+  public void authorizationEndsThePass() {
+    // Regression: a missing privilege, checked the same way for every asset, is counted as a
+    // rejection and reported as a 422 after the pass, instead of ending the pass so the caller sees
+    // the 403 at once.
     assertTrue(rejections.endsPass(rejection(ValidationSubType.AUTHORIZATION)));
   }
 
   @Test
   public void otherRejectionsAreCounted() {
-    // Regression: a validator rejecting one asset ends the pass and leaves the rest uncleaned.
+    // Regression: a failed precondition or a validator rejecting one asset ends the pass and leaves
+    // the rest uncleaned.
+    assertFalse(rejections.endsPass(rejection(ValidationSubType.PRECONDITION)));
     assertFalse(rejections.endsPass(rejection(ValidationSubType.VALIDATION)));
     assertFalse(rejections.endsPass(new WriteRejectedException("rejected") {}));
   }
@@ -86,6 +88,15 @@ public class ValidationFormReferenceRejectionsTest {
     assertEquals(collection.getSubTypes(), Set.of(ValidationSubType.VALIDATION));
     assertTrue(collection.containsKey(Pair.of(D1, "forms")));
     assertTrue(collection.containsKey(Pair.of(D2, "forms")));
+  }
+
+  @Test
+  public void rejectedNamesTheCommandThatRemovesTheFormLater() {
+    // Regression: after a delete from the UI the form is already gone, so retrying the delete is
+    // not possible and the failure gave no other way to remove the form from the rejected assets.
+    final RuntimeException failure = rejections.rejected(opContext, FORM, 1, List.of(formsOf(D1)));
+
+    assertTrue(failure.getMessage().contains("datahub delete references --urn " + FORM));
   }
 
   private static ValidationException rejection(final ValidationSubType subType) {

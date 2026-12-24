@@ -1890,7 +1890,8 @@ public class EntityServiceImplTest {
   @Test
   public void postCommitSideEffectProduceFailureIsCounted() {
     // Regression: a failed produce of one side-effect chunk, after the source write committed,
-    // failed the write and skipped the later chunks; swallowed, it left only a log line.
+    // failed the write and skipped the later chunks; swallowed, it left only a log line, or was
+    // counted once per chunk rather than once per item it may have lost.
     final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
     final OperationContext countingContext = contextCountingInto(meterRegistry);
     final int sideEffectCount = EntityServiceImpl.MCP_SIDE_EFFECT_KAFKA_BATCH_SIZE + 1;
@@ -1914,7 +1915,36 @@ public class EntityServiceImplTest {
     verify(mockEventProducer, times(1))
         .produceMetadataChangeProposal(
             any(OperationContext.class), eq(secondChunkUrn), any(MCPItem.class));
-    assertEquals(sideEffectProduceFailures(meterRegistry), 1.0);
+    assertEquals(
+        sideEffectProduceFailures(meterRegistry),
+        (double) EntityServiceImpl.MCP_SIDE_EFFECT_KAFKA_BATCH_SIZE);
+  }
+
+  @Test
+  public void postCommitSideEffectDeleteFailureIsCounted() {
+    // Regression: a failed side-effect delete, after the source write committed, left only a log
+    // line.
+    final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+    final EntityServiceImpl entityServiceSpy = spy(entityService);
+    doThrow(new RuntimeException("delete failed"))
+        .when(entityServiceSpy)
+        .deleteAspect(any(), anyString(), anyString(), any(), anyBoolean());
+    final Urn fieldUrn =
+        UrnUtils.getUrn(
+            "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:hive,db.table,PROD),col_a)");
+    final List<MCPItem> deletes = new ArrayList<>();
+    for (String aspectName : List.of(DOMAINS_ASPECT_NAME, STATUS_ASPECT_NAME)) {
+      final MCPItem delete = mock(MCPItem.class);
+      when(delete.getChangeType()).thenReturn(ChangeType.DELETE);
+      when(delete.getUrn()).thenReturn(fieldUrn);
+      when(delete.getAspectName()).thenReturn(aspectName);
+      deletes.add(delete);
+    }
+
+    entityServiceSpy.applyPostCommitMcpSideEffects(
+        contextCountingInto(meterRegistry), deletes, false);
+
+    assertEquals(counted(meterRegistry, "post_commit_side_effect_delete_failed"), 2.0);
   }
 
   @Test
@@ -1992,12 +2022,12 @@ public class EntityServiceImplTest {
   }
 
   private static double sideEffectProduceFailures(final SimpleMeterRegistry meterRegistry) {
+    return counted(meterRegistry, "post_commit_side_effect_produce_failed");
+  }
+
+  private static double counted(final SimpleMeterRegistry meterRegistry, final String metricName) {
     return Optional.ofNullable(
-            meterRegistry
-                .find(
-                    MetricRegistry.name(
-                        EntityServiceImpl.class, "post_commit_side_effect_produce_failed"))
-                .counter())
+            meterRegistry.find(MetricRegistry.name(EntityServiceImpl.class, metricName)).counter())
         .map(counter -> counter.count())
         .orElse(0.0);
   }

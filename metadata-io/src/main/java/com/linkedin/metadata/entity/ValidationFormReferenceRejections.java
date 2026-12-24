@@ -20,14 +20,10 @@ public class ValidationFormReferenceRejections implements FormReferenceRejection
   public boolean endsPass(@Nonnull RuntimeException rejection) {
     return rejection instanceof ValidationException validation
         && validation.getValidationExceptionCollection() != null
-        && (validation
-                .getValidationExceptionCollection()
-                .getSubTypes()
-                .contains(ValidationSubType.PRECONDITION)
-            || validation
-                .getValidationExceptionCollection()
-                .getSubTypes()
-                .contains(ValidationSubType.AUTHORIZATION));
+        && validation
+            .getValidationExceptionCollection()
+            .getSubTypes()
+            .contains(ValidationSubType.AUTHORIZATION);
   }
 
   @Nonnull
@@ -81,7 +77,15 @@ public class ValidationFormReferenceRejections implements FormReferenceRejection
       collection.addException(
           AspectValidationException.forItem(
               ProposedItem.builder().build(proposal, auditStamp, opContext.getEntityRegistry()),
-              first ? message + "; " + rejectedCount + " asset(s) rejected" : message));
+              first
+                  ? message
+                      + "; "
+                      + rejectedCount
+                      + " asset(s) rejected. To remove it from them later, run `datahub delete"
+                      + " references --urn "
+                      + deletedUrn
+                      + "`"
+                  : message));
       first = false;
     }
     // Built from the collection, never from a message alone: callers read its VALIDATION subtype

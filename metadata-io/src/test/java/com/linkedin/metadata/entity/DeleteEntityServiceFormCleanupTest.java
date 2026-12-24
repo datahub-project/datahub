@@ -2,11 +2,13 @@ package com.linkedin.metadata.entity;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
@@ -102,6 +104,18 @@ public class DeleteEntityServiceFormCleanupTest {
   /** Assets whose forms write the entity service drops: it returns null and writes nothing. */
   private Set<Urn> dropped;
 
+  /**
+   * Per asset, how many of its next forms writes find its forms edited right before them, so the
+   * write is rejected as a version mismatch.
+   */
+  private Map<Urn, Integer> movesLeft;
+
+  /** Per asset, the forms writes tried. */
+  private Map<Urn, Integer> formsWrites;
+
+  /** Number of the next edit {@link #editForms} makes. */
+  private int edits;
+
   @Nullable private Urn beforeAsset;
   @Nullable private Runnable beforeWrite;
   @Nullable private Urn afterAsset;
@@ -113,6 +127,9 @@ public class DeleteEntityServiceFormCleanupTest {
     formAssets = List.of();
     failures = new HashMap<>();
     dropped = new HashSet<>();
+    movesLeft = new HashMap<>();
+    formsWrites = new HashMap<>();
+    edits = 0;
     beforeAsset = null;
     beforeWrite = null;
     afterAsset = null;
@@ -321,16 +338,14 @@ public class DeleteEntityServiceFormCleanupTest {
   /** A rejection subtype that ends the pass, or null for a failure that is not a rejection. */
   @DataProvider
   public Object[][] passEndingFailures() {
-    return new Object[][] {
-      {ValidationSubType.PRECONDITION}, {ValidationSubType.AUTHORIZATION}, {null}
-    };
+    return new Object[][] {{ValidationSubType.AUTHORIZATION}, {null}};
   }
 
   @Test(dataProvider = "passEndingFailures")
   public void passEndingFailureEndsPassAtOnce(@Nullable final ValidationSubType subType) {
-    // Regression: a failed precondition, a missing privilege or a transient failure of the forms
-    // write is caught per asset and the pass reports success; and a rejection that ends the pass
-    // is thrown as is, naming the asset to a caller that may not be allowed to see it.
+    // Regression: a missing privilege or a transient failure of the forms write is caught per
+    // asset and the pass reports success; and a rejection that ends the pass is thrown as is,
+    // naming the asset to a caller that may not be allowed to see it.
     assign(D1, FORM);
     assign(D2, FORM);
     assign(D3, FORM);
@@ -357,6 +372,106 @@ public class DeleteEntityServiceFormCleanupTest {
     }
     assertFalse(hasForm(D1, FORM));
     assertTrue(hasForm(D3, FORM));
+  }
+
+  @Test
+  public void failedPreconditionIsCountedAndPassGoesOn() {
+    // Regression: a failed precondition on one asset ends the pass at once with a 412, so the
+    // assets after it keep the deleted form.
+    assign(D1, FORM);
+    assign(D2, FORM);
+    assign(D3, FORM);
+    formAssets = List.of(D1, D2, D3);
+    failures.put(D2, rejection(D2, ValidationSubType.PRECONDITION));
+
+    final ValidationException thrown =
+        expectThrows(
+            ValidationException.class,
+            () -> service(scripted()).deleteReferencesTo(opContext, FORM, List.of(), true));
+
+    final ValidationExceptionCollection collection = thrown.getValidationExceptionCollection();
+    assertNotNull(collection);
+    assertEquals(collection.getSubTypes(), Set.of(ValidationSubType.VALIDATION));
+    assertTrue(collection.containsKey(Pair.of(D2, "forms")));
+    assertFalse(hasForm(D1, FORM));
+    assertTrue(hasForm(D2, FORM));
+    assertFalse(hasForm(D3, FORM));
+  }
+
+  @Test
+  public void retryExhaustionFailsThePass() {
+    // Regression: an asset whose forms change before every write, in the first round and in the
+    // end-of-pass round, is counted as rejected after one round only, or not at all.
+    assign(D1, FORM);
+    assign(D2, FORM);
+    assign(D3, FORM);
+    formAssets = List.of(D1, D2, D3);
+    movesLeft.put(D2, Integer.MAX_VALUE);
+
+    final ValidationException thrown =
+        expectThrows(
+            ValidationException.class,
+            () -> service(scripted()).deleteReferencesTo(opContext, FORM, List.of(), true));
+
+    final ValidationExceptionCollection collection = thrown.getValidationExceptionCollection();
+    assertNotNull(collection);
+    assertEquals(collection.getSubTypes(), Set.of(ValidationSubType.VALIDATION));
+    assertTrue(collection.containsKey(Pair.of(D2, "forms")));
+    // The write limit (3) in the first round, and again in the end-of-pass round.
+    assertEquals(formsWrites.get(D2), Integer.valueOf(6));
+    assertFalse(hasForm(D1, FORM));
+    assertTrue(hasForm(D2, FORM));
+    assertFalse(hasForm(D3, FORM));
+  }
+
+  @Test
+  public void retryExhaustionRetriedAtEndOfPass() {
+    // Regression: an asset whose forms kept changing until the write limit (3) ran out fails the
+    // pass with the same permanent 422 as a validator rejection, though a later try succeeds.
+    assign(D1, FORM);
+    assign(D2, FORM);
+    formAssets = List.of(D1, D2);
+    movesLeft.put(D2, 3);
+
+    service(scripted()).deleteReferencesTo(opContext, FORM, List.of(), true);
+
+    assertFalse(hasForm(D1, FORM));
+    assertFalse(hasForm(D2, FORM));
+  }
+
+  @Test
+  public void recreatedFormStopsTheSearch() {
+    // Regression: once the form is recreated every remaining asset is kept, yet the search is
+    // scrolled to its end and the form's existence read again for every asset.
+    assign(D1, FORM);
+    assign(D2, FORM);
+    putKey(FORM);
+    doAnswer(
+            invocation -> {
+              final List<String> entityNames = invocation.getArgument(1);
+              if (!entityNames.contains("dataset")) {
+                return page(List.of());
+              }
+              final String scrollId = invocation.getArgument(5);
+              return scrollId == null ? page(List.of(D1)).setScrollId("next") : page(List.of(D2));
+            })
+        .when(searchService)
+        .structuredScroll(any(), any(), any(), any(), any(), any(), any(), any());
+
+    service(scripted()).deleteReferencesTo(opContext, FORM, List.of(), true);
+
+    verify(searchService, times(1))
+        .structuredScroll(
+            any(),
+            argThat((List<String> entityNames) -> entityNames.contains("dataset")),
+            any(),
+            any(),
+            any(),
+            any(),
+            any(),
+            any());
+    assertTrue(hasForm(D1, FORM));
+    assertTrue(hasForm(D2, FORM));
   }
 
   @Test
@@ -403,10 +518,12 @@ public class DeleteEntityServiceFormCleanupTest {
 
   /**
    * The store's entity service, except that a forms write to an asset in {@link #failures} throws,
-   * one to an asset in {@link #dropped} returns null without writing, and {@link #afterWrite} runs
-   * right after the forms write to {@link #afterAsset}. {@link #beforeWrite} runs once, right
-   * before the first forms write to {@link #beforeAsset}; that write is then rejected if the forms
-   * it read moved on, as the conditional write check would, which this store does not run.
+   * one to an asset in {@link #dropped} returns null without writing, one to an asset with {@link
+   * #movesLeft} finds its forms edited and is rejected as a version mismatch, every forms write is
+   * counted in {@link #formsWrites}, and {@link #afterWrite} runs right after the forms write to
+   * {@link #afterAsset}. {@link #beforeWrite} runs once, right before the first forms write to
+   * {@link #beforeAsset}; that write is then rejected if the forms it read moved on, as the
+   * conditional write check would, which this store does not run.
    */
   private EntityServiceImpl scripted() {
     final EntityServiceImpl scripted = spy(store);
@@ -415,6 +532,15 @@ public class DeleteEntityServiceFormCleanupTest {
               final MetadataChangeProposal proposal = invocation.getArgument(1);
               final boolean formsWrite = "forms".equals(proposal.getAspectName());
               final Urn asset = proposal.getEntityUrn();
+              if (formsWrite) {
+                formsWrites.merge(asset, 1, Integer::sum);
+              }
+              if (formsWrite && movesLeft.getOrDefault(asset, 0) > 0) {
+                movesLeft.merge(asset, -1, Integer::sum);
+                editForms(asset);
+                // The forms read moved on, so the conditional write check rejects the write.
+                throw rejection(asset, ValidationSubType.PRECONDITION);
+              }
               if (formsWrite && asset.equals(beforeAsset) && beforeWrite != null) {
                 final Runnable event = beforeWrite;
                 beforeWrite = null;
@@ -568,6 +694,21 @@ public class DeleteEntityServiceFormCleanupTest {
             .setIncompleteForms(
                 new FormAssociationArray(List.of(new FormAssociation().setUrn(form))))
             .setCompletedForms(new FormAssociationArray()));
+  }
+
+  /** Edits {@code asset}'s forms, keeping {@link #FORM} on it, so their version moves on. */
+  private void editForms(@Nonnull Urn asset) {
+    write(
+        asset,
+        "forms",
+        new Forms()
+            .setIncompleteForms(
+                new FormAssociationArray(List.of(new FormAssociation().setUrn(FORM))))
+            .setCompletedForms(
+                new FormAssociationArray(
+                    List.of(
+                        new FormAssociation()
+                            .setUrn(UrnUtils.getUrn("urn:li:form:edit" + edits++))))));
   }
 
   private boolean hasForm(@Nonnull Urn asset, @Nonnull Urn form) {

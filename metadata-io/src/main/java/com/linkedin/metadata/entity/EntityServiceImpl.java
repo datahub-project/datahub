@@ -1856,6 +1856,12 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
             delete.getAspectName(),
             e.getMessage(),
             e);
+        opContext
+            .getMetricUtils()
+            .ifPresent(
+                m ->
+                    m.increment(
+                        EntityServiceImpl.class, "post_commit_side_effect_delete_failed", 1));
       }
     }
 
@@ -1889,9 +1895,15 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                     Thread.currentThread().interrupt();
                     throw e;
                   }
+                  // Each item of the chunk is named and counted: any of them may be lost, and
+                  // nothing replays them.
                   log.error(
-                      "Failed post-commit side-effect produce for a chunk of {} items: {}",
+                      "Failed post-commit side-effect produce for a chunk of {} items, some or all"
+                          + " not produced (urn aspect): {}: {}",
                       others.size(),
+                      others.stream()
+                          .map(item -> item.getUrn() + " " + item.getAspectName())
+                          .collect(Collectors.joining(", ")),
                       e.getMessage(),
                       e);
                   opContext
@@ -1901,7 +1913,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                               m.increment(
                                   EntityServiceImpl.class,
                                   "post_commit_side_effect_produce_failed",
-                                  1));
+                                  others.size()));
                 }
               }
               if (!refreshMarkers.isEmpty()) {

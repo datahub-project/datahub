@@ -14,8 +14,9 @@ import javax.annotation.Nonnull;
 public interface FormReferenceRejections {
 
   /**
-   * True when the rejection must end the pass at once: a failed precondition or a missing
-   * privilege.
+   * True when the rejection must end the pass at once: a missing privilege, which the platform
+   * checks the same way for every asset. Any other rejection, a failed precondition included, is
+   * counted and the pass goes on.
    */
   boolean endsPass(@Nonnull RuntimeException rejection);
 
@@ -29,7 +30,8 @@ public interface FormReferenceRejections {
 
   /**
    * One ValidationException (VALIDATION subtype only, HTTP 422, non-retryable) for every asset that
-   * rejected the removal.
+   * rejected the removal. Its message names the deleted form and the {@code datahub delete
+   * references} command that removes it from those assets later.
    *
    * @param rejectedCount every rejected asset
    * @param sample at most 10 of their proposals
