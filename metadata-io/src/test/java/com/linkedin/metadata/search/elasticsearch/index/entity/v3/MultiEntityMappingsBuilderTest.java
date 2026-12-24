@@ -337,6 +337,7 @@ public class MultiEntityMappingsBuilderTest {
                   : annotation.getFieldName();
           assertTrue(aspectFields.containsKey(fieldName), where + fieldName);
           annotation
+              .resolvedForV3()
               .getHasValuesFieldName()
               .ifPresent(
                   name -> {

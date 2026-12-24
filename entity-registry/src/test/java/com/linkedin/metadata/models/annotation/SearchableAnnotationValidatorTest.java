@@ -136,6 +136,38 @@ public class SearchableAnnotationValidatorTest {
   }
 
   @Test
+  public void testSharedLabelAllowsExplicitV3HasValuesFalse() {
+    DataMap inferredV3 = new DataMap();
+    inferredV3.put("searchLabel", "description");
+    inferredV3.put("hasValues", false);
+    DataMap inferredMap = new DataMap();
+    inferredMap.put("fieldName", "inferredDescriptions");
+    inferredMap.put("fieldType", "TEXT");
+    inferredMap.put("hasValuesFieldName", "hasDescription");
+    inferredMap.put("v3", inferredV3);
+    SearchableAnnotation inferredAnnotation =
+        SearchableAnnotation.fromPegasusAnnotationObject(
+            inferredMap,
+            "inferredDescriptions",
+            DataSchema.Type.STRING,
+            "dataset.inferredMetadata.inferredDescriptions");
+
+    List<SearchableAnnotationValidator.AnnotatedField> fields = new ArrayList<>();
+    fields.add(
+        new SearchableAnnotationValidator.AnnotatedField(
+            inferredAnnotation,
+            DataSchema.Type.STRING,
+            "dataset.inferredMetadata.inferredDescriptions"));
+    fields.add(
+        new SearchableAnnotationValidator.AnnotatedField(
+            createAnnotation("TEXT", Optional.of("description"), Optional.of("hasDescription")),
+            DataSchema.Type.STRING,
+            "dataset.description"));
+
+    SearchableAnnotationValidator.validateCrossAnnotationCompatibility(fields);
+  }
+
+  @Test
   public void testIncompatiblePDLTypes() {
     // Create annotations with same searchLabel but different PDL types
     List<SearchableAnnotationValidator.AnnotatedField> fields = new ArrayList<>();
