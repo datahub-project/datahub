@@ -1,5 +1,12 @@
 {
     "resultText.failing": "Fallidas",
     "resultText.passing": "Correctas",
-    "summary.noTestsRun": "No se ha ejecutado ninguna prueba"
+    "summary.failingLabel": "Pruebas fallidas",
+    "summary.noTestsRun": "No se ha ejecutado ninguna prueba",
+    "summary.passingLabel": "Pruebas superadas",
+    "table.category": "Categoría",
+    "table.description": "Descripción",
+    "table.status": "Estado",
+    "table.test": "Prueba",
+    "testResults.emptyDescription": "Las pruebas de gobernanza comprueban este activo según los estándares de su organización. Los resultados aparecerán aquí cuando se ejecuten las pruebas."
 }

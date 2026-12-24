@@ -36,6 +36,7 @@
     "entity.list.loadError": "¡No se pudieron cargar los resultados! Se produjo un error inesperado.",
     "entity.paginationRange": "<bold>{{start}} - {{end}}</bold> de <bold>{{total}}</bold>",
     "entity.partOf": "Parte de {{entityName}}",
+    "inputFields.empty": "No hay campos de entrada",
     "properties.addProperty.title": "Añadir propiedad",
     "properties.added.success": "¡Propiedad estructurada añadida correctamente!",
     "properties.adding.loading": "Añadiendo...",
