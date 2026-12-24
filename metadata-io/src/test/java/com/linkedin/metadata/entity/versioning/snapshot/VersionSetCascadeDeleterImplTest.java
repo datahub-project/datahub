@@ -109,6 +109,9 @@ public class VersionSetCascadeDeleterImplTest {
   /** Bumped by every write to the set, like the version of its stored properties. */
   private long setVersion;
 
+  /** Changes when the set is deleted and created again. */
+  private long setCreatedOn;
+
   /** Runs once, right before the next delete of the set. */
   private Runnable beforeSetDelete;
 
@@ -129,6 +132,7 @@ public class VersionSetCascadeDeleterImplTest {
     marked.clear();
     failOn = null;
     setVersion = 1;
+    setCreatedOn = 1;
     beforeSetDelete = () -> {};
 
     store(
@@ -268,7 +272,8 @@ public class VersionSetCascadeDeleterImplTest {
         .thenAnswer(
             inv ->
                 stored.containsKey(inv.<Urn>getArgument(1))
-                    ? Optional.of(new DeleteCeiling(Map.of("versionSetProperties", setVersion), 1L))
+                    ? Optional.of(
+                        new DeleteCeiling(Map.of("versionSetProperties", setVersion), setCreatedOn))
                     : Optional.empty());
     when(entityService.deleteUrn(any(), any(Urn.class), any(DeleteCeiling.class)))
         .thenAnswer(
@@ -542,6 +547,21 @@ public class VersionSetCascadeDeleterImplTest {
     assertEquals(stored.keySet(), Set.of());
     assertEquals(result.headUrn(), HEAD);
     assertFalse(result.headDeleted());
+  }
+
+  @Test
+  public void aSetCreatedAgainDuringTheDeleteIsLeftAlone() {
+    beforeSetDelete =
+        () -> {
+          storeMember(HEAD, SET);
+          storeSnapshot(SNAPSHOT_ONE, SET);
+          setVersion++;
+          setCreatedOn++;
+        };
+
+    deleter.delete(caller, SET, false, HEAD);
+
+    assertEquals(stored.keySet(), Set.of(SET, HEAD, SNAPSHOT_ONE));
   }
 
   @Test

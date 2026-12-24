@@ -140,6 +140,12 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
 
     private final Set<Urn> deletedSnapshots = new LinkedHashSet<>();
     private int deletedColumnCopies;
+
+    /**
+     * When the set to delete was created; a set created since under the same URN is another one.
+     */
+    private Long setCreatedOn;
+
     private boolean headDeleted;
   }
 
@@ -237,6 +243,12 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
     final Optional<DeleteCeiling> setVersions =
         entityService.captureDeleteCeiling(run.primary, run.versionSet);
     if (setVersions.isEmpty()) {
+      return true;
+    }
+    final long createdOn = setVersions.get().keyCreatedOnMillis();
+    if (run.setCreatedOn == null) {
+      run.setCreatedOn = createdOn;
+    } else if (run.setCreatedOn != createdOn) {
       return true;
     }
     final VersionSetProperties set = storedSet(run);
