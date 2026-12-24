@@ -48,6 +48,9 @@ public class SearchTemplateBootstrapTest {
   private static final String EXACT = "urn:li:searchTemplate:exact";
   private static final String FULLTEXT_COLUMNS = "urn:li:searchTemplate:fulltext-columns";
   private static final String EXACT_COLUMNS = "urn:li:searchTemplate:exact-columns";
+  private static final String STRUCTURED_COLUMNS = "urn:li:searchTemplate:structured-columns";
+  private static final String STRUCTURED_EXACT_COLUMNS =
+      "urn:li:searchTemplate:structuredExact-columns";
   private static final String SEARCH_COLUMNS = "urn:li:searchTemplate:searchColumns";
   private static final String SEMANTIC = "urn:li:searchTemplate:semantic";
   private static final String SIMILARITY = "urn:li:searchTemplate:similarity";
@@ -623,9 +626,14 @@ public class SearchTemplateBootstrapTest {
             "urn:li:dataset:(urn:li:dataPlatform:hive,sales.orders,PROD)",
             "urn:li:searchTemplate:identity",
             SearchQueryBuilder.STRUCTURED_QUERY_PREFIX + "name:loan",
-            STRUCTURED,
+            STRUCTURED_COLUMNS,
             SearchQueryBuilder.STRUCTURED_QUERY_PREFIX + "\"loan\"",
-            "urn:li:searchTemplate:structuredExact");
+            STRUCTURED_EXACT_COLUMNS,
+            SearchQueryBuilder.STRUCTURED_QUERY_PREFIX
+                + "urn:li:dataset:(urn:li:dataPlatform:hive,sales.orders,PROD)",
+            "urn:li:searchTemplate:identity",
+            SearchQueryBuilder.STRUCTURED_QUERY_PREFIX + "*",
+            "urn:li:searchTemplate:list");
 
     for (Map.Entry<String, String> entry : expectedRoutes.entrySet()) {
       OperationContext bound =
@@ -644,6 +652,92 @@ public class SearchTemplateBootstrapTest {
             false,
             List.of("dataset"));
     assertEquals(defaultInteractive.getSearchContext().getResolvedSearchTemplate().getUrn(), LIGHT);
+  }
+
+  @Test
+  public void testStructuredColumnsTemplateAddsColumnFieldsAndExactColumn() throws Exception {
+    SearchTemplateLoader loader = new SearchTemplateLoader(0, SearchTemplateSource.CLASSPATH);
+    EntitySpec dataset = harness.registry.getEntitySpec("dataset");
+    List<String> expectedColumnFields =
+        List.of(
+            "name_1.text^2.0",
+            "name_1.stemmed^1.0",
+            "qualifiedName_1.text^2.0",
+            "qualifiedName_1.stemmed^1.0",
+            "description_1.text^0.5",
+            "description_1.stemmed^0.25");
+
+    JsonNode structuredColumns =
+        SearchTemplateFixtures.JSON.readTree(
+            render(
+                loader,
+                STRUCTURED_COLUMNS,
+                SearchQueryBuilder.STRUCTURED_QUERY_PREFIX + "loan_id",
+                dataset));
+    List<JsonNode> exactColumnClauses = findExactColumnClauses(structuredColumns);
+    assertEquals(exactColumnClauses.size(), 1);
+    for (JsonNode term : arrayElements(exactColumnClauses.get(0).path("queries"))) {
+      JsonNode body = term.path("term").elements().next();
+      assertEquals(body.path("value").asText(), "loan_id");
+      assertEquals(body.path("boost").asDouble(), 8.0d);
+    }
+
+    List<JsonNode> queryStrings = new ArrayList<>();
+    collectQueryStrings(structuredColumns, queryStrings);
+    assertEquals(queryStrings.size(), 1, structuredColumns.toString());
+    List<String> renderedFields = new ArrayList<>();
+    queryStrings.get(0).path("fields").forEach(f -> renderedFields.add(f.asText()));
+    assertTrue(
+        renderedFields.containsAll(expectedColumnFields),
+        "Expected column fields in " + renderedFields);
+
+    // Default structured template renders neither column fields nor exactColumn
+    JsonNode plainStructured =
+        SearchTemplateFixtures.JSON.readTree(
+            render(
+                loader,
+                STRUCTURED,
+                SearchQueryBuilder.STRUCTURED_QUERY_PREFIX + "loan_id",
+                dataset));
+    assertTrue(findExactColumnClauses(plainStructured).isEmpty());
+    List<JsonNode> plainQueryStrings = new ArrayList<>();
+    collectQueryStrings(plainStructured, plainQueryStrings);
+    assertEquals(plainQueryStrings.size(), 1);
+    List<String> plainFields = new ArrayList<>();
+    plainQueryStrings.get(0).path("fields").forEach(f -> plainFields.add(f.asText()));
+    for (String columnField : expectedColumnFields) {
+      assertFalse(plainFields.contains(columnField), "Unexpected " + columnField);
+    }
+
+    // In a mixed query, only the unqualified term carries column fields
+    JsonNode mixed =
+        SearchTemplateFixtures.JSON.readTree(
+            render(
+                loader,
+                STRUCTURED_COLUMNS,
+                SearchQueryBuilder.STRUCTURED_QUERY_PREFIX + "name:orders city",
+                dataset));
+    List<JsonNode> mixedQueryStrings = new ArrayList<>();
+    collectQueryStrings(mixed, mixedQueryStrings);
+    assertEquals(mixedQueryStrings.size(), 1, mixed.toString());
+    assertEquals(mixedQueryStrings.get(0).path("query").asText(), "city");
+    List<String> cityFields = new ArrayList<>();
+    mixedQueryStrings.get(0).path("fields").forEach(f -> cityFields.add(f.asText()));
+    assertTrue(cityFields.containsAll(expectedColumnFields), "Expected column fields on city");
+  }
+
+  private static void collectQueryStrings(JsonNode node, List<JsonNode> out) {
+    if (node == null || node.isNull()) {
+      return;
+    }
+    if (node.isObject()) {
+      if (node.has("query_string")) {
+        out.add(node.get("query_string"));
+      }
+      node.fields().forEachRemaining(entry -> collectQueryStrings(entry.getValue(), out));
+    } else if (node.isArray()) {
+      node.forEach(item -> collectQueryStrings(item, out));
+    }
   }
 
   private String render(SearchTemplateLoader loader, String urn) {
