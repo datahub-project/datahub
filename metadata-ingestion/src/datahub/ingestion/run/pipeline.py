@@ -41,7 +41,7 @@ from datahub.ingestion.api.global_context import set_graph_context
 from datahub.ingestion.api.pipeline_run_listener import PipelineRunListener
 from datahub.ingestion.api.report import Report
 from datahub.ingestion.api.sink import Sink, SinkReport
-from datahub.ingestion.api.source import Extractor, Source
+from datahub.ingestion.api.source import Extractor, Source, SourceReport
 from datahub.ingestion.api.transform import Transformer
 from datahub.ingestion.extractor.extractor_registry import extractor_registry
 from datahub.ingestion.graph.client import DataHubGraph, get_default_graph
@@ -59,6 +59,7 @@ from datahub.ingestion.sink.sink_registry import sink_registry
 from datahub.ingestion.source.source_registry import source_registry
 from datahub.ingestion.transformer.transform_registry import transform_registry
 from datahub.sdk._attribution import KnownAttribution, change_default_attribution
+from datahub.sql_parsing.schema_resolver_report import collect_schema_resolver_report
 from datahub.telemetry import stats
 from datahub.telemetry.telemetry import telemetry_instance
 from datahub.upgrade.upgrade import (
@@ -936,7 +937,7 @@ class Pipeline:
             click.secho("Cli report:", bold=True)
             click.echo(self.cli_report.as_string(sample_caps))
             click.secho(f"Source ({self.source_type}) report:", bold=True)
-            click.echo(self.source.get_report().as_string(sample_caps))
+            click.echo(self.get_source_report().as_string(sample_caps))
             click.secho(f"Sink ({self.sink_type}) report:", bold=True)
             click.echo(self.sink.get_report().as_string(sample_caps))
             global_warnings = get_global_warnings()
@@ -1005,12 +1006,19 @@ class Pipeline:
             log=False,
         )
 
+    def get_source_report(self) -> SourceReport:
+        report = self.source.get_report()
+        report.graph_schema_resolver = collect_schema_resolver_report(
+            self.graph, shown_in=report
+        )
+        return report
+
     def _get_structured_report(self) -> Dict[str, Any]:
         return {
             "cli": self.cli_report.as_obj(),
             "source": {
                 "type": self.source_type,
-                "report": self.source.get_report().as_obj(),
+                "report": self.get_source_report().as_obj(),
             },
             "sink": {
                 "type": self.sink_type,
