@@ -86,6 +86,7 @@
     "contractBuilder.exitEditor": "Lämna redigeraren",
     "contractBuilder.failedCreate": "Det gick inte att skapa Data Contract! Ett oväntat fel uppstod",
     "contractBuilder.newContractTitle": "Ny Data Contract",
+    "contractBuilder.noEditPermission": "Du har inte behörighet att redigera den här tillgångens Contract",
     "contractBuilder.selectAssertionsHeader": "Välj de kontroller som ska ingå i din Data Contract.",
     "contractBuilder.titleEdit": "Redigera Data Contract",
     "contractCategory.dataQuality": "Datakvalitet",

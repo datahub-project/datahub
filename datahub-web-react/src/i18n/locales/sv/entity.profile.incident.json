@@ -33,6 +33,7 @@
     "list.created": "Skapad {{time}}",
     "list.createdBy": "Skapad {{time}} av <actor></actor>",
     "list.empty": "Inga Incidents ännu",
+    "list.emptyDescription": "Skapa en incident för att flagga och spåra ett dataproblem i den här tillgången.",
     "list.noAdditionalDetails": "Inga ytterligare detaljer",
     "list.reopen": "Återöppna Incident",
     "list.resolved": "Löst {{time}}",
