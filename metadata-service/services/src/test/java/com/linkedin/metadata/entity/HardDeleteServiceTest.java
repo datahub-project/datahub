@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
@@ -1175,6 +1176,24 @@ public class HardDeleteServiceTest {
       inOrder.verify(entityService).deleteUrn(any(), eq(COLUMN), eq(COLUMN_CAPTURED));
       inOrder.verify(entityService).deleteUrn(any(), eq(URN), eq(CAPTURED));
     }
+  }
+
+  @Test
+  public void aColumnCreatedDuringReferenceCleanupIsDeletedToo() {
+    storeColumn(LIMIT);
+    when(entityService.exists(any(), eq(Set.of(COLUMN)), eq(true))).thenReturn(Set.of());
+    doAnswer(
+            inv -> {
+              when(entityService.exists(any(), eq(Set.of(COLUMN)), eq(true)))
+                  .thenReturn(Set.of(COLUMN));
+              return null;
+            })
+        .when(deleteEntityService)
+        .deleteGraphReferences(any(), eq(URN));
+
+    service(true, null).deleteReferencesThenEntity(opContext, URN, Supplier::get);
+
+    verify(entityService).deleteUrn(any(), eq(COLUMN), eq(COLUMN_CAPTURED));
   }
 
   @DataProvider
