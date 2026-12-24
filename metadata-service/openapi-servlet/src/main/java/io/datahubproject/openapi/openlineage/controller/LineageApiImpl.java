@@ -376,8 +376,7 @@ public class LineageApiImpl implements LineageApi {
 
   private PreparedEvent prepare(OpenLineage.RunEvent runEvent) {
     return new PreparedEvent(
-        firstMissingRequiredField(runEvent),
-        config -> new RunEventMapper().map(runEvent, config));
+        firstMissingRequiredField(runEvent), config -> new RunEventMapper().map(runEvent, config));
   }
 
   private static <T> T deserialize(String body, EventKind kind, TypeReference<T> type) {

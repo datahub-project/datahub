@@ -19,18 +19,20 @@ import com.datahub.authorization.AuthorizationRequest;
 import com.datahub.authorization.AuthorizationResult;
 import com.datahub.authorization.AuthorizerChain;
 import com.datahub.authorization.EntitySpec;
-import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.metadata.aspect.batch.AspectsBatch;
+import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.connectionregistry.ConnectionKeys;
 import com.linkedin.metadata.entity.EntityServiceImpl;
-import com.linkedin.mxe.MetadataChangeProposal;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.openapi.openlineage.config.DatahubOpenlineageProperties;
 import io.datahubproject.openapi.openlineage.mapping.RunEventMapper;
 import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
 import io.datahubproject.openlineage.registry.PlatformInstanceRegistry.Claim;
 import io.datahubproject.openlineage.registry.SnapshotPlatformInstanceRegistry;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.openlineage.client.OpenLineage;
+import io.openlineage.client.OpenLineageClientUtils;
 import java.lang.reflect.Field;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
@@ -45,6 +47,7 @@ import org.springframework.mock.web.MockHttpServletRequest;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 /** A registry claim reaches an OpenLineage event only when its sender may read the claim. */
@@ -73,27 +76,29 @@ public class LineageApiImplRegistryAuthorizationTest {
     AuthenticationContext.remove();
   }
 
-  @Test
-  public void testSenderWhoCanReadTheClaimGetsItsInstance() {
+  @Test(dataProvider = "endpoints")
+  public void testSenderWhoCanReadTheClaimGetsItsInstance(boolean batch) {
     Endpoint endpoint = new Endpoint(Map.of("reads-claims", resource -> true));
 
     assertTrue(
-        endpoint.post("reads-claims", postgresTable()).contains("pg_core.app.public.orders"));
+        endpoint
+            .post(batch, "reads-claims", postgresTable())
+            .contains("pg_core.app.public.orders"));
   }
 
-  @Test
-  public void testSenderWhoCannotReadTheClaimKeepsTheUrnWithoutIt() {
+  @Test(dataProvider = "endpoints")
+  public void testSenderWhoCannotReadTheClaimKeepsTheUrnWithoutIt(boolean batch) {
     Endpoint endpoint =
         new Endpoint(Map.of("no-claims", resource -> !resource.equals(claimUrn(PG_KEY))));
 
-    String ingested = endpoint.post("no-claims", postgresTable());
+    String ingested = endpoint.post(batch, "no-claims", postgresTable());
 
     assertTrue(ingested.contains("app.public.orders"));
     assertFalse(ingested.contains("pg_core"));
   }
 
-  @Test
-  public void testOneSendersResolvedAliasDoesNotReachTheNext() {
+  @Test(dataProvider = "endpoints")
+  public void testOneSendersResolvedAliasDoesNotReachTheNext(boolean batch) {
     // One endpoint and config serve both senders, as in GMS.
     Endpoint endpoint =
         new Endpoint(
@@ -103,12 +108,18 @@ public class LineageApiImplRegistryAuthorizationTest {
                 "no-claims",
                 resource -> !resource.equals(claimUrn(GLUE_KEY))));
 
-    String first = endpoint.post("reads-claims", s3Table(true));
-    String second = endpoint.post("no-claims", s3Table(false));
+    String first = endpoint.post(batch, "reads-claims", s3Table(true));
+    String second = endpoint.post(batch, "no-claims", s3Table(false));
 
     assertTrue(first.contains("glue_east.sales.orders"));
     assertFalse(second.contains("glue_east"));
     assertFalse(second.contains("dataPlatform:glue"));
+  }
+
+  /** Whether the event is sent to the batch endpoint, which has its own conversion path. */
+  @DataProvider
+  private static Object[][] endpoints() {
+    return new Object[][] {{false}, {true}};
   }
 
   private static String claimUrn(ConnectionKeys.ConnectionKey key) {
@@ -162,6 +173,7 @@ public class LineageApiImplRegistryAuthorizationTest {
 
       ReflectionTestUtils.setField(api, "_entityService", entityService);
       ReflectionTestUtils.setField(api, "_authorizerChain", authorizer);
+      ReflectionTestUtils.setField(api, "_properties", new DatahubOpenlineageProperties());
       ReflectionTestUtils.setField(api, "request", new MockHttpServletRequest());
       ReflectionTestUtils.setField(
           api,
@@ -188,31 +200,40 @@ public class LineageApiImplRegistryAuthorizationTest {
     }
 
     /** Posts one event as {@code actor} and returns every URN and aspect it ingested. */
-    String post(String actor, OpenLineage.InputDataset input) {
+    String post(boolean batch, String actor, OpenLineage.InputDataset input) {
       AuthenticationContext.setAuthentication(
           new Authentication(new Actor(ActorType.USER, actor), ""));
       clearInvocations(entityService);
-      api.postRunEventRaw(
+      OpenLineage.RunEvent event =
           OL.newRunEventBuilder()
               .eventType(OpenLineage.RunEvent.EventType.COMPLETE)
               .eventTime(ZonedDateTime.now())
               .run(OL.newRunBuilder().runId(UUID.randomUUID()).build())
               .job(OL.newJobBuilder().namespace("spark").name("load_orders").build())
               .inputs(List.of(input))
-              .build());
-
-      ArgumentCaptor<MetadataChangeProposal> mcps =
-          ArgumentCaptor.forClass(MetadataChangeProposal.class);
-      verify(entityService, atLeastOnce())
-          .ingestProposal(
-              any(OperationContext.class), mcps.capture(), any(AuditStamp.class), anyBoolean());
-      StringBuilder all = new StringBuilder();
-      for (MetadataChangeProposal mcp : mcps.getAllValues()) {
-        all.append(mcp.getEntityUrn()).append('\n');
-        if (mcp.hasAspect()) {
-          all.append(mcp.getAspect().getValue().asString(StandardCharsets.UTF_8)).append('\n');
-        }
+              .build();
+      String body = OpenLineageClientUtils.toJson(event);
+      if (batch) {
+        api.postEventBatchRaw("[" + body + "]");
+      } else {
+        api.postRunEventRaw(body);
       }
+
+      ArgumentCaptor<AspectsBatch> ingested = ArgumentCaptor.forClass(AspectsBatch.class);
+      verify(entityService, atLeastOnce())
+          .ingestProposal(any(OperationContext.class), ingested.capture(), anyBoolean());
+      StringBuilder all = new StringBuilder();
+      ingested.getAllValues().stream()
+          .flatMap(aspects -> aspects.getMCPItems().stream())
+          .map(MCPItem::getMetadataChangeProposal)
+          .forEach(
+              mcp -> {
+                all.append(mcp.getEntityUrn()).append('\n');
+                if (mcp.hasAspect()) {
+                  all.append(mcp.getAspect().getValue().asString(StandardCharsets.UTF_8))
+                      .append('\n');
+                }
+              });
       return all.toString();
     }
   }

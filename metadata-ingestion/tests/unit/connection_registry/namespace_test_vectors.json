@@ -1600,5 +1600,18 @@
         "conflicted": false
       }
     ]
-  }
+  },
+  "serverLists": [
+    {"name": "the claimed servers decide, unclaimed ones say nothing", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}}, "conflicted": [], "expect": {"instance": "kafka_core", "env": "PROD"}},
+    {"name": "servers that agree", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}, "kafka://b2.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}}, "conflicted": [], "expect": {"instance": "kafka_core", "env": "PROD"}},
+    {"name": "servers on two instances", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}, "kafka://b2.internal:9092": {"instance": "kafka_edge", "env": "PROD", "dispute": null}}, "conflicted": [], "expect": null},
+    {"name": "servers in two envs", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}, "kafka://b2.internal:9092": {"instance": "kafka_core", "env": "DEV", "dispute": null}}, "conflicted": [], "expect": null},
+    {"name": "a server whose claim is off", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}}, "conflicted": ["kafka://b2.internal:9092"], "expect": null},
+    {"name": "the list's own claim wins over its servers", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092,b2.internal:9092": {"instance": "kafka_list", "env": "PROD", "dispute": null}, "kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}}, "conflicted": [], "expect": {"instance": "kafka_list", "env": "PROD"}},
+    {"name": "the list's own claim, with a server whose claim is off", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092,b2.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}}, "conflicted": ["kafka://b2.internal:9092"], "expect": null},
+    {"name": "the list's own claim is off", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}, "kafka://b2.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}}, "conflicted": ["kafka://b1.internal:9092,b2.internal:9092"], "expect": null},
+    {"name": "a disputed server that still resolves counts", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": "x uses kafka_x"}}, "conflicted": [], "expect": {"instance": "kafka_core", "env": "PROD"}},
+    {"name": "servers that agree, disputed by different recipes", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": "x uses kafka_x"}, "kafka://b2.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": "y uses kafka_y"}}, "conflicted": [], "expect": {"instance": "kafka_core", "env": "PROD"}},
+    {"name": "servers that agree, one of them disputed", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}, "kafka://b2.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": "y uses kafka_y"}}, "conflicted": [], "expect": {"instance": "kafka_core", "env": "PROD"}}
+  ]
 }

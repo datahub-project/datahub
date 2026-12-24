@@ -19,6 +19,7 @@ import java.net.URI;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -338,6 +339,73 @@ public class PlatformInstanceRegistryTest {
   }
 
   @Test
+  public void testGlueSymlinkInAnotherPartitionIgnoresAMappingUntilItsClaimResolves() {
+    // The table keeps the URN it had before the registry, so a mapping its ARN never matched then
+    // must not start to apply. The ARN's lookup key has the commercial partition's form.
+    OpenLineage.Dataset dataset =
+        OL.newInputDatasetBuilder()
+            .namespace("s3://my-bucket")
+            .name("/warehouse/sales.db/orders")
+            .facets(
+                OL.newDatasetFacetsBuilder()
+                    .symlinks(
+                        OL.newSymlinksDatasetFacet(
+                            List.of(
+                                OL.newSymlinksDatasetFacetIdentifiers(
+                                    "arn:aws-us-gov:glue:us-gov-west-1:123456789012",
+                                    "table/sales/orders",
+                                    "TABLE"))))
+                    .build())
+            .build();
+    Map<String, ConnectionInstanceDetail> connections =
+        Map.of(
+            "arn:aws:glue:us-gov-west-1:123456789012",
+            ConnectionInstanceDetail.builder()
+                .platformInstance(Optional.of("glue_mapped"))
+                .envName(Optional.of("DEV"))
+                .build());
+
+    DatasetUrn urn =
+        OpenLineageToDataHub.convertOpenlineageDatasetToDatasetUrn(
+                dataset,
+                DatahubOpenlineageConfig.builder().connectionInstanceMap(connections).build())
+            .get();
+
+    assertEquals(urn.toString(), "urn:li:dataset:(urn:li:dataPlatform:hive,sales.orders,PROD)");
+  }
+
+  @Test
+  public void testABrokenRegistryLeavesAGlueSymlinkAsWithoutOne() {
+    OpenLineage.Dataset dataset =
+        OL.newInputDatasetBuilder()
+            .namespace("s3://my-bucket")
+            .name("/warehouse/sales.db/orders")
+            .facets(
+                OL.newDatasetFacetsBuilder()
+                    .symlinks(
+                        OL.newSymlinksDatasetFacet(
+                            List.of(
+                                OL.newSymlinksDatasetFacetIdentifiers(
+                                    "arn:aws-us-gov:glue:us-gov-west-1:123456789012",
+                                    "table/sales/orders",
+                                    "TABLE"))))
+                    .build())
+            .build();
+    PlatformInstanceRegistry broken =
+        (platform, connectionId) -> {
+          throw new NoClassDefFoundError("ConnectionKeys");
+        };
+
+    DatasetUrn urn =
+        OpenLineageToDataHub.convertOpenlineageDatasetToDatasetUrn(
+                dataset,
+                DatahubOpenlineageConfig.builder().platformInstanceRegistry(broken).build())
+            .get();
+
+    assertEquals(urn.toString(), "urn:li:dataset:(urn:li:dataPlatform:hive,sales.orders,PROD)");
+  }
+
+  @Test
   public void testGlueSymlinkInAnotherPartitionKeepsItsUrnWithoutTheRegistry() {
     // Before the registry only the commercial partition's ARN was read as Glue; a job that does
     // not use the registry keeps the URNs it already emits.
@@ -505,6 +573,68 @@ public class PlatformInstanceRegistryTest {
     }
   }
 
+  @Test
+  public void testServerListsResolveAsTheSharedVectorsSay() throws Exception {
+    // The Python resolver reads these cases too.
+    JSONArray cases =
+        new JSONObject(
+                Files.readString(
+                    Path.of(
+                        "../../../metadata-ingestion/tests/unit/connection_registry/"
+                            + "namespace_test_vectors.json")))
+            .getJSONArray("serverLists");
+    assertTrue(cases.length() > 0);
+    for (int i = 0; i < cases.length(); i++) {
+      JSONObject vector = cases.getJSONObject(i);
+      String name = vector.getString("name");
+      Map<String, Claim> claims = new HashMap<>();
+      JSONObject claimsJson = vector.getJSONObject("claims");
+      for (String namespace : claimsJson.keySet()) {
+        JSONObject claim = claimsJson.getJSONObject(namespace);
+        claims.put(
+            namespace,
+            new Claim(
+                claim.getString("instance"),
+                claim.getString("env"),
+                claim.isNull("dispute") ? null : claim.getString("dispute")));
+      }
+      SnapshotPlatformInstanceRegistry claimed = brokers(claims);
+      List<String> off =
+          vector.getJSONArray("conflicted").toList().stream()
+              .map(namespace -> ConnectionKeys.connectionKey((String) namespace, "kafka").id())
+              .toList();
+      PlatformInstanceRegistry registry =
+          new PlatformInstanceRegistry() {
+            @Override
+            public Claim get(String platform, String connectionId) {
+              return claimed.get(platform, connectionId);
+            }
+
+            @Override
+            public String conflict(String platform, String connectionId) {
+              return off.contains(connectionId) ? "recipes disagree" : null;
+            }
+          };
+
+      PlatformInstanceResolution.Result result =
+          PlatformInstanceResolution.resolve(
+              registry,
+              vector.getString("list"),
+              "kafka",
+              null,
+              new PlatformInstanceResolution.ResolvedEnv("STG", false),
+              "dataset");
+
+      JSONObject expect = vector.optJSONObject("expect");
+      assertEquals(
+          result.platformInstance(), expect == null ? null : expect.getString("instance"), name);
+      assertEquals(result.env(), expect == null ? "STG" : expect.getString("env"), name);
+      if (!off.isEmpty()) {
+        assertEquals(result.outcome(), PlatformInstanceResolution.Outcome.CONFLICTED, name);
+      }
+    }
+  }
+
   private static PlatformInstanceResolution.Outcome outcome(String name) {
     return switch (name) {
       case "configured" -> PlatformInstanceResolution.Outcome.CONFIGURED;
@@ -518,7 +648,7 @@ public class PlatformInstanceRegistryTest {
   }
 
   private static SnapshotPlatformInstanceRegistry brokers(Map<String, Claim> claims) {
-    Map<String, Claim> indexed = new java.util.HashMap<>();
+    Map<String, Claim> indexed = new HashMap<>();
     claims.forEach(
         (namespace, claim) -> {
           ConnectionKeys.ConnectionKey key = ConnectionKeys.connectionKey(namespace, "kafka");
