@@ -484,11 +484,7 @@ public class PlatformInstanceClaimService {
     Prefetched reads = prefetch(distinct);
     for (Urn urn : distinct) {
       if (!authorizer.mayUpdate(caller, urn, true)) {
-        // As in a run's release: a claim the caller may not read is left out, so naming a
-        // pipeline does not tell the caller which claims list it.
-        if (authorizer.mayRead(caller, urn)) {
-          releases.unauthorized().add(new ClaimRelease(urn.toString(), null, null));
-        }
+        releases.unauthorized().add(new ClaimRelease(urn.toString(), null, null));
         continue;
       }
       release(
@@ -501,12 +497,13 @@ public class PlatformInstanceClaimService {
           reads,
           dryRun);
     }
+    Releases visible = releases.readableBy(caller, authorizer);
     return new RunResult(
         List.of(),
-        releases.released(),
-        releases.retired(),
-        releases.failed(),
-        releases.unauthorized(),
+        visible.released(),
+        visible.retired(),
+        visible.failed(),
+        visible.unauthorized(),
         null);
   }
 

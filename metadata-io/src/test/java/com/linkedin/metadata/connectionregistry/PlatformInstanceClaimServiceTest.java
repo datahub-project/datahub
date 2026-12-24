@@ -1068,6 +1068,24 @@ public class PlatformInstanceClaimServiceTest {
   }
 
   @Test
+  public void testAPipelineReleaseTheCallerMayNotReadIsWrittenButNotNamed() {
+    ClaimIntent retired = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    ClaimIntent shared = intent(OTHER_NAMESPACE, "prod_a");
+    run("sf-prod", true, retired, shared);
+    run("other", true, shared);
+    refreshCache();
+
+    for (boolean dryRun : List.of(true, false)) {
+      RunResult result = service.releasePipeline(CALLER, BLIND, "sf-prod", null, dryRun);
+
+      assertTrue(result.retired().isEmpty(), "dryRun=" + dryRun);
+      assertTrue(result.released().isEmpty(), "dryRun=" + dryRun);
+    }
+    assertTrue(holders(stored.get(retired.connectionUrn())).isEmpty());
+    assertEquals(holders(stored.get(shared.connectionUrn())), List.of("other"));
+  }
+
+  @Test
   public void testAPipelineReleaseNamesOnlyTheClaimsTheCallerMayRead() {
     ClaimIntent readable = intent(ClaimFixtures.NAMESPACE, "prod_a");
     ClaimIntent hidden = intent(OTHER_NAMESPACE, "prod_a");
