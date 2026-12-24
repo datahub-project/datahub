@@ -160,6 +160,8 @@ public class V3SearchFieldsTest {
     assertTrue(documentFields.get(OTHER).containsAll(freeText), documentFields.toString());
     List<String> documentSources = V3SearchFields.matchedFieldSources(documentFields);
     assertTrue(documentSources.contains("_aspects.documentInfo.title"), documentSources.toString());
+    assertFalse(
+        documentSources.contains("_aspects.semanticText.semanticText"), documentSources.toString());
     assertFalse(documentSources.contains("title"), documentSources.toString());
     assertFalse(documentSources.contains("name"), documentSources.toString());
     assertTrue(documentSources.stream().noneMatch(freeText::contains), documentSources.toString());
@@ -429,6 +431,55 @@ public class V3SearchFieldsTest {
       assertFalse(field.isDocValues(), label);
       assertEquals(
           resolver.analyzedPaths(label), List.of(label + ".text", label + ".stemmed"), label);
+    }
+  }
+
+  /** The labels and their analyzers come from the PDL field type of their sources. */
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testRichTextLabelsUseTheAnalyzersThatKeepShortWords() {
+    Set<String> richText = V3SearchFieldModel.forSearchableEntities(REGISTRY).richTextLabels();
+    assertEquals(richText, Set.of("text", "queryText"));
+
+    Map<String, Object> labels =
+        (Map<String, Object>)
+            MultiEntityMappingsUtils.buildSearchSection(
+                    V3SearchFields.searchableEntitySpecs(REGISTRY), Map.of(), Map.of())
+                .get("properties");
+    for (String label : List.of("text", "queryText", ENTITY_NAME, DESCRIPTION, OTHER)) {
+      Map<String, Object> subfields =
+          (Map<String, Object>) ((Map<String, Object>) labels.get(label)).get("fields");
+      if (richText.contains(label)) {
+        assertEquals(
+            subfields.get("text"),
+            Map.of(
+                "type",
+                "text",
+                "analyzer",
+                "v3_rich_text",
+                "search_analyzer",
+                "v3_rich_text_search",
+                "search_quote_analyzer",
+                "v3_rich_text_phrase"),
+            label);
+        assertEquals(
+            subfields.get("stemmed"),
+            Map.of(
+                "type",
+                "text",
+                "analyzer",
+                "v3_rich_text_stemmed",
+                "search_analyzer",
+                "v3_rich_text_stemmed_search",
+                "search_quote_analyzer",
+                "v3_rich_text_stemmed_phrase"),
+            label);
+      } else {
+        assertEquals(
+            subfields.get("text"),
+            Map.of("type", "text", "analyzer", "v3_text", "search_analyzer", "v3_text_search"),
+            label);
+      }
     }
   }
 }
