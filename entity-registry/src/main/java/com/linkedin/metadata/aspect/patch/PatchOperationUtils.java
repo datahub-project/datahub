@@ -1,5 +1,7 @@
 package com.linkedin.metadata.aspect.patch;
 
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
+
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.events.metadata.ChangeType;
@@ -49,7 +51,22 @@ public final class PatchOperationUtils {
     if (mcp.getAspect() == null || mcp.getAspect().getValue() == null) {
       throw new IllegalArgumentException("PATCH MCP is missing aspect payload");
     }
-    return convertToJsonPatch(mcp.getAspect().getValue().asString(StandardCharsets.UTF_8));
+    Pair<JsonPatch, Optional<GenericJsonPatch>> parsed =
+        convertToJsonPatch(mcp.getAspect().getValue().asString(StandardCharsets.UTF_8));
+    return parsed
+        .getSecond()
+        .map(patch -> translateClientPatch(mcp.getAspectName(), patch))
+        .map(patch -> Pair.of(patch.getJsonPatch(), Optional.of(patch)))
+        .orElse(parsed);
+  }
+
+  /** Rewrites the patch forms clients send for {@code aspectName} to the paths its template has. */
+  @Nonnull
+  public static GenericJsonPatch translateClientPatch(
+      @Nullable String aspectName, @Nonnull GenericJsonPatch patch) {
+    return STRUCTURED_PROPERTIES_ASPECT_NAME.equals(aspectName)
+        ? StructuredPropertiesPatchTranslator.translate(patch)
+        : patch;
   }
 
   @Nonnull

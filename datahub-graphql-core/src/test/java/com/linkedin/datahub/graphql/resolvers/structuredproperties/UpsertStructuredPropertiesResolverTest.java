@@ -5,9 +5,9 @@ import static com.linkedin.datahub.graphql.TestUtils.getMockAllowContextForResou
 import static com.linkedin.datahub.graphql.TestUtils.getMockContextDenyingSubResource;
 import static com.linkedin.datahub.graphql.TestUtils.getMockDenyContext;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.models.StructuredPropertyUtils.UI_SOURCE_URN;
 import static org.mockito.ArgumentMatchers.any;
 import static org.testng.Assert.assertEquals;
-import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertThrows;
 
@@ -210,8 +210,8 @@ public class UpsertStructuredPropertiesResolverTest {
     assertEquals(edited.getValues().get(0).getString(), "test1");
     assertEquals(edited.getCreated().getTime(), created.getTime());
     assertNotEquals(edited.getLastModified().getTime(), created.getTime());
-    assertFalse(edited.hasAttribution());
-    assertEquals(storedAspect.getProperties().get(1), assignment(PROPERTY_URN_2, "concurrent"));
+    assertEquals(edited.getAttribution().getSource(), UI_SOURCE_URN);
+    assertEquals(storedAspect.getProperties().get(1).getValues().get(0).getString(), "concurrent");
   }
 
   @Test

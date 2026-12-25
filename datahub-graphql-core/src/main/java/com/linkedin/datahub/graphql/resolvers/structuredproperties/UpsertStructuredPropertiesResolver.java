@@ -159,7 +159,7 @@ public class UpsertStructuredPropertiesResolver
     updates.forEach(
         (urn, values) -> {
           final Urn propertyUrn = UrnUtils.getUrn(urn);
-          patchBuilder.setProperty(
+          patchBuilder.setPropertyFromUi(
               propertyUrn,
               new PrimitivePropertyValueArray(
                   values.stream()

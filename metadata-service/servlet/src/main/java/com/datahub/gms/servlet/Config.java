@@ -49,6 +49,8 @@ public class Config extends HttpServlet {
           true,
           "patchCapable",
           true,
+          "structuredPropertyPerValueAttributionCapable",
+          true,
           "timeZone",
           ZoneId.systemDefault().toString());
 

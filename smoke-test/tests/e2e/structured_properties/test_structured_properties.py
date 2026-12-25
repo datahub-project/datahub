@@ -4,7 +4,7 @@ import re
 import tempfile
 import time
 from random import randint
-from typing import Iterable, List, Optional, Union
+from typing import Dict, Iterable, List, Optional, Union
 
 import pydantic
 import pytest
@@ -24,6 +24,7 @@ from datahub.metadata.schema_classes import (
     AssertionRunEventClass,
     AssertionRunStatusClass,
     AssertionTypeClass,
+    AttributedPropertyValueClass,
     CustomAssertionInfoClass,
     EntityTypeInfoClass,
     MetadataAttributionClass,
@@ -446,6 +447,7 @@ def test_structured_property_search(
             StructuredPropertyValueAssignmentClass(
                 propertyUrn=f"urn:li:structuredProperty:io.datahubproject.test.{field_property_name}",
                 values=["2020-10-01"],
+                allAttributedValues=[AttributedPropertyValueClass(value="2020-10-01")],
             )
         ]
     )
@@ -573,10 +575,9 @@ def test_dataset_structured_property_patch_over_existing_value(
     ingest_cleanup_data, graph_client
 ):
     """An attributed patch, the way an action writes one, over a property whose value was set
-    in the UI (no attribution), together with properties that have no value yet. With the
-    property urn plus the source as the patch key, the patch added a second value assignment for
-    the UI-set property; the server rejected it, and the properties that had no value yet were
-    not written either."""
+    in the UI (no attribution), together with properties that have no value yet. The action's
+    value for the UI-set property is stored but not applied, and the properties that had no
+    value yet are written."""
     suffix = randint(10, 100000)
     already_exists = f"this_already_exists_{suffix}"
     names = [
@@ -650,20 +651,62 @@ def test_dataset_structured_property_patch_over_existing_value(
         (assignment,) = [
             p for p in structured_properties.properties if p.propertyUrn == urns[name]
         ]
-        assert assignment.values == [value]
-        assert assignment.attribution is not None
-        assert assignment.attribution.source == action_urn
+        assert _values_by_source(assignment)[action_urn] == [value]
+        if name == already_exists:
+            assert assignment.values == ["set-earlier"]
+            assert assignment.attribution is not None
+            assert assignment.attribution.source == UI_SOURCE
+        else:
+            assert assignment.values == [value]
+            assert assignment.attribution is not None
+            assert assignment.attribution.source == action_urn
 
-    # A plain set from another writer replaces the attributed value the same way.
-    dataset_patcher = DatasetPatchBuilder(urn=target_urn)
-    dataset_patcher.set_structured_property(urns[already_exists], "bar")
-    for mcp in dataset_patcher.build():
-        graph_client.emit(mcp)
-    wait_for_writes_to_sync()
+    # Nor does a set without a source replace the value set in the UI.
+    _patch(
+        graph_client,
+        DatasetPatchBuilder(urn=target_urn).set_structured_property(
+            urns[already_exists], "bar"
+        ),
+    )
+    entry = _retention(graph_client, target_urn, urns[already_exists])
+    assert entry is not None
+    assert entry.values == ["set-earlier"]
+    assert _values_by_source(entry) == {
+        UI_SOURCE: ["set-earlier"],
+        action_urn: ["foo"],
+        None: ["bar"],
+    }
 
-    assert get_property_from_entity(
-        target_urn, f"{default_namespace}.{already_exists}", graph=graph_client
-    ) == ["bar"]
+
+UI_SOURCE = "urn:li:dataHubAction:__datahub_ui"
+
+
+def _values_by_source(
+    assignment: StructuredPropertyValueAssignmentClass,
+) -> Dict[Optional[str], List[Union[str, float]]]:
+    by_source: Dict[Optional[str], List[Union[str, float]]] = {}
+    for item in assignment.allAttributedValues or []:
+        source = item.attribution.source if item.attribution else None
+        by_source.setdefault(source, []).append(item.value)
+    return by_source
+
+
+def _retention(
+    graph: DataHubGraph, dataset_urn: str, property_urn: str
+) -> Optional[StructuredPropertyValueAssignmentClass]:
+    structured_properties = graph.get_aspect(dataset_urn, StructuredPropertiesClass)
+    if structured_properties is None:
+        return None
+    return next(
+        (p for p in structured_properties.properties if p.propertyUrn == property_urn),
+        None,
+    )
+
+
+def _patch(graph: DataHubGraph, builder: DatasetPatchBuilder) -> None:
+    for mcp in builder.build():
+        graph.emit(mcp)
+    wait_for_writes_to_sync(mcp_only=True)
 
 
 def test_dataset_structured_property_soft_delete_validation(

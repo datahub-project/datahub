@@ -346,6 +346,32 @@ A new category, `STRUCTURED_PROPERTY_BY_SOURCE`, fires once for each source whos
 
 **Action:** a consumer that handles every category now receives both for one write. Ignore the new category unless you need to know which source changed. See [Entity Change Event](../actions/events/entity-change-event.md).
 
+### Structured properties keep each source's value ([#22286](https://github.com/datahub-project/datahub/pull/22286))
+
+A structured property on an asset can now hold a value from each source that sets it: the UI, an automation, or an ingestion source. Values from other sources are kept instead of being overwritten.
+
+For example, "Retention" holds one value. A person sets it to "30 days" in the UI. Ingestion then sets "90 days". Before, the asset showed "90 days" and the person's value was lost. Now it keeps showing "30 days", and "90 days" is stored behind it.
+
+**Which value is shown:** for a property that holds one value, a value set in the UI comes first, then values that were not propagated, with or without a source, then propagated values, the ones that came through the fewest hops first. The most recently written wins a tie. For a property that holds several values, every source's values are shown together.
+
+**What changes for you:**
+
+- **Ingestion and SDK writes no longer replace a value set in the UI** on a property that holds one value. Before, the last write won. To replace it, remove the property first with `remove_structured_property(key)`, or change it in the UI. Values set in the UI before this release are not marked as such, so they can still be replaced until someone edits them again.
+- On a property that holds several values, an edit in the UI or a form answer records only what the person changed. A value they add is recorded as set in the UI, and a value they remove is removed from every source. A source that still has the removed value adds it back when it next writes.
+- Removing the property, in the UI or with `remove_structured_property(key)`, still removes it for every source, including values that are stored but not shown.
+- The Java `setStringProperty(urn, value, attributionSource)` works again: it replaces that source's values. The Java builder also has `addPropertyValue`, `removePropertyValue` and `removePropertyValues`.
+- A Java patch builder given writes with an attribution source along with other structured property operations sends them as separate requests: use `buildAll()`. `build()` throws `IllegalStateException` on such a builder.
+- Existing SDKs keep working, and their `add_structured_property` still replaces. The Python `attribution_source` argument on a set is still ignored: the write counts as one without a source.
+- The `structuredProperties` aspect gets a new field, `allAttributedValues`, on each property: one item per value each source set, with who set it, when and why. `values` still holds the values that are shown, so search, lineage and the UI read it as before. The `attribution` field on a property is deprecated: it is set only when the shown values all come from one source.
+- An upsert of the `structuredProperties` aspect that changes `values` is credited to the `attribution` it sends, or to no source if it sends none. A script that reads a property, changes `values` and writes it back should clear `attribution`, or set its own. Otherwise the change is credited to whoever set the previous value.
+- Search on who set a structured property, and when (`structuredPropertyAttributionSources`, `structuredPropertyAttributionActors`, `structuredPropertyAttributionDates`), now reads each value in `allAttributedValues`, including values that are stored but not shown, instead of the deprecated `attribution`. A property stored before this release is found this way only after its next write.
+- An immutable property now also rejects a value from a second source once it is set.
+- A patch whose attribution has no actor or no time is rejected.
+
+**Rollback:** a release before this one does not know `allAttributedValues`. If it writes to an asset's structured properties, the values that are stored but not shown, and the record of who set each value, can be lost for that asset. The values that are shown are kept.
+
+**Action:** none for most users. Existing values need no migration: a property set before this release counts as set by the source of its attribution, or without a source when it has none.
+
 ### SDK: structured property patches replace the property's existing value ([#20253](https://github.com/datahub-project/datahub/pull/20253))
 
 **Affected code:** Python `set_structured_property`, `add_structured_property`, `set_structured_property_manual` and `add_structured_property_manual` on patch builders, the Java `StructuredPropertiesPatchBuilder` setters, and form answers in the UI, which GMS writes with the Java builder.
