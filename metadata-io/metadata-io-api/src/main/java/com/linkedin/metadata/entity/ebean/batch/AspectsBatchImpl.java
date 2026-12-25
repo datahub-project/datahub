@@ -30,10 +30,12 @@ import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
@@ -180,6 +182,9 @@ public class AspectsBatchImpl implements AspectsBatch {
     Stream<? extends BatchItem> changeMCPStream =
         items.stream().filter(item -> !(item instanceof ProposedItem));
 
+    final Map<Pair<Urn, String>, ChangeMCP> lastWrites = new HashMap<>();
+    final Set<ChangeMCP> alreadyMutated = Collections.newSetFromMap(new IdentityHashMap<>());
+
     // Convert patches to upserts if needed
     LinkedList<ChangeMCP> upsertBatchItems =
         Stream.concat(mutatedProposalsStream, changeMCPStream)
@@ -200,19 +205,35 @@ public class AspectsBatchImpl implements AspectsBatch {
                     return null;
                   }
 
+                  final Pair<Urn, String> urnAspect = Pair.of(item.getUrn(), item.getAspectName());
+                  final ChangeMCP previousInBatch =
+                      Optional.ofNullable(lastWrites.get(urnAspect))
+                          .filter(this::mutatesBeforeNextWrite)
+                          .orElse(null);
+                  if (previousInBatch != null) {
+                    applyWriteMutationHooks(operationContext, List.of(previousInBatch));
+                    alreadyMutated.add(previousInBatch);
+                  }
+
                   final ChangeItemImpl upsertItem;
                   if (item instanceof ChangeItemImpl) {
                     upsertItem = (ChangeItemImpl) item;
                   } else {
                     // patch to upsert
                     PatchItemImpl patchBatchItem = (PatchItemImpl) item;
-                    final RecordTemplate currentValue =
-                        latest != null ? latest.getRecordTemplate() : null;
+                    final RecordTemplate currentValue;
+                    if (previousInBatch != null) {
+                      currentValue = previousInBatch.getRecordTemplate();
+                    } else {
+                      currentValue = latest != null ? latest.getRecordTemplate() : null;
+                    }
                     upsertItem =
                         patchBatchItem.applyPatch(
                             currentValue, retrieverContext.getAspectRetriever());
                   }
 
+                  upsertItem.setPreviousInBatch(previousInBatch);
+                  lastWrites.put(urnAspect, upsertItem);
                   return AspectsBatch.incrementBatchVersion(
                       upsertItem, latestAspects, nextVersions, databaseUpsert);
                 })
@@ -220,7 +241,11 @@ public class AspectsBatchImpl implements AspectsBatch {
             .collect(Collectors.toCollection(LinkedList::new));
 
     // Apply write hooks before side effects
-    applyWriteMutationHooks(operationContext, upsertBatchItems);
+    applyWriteMutationHooks(
+        operationContext,
+        upsertBatchItems.stream()
+            .filter(item -> !alreadyMutated.contains(item))
+            .collect(Collectors.toList()));
 
     final LinkedList<ChangeMCP> newItems = new LinkedList<>();
     if (provenanceSink == null) {
@@ -252,6 +277,13 @@ public class AspectsBatchImpl implements AspectsBatch {
         getNewUrnAspectsMap(getUrnAspectsMap(), upsertBatchItems);
 
     return Pair.of(newUrnAspectNames, upsertBatchItems);
+  }
+
+  private boolean mutatesBeforeNextWrite(ChangeMCP item) {
+    return retrieverContext.getAspectRetriever().getEntityRegistry().getAllMutationHooks().stream()
+        .filter(MutationHook::mutatesBeforeNextWriteInBatch)
+        .anyMatch(
+            hook -> hook.shouldApply(item.getChangeType(), item.getUrn(), item.getAspectName()));
   }
 
   private Stream<? extends BatchItem> proposedItemsToChangeItemStream(

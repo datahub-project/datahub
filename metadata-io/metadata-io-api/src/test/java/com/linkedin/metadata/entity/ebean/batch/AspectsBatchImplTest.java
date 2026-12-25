@@ -8,6 +8,7 @@ import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
@@ -1029,6 +1030,138 @@ public class AspectsBatchImplTest {
             AuditStampUtils.createDefaultAuditStamp(),
             retrieverContext)
         .build(null);
+  }
+
+  /** Counts the writes to a dataset's properties, as one that builds on the write before it. */
+  private static class CountingHook extends MutationHook {
+    private final boolean beforeNextWrite;
+    private final List<Integer> itemsPerCall = new ArrayList<>();
+
+    private CountingHook(boolean beforeNextWrite) {
+      this.beforeNextWrite = beforeNextWrite;
+    }
+
+    @Override
+    public boolean mutatesBeforeNextWriteInBatch() {
+      return beforeNextWrite;
+    }
+
+    @Override
+    protected Stream<Pair<ChangeMCP, Boolean>> writeMutation(
+        @Nonnull OperationFingerprint operationContext,
+        @Nonnull Collection<ChangeMCP> changeMCPS,
+        @Nonnull com.linkedin.metadata.aspect.RetrieverContext retrieverContext) {
+      itemsPerCall.add(changeMCPS.size());
+      return changeMCPS.stream()
+          .map(
+              item -> {
+                ChangeMCP previous = item.getPreviousInBatch();
+                int count = previous == null ? 0 : writeCount(previous);
+                StringMap custom = new StringMap();
+                custom.put("writes", String.valueOf(count + 1));
+                item.getAspect(DatasetProperties.class).setCustomProperties(custom);
+                return Pair.of(item, true);
+              });
+    }
+
+    @Nonnull
+    @Override
+    public AspectPluginConfig getConfig() {
+      return AspectPluginConfig.builder()
+          .className(CountingHook.class.getName())
+          .enabled(true)
+          .supportedOperations(List.of("UPSERT"))
+          .supportedEntityAspectNames(
+              List.of(
+                  AspectPluginConfig.EntityAspectName.builder()
+                      .entityName(DATASET_ENTITY_NAME)
+                      .aspectName(DATASET_PROPERTIES_ASPECT_NAME)
+                      .build()))
+          .build();
+    }
+
+    @Override
+    public CountingHook setConfig(@Nonnull AspectPluginConfig config) {
+      return this;
+    }
+  }
+
+  private static int writeCount(ChangeMCP item) {
+    return Integer.parseInt(
+        item.getAspect(DatasetProperties.class).getCustomProperties().get("writes"));
+  }
+
+  private List<ChangeMCP> writeInOneBatch(MutationHook hook, BatchItem... items) {
+    EntityRegistry registry = spy(testRegistry);
+    doReturn(List.of(hook)).when(registry).getAllMutationHooks();
+    when(mockAspectRetriever.getEntityRegistry()).thenReturn(registry);
+    return AspectsBatchImpl.builder()
+        .items(List.of(items))
+        .retrieverContext(retrieverContext)
+        .build(null)
+        .toUpsertBatchItems(
+            OperationFingerprint.EMPTY,
+            new HashMap<>(),
+            new HashMap<>(),
+            (changeMCP, systemAspect) -> systemAspect)
+        .getSecond();
+  }
+
+  private ChangeItemImpl propertiesUpsert(Urn urn, String description) {
+    return ChangeItemImpl.builder()
+        .urn(urn)
+        .changeType(ChangeType.UPSERT)
+        .aspectName(DATASET_PROPERTIES_ASPECT_NAME)
+        .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+        .recordTemplate(new DatasetProperties().setDescription(description))
+        .build(mockAspectRetriever);
+  }
+
+  private PatchItemImpl namePatch(Urn urn, String name) {
+    return PatchItemImpl.builder()
+        .build(
+            new DatasetPropertiesPatchBuilder().urn(urn).setName(name).build(),
+            AuditStampUtils.createDefaultAuditStamp(),
+            testRegistry);
+  }
+
+  private static final Urn FIRST_DATASET =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,first,PROD)");
+  private static final Urn SECOND_DATASET =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,second,PROD)");
+
+  @Test
+  public void laterWriteInABatchBuildsOnWhatTheHookMadeOfTheEarlierOne() {
+    CountingHook hook = new CountingHook(true);
+
+    List<ChangeMCP> written =
+        writeInOneBatch(
+            hook,
+            propertiesUpsert(FIRST_DATASET, "kept"),
+            propertiesUpsert(SECOND_DATASET, "alone"),
+            namePatch(FIRST_DATASET, "patched"),
+            propertiesUpsert(FIRST_DATASET, "last"));
+
+    assertEquals(
+        written.stream().map(AspectsBatchImplTest::writeCount).toList(), List.of(1, 1, 2, 3));
+    DatasetProperties patched = written.get(2).getAspect(DatasetProperties.class);
+    assertEquals(patched.getDescription(), "kept");
+    assertEquals(patched.getName(), "patched");
+    assertSame(written.get(2).getPreviousInBatch(), written.get(0));
+    assertEquals(
+        hook.itemsPerCall.stream().mapToInt(Integer::intValue).sum(), 4, "each write once");
+  }
+
+  @Test
+  public void hooksThatDoNotAskForItStillRunOnTheWholeBatch() {
+    CountingHook hook = new CountingHook(false);
+
+    List<ChangeMCP> written =
+        writeInOneBatch(
+            hook, propertiesUpsert(FIRST_DATASET, "a"), propertiesUpsert(FIRST_DATASET, "b"));
+
+    assertEquals(hook.itemsPerCall, List.of(2));
+    written.forEach(item -> assertNull(item.getPreviousInBatch()));
   }
 
   /** Converts unsupported to status aspect */
