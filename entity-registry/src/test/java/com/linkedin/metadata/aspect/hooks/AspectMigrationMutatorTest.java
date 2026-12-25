@@ -227,6 +227,11 @@ public class AspectMigrationMutatorTest {
     assertEquals((long) item.getSystemMetadata().getSchemaVersion(), 2L); // unchanged
   }
 
+  @Test
+  public void testMigratesByWritingBackTheValueAsReadByDefault() {
+    assertFalse(mutator().migratesWithEmptyPatch());
+  }
+
   // ── Helpers ────────────────────────────────────────────────────────────────
 
   private TestOwnershipMutator mutator() {

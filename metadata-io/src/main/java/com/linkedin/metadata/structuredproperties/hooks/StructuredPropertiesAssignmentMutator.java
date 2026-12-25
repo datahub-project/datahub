@@ -11,6 +11,7 @@ import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MutationHook;
 import com.linkedin.metadata.models.StructuredPropertyUtils;
 import com.linkedin.structured.StructuredProperties;
+import com.linkedin.structured.StructuredPropertyValueAssignment;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import com.linkedin.util.Pair;
 import java.util.Collection;
@@ -26,7 +27,9 @@ import lombok.extern.slf4j.Slf4j;
 
 /**
  * Mutates {@code structuredProperties} assignments on read and write: hides soft-deleted
- * definitions on read, and optionally drops assignments for missing definitions on write.
+ * definitions on read, and optionally drops assignments for missing definitions on write. A write
+ * left with no assignments is rejected, unless every dropped one was already stored: then the
+ * stored values are cleared.
  */
 @Slf4j
 @Getter
@@ -106,7 +109,8 @@ public class StructuredPropertiesAssignmentMutator extends MutationHook {
                     item.getUrn()));
 
     final StructuredPropertyValueAssignmentArray remaining = filtered.getFirst().getProperties();
-    if (remaining == null || remaining.isEmpty()) {
+    if ((remaining == null || remaining.isEmpty())
+        && !storedPropertyUrns(item).containsAll(filtered.getSecond())) {
       throw new IllegalArgumentException(
           String.format(
               "Structured properties write rejected for %s: no valid property assignments remain"
@@ -114,7 +118,19 @@ public class StructuredPropertiesAssignmentMutator extends MutationHook {
               item.getUrn(), filtered.getSecond()));
     }
 
-    item.getAspect(StructuredProperties.class).setProperties(filtered.getFirst().getProperties());
+    item.getAspect(StructuredProperties.class)
+        .setProperties(
+            remaining == null ? new StructuredPropertyValueAssignmentArray() : remaining);
     return true;
+  }
+
+  private static Set<Urn> storedPropertyUrns(@Nonnull ChangeMCP item) {
+    final StructuredProperties stored = item.getPreviousAspect(StructuredProperties.class);
+    if (stored == null || !stored.hasProperties()) {
+      return Set.of();
+    }
+    return stored.getProperties().stream()
+        .map(StructuredPropertyValueAssignment::getPropertyUrn)
+        .collect(Collectors.toSet());
   }
 }
