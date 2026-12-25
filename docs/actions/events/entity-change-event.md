@@ -293,6 +293,53 @@ This event is emitted when a Structured Property's values have been modified on 
 }
 ```
 
+### Structured Property By Source Event
+
+Each attribution source (an automation, an ingestion source, or the UI) can hold its own values for a Structured Property. An entity shows one set of values, and the
+others are stored behind it. The Structured Property events above are emitted only when the values
+that show change. This event is emitted when the values of one source change, whether they show or
+not, once for each property and source:
+
+- `ADD`: the source had no values for the property and now has some.
+- `MODIFY`: the source's values or source details changed. Writing the same values again is not a change.
+- `REMOVE`: the source no longer has values for the property.
+
+The parameters describe that source only:
+
+- `propertyValues`: the source's values after the change, or, for `REMOVE`, the ones it had.
+- `removedPropertyValues`: on `MODIFY` only, the values the source had before the change and no longer
+  has.
+- `attributionSource`: the source, `urn:li:dataHubAction:__datahub_ui` for the UI. Left out for values
+  set without one.
+- `sourceDetails`: the source details stored with the values. If they differ between values, those of the
+  value written last.
+
+For example, a person sets "Retention" to "30 days", then an automation sets "90 days". The entity
+still shows "30 days", so only this event is emitted for the automation's write.
+
+#### Sample Event
+
+```json
+{
+  "entityUrn": "urn:li:dataset:abc",
+  "entityType": "dataset",
+  "category": "STRUCTURED_PROPERTY_BY_SOURCE",
+  "operation": "ADD",
+  "modifier": "urn:li:structuredProperty:retention",
+  "parameters": {
+    "propertyUrn": "urn:li:structuredProperty:retention",
+    "propertyValues": "[\"90 days\"]",
+    "sourceDetails": "{}",
+    "attributionSource": "urn:li:dataHubAction:my_action"
+  },
+  "version": 0,
+  "auditStamp": {
+    "actor": "urn:li:corpuser:jdoe",
+    "time": 1649953100653
+  }
+}
+```
+
 ### Modify Deprecation Event
 
 This event is emitted when the deprecation status of an entity has been modified on DataHub.
