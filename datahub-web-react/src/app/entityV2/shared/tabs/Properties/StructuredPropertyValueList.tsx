@@ -119,7 +119,6 @@ export default function StructuredPropertyValueList({
                         isRichText={isRichText}
                         filterText={filterText}
                         hydratedEntityMap={hydratedEntityMap}
-                        attribution={propertyRow.attribution}
                         dataTestId={dataTestId?.(value)}
                     />,
                 ),

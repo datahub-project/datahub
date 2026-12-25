@@ -3,6 +3,7 @@ import { DataTypeEntity, Entity, MetadataAttribution, StructuredPropertyEntity }
 export interface ValueColumnData {
     value: string | number | null;
     entity: Entity | null;
+    attribution?: MetadataAttribution | null;
 }
 
 export interface TypeData {
