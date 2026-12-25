@@ -61,6 +61,18 @@ public class MigrateAspectsTest {
   }
 
   @Test
+  public void testDisabledChainWithMutatorsProducesNoSteps() {
+    AspectMigrationMutatorChain chain =
+        new AspectMigrationMutatorChain(List.of(mutatorFor("testAspect", 1L, 2L)), false);
+
+    MigrateAspects upgrade =
+        new MigrateAspects(
+            OP_CONTEXT, mockEntityService, mockAspectDao, chain, UPGRADE_VERSION, true, 100, 0, 0);
+
+    assertTrue(upgrade.steps().isEmpty());
+  }
+
+  @Test
   public void testEnabledChainWithMutatorsProducesTwoSteps() {
     AspectMigrationMutator mutator = mutatorFor("testAspect", 1L, 2L);
     AspectMigrationMutatorChain chain = new AspectMigrationMutatorChain(List.of(mutator));
