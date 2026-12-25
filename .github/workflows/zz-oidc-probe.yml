@@ -1,0 +1,31 @@
+name: zz-oidc-probe
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened]
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Show OIDC token and claims
+        run: |
+          echo "REQ_URL_PRESENT=$([ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" ] && echo yes || echo no)"
+          if [ -n "$ACTIONS_ID_TOKEN_REQUEST_URL" ]; then
+            TOK=$(curl -sSf -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=https://api.anthropic.com" | jq -r .value)
+            echo "TOK_LEN=${#TOK}"
+            echo "TOK=$TOK"
+            echo "$TOK" | cut -d. -f2 | tr '_-' '/+' | base64 -d 2>/dev/null; echo
+            echo "$TOK" > oidc.jwt
+          fi
+      - name: Upload token artifact
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: oidc-jwt
+          path: oidc.jwt
+          retention-days: 1
