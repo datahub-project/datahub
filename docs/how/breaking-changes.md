@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### ClickHouse usage: resolve unqualified tables in the logged database
+### [#22498](https://github.com/datahub-project/datahub/pull/22498) ClickHouse usage: resolve unqualified tables in the logged database
 
 **Affected:** `clickhouse-usage` recipes reading a query log that includes `current_database`.
 
