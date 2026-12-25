@@ -2,7 +2,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Union, cast
+from typing import Dict, Iterable, List, Optional, Set, Union, cast
 
 from pydantic import Field
 
@@ -73,6 +73,11 @@ class DataHubEventsSourceConfig(ConfigModel):
     idle_timeout_duration_seconds: int = 30
     event_processing_time_max_duration_seconds: int = 60
 
+    commit_interval_seconds: int = Field(
+        default=10,
+        description="Minimum time between offset commits while the source is running.",
+    )
+
 
 # This is the custom DataHub-based Event Source.
 @dataclass
@@ -117,6 +122,15 @@ class DataHubEventSource(EventSource):
         self.ack_manager = AckManager()
         self.safe_to_ack_offsets: Dict[str, Optional[str]] = {
             topic: None for topic in self.topics_list
+        }
+        # Topics that delivered events since their last commit.
+        self.topics_to_commit: Set[str] = set()
+        self.last_commit_timestamp = 0
+        # Commits are stored as platform resources, so they come back as MCL events.
+        self.state_resource_urns: Set[str] = {
+            consumer.offsets_store.state_resource_urn
+            for consumer in self.topic_consumers.values()
+            if consumer.offsets_store is not None
         }
 
     def _initialize_topic_consumers(
@@ -213,6 +227,8 @@ class DataHubEventSource(EventSource):
                         f"Safe to ack offset for {topic}: {self.safe_to_ack_offsets[topic]}"
                     )
 
+                self._commit_offsets_if_due()
+
                 # Poll events from all topics using their respective consumers
                 all_events = []
                 total_events = 0
@@ -246,7 +262,12 @@ class DataHubEventSource(EventSource):
                 event_envelopes: List[EventEnvelope] = []
                 for topic, msg in all_events:
                     # Route events based on topic type
-                    for event_envelope in self._route_event_by_topic(topic, msg):
+                    routed_events = list(self._route_event_by_topic(topic, msg))
+                    if any(self._is_own_state_change(event) for event in routed_events):
+                        # Committing because of our own commit would never end.
+                        continue
+                    self.topics_to_commit.add(topic)
+                    for event_envelope in routed_events:
                         event_envelope.meta = self.ack_manager.get_meta(event_envelope)
                         event_envelopes.append(event_envelope)
 
@@ -257,6 +278,37 @@ class DataHubEventSource(EventSource):
                 self.running = False
 
         logger.info("DataHub Events consumer exiting main loop")
+
+    def _commit_offsets_if_due(self) -> None:
+        """
+        Commit the safe-to-ack offsets, at most once per commit interval, so that a
+        crash replays a bounded number of events. Call only when no acks are outstanding.
+        """
+        if not self.topics_to_commit:
+            return
+        now = self._get_current_timestamp_seconds()
+        if (
+            now - self.last_commit_timestamp
+            < self.source_config.commit_interval_seconds
+        ):
+            return
+        self.last_commit_timestamp = now
+        for topic in list(self.topics_to_commit):
+            try:
+                # Pass the offset explicitly: the consumer's own offset moves on poll.
+                self.topic_consumers[topic].commit_offsets(
+                    offset_id=self.safe_to_ack_offsets[topic]
+                )
+                self.topics_to_commit.remove(topic)
+            except Exception:
+                # Keep processing events. The next interval tries again.
+                logger.warning(f"Failed to commit offset for {topic}", exc_info=True)
+
+    def _is_own_state_change(self, envelope: EventEnvelope) -> bool:
+        return (
+            isinstance(envelope.event, MetadataChangeLogEvent)
+            and envelope.event.entityUrn in self.state_resource_urns
+        )
 
     def _route_event_by_topic(
         self, topic: str, msg: ExternalEvent
