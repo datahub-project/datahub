@@ -5,6 +5,7 @@ import com.linkedin.gms.factory.telemetry.ScheduledAnalyticsFactory;
 import com.linkedin.metadata.entity.EntityServiceImpl;
 import com.linkedin.metadata.kafka.MceConsumerApplication;
 import com.linkedin.restli.server.RestliHandlerServlet;
+import io.datahubproject.test.boot.AspectMigrationMutators;
 import io.datahubproject.test.boot.BootContract;
 import io.datahubproject.test.boot.HttpRoutes;
 import io.datahubproject.test.boot.MessagingContract;
@@ -73,10 +74,8 @@ public class MceConsumerBootTest {
             // The MCE consumer serves the rest.li ingest endpoints.
             .requires(RestliHandlerServlet.class)
             .check(HttpRoutes.mounted("/gms", "GET /gms/aspects?action=getCount"))
-            // Not asserted yet: AspectMigrationMutators.allRegistered(...). MceConsumerApplication
-            // does not component-scan com.linkedin.metadata.aspect.hooks.migrations, so its
-            // AspectMigrationMutatorChain is empty while GMS and system-update have all mutators.
-            // Add the check once the consumer is meant to migrate aspects on ingest.
+            // Patches it ingests upgrade old stored values through the migration mutators.
+            .check(AspectMigrationMutators.allRegistered())
             // GMS-only: telemetry scheduler, GraphQL, ingestion scheduler.
             .forbids(ScheduledAnalyticsFactory.class, DailyReport.class)
             .forbidsBeans("graphQLEngine", "rateLimitEngine", "ingestionScheduler");
