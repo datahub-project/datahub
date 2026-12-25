@@ -17,6 +17,7 @@ from datahub.ingestion.source.kafka.kafka_config import (
 )
 from datahub.ingestion.source.kafka.kafka_profiler import (
     KafkaProfiler,
+    _array_sample_key,
     clean_field_path,
     is_overflow_value,
 )
@@ -36,6 +37,7 @@ from datahub.metadata.schema_classes import (
     SchemaFieldDataTypeClass,
     SchemaMetadataClass,
     StringTypeClass,
+    UnionTypeClass,
 )
 from tests.unit.kafka.conftest import FakeConsumer, FakeMessage, SourceFactory
 
@@ -588,6 +590,141 @@ def test_primitive_and_nested_arrays_profile_their_schema_fields(
     } == {
         f"{prefix}.{counts_path}": ["1", "3"],
         f"{prefix}.{matrix_path}": ["10", "20", "30"],
+    }
+
+
+def test_nullable_json_array_profiles_its_schema_fields(
+    make_kafka_source: SourceFactory,
+) -> None:
+    schema = {
+        "title": "Order",
+        "type": "object",
+        "properties": {
+            "lines": {
+                "anyOf": [
+                    {"type": "array", "items": {"$ref": "#/$defs/Line"}},
+                    {"type": "null"},
+                ]
+            }
+        },
+        "$defs": {
+            "Line": {
+                "title": "Line",
+                "type": "object",
+                "properties": {"qty": {"type": "integer"}},
+            }
+        },
+    }
+    samples, metadata, config = _sample_profile_messages(
+        make_kafka_source,
+        Schema(schema_str=json.dumps(schema), schema_type="JSON"),
+        [
+            {"lines": [{"qty": 10}, {"qty": 20}]},
+            {"lines": [{"qty": 5}]},
+            {"lines": []},
+            {"lines": None},
+        ],
+    )
+    prefix = "[version=2.0].[type=Order].[type=union]"
+    lines_path = f"{prefix}.[type=array].lines"
+    assert isinstance(
+        next(f.type.type for f in metadata.fields if f.fieldPath == lines_path),
+        UnionTypeClass,
+    )
+    assert samples[0]["lines[0].item.qty"] == "10"
+    profile = KafkaProfiler.profile_topic(
+        metadata.schemaName, samples, metadata, config
+    )
+    assert profile is not None
+    assert {f.fieldPath: (f.min, f.max) for f in profile.fieldProfiles or []} == {
+        f"{prefix}.lines": (None, None),
+        f"{lines_path}.[type=Line].Line.[type=integer].qty": ("5.0", "20.0"),
+    }
+
+
+def test_avro_map_records_profile_their_schema_fields(
+    make_kafka_source: SourceFactory,
+) -> None:
+    schema = {
+        "name": "Order",
+        "type": "record",
+        "fields": [
+            {
+                "name": "by_id",
+                "type": {
+                    "type": "map",
+                    "values": {
+                        "name": "V",
+                        "type": "record",
+                        "fields": [{"name": "z", "type": "long"}],
+                    },
+                },
+            },
+        ],
+    }
+    samples, metadata, config = _sample_profile_messages(
+        make_kafka_source,
+        Schema(schema_str=json.dumps(schema), schema_type="AVRO"),
+        [
+            {"by_id": {"k0": {"z": 10}, "k1": {"z": 20}}},
+            {"by_id": {"k2": {"z": 5}}},
+            {"by_id": {}},
+        ],
+    )
+    assert samples[0]["by_id.k0.z"] == "10"
+    profile = KafkaProfiler.profile_topic(
+        metadata.schemaName, samples, metadata, config
+    )
+    assert profile is not None
+    assert {f.fieldPath: (f.min, f.max) for f in profile.fieldProfiles or []} == {
+        "[version=2.0].[type=Order].[type=map].[type=V].by_id.[type=long].z": (
+            "5.0",
+            "20.0",
+        ),
+    }
+
+
+@pytest.mark.parametrize(
+    ("path", "expected"),
+    [("", ""), ("[version=2.0].[key=True]", ""), ("col_a", "col_a")],
+)
+def test_array_sample_key_without_array(path: str, expected: str) -> None:
+    assert _array_sample_key(path, json_schema=False, array_paths=set()) == expected
+
+
+def test_missing_sample_path_keeps_ambiguous_or_unknown_leaf() -> None:
+    metadata = _registry_schema()
+    paths = [
+        f"[version=2.0].[type=Order].{parent}.[type=long].qty" for parent in ("a", "b")
+    ]
+    key_only = "[version=2.0].[key=True].[type=OrderKey].[type=long].key_only"
+    for path in [*paths, key_only]:
+        metadata.fields.append(
+            SchemaFieldClass(
+                fieldPath=path,
+                type=SchemaFieldDataTypeClass(type=NumberTypeClass()),
+                nativeDataType="long",
+            )
+        )
+    profile = KafkaProfiler(ProfilerConfig()).generate_dataset_profile(
+        [
+            {
+                "a.qty": 1,
+                "b.qty": 2,
+                "other.qty": 3,
+                "other.unlisted": 4,
+                "key.name": "x",
+                "other.key_only": 5,
+            }
+        ],
+        metadata,
+    )
+    assert _paths(profile) == {
+        *paths,
+        "other.qty",
+        "other.unlisted",
+        "key.name",
+        "other.key_only",
     }
 
 

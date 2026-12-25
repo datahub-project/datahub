@@ -15,17 +15,6 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Kafka: profiling separates fields with the same name at different paths ([#22095](https://github.com/datahub-project/datahub/pull/22095))
-
-**Affected:** Kafka topics with profiling enabled and fields such as `id` and `order.id`.
-
-**Now:** each field gets its own statistics in new dataset profiles. Previously, values
-from both paths could be combined into one field's statistics. Dataset URNs and schemas
-are unchanged.
-Array-element field profiles now use their schema paths instead of per-index sample paths.
-
-**What to do:** run Kafka ingestion with profiling enabled to refresh affected profiles.
-
 ### dbt: runs that can't read part of the project now fail ([#21994](https://github.com/datahub-project/datahub/pull/21994))
 
 - **Affected:** every dbt Core and dbt Cloud recipe. The new failures fire whether or not stateful ingestion is on.
@@ -397,6 +386,19 @@ an untitled tile `Tile <n>` after its 1-based position in the dashboard's tile l
 **Action:** none if you do not use `extract_report_field_usage`. If you turn on
 `name_untitled_tiles`, note that reordering a dashboard's tiles can rename its untitled tiles; the
 chart URNs do not change.
+
+### Kafka: profiling separates fields with the same name at different paths ([#22095](https://github.com/datahub-project/datahub/pull/22095))
+
+**Affected:** Kafka topics with profiling enabled and fields such as `id` and `order.id`.
+
+**Now:** each field gets its own statistics in new dataset profiles. Previously, values
+from both paths could be combined into one field's statistics. Dataset URNs and schemas
+are unchanged.
+Array-element field profiles now use their schema paths instead of per-index sample paths.
+When an exact path is unavailable, a unique field name still resolves to its schema
+path, including for fields inside nullable JSON Schema arrays and Avro maps of records.
+
+**What to do:** run Kafka ingestion with profiling enabled to refresh affected profiles.
 
 ### Qlik Sense on-prem: QVD paths with reload variables or wildcards become pattern datasets ([#22160](https://github.com/datahub-project/datahub/pull/22160))
 

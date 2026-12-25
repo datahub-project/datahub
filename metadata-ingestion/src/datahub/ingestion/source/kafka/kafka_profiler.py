@@ -84,6 +84,7 @@ NumericValue = Union[int, float]
 class FieldMappings:
     path_by_sample_key: Dict[str, str] = field(default_factory=dict)
     path_by_array_key: Dict[str, str] = field(default_factory=dict)
+    path_by_leaf: Dict[str, Optional[str]] = field(default_factory=dict)
     resolved_sample_paths: Dict[str, str] = field(default_factory=dict)
     schema_field_by_path: Dict[str, SchemaFieldClass] = field(default_factory=dict)
     values: Dict[str, List[FieldValue]] = field(
@@ -141,7 +142,7 @@ def _array_sample_key(
     tokens = field_path.removeprefix(f"{prefix}.").split(".")
     if not json_schema and tokens[0] == KEY_FIELD_PATH_MARKER:
         tokens = tokens[1:]
-    if not json_schema and tokens[0] == "[type=array]":
+    if not json_schema and tokens and tokens[0] == "[type=array]":
         # The decoder wraps a top-level list in {"item": decoded}.
         key_parts.append("item")
         while tokens and tokens[0] == "[type=array]":
@@ -323,6 +324,10 @@ class KafkaProfiler:
             elif sample_key == "key" or sample_key.startswith("key."):
                 continue
 
+            leaf = sample_key.rsplit(".", 1)[-1]
+            if field_mappings.path_by_leaf.setdefault(leaf, path) != path:
+                field_mappings.path_by_leaf[leaf] = None
+
             # Union branches sharing a sample path keep the first schema field.
             field_mappings.path_by_sample_key.setdefault(
                 f"{key_prefix}{sample_key}", path
@@ -368,11 +373,19 @@ class KafkaProfiler:
                 if field_path is None:
                     # flatten_json only inserts .item immediately after an index.
                     array_key = FLATTENED_ARRAY_INDEX.sub("[]", field_name)
-                    field_path = (
-                        field_mappings.path_by_array_key.get(array_key, field_name)
-                        if array_key != field_name
-                        else field_name
-                    )
+                    if array_key != field_name:
+                        field_path = field_mappings.path_by_array_key.get(array_key)
+                if (
+                    field_path is None
+                    and field_name != "key"
+                    and not field_name.startswith("key.")
+                ):
+                    leaf = field_name.rsplit(".", 1)[-1]
+                    leaf_path = field_mappings.path_by_leaf.get(leaf)
+                    if leaf_path is not None and KEY_FIELD_PATH_MARKER not in leaf_path:
+                        field_path = leaf_path
+                if field_path is None:
+                    field_path = field_name
                 field_mappings.resolved_sample_paths[field_name] = field_path
             values = field_mappings.values.setdefault(field_path, [])
             # Skip only values that would overflow numeric aggregation.
