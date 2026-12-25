@@ -22,6 +22,7 @@ from datahub.metadata.schema_classes import (
     OwnershipClass,
     SchemaMetadataClass,
     StructuredPropertiesClass,
+    StructuredPropertyValueAssignmentClass,
     SystemMetadataClass,
     UpstreamLineageClass,
     _Aspect,
@@ -377,20 +378,23 @@ class _AdditivePatchBuilder(
     HasStructuredPropertiesPatch,
     MetadataPatchProposal,
 ):
-    """Only the aspect mixins that set ``array_primary_keys`` on their patches.
+    """Only the aspect mixins whose patches GMS can apply on any entity type.
 
     GMS routes any patch carrying non-empty ``arrayPrimaryKeys`` through
     ``applyGenericPatch``, which unions by those keys without needing a registered
     per-aspect template — so this is safe on any entity type (schemaField, chart,
     dashboard, ...), unlike DatasetPatchBuilder which also carries dataset-only
     schema/lineage/customProperties surface. A fifth mixin is only valid here if it
-    likewise sets ``array_primary_keys``."""
+    likewise sets ``array_primary_keys``. ``structuredProperties`` may leave them empty:
+    GMS has a template for it on every entity type."""
 
     def build(self) -> List[MetadataChangeProposalClass]:
         # Enforce the mixin invariant at merge time, not GMS emit time. A mixin that
         # emitted a plain JSON patch (no arrayPrimaryKeys) would be silently dropped
         # by GMS on a non-dataset entity — surface it here as a hard failure instead.
         for aspect_name, patches in self.patches.items():
+            if aspect_name == StructuredPropertiesClass.ASPECT_NAME:
+                continue
             for patch in patches:
                 if not patch.array_primary_keys:
                     raise TypeError(
@@ -454,7 +458,25 @@ def _apply_union_patches(
             dst_urn,
             "structured property",
             aspect.properties,
-            patch_builder.set_structured_property_manual,
+            lambda prop: _add_structured_property(patch_builder, prop),
+        )
+
+
+def _add_structured_property(
+    patch_builder: HasStructuredPropertiesPatch,
+    prop: StructuredPropertyValueAssignmentClass,
+) -> None:
+    """Copy a property, keeping which source assigned each value, applied or not."""
+    if not prop.allAttributedValues:
+        patch_builder.set_structured_property_manual(prop)
+        return
+    for item in prop.allAttributedValues:
+        patch_builder.add_structured_property_manual(
+            StructuredPropertyValueAssignmentClass(
+                propertyUrn=prop.propertyUrn,
+                values=[item.value],
+                attribution=item.attribution,
+            )
         )
 
 

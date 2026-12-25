@@ -19,6 +19,7 @@ from datahub.configuration.common import (
 from datahub.emitter.emit_mode import EmitMode
 from datahub.ingestion.graph.client import _APPEND_MAX_ATTEMPTS, DataHubGraph
 from datahub.metadata.schema_classes import (
+    AttributedPropertyValueClass,
     AuditStampClass,
     DatasetProfileClass,
     MetadataAttributionClass,
@@ -328,6 +329,28 @@ class TestAddStructuredPropertyValues:
             {"string": "a"},
             {"string": "b"},
             {"string": "c"},
+        ]
+
+    def test_adds_only_the_missing_values_when_the_server_keeps_them_by_source(
+        self,
+    ) -> None:
+        entry = self._assignment(["a", "b"], source=self._PROPAGATION)
+        entry.allAttributedValues = [
+            AttributedPropertyValueClass(value=value, attribution=entry.attribution)
+            for value in entry.values
+        ]
+        graph = self._graph_with(StructuredPropertiesClass(properties=[entry]))
+
+        assert graph.add_structured_property_values(
+            self._ENTITY, self._PROP, ["b", "c"]
+        )
+
+        assert self._written(graph) == [
+            {
+                "op": "add",
+                "path": f"/properties/{self._PROP}/allAttributedValues//c",
+                "value": {"value": {"string": "c"}},
+            }
         ]
 
     def test_single_string_is_one_value_and_bare_name_is_accepted(self) -> None:
