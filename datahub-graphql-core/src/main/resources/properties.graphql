@@ -267,7 +267,30 @@ type StructuredPropertiesEntry {
   associatedUrn: String!
 
   """
-  Information about who, why, and how this metadata was applied
+  Information about who, why, and how this metadata was applied. Set only when a single source holds
+  all of the values, and then describes the newest of them.
+  """
+  attribution: MetadataAttribution
+    @deprecated(reason: "Use `allAttributedValues`, which has the attribution of each value")
+
+  """
+  Every value each source assigned, highest precedence first. Includes values that are stored but do
+  not currently apply, which are not in `values`.
+  """
+  allAttributedValues: [AttributedPropertyValue!]
+}
+
+"""
+A value one source assigned to a structured property on an entity
+"""
+type AttributedPropertyValue {
+  """
+  The value assigned
+  """
+  value: PropertyValue!
+
+  """
+  Who assigned the value, when and why. Not set when the writer did not name a source.
   """
   attribution: MetadataAttribution
 }
