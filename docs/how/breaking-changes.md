@@ -365,7 +365,7 @@ For example, "Retention" holds one value. A person sets it to "30 days" in the U
 - The Java builder has the matching `addPropertyValue`, `removePropertyValue` and `removePropertyValues`.
 - The `structuredProperties` aspect gets a new field, `allAttributedValues`, on each property: one item per value each source set, with who set it, when and why. `values` still holds the values that are shown, so search, lineage and the UI read it as before. The `attribution` field on a property is deprecated: it is set only when the shown values all come from one source.
 - An upsert of the `structuredProperties` aspect that changes `values` is credited to the `attribution` it sends, or to no source if it sends none. A script that reads a property, changes `values` and writes it back should clear `attribution`, or set its own. Otherwise the change is credited to whoever set the previous value.
-- Search on who set a structured property, and when (`structuredPropertyAttributionSources`, `structuredPropertyAttributionActors`, `structuredPropertyAttributionDates`), now reads each value in `allAttributedValues`, including values that are stored but not shown, instead of the deprecated `attribution`. A property stored before this release is found this way only after its next write.
+- Search on who set a structured property, and when (`structuredPropertyAttributionSources`, `structuredPropertyAttributionActors`, `structuredPropertyAttributionDates`), now reads each value in `allAttributedValues`, including values that are stored but not shown, instead of the deprecated `attribution`. A property stored before this release is found this way only once it is rewritten: by the system-update job (see **Action**) or by its next write.
 - An immutable property now also rejects a value from a second source once it is set.
 - SDKs released before this one keep working, and their `add_structured_property` still replaces. `attribution_source` on a set from one of them is ignored: the write counts as one without a source. Before, GMS did not record that source either, and rejected the patch if the property already had a value. Upgrade the SDK to keep the source.
 - A patch whose attribution has no actor or no time is rejected.
@@ -373,7 +373,13 @@ For example, "Retention" holds one value. A person sets it to "30 days" in the U
 
 **Rollback:** a release before this one does not know `allAttributedValues`. If it writes to an asset's structured properties, the values that are stored but not shown, and the record of who set each value, can be lost for that asset. The values that are shown are kept.
 
-**Action:** upgrade GMS before the SDK if you use `add_structured_property`, `add_structured_property_manual` or `remove_structured_property_values`, because they need GMS from this release. If you call `add_structured_property` to replace a value, change it to `set_structured_property`. Other calls work in either order; until GMS is upgraded, a set with `attribution_source` replaces the property's value, whoever set it. Existing values need no migration: a property set before this release counts as set by the source of its attribution, or without a source when it has none.
+**Action:** upgrade GMS before the SDK if you use `add_structured_property`, `add_structured_property_manual` or `remove_structured_property_values`, because they need GMS from this release. If you call `add_structured_property` to replace a value, change it to `set_structured_property`. Other calls work in either order; until GMS is upgraded, a set with `attribution_source` replaces the property's value, whoever set it. A property set before this release counts as set by the source of its attribution, or without a source when it has none. With `SYSTEM_UPDATE_MIGRATE_ASPECTS_ENABLED` and `ASPECT_MIGRATION_MUTATOR_ENABLED`, the system-update job adds `allAttributedValues` to every stored property and keeps its values, including those of a soft-deleted property. Otherwise a property gets it on its next write.
+
+### Patches clear leftover values of deleted structured properties ([#22287](https://github.com/datahub-project/datahub/pull/22287))
+
+When a structured property's definition is deleted for good, an asset can still store a value for it. Before, a patch that left an asset with only such values was rejected. Now those values are deleted and the patch goes through. A write that adds a value for a property that does not exist, with no valid value left, is still rejected.
+
+**Action:** none. To keep those values stored instead, set `STRUCTURED_PROPERTIES_DROP_MISSING_PROPERTY_VALUES_WITH_WARNING=false`.
 
 ### SDK: structured property patches replace the property's existing value ([#20253](https://github.com/datahub-project/datahub/pull/20253))
 
