@@ -43,6 +43,10 @@ class ServiceFeature(Enum):
     SEMANTIC_MODEL_ENTITIES = "semantic_model_entities"
     # Server's entity registry has the assertionNote aspect; older servers reject it.
     ASSERTION_NOTE_ASPECT = "assertion_note_aspect"
+    # Server stores an attribution for each structured property value (allAttributedValues).
+    STRUCTURED_PROPERTY_PER_VALUE_ATTRIBUTION = (
+        "structured_property_per_value_attribution"
+    )
     # Server version ships dataset aliases and their backfill; whether the backfill
     # finished is not checked.
     DATASET_ALIASES = "dataset_aliases"
@@ -303,6 +307,12 @@ class RestServiceConfig:
             ),
             ServiceFeature.PATCH_CAPABLE: lambda: (
                 self.raw_config.get("patchCapable", False) is True
+            ),
+            ServiceFeature.STRUCTURED_PROPERTY_PER_VALUE_ATTRIBUTION: lambda: (
+                self.raw_config.get(
+                    "structuredPropertyPerValueAttributionCapable", False
+                )
+                is True
             ),
             ServiceFeature.CLI_TELEMETRY: lambda: (
                 self.raw_config.get("telemetry") or {}
