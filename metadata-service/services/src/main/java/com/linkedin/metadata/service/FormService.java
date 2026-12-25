@@ -341,7 +341,7 @@ public class FormService extends BaseService {
     final MetadataChangeProposal structuredPropertiesProposal =
         new StructuredPropertiesPatchBuilder()
             .urn(entityUrn)
-            .setProperty(structuredPropertyUrn, values, lastModified)
+            .setPropertyFromUi(structuredPropertyUrn, values, lastModified)
             .build();
     try {
       this.entityClient.ingestProposal(

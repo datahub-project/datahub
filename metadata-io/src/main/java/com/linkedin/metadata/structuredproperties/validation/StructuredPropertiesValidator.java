@@ -10,8 +10,6 @@ import static com.linkedin.metadata.structuredproperties.validation.PropertyDefi
 import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
 
 import com.datahub.context.OperationFingerprint;
-import com.datahub.util.RecordUtils;
-import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableSet;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.DataPlatformInstance;
@@ -29,6 +27,7 @@ import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.PatchOperationUtils;
+import com.linkedin.metadata.aspect.patch.template.common.StructuredPropertiesTemplate;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
@@ -49,8 +48,6 @@ import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.structured.StructuredPropertyValueAssignment;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import com.linkedin.util.Pair;
-import io.datahubproject.metadata.context.ObjectMapperContext;
-import io.datahubproject.metadata.context.OperationContext;
 import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
@@ -81,6 +78,8 @@ import lombok.extern.slf4j.Slf4j;
 @Slf4j
 @Accessors(chain = true)
 public class StructuredPropertiesValidator extends AspectPayloadValidator {
+  private static final StructuredPropertiesTemplate TEMPLATE = new StructuredPropertiesTemplate();
+
   private static final Set<ChangeType> CHANGE_TYPES =
       ImmutableSet.of(
           ChangeType.CREATE, ChangeType.CREATE_ENTITY, ChangeType.UPSERT, ChangeType.UPDATE);
@@ -121,7 +120,6 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
       @Nonnull Collection<? extends BatchItem> mcpItems,
       @Nonnull RetrieverContext retrieverContext) {
     AspectRetriever aspectRetriever = retrieverContext.getAspectRetriever();
-    ObjectMapper objectMapper = resolveObjectMapper(operationContext);
 
     List<BatchItem> upsertItems =
         mcpItems.stream()
@@ -139,7 +137,7 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
             .filter(i -> ChangeType.PATCH.equals(i.getChangeType()))
             .filter(i -> i instanceof MCPItem)
             .map(i -> (MCPItem) i)
-            .map(patchItem -> materializePatchAddUpsert(patchItem, aspectRetriever, objectMapper))
+            .map(patchItem -> materializePatchAddUpsert(patchItem, aspectRetriever))
             .flatMap(Optional::stream)
             .collect(Collectors.toList());
 
@@ -179,11 +177,8 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
    * from PATCH {@code add} ops, for request-time value validation.
    */
   private static Optional<BatchItem> materializePatchAddUpsert(
-      @Nonnull MCPItem patchItem,
-      @Nonnull AspectRetriever aspectRetriever,
-      @Nonnull ObjectMapper objectMapper) {
-    List<StructuredPropertyValueAssignment> adds =
-        extractPatchAddAssignments(patchItem, objectMapper);
+      @Nonnull MCPItem patchItem, @Nonnull AspectRetriever aspectRetriever) {
+    List<StructuredPropertyValueAssignment> adds = extractPatchAddAssignments(patchItem);
     if (adds.isEmpty()) {
       return Optional.empty();
     }
@@ -204,57 +199,34 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
             .build(aspectRetriever));
   }
 
+  /** The entries a PATCH adds, one per property. */
   @Nonnull
   public static List<StructuredPropertyValueAssignment> extractPatchAddAssignments(
-      @Nonnull MCPItem patchItem, @Nonnull ObjectMapper objectMapper) {
+      @Nonnull MCPItem patchItem) {
     GenericJsonPatch genericJsonPatch = PatchOperationUtils.resolveGenericJsonPatch(patchItem);
     if (genericJsonPatch == null || genericJsonPatch.getPatch() == null) {
       return List.of();
     }
-    List<StructuredPropertyValueAssignment> assignments = new ArrayList<>();
+    StructuredProperties added = TEMPLATE.getDefault();
     for (GenericJsonPatch.PatchOp op : genericJsonPatch.getPatch()) {
-      if (op.getOp() == null || !"add".equalsIgnoreCase(op.getOp()) || op.getValue() == null) {
+      if (!"add".equalsIgnoreCase(op.getOp())
+          || op.getValue() == null
+          || op.getPath() == null
+          || !op.getPath().startsWith("/properties/")) {
         continue;
       }
-      if (op.getPath() == null || !op.getPath().startsWith("/properties")) {
-        continue;
-      }
-      StructuredPropertyValueAssignment assignment =
-          parseAssignmentFromPatchValue(op.getValue(), objectMapper);
-      if (assignment != null) {
-        assignments.add(assignment);
-      } else {
+      try {
+        added =
+            TEMPLATE.applyPatch(
+                added, GenericJsonPatch.builder().patch(List.of(op)).build().getJsonPatch());
+      } catch (Exception e) {
         log.warn(
             "Skipping unparseable structured property PATCH add on {} path={}",
             patchItem.getUrn(),
             op.getPath());
       }
     }
-    return assignments;
-  }
-
-  @Nonnull
-  private static ObjectMapper resolveObjectMapper(@Nonnull OperationFingerprint fingerprint) {
-    if (fingerprint instanceof OperationContext) {
-      return ((OperationContext) fingerprint).getObjectMapper();
-    }
-    return ObjectMapperContext.DEFAULT.getObjectMapper();
-  }
-
-  @Nullable
-  private static StructuredPropertyValueAssignment parseAssignmentFromPatchValue(
-      @Nonnull Object value, @Nonnull ObjectMapper objectMapper) {
-    try {
-      String json = objectMapper.writeValueAsString(value);
-      return RecordUtils.toRecordTemplate(StructuredPropertyValueAssignment.class, json);
-    } catch (Exception e) {
-      // Skip here: value checks are best-effort on the canonical full-assignment add shape.
-      // Non-canonical values are still rejected by applyPatch / schema when the patch is merged.
-      if (log.isDebugEnabled()) {
-        log.debug("Failed to parse structured property patch ADD value: {}", e.toString());
-      }
-      return null;
-    }
+    return added.getProperties();
   }
 
   public static Stream<AspectValidationException> validateProposedUpserts(
