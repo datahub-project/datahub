@@ -1,0 +1,20 @@
+namespace com.linkedin.structured
+
+import com.linkedin.common.MetadataAttribution
+
+/**
+ * One value an attribution source assigned to a structured property on an entity, applied or not.
+ */
+record AttributedPropertyValue {
+  /**
+   * The value assigned.
+   */
+  value: PrimitivePropertyValue
+
+  /**
+   * Who assigned the value, when and why. No attribution, or an attribution without a source, means
+   * the writer did not name a source. Values set in the UI have the source
+   * urn:li:dataHubAction:__datahub_ui.
+   */
+  attribution: optional MetadataAttribution
+}
