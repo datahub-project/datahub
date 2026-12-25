@@ -8,7 +8,7 @@ import { GenericEntityProperties } from '@app/entityV2/shared/types';
 import { getStructuredPropertyValue } from '@app/entityV2/shared/utils';
 import { dedupeByUrn } from '@src/utils/dedupeByUrn';
 
-import { Maybe, PropertyValue, SchemaFieldEntity, StructuredPropertiesEntry } from '@types';
+import { Maybe, MetadataAttribution, PropertyValue, SchemaFieldEntity, StructuredPropertiesEntry } from '@types';
 
 const typeNameToType = {
     StringValue: { type: 'string', nativeDataType: 'text' },
@@ -20,15 +20,22 @@ function structuredPropertyIsPropagated(structuredPropertiesEntry: StructuredPro
 }
 
 function mapStructuredPropertyValues(structuredPropertiesEntry: StructuredPropertiesEntry) {
+    const attributions = new Map<string | number | null, Maybe<MetadataAttribution> | undefined>();
+    structuredPropertiesEntry.allAttributedValues?.forEach((item) => {
+        const value = getStructuredPropertyValue(item.value);
+        // Sorted by precedence, so the first source of a value is the one to show.
+        if (!attributions.has(value)) attributions.set(value, item.attribution);
+    });
     return structuredPropertiesEntry.values
         .filter((value) => !!value)
-        .map((value) => ({
-            value: getStructuredPropertyValue(value as PropertyValue),
-            entity:
-                structuredPropertiesEntry.valueEntities?.find(
-                    (entity) => entity?.urn === getStructuredPropertyValue(value as PropertyValue),
-                ) || null,
-        }));
+        .map((propertyValue) => {
+            const value = getStructuredPropertyValue(propertyValue as PropertyValue);
+            return {
+                value,
+                entity: structuredPropertiesEntry.valueEntities?.find((entity) => entity?.urn === value) || null,
+                attribution: attributions.get(value) ?? structuredPropertiesEntry.attribution,
+            };
+        });
 }
 
 export function mapStructuredPropertyToPropertyRow(structuredPropertiesEntry: StructuredPropertiesEntry) {

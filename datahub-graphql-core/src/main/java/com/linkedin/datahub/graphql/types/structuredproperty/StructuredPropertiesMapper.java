@@ -2,6 +2,7 @@ package com.linkedin.datahub.graphql.types.structuredproperty;
 
 import com.linkedin.common.urn.Urn;
 import com.linkedin.datahub.graphql.QueryContext;
+import com.linkedin.datahub.graphql.generated.AttributedPropertyValue;
 import com.linkedin.datahub.graphql.generated.Entity;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.NumberValue;
@@ -12,6 +13,8 @@ import com.linkedin.datahub.graphql.generated.StructuredPropertyEntity;
 import com.linkedin.datahub.graphql.types.common.mappers.MetadataAttributionMapper;
 import com.linkedin.datahub.graphql.types.common.mappers.UrnToEntityMapper;
 import com.linkedin.metadata.entity.validation.ValidationApiUtils;
+import com.linkedin.metadata.models.StructuredPropertyUtils;
+import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.StructuredProperties;
 import com.linkedin.structured.StructuredPropertyValueAssignment;
 import java.util.ArrayList;
@@ -76,7 +79,24 @@ public class StructuredPropertiesMapper {
       entry.setAttribution(
           MetadataAttributionMapper.map(context, valueAssignment.getAttribution()));
     }
+    entry.setAllAttributedValues(
+        StructuredPropertyUtils.getAllAttributedValues(valueAssignment).stream()
+            .map(item -> mapAttributedValue(context, item))
+            .collect(Collectors.toList()));
     return entry;
+  }
+
+  private static AttributedPropertyValue mapAttributedValue(
+      @Nullable QueryContext context,
+      @Nonnull com.linkedin.structured.AttributedPropertyValue item) {
+    final PrimitivePropertyValue value = item.getValue();
+    final AttributedPropertyValue result = new AttributedPropertyValue();
+    result.setValue(
+        value.isString() ? new StringValue(value.getString()) : new NumberValue(value.getDouble()));
+    if (item.hasAttribution()) {
+      result.setAttribution(MetadataAttributionMapper.map(context, item.getAttribution()));
+    }
+    return result;
   }
 
   private StructuredPropertyEntity createStructuredPropertyEntity(

@@ -49,6 +49,29 @@ describe('getStructuredPropertyRows deduplication', () => {
     });
 });
 
+describe('getStructuredPropertyRows attribution', () => {
+    const stringValue = (value: string) => ({ __typename: 'StringValue', stringValue: value });
+
+    it('gives each value its own attribution, from the source that takes precedence', () => {
+        const direct = { time: 1, sourceDetail: [] };
+        const [row] = getStructuredPropertyRows(
+            entityWith([
+                {
+                    ...structuredProperty('urn:li:structuredProperty:p'),
+                    values: [stringValue('b'), stringValue('c'), stringValue('d')],
+                    allAttributedValues: [
+                        { value: stringValue('b'), attribution: direct },
+                        { value: stringValue('d'), attribution: null },
+                        { value: stringValue('b'), ...PROPAGATED },
+                        { value: stringValue('c'), ...PROPAGATED },
+                    ],
+                },
+            ]),
+        );
+        expect(row.values?.map((value) => value.attribution)).toEqual([direct, PROPAGATED.attribution, undefined]);
+    });
+});
+
 const mockUseEntityData = vi.hoisted(() => vi.fn());
 const mockUseGetEntityWithSchema = vi.hoisted(() => vi.fn());
 
