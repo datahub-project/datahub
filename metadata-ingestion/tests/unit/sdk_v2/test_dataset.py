@@ -468,6 +468,20 @@ def test_structured_properties() -> None:
     )
 
 
+def test_set_structured_property_drops_previous_writers_attribution() -> None:
+    d = Dataset(platform="bigquery", name="proj.dataset.table")
+    d.set_structured_property("urn:li:structuredProperty:sp1", ["value1"])
+    assert d.structured_properties
+    d.structured_properties[0].attribution = models.MetadataAttributionClass(
+        source="urn:li:dataHubAction:other", actor="urn:li:corpuser:other", time=1
+    )
+
+    d.set_structured_property("urn:li:structuredProperty:sp1", ["value2"])
+
+    assert d.structured_properties[0].values == ["value2"]
+    assert d.structured_properties[0].attribution is None
+
+
 def test_view_definition_auto_parses_lineage() -> None:
     """
     When view_definition is set, lineage should be auto-parsed by default.
