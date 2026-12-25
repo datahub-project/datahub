@@ -84,7 +84,7 @@ def mock_execution_context() -> Mock:
     ctx.exec_id = str(uuid.uuid4())
     ctx.request = Mock(spec=ExecutionRequest)
     ctx.request.progress_callback = None
-    ctx.request.subprocess_started_callback = None
+    ctx.subprocess_pid = None
 
     report = Mock(spec=ExecutionReport)
     report.report_info = Mock()
@@ -496,7 +496,7 @@ class TestSubProcessIngestionTaskExecution:
             ingestion_task._monitor_subprocess.assert_called_once()  # type: ignore[attr-defined]
             ingestion_task._handle_subprocess_completion.assert_called_once()  # type: ignore[attr-defined]
 
-    async def test_execute_publishes_artifact_dir_on_context(
+    async def test_execute_publishes_artifact_dir_and_pid_on_context(
         self,
         ingestion_task: SubProcessIngestionTask,
         sample_args: dict[str, str],
@@ -504,8 +504,10 @@ class TestSubProcessIngestionTaskExecution:
     ) -> None:
         # The artifact directory deliberately outlives the run, so callers locate
         # this run's logs and artifacts through the context once execute() returns.
+        # The pid lets a caller watch the subprocess while the run is in progress.
         mock_process = AsyncMock()
         mock_process.returncode = 0
+        mock_process.pid = 4242
 
         with (
             patch.multiple(
@@ -533,6 +535,7 @@ class TestSubProcessIngestionTaskExecution:
         mock_execution_context.set_artifact_dir.assert_called_once_with(
             "/tmp/logs/some-exec-id"
         )
+        assert mock_execution_context.subprocess_pid == 4242
 
     async def test_artifact_dir_is_not_published_when_the_subprocess_never_starts(
         self,
@@ -547,10 +550,8 @@ class TestSubProcessIngestionTaskExecution:
         the artifact directory were published anyway, a consumer that uploads artifacts
         would ship a zero-byte log for every venv or dependency-resolution failure, and
         those are common. The useful error text is in the result report instead.
-        There is no pid to report either.
+        There is no pid to publish either.
         """
-        callback = Mock()
-        mock_execution_context.request.subprocess_started_callback = callback
         with (
             patch.multiple(
                 ingestion_task,
@@ -576,7 +577,7 @@ class TestSubProcessIngestionTaskExecution:
             await ingestion_task.execute(sample_args, mock_execution_context)
 
         mock_execution_context.set_artifact_dir.assert_not_called()
-        callback.assert_not_called()
+        assert mock_execution_context.subprocess_pid is None
 
     async def test_execute_handles_task_error_from_recipe_resolution(
         self,
@@ -1636,84 +1637,6 @@ class TestMonitorSubprocessCancellation:
         # would abandon the datahub grandchild it spawned.
         assert killpg.call_args_list == [call(4321, signal.SIGTERM)]
         proc.terminate.assert_not_called()
-
-    async def test_the_pid_is_reported_before_monitoring_and_a_failing_callback_is_ignored(
-        self,
-        ingestion_task: SubProcessIngestionTask,
-        mock_execution_context: Mock,
-        tmp_path: Path,
-        killpg: Mock,
-    ) -> None:
-        proc = self._process(wait_hangs=False)
-        calls = []
-
-        def callback(pid: int) -> None:
-            calls.append((pid, proc.stdout.readuntil.called, proc.wait.called))
-            raise RuntimeError("boom")
-
-        mock_execution_context.request.subprocess_started_callback = callback
-        log_file = (tmp_path / "ingestion-logs.log").open("w")
-
-        try:
-            monitor = asyncio.ensure_future(
-                ingestion_task._monitor_subprocess(
-                    proc,
-                    "exec-pid",
-                    mock_execution_context,
-                    LogHolder(max_log_lines=10),
-                    log_file,
-                )
-            )
-            # Let the monitoring tasks run: the callback's error must not stop them.
-            for _ in range(3):
-                await asyncio.sleep(0)
-            assert proc.stdout.readuntil.called
-            monitor.cancel()
-
-            with pytest.raises(asyncio.CancelledError):
-                await monitor
-        finally:
-            log_file.close()
-
-        # Called once, with the pid, before any monitoring task had run.
-        assert calls == [(4321, False, False)]
-
-    async def test_a_callback_raising_cancelled_error_still_stops_the_subprocess(
-        self,
-        ingestion_task: SubProcessIngestionTask,
-        mock_execution_context: Mock,
-        tmp_path: Path,
-        killpg: Mock,
-    ) -> None:
-        """CancelledError is not an Exception, so it gets past the callback's own
-        guard. The monitor must still stop the subprocess and close the log, as for
-        any other cancellation; execute() then cleans up (see
-        test_execute_cancellation_propagates_cancelled_error)."""
-        proc = self._process(wait_hangs=False)
-        mock_execution_context.request.subprocess_started_callback = Mock(
-            side_effect=asyncio.CancelledError()
-        )
-        log_file = (tmp_path / "ingestion-logs.log").open("w")
-
-        try:
-            with pytest.raises(asyncio.CancelledError):
-                # The timeout turns a monitor that never stops into a failure,
-                # not a hung test.
-                await asyncio.wait_for(
-                    ingestion_task._monitor_subprocess(
-                        proc,
-                        "exec-cancelled-callback",
-                        mock_execution_context,
-                        LogHolder(max_log_lines=10),
-                        log_file,
-                    ),
-                    timeout=5,
-                )
-            assert log_file.closed
-        finally:
-            log_file.close()
-
-        assert killpg.call_args_list == [call(4321, signal.SIGTERM)]
 
     async def test_a_monitoring_failure_is_wrapped_not_swallowed(
         self,

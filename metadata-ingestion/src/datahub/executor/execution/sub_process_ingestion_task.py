@@ -448,6 +448,7 @@ class SubProcessIngestionTask(Task):
         # dependency-resolution failure. Those failures are common, and the useful error
         # text is in the result report, not here.
         ctx.set_artifact_dir(artifact_output_dir)
+        ctx.subprocess_pid = ingest_process.pid
 
         memory_info = IngestionMemoryInfo()
         cancelled = False
@@ -600,16 +601,6 @@ class SubProcessIngestionTask(Task):
             read_output_task, report_progress_task, process_waiter_task
         )
         try:
-            # Called before the first await, so the caller has the pid before any
-            # monitoring task runs, and inside this try, so a callback that raises
-            # CancelledError still stops the subprocess below.
-            callback = ctx.request.subprocess_started_callback
-            if callback is not None:
-                # Monitoring only: a failing callback must not fail the run.
-                try:
-                    callback(ingest_process.pid)
-                except Exception:
-                    logger.exception("subprocess_started_callback failed")
             await group
         except (Exception, asyncio.exceptions.CancelledError) as e:
             # This could just be a normal cancellation or it could be that
