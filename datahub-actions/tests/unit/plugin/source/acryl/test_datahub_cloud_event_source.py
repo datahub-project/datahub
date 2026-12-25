@@ -398,6 +398,7 @@ def _run_and_ack(source: DataHubEventSource, clock: Iterable[int]) -> List[str]:
     with patch.object(source, "_get_current_timestamp_seconds", side_effect=clock):
         for envelope in source.events():
             assert isinstance(envelope.event, MetadataChangeLogEvent)
+            assert envelope.event.entityUrn is not None
             urns.append(envelope.event.entityUrn)
             source.ack(envelope)
     return urns
