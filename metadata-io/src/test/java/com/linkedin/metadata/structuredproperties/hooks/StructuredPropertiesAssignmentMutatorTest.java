@@ -6,12 +6,15 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertThrows;
+import static org.testng.Assert.assertTrue;
 
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.Status;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.RetrieverContext;
+import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.models.registry.EntityRegistry;
@@ -243,5 +246,86 @@ public class StructuredPropertiesAssignmentMutatorTest {
             testHook
                 .writeMutation(OperationFingerprint.EMPTY, List.of(changeMcp), mockRetrieverContext)
                 .toList());
+  }
+
+  @Test
+  public void testWriteMutationClearsStoredMissingDefinitions() {
+    ChangeMCP item = changeMCP(properties(entry(MISSING)), properties(entry(MISSING)));
+
+    Pair<ChangeMCP, Boolean> result =
+        dropMissingHook()
+            .writeMutation(OperationFingerprint.EMPTY, List.of(item), emptyRetrieverContext())
+            .findFirst()
+            .orElseThrow();
+
+    assertTrue(result.getSecond());
+    assertTrue(item.getAspect(StructuredProperties.class).getProperties().isEmpty());
+  }
+
+  @Test
+  public void testWriteMutationRejectsAddingMissingDefinitionToStoredOnes() {
+    Urn neverExisted = UrnUtils.getUrn("urn:li:structuredProperty:neverExisted");
+    ChangeMCP item =
+        changeMCP(properties(entry(MISSING)), properties(entry(MISSING), entry(neverExisted)));
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            dropMissingHook()
+                .writeMutation(OperationFingerprint.EMPTY, List.of(item), emptyRetrieverContext())
+                .toList());
+  }
+
+  private static final Urn MISSING = UrnUtils.getUrn("urn:li:structuredProperty:missing");
+
+  private static RetrieverContext emptyRetrieverContext() {
+    RetrieverContext retrieverContext = mock(RetrieverContext.class);
+    when(retrieverContext.getAspectRetriever()).thenReturn(new MockAspectRetriever(Map.of()));
+    return retrieverContext;
+  }
+
+  private static StructuredPropertiesAssignmentMutator dropMissingHook() {
+    return new StructuredPropertiesAssignmentMutator()
+        .setDropMissingPropertyValuesWithWarning(true)
+        .setConfig(
+            AspectPluginConfig.builder()
+                .enabled(true)
+                .className(StructuredPropertiesAssignmentMutator.class.getName())
+                .supportedOperations(List.of("UPSERT"))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(DATASET_ENTITY_NAME)
+                            .aspectName(Constants.STRUCTURED_PROPERTIES_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  private static ChangeMCP changeMCP(StructuredProperties stored, StructuredProperties proposed) {
+    SystemAspect previous = mock(SystemAspect.class);
+    when(previous.getRecordTemplate()).thenReturn(stored);
+    return TestMCP.builder()
+        .changeType(UPSERT)
+        .urn(UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,test,PROD)"))
+        .entitySpec(TEST_REGISTRY.getEntitySpec(DATASET_ENTITY_NAME))
+        .aspectSpec(
+            TEST_REGISTRY
+                .getEntitySpec(DATASET_ENTITY_NAME)
+                .getAspectSpec(Constants.STRUCTURED_PROPERTIES_ASPECT_NAME))
+        .recordTemplate(proposed)
+        .previousSystemAspect(previous)
+        .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+        .build();
+  }
+
+  private static StructuredProperties properties(StructuredPropertyValueAssignment... entries) {
+    return new StructuredProperties()
+        .setProperties(new StructuredPropertyValueAssignmentArray(List.of(entries)));
+  }
+
+  private static StructuredPropertyValueAssignment entry(Urn propertyUrn) {
+    return new StructuredPropertyValueAssignment()
+        .setPropertyUrn(propertyUrn)
+        .setValues(new PrimitivePropertyValueArray(PrimitivePropertyValue.create(1.0)));
   }
 }

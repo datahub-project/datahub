@@ -175,15 +175,15 @@ public class SpringStandardPluginConfiguration {
    * AspectMigrationMutator} beans (there may be none at first). The chain self-disables once all
    * aspect migrations are complete.
    *
-   * <p>Requires the {@code featureFlags.aspectMigrationMutatorEnabled} flag; the chain is disabled
-   * otherwise.
+   * <p>The {@code featureFlags.aspectMigrationMutatorEnabled} flag turns on migration on read and
+   * write. Patches upgrade the stored value they apply to whether or not it is on.
    */
   @Bean
   public AspectMigrationMutatorChain aspectMigrationMutatorChain(
       List<AspectMigrationMutator> migrationMutators) {
-    List<AspectMigrationMutator> mutators =
-        aspectMigrationMutatorEnabled ? new ArrayList<>(migrationMutators) : new ArrayList<>();
-    AspectMigrationMutatorChain chain = new AspectMigrationMutatorChain(mutators);
+    List<AspectMigrationMutator> mutators = new ArrayList<>(migrationMutators);
+    AspectMigrationMutatorChain chain =
+        new AspectMigrationMutatorChain(mutators, aspectMigrationMutatorEnabled);
     chain.setConfig(
         AspectPluginConfig.builder()
             .className(AspectMigrationMutatorChain.class.getName())
