@@ -192,9 +192,11 @@ def test_usage_resolves_tables_in_each_query_database(monkeypatch):
 
 
 def test_usage_view_without_database_context(monkeypatch):
+    query = "SELECT amount FROM orders"
     rows = [
-        _FakeRow({"query": "SELECT amount FROM orders", **fields})
-        for fields in [{}, {"current_database": ""}, {"current_database": None}]
+        _FakeRow({"query": query}),
+        _FakeRow({"query": query, "current_database": ""}),
+        _FakeRow({"query": query, "current_database": None}),
     ]
     source = _make_source(rows, monkeypatch)
     try:
