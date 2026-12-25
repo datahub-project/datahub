@@ -12,6 +12,7 @@ import com.linkedin.metadata.entity.EntityService;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import lombok.extern.slf4j.Slf4j;
@@ -70,6 +71,13 @@ public class MigrateAspects implements NonBlockingSystemUpgrade {
                             .max()
                             .orElse(DEFAULT_SCHEMA_VERSION)));
 
+    Set<String> emptyPatchAspects =
+        chainByAspect.entrySet().stream()
+            .filter(
+                e -> e.getValue().stream().anyMatch(AspectMigrationMutator::migratesWithEmptyPatch))
+            .map(Map.Entry::getKey)
+            .collect(Collectors.toSet());
+
     _steps =
         ImmutableList.of(
             new MigrateAspectsStep(
@@ -77,6 +85,7 @@ public class MigrateAspects implements NonBlockingSystemUpgrade {
                 entityService,
                 aspectDao,
                 aspectTargetVersions,
+                emptyPatchAspects,
                 upgradeVersion,
                 batchSize,
                 batchDelayMs,

@@ -346,6 +346,12 @@ A new category, `STRUCTURED_PROPERTY_BY_SOURCE`, fires once for each source whos
 
 **Action:** a consumer that handles every category now receives both for one write. Ignore the new category unless you need to know which source changed. See [Entity Change Event](../actions/events/entity-change-event.md).
 
+### Patches clear leftover values of deleted structured properties ([#22287](https://github.com/datahub-project/datahub/pull/22287))
+
+When a structured property's definition is deleted for good, an asset can still store a value for it. Before, a patch that left an asset with only such values was rejected. Now those values are deleted and the patch goes through. A write that adds a value for a property that does not exist, with no valid value left, is still rejected.
+
+**Action:** none. To keep those values stored instead, set `STRUCTURED_PROPERTIES_DROP_MISSING_PROPERTY_VALUES_WITH_WARNING=false`.
+
 ### SDK: structured property patches replace the property's existing value ([#20253](https://github.com/datahub-project/datahub/pull/20253))
 
 **Affected code:** Python `set_structured_property`, `add_structured_property`, `set_structured_property_manual` and `add_structured_property_manual` on patch builders, the Java `StructuredPropertiesPatchBuilder` setters, and form answers in the UI, which GMS writes with the Java builder.

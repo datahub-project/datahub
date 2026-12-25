@@ -32,6 +32,7 @@ import java.sql.Timestamp;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -407,6 +408,7 @@ public class MigrateAspectsStepTest {
             mockEntityService,
             mockAspectDao,
             Map.of("corpUserKey", 2L),
+            Set.of(),
             UPGRADE_VERSION,
             100,
             1, // 1 ms delay — exercises the sleep path without slowing the test
@@ -446,6 +448,7 @@ public class MigrateAspectsStepTest {
         mockEntityService,
         mockAspectDao,
         aspectTargetVersions,
+        Set.of(),
         UPGRADE_VERSION,
         100,
         0,
