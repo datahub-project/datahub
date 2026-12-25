@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### ClickHouse usage: resolve unqualified tables in the logged database
+
+**Affected:** `clickhouse-usage` recipes reading a query log that includes `current_database`.
+
+A query such as `SELECT amount FROM orders` executed in `sales` now contributes to
+`sales.orders` instead of `orders`. Explicitly qualified table names keep their database.
+Existing usage on unqualified dataset URNs is not moved. Check dashboards and filters
+that reference those URNs. If you use a custom view, expose `current_database` to enable
+database resolution. Views without the column keep the previous behavior.
+
 ### Search V3: split column names (`qualifiedName_1` / `name_1`) and opt-in column search ([#22469](https://github.com/datahub-project/datahub/pull/22469))
 
 **Affected:** deployments running Search V3 that filter, facet, or search on `fieldPaths`, or have wide schemas. Search V2/V2.5 mappings, documents, queries, and graph edges are unchanged.
