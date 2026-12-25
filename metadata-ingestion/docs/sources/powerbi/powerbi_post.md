@@ -2,6 +2,20 @@
 
 Use the **Important Capabilities** table above as the source of truth for supported features and whether additional configuration is required.
 
+#### Sensitivity labels
+
+Power BI stores a sensitivity label on datasets, reports, and dashboards. The workspace scan returns the label id (`sensitivityLabel.labelId`). When `extract_sensitivity_label.enabled` is true, ingestion resolves that id through Microsoft Graph and stores the label name and description.
+
+`output: tag` (the default) creates a DataHub tag named after the label. `output: glossary_term` creates a glossary term whose id is the label GUID, whose display name is the label name, and whose description is the label description.
+
+A dataset's label is applied to each of its tables, and to the dataset container when `extract_datasets_to_containers` is enabled. Reports and dashboards use their own labels. The app registration needs the Microsoft Graph application permission `SensitivityLabels.Read.All`, in addition to the Power BI API permission.
+
+Endorsements and a sensitivity tag are written as one set of tags, so enabling both does not drop either.
+
+Sensitivity labels need the Admin Scanner API, so `extract_sensitivity_label.enabled` cannot be combined with `metadata_api_mode: workspace_apis`; the config is rejected. Like `extract_endorsements_to_tags`, the labels are written as the entity's whole set of tags or glossary terms, which replaces tags or terms added in the DataHub UI on those entities.
+
+A label that cannot be resolved, for example because the Graph permission is missing, is skipped and reported as a warning in the ingestion report; `sensitivity_labels_resolved` and `sensitivity_labels_failed` count the distinct label ids looked up.
+
 #### User and Ownership Handling
 
 PowerBI Source supports two modes for handling user ownership:
@@ -99,6 +113,7 @@ These options are off by default. Unless noted, they need `metadata_api_mode: wo
 | `extract_report_field_usage`      | On each report page chart, `inputFields` for the columns and measures its visuals and filters read, plus `visualCount` and `visualTypes`. Charts and tiles list only the tables they read as inputs.                  |
 | `extract_report_filters`          | Report- and page-level filters as `filters` / `filterCount` properties (a truncated summary). Requires `extract_report_field_usage`.                                                                                  |
 | `extract_report_visuals`          | Each visual on a report page as its own chart (subtype `PowerBI Visual`) with its own `inputFields`. Requires `extract_report_field_usage`.                                                                           |
+| `emit_visual_page_report_lineage` | Visuals as inputs of their page, giving table → visual → page → report. Requires `extract_report_visuals`.                                                                                                            |
 | `extract_dax_reference_lineage`   | Lineage from DAX references: into calculated columns, and between measures. Requires `extract_column_level_lineage`.                                                                                                  |
 | `extract_model_properties`        | Column and measure properties (key, nullable, hidden, format, display folder) and table properties (storage mode, partitions, incremental refresh, RLS roles, dataset parameters). Requires `extract_dataset_schema`. |
 | `extract_composite_model_lineage` | Lineage from a composite model's remote tables to the source semantic model's tables, when that model is ingested in the same run. Requires `extract_lineage`.                                                        |
@@ -115,6 +130,7 @@ Without any of these options, `workspace_apis` mode (or enrichment) still follow
 Things to know before enabling them:
 
 - **`extract_report_visuals` adds one chart per visual**, keyed by the visual's name in the report definition. With `patch_metadata: true` a removed visual stays listed on its report; run once with `patch_metadata: false` to rewrite the list.
+- **`emit_visual_page_report_lineage` takes visuals off the report's chart list**, because they reach the report through their page. A page keeps a direct edge only to tables none of its visuals read, or whose column only a filter reads. Column lineage follows the same path: a page column comes from each visual that reads it, or from the table when only a filter does. With `patch_metadata: true` each run removes the report's current visuals from its chart list; a visual since deleted from the report stays listed until a run with `patch_metadata: false`. Set `emit_report_dataset_edges: false` too to remove the direct table-to-report edges.
 - **`extract_dax_reference_lineage` writes `upstreamLineage` on tables that had none** (for example a measures-only table), replacing upstreams authored for them in the UI.
 - **`extract_dataflows` lineage is table-level only.** Dataflow datasets have no schema. Mashup parameters are not resolved, so a source that takes its server or database from a parameter gets no upstream edge, or one that skips `server_to_platform_instance`.
 - **Lineage is withheld, not wiped, on partial failures.** When a table's M source or composite-model source does not resolve in a run, or its upstream dataflow failed for a reason other than a 401/403, the connector writes no `upstreamLineage` for it, so the lineage stored by earlier runs is kept. With `enrich_from_item_definitions`, the same applies when a model's definition fetch fails for a reason other than a 401/403; a 401/403 there keeps emitting the scan's lineage.
@@ -476,7 +492,7 @@ Personal workspaces are named after their owner. Unless `workspace_type_filter` 
 
 ### Limitations
 
-- Some metadata and lineage fields are only available through admin APIs or specific tenant settings. In `workspace_apis` mode endorsements, apps, `modified_since` and per-item owners are not available, and the service principal needs the `Contributor` role rather than read-only access.
+- Some metadata and lineage fields are only available through admin APIs or specific tenant settings. In `workspace_apis` mode endorsements, sensitivity labels, apps, `modified_since` and per-item owners are not available, and the service principal needs the `Contributor` role rather than read-only access.
 - Lineage quality depends on available model metadata and supported query/source patterns.
 - Large tenants with many workspaces can require longer extraction windows.
 

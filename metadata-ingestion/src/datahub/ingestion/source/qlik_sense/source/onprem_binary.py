@@ -278,9 +278,17 @@ class OnPremBinaryMixin(TableLineageMixin):
         lineage = self._binary_upstream_lineage(link, source_urn, fine_grained)
         if not lineage.upstreams and not lineage.fineGrainedLineages:
             return
-        yield from upstream_lineage_patch_builder(
-            link.dataset_urn, lineage, None
-        ).as_workunits()
+        patch = upstream_lineage_patch_builder(link.dataset_urn, lineage, None)
+        if patch.skipped:
+            self.reporter.warning(
+                title="Dropped part of a dataset's lineage",
+                message=(
+                    "Some column lineage could not be expressed as a patch "
+                    "and was omitted."
+                ),
+                context=f"{link.dataset_urn}: {', '.join(patch.skipped)}",
+            )
+        yield from patch.builder.as_workunits()
 
     def _gen_binary_lineage(self) -> Iterable[MetadataWorkUnit]:
         """Lineage of the tables an app BINARY loads from another app, written

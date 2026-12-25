@@ -22,12 +22,12 @@ Example, run in this process with `InProcessWorkloadRunner`::
 
         def run(self, request: WorkloadRequest, ctx: WorkloadContext) -> WorkloadOutput:
             ctx.raise_if_cancelled()
-            return WorkloadOutput(outcome="ok", details=dict(request.args))
+            return WorkloadOutput(outcome="ok", details={"arg_count": len(request.args)})
 
     config = WorkloadConfig(executor_id="default")
     runner = InProcessWorkloadRunner(Echo.create(config, WorkloadResources()))
     result = runner.run_sync(WorkloadRequest(task="echo", exec_id="1", args={"a": 1}))
-    assert result.succeeded and result.details == {"a": 1}
+    assert result.succeeded and result.details == {"arg_count": 1}
     runner.close()
 
 Status, retry class, cancel reason and code fields are open strings, so a reader
@@ -38,6 +38,42 @@ Inputs (`WorkloadRequest`, `WorkloadConfig`) reject unknown fields; the types th
 cross a process to a reader (`WorkloadResult`, `WorkloadError`, `WorkloadInfo`) ignore
 them. A field added to an input later has a default, and a writer sends it only to a
 reader that supports it.
+
+Secrets
+-------
+A workload's result must not contain secrets, such as passwords and tokens:
+
+- Never put a credential or a whole config in any field.
+- Put text that explains what happened, such as an error message, a traceback or a
+  log line, in `error.message`, `logs` or a text value in `report`.
+
+As an extra safeguard, a host replaces the secrets it knows about (those registered
+with `datahub.masking`) with a marker in these fields before it stores or shows them:
+
+- `error.message`
+- `logs`
+- the text values in `report`
+- progress messages
+
+Masking catches only registered secrets.
+
+A host leaves every other field as it is, because code reads them and acts on them:
+
+- `outcome`
+- `details`
+- `error.code`, `error.retry`, `error.cancel_reason` and `error.details`
+- the keys of `report`
+
+In these fields, use only non-sensitive identifiers, counts and predefined codes.
+`details` may also pass data on to another program unchanged, for example a request
+built from stored definitions. Copy into it only values you know hold no secret,
+never all of `args` or a config.
+
+When you read a result, decide from codes and the fields left as they are, never
+from masked text: masking can replace part or all of it.
+
+A runner masks nothing. `datahub.executor.workload.executor.WorkloadExecutor` masks
+results for the code that calls it.
 """
 
 import logging
@@ -208,18 +244,31 @@ class WorkloadError(BaseModel):
         extra="ignore", frozen=True, hide_input_in_errors=not get_debug()
     )
 
-    code: str = Field(min_length=1)
-    message: str
+    code: str = Field(
+        min_length=1,
+        description="A code for what went wrong, for code to read. Never masked, so "
+        "it must hold no secret.",
+    )
+    message: str = Field(
+        description="What went wrong, for people to read. A host masks secrets in it "
+        "before it stores or shows it."
+    )
     retry: str = Field(
         min_length=1,
-        description="A `RetryClass` value: whether the same request may run again.",
+        description="A `RetryClass` value: whether the same request may run again. "
+        "Never masked.",
     )
     cancel_reason: Optional[str] = Field(
         default=None,
         min_length=1,
-        description="A `CancelReason` value; set only on the error of a cancelled run.",
+        description="A `CancelReason` value; set only on the error of a cancelled run. "
+        "Never masked.",
     )
-    details: JsonDict = Field(default_factory=dict)
+    details: JsonDict = Field(
+        default_factory=dict,
+        description="Values for code to read, set by the workload, or by the runner for "
+        "a `RUNNER_` code. Never masked, so they must hold no secret.",
+    )
 
 
 class WorkloadOutput(BaseModel):
@@ -231,18 +280,24 @@ class WorkloadOutput(BaseModel):
 
     outcome: Optional[str] = Field(
         default=None,
-        description="A workload-defined label for what happened, e.g. a domain-level result.",
+        description="A label the workload chooses for what happened, such as a "
+        "domain-level result. Never masked, so it must hold no secret.",
     )
     report: Optional[JsonDict] = Field(
         default=None,
-        description="The run's structured report, for the host to store or show.",
+        description="The run's structured report, for people to read. A host masks "
+        "secrets in its text values before it stores or shows it; its keys are left as "
+        "they are.",
     )
     logs: Optional[str] = Field(
-        default=None, description="The run's log text, for the host to store or show."
+        default=None,
+        description="The run's log text, for people to read. A host masks secrets in "
+        "it before it stores or shows it.",
     )
     details: JsonDict = Field(
         default_factory=dict,
-        description="Other workload-defined values, under keys the workload documents.",
+        description="Other values for code to read, under keys the workload documents. "
+        "Never masked, so they must hold no secret.",
     )
 
 
@@ -257,7 +312,8 @@ class WorkloadResult(BaseModel):
     For the known statuses, `error` is set exactly when the run did not succeed.
     `outcome` and `details` come from a successful run's `WorkloadOutput`; `report`
     and `logs` come from it or from the `WorkloadException` that ended the run.
-    Unknown fields are ignored.
+    Unknown fields are ignored. Which fields a host masks is described under "Secrets"
+    in this module.
     """
 
     model_config = ConfigDict(
@@ -297,7 +353,8 @@ class WorkloadException(Exception):
     a successful output's do. Raises pydantic's `ValidationError` if the fields do not
     make a valid `WorkloadError`, or if `report` or `logs` is not valid. `code`,
     `message`, `retry` and `details` read from `error`. `code` must not start with
-    `RUNNER_` (see `ErrorCode`).
+    `RUNNER_` (see `ErrorCode`). `details` is never masked, so pass a traceback as
+    `logs`, not in `details`.
     """
 
     def __init__(

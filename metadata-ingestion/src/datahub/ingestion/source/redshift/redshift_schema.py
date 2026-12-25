@@ -12,6 +12,7 @@ from datahub.ingestion.source.redshift.query import (
     RedshiftProvisionedQuery,
     RedshiftServerlessQuery,
 )
+from datahub.ingestion.source.redshift.query_retry import RedshiftQueryRetry
 from datahub.ingestion.source.sql.sql_generic import BaseColumn, BaseTable
 from datahub.metadata.com.linkedin.pegasus2avro.schema import SchemaField
 from datahub.sql_parsing.sqlglot_lineage import SqlParsingResult
@@ -281,13 +282,27 @@ def is_shared_database(db: Optional[RedshiftDatabase]) -> bool:
 
 # this is a class to be a proxy to query Redshift
 class RedshiftDataDictionary:
-    def __init__(self, is_serverless):
+    """Runs the source's metadata, lineage and usage queries. `query_retry` applies
+    to each of them, so a statement cannot skip the retry by forgetting to pass it.
+    Classification sampling, profiling and the connection test's `select 1` run
+    elsewhere and are not retried.
+
+    `query_retry` is required so that every place that builds a dictionary chooses
+    its policy; pass `RedshiftQueryRetry.disabled()` to run each query once."""
+
+    def __init__(
+        self,
+        is_serverless: bool,
+        *,
+        query_retry: RedshiftQueryRetry,
+    ) -> None:
         self.queries: RedshiftCommonQuery = RedshiftProvisionedQuery()
         if is_serverless:
             self.queries = RedshiftServerlessQuery()
+        self.query_retry = query_retry
 
-    @staticmethod
     def get_query_result(
+        self,
         conn: redshift_connector.Connection,
         query: str,
         parameters: Optional[Tuple[str, ...]] = None,
@@ -298,21 +313,27 @@ class RedshiftDataDictionary:
         with PerfTimer() as timer:
             query_hash_id = hash(tagged_query)
             logger.info(f"Executing query [{query_hash_id}]\n{tagged_query}")
+
             # Pass values as bind parameters (paramstyle="format", %s) rather than
             # interpolating them into the SQL string, so config/catalog-derived
             # values are never concatenated into the query text.
-            if parameters is not None:
-                cursor.execute(tagged_query, parameters)
-            else:
-                cursor.execute(tagged_query)
+            # redshift_connector reads the whole result set inside execute, so a
+            # resource error can only come from here, never from a later fetch:
+            # retrying execute alone is enough.
+            def _execute() -> None:
+                if parameters is not None:
+                    cursor.execute(tagged_query, parameters)
+                else:
+                    cursor.execute(tagged_query)
+
+            self.query_retry.call(_execute, query_id=str(query_hash_id))
             logger.info(
                 f"Time taken query [{query_hash_id}: {timer.elapsed_seconds():.3f} seconds"
             )
         return cursor
 
-    @staticmethod
-    def get_databases(conn: redshift_connector.Connection) -> List[str]:
-        cursor = RedshiftDataDictionary.get_query_result(
+    def get_databases(self, conn: redshift_connector.Connection) -> List[str]:
+        cursor = self.get_query_result(
             conn,
             RedshiftCommonQuery.list_databases,
         )
@@ -321,11 +342,10 @@ class RedshiftDataDictionary:
 
         return [db[0] for db in dbs]
 
-    @staticmethod
     def get_database_details(
-        conn: redshift_connector.Connection, database: str
+        self, conn: redshift_connector.Connection, database: str
     ) -> Optional[RedshiftDatabase]:
-        cursor = RedshiftDataDictionary.get_query_result(
+        cursor = self.get_query_result(
             conn,
             RedshiftCommonQuery.get_database_details(database),
         )
@@ -339,13 +359,13 @@ class RedshiftDataDictionary:
             options=row[2],
         )
 
-    @staticmethod
     def get_schemas(
+        self,
         conn: redshift_connector.Connection,
         database: str,
         extract_ownership: bool = False,
     ) -> List[RedshiftSchema]:
-        cursor = RedshiftDataDictionary.get_query_result(
+        cursor = self.get_query_result(
             conn,
             RedshiftCommonQuery.list_schemas(
                 database, extract_ownership=extract_ownership
@@ -374,7 +394,7 @@ class RedshiftDataDictionary:
     ) -> Dict[str, Dict[str, RedshiftExtraTableMeta]]:
         # Warning: This table enrichment will not return anything for
         # external tables (spectrum) and for tables that have never been queried / written to.
-        cur = RedshiftDataDictionary.get_query_result(
+        cur = self.get_query_result(
             conn, self.queries.additional_table_metadata_query()
         )
         field_names = [i[0] for i in cur.description]
@@ -420,7 +440,7 @@ class RedshiftDataDictionary:
         # driver only functions.
         enriched_tables = self.enrich_tables(conn) if enrich else None
 
-        cur = RedshiftDataDictionary.get_query_result(
+        cur = self.get_query_result(
             conn,
             RedshiftCommonQuery.list_tables(
                 database=database,
@@ -580,14 +600,14 @@ class RedshiftDataDictionary:
             default_nullable=True,
         )
 
-    @staticmethod
     def get_columns_for_schema(
+        self,
         conn: redshift_connector.Connection,
         database: str,
         schema: RedshiftSchema,
         is_shared_database: bool = False,
     ) -> Dict[str, List[RedshiftColumn]]:
-        cursor = RedshiftDataDictionary.get_query_result(
+        cursor = self.get_query_result(
             conn,
             RedshiftCommonQuery.list_columns(
                 database_name=database,
@@ -622,12 +642,12 @@ class RedshiftDataDictionary:
 
         return table_columns
 
-    @staticmethod
     def get_lineage_rows(
+        self,
         conn: redshift_connector.Connection,
         query: str,
     ) -> Iterable[LineageRow]:
-        cursor = RedshiftDataDictionary.get_query_result(conn=conn, query=query)
+        cursor = self.get_query_result(conn=conn, query=query)
         field_names = [i[0] for i in cursor.description]
 
         rows = cursor.fetchmany()
@@ -677,12 +697,12 @@ class RedshiftDataDictionary:
                 )
             rows = cursor.fetchmany()
 
-    @staticmethod
     def get_temporary_rows(
+        self,
         conn: redshift_connector.Connection,
         query: str,
     ) -> Iterable[TempTableRow]:
-        cursor = RedshiftDataDictionary.get_query_result(conn=conn, query=query)
+        cursor = self.get_query_result(conn=conn, query=query)
 
         field_names = [i[0] for i in cursor.description]
 
@@ -707,13 +727,13 @@ class RedshiftDataDictionary:
                 )
             rows = cursor.fetchmany()
 
-    @staticmethod
     def get_alter_table_commands(
+        self,
         conn: redshift_connector.Connection,
         query: str,
     ) -> Iterable[AlterTableRow]:
         # TODO: unify this with get_temporary_rows
-        cursor = RedshiftDataDictionary.get_query_result(conn, query)
+        cursor = self.get_query_result(conn, query)
 
         field_names = [i[0] for i in cursor.description]
 
@@ -735,11 +755,11 @@ class RedshiftDataDictionary:
                 )
             rows = cursor.fetchmany()
 
-    @staticmethod
     def get_outbound_datashares(
+        self,
         conn: redshift_connector.Connection,
     ) -> Iterable[OutboundDatashare]:
-        cursor = RedshiftDataDictionary.get_query_result(
+        cursor = self.get_query_result(
             conn=conn, query=RedshiftCommonQuery.list_outbound_datashares()
         )
         for item in cursor.fetchall():
@@ -751,12 +771,12 @@ class RedshiftDataDictionary:
 
     # NOTE: this is not used right now as it requires superuser privilege
     # We can use this in future if the permissions are lowered.
-    @staticmethod
     def get_inbound_datashare(
+        self,
         conn: redshift_connector.Connection,
         database: str,
     ) -> Optional[InboundDatashare]:
-        cursor = RedshiftDataDictionary.get_query_result(
+        cursor = self.get_query_result(
             conn=conn,
             query=RedshiftCommonQuery.get_inbound_datashare(database),
         )

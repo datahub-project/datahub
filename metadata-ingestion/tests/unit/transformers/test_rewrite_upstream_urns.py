@@ -301,7 +301,9 @@ def test_incremental_lineage_patch_rewrites_matching_upstreams():
             )
         ],
     )
-    proposal = convert_upstream_lineage_to_patch(DOWNSTREAM, lineage, None).metadata
+    workunit = convert_upstream_lineage_to_patch(DOWNSTREAM, lineage, None)
+    assert workunit is not None
+    proposal = workunit.metadata
     transformer = _transformer(
         platform_rules=[
             _mssql_rule([{"find": "src_lakehouse", "replace": "workspace-id.item-id"}])
@@ -334,7 +336,9 @@ def test_incremental_lineage_patch_add_mode_keeps_the_original_upstream():
     lineage = UpstreamLineageClass(
         upstreams=[UpstreamClass(dataset=UPSTREAM, type="TRANSFORMED")]
     )
-    proposal = convert_upstream_lineage_to_patch(DOWNSTREAM, lineage, None).metadata
+    workunit = convert_upstream_lineage_to_patch(DOWNSTREAM, lineage, None)
+    assert workunit is not None
+    proposal = workunit.metadata
     transformer = _transformer(
         mode="add",
         platform_rules=[
@@ -489,7 +493,9 @@ def test_patch_rewrite_onto_an_existing_upstream_keeps_the_existing_operation() 
             UpstreamClass(dataset=_REWRITTEN_UPSTREAM, type="COPY"),
         ]
     )
-    proposal = convert_upstream_lineage_to_patch(DOWNSTREAM, lineage, None).metadata
+    workunit = convert_upstream_lineage_to_patch(DOWNSTREAM, lineage, None)
+    assert workunit is not None
+    proposal = workunit.metadata
     transformer = _transformer(platform_rules=_rewrite_onto_existing_rule())
 
     rewritten = list(
@@ -584,7 +590,9 @@ def test_fine_grained_patch_in_add_mode_keeps_the_original_field() -> None:
             )
         ],
     )
-    proposal = convert_upstream_lineage_to_patch(DOWNSTREAM, lineage, None).metadata
+    workunit = convert_upstream_lineage_to_patch(DOWNSTREAM, lineage, None)
+    assert workunit is not None
+    proposal = workunit.metadata
     transformer = _transformer(mode="add", platform_rules=_rewrite_onto_existing_rule())
 
     rewritten = list(

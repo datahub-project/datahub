@@ -38,7 +38,8 @@ SECRET = "s3cret-of-this-run"
 
 class _Workload(Workload):
     """Ends each run the way its task names. `args["text"]`, when given, goes into
-    the progress, message, report and logs."""
+    the progress, message, report and logs, into `outcome` and `details` on a
+    successful return, and into `error.details` on "fail"."""
 
     def __init__(self) -> None:
         self.started = threading.Event()
@@ -69,6 +70,7 @@ class _Workload(Workload):
                 "DOWN",
                 f"down{suffix}",
                 retry="SAFE",
+                details=note,
                 report={"rows": 3, **note},
                 logs=f"failed{suffix}",
             )
@@ -109,7 +111,10 @@ class _Workload(Workload):
             with ThreadPoolExecutor(1) as pool:
                 pool.submit(ctx.report_progress, f"pool{suffix}").result(TIMEOUT)
         return WorkloadOutput(
-            outcome="done", report={"rows": 1, **note}, logs=f"log{suffix}"
+            outcome=f"done{suffix}",
+            report={"rows": 1, **note},
+            logs=f"log{suffix}",
+            details=note,
         )
 
     def close(self) -> None:
@@ -295,8 +300,18 @@ def test_a_reporter_whose_finished_raises_is_logged_and_the_result_returned(
     assert "exec-1" in record.getMessage()
 
 
-@pytest.mark.parametrize("task", ["ok", "fail", "cancelled"])
-def test_run_masks_the_message_logs_report_and_progress(task: str) -> None:
+@pytest.mark.parametrize(
+    "task, unmasked",
+    [
+        ("ok", (f"done {SECRET}", {"note": SECRET}, None)),
+        ("fail", (None, {}, {"note": SECRET})),
+        ("cancelled", (None, {}, {})),
+    ],
+)
+def test_run_masks_the_message_logs_report_and_progress_and_nothing_else(
+    task: str,
+    unmasked: Tuple[Optional[str], Dict[str, str], Optional[Dict[str, str]]],
+) -> None:
     reporter = _Recorder()
     texts: List[str] = []
 
@@ -313,6 +328,8 @@ def test_run_masks_the_message_logs_report_and_progress(task: str) -> None:
     assert len(shown) == (3 if task == "ok" else 4)
     assert all(isinstance(text, str) and SECRET not in text for text in shown)
     assert all("MY_PASSWORD" in str(text) for text in shown)
+    error_details = None if result.error is None else result.error.details
+    assert (result.outcome, result.details, error_details) == unmasked
     assert reporter.events[-1][2] == result
 
 

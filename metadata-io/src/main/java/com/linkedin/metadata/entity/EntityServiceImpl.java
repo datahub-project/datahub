@@ -16,6 +16,8 @@ import static io.datahubproject.metadata.context.SystemTelemetryContext.TELEMETR
 
 import com.datahub.util.RecordUtils;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Suppliers;
+import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
@@ -144,6 +146,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -194,6 +197,8 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       UnknownDataGuard.forSite(EntityServiceImpl.class, "read of");
   private static final UnknownDataGuard KEPT_REFERENCES =
       UnknownDataGuard.forSite(EntityServiceImpl.class, "stored references in aspect write");
+  private static final UnknownDataGuard KEPT_FIELDS =
+      UnknownDataGuard.forSite(EntityServiceImpl.class, "stored unknown fields in aspect write");
   private static final UnknownDataGuard UNKNOWN_ROLLBACK_ROW =
       UnknownDataGuard.forSite(EntityServiceImpl.class, "rollback row (left in place)");
 
@@ -385,7 +390,13 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     try {
       // Before the no-op check, so writing back what was read changes nothing.
       if (opContext != null && changeMCP.getRecordTemplate() != null) {
-        mergeStoredReferences(opContext, changeMCP, latestAspect);
+        // getDatabaseAspect() parses the stored row: both merges share one parse.
+        final Supplier<Optional<SystemAspect>> storedRow =
+            latestAspect == null
+                ? Optional::empty
+                : Suppliers.memoize(latestAspect::getDatabaseAspect);
+        mergeStoredReferences(opContext, changeMCP, storedRow);
+        mergeStoredFields(opContext, changeMCP, storedRow);
       }
 
       // This is the proposed version for this MCP, it can never be 0 (even if stored with row
@@ -616,19 +627,13 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
   private static void mergeStoredReferences(
       @Nonnull final OperationContext opContext,
       @Nonnull final ChangeMCP changeMCP,
-      @Nullable final SystemAspect latestAspect) {
-    // Lazy: getDatabaseAspect() parses the stored row, which only tolerant handling needs.
+      @Nonnull final Supplier<Optional<SystemAspect>> storedRow) {
+    // Lazy: parsing the stored row is only needed by tolerant handling.
     final UnknownReferenceMerger.MergeResult result =
         handling()
             .mergeStoredReferences(
                 changeMCP.getRecordTemplate(),
-                () ->
-                    latestAspect == null
-                        ? null
-                        : latestAspect
-                            .getDatabaseAspect()
-                            .map(SystemAspect::getRecordTemplate)
-                            .orElse(null),
+                () -> storedRow.get().map(SystemAspect::getRecordTemplate).orElse(null),
                 opContext.getEntityRegistry());
     if (!result.added().isEmpty()) {
       throw new UnknownReferenceAddedException(
@@ -649,6 +654,59 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
               + changeMCP.getAspectName(),
           changeMCP.getUrn());
     }
+  }
+
+  /**
+   * Keeps the stored fields this version's schema doesn't define (written by a newer version before
+   * a rollback), which validating the write drops, in the aspect being written. Compared with the
+   * stored row as written, not the in-memory latest aspect, so applying it again changes nothing.
+   * Only rows written at this version's schema version of the aspect are merged; see {@link
+   * #writtenAtSchemaVersion}.
+   */
+  private static void mergeStoredFields(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final ChangeMCP changeMCP,
+      @Nonnull final Supplier<Optional<SystemAspect>> storedRow) {
+    // Lazy: parsing the stored row is only needed by tolerant handling.
+    final int kept =
+        handling()
+            .mergeStoredFields(
+                changeMCP.getRecordTemplate(),
+                () ->
+                    storedRow
+                        .get()
+                        .filter(
+                            stored ->
+                                writtenAtSchemaVersion(
+                                    stored, changeMCP.getAspectSpec().getSchemaVersion()))
+                        .map(SystemAspect::getRecordTemplate)
+                        .orElse(null));
+    // A write is applied when its batch is built and again when it is persisted, and each pass
+    // merges again. The first pass sets the previous aspect, so the fields are counted once.
+    if (kept > 0 && changeMCP.getPreviousSystemAspect() == null) {
+      KEPT_FIELDS.kept(
+          opContext.getMetricUtils(),
+          changeMCP.getAspectName(),
+          kept,
+          kept + " stored fields this version doesn't define in " + changeMCP.getAspectName(),
+          changeMCP.getUrn());
+    }
+  }
+
+  /**
+   * Only a row written at this schema version is merged. Adding an optional field doesn't bump the
+   * version, so a newer build that only added fields writes this version too. An incompatible
+   * change bumps it, so an older row's removed fields stay removed. A field derived from, or kept
+   * in sync with, other fields must bump the version by hand: the bump tool treats it as additive,
+   * and without a bump this merge keeps the newer row's copy while this write changes its source.
+   * The stored tag is trusted as written; a client that sends systemMetadata.schemaVersion sets it.
+   */
+  private static boolean writtenAtSchemaVersion(
+      @Nonnull final SystemAspect stored, final long schemaVersion) {
+    final SystemMetadata systemMetadata = stored.getSystemMetadata();
+    return systemMetadata != null
+        && systemMetadata.hasSchemaVersion()
+        && systemMetadata.getSchemaVersion() == schemaVersion;
   }
 
   public void setUpdateIndicesService(@Nullable SearchIndicesService updateIndicesService) {
@@ -1798,6 +1856,12 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
             delete.getAspectName(),
             e.getMessage(),
             e);
+        opContext
+            .getMetricUtils()
+            .ifPresent(
+                m ->
+                    m.increment(
+                        EntityServiceImpl.class, "post_commit_side_effect_delete_failed", 1));
       }
     }
 
@@ -1819,9 +1883,38 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                       .filter(item -> !isSemanticRefreshMarker(item))
                       .collect(Collectors.toList());
               if (!others.isEmpty()) {
-                long count =
-                    ingestProposalAsync(opContext, sideEffectBatch(opContext, others)).count();
-                log.debug("Generated {} MCP SideEffects for async processing", count);
+                // Built outside the try: a validator rejecting a side effect fails the call.
+                final AspectsBatch batch = sideEffectBatch(opContext, others);
+                // The source write is committed: a failed produce is logged and counted, and the
+                // next chunks and the refresh markers still run, as for the deletes above.
+                try {
+                  long count = ingestProposalAsync(opContext, batch).count();
+                  log.debug("Generated {} MCP SideEffects for async processing", count);
+                } catch (RuntimeException e) {
+                  if (causedByInterrupt(e)) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                  }
+                  // Each item of the chunk is named and counted: any of them may be lost, and
+                  // nothing replays them.
+                  log.error(
+                      "Failed post-commit side-effect produce for a chunk of {} items, some or all"
+                          + " not produced (urn aspect): {}: {}",
+                      others.size(),
+                      others.stream()
+                          .map(item -> item.getUrn() + " " + item.getAspectName())
+                          .collect(Collectors.joining(", ")),
+                      e.getMessage(),
+                      e);
+                  opContext
+                      .getMetricUtils()
+                      .ifPresent(
+                          m ->
+                              m.increment(
+                                  EntityServiceImpl.class,
+                                  "post_commit_side_effect_produce_failed",
+                                  others.size()));
+                }
               }
               if (!refreshMarkers.isEmpty()) {
                 if (synchronousSemanticApply) {
@@ -1831,6 +1924,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                 }
               }
             });
+  }
+
+  private static boolean causedByInterrupt(@Nonnull Throwable failure) {
+    return Throwables.getCausalChain(failure).stream()
+        .anyMatch(InterruptedException.class::isInstance);
   }
 
   /**
@@ -3194,6 +3292,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                           .collect(Collectors.toList()))
                   // Items here are a strict subset of aspectsBatch, which should have
                   // already been validated during the original AspectBatch construction
+                  .failsOnRejection(aspectsBatch.failsOnRejection())
                   .buildWithoutValidation();
 
           List<? extends MCPItem> unsupported =

@@ -15,8 +15,11 @@ import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.DataMap;
+import com.linkedin.data.schema.ArrayDataSchema;
 import com.linkedin.data.schema.DataSchema;
 import com.linkedin.data.schema.MapDataSchema;
+import com.linkedin.data.schema.PathSpec;
+import com.linkedin.data.schema.RecordDataSchema;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
@@ -36,6 +39,7 @@ import com.linkedin.metadata.models.annotation.SearchableRefAnnotation;
 import com.linkedin.metadata.models.extractor.FieldExtractor;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.search.elasticsearch.index.entity.SemanticEmbeddingMappings;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.UrnSearchIdentity;
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.search.utils.SearchDocumentSanitizer;
 import com.linkedin.metadata.utils.AuditStampUtils;
@@ -48,7 +52,9 @@ import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -109,6 +115,16 @@ public class SearchDocumentTransformer {
    * stores the URN from the event. V2 expansion does not read this flag.
    */
   @Getter @Setter private boolean v3BusinessAttributeExpansionEnabled;
+
+  /**
+   * Maximum number of distinct clean columns/fields to index per aspect with a {@code
+   * SchemaFieldPath} field ({@code schemaMetadata}, {@code apiSignature}, {@code inputFields}) in
+   * Search V3. {@code fieldPaths} holds up to {@code maxColumns} distinct clean paths (copied into
+   * {@code qualifiedName_1}), and deduplicated leaf names are projected separately into {@code
+   * _aspects.<aspect>.<field>__leaf_name} (copied into {@code name_1}). Non-positive values fall
+   * back to {@link #maxArrayLength}.
+   */
+  @Getter @Setter private int maxColumns;
 
   private List<SearchDocumentEnricher> enrichers = List.of();
 
@@ -300,7 +316,9 @@ public class SearchDocumentTransformer {
     final EntitySpec entitySpec = opContext.getEntityRegistry().getEntitySpec(urn.getEntityType());
     final Map<SearchableFieldSpec, List<Object>> extractedSearchableFields =
         FieldExtractor.extractFields(
-            aspect, entityDocumentFieldSpecs(entitySpec, aspectSpec), maxValueLength);
+            aspect,
+            withSiblingFieldPathSpecs(aspectSpec, entityDocumentFieldSpecs(entitySpec, aspectSpec)),
+            maxValueLength);
     final Map<SearchableRefFieldSpec, List<Object>> extractedSearchRefFields =
         FieldExtractor.extractFields(
             aspect, aspectSpec.getSearchableRefFieldSpecs(), maxValueLength);
@@ -318,9 +336,15 @@ public class SearchDocumentTransformer {
     if (!extractedSearchableFields.isEmpty()
         || !extractedSearchScoreFields.isEmpty()
         || !extractedSearchRefFields.isEmpty()) {
-      extractedSearchableFields.forEach(
-          (key, values) ->
-              setSearchableValue(key, values, searchDocument, forDelete, mclCreateAuditStamp));
+      orderedForProjection(extractedSearchableFields)
+          .forEach(
+              entry ->
+                  setSearchableValue(
+                      entry.getKey(),
+                      entry.getValue(),
+                      searchDocument,
+                      forDelete,
+                      mclCreateAuditStamp));
       extractedSearchRefFields.forEach(
           (key, values) ->
               setSearchableRefValue(
@@ -473,6 +497,11 @@ public class SearchDocumentTransformer {
       if (fieldType == FieldType.BROWSE_PATH_V2) {
         String browsePathV2Value = getBrowsePathV2Value(fieldValues);
         searchDocument.set(fieldName, JsonNodeFactory.instance.textNode(browsePathV2Value));
+      } else if (v3Projection() && fieldSpec.getSearchableAnnotation().isV3FieldPath()) {
+        searchDocument.set(
+            fieldName,
+            buildV3FieldPathsArray(
+                searchDocument.get(fieldName), fieldValues, valueType, fieldType, fieldSpec));
       } else {
         ArrayNode arrayNode = JsonNodeFactory.instance.arrayNode();
         fieldValues
@@ -604,6 +633,109 @@ public class SearchDocumentTransformer {
                 "SearchScore fields must be a numeric type: field %s, value %s",
                 fieldName, fieldValue));
     }
+  }
+
+  /**
+   * The model keeps one searchable field per name in an aspect. {@code apiSignature} holds two
+   * {@code SchemaField} arrays, so only {@code inputFields} has a {@code fieldPaths} spec and the
+   * output columns have none. For Search V3 this adds the same field-path spec for every other
+   * array of that record in the aspect. Search V2 keeps the specs the model declares.
+   */
+  private static List<SearchableFieldSpec> withSiblingFieldPathSpecs(
+      @Nonnull final AspectSpec aspectSpec, @Nonnull final List<SearchableFieldSpec> fieldSpecs) {
+    if (!v3Projection()
+        || fieldSpecs.stream().noneMatch(spec -> spec.getSearchableAnnotation().isV3FieldPath())) {
+      return fieldSpecs;
+    }
+    final Set<PathSpec> declaredPaths =
+        fieldSpecs.stream().map(SearchableFieldSpec::getPath).collect(Collectors.toSet());
+    final List<SearchableFieldSpec> result = new ArrayList<>(fieldSpecs);
+    for (SearchableFieldSpec spec : fieldSpecs) {
+      final List<String> path = spec.getPath().getPathComponents();
+      if (!spec.getSearchableAnnotation().isV3FieldPath()
+          || path.size() < 2
+          || !PathSpec.WILDCARD.equals(path.get(1))) {
+        continue;
+      }
+      final RecordDataSchema schema = aspectSpec.getPegasusSchema();
+      final Optional<DataSchema> items = arrayItems(schema.getField(path.get(0)));
+      if (items.isEmpty()) {
+        continue;
+      }
+      for (RecordDataSchema.Field sibling : schema.getFields()) {
+        final List<String> siblingPath = new ArrayList<>(path);
+        siblingPath.set(0, sibling.getName());
+        final PathSpec siblingSpec = new PathSpec(siblingPath);
+        if (arrayItems(sibling).equals(items) && declaredPaths.add(siblingSpec)) {
+          result.add(
+              new SearchableFieldSpec(
+                  siblingSpec, spec.getSearchableAnnotation(), spec.getPegasusSchema()));
+        }
+      }
+    }
+    return result;
+  }
+
+  private static Optional<DataSchema> arrayItems(@Nullable final RecordDataSchema.Field field) {
+    return field != null
+            && field.getType().getDereferencedDataSchema() instanceof ArrayDataSchema array
+        ? Optional.of(array.getItems().getDereferencedDataSchema())
+        : Optional.empty();
+  }
+
+  /**
+   * Extraction returns a hash map, so its order is arbitrary. Search V3 merges {@code
+   * SchemaFieldPath} fields that share a name under one cap, so those are visited in path order to
+   * keep the same columns on every run ({@code inputFields} before {@code outputFields}).
+   */
+  private static List<Map.Entry<SearchableFieldSpec, List<Object>>> orderedForProjection(
+      @Nonnull final Map<SearchableFieldSpec, List<Object>> extractedFields) {
+    final List<Map.Entry<SearchableFieldSpec, List<Object>>> entries =
+        new ArrayList<>(extractedFields.entrySet());
+    if (v3Projection()) {
+      entries.sort(
+          Comparator.comparing(
+              entry ->
+                  entry.getKey().getSearchableAnnotation().isV3FieldPath()
+                      ? entry.getKey().getPath().toString()
+                      : ""));
+    }
+    return entries;
+  }
+
+  /**
+   * Distinct clean paths for one aspect. {@code existing} holds paths already written by another
+   * field of the same aspect ({@code apiSignature} has inputs and outputs). They are kept, and
+   * count toward the cap.
+   */
+  private ArrayNode buildV3FieldPathsArray(
+      @Nullable final JsonNode existing,
+      @Nonnull final List<Object> fieldValues,
+      @Nonnull final DataSchema.Type valueType,
+      @Nonnull final FieldType fieldType,
+      @Nonnull final SearchableFieldSpec fieldSpec) {
+    final int cap = maxColumns > 0 ? maxColumns : maxArrayLength;
+    final LinkedHashSet<String> distinctCleanPaths = new LinkedHashSet<>();
+    if (existing != null && existing.isArray()) {
+      existing.forEach(path -> distinctCleanPaths.add(path.asText()));
+    }
+    for (Object rawValue : fieldValues) {
+      if (distinctCleanPaths.size() >= cap) {
+        break;
+      }
+      if (rawValue == null) {
+        continue;
+      }
+      String cleaned = UrnSearchIdentity.cleanSchemaFieldPath(rawValue.toString());
+      if (!cleaned.isEmpty()) {
+        distinctCleanPaths.add(cleaned);
+      }
+    }
+    ArrayNode arrayNode = JsonNodeFactory.instance.arrayNode();
+    for (String value : distinctCleanPaths) {
+      getNodeForValue(valueType, value, fieldType, fieldSpec).ifPresent(arrayNode::add);
+    }
+    return arrayNode;
   }
 
   private Optional<JsonNode> getNodeForValue(

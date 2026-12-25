@@ -205,6 +205,26 @@ ingestion:
   # injects from the K8s namespace. Empty in single-tenant / OSS deployments — cohort matching
   # never fires in that case and only the per-connector `_default` from the matrix applies.
   deploymentId: "${DATAHUB_EXECUTOR_CUSTOMER_ID:}"
+  # Counts accepted metadata writes (the server answered with a status below 400) by client type,
+  # client version and actor. Writes counted:
+  #   - Rest.li: /aspects ingestProposal(Batch); /entities ingest, batchIngest, delete, deleteAll,
+  #     deleteReferences; /usageStats batchIngest; /platform producePlatformEvent; DELETE /relationships
+  #   - OpenAPI: POST/PUT/PATCH/DELETE on the entity APIs (v1, v2, v3, platform) and
+  #     /openapi/v3/logical, and OpenLineage POST /openapi/openlineage/api/v1/lineage
+  #   - GraphQL: mutations from the Python client (SDK, CLI, ingestion) that return no errors
+  # Out of scope: UI and other GraphQL clients, the Iceberg catalog, and admin operations
+  # (setWritable, applyRetention, restoreIndices, truncateTimeseriesAspect, run rollback).
+  # The client is identified from the version headers and User-Agent the Python and Java clients
+  # send, else the UI's request-source header; anything else is client=unknown.
+  # Observation only: nothing is rejected. Totals go to the gms.client_writes metric; a background
+  # thread logs per-actor totals (client_write_summary lines) once per summary interval and at
+  # shutdown. summaryIntervalSeconds or maxTrackedKeys <= 0 turns the summary off. maxVersionTags
+  # caps distinct client_version tag values per pod; later versions are tagged "other".
+  clientWriteTracking:
+    enabled: ${INGESTION_CLIENT_WRITE_TRACKING_ENABLED:true}
+    summaryIntervalSeconds: ${INGESTION_CLIENT_WRITE_TRACKING_SUMMARY_INTERVAL_SECONDS:3600}
+    maxTrackedKeys: ${INGESTION_CLIENT_WRITE_TRACKING_MAX_TRACKED_KEYS:5000}
+    maxVersionTags: ${INGESTION_CLIENT_WRITE_TRACKING_MAX_VERSION_TAGS:20}
   scheduler:
     refreshIntervalSeconds: ${INGESTION_SOURCE_REFRESH_INTERVAL_SECONDS:43200} # The interval at which the ingestion source scheduler will check for new or updated ingestion sources
 
@@ -1320,6 +1340,10 @@ elasticsearch:
       entities: ${ELASTICSEARCH_INDEX_REFRESH_INTERVAL_ENTITIES:#{null}}
       aspects: ${ELASTICSEARCH_INDEX_REFRESH_INTERVAL_ASPECTS:#{null}}
     maxArrayLength: ${SEARCH_DOCUMENT_MAX_ARRAY_LENGTH:1000}
+    # Distinct clean full column paths indexed per v3.fieldPath aspect (schemaMetadata,
+    # apiSignature, inputFields) on Search V3. fieldPaths holds up to maxColumns of them, copied
+    # into qualifiedName_1. Their leaf names go to fieldPaths__leaf_name, copied into name_1.
+    maxColumns: ${SEARCH_DOCUMENT_MAX_COLUMNS:${SEARCH_DOCUMENT_MAX_ARRAY_LENGTH:1000}}
     maxObjectKeys: ${SEARCH_DOCUMENT_MAX_OBJECT_KEYS:1000}
     maxValueLength: ${SEARCH_DOCUMENT_MAX_VALUE_LENGTH:4096} # i.e. customProperty values
     # A structuredProperties RESTATE with no previous value nulls mapped fields the aspect does not
@@ -2374,7 +2398,7 @@ featureFlags:
   createSchemaVersionIndex: ${CREATE_SCHEMA_VERSION_INDEX:${ZDU_STAGE_10:false}} # Creates schemaVersionIndex on metadata_aspect_v2 for ZDU schema version queries
   aspectMigrationMutatorEnabled: ${ASPECT_MIGRATION_MUTATOR_ENABLED:${ZDU_STAGE_20:false}} # Populates AspectMigrationMutatorChain with registered mutators
   unknownEntityAspectToleranceEnabled: ${UNKNOWN_ENTITY_ASPECT_TOLERANCE_ENABLED:${UNKNOWN_DATA_TOLERANCE_ENABLED:false}} # Entity types, aspects and references this version's entity registry does not know (written by a newer version, read after a rollback): skipped, or left out on read, instead of failing reads, consumers and upgrade steps; a request naming one gets a 400. Defaults to UNKNOWN_DATA_TOLERANCE_ENABLED, which turns on both kinds of tolerance for a rollback; set this to override that kind. Off keeps the previous fail-on-unknown behavior
-  unknownEnumToleranceEnabled: ${UNKNOWN_ENUM_TOLERANCE_ENABLED:${UNKNOWN_DATA_TOLERANCE_ENABLED:false}} # Enum symbols and union members a newer version added to aspects this version knows: fall back in GraphQL, and rows failing only on them are skipped instead of failing consumers and upgrade steps. Defaults to UNKNOWN_DATA_TOLERANCE_ENABLED; set this to override that kind. Off keeps the previous behavior
+  unknownEnumToleranceEnabled: ${UNKNOWN_ENUM_TOLERANCE_ENABLED:${UNKNOWN_DATA_TOLERANCE_ENABLED:false}} # Enum symbols, union members and fields a newer version added to aspects this version knows: fall back in GraphQL, rows failing only on them are skipped instead of failing consumers and upgrade steps, and writes keep the stored fields. Defaults to UNKNOWN_DATA_TOLERANCE_ENABLED; set this to override that kind. Off keeps the previous behavior
   structuredPropertyGraphEdgesEnabled: ${STRUCTURED_PROPERTY_GRAPH_EDGES_ENABLED:true} # Materializes graph edges from URN-valued assignments of structured properties flagged isRelationship. When off, new relationship properties and relationship types are rejected
   customFabricTypesEnabled: ${CUSTOM_FABRIC_TYPES_ENABLED:false} # Allows custom environment names (customFabricType entities) beyond the built-in FabricType values. Off: only built-in envs are accepted and creating a customFabricType is refused. Turn on only after every GMS and consumer runs this release and you won't roll back below it. Meant to be turned on once: turning it off after custom envs are in use rejects writes to the entities that use them
   browserTracingEnabled: ${BROWSER_TRACING_ENABLED:false} # If enabled, the React app emits browser (RUM) OpenTelemetry spans, exported via the frontend /otel/v1/traces proxy and correlated with backend traces.

@@ -269,6 +269,7 @@ public class DeleteEntityServiceConditionalReferenceTest {
                 .graphService(graphService)
                 .searchService(searchService)
                 .conditionalReferenceWrites(true)
+                .formReferenceRejections(mock(FormReferenceRejections.class))
                 .conditionalWriteLimit(0)
                 .build());
   }
@@ -570,6 +571,7 @@ public class DeleteEntityServiceConditionalReferenceTest {
         .searchService(searchService)
         .metricUtils(metricUtils)
         .conditionalReferenceWrites(conditional)
+        .formReferenceRejections(mock(FormReferenceRejections.class))
         .conditionalWriteLimit(writeLimit)
         .build()
         .deleteReferencesTo(opContext, deleted, false);
@@ -764,6 +766,7 @@ public class DeleteEntityServiceConditionalReferenceTest {
         .graphService(graphService)
         .searchService(searchService)
         .conditionalReferenceWrites(conditional)
+        .formReferenceRejections(mock(FormReferenceRejections.class))
         .conditionalWriteLimit(writeLimit)
         .build()
         .deleteReferencesTo(opContext, deleted, false);

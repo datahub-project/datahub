@@ -71,7 +71,10 @@ public final class SearchTemplateLight {
         || "editedFieldDescriptions".equals(name)) {
       return true;
     }
-    return name.endsWith("_1") && (name.startsWith("name") || name.startsWith("description"));
+    return name.endsWith("_1")
+        && (name.startsWith("name")
+            || name.startsWith("qualifiedName")
+            || name.startsWith("description"));
   }
 
   private static String leaf(String field) {
