@@ -1,6 +1,9 @@
+import itertools
 import logging
 from contextlib import nullcontext
-from typing import Dict, Iterable, List, Literal, Optional, Tuple
+from dataclasses import replace
+from datetime import timedelta
+from typing import Dict, Generator, Iterable, List, Literal, Optional, Set, Tuple
 
 from google.api_core.exceptions import GoogleAPICallError
 from google.cloud import aiplatform, aiplatform_v1
@@ -49,10 +52,18 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     GLOBAL_LOCATION,
     INCREMENTAL_LINEAGE_IGNORED,
     INCREMENTAL_LINEAGE_IGNORED_TITLE,
+    INCREMENTAL_READS_NO_CONNECTION,
+    INCREMENTAL_READS_NO_CONNECTION_TITLE,
+    LINKS_NOT_ADDED_LATER,
+    LINKS_NOT_ADDED_LATER_TITLE,
     LOCATIONS_SKIPPED,
     LOCATIONS_SKIPPED_TITLE,
     MODEL_LINKS_NOT_WRITTEN,
     MODEL_LINKS_NOT_WRITTEN_TITLE,
+    OLDER_RUNS_NOT_READ,
+    OLDER_RUNS_NOT_READ_TITLE,
+    PIPELINES_NOT_CHECKED,
+    PIPELINES_NOT_CHECKED_TITLE,
     PLATFORM,
     QUOTA_WAITS_RATE_LIMIT_OFF,
     QUOTA_WAITS_RATE_LIMIT_ON,
@@ -64,12 +75,16 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     REGION_UNCHECKED_TITLE,
     REGION_UNKNOWN,
     REGION_UNKNOWN_TITLE,
+    RUN_NOT_READ_AGAIN,
+    RUN_NOT_READ_AGAIN_TITLE,
     SKIPPED_MULTI_REGIONS,
     SKIPPED_NEWER_REGIONS,
     SKIPPED_UNSUPPORTED,
     TEMPORARY_RETRIES_MESSAGE,
     TEMPORARY_RETRIES_TITLE,
     UNMATCHED_SAMPLE_SIZE,
+    WINDOW_SWITCH_IGNORED,
+    WINDOW_SWITCH_IGNORED_TITLE,
     DetailCalls,
     ExternalURLs,
     MLMetadataDefaults,
@@ -88,19 +103,23 @@ from datahub.ingestion.source.vertexai.vertexai_model_extractor import (
     VertexAIModelExtractor,
 )
 from datahub.ingestion.source.vertexai.vertexai_models import (
+    FlowRun,
     LineageMetadata,
     MLMetadataConfig,
     ModelMetadata,
     ModelUsageTracker,
+    ScopeLinks,
     VertexAIResourceCategoryKey,
 )
 from datahub.ingestion.source.vertexai.vertexai_pipeline_extractor import (
+    SeenPipelines,
     VertexAIPipelineExtractor,
 )
 from datahub.ingestion.source.vertexai.vertexai_read_ledger import ReadLedger
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
 from datahub.ingestion.source.vertexai.vertexai_scope import (
     CarryForward,
+    CheckpointReadError,
     DetailResult,
     ErrorKind,
     Scope,
@@ -111,7 +130,11 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
     scope_context,
     urn_entity_name,
 )
-from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
+from datahub.ingestion.source.vertexai.vertexai_state import (
+    VertexAIStateHandler,
+    advance_saved_time,
+    job_window_start,
+)
 from datahub.ingestion.source.vertexai.vertexai_training_extractor import (
     VertexAITrainingExtractor,
 )
@@ -217,7 +240,22 @@ class VertexAISource(StatefulIngestionSourceBase):
         self.state_handler = VertexAIStateHandler(
             source=self,
             stateful_ingestion_config=config.stateful_ingestion,
+            skip_unchanged_runs=config.skip_unchanged_runs,
+            lookback=timedelta(days=config.initial_lookback_days),
         )
+        if config.skip_unchanged_runs and not self.state_handler.skips_unchanged():
+            if self.state_handler.is_checkpointing_enabled():
+                self.report.info(
+                    title=INCREMENTAL_READS_NO_CONNECTION_TITLE,
+                    message=INCREMENTAL_READS_NO_CONNECTION,
+                )
+            else:
+                settings = {"skip_unchanged_runs", "initial_lookback_days"}
+                self.report.info(
+                    title=WINDOW_SWITCH_IGNORED_TITLE,
+                    message=WINDOW_SWITCH_IGNORED,
+                    context=", ".join(sorted(settings & config.model_fields_set)),
+                )
 
         self._credentials = self._setup_credentials()
         self._stopped = StoppedScopes(rate_limit_enabled=config.rate_limit)
@@ -234,6 +272,9 @@ class VertexAISource(StatefulIngestionSourceBase):
         # Resolved when the run starts: the stale-removal checkpoint that
         # carry-forward writes to does not exist yet during __init__.
         self._project_to_regions: Dict[str, List[str]] = {}
+
+        # By project and region, for those whose runs were listed.
+        self._seen_pipelines: Dict[Tuple[str, str], SeenPipelines] = {}
 
         self._current_project_id: Optional[str] = None
         self._current_region: Optional[str] = None
@@ -429,6 +470,7 @@ class VertexAISource(StatefulIngestionSourceBase):
             stopped_scopes=self._stopped,
             carry_forward=self._carry,
             caller=self._caller,
+            state_handler=self.state_handler,
         )
         self.experiment_extractor = VertexAIExperimentExtractor(
             config=self.config,
@@ -441,7 +483,6 @@ class VertexAISource(StatefulIngestionSourceBase):
             model_usage_tracker=self.model_usage_tracker,
             platform=self.platform,
             report=self.report,
-            state_handler=self.state_handler,
             get_scope_fn=self._current_scope,
             stopped_scopes=self._stopped,
             carry_forward=self._carry,
@@ -476,7 +517,6 @@ class VertexAISource(StatefulIngestionSourceBase):
             yield_common_aspects_fn=self._yield_common_aspects,
             model_usage_tracker=self.model_usage_tracker,
             platform=self.platform,
-            state_handler=self.state_handler,
             report=self.report,
             get_scope_fn=self._current_scope,
             stopped_scopes=self._stopped,
@@ -641,12 +681,14 @@ class VertexAISource(StatefulIngestionSourceBase):
         self._keep_unscoped_entities(lost, cause=cause, flows=False, experiments=False)
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
-        # The waits are reported even when the run raises or is closed early.
+        read_projects: List[str] = []
+        # Waits and losses are reported even when the run raises or is closed early.
         try:
             self._project_to_regions = self._resolve_project_regions()
-            for project_id in self._projects:
-                if not self._project_to_regions.get(project_id):
-                    continue
+            read_projects = [
+                p for p in self._projects if self._project_to_regions.get(p)
+            ]
+            for project_id in read_projects:
                 self._current_project_id = project_id
                 try:
                     yield from self._gen_workunits_for_project(project_id)
@@ -657,11 +699,30 @@ class VertexAISource(StatefulIngestionSourceBase):
                     self._handle_project_error(
                         project_id, e, task_runs_not_written=dropped
                     )
-                    self._ledger.record_lost_reads(project_id)
+            saved_pairs: List[Tuple[str, str]] = []
+            # An ingestion that found no project writes nothing, so stale removal
+            # removes nothing, and the next ingestion starts from the same state.
+            if self._projects:
+                saved_pairs = self.state_handler.drop_pairs_out_of_scope(
+                    {
+                        project_id: self._project_to_regions.get(project_id, [])
+                        if self._regions_known(project_id)
+                        else []
+                        for project_id in self._projects
+                    }
+                )
+            self._save_run_names(
+                self._check_unread_pipelines(saved_pairs)
+                if self.state_handler.skips_unchanged() and self._removes_pipelines()
+                else set()
+            )
             # Flushing runs on this thread and a pass costs every earlier URN, so it
             # runs once, before the stale-removal diff that follows the stream.
             self._carry.flush()
+            self.state_handler.request_commit()
         finally:
+            for project_id in read_projects:
+                self._ledger.record_lost_reads(project_id)
             self._report_quota_waits()
             self._report_temporary_error_retries()
             self.pipeline_extractor.report_model_outputs_without_version()
@@ -698,6 +759,18 @@ class VertexAISource(StatefulIngestionSourceBase):
         The first resource is fetched before any container is emitted, so a project
         whose every read failed emits no orphan containers.
         """
+        if self.state_handler.skips_unchanged():
+            # A lost state read must fail the project as one read, naming DataHub,
+            # not surface later in whichever phase-1 read meets it first.
+            self.state_handler.read_saved_state()
+            if self.config.include_pipelines:
+                self._carry.last_urns()
+            if (
+                self.config.include_pipelines or self.config.include_training_jobs
+            ) and self.state_handler.takes_older_runs_note(project_id, self._carry):
+                self.report.info(
+                    title=OLDER_RUNS_NOT_READ_TITLE, message=OLDER_RUNS_NOT_READ
+                )
         resources = iter(self._gen_project_resource_workunits(project_id))
         first = next(resources, None)
         # With nothing yielded, the reads are already all done.
@@ -718,7 +791,6 @@ class VertexAISource(StatefulIngestionSourceBase):
                 listed=bool(self.config.project_ids),
                 job_records=self.config.links_pipeline_backed_jobs,
             )
-        self._ledger.record_lost_reads(project_id)
 
     def _gen_project_resource_workunits(
         self, project_id: str
@@ -730,12 +802,7 @@ class VertexAISource(StatefulIngestionSourceBase):
             logger.info(
                 f"Initializing Vertex AI client for project={project_id} region={region}"
             )
-            aiplatform.init(
-                project=project_id,
-                location=region,
-                credentials=self._credentials,
-            )
-            self._current_region = region
+            self._start_region(project_id, region)
 
             # Vertex resources are regional; reset before this region's fetch.
             self.training_extractor.reset_regional_caches()
@@ -824,6 +891,7 @@ class VertexAISource(StatefulIngestionSourceBase):
             # The map must not outlive its project and region, joined or not.
             self.pipeline_extractor.clear_backing_job_parents()
             self._keep_lost_phase1(project_id, region)
+            self._note_pipelines(project_id, region)
 
             # Phase 2: Models must come AFTER Phase 1 (reads model_usage_tracker).
             if self.config.include_models or self.config.include_evaluations:
@@ -834,7 +902,10 @@ class VertexAISource(StatefulIngestionSourceBase):
                     )
                 else:
                     yield from self._gen_model_step_workunits(project_id, region)
-            yield from self._join_model_links(project_id, region)
+            links = self.model_usage_tracker.scope
+            links_written = yield from self._join_model_links(project_id, region)
+            self._save_pipeline_window(project_id, region, links, links_written)
+            self._save_job_window(project_id, region)
 
             project_wide = self._ledger.project_wide_error(project_id)
             if project_wide is not None:
@@ -846,6 +917,248 @@ class VertexAISource(StatefulIngestionSourceBase):
                 break
 
             first_region = False
+
+    def _start_region(self, project_id: str, region: str) -> None:
+        aiplatform.init(
+            project=project_id, location=region, credentials=self._credentials
+        )
+        self._current_project_id = project_id
+        self._current_region = region
+
+    def _regions_known(self, project_id: str) -> bool:
+        return not any(
+            scope.kind == DetailCalls.REGION_DISCOVERY
+            for scope, _, _ in self._stopped.lost_in(project_id)
+        )
+
+    def _note_pipelines(self, project_id: str, region: str) -> None:
+        window = self.pipeline_extractor.window
+        # No window when the list itself was lost.
+        if window is None:
+            return
+        if window.start_millis is not None:
+            self._seen_pipelines[(project_id, region)] = (
+                self.pipeline_extractor.seen_pipelines(
+                    window.full_list, read=window.flow_runs
+                )
+            )
+        # The runs are large, and the model step does not need them.
+        window.listed, window.full_list = [], None
+
+    def _removes_pipelines(self) -> bool:
+        stateful = self.config.stateful_ingestion
+        return (
+            self.config.include_pipelines
+            and stateful is not None
+            and stateful.remove_stale_metadata
+        )
+
+    def _check_unread_pipelines(self, saved_pairs: List[Tuple[str, str]]) -> Set[str]:
+        """Keeps the pipelines and steps that this ingestion did not read and a run in
+        Vertex AI still shows. Stale removal takes the rest, so each project and
+        region that may hold a run of them has to answer first: its saved runs by
+        name, then a list of every run. Returns the pipelines of which something
+        is still not shown."""
+        try:
+            for pair in saved_pairs:
+                if pair not in self._seen_pipelines:
+                    self._keep_saved_pipelines(pair)
+            stored = self._carry.stored_pipelines()
+        except CheckpointReadError:
+            # No region was read: each project needs this state first.
+            return set()
+        shown: Set[str] = set()
+        for seen in self._seen_pipelines.values():
+            shown |= seen.urns
+
+        def not_shown() -> Set[str]:
+            return {flow_urn for flow_urn, urns in stored.items() if not urns <= shown}
+
+        answered = {
+            pair for pair, seen in self._seen_pipelines.items() if seen.every_run_listed
+        }
+        for read in (self._find_saved_runs, self._list_every_run):
+            for pair, seen in self._seen_pipelines.items():
+                # Then nothing leaves in this ingestion.
+                if self.report.failures or self._carry.keeps_every_flow():
+                    break
+                unread = {
+                    flow_urn: stored[flow_urn] - shown
+                    for flow_urn in not_shown()
+                    if not self._carry.keeps_flow(flow_urn)
+                }
+                if not unread or pair in answered:
+                    continue
+                self._start_region(*pair)
+                try:
+                    read(pair, seen, unread)
+                except Exception as e:
+                    self._lose_pipeline_check(pair, e)
+                shown |= self._seen_pipelines[pair].urns
+        self._carry.keep_shown_pipelines(shown, self._projects)
+        return not_shown()
+
+    def _find_saved_runs(
+        self, pair: Tuple[str, str], seen: SeenPipelines, unread: Dict[str, Set[str]]
+    ) -> None:
+        saved = self.state_handler.saved_runs_prior(*pair) or {}
+        read_today = set(itertools.chain(*seen.run_names.values()))
+        found: List[FlowRun] = []
+        for flow_urn, names in saved.items():
+            if flow_urn not in unread:
+                continue
+            self.report.report_pipeline_checked_by_name()
+            wanted = set(unread[flow_urn])
+            for name in names:
+                if name in read_today:
+                    continue
+                run = self.pipeline_extractor.find_run(name)
+                if run is not None:
+                    found.append(run)
+                    wanted -= {run.flow_urn, *run.step_urns}
+                if not wanted:
+                    break
+        seen.add(found)
+
+    def _list_every_run(
+        self, pair: Tuple[str, str], seen: SeenPipelines, unread: Dict[str, Set[str]]
+    ) -> None:
+        saved = self.state_handler.saved_runs_prior(*pair)
+        if saved is not None and not unread.keys() & saved.keys():
+            return
+        # A first ingestion has listed every run already.
+        if not seen.no_run_named:
+            self.report.report_pipeline_list_after_missing_run()
+            seen = self.pipeline_extractor.list_pipelines()
+        if seen.no_run_named:
+            self._lose_pipeline_check(pair, None)
+            return
+        self._seen_pipelines[pair] = seen
+
+    def _lose_pipeline_check(
+        self, pair: Tuple[str, str], cause: Optional[Exception]
+    ) -> None:
+        project_id, region = pair
+        lost = Scope(project=project_id, region=region, kind=ResourceReads.PIPELINES)
+        context = scope_context(lost, cause)
+        self.report.report_lost_read(
+            project_id,
+            context,
+            temporary=cause is not None
+            and classify_error(cause) is ErrorKind.TRANSIENT,
+        )
+        title, message = PIPELINES_NOT_CHECKED_TITLE, PIPELINES_NOT_CHECKED
+        self.report.warning(
+            title=error_title(cause, title) if cause else title,
+            message=error_message(cause, message) if cause else message,
+            context=context,
+            exc=cause,
+        )
+        self._keep_phase1_kind(lost, cause=cause)
+        self._keep_saved_pipelines(pair)
+
+    def _keep_saved_pipelines(self, pair: Tuple[str, str]) -> None:
+        """For a region that did not answer: each pipeline it saved may have a run."""
+        # As for every keep of a lost read: names of an earlier recipe are not kept.
+        if self._carry.project_ingested_before(pair[0]):
+            for flow_urn in self.state_handler.saved_runs_prior(*pair) or {}:
+                self._carry.keep_flow(flow_urn)
+
+    def _save_run_names(self, not_shown: Set[str]) -> None:
+        for pair, seen in self._seen_pipelines.items():
+            state = self.state_handler.pair_running(*pair)
+            if seen.every_run_listed:
+                state.saved_runs = seen.run_names
+            elif state.saved_runs is not None:
+                # The earlier names may lead to what is still not shown.
+                kept = not_shown & state.saved_runs.keys()
+                state.saved_runs.update(
+                    {f: names for f, names in seen.run_names.items() if f not in kept}
+                )
+
+    def _save_pipeline_window(
+        self, project_id: str, region: str, links: ScopeLinks, links_written: bool
+    ) -> None:
+        """Runs last in the region: the model step and the join know of links that
+        only another read of the pipeline runs can add."""
+        window = self.pipeline_extractor.window
+        # No window when the list itself was lost.
+        if window is None or window.start_millis is None:
+            return
+        if window.reads_all:
+            self.state_handler.note_full_read()
+        requested_millis = window.requested_millis
+        jobs = self.training_extractor.window
+        if jobs is not None:
+            window.hold_runs_of(jobs.kept_billing_ids)
+            # Without parallel reads the jobs come first, so a run that starts
+            # after their list was requested is read without its jobs.
+            requested_millis = min(requested_millis, jobs.requested_millis)
+        stopped_partway = ResourceReads.PIPELINES in self._ledger.lost_phase1_kinds(
+            project_id, region
+        )
+        held = (
+            stopped_partway
+            or self._ledger.holds_pipeline_time(project_id, region)
+            or bool(links.kept_dataset_ids)
+            # A time from before the lookback would make the next ingestion read
+            # every run since then.
+            or (window.hold_min_millis or window.start_millis) < window.start_millis
+        )
+        pair = self.state_handler.pair_running(project_id, region)
+        if not stopped_partway:
+            pair.runs_in_flight = window.in_flight
+        if held:
+            if pair.pipeline_time_millis is None:
+                pair.first_window_start_millis = window.start_millis
+            return
+        saved = advance_saved_time(
+            # An empty first list leaves nothing unread up to its start.
+            prior=pair.pipeline_time_millis or window.start_millis,
+            listed_max=window.listed_max_millis,
+            requested=requested_millis,
+            hold_min=window.hold_min_millis,
+        )
+        pair.pipeline_time_millis = saved
+        if window.reads_all:
+            return
+        for run in window.passed_by(saved, window.lost_for_good):
+            self.report.warning(
+                title=RUN_NOT_READ_AGAIN_TITLE,
+                message=RUN_NOT_READ_AGAIN,
+                context=replace(self._current_scope(), item=run.name).context(),
+            )
+        # A run in flight is read again by name, whatever its age.
+        ended = [
+            run for name, run in window.read.items() if name not in window.in_flight
+        ]
+        if window.passed_by(saved, ended) and (
+            not links_written
+            or links.kept_model_ids
+            or self._ledger.links_lost_for_good(project_id, region)
+        ):
+            self.report.warning(
+                title=LINKS_NOT_ADDED_LATER_TITLE,
+                message=LINKS_NOT_ADDED_LATER,
+                context=self._current_scope().context(),
+            )
+
+    def _save_job_window(self, project_id: str, region: str) -> None:
+        window = self.training_extractor.window
+        if (
+            window is None
+            or window.start_millis is None
+            or ResourceReads.TRAINING_JOBS
+            in self._ledger.lost_phase1_kinds(project_id, region)
+        ):
+            return
+        if window.reads_all:
+            self.state_handler.note_full_read()
+        pair = self.state_handler.pair_running(project_id, region)
+        pair.job_window_start_millis = job_window_start(
+            window.holding_millis, window.requested_millis
+        )
+        pair.newest_job_create_millis = window.newest_listed_millis
 
     def _keep_unread_regions(
         self, project_id: str, first_region: bool, cause: Exception
@@ -917,9 +1230,10 @@ class VertexAISource(StatefulIngestionSourceBase):
 
     def _join_model_links(
         self, project_id: str, region: str
-    ) -> Iterable[MetadataWorkUnit]:
+    ) -> Generator[MetadataWorkUnit, None, bool]:
         """Writes the held task runs' aspects once the model step has written its
-        versions, and releases the scope's held records on every path."""
+        versions, and releases the scope's held records on every path. Returns
+        whether it wrote them all."""
         tracker = self.model_usage_tracker
         try:
             yield from auto_workunit(
@@ -940,8 +1254,10 @@ class VertexAISource(StatefulIngestionSourceBase):
                 context=f"{scope_context(Scope(project=project_id, region=region))}, task_runs_not_written={dropped}",
                 exc=e,
             )
+            return False
         finally:
             tracker.end_scope()
+        return True
 
     def _record_model_output(
         self, project_id: str, region: str, workunits: Iterable[MetadataWorkUnit]
@@ -971,10 +1287,14 @@ class VertexAISource(StatefulIngestionSourceBase):
         # read: it would clear an error the training job read itself recorded.
         run_not_read: List[str] = []
         task_not_found: List[str] = []
+        runs = self.pipeline_extractor.window
         try:
             for workunit in auto_workunit(
                 self.training_extractor.gen_backing_job_records(
                     self.pipeline_extractor.backing_job_parents,
+                    read_again=runs.billing_ids_read_again() if runs else set(),
+                    pipelines_lost=ResourceReads.PIPELINES
+                    in self._ledger.lost_phase1_kinds(project_id, region),
                     run_not_read=run_not_read,
                     task_not_found=task_not_found,
                 )

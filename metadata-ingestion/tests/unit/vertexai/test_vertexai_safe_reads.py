@@ -41,7 +41,6 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     UNSCOPED_KEPT,
     UNSCOPED_KEPT_TITLE,
     DetailCalls,
-    ResourceTypes,
 )
 from datahub.ingestion.source.vertexai.vertexai_experiment_extractor import (
     VertexAIExperimentExtractor,
@@ -50,10 +49,6 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
     ErrorKind,
     Scope,
     error_title,
-)
-from datahub.ingestion.source.vertexai.vertexai_state import (
-    VertexAICheckpointState,
-    VertexAIStateHandler,
 )
 from datahub.metadata.schema_classes import (
     DataProcessInstancePropertiesClass,
@@ -520,64 +515,11 @@ def test_experiment_context_error_costs_only_that_experiment() -> None:
     assert not source.report.failures
 
 
-def _state_handler(
-    prior: Optional[Dict[str, int]] = None,
-) -> VertexAIStateHandler:
-    source = MagicMock()
-    source.state_provider.is_stateful_ingestion_configured.return_value = True
-    source.state_provider.get_last_checkpoint.return_value = (
-        MagicMock(state=VertexAICheckpointState(last_update_times=prior))
-        if prior is not None
-        else None
-    )
-    source.ctx.run_id = "test-run"
-    source.ctx.pipeline_name = "test-pipeline"
-    return VertexAIStateHandler(source=source, stateful_ingestion_config=None)
-
-
-def test_state_running_maximum_never_filters_the_same_run() -> None:
-    handler = _state_handler()
-
-    handler.update_resource_timestamp(ResourceTypes.MODEL_EVALUATION, 5000)
-
-    assert handler.get_last_update_time(ResourceTypes.MODEL_EVALUATION) is None
-
-
-def test_older_timestamp_after_a_newer_one_keeps_the_maximum() -> None:
-    handler = _state_handler()
-
-    handler.update_resource_timestamp(ResourceTypes.MODEL, 5000)
-    handler.update_resource_timestamp(ResourceTypes.MODEL, 3000)
-    checkpoint = handler.create_checkpoint()
-
-    assert checkpoint is not None
-    assert checkpoint.state.last_update_times == {ResourceTypes.MODEL: 5000}
-
-
-def test_prior_checkpoint_filters_and_new_checkpoint_holds_maximum() -> None:
-    handler = _state_handler(
-        {ResourceTypes.MODEL_EVALUATION: 3000, ResourceTypes.PIPELINE_JOB: 7000}
-    )
-
-    handler.update_resource_timestamp(ResourceTypes.MODEL_EVALUATION, 5000)
-    checkpoint = handler.create_checkpoint()
-
-    assert handler.get_last_update_time(ResourceTypes.MODEL_EVALUATION) == 3000
-    assert checkpoint is not None
-    assert checkpoint.state.last_update_times == {
-        ResourceTypes.MODEL_EVALUATION: 5000,
-        ResourceTypes.PIPELINE_JOB: 7000,
-    }
-
-
-_T0, _T1, _T2 = (MOCK_CREATE_TIME + timedelta(days=d) for d in (1, 2, 3))
+_T1, _T2 = (MOCK_CREATE_TIME + timedelta(days=d) for d in (2, 3))
 
 
 def test_two_projects_write_the_older_model_after_a_newer_one() -> None:
     source = _model_source()
-    source.model_extractor.state_handler = _state_handler(
-        {ResourceTypes.MODEL: int(_T0.timestamp() * 1000)}
-    )
     newer, older = gen_mock_model(1), gen_mock_model(2)
     _mock(newer).gca_resource.update_time = _T2
     _mock(older).gca_resource.update_time = _T1
@@ -595,8 +537,8 @@ def test_two_projects_write_the_older_model_after_a_newer_one() -> None:
 def _two_project_evaluations(
     source: VertexAISource,
 ) -> Tuple[List[MetadataWorkUnit], List[MetadataWorkUnit]]:
-    # The first project's evaluations are newer than the second's, so a read of
-    # the running maximum would filter every evaluation of the second project.
+    # The first project's evaluations are newer than the second's; each project
+    # must still write all of its own.
     newer = [gen_mock_model_evaluation(n) for n in (1, 2, 3)]
     older = [gen_mock_model_evaluation(n) for n in (1, 2, 3)]
     for n, evaluation in enumerate(newer):
@@ -612,12 +554,8 @@ def _two_project_evaluations(
     return first, second
 
 
-@pytest.mark.parametrize("stateful", [False, True])
-def test_two_projects_write_every_evaluation(stateful: bool) -> None:
+def test_two_projects_write_every_evaluation() -> None:
     source = _model_source(include_models=False, include_evaluations=True)
-    if stateful:
-        source.model_extractor.state_handler = _state_handler()
-
     first, second = _two_project_evaluations(source)
 
     urns = [u for u in _written([*first, *second]) if ".model_evaluation." in u]
@@ -631,6 +569,7 @@ def _spec_less_pipeline_job() -> PipelineJob:
     job = get_mock_pipeline_job()
     _mock(job).name = "no-spec"
     _mock(job).display_name = "no-spec"
+    _mock(job).resource_name = "projects/123/locations/us-central1/pipelineJobs/no-spec"
     # With no spec there is no step for a task detail to match.
     _mock(job).task_details = [gen_mock_root_task_detail()]
     _mock(job).gca_resource = gca_pipeline_job.PipelineJob(

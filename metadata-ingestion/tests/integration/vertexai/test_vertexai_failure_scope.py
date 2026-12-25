@@ -53,6 +53,7 @@ from datahub.metadata.schema_classes import (
 )
 from tests.integration.vertexai.mock_vertexai import (
     OnePagePager,
+    connect_to_datahub,
     gen_mock_dataset,
     gen_mock_endpoint,
     gen_mock_experiment,
@@ -433,9 +434,11 @@ def _kind_loss_world(training_refused: bool) -> Callable[[ExitStack], None]:
         if cls is aiplatform.TabularDataset:
             return [gen_mock_dataset()]
         if cls is aiplatform.PipelineJob:
-            stale = get_mock_pipeline_job()
+            stale = get_mock_pipeline_job(STALE_PIPELINE)
             _mock(stale).name = "mock_pipeline_job_stale"
-            _mock(stale).display_name = STALE_PIPELINE
+            _mock(
+                stale
+            ).resource_name = "projects/123/locations/us-central1/pipelineJobs/stale"
             return [get_mock_pipeline_job()] + ([] if training_refused else [stale])
         return []
 
@@ -814,8 +817,12 @@ def test_a_lost_checkpoint_read_fails_the_run_naming_datahub_only_for_datahub(
 ) -> None:
     resources = _models_only({HEALTHY_PROJECT: 2}, refused=set())
 
-    def checkpoint_read_lost(stack: ExitStack) -> None:
+    def connected(stack: ExitStack) -> None:
         enter_world(stack, resources)
+        connect_to_datahub(stack)
+
+    def checkpoint_read_lost(stack: ExitStack) -> None:
+        connected(stack)
         stack.enter_context(
             patch.object(
                 VertexAIStateHandler, "get_last_checkpoint_state", side_effect=error
@@ -824,9 +831,12 @@ def test_a_lost_checkpoint_read_fails_the_run_naming_datahub_only_for_datahub(
 
     runs = run_twice(
         tmp_path,
-        healthy=lambda stack: enter_world(stack, resources),
+        healthy=connected,
         failing=checkpoint_read_lost,
-        recipe_overrides={"project_ids": [HEALTHY_PROJECT]},
+        recipe_overrides={
+            "project_ids": [HEALTHY_PROJECT],
+            "skip_unchanged_runs": True,
+        },
     )
 
     failures = runs.run2_report.failures
@@ -1011,10 +1021,12 @@ def _pipeline_world(
     the second runs one more whose own lookup is refused when `lookup_refused`.
     Where `refused` names a project, its pipeline list is refused."""
 
-    def job(name: str, display_name: str) -> Any:
-        pipeline_job = get_mock_pipeline_job()
+    def job(name: str, pipeline_name: str) -> Any:
+        pipeline_job = get_mock_pipeline_job(pipeline_name)
         _mock(pipeline_job).name = name
-        _mock(pipeline_job).display_name = display_name
+        _mock(
+            pipeline_job
+        ).resource_name = f"projects/123/locations/us-central1/pipelineJobs/{name}"
         return pipeline_job
 
     def resources(project: str, cls: Type) -> Any:
@@ -1116,9 +1128,11 @@ def _discovered_world(
     _mock(second_experiment).update_time += timedelta(days=1)
 
     def job(name: str) -> Any:
-        pipeline_job = get_mock_pipeline_job()
+        pipeline_job = get_mock_pipeline_job(name)
         _mock(pipeline_job).name = name
-        _mock(pipeline_job).display_name = name
+        _mock(
+            pipeline_job
+        ).resource_name = f"projects/123/locations/us-central1/pipelineJobs/{name}"
         return pipeline_job
 
     def fails(read: str) -> bool:

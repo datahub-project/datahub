@@ -1,5 +1,6 @@
 import re
-from typing import Dict, List, Literal, Set
+from datetime import timedelta
+from typing import Dict, List, Literal, Set, Tuple
 
 # Platform identifier
 PLATFORM: Literal["vertexai"] = "vertexai"
@@ -78,17 +79,26 @@ VERSION_SORT_ID_PADDING = 10
 ORDER_BY_UPDATE_TIME_DESC = f"{UPDATE_TIME_FIELD} desc"
 ORDER_BY_CREATE_TIME_DESC = f"{CREATE_TIME_FIELD} desc"
 
-
-# Resource type names for state tracking and logging
-class ResourceTypes:
-    MODEL = "Model"
-    MODEL_EVALUATION = "ModelEvaluation"
-    PIPELINE_JOB = "PipelineJob"
-    EXPERIMENT = "Experiment"
-    EXPERIMENT_RUN = "ExperimentRun"
-    CUSTOM_JOB = "CustomJob"
-    BATCH_PREDICTION_JOB = "BatchPredictionJob"
-    HYPERPARAMETER_TUNING_JOB = "HyperparameterTuningJob"
+# A window starts this far before the saved time, so a change that the list shows
+# late, or a clock that differs from Google's, costs no run.
+WINDOW_OVERLAP = timedelta(minutes=10)
+# How far back an ingestion goes when no progress is saved yet: the default of
+# `initial_lookback_days`, and always this far with `skip_unchanged_runs` off.
+DEFAULT_LOOKBACK_DAYS = 14
+# Runs in these states can still change, so later ingestions read them by name.
+IN_FLIGHT_STATES: Tuple[str, ...] = (
+    "PIPELINE_STATE_PENDING",
+    "PIPELINE_STATE_QUEUED",
+    "PIPELINE_STATE_RUNNING",
+    "PIPELINE_STATE_CANCELLING",
+    "PIPELINE_STATE_PAUSED",
+    "JOB_STATE_QUEUED",
+    "JOB_STATE_PENDING",
+    "JOB_STATE_RUNNING",
+    "JOB_STATE_CANCELLING",
+    "JOB_STATE_PAUSED",
+    "JOB_STATE_UPDATING",
+)
 
 
 class ResourceReads:
@@ -156,6 +166,8 @@ LINKS_LOST_ON_BUG = (
 # Reads whose loss leaves a training job's dataset unknown, so a run that names
 # it cannot be told from one that names no dataset.
 DATASET_READS = (DetailCalls.TRAINING_DATASETS, DetailCalls.AUTOML_JOB_CONFIG)
+# A stop of one of these keeps every later model of the region as it was.
+MODEL_KEEP_CALLS = (DetailCalls.MODEL_LOOKUP, DetailCalls.ENDPOINT_LIST)
 MODEL_ASPECT_READ_BATCH = 100
 STORED_MODEL_LINKS_NOT_READ_TITLE = "Stored model links not read"
 STORED_MODEL_LINKS_FILE_SINK = "This run has no DataHub connection to read from, because its sink does not write to DataHub, so the links DataHub already stores for models and model groups are not read. Loading the output of a `file` or `console` sink into DataHub later replaces the stored links of each model and model group with the links found in this run, and no lineage-only update is written for a model or model group this run did not write. To keep the stored links, ingest with a `datahub-rest` sink or set `datahub_api`."
@@ -202,11 +214,28 @@ TEMPORARY_RETRIES_TITLE = "Vertex AI retries after temporary errors"
 TEMPORARY_RETRIES_MESSAGE = "Some Vertex AI requests met a server error, a timeout, a dropped connection or a failed token refresh and were tried again. They are counted by call kind, project and region, `temporary_error_retries` shows the largest counts, and the call kinds are in the context."
 INCREMENTAL_LINEAGE_IGNORED_TITLE = "Incremental lineage has no effect"
 INCREMENTAL_LINEAGE_IGNORED = "`incremental_lineage` has no effect for Vertex AI, because pipeline task lineage is always added. You can remove it from the recipe."
+WINDOW_SWITCH_IGNORED_TITLE = "Incremental reads need stateful ingestion"
+WINDOW_SWITCH_IGNORED = "The settings named in the context have no effect without stateful ingestion, so every ingestion reads all pipeline runs and jobs. Turn on stateful ingestion to use them, or remove them from the recipe."
+INCREMENTAL_READS_NO_CONNECTION_TITLE = "Incremental reads need a DataHub connection"
+INCREMENTAL_READS_NO_CONNECTION = "The connector has no DataHub connection, so it cannot read the model links that DataHub already stores, and skipping unchanged runs could remove some of them. So this ingestion reads all pipeline runs and jobs, as with `skip_unchanged_runs` off. To make the setting work, add `datahub_api` to the recipe."
+STATE_UNPARSEABLE_TITLE = "Saved state could not be parsed"
+STATE_UNPARSEABLE = "The state the last run saved does not match the format this version reads, so this run treats it as no saved state and saves new state in its place. In each project and region it reads the pipeline runs that changed, and the custom training jobs that were created, in the last `initial_lookback_days` days. To read older ones, run once with `skip_unchanged_runs` set to false."
+OLDER_RUNS_NOT_READ_TITLE = "Older pipeline runs and custom training jobs skipped"
+OLDER_RUNS_NOT_READ = "This ingestion reads only the pipeline runs that are still in progress or changed since the last ingestion, and the custom training jobs that were created since then, because `skip_unchanged_runs` is on. Where no progress is saved yet, it reads the last `initial_lookback_days` days. All other runs and jobs are skipped, so DataHub keeps what it already stores for them, and warnings about them are not repeated even if the cause is still there. To read them again, run one ingestion with `skip_unchanged_runs: false`."
+RUN_NOT_READ_AGAIN_TITLE = "Pipeline run is not read again on its own"
+RUN_NOT_READ_AGAIN = "This pipeline run could not be read in full, and the error repeats, so later ingestions skip the run unless it changes in Vertex AI. After you fix the cause, run one ingestion with `skip_unchanged_runs` set to false to read it again."
+LINKS_NOT_ADDED_LATER_TITLE = "Links of pipeline task runs are not added later"
+LINKS_NOT_ADDED_LATER = "Reading or writing the model, dataset or training job links of pipeline task runs failed, and the error repeats. Later ingestions skip the runs read in this one unless they change in Vertex AI, so those links stay missing after the cause is fixed. After you fix it, or upgrade if it is an error in the connector, run one ingestion with `skip_unchanged_runs` set to false to add them."
+PIPELINES_NOT_CHECKED_TITLE = "Deleted pipelines could not be checked"
+PIPELINES_NOT_CHECKED = "This ingestion looked for deleted pipelines, but the pipeline runs of the region named in the context could not be read, or none of them names its pipeline. So each earlier pipeline that may still have a run there is kept, with its tasks and its folder. The next ingestion checks again. If this warning comes back with an error in the context, fix that error."
 UNEXPECTED_ERROR_TITLE = "Unexpected error while reading Vertex AI"
 UNEXPECTED_ERROR = "This looks like an error in the connector, not one from Google Cloud. Earlier entities are kept, because the error says nothing about what Vertex AI holds. Report it to DataHub with this entry and the ingestion log run with debug logging."
 UNEXPECTED_DETAIL_ERROR = "This looks like an error in the connector, not one from Google Cloud, so this detail was skipped. What depends on it is written without it, or kept as it was when it cannot be written without it. Report it to DataHub with this entry and the ingestion log run with debug logging."
 EVALUATIONS_KEPT_PROJECT_WIDE = "Earlier model evaluations in this project are kept until this model's evaluation list can be read, and evaluations deleted from other models are removed once it reads again. Evaluation names carry only the evaluation id, so they cannot be tied to one model."
 PIPELINE_LIST_LOST_JOBS = "Pipeline-backed custom jobs of pipeline runs that were not read get no job record in this run; their job records from earlier runs are kept."
+TRAINING_JOBS_LEFT_OUT_TITLE = "Training jobs left out by the limit"
+TRAINING_JOBS_LEFT_OUT = "Vertex AI has more training jobs than `max_training_jobs_per_type` allows, so some were not read. To read them, raise the limit (up to 10,000), or set it to `null` for no limit."
+TRAINING_JOBS_SKIPPED_LATER = " Then run one ingestion with `skip_unchanged_runs: false`, because later ingestions skip these jobs."
 BACKING_JOBS_SKIPPED_TITLE = "Pipeline-backed jobs skipped"
 BACKING_JOBS_SKIPPED = "Pipeline-backed custom jobs were skipped because their pipeline runs were not read in this ingestion (the run was deleted, was not updated since the last ingestion, or could not be read), or because their run was read but has no task run for them. These jobs get no job record in this run."
 BACKING_JOBS_NOT_LINKED_TITLE = "Pipeline-backed jobs not linked"

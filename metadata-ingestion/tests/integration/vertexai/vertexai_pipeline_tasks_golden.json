@@ -8120,14 +8120,14 @@
     "aspect": {
         "json": {
             "customProperties": {
-                "resource_name": "projects/123456789012/locations/us-central1/pipelineJobs/demo-cache-20261123154523",
-                "create_time": "2026-11-23T10:15:26.921352+00:00",
-                "update_time": "2026-11-23T10:20:31.966812+00:00",
-                "duration": "5m 5s 45ms",
+                "resource_name": "projects/123456789012/locations/us-central1/pipelineJobs/demo-cache-20261123160226",
+                "create_time": "2026-11-23T10:32:28.805166+00:00",
+                "update_time": "2026-11-23T10:32:30.995775+00:00",
+                "duration": "2s 190ms",
                 "location": "us-central1",
-                "labels": "vertex-ai-pipelines-run-billing-id:1000000000000000025"
+                "labels": "vertex-ai-pipelines-run-billing-id:1000000000000000008"
             },
-            "externalUrl": "https://console.cloud.google.com/vertex-ai/pipelines/locations/us-central1/runs/demo-cache-20261123154523?project=my-project",
+            "externalUrl": "https://console.cloud.google.com/vertex-ai/pipelines/locations/us-central1/runs/demo-cache-20261123160226?project=my-project",
             "name": "demo-cache",
             "env": "PROD"
         }

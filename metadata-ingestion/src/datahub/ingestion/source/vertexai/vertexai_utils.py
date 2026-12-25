@@ -34,15 +34,22 @@ from google.api_core.exceptions import (
 from google.auth.credentials import Credentials
 from google.auth.exceptions import TransportError
 from google.cloud.aiplatform import initializer as vertex_initializer
+from google.cloud.aiplatform.base import VertexAiResourceNoun
 from google.cloud.aiplatform.metadata.artifact import Artifact as MetadataArtifact
 from google.cloud.aiplatform.models import Model, VersionInfo
-from google.cloud.aiplatform_v1.types import Artifact, ListModelVersionsRequest
+from google.cloud.aiplatform_v1.types import (
+    Artifact,
+    JobState,
+    ListModelVersionsRequest,
+    PipelineState,
+)
 
 import datahub.emitter.mce_builder as builder
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import ContainerKey, ProjectIdKey, gen_containers
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.vertexai.vertexai_constants import (
+    IN_FLIGHT_STATES,
     PROGRESS_LOG_INTERVAL,
     QUOTA_RETRY_WAIT_SECS,
     VERTEX_CALL_TIMEOUT_SECS,
@@ -278,6 +285,31 @@ def rate_limited_gapic_list(
     )
 
 
+def in_flight(resource: VertexAiResourceNoun) -> bool:
+    # A state newer than the installed SDK arrives as a plain int.
+    state = resource.gca_resource.state
+    return isinstance(state, (JobState, PipelineState)) and (
+        state.name in IN_FLIGHT_STATES
+    )
+
+
+def get_by_name(cls: Type[T], caller: VertexCaller, *, kind: str, name: str) -> T:
+    """The SDK object of `cls` for one resource name, read with one request."""
+    # sdk_cls typed as Any to access SDK private class attributes that are not in
+    # the public type.
+    sdk_cls: Any = cls
+    resource = sdk_cls._empty_constructor()
+    message = call_vertex(
+        getattr(resource.api_client, sdk_cls._getter_method),
+        caller,
+        kind=kind,
+        name=name,
+    )
+    return sdk_cls._construct_sdk_resource_from_gapic(
+        message, credentials=resource.credentials
+    )
+
+
 @dataclass(frozen=True)
 class LabelledVersion:
     version: VersionInfo
@@ -453,37 +485,9 @@ def gen_browse_path_from_container(container_key: ContainerKey) -> BrowsePathsV2
     return BrowsePathsV2Class(path=browse_path)
 
 
-def log_checkpoint_time(checkpoint_millis: int, resource_type: str) -> None:
-    checkpoint_time = datetime.fromtimestamp(
-        checkpoint_millis / 1000, tz=timezone.utc
-    ).strftime("%Y-%m-%d %H:%M:%S")
-    logger.info(
-        f"Incremental mode: Only processing {resource_type}s updated after {checkpoint_time} UTC"
-    )
-
-
-def filter_by_update_time(
-    items: List[T],
-    checkpoint_millis: int,
-    time_field: str = "update_time",
-    resource_type: str = "items",
-) -> List[T]:
-    original_count = len(items)
-    filtered_items = [
-        item
-        for item in items
-        if hasattr(item, time_field)
-        and getattr(item, time_field)
-        and int(getattr(item, time_field).timestamp() * 1000) > checkpoint_millis
-    ]
-
-    if original_count > len(filtered_items):
-        logger.debug(
-            f"Filtered to {len(filtered_items)} new {resource_type} "
-            f"(out of {original_count} total)"
-        )
-
-    return filtered_items
+def time_filter(field: str, start: datetime) -> str:
+    """A list filter for the resources whose `field` is at or after `start`."""
+    return f'{field}>="{start.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")}"'
 
 
 def sort_by_update_time(

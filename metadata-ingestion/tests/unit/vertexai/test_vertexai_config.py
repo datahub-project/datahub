@@ -1,16 +1,21 @@
 from pathlib import Path
-from typing import Dict, Optional
+from typing import Any, Dict, List, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
 import yaml
+from pydantic import ValidationError
 
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.source import StructuredLogEntry
+from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.source.common.gcp_project_filter import GcpProject
 from datahub.ingestion.source.vertexai.vertexai import VertexAIConfig, VertexAISource
 from datahub.ingestion.source.vertexai.vertexai_builder import VertexAIURIParser
 from datahub.ingestion.source.vertexai.vertexai_constants import (
     INCREMENTAL_LINEAGE_IGNORED_TITLE,
+    INCREMENTAL_READS_NO_CONNECTION_TITLE,
+    WINDOW_SWITCH_IGNORED_TITLE,
 )
 from datahub.utilities.ratelimiter import RateLimiter
 
@@ -213,6 +218,72 @@ def test_incremental_lineage_set_in_recipe_gets_a_notice(
         i for i in source.report.infos if i.title == INCREMENTAL_LINEAGE_IGNORED_TITLE
     ]
     assert len(notices) == (0 if incremental_lineage is None else 1)
+
+
+BASE: Dict[str, Any] = {"project_id": "test-project", "region": "us-central1"}
+
+
+def switch_notes(
+    *, connected: bool = False, **settings: Any
+) -> List[StructuredLogEntry]:
+    config = VertexAIConfig.model_validate({**BASE, **settings})
+    ctx = PipelineContext(run_id="test", pipeline_name="p")
+    if connected:
+        ctx.graph = MagicMock(spec=DataHubGraph)
+    source = VertexAISource(ctx=ctx, config=config)
+    titles = (WINDOW_SWITCH_IGNORED_TITLE, INCREMENTAL_READS_NO_CONNECTION_TITLE)
+    return [i for i in source.report.infos if i.title in titles]
+
+
+@pytest.mark.parametrize("connected", [False, True])
+def test_switch_note_when_stateful_ingestion_disabled(connected: bool) -> None:
+    notes = switch_notes(
+        connected=connected,
+        skip_unchanged_runs=True,
+        stateful_ingestion={"enabled": False},
+    )
+    assert [n.title for n in notes] == [WINDOW_SWITCH_IGNORED_TITLE]
+
+
+def test_no_switch_note_when_datahub_turns_stateful_ingestion_on() -> None:
+    # A connection and a pipeline name are enough for that.
+    notes = switch_notes(
+        connected=True, skip_unchanged_runs=True, stateful_ingestion=None
+    )
+    assert notes == []
+
+
+def test_no_note_for_the_lookback_alone_while_the_switch_is_off() -> None:
+    assert switch_notes(initial_lookback_days=30) == []
+
+
+def test_one_note_names_both_settings() -> None:
+    notes = switch_notes(skip_unchanged_runs=True, initial_lookback_days=30)
+    assert len(notes) == 1
+    assert list(notes[0].context) == ["initial_lookback_days, skip_unchanged_runs"]
+
+
+def test_switch_note_names_the_missing_connection_when_stateful_ingestion_on(
+    tmp_path: Path,
+) -> None:
+    notes = switch_notes(
+        skip_unchanged_runs=True,
+        initial_lookback_days=30,
+        stateful_ingestion={
+            "enabled": True,
+            "state_provider": {
+                "type": "file",
+                "config": {"filename": str(tmp_path / "state.json")},
+            },
+        },
+    )
+    assert [n.title for n in notes] == [INCREMENTAL_READS_NO_CONNECTION_TITLE]
+
+
+def test_initial_lookback_days_bounds() -> None:
+    for bad in (0, 91):
+        with pytest.raises(ValidationError):
+            VertexAIConfig.model_validate({**BASE, "initial_lookback_days": bad})
 
 
 def test_region_validator_accepts_legacy_region() -> None:
