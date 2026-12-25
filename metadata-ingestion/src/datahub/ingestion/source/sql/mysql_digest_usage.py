@@ -58,10 +58,10 @@ class DigestSnapshot(ConfigModel):
 
 
 class DigestCountsCheckpointState(CheckpointStateBase):
-    """COUNT_STAR of every digest as of the last successful usage read."""
+    """Digest counters as of the snapshot, estimated for a historical cutoff."""
 
-    # Latest LAST_SEEN in that read, on the server clock. A digest first seen
-    # after it cannot have been in the table at the time.
+    # Latest LAST_SEEN in the read, capped at an explicit window end. A digest
+    # first seen after this time cannot have been in the table at the snapshot.
     snapshot_millis: Optional[int] = None
     digests: Dict[str, DigestSnapshot] = pydantic.Field(default_factory=dict)
 
@@ -82,36 +82,44 @@ def _spread_over_buckets(
     window_start_bucket: datetime,
     end_time: datetime,
     bucket_duration: BucketDuration,
-) -> Dict[int, int]:
-    """Split `count` executions evenly over [lower, upper] by usage bucket.
+    *,
+    fixed_end_time: bool,
+) -> Tuple[Dict[int, int], int]:
+    """Return the per-bucket counts and the share after an explicit end time.
 
     performance_schema only says how many executions happened between two
-    snapshots, not when, so they are assumed to be spread evenly. Time after
-    end_time is attributed to end_time's bucket; time before the window's
-    first bucket is outside the window and its share is dropped.
+    snapshots, not when, so they are assumed to be spread evenly. Time before
+    the first bucket is excluded from usage but has already passed at snapshot
+    time. Overrun at the default end time is folded into its bucket.
     """
     end_bucket = get_time_bucket(end_time, bucket_duration)
     if upper <= lower:
+        if fixed_end_time and upper >= end_time:
+            return {}, count
         bucket = get_time_bucket(min(upper, end_time), bucket_duration)
         if bucket < window_start_bucket:
-            return {}
-        return {datetime_to_ts_millis(bucket): count}
+            return {}, 0
+        return {datetime_to_ts_millis(bucket): count}, 0
 
+    spread_end = min(upper, end_time) if fixed_end_time else upper
     step = get_bucket_duration_delta(bucket_duration)
-    # (bucket, seconds); bucket None is time before the window.
+    # (bucket, seconds); bucket None is time outside the window.
     segments: List[Tuple[Optional[datetime], float]] = []
     cursor = lower
-    if cursor < window_start_bucket:
-        pre_window_end = min(upper, window_start_bucket)
+    if cursor < min(window_start_bucket, spread_end):
+        pre_window_end = min(spread_end, window_start_bucket)
         segments.append((None, (pre_window_end - cursor).total_seconds()))
         cursor = pre_window_end
-    while cursor < upper:
+    while cursor < spread_end:
         bucket = get_time_bucket(cursor, bucket_duration)
-        segment_end = min(bucket + step, upper)
+        segment_end = min(bucket + step, spread_end)
         segments.append(
             (min(bucket, end_bucket), (segment_end - cursor).total_seconds())
         )
         cursor = segment_end
+    has_post_window_share = spread_end < upper
+    if has_post_window_share:
+        segments.append((None, (upper - max(lower, spread_end)).total_seconds()))
 
     total_seconds = sum(seconds for _, seconds in segments)
     # Largest-remainder rounding keeps the shares summing to `count`.
@@ -130,7 +138,7 @@ def _spread_over_buckets(
             continue
         key = datetime_to_ts_millis(segment_bucket)
         spread[key] = spread.get(key, 0) + share
-    return spread
+    return spread, shares[-1] if has_post_window_share else 0
 
 
 def attribute_digest_executions(
@@ -139,6 +147,8 @@ def attribute_digest_executions(
     start_time: datetime,
     end_time: datetime,
     bucket_duration: BucketDuration,
+    *,
+    fixed_end_time: bool,
 ) -> Tuple[DigestCountsCheckpointState, List[DigestWindowUsage]]:
     """Turn cumulative digest counters into per-bucket execution counts.
 
@@ -156,17 +166,24 @@ def attribute_digest_executions(
         baseline_time = start_time
     window_start_bucket = get_time_bucket(start_time, bucket_duration)
     oldest_bucket_millis = datetime_to_ts_millis(window_start_bucket)
+    end_millis = datetime_to_ts_millis(end_time)
+    preserve_previous = (
+        fixed_end_time and previous is not None and baseline_time > end_time
+    )
 
     def _in_window(bucket_counts: Dict[int, int]) -> Dict[int, int]:
         return {
             bucket: count
             for bucket, count in bucket_counts.items()
             if bucket >= oldest_bucket_millis
+            and (not fixed_end_time or bucket < end_millis)
         }
 
     new_state = DigestCountsCheckpointState()
     usages: List[DigestWindowUsage] = []
     for row in rows:
+        if fixed_end_time and row.first_seen >= end_time:
+            continue
         first_seen_millis = datetime_to_ts_millis(row.first_seen)
         prior = previous.digests.get(row.key) if previous is not None else None
         # Counts already recorded for this digest stay, even across a counter
@@ -189,25 +206,39 @@ def attribute_digest_executions(
             new_executions = None
             executions_since = row.first_seen
 
-        if new_executions:
-            for bucket, count in _spread_over_buckets(
+        post_window_count = 0
+        if new_executions and not preserve_previous:
+            spread, post_window_count = _spread_over_buckets(
                 new_executions,
                 lower=executions_since,
                 upper=row.last_seen,
                 window_start_bucket=window_start_bucket,
                 end_time=end_time,
                 bucket_duration=bucket_duration,
-            ).items():
+                fixed_end_time=fixed_end_time,
+            )
+            for bucket, count in spread.items():
                 bucket_counts[bucket] = bucket_counts.get(bucket, 0) + count
 
-        new_state.digests[row.key] = DigestSnapshot(
-            count_star=row.count_star,
-            first_seen_millis=first_seen_millis,
-            last_seen_millis=datetime_to_ts_millis(row.last_seen),
-            bucket_counts=bucket_counts,
-            schema_name=row.schema_name if bucket_counts else None,
-            digest_text=row.digest_text if bucket_counts else None,
-        )
+        ends_after_window = fixed_end_time and row.last_seen >= end_time
+        # Without a delta there is no safe estimate of the count at a historical cutoff.
+        if not ends_after_window or new_executions is not None:
+            new_state.digests[row.key] = DigestSnapshot(
+                count_star=row.count_star - post_window_count,
+                first_seen_millis=first_seen_millis,
+                last_seen_millis=(
+                    end_millis
+                    if ends_after_window
+                    else datetime_to_ts_millis(row.last_seen)
+                ),
+                bucket_counts=bucket_counts,
+                schema_name=row.schema_name if bucket_counts else None,
+                digest_text=row.digest_text if bucket_counts else None,
+            )
+        elif prior is not None and bucket_counts:
+            new_state.digests[row.key] = prior.model_copy(
+                update={"bucket_counts": bucket_counts}
+            )
         if row.last_seen >= start_time or bucket_counts:
             usages.append(_window_usage(row, bucket_counts, new_executions is not None))
 
@@ -234,10 +265,17 @@ def attribute_digest_executions(
             )
             usages.append(_window_usage(row, bucket_counts, True))
 
+    if preserve_previous:
+        assert previous is not None
+        return previous, usages
+    new_state.snapshot_millis = (
+        previous.snapshot_millis if previous is not None else None
+    )
     if rows:
-        new_state.snapshot_millis = max(
-            datetime_to_ts_millis(row.last_seen) for row in rows
-        )
+        latest = max(datetime_to_ts_millis(row.last_seen) for row in rows)
+        if fixed_end_time:
+            latest = min(latest, end_millis)
+        new_state.snapshot_millis = latest
     return new_state, usages
 
 

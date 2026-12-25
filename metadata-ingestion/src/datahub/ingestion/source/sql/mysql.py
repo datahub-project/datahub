@@ -995,6 +995,7 @@ class MySQLSource(TwoTierSQLAlchemySource):
             start_time=usage_config.start_time,
             end_time=usage_config.end_time,
             bucket_duration=usage_config.bucket_duration,
+            fixed_end_time="end_time" in usage_config.model_fields_set,
         )
         if state_handler:
             state_handler.set_current_state(new_state)

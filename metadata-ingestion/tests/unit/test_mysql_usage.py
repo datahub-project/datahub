@@ -5,7 +5,9 @@ from typing import Any, Dict, Iterable, List, Optional
 from unittest.mock import MagicMock, patch
 
 import pytest
+import time_machine
 from sqlalchemy import create_engine as real_create_engine
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
 
 from datahub.configuration.time_window_config import BucketDuration, get_time_bucket
@@ -702,18 +704,21 @@ def _run_usage(
 
 
 def _stateful_source(
-    state_file: Path, start: datetime.datetime, end: datetime.datetime
+    state_file: Path, start: datetime.datetime, end: Optional[datetime.datetime] = None
 ) -> MySQLSource:
     config = MySQLConfig(
         include_usage_statistics=True,
-        usage=_day_window(start, end),
+        usage=_day_window(start, end)
+        if end is not None
+        else {"bucket_duration": "DAY", "start_time": start},
         stateful_ingestion={
             "enabled": True,
             "state_provider": {"type": "file", "config": {"filename": str(state_file)}},
         },
     )
     ctx = PipelineContext(
-        run_id=f"mysql-usage-{end.isoformat()}", pipeline_name="mysql-usage-test"
+        run_id=f"mysql-usage-{config.usage.end_time.isoformat()}",
+        pipeline_name="mysql-usage-test",
     )
     return MySQLSource(config, ctx)
 
@@ -944,6 +949,91 @@ def test_performance_schema_usage_ignores_single_execution_before_window(
         _run_usage(run_2, rows_2, ["my_db.my_table"]), "my_db.my_table"
     )
     assert usage_2 == {}
+
+
+def test_performance_schema_usage_respects_explicit_past_end_time(
+    tmp_path: Path,
+) -> None:
+    state_file = tmp_path / "state.json"
+    jan_1 = datetime.datetime(2023, 1, 1, tzinfo=UTC)
+    jan_2 = jan_1 + datetime.timedelta(days=1)
+    jan_6 = jan_1 + datetime.timedelta(days=5)
+    end = jan_2 + datetime.timedelta(hours=23, minutes=59, seconds=59)
+    first_seen = jan_1 - datetime.timedelta(days=30)
+    datasets = ["my_db.events", "my_db.my_table"]
+    baseline = _stateful_source(state_file, jan_1, jan_2)
+    _run_usage(
+        baseline,
+        [
+            _row(
+                "my_db",
+                EVENTS_DIGEST,
+                1000,
+                jan_1 + datetime.timedelta(hours=12),
+                first_seen=first_seen,
+            )
+        ],
+        datasets,
+    )
+    _commit_state(baseline)
+
+    last_seen = jan_6 + datetime.timedelta(hours=12)
+    rows = [
+        _row("my_db", EVENTS_DIGEST, 1500, last_seen, first_seen=first_seen),
+        _row("my_db", HOT_DIGEST, 1, last_seen, first_seen=last_seen),
+    ]
+    historical = _stateful_source(state_file, jan_2, end)
+    workunits = _run_usage(historical, rows, datasets)
+    assert _usage_by_bucket(workunits, "my_db.events") == {jan_2: 100}
+    assert _usage_by_bucket(workunits, "my_db.my_table") == {}
+    _commit_state(historical)
+
+    with time_machine.travel(jan_6 + datetime.timedelta(days=1), tick=False):
+        later = _stateful_source(state_file, jan_6)
+    assert later._digest_counts_state is not None
+    snapshot = later._digest_counts_state.get_last_state()
+    assert snapshot is not None
+    assert snapshot.snapshot_millis == int(end.timestamp() * 1000)
+    workunits = _run_usage(later, rows, datasets)
+    assert _usage_by_bucket(workunits, "my_db.events") == {jan_6: 50}
+    assert _usage_by_bucket(workunits, "my_db.my_table") == {jan_6: 1}
+
+
+@pytest.mark.parametrize("read_fails", [False, True], ids=["empty", "failed"])
+def test_performance_schema_preserves_snapshot_time_without_rows(
+    tmp_path: Path, read_fails: bool
+) -> None:
+    state_file = tmp_path / "state.json"
+    last_seen = DAY_1 + datetime.timedelta(hours=12)
+    initial = _stateful_source(state_file, DAY_1, DAY_2)
+    _run_usage(
+        initial,
+        [_row("my_db", EVENTS_DIGEST, 1000, last_seen, first_seen=EVENTS_FIRST_SEEN)],
+        ["my_db.events"],
+    )
+    _commit_state(initial)
+
+    source = _stateful_source(state_file, DAY_2, DAY_3)
+    if read_fails:
+        with patch(
+            "datahub.ingestion.source.sql.mysql.create_engine",
+            side_effect=SQLAlchemyError("could not read digest table"),
+        ):
+            list(source._generate_aggregator_workunits())
+        assert any(
+            warning.title == "Failed to read usage from performance_schema"
+            for warning in source.report.warnings
+        )
+    else:
+        _run_usage(source, [], ["my_db.events"])
+    _commit_state(source)
+
+    later = _stateful_source(state_file, DAY_3, DAY_3 + datetime.timedelta(days=1))
+    assert later._digest_counts_state is not None
+    snapshot = later._digest_counts_state.get_last_state()
+    assert snapshot is not None
+    assert snapshot.snapshot_millis == int(last_seen.timestamp() * 1000)
+    assert bool(snapshot.digests) == read_fails
 
 
 def test_performance_schema_usage_without_state_keeps_lineage_but_not_lifetime_counts() -> (
