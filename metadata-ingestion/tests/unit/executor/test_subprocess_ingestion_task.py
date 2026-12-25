@@ -84,6 +84,7 @@ def mock_execution_context() -> Mock:
     ctx.exec_id = str(uuid.uuid4())
     ctx.request = Mock(spec=ExecutionRequest)
     ctx.request.progress_callback = None
+    ctx.subprocess_pid = None
 
     report = Mock(spec=ExecutionReport)
     report.report_info = Mock()
@@ -495,7 +496,7 @@ class TestSubProcessIngestionTaskExecution:
             ingestion_task._monitor_subprocess.assert_called_once()  # type: ignore[attr-defined]
             ingestion_task._handle_subprocess_completion.assert_called_once()  # type: ignore[attr-defined]
 
-    async def test_execute_publishes_artifact_dir_on_context(
+    async def test_execute_publishes_artifact_dir_and_pid_on_context(
         self,
         ingestion_task: SubProcessIngestionTask,
         sample_args: dict[str, str],
@@ -503,8 +504,10 @@ class TestSubProcessIngestionTaskExecution:
     ) -> None:
         # The artifact directory deliberately outlives the run, so callers locate
         # this run's logs and artifacts through the context once execute() returns.
+        # The pid lets a caller watch the subprocess while the run is in progress.
         mock_process = AsyncMock()
         mock_process.returncode = 0
+        mock_process.pid = 4242
 
         with (
             patch.multiple(
@@ -532,6 +535,7 @@ class TestSubProcessIngestionTaskExecution:
         mock_execution_context.set_artifact_dir.assert_called_once_with(
             "/tmp/logs/some-exec-id"
         )
+        assert mock_execution_context.subprocess_pid == 4242
 
     async def test_artifact_dir_is_not_published_when_the_subprocess_never_starts(
         self,
@@ -546,6 +550,7 @@ class TestSubProcessIngestionTaskExecution:
         the artifact directory were published anyway, a consumer that uploads artifacts
         would ship a zero-byte log for every venv or dependency-resolution failure, and
         those are common. The useful error text is in the result report instead.
+        There is no pid to publish either.
         """
         with (
             patch.multiple(
@@ -572,6 +577,7 @@ class TestSubProcessIngestionTaskExecution:
             await ingestion_task.execute(sample_args, mock_execution_context)
 
         mock_execution_context.set_artifact_dir.assert_not_called()
+        assert mock_execution_context.subprocess_pid is None
 
     async def test_execute_handles_task_error_from_recipe_resolution(
         self,
