@@ -8,6 +8,7 @@ import static com.linkedin.metadata.Constants.GLOSSARY_TERMS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.IF_ENTITY_EXISTS_HEADER_NAME;
 import static com.linkedin.metadata.Constants.SCHEMA_METADATA_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.SUB_TYPES_ASPECT_NAME;
 import static com.linkedin.metadata.aspect.validation.ConditionalWriteValidator.HTTP_HEADER_IF_VERSION_MATCH;
 import static org.mockito.Mockito.*;
@@ -36,6 +37,13 @@ import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.mxe.SystemMetadata;
+import com.linkedin.structured.AttributedPropertyValue;
+import com.linkedin.structured.AttributedPropertyValueArray;
+import com.linkedin.structured.PrimitivePropertyValue;
+import com.linkedin.structured.PrimitivePropertyValueArray;
+import com.linkedin.structured.StructuredProperties;
+import com.linkedin.structured.StructuredPropertyValueAssignment;
+import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import jakarta.json.Json;
@@ -1073,5 +1081,109 @@ public class PatchItemImplTest {
             50);
     assertEquals(found.size(), 1);
     assertEquals(found.get(0).kind(), PatchItemImpl.OversizedContent.Kind.VALUE);
+  }
+
+  private static final Urn RETENTION = UrnUtils.getUrn("urn:li:structuredProperty:retention");
+  private static final Urn AUTOMATION = UrnUtils.getUrn("urn:li:dataHubAction:automation");
+
+  private StructuredProperties applyStructuredPropertiesPatch(
+      StructuredProperties stored, GenericJsonPatch genericJsonPatch) {
+    MetadataChangeProposal mcp =
+        patchMcp(STRUCTURED_PROPERTIES_ASPECT_NAME, "[]")
+            .setAspect(GenericRecordUtils.serializePatch(genericJsonPatch, objectMapper));
+    return PatchItemImpl.builder()
+        .build(mcp, auditStamp, entityRegistry)
+        .applyPatch(stored, aspectRetriever)
+        .getAspect(StructuredProperties.class);
+  }
+
+  private static StructuredProperties storedRetention() {
+    return new StructuredProperties()
+        .setProperties(
+            new StructuredPropertyValueAssignmentArray(
+                new StructuredPropertyValueAssignment()
+                    .setPropertyUrn(RETENTION)
+                    .setValues(
+                        new PrimitivePropertyValueArray(
+                            PrimitivePropertyValue.create("30 days")))));
+  }
+
+  @Test
+  public void testStructuredPropertiesTemplateAppliesTheKeysItClaims() {
+    for (List<String> keys :
+        List.of(List.of("propertyUrn"), List.of("propertyUrn", "attribution\u241fsource"))) {
+      GenericJsonPatch.PatchOp op = new GenericJsonPatch.PatchOp();
+      op.setOp("add");
+      op.setPath("/properties/" + RETENTION + "/" + AUTOMATION);
+      op.setValue(
+          Map.of(
+              "values",
+              List.of(Map.of("string", "90 days")),
+              "attribution",
+              Map.of("source", AUTOMATION.toString(), "actor", "urn:li:corpuser:bot", "time", 7)));
+      GenericJsonPatch patch =
+          GenericJsonPatch.builder()
+              .patch(List.of(op))
+              .arrayPrimaryKeys(Map.of("properties", keys))
+              .build();
+
+      StructuredPropertyValueAssignment entry =
+          applyStructuredPropertiesPatch(storedRetention(), patch).getProperties().get(0);
+
+      assertEquals(entry.getValues().get(0).getString(), "30 days", keys.toString());
+      assertEquals(entry.getAllAttributedValues().size(), 2, keys.toString());
+    }
+  }
+
+  @Test
+  public void testAttributionWithoutActorOrTimeIsRejected() {
+    for (Map<String, Object> attribution :
+        List.<Map<String, Object>>of(
+            Map.of("source", AUTOMATION.toString(), "time", 7),
+            Map.of("source", AUTOMATION.toString(), "actor", "urn:li:corpuser:bot"),
+            Map.of("actor", "urn:li:corpuser:bot"))) {
+      GenericJsonPatch.PatchOp op = new GenericJsonPatch.PatchOp();
+      op.setOp("add");
+      op.setPath("/properties/" + RETENTION);
+      op.setValue(
+          Map.of("values", List.of(Map.of("string", "90 days")), "attribution", attribution));
+      GenericJsonPatch patch = GenericJsonPatch.builder().patch(List.of(op)).build();
+
+      ValidationException e =
+          expectThrows(
+              ValidationException.class,
+              () -> applyStructuredPropertiesPatch(storedRetention(), patch));
+
+      assertTrue(e.getMessage().contains("attribution"), e.getMessage());
+    }
+  }
+
+  @Test
+  public void testForcedGenericPatchSkipsTheStructuredPropertiesTemplate() {
+    GenericJsonPatch.PatchOp op = new GenericJsonPatch.PatchOp();
+    op.setOp("add");
+    op.setPath("/properties/" + RETENTION);
+    op.setValue(
+        Map.of(
+            "propertyUrn", RETENTION.toString(), "values", List.of(Map.of("string", "60 days"))));
+    GenericJsonPatch patch =
+        GenericJsonPatch.builder()
+            .patch(List.of(op))
+            .arrayPrimaryKeys(Map.of("properties", List.of("propertyUrn")))
+            .forceGenericPatch(true)
+            .build();
+    StructuredProperties stored = storedRetention();
+    stored
+        .getProperties()
+        .get(0)
+        .setAllAttributedValues(
+            new AttributedPropertyValueArray(
+                new AttributedPropertyValue().setValue(PrimitivePropertyValue.create("30 days"))));
+
+    StructuredPropertyValueAssignment entry =
+        applyStructuredPropertiesPatch(stored, patch).getProperties().get(0);
+
+    assertEquals(entry.getValues().get(0).getString(), "60 days");
+    assertFalse(entry.hasAllAttributedValues(), "the generic patch replaces the whole entry");
   }
 }

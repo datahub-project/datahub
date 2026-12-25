@@ -18,7 +18,6 @@ import com.linkedin.assertion.AssertionInfo;
 import com.linkedin.assertion.AssertionType;
 import com.linkedin.assertion.FreshnessAssertionInfo;
 import com.linkedin.common.AuditStamp;
-import com.linkedin.common.MetadataAttribution;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.entity.Aspect;
@@ -28,6 +27,7 @@ import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
+import com.linkedin.metadata.aspect.patch.builder.StructuredPropertiesPatchBuilder;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
@@ -37,8 +37,6 @@ import com.linkedin.metadata.entity.ebean.batch.ProposedItem;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
-import com.linkedin.structured.AttributedPropertyValue;
-import com.linkedin.structured.AttributedPropertyValueArray;
 import com.linkedin.structured.PrimitivePropertyValue;
 import com.linkedin.structured.PrimitivePropertyValueArray;
 import com.linkedin.structured.StructuredProperties;
@@ -323,51 +321,33 @@ public class StructuredPropertyPrivilegeConstraintsValidatorTest {
   }
 
   @DataProvider
-  public Object[][] upsertsThatKeepTheAppliedValue() {
+  public Object[][] patchesThatKeepTheAppliedValue() {
     Urn property = UrnUtils.getUrn("urn:li:structuredProperty:p1");
-    MetadataAttribution automation =
-        new MetadataAttribution()
-            .setSource(UrnUtils.getUrn("urn:li:dataHubAction:automation"))
-            .setActor(AUDIT_STAMP.getActor())
-            .setTime(0L);
-    PrimitivePropertyValue applied = PrimitivePropertyValue.create("v1");
     return new Object[][] {
       {
-        new StructuredPropertyValueAssignment()
-            .setPropertyUrn(property)
-            .setValues(new PrimitivePropertyValueArray(applied))
-            .setAttribution(automation)
+        new StructuredPropertiesPatchBuilder()
+            .setStringProperty(property, "v2", UrnUtils.getUrn("urn:li:dataHubAction:automation"))
       },
       {
-        new StructuredPropertyValueAssignment()
-            .setPropertyUrn(property)
-            .setValues(new PrimitivePropertyValueArray(applied))
-            .setAllAttributedValues(
-                new AttributedPropertyValueArray(
-                    new AttributedPropertyValue().setValue(applied),
-                    new AttributedPropertyValue()
-                        .setValue(PrimitivePropertyValue.create("v2"))
-                        .setAttribution(automation)))
+        new StructuredPropertiesPatchBuilder()
+            .setPropertyFromUi(
+                property,
+                new PrimitivePropertyValueArray(PrimitivePropertyValue.create("v1")),
+                AUDIT_STAMP)
       }
     };
   }
 
-  @Test(dataProvider = "upsertsThatKeepTheAppliedValue")
-  public void testUpsertOfOnlyWhoSetWhatNeedsThePropertyPrivilege(
-      StructuredPropertyValueAssignment entry) {
+  @Test(dataProvider = "patchesThatKeepTheAppliedValue")
+  public void testSourceOnlyPatchAuthorizesTheProperty(StructuredPropertiesPatchBuilder patch) {
+    StructuredProperties current = props(Map.of("urn:li:structuredProperty:p1", List.of("v1")));
     stubCurrentAspect(
-        TEST_DATASET_URN,
-        STRUCTURED_PROPERTIES_ASPECT_NAME,
-        new Aspect(props(Map.of("urn:li:structuredProperty:p1", List.of("v1"))).data()));
-    BatchItem item =
-        TestMCP.ofOneUpsertItem(
-                TEST_DATASET_URN,
-                new StructuredProperties()
-                    .setProperties(new StructuredPropertyValueAssignmentArray(entry)),
-                TEST_REGISTRY)
-            .stream()
-            .findFirst()
-            .get();
+        TEST_DATASET_URN, STRUCTURED_PROPERTIES_ASPECT_NAME, new Aspect(current.data()));
+    Mockito.when(mockAspectRetriever.getEntityRegistry()).thenReturn(TEST_REGISTRY);
+
+    MetadataChangeProposal mcp = patch.urn(TEST_DATASET_URN).build();
+    BatchItem patchItem = PatchItemImpl.builder().build(mcp, AUDIT_STAMP, TEST_REGISTRY);
+
     authUtilMockedStatic
         .when(
             () ->
@@ -379,11 +359,19 @@ public class StructuredPropertyPrivilegeConstraintsValidatorTest {
         validator
             .validateProposedAspectsWithAuth(
                 OperationFingerprint.EMPTY,
-                Collections.singletonList(item),
+                Collections.singletonList(patchItem),
                 retrieverContext,
                 mockAuthSession)
             .findAny()
-            .isPresent());
+            .isPresent(),
+        "a value stored but not applied still needs the property privilege");
+    authUtilMockedStatic.verify(
+        () ->
+            AuthUtil.isAPIAuthorizedForStructuredPropertyModification(
+                any(),
+                eq(TEST_DATASET_URN),
+                eq(Set.of(UrnUtils.getUrn("urn:li:structuredProperty:p1"))),
+                any()));
   }
 
   // Deleting the whole aspect must authorize every currently-assigned property, not bypass the

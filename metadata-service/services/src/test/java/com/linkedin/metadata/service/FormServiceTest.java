@@ -26,6 +26,7 @@ import com.linkedin.form.FormPromptArray;
 import com.linkedin.form.FormPromptType;
 import com.linkedin.form.FormType;
 import com.linkedin.form.StructuredPropertyParams;
+import com.linkedin.metadata.models.StructuredPropertyUtils;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.structured.PrimitivePropertyValue;
@@ -375,6 +376,12 @@ public class FormServiceTest {
             .getValue()
             .asString(StandardCharsets.UTF_8)
             .contains(propertyUrn.toString()));
+    assertTrue(
+        mcp.getAspect()
+            .getValue()
+            .asString(StandardCharsets.UTF_8)
+            .contains(StructuredPropertyUtils.UI_SOURCE_URN.toString()),
+        "an answer counts as set in the UI");
     verify(mockClient, never())
         .getV2(
             eq(OP_CONTEXT),

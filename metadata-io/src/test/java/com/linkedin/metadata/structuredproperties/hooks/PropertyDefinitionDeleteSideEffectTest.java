@@ -25,6 +25,7 @@ import com.linkedin.metadata.aspect.CachingAspectRetriever;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.batch.PatchMCP;
+import com.linkedin.metadata.aspect.patch.template.common.StructuredPropertiesTemplate;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.models.registry.EntityRegistry;
@@ -39,12 +40,18 @@ import com.linkedin.metadata.search.SearchEntityArray;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.metadata.utils.metrics.CascadeOperationContext;
+import com.linkedin.structured.PrimitivePropertyValue;
+import com.linkedin.structured.PrimitivePropertyValueArray;
+import com.linkedin.structured.StructuredProperties;
 import com.linkedin.structured.StructuredPropertyDefinition;
+import com.linkedin.structured.StructuredPropertyValueAssignment;
+import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import com.linkedin.test.metadata.aspect.TestEntityRegistry;
 import com.linkedin.test.metadata.aspect.batch.TestMCL;
 import io.datahubproject.metadata.context.RetrieverContext;
 import jakarta.json.Json;
 import jakarta.json.JsonPatch;
+import jakarta.json.JsonValue;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -158,9 +165,7 @@ public class PropertyDefinitionDeleteSideEffectTest {
     verify(mockSearchRetriever, times(1))
         .scroll(eq(List.of("dataset")), eq(expectedFilter()), nullable(String.class), anyInt());
 
-    JsonPatch expectedPatch =
-        Json.createPatchBuilder().remove("/properties/" + TEST_PROPERTY_URN).build();
-    assertEquals(((PatchMCP) result.get(0)).getPatch(), expectedPatch);
+    assertEquals(((PatchMCP) result.get(0)).getPatch(), removalPatch(TEST_PROPERTY_URN.toString()));
     assertEquals(result.get(0).getHeader(IF_ENTITY_EXISTS_HEADER_NAME), Optional.of("true"));
     assertTrue(
         result
@@ -233,9 +238,7 @@ public class PropertyDefinitionDeleteSideEffectTest {
     verify(mockSearchRetriever, times(1))
         .scroll(eq(List.of("dataset")), eq(expectedFilter()), nullable(String.class), anyInt());
 
-    JsonPatch expectedPatch =
-        Json.createPatchBuilder().remove("/properties/" + TEST_PROPERTY_URN).build();
-    assertEquals(((PatchMCP) result.get(0)).getPatch(), expectedPatch);
+    assertEquals(((PatchMCP) result.get(0)).getPatch(), removalPatch(TEST_PROPERTY_URN.toString()));
     // Search can still list a carrier deleted since; the patch must not re-create it.
     assertEquals(result.get(0).getHeader(IF_ENTITY_EXISTS_HEADER_NAME), Optional.of("true"));
   }
@@ -349,11 +352,48 @@ public class PropertyDefinitionDeleteSideEffectTest {
             .collect(Collectors.toList());
 
     assertEquals(result.size(), 1);
-    JsonPatch expectedPatch =
-        Json.createPatchBuilder()
-            .remove("/properties/urn:li:structuredProperty:io.acryl.privacy~1retention~0Time")
-            .build();
-    assertEquals(((PatchMCP) result.get(0)).getPatch(), expectedPatch);
+    assertEquals(
+        ((PatchMCP) result.get(0)).getPatch(),
+        removalPatch("urn:li:structuredProperty:io.acryl.privacy~1retention~0Time"));
+  }
+
+  @Test
+  public void testPatchRemovesOnlyTheDeletedProperty() throws Exception {
+    Urn otherProperty = UrnUtils.getUrn("urn:li:structuredProperty:io.acryl.privacy.other");
+    StructuredPropertyValueAssignment deleted = assignment(TEST_PROPERTY_URN);
+    StructuredPropertyValueAssignment other = assignment(otherProperty);
+    JsonPatch patch = ((PatchMCP) runDefinitionDelete(TEST_PROPERTY_DEFINITION).get(0)).getPatch();
+    StructuredPropertiesTemplate template = new StructuredPropertiesTemplate();
+
+    StructuredProperties carrier =
+        new StructuredProperties()
+            .setProperties(new StructuredPropertyValueAssignmentArray(deleted, other));
+    StructuredProperties cleaned = template.applyPatch(carrier, patch);
+    assertEquals(propertyUrns(cleaned), List.of(otherProperty));
+
+    // Search can still list an entity whose value is already gone.
+    assertEquals(propertyUrns(template.applyPatch(cleaned, patch)), List.of(otherProperty));
+  }
+
+  private static StructuredPropertyValueAssignment assignment(Urn propertyUrn) {
+    return new StructuredPropertyValueAssignment()
+        .setPropertyUrn(propertyUrn)
+        .setValues(new PrimitivePropertyValueArray(PrimitivePropertyValue.create("30 days")));
+  }
+
+  private static List<Urn> propertyUrns(StructuredProperties aspect) {
+    return aspect.getProperties().stream()
+        .map(StructuredPropertyValueAssignment::getPropertyUrn)
+        .toList();
+  }
+
+  /** The translated form of a remove of the whole property. */
+  private static JsonPatch removalPatch(String escapedPropertyUrn) {
+    String path = "/properties/" + escapedPropertyUrn;
+    return Json.createPatchBuilder()
+        .add(path + "/allAttributedValues", JsonValue.EMPTY_JSON_OBJECT)
+        .add(path + "/values", JsonValue.EMPTY_JSON_ARRAY)
+        .build();
   }
 
   private List<MCPItem> runDefinitionDelete(StructuredPropertyDefinition definition) {

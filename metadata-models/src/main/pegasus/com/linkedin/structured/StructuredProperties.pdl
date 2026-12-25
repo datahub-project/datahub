@@ -5,7 +5,7 @@ namespace com.linkedin.structured
  */
 @Aspect = {
    "name": "structuredProperties",
-   "schemaVersion": 2
+   "schemaVersion": 3
 }
 record StructuredProperties {
   /**

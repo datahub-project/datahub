@@ -1304,9 +1304,7 @@ public class StructuredPropertiesValidatorTest {
                 TEST_REGISTRY);
 
     assertEquals(
-        StructuredPropertiesValidator.extractPatchAddAssignments(
-                patchItem, TEST_OP_CONTEXT.getObjectMapper())
-            .size(),
+        StructuredPropertiesValidator.extractPatchAddAssignments(patchItem).size(),
         0,
         "REMOVE ops should not produce assignments for value validation");
   }
@@ -1463,6 +1461,46 @@ public class StructuredPropertiesValidatorTest {
     StructuredProperties duplicated = merge(stored, sourceKeyedPatch);
     assertEquals(duplicated.getProperties().size(), 2);
     Assert.assertTrue(validate(duplicated, propertyUrn, stringPropertyDef) > 0);
+  }
+
+  /** A server without per-source values must take the SDK's sourced set as a plain replace. */
+  @Test
+  public void testSourcedSetReplacesTheValueOnAServerWithoutPerSourceValues() throws Exception {
+    Urn propertyUrn = UrnUtils.getUrn("urn:li:structuredProperty:retention");
+    StructuredProperties stored =
+        new StructuredProperties()
+            .setProperties(
+                new StructuredPropertyValueAssignmentArray(
+                    new StructuredPropertyValueAssignment()
+                        .setPropertyUrn(propertyUrn)
+                        .setValues(
+                            new PrimitivePropertyValueArray(
+                                PrimitivePropertyValue.create("set-in-ui")))));
+    GenericJsonPatch sent =
+        new StructuredPropertiesPatchBuilder()
+            .urn(TEST_DATASET_URN)
+            .setStringProperty(propertyUrn, "foo", SOURCE_A)
+            .getJsonPatch();
+    assertEquals(sent.getArrayPrimaryKeys(), Map.of());
+
+    // That server's template keys on the property urn when a patch names no keys.
+    StructuredProperties replaced =
+        merge(
+            stored,
+            GenericJsonPatch.builder()
+                .patch(sent.getPatch())
+                .arrayPrimaryKeys(Map.of("properties", List.of("propertyUrn")))
+                .build());
+
+    assertEquals(replaced.getProperties().size(), 1);
+    assertEquals(replaced.getProperties().get(0).getValues().get(0).getString(), "foo");
+    assertEquals(
+        validate(
+            replaced,
+            propertyUrn,
+            new StructuredPropertyDefinition()
+                .setValueType(Urn.createFromString("urn:li:type:datahub.string"))),
+        0L);
   }
 
   private static final Urn SOURCE_A = UrnUtils.getUrn("urn:li:dataHubAction:a");
@@ -1689,6 +1727,78 @@ public class StructuredPropertiesValidatorTest {
                 new MockAspectRetriever(propertyUrn, immutableDef))
             .count(),
         1L);
+  }
+
+  @Test
+  public void testProposedPatchChecksEveryAddShape() throws Exception {
+    Urn propertyUrn = UrnUtils.getUrn("urn:li:structuredProperty:retentionDays");
+    StructuredPropertyDefinition numberDef =
+        new StructuredPropertyDefinition()
+            .setValueType(Urn.createFromString("urn:li:type:datahub.number"));
+
+    assertEquals(proposedPatchFailures(propertyUrn, numberDef, 90.0), 0L);
+    assertEquals(
+        proposedPatchFailures(propertyUrn, numberDef, "ninety"),
+        1L,
+        "a source's value is checked even though the patch also sets the applied values");
+  }
+
+  private long proposedPatchFailures(
+      Urn propertyUrn, StructuredPropertyDefinition definition, Object sourceValue)
+      throws Exception {
+    GenericJsonPatch.PatchOp plain = new GenericJsonPatch.PatchOp();
+    plain.setOp("add");
+    plain.setPath("/properties/" + propertyUrn);
+    plain.setValue(
+        Map.of("propertyUrn", propertyUrn.toString(), "values", List.of(Map.of("double", 30.0))));
+    GenericJsonPatch.PatchOp emptySegment = new GenericJsonPatch.PatchOp();
+    emptySegment.setOp("add");
+    emptySegment.setPath("/properties/" + propertyUrn + "/");
+    emptySegment.setValue(
+        Map.of("propertyUrn", propertyUrn.toString(), "values", List.of(Map.of("double", 30.0))));
+    GenericJsonPatch.PatchOp sourced = new GenericJsonPatch.PatchOp();
+    sourced.setOp("add");
+    sourced.setPath("/properties/" + propertyUrn + "/" + SOURCE_A);
+    sourced.setValue(
+        Map.of(
+            "values",
+            List.of(Map.of(sourceValue instanceof String ? "string" : "double", sourceValue))));
+
+    MetadataChangeProposal mcp = new MetadataChangeProposal();
+    mcp.setEntityUrn(TEST_DATASET_URN);
+    mcp.setEntityType("dataset");
+    mcp.setAspectName(STRUCTURED_PROPERTIES_ASPECT_NAME);
+    mcp.setChangeType(ChangeType.PATCH);
+    mcp.setAspect(
+        GenericRecordUtils.serializePatch(
+            GenericJsonPatch.builder()
+                .arrayPrimaryKeys(Map.of("properties", List.of("propertyUrn")))
+                .patch(List.of(plain, emptySegment, sourced))
+                .build(),
+            TEST_OP_CONTEXT.getObjectMapper()));
+    PatchItemImpl patchItem =
+        PatchItemImpl.builder()
+            .build(
+                mcp,
+                new AuditStamp().setActor(UrnUtils.getUrn("urn:li:corpuser:datahub")).setTime(0L),
+                TEST_REGISTRY);
+
+    RetrieverContext retrieverContext = mock(RetrieverContext.class);
+    MockAspectRetriever aspectRetriever = new MockAspectRetriever(propertyUrn, definition);
+    aspectRetriever.setEntityRegistry(TEST_REGISTRY);
+    when(retrieverContext.getAspectRetriever()).thenReturn(aspectRetriever);
+    StructuredPropertiesValidator validator =
+        new StructuredPropertiesValidator()
+            .setConfig(
+                AspectPluginConfig.builder()
+                    .className(StructuredPropertiesValidator.class.getName())
+                    .enabled(true)
+                    .supportedOperations(List.of("UPSERT", "PATCH"))
+                    .supportedEntityAspectNames(List.of(AspectPluginConfig.EntityAspectName.ALL))
+                    .build());
+    return validator
+        .validateProposed(TEST_OP_CONTEXT, List.of(patchItem), retrieverContext, null)
+        .count();
   }
 
   private static StructuredProperties merge(StructuredProperties stored, GenericJsonPatch patch)
