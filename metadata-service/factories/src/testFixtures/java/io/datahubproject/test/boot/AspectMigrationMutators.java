@@ -16,10 +16,9 @@ import org.springframework.stereotype.Component;
 
 /**
  * Every concrete {@link AspectMigrationMutator} {@code @Component} on the classpath must be a bean
- * of the process and, with {@code featureFlags.aspectMigrationMutatorEnabled=true}, a member of the
- * {@link AspectMigrationMutatorChain}. The expected set is discovered by scanning, so a new mutator
- * in a package the process does not component-scan fails here instead of being silently skipped
- * during upgrades.
+ * of the process and a member of the {@link AspectMigrationMutatorChain}. The expected set is
+ * discovered by scanning, so a new mutator in a package the process does not component-scan fails
+ * here instead of being silently skipped during upgrades.
  */
 public final class AspectMigrationMutators {
 
@@ -49,11 +48,7 @@ public final class AspectMigrationMutators {
     return discovered;
   }
 
-  /**
-   * @param inChain also require each mutator to be registered in the chain (the chain only takes
-   *     mutators when {@code featureFlags.aspectMigrationMutatorEnabled} is on)
-   */
-  public static BiConsumer<ApplicationContext, List<String>> allRegistered(boolean inChain) {
+  public static BiConsumer<ApplicationContext, List<String>> allRegistered() {
     return (ctx, v) -> {
       Set<String> expected = onClasspath();
       if (expected.isEmpty()) {
@@ -69,23 +64,21 @@ public final class AspectMigrationMutators {
       if (!missing.isEmpty()) {
         v.add("AspectMigrationMutator components on the classpath but not beans: " + missing);
       }
-      if (inChain) {
-        AspectMigrationMutatorChain chain =
-            ctx.getBeanProvider(AspectMigrationMutatorChain.class).getIfAvailable();
-        if (chain == null) {
-          v.add("no AspectMigrationMutatorChain bean");
-          return;
-        }
-        Set<String> chained =
-            chain.getChainByAspect().values().stream()
-                .flatMap(List::stream)
-                .map(m -> m.getClass().getName())
-                .collect(Collectors.toSet());
-        Set<String> notChained = new TreeSet<>(expected);
-        notChained.removeAll(chained);
-        if (!notChained.isEmpty()) {
-          v.add("AspectMigrationMutators not in AspectMigrationMutatorChain: " + notChained);
-        }
+      AspectMigrationMutatorChain chain =
+          ctx.getBeanProvider(AspectMigrationMutatorChain.class).getIfAvailable();
+      if (chain == null) {
+        v.add("no AspectMigrationMutatorChain bean");
+        return;
+      }
+      Set<String> chained =
+          chain.getChainByAspect().values().stream()
+              .flatMap(List::stream)
+              .map(m -> m.getClass().getName())
+              .collect(Collectors.toSet());
+      Set<String> notChained = new TreeSet<>(expected);
+      notChained.removeAll(chained);
+      if (!notChained.isEmpty()) {
+        v.add("AspectMigrationMutators not in AspectMigrationMutatorChain: " + notChained);
       }
     };
   }
