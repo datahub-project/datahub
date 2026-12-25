@@ -18,6 +18,18 @@ public interface ChangeMCP extends MCPItem {
 
   void setPreviousSystemAspect(@Nullable SystemAspect previousSystemAspect);
 
+  /**
+   * The write to the same aspect just before this one in the batch, after its write hooks ran. Set
+   * only for hooks that ask for it, see {@code MutationHook#mutatesBeforeNextWriteInBatch}. {@link
+   * #getPreviousSystemAspect()} stays the stored aspect.
+   */
+  @Nullable
+  default ChangeMCP getPreviousInBatch() {
+    return null;
+  }
+
+  default void setPreviousInBatch(@Nullable ChangeMCP previousInBatch) {}
+
   long getNextAspectVersion();
 
   void setNextAspectVersion(long nextAspectVersion);

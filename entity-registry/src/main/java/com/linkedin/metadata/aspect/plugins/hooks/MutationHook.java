@@ -37,6 +37,15 @@ public abstract class MutationHook extends PluginSpec {
   }
 
   /**
+   * Whether a later write to the same aspect in a batch must build on what this hook made of the
+   * earlier one, as it would if they were sent separately. Write hooks for that aspect then run on
+   * the earlier write first, and the later one has it as {@link ChangeMCP#getPreviousInBatch()}.
+   */
+  public boolean mutatesBeforeNextWriteInBatch() {
+    return false;
+  }
+
+  /**
    * Mutating hook, original objects are potentially modified.
    *
    * @param operationContext

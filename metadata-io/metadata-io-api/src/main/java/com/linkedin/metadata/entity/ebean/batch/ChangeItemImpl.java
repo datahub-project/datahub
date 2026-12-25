@@ -120,6 +120,7 @@ public class ChangeItemImpl implements ChangeMCP {
   @Nonnull private final AspectSpec aspectSpec;
 
   @Setter @Nullable private SystemAspect previousSystemAspect;
+  @Setter @Nullable private ChangeMCP previousInBatch;
   @Setter private long nextAspectVersion;
   @Setter private boolean semanticNoOp;
   @Setter private int semanticNoOpStrategyMask;
@@ -251,6 +252,7 @@ public class ChangeItemImpl implements ChangeMCP {
           this.entitySpec,
           this.aspectSpec,
           this.previousSystemAspect,
+          this.previousInBatch,
           this.nextAspectVersion,
           this.semanticNoOp,
           this.semanticNoOpStrategyMask,
