@@ -709,6 +709,58 @@ def _patch(graph: DataHubGraph, builder: DatasetPatchBuilder) -> None:
     wait_for_writes_to_sync(mcp_only=True)
 
 
+def test_structured_property_value_per_source(ingest_cleanup_data, graph_client):
+    """A single-valued property shows the latest write and stores the other sources' values,
+    which apply once the ones ahead of them are removed."""
+    property_name = f"retention{unique_suffix()}"
+    property_urn = f"urn:li:structuredProperty:{default_namespace}.{property_name}"
+    automation = "urn:li:dataHubAction:smoke-test-retention"
+    dataset_urn = make_dataset_urn("snowflake", f"sp_per_source_{unique_suffix()}")
+    generated_urns.extend([dataset_urn, property_urn])
+    create_property_definition(property_name, graph_client)
+
+    _patch(
+        graph_client,
+        DatasetPatchBuilder(dataset_urn).set_structured_property(
+            property_urn, "90 days", attribution_source=automation
+        ),
+    )
+    _patch(
+        graph_client,
+        DatasetPatchBuilder(dataset_urn).set_structured_property(
+            property_urn, "30 days"
+        ),
+    )
+    assignment = _retention(graph_client, dataset_urn, property_urn)
+    assert assignment is not None
+    assert assignment.values == ["30 days"]
+    assert _values_by_source(assignment) == {None: ["30 days"], automation: ["90 days"]}
+
+    _patch(
+        graph_client,
+        DatasetPatchBuilder(dataset_urn).remove_structured_property_values(
+            property_urn
+        ),
+    )
+    assignment = _retention(graph_client, dataset_urn, property_urn)
+    assert assignment is not None
+    assert assignment.values == ["90 days"]
+    assert assignment.attribution is not None
+    assert assignment.attribution.source == automation
+
+    _patch(
+        graph_client,
+        DatasetPatchBuilder(dataset_urn).add_structured_property(
+            property_urn, "30 days"
+        ),
+    )
+    _patch(
+        graph_client,
+        DatasetPatchBuilder(dataset_urn).remove_structured_property(property_urn),
+    )
+    assert _retention(graph_client, dataset_urn, property_urn) is None
+
+
 def test_dataset_structured_property_soft_delete_validation(
     ingest_cleanup_data, graph_client, caplog
 ):

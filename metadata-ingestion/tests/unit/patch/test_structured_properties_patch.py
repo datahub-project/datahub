@@ -1,5 +1,5 @@
 import json
-from typing import Any
+from typing import Any, Callable
 
 import pytest
 
@@ -8,13 +8,13 @@ from datahub.emitter.mcp_builder import (
     add_structured_properties_to_entity_wu,
 )
 from datahub.emitter.mcp_patch_builder import UNIT_SEPARATOR
-from datahub.errors import DataHubDeprecationWarning
 from datahub.metadata.schema_classes import (
     MetadataAttributionClass,
     StructuredPropertyValueAssignmentClass,
 )
 from datahub.metadata.urns import StructuredPropertyUrn
 from datahub.specific.dataset import DatasetPatchBuilder
+from datahub.utilities import server_config_util
 
 ENTITY_URN = "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.schema.table,PROD)"
 PROP_A = StructuredPropertyUrn.from_string(
@@ -161,38 +161,28 @@ def _payloads(builder: DatasetPatchBuilder) -> list:
     "write",
     [
         lambda b: b.set_structured_property(str(PROP_A), "x"),
-        pytest.param(
-            lambda b: b.set_structured_property(
-                str(PROP_A), "x", attribution_source=SOURCE
-            ),
-            marks=pytest.mark.filterwarnings(
-                "ignore::datahub.errors.DataHubDeprecationWarning"
-            ),
+        lambda b: b.set_structured_property(
+            str(PROP_A), "x", attribution_source=SOURCE
         ),
-        lambda b: b.add_structured_property(str(PROP_A), "x"),
         lambda b: b.set_structured_property_manual(_assignment(str(PROP_A), ["x"])),
         lambda b: b.set_structured_property_manual(
-            _assignment(str(PROP_A), ["x"], SOURCE)
-        ),
-        lambda b: b.add_structured_property_manual(
             _assignment(str(PROP_A), ["x"], SOURCE)
         ),
     ],
     ids=[
         "set",
         "set-attributed",
-        "add",
         "set-manual",
         "set-manual-attributed",
-        "add-manual-attributed",
     ],
 )
-def test_writes_replace_the_entry_whoever_wrote_it(write: Any) -> None:
-    """The server allows one entry per property, so every write is keyed on the property urn
-    alone: it replaces the existing entry instead of appending a second one, which the
-    server would reject together with the rest of the patch."""
+def test_sets_replace_the_entry_whoever_wrote_it(write: Any) -> None:
+    """A server without per-source values allows one entry per property, so every set is keyed
+    on the property urn alone: there it replaces the existing entry instead of appending a
+    second one, which would be rejected together with the rest of the patch."""
     (payload,) = _payloads(write(DatasetPatchBuilder(ENTITY_URN)))
-    assert payload["arrayPrimaryKeys"] == {"properties": ["propertyUrn"]}
+    # Without keys, servers apply the aspect's template, which keys on the property urn.
+    assert payload["arrayPrimaryKeys"] in ({"properties": ["propertyUrn"]}, {})
     (op,) = payload["patch"]
     assert op["op"] == "add"
     assert op["path"] == f"/properties/{PROP_A}"
@@ -289,15 +279,136 @@ def test_source_scoped_removes_among_writes_to_other_properties_stay_two_request
 @pytest.mark.parametrize(
     "method", ["set_structured_property", "add_structured_property"]
 )
-def test_attribution_source_on_a_write_is_deprecated(method: str) -> None:
-    with pytest.warns(DataHubDeprecationWarning, match="attribution_source"):
-        getattr(DatasetPatchBuilder(ENTITY_URN), method)(
-            str(PROP_A), "x", attribution_source=SOURCE
+def test_attribution_source_on_a_write_goes_in_the_value(method: str) -> None:
+    builder = DatasetPatchBuilder(ENTITY_URN)
+    getattr(builder, method)(str(PROP_A), "x", attribution_source=SOURCE)
+    (payload,) = _payloads(builder)
+    attribution = payload["patch"][0]["value"]["attribution"]
+    assert attribution["source"] == SOURCE
+    assert attribution["actor"] == "urn:li:corpuser:__datahub_system"
+
+
+def test_writes_with_and_without_a_source_go_out_separately_in_call_order() -> None:
+    builder = (
+        DatasetPatchBuilder(ENTITY_URN)
+        .remove_structured_property(str(PROP_A))
+        .set_structured_property(str(PROP_A), "x", attribution_source=SOURCE)
+        .set_structured_property(str(PROP_A), "y")
+    )
+    assert [
+        [(op["op"], "attribution" in op["value"]) for op in payload["patch"]]
+        for payload in _payloads(builder)
+    ] == [[("remove", False)], [("add", True)], [("add", False)]]
+
+
+def test_adding_and_removing_one_value_of_a_source_go_out_together() -> None:
+    (payload,) = _payloads(
+        DatasetPatchBuilder(ENTITY_URN)
+        .remove_structured_property_values(str(PROP_A), source=SOURCE, value="30/days")
+        .add_structured_property(str(PROP_A), [31, 2.50], attribution_source=SOURCE)
+    )
+    assert payload["arrayPrimaryKeys"] == {}
+    base = f"/properties/{PROP_A}/allAttributedValues/{SOURCE}"
+    assert [
+        (op["op"], op["path"], op["value"].get("value")) for op in payload["patch"]
+    ] == [
+        ("remove", f"{base}/30~1days", None),
+        ("add", f"{base}/31", {"double": 31}),
+        ("add", f"{base}/2.5", {"double": 2.5}),
+    ]
+
+
+@pytest.mark.parametrize("manual", [False, True], ids=["add", "add-manual"])
+def test_add_without_a_source_adds_to_the_values_without_one(manual: bool) -> None:
+    builder = DatasetPatchBuilder(ENTITY_URN)
+    if manual:
+        builder.add_structured_property_manual(_assignment(str(PROP_A), ["a", "b"]))
+    else:
+        builder.add_structured_property(str(PROP_A), ["a", "b"])
+    (payload,) = _payloads(builder)
+    base = f"/properties/{PROP_A}/allAttributedValues/"
+    assert payload["patch"] == [
+        {"op": "add", "path": f"{base}/{value}", "value": {"value": {"string": value}}}
+        for value in ("a", "b")
+    ]
+
+
+def test_each_remove_names_what_it_removes() -> None:
+    def path(remove: Callable[[DatasetPatchBuilder], DatasetPatchBuilder]) -> str:
+        (payload,) = _payloads(remove(DatasetPatchBuilder(ENTITY_URN)))
+        (op,) = payload["patch"]
+        assert op["op"] == "remove"
+        return op["path"]
+
+    prop = str(PROP_A)
+    base = f"/properties/{prop}"
+    assert path(lambda b: b.remove_structured_property(prop)) == base
+    assert (
+        path(lambda b: b.remove_structured_property(prop, attribution_source=SOURCE))
+        == path(lambda b: b.remove_structured_property_values(prop, source=SOURCE))
+        == f"{base}/{SOURCE}"
+    )
+    assert (
+        path(lambda b: b.remove_structured_property_values(prop))
+        == f"{base}/allAttributedValues/"
+    )
+    assert (
+        path(lambda b: b.remove_structured_property_values(prop, value="x"))
+        == f"{base}/allAttributedValues//x"
+    )
+
+
+@pytest.mark.parametrize(
+    "config, set_path, remove_path",
+    [
+        pytest.param(
+            {"structuredPropertyPerValueAttributionCapable": True},
+            f"/properties/{PROP_A}/allAttributedValues/{SOURCE}",
+            f"/properties/{PROP_A}/allAttributedValues/{SOURCE}",
+            id="stores-sources",
+        ),
+        pytest.param(
+            {"patchCapable": True},
+            f"/properties/{PROP_A}",
+            f"/properties/{PROP_A}/{SOURCE}",
+            id="older-server",
+        ),
+        pytest.param(
+            {},
+            f"/properties/{PROP_A}",
+            f"/properties/{PROP_A}/{SOURCE}",
+            id="unknown-server",
+        ),
+    ],
+)
+def test_writes_of_a_source_address_its_values_when_the_server_stores_them(
+    monkeypatch: pytest.MonkeyPatch, config: dict, set_path: str, remove_path: str
+) -> None:
+    monkeypatch.setitem(server_config_util.global_debug, "gms_config", config)
+    prop = str(PROP_A)
+
+    [[set_op]] = [
+        p["patch"] if isinstance(p, dict) else p
+        for p in _payloads(
+            DatasetPatchBuilder(ENTITY_URN).set_structured_property(
+                prop, ["x", 90], attribution_source=SOURCE
+            )
         )
+    ]
+    [[remove_op]] = [
+        p["patch"] if isinstance(p, dict) else p
+        for p in _payloads(
+            DatasetPatchBuilder(ENTITY_URN).remove_structured_property(
+                prop, attribution_source=SOURCE
+            )
+        )
+    ]
 
-
-@pytest.mark.filterwarnings("error::datahub.errors.DataHubDeprecationWarning")
-def test_write_without_attribution_source_does_not_warn() -> None:
-    DatasetPatchBuilder(ENTITY_URN).set_structured_property(
-        str(PROP_A), "x"
-    ).add_structured_property(str(PROP_B), "y").build()
+    assert (set_op["op"], set_op["path"]) == ("add", set_path)
+    assert (remove_op["op"], remove_op["path"]) == ("remove", remove_path)
+    if "allAttributedValues" in set_path:
+        assert list(set_op["value"]) == ["x", "90"]
+        assert set_op["value"]["90"]["value"] == {"double": 90}
+        assert set_op["value"]["90"]["attribution"]["source"] == str(SOURCE)
+    else:
+        assert set_op["value"]["values"] == [{"string": "x"}, {"double": 90}]
