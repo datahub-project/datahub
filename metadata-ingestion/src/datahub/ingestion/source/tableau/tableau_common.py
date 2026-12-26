@@ -886,7 +886,9 @@ class TableauUpstreamReference:
         )
 
 
-def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional[int]]:
+def split_server_address(
+    server: Optional[str], as_written: bool = False
+) -> Tuple[Optional[str], Optional[int]]:
     """The host and port of a database server as Tableau reports it: a URL, a JDBC
     URL, a host, ``host:port``, ``[ipv6]:port`` or a bare IPv6 literal, with or without
     user info and trailing path, query or ``;`` properties. The server is read by the
@@ -896,7 +898,7 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
     other host keeps its case, so both paths match the recipe's
     ``database_hostname_to_platform_instance_map`` keys the same way. Raises
     ``ValueError`` (``UnreadableAddress``) for an address that cannot be read."""
-    servers = _split_server_list(server)
+    servers = _split_server_list(server, as_written)
     if len(servers) > 1:
         # A host list names a cluster, not one server this can split into host and port.
         raise UnreadableAddress("a host list in a server address")
@@ -960,27 +962,14 @@ def _positive_port(port: Optional[Union[int, str]]) -> Optional[int]:
     return value if value is not None and value > 0 else None
 
 
-def _host_of(server: str) -> Optional[str]:
-    """The host of a server address, or None when it cannot be read."""
+def _readable_host_and_port(
+    server: str, as_written: bool
+) -> Tuple[Optional[str], Optional[int]]:
+    """``split_server_address``, with no host for an address that cannot be read."""
     try:
-        return split_server_address(server)[0]
+        return split_server_address(server, as_written)
     except ValueError:
-        return None
-
-
-def _written_hosts(server: str) -> List[str]:
-    """``host:port`` and the host of a server address, in the case it is written in."""
-    try:
-        servers = _split_server_list(server, as_written=True)
-    except ValueError:
-        return []
-    if len(servers) != 1:
-        return []
-    host, port = servers[0]
-    if host is None:
-        return []
-    address = server_address(host, port)
-    return [host] if address is None else [address, host]
+        return None, None
 
 
 def database_server_address(
@@ -1053,16 +1042,14 @@ def _recipe_hostname_keys(
 ) -> List[str]:
     """The keys a recipe's ``database_hostname_to_platform_instance_map`` may use for
     the server, most specific first. A key may be host:port or the bare host, and the
-    Metadata API may report the port in hostName or as its own field, so the server's
-    host:port comes first and each address is followed by its host. Without a Tableau
-    database id, the connection's own address names the server.
+    Metadata API may report the port in hostName or as its own field. Every spelling of
+    host:port comes before any bare host: the port tells servers apart, the case of a
+    host does not. Without a Tableau database id, the connection's own address names the
+    server.
 
     A SQL Server named instance reads as ``host\\instance``, the registry's key for it.
     Its physical host comes last, for the recipe only: recipes written before the
-    registry key the server by host name alone.
-
-    A JDBC URL's host is tried lowercased, then as written: the registry needs one
-    spelling, but a recipe key only has to match what its author sees in Tableau."""
+    registry key the server by host name alone."""
     servers: List[str] = []
     if upstream_db_id is not None:
         for server_map in (database_server_address_map, database_server_hostname_map):
@@ -1077,21 +1064,34 @@ def _recipe_hostname_keys(
             for server in (connection_address, connection_hostname)
             if server is not None
         )
-    hostnames: List[str] = []
+    # The registry needs one spelling of a host, but a recipe key only has to match what
+    # its author sees in Tableau, so a JDBC host is tried lowercased and as written.
+    readings = [
+        (server, *_readable_host_and_port(server, as_written))
+        for server in servers
+        for as_written in (False, True)
+    ]
+    # Tableau may report the port in its own field, which only the address carries.
+    reported_port = next((port for _, _, port in readings if port is not None), None)
+    with_port: List[str] = []
+    bare: List[str] = []
     physical_hosts: List[str] = []
-    for server in servers:
-        host = _host_of(server)
+    for server, host, own_port in readings:
+        if host is None:
+            with_port.append(server)
+            continue
         # A portless IPv6 key may be written bracketed, as the address itself is.
-        bracketed = f"[{host}]" if host is not None and ":" in host else None
-        written = _written_hosts(server)
-        for hostname in (server, host, bracketed, *written):
-            if hostname is not None and hostname not in hostnames:
-                hostnames.append(hostname)
-        for named in (host, *written):
-            if named is not None and "\\" in named:
-                physical_hosts.append(named.split("\\", 1)[0])
-    hostnames.extend(h for h in dict.fromkeys(physical_hosts) if h not in hostnames)
-    return hostnames
+        hosts = [host, f"[{host}]"] if ":" in host else [host]
+        if server not in hosts:
+            with_port.append(server)
+        port = own_port if own_port is not None else reported_port
+        address = server_address(host, port) if port is not None else None
+        if address is not None:
+            with_port.append(address)
+        bare.extend(hosts)
+        if "\\" in host:
+            physical_hosts.append(host.split("\\", 1)[0])
+    return list(dict.fromkeys(with_port + bare + physical_hosts))
 
 
 def get_overridden_info(
