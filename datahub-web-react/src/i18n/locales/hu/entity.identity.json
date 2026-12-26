@@ -43,6 +43,7 @@
     "groups.urnCopied": "URN a vágólapra másolva",
     "inviteToken.copiedSuccess": "Meghívó link a vágólapra másolva",
     "inviteToken.copyTooltip": "Meghívó link másolása.",
+    "inviteToken.expiresAt": "Ez a link a következő időpontban jár le: {{date}}. Ha ezután nyitja meg ezt a párbeszédpanelt, új link jelenik meg.",
     "inviteToken.createError": "Nem sikerült meghívó tokent létrehozni a(z) {{roleName}} szerepkörhöz: \n {{error}}",
     "inviteToken.footerText": "Másoljon egy meghívó linket, amelyet elküldhet a felhasználóinak. Csatlakozáskor a felhasználók automatikusan a kiválasztott szerepkörhöz lesznek rendelve.",
     "inviteToken.footerTextNoRole": "Másoljon egy meghívó linket, amelyet elküldhet a felhasználóinak. A felhasználók fiókot hozhatnak létre, de nem kapnak szerepkört.",

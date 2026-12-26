@@ -201,5 +201,6 @@
     "fieldLogical.physicalChildrenInfo": "Ennek a logikai modell oszlopnak a fizikai megvalósításai. Ennek az oszlopnak a metaadataiban végzett módosítások automatikusan átöröklődnek ezekre a gyermekoszlopokra.",
     "fieldLogical.physicalChildrenTitle": "Fizikai gyermekek",
     "fieldLogical.viewAllPhysicalChildren": "Összes fizikai gyermek megtekintése",
-    "historySidebar.categoryLifecycle": "Életciklus-szakasz"
+    "historySidebar.categoryLifecycle": "Életciklus-szakasz",
+    "emptyState.title": "Nincsenek oszlopok"
 }
