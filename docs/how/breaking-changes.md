@@ -1325,6 +1325,8 @@ Requirements:
 
 - [#21356](https://github.com/datahub-project/datahub/pull/21356) **(Ingestion / REST emitter)** `DatahubRestEmitter` and `DataHubGraph` now send a `MetadataChangeEvent` as its MCPs in one batch request, through the same endpoint the emitter uses for MCP batches, instead of posting it to `/entities?action=ingest`. The `datahub-rest` sink does the same in `SYNC` and `ASYNC` mode; the default `ASYNC_BATCH` mode already sent MCPs. The stored aspects are the same. MCEs now follow the emit mode like MCPs do: `emit_mce`, and `emit` without `emit_mode`, use the emitter's `default_emit_mode` or the `DATAHUB_EMIT_MODE` environment variable (default `SYNC_PRIMARY`) instead of always writing synchronously. In the sink's `ASYNC` mode, GMS writes MCE aspects asynchronously, so a validation or database error for them no longer shows in the run report. An MCE is no longer written all-or-nothing: if GMS rejects one aspect, others from the same MCE may already be stored. An MCE with no aspects is no longer sent at all. **Action:** none, unless you rely on an MCE being written atomically.
 
+- [#22524](https://github.com/datahub-project/datahub/pull/22524) **(Ingestion / REST sink)** An ingestion whose last requests DataHub refuses now shows as failed, with the failures in its report. Before, it showed as succeeded, although the exit code was already an error. **Action:** none. If an ingestion starts to show as failed, look at the sink failures in its report.
+
 ### Environment Variables
 
 ## v1.10.0
