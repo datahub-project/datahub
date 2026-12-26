@@ -359,7 +359,8 @@ public class RestEmitter implements Emitter {
    *
    * @param path the path on the server, starting with {@code /}
    * @param etag the ETag of the copy the caller holds, or null
-   * @param timeoutMillis how long to wait for the response; the request is cancelled after it
+   * @param timeoutMillis how long to wait for the response; the request is cancelled after it, and
+   *     when the waiting thread is interrupted
    * @param maxBodyBytes the most the body may hold; a larger one fails with an {@link
    *     ExecutionException}, so a misbehaving server or proxy cannot make the caller hold an
    *     unbounded response in memory
@@ -388,7 +389,7 @@ public class RestEmitter implements Emitter {
     Message<HttpResponse, String> response;
     try {
       response = pending.get(timeoutMillis, TimeUnit.MILLISECONDS);
-    } catch (TimeoutException e) {
+    } catch (InterruptedException | TimeoutException e) {
       pending.cancel(true);
       throw e;
     }

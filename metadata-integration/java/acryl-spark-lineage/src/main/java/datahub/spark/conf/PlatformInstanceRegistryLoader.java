@@ -302,7 +302,7 @@ public final class PlatformInstanceRegistryLoader {
     }
 
     private synchronized void refresh() {
-      Fetched fetched = new Fetched(null, false);
+      Fetched fetched = new Fetched(null, Outcome.FAILED);
       try {
         fetched = fetch();
       } finally {
@@ -312,7 +312,7 @@ public final class PlatformInstanceRegistryLoader {
         // In a finally so that an Error the fetch did not catch still schedules a retry instead of
         // one on every lookup. The deadline is written before the registry is published, so
         // whoever sees the result of this refresh also sees when the next one is due.
-        expiresAt = clock.getAsLong() + validForMillis(fetched);
+        expiresAt = clock.getAsLong() + validForMillis(fetched.outcome());
         if (fetched.registry() != null) {
           registry = fetched.registry();
         } else if (registry == null) {
@@ -321,23 +321,23 @@ public final class PlatformInstanceRegistryLoader {
       }
     }
 
-    /**
-     * What one fetch produced: the registry to publish, or null to keep the current one, and
-     * whether it succeeded (false means retry soon).
-     */
-    private record Fetched(PlatformInstanceRegistry registry, boolean ok, boolean interrupted) {
-      Fetched(PlatformInstanceRegistry registry, boolean ok) {
-        this(registry, ok, false);
-      }
+    private enum Outcome {
+      ANSWERED,
+      FAILED,
+      INTERRUPTED
     }
 
-    private long validForMillis(Fetched fetched) {
-      if (fetched.interrupted()) {
+    /** What one fetch produced: the registry to publish, or null to keep the current one. */
+    private record Fetched(PlatformInstanceRegistry registry, Outcome outcome) {}
+
+    private long validForMillis(Outcome outcome) {
+      return switch (outcome) {
+        case ANSWERED -> refreshAfterMillis;
+        case FAILED -> RETRY_AFTER_MILLIS;
         // The application was cancelled, which says nothing about the server: the next one to
         // start fetches at once instead of going without the registry until a retry is due.
-        return 0;
-      }
-      return fetched.ok() ? refreshAfterMillis : RETRY_AFTER_MILLIS;
+        case INTERRUPTED -> 0;
+      };
     }
 
     /**
@@ -356,16 +356,16 @@ public final class PlatformInstanceRegistryLoader {
             emitter.conditionalGet(SNAPSHOT_PATH, etag, FETCH_TIMEOUT_MILLIS, MAX_SNAPSHOT_BYTES);
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
-        return new Fetched(null, false, true);
+        return new Fetched(null, Outcome.INTERRUPTED);
       } catch (ExecutionException | TimeoutException | RuntimeException | Error e) {
         // An interrupt while the request is being sent reaches here wrapped by the HTTP client,
         // in a type it shares with socket timeouts; only the thread's flag tells them apart.
         if (Thread.currentThread().isInterrupted()) {
-          return new Fetched(null, false, true);
+          return new Fetched(null, Outcome.INTERRUPTED);
         }
         log.warn(
             "Could not load the platform instance registry; continuing without it: {}", redact(e));
-        return new Fetched(null, false);
+        return new Fetched(null, Outcome.FAILED);
       }
       switch (response.status()) {
         case 200:
@@ -376,15 +376,15 @@ public final class PlatformInstanceRegistryLoader {
             servedSnapshot = true;
             refused = false;
             log.info("Loaded {} platform instance registry claims", loaded.size());
-            return new Fetched(loaded, true);
+            return new Fetched(loaded, Outcome.ANSWERED);
           } catch (RuntimeException | Error e) {
             log.warn(
                 "Could not read the platform instance registry; continuing without it: {}",
                 redact(e));
-            return new Fetched(null, false);
+            return new Fetched(null, Outcome.FAILED);
           }
         case 304:
-          return new Fetched(null, true);
+          return new Fetched(null, Outcome.ANSWERED);
         case 404:
           if (servedSnapshot) {
             // The server served a snapshot before, so this is more likely a transient routing
@@ -392,12 +392,12 @@ public final class PlatformInstanceRegistryLoader {
             log.warn(
                 "The platform instance registry was not found (HTTP 404); keeping the last"
                     + " snapshot");
-            return new Fetched(null, false);
+            return new Fetched(null, Outcome.FAILED);
           }
           // An older server: nothing to retry soon, so it is kept like a loaded snapshot.
           log.info("DataHub does not serve the platform instance registry");
           etag = null;
-          return new Fetched(EMPTY, true);
+          return new Fetched(EMPTY, Outcome.ANSWERED);
         case 401:
         case 403:
           // A definite refusal: the token lost access, so claims it may no longer read stop
@@ -412,12 +412,12 @@ public final class PlatformInstanceRegistryLoader {
           }
           refused = true;
           etag = null;
-          return new Fetched(EMPTY, false);
+          return new Fetched(EMPTY, Outcome.FAILED);
         default:
           log.warn(
               "Could not load the platform instance registry (HTTP {}); continuing without it",
               response.status());
-          return new Fetched(null, false);
+          return new Fetched(null, Outcome.FAILED);
       }
     }
   }

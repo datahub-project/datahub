@@ -10,7 +10,13 @@ import datahub.client.Callback;
 import datahub.client.MetadataWriteResponse;
 import datahub.event.MetadataChangeProposalWrapper;
 import datahub.server.TestDataHubServer;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -100,6 +106,42 @@ public class RestEmitterTest {
         ExecutionException.class, () -> emitter.conditionalGet("/things", null, 5_000, 1024));
     Assert.assertEquals(2048, emitter.conditionalGet("/things", null, 5_000, 4096).body().length());
     emitter.close();
+  }
+
+  @Test
+  public void testAnInterruptedConditionalGetDropsItsRequest() throws Exception {
+    Thread caller = Thread.currentThread();
+    ExecutorService server = Executors.newSingleThreadExecutor();
+    try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+        RestEmitter emitter =
+            RestEmitter.create(b -> b.server("http://127.0.0.1:" + listener.getLocalPort()))) {
+      // Takes the request, never answers it, and waits for the client to hang up.
+      Future<Boolean> hungUp =
+          server.submit(
+              () -> {
+                try (Socket connection = listener.accept()) {
+                  connection.setSoTimeout(5_000);
+                  BufferedReader request =
+                      new BufferedReader(
+                          new InputStreamReader(
+                              connection.getInputStream(), StandardCharsets.UTF_8));
+                  while (!request.readLine().isEmpty()) {}
+                  caller.interrupt();
+                  return request.read() == -1;
+                } catch (SocketTimeoutException e) {
+                  return false;
+                } catch (SocketException e) {
+                  // The client dropped the connection with a reset rather than closing it.
+                  return true;
+                }
+              });
+
+      Assert.assertThrows(
+          InterruptedException.class, () -> emitter.conditionalGet("/things", null, 30_000, 4096));
+      Assert.assertTrue("the request was left running", hungUp.get(10, TimeUnit.SECONDS));
+    } finally {
+      server.shutdownNow();
+    }
   }
 
   @Test
