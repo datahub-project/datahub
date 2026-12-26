@@ -46,6 +46,7 @@ class PlatformInstanceRegistryLoaderTest {
   private final AtomicInteger notModified = new AtomicInteger();
   private volatile int status = 200;
   private volatile boolean complete = true;
+  private volatile Runnable beforeAnswering = () -> {};
 
   @BeforeEach
   void start() throws IOException {
@@ -68,6 +69,7 @@ class PlatformInstanceRegistryLoaderTest {
         PlatformInstanceRegistryLoader.SNAPSHOT_PATH,
         exchange -> {
           requests.incrementAndGet();
+          beforeAnswering.run();
           authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
           ifNoneMatch.set(exchange.getRequestHeaders().getFirst("If-None-Match"));
           byte[] snapshot =
@@ -225,9 +227,11 @@ class PlatformInstanceRegistryLoaderTest {
   void aQueuedRefreshIsSkippedWhenAStartingApplicationAlreadyFetched() throws Exception {
     AtomicLong now = new AtomicLong(1_000);
     PlatformInstanceRegistryLoader.clock = now::get;
+    CountDownLatch held = new CountDownLatch(1);
     CountDownLatch release = new CountDownLatch(1);
     PlatformInstanceRegistryLoader.refusalWarnings =
         message -> {
+          held.countDown();
           try {
             release.await(10, TimeUnit.SECONDS);
           } catch (InterruptedException e) {
@@ -239,17 +243,56 @@ class PlatformInstanceRegistryLoaderTest {
     now.addAndGet(PlatformInstanceRegistryLoader.REFRESH_AFTER_MILLIS);
 
     // The other token's refused refresh holds the one refresh thread, so this one waits in line.
-    status = 403;
-    other.lookup(PG, "postgres");
-    awaitRequests(3);
-    status = 200;
-    shared.lookup(PG, "postgres");
-    PlatformInstanceRegistryLoader.load(config());
-    assertEquals(4, requests.get());
-
-    release.countDown();
+    try {
+      status = 403;
+      other.lookup(PG, "postgres");
+      assertTrue(held.await(10, TimeUnit.SECONDS));
+      status = 200;
+      shared.lookup(PG, "postgres");
+      PlatformInstanceRegistryLoader.load(config());
+      assertEquals(4, requests.get());
+    } finally {
+      release.countDown();
+    }
     PlatformInstanceRegistryLoader.awaitRefresherForTesting();
     assertEquals(4, requests.get());
+  }
+
+  @Test
+  void aStartInterruptedWhileSendingDoesNotTurnTheRegistryOffForTheNextOne() {
+    Thread.currentThread().interrupt();
+    PlatformInstanceRegistryLoader.load(config());
+    assertTrue(Thread.interrupted(), "the interrupt should be left for the caller");
+
+    PlatformInstanceRegistry next = PlatformInstanceRegistryLoader.load(config());
+
+    assertEquals("pg_core", next.lookup(PG, "postgres").get().instance());
+  }
+
+  @Test
+  void aStartInterruptedWhileWaitingDoesNotTurnTheRegistryOffForTheNextOne() {
+    Thread starting = Thread.currentThread();
+    CountDownLatch release = new CountDownLatch(1);
+    beforeAnswering =
+        () -> {
+          starting.interrupt();
+          try {
+            release.await(10, TimeUnit.SECONDS);
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+        };
+    try {
+      PlatformInstanceRegistryLoader.load(config());
+    } finally {
+      beforeAnswering = () -> {};
+      release.countDown();
+    }
+    assertTrue(Thread.interrupted(), "the interrupt should be left for the caller");
+
+    PlatformInstanceRegistry next = PlatformInstanceRegistryLoader.load(config());
+
+    assertEquals("pg_core", next.lookup(PG, "postgres").get().instance());
   }
 
   @Test
