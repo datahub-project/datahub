@@ -21,6 +21,7 @@ import useOptions from '@app/searchV2/searchBarV2/hooks/useOptions';
 import { useSearchBarData } from '@app/searchV2/searchBarV2/hooks/useSearchBarData';
 import useSelectOption from '@app/searchV2/searchBarV2/hooks/useSelectOption';
 import useSelectedView from '@app/searchV2/searchBarV2/hooks/useSelectedView';
+import useSubpixelDropdownOffset from '@app/searchV2/searchBarV2/hooks/useSubpixelDropdownOffset';
 import { MIN_CHARACTER_COUNT_FOR_SEARCH, SEARCH_BAR_CLASS_NAME } from '@app/searchV2/utils/constants';
 import filterSearchQuery from '@app/searchV2/utils/filterSearchQuery';
 import { useAppConfig, useIsShowSeparateSiblingsEnabled } from '@app/useAppConfig';
@@ -33,6 +34,11 @@ const Wrapper = styled.div``;
 
 const StyledAutocomplete = styled(AutoComplete)`
     width: 100%;
+
+    // antd's focus ring on the select sticks out past the search bar's card; the input has its own focus style
+    && .ant-select-selector {
+        box-shadow: none;
+    }
 `;
 
 const StyledViewsExternalDropdown = styled(ViewsExternalDropdown)`
@@ -107,6 +113,8 @@ export const SearchBarV2 = ({
     });
 
     const searchInputRef = useRef(null);
+    const wrapperRef = useRef<HTMLDivElement>(null);
+    const dropdownTranslate = useSubpixelDropdownOffset(wrapperRef, isDropdownVisible);
     useFocusElementByCommandK(searchInputRef, !showCommandK);
 
     const isSearching = useMemo(() => {
@@ -217,7 +225,7 @@ export const SearchBarV2 = ({
 
     return (
         <ViewSelectContextProvider isOpen={isViewsDropdownOpened} onOpenChange={setIsViewsDropdownOpened}>
-            <Wrapper id={id} className={SEARCH_BAR_CLASS_NAME} data-testid="v2-search-bar-wrapper">
+            <Wrapper ref={wrapperRef} id={id} className={SEARCH_BAR_CLASS_NAME} data-testid="v2-search-bar-wrapper">
                 <StyledViewsExternalDropdown disabled={viewsInPopover}>
                     <StyledAutocomplete
                         dataTestId="search-bar"
@@ -259,10 +267,13 @@ export const SearchBarV2 = ({
                             position: (fixAutoComplete && 'fixed') || 'relative',
                             backgroundColor: theme.colors.bgSurface,
                             boxShadow: theme.colors.shadowXl,
+                            translate: dropdownTranslate,
                             ...(isShowNavBarRedesign
                                 ? {
                                       padding: spacing.xsm,
                                       borderRadius: `${radius.none} ${radius.none} ${radius.lg} ${radius.lg}`,
+                                      // keeps the dropdown's shadow off the search bar card it continues
+                                      clipPath: 'inset(0 -100px -100px -100px)',
                                   }
                                 : {}),
                         }}
