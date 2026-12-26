@@ -54,6 +54,7 @@ class ValidateDuplicateSchemaFieldPathsProcessor(
                         f"Fixing duplicate field paths in schema aspect for {wu.get_urn()} by dropping fields: {dropped_fields}"
                     )
                     schema_metadata.fields = updated_fields
+                    wu.write_back_aspect(schema_metadata)
                     self.report.schemas_with_duplicates += 1
                     self.report.duplicated_field_paths += len(dropped_fields)
 

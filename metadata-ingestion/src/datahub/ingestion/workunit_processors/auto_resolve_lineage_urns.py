@@ -24,11 +24,6 @@ from typing import (
 from typing_extensions import TypeGuard
 
 from datahub.emitter.mce_builder import make_schema_field_urn
-
-# _make_generic_aspect is the canonical typed-aspect -> GenericAspect serializer used by
-# MetadataChangeProposalWrapper.make_mcp(); we reuse it to write a mutated aspect back
-# into a raw MetadataChangeProposal (see _write_back_if_mcp).
-from datahub.emitter.mcp import _make_generic_aspect
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.api.workunit_processor import (
     WorkunitProcessor,
@@ -354,7 +349,7 @@ class AutoResolveLineageUrnsProcessor(
         transform_urns() helper: we must be selective (only upstream refs, never the
         entity or downstream fields) and set a non-URN field (matchType). For MCE/MCPW
         get_aspect_of_type returns the *live* aspect (in-place edit, no (de)serialization);
-        a raw MCP is deserialized to inspect, and re-serialized (via _write_back_if_mcp)
+        a raw MCP is deserialized to inspect, and re-serialized (via write_back_aspect)
         only when something actually changed.
         """
         # A lineage aspect emitted as a raw MCP PATCH (not UPSERT) can't be reconciled:
@@ -380,7 +375,7 @@ class AutoResolveLineageUrnsProcessor(
                 continue
             self.report.num_workunits_with_lineage_aspect += 1
             if normalize(aspect):
-                self._write_back_if_mcp(wu, aspect)
+                wu.write_back_aspect(aspect)
                 self.report.num_workunits_modified += 1
 
     def _warn_unmatched_platforms(self) -> None:
@@ -447,18 +442,6 @@ class AutoResolveLineageUrnsProcessor(
             "are unaffected.",
             context=f"{self.report.num_patch_lineage_skipped} aspect(s)",
         )
-
-    @staticmethod
-    def _write_back_if_mcp(wu: MetadataWorkUnit, aspect: _Aspect) -> None:
-        # get_aspect_of_type returns the *live* aspect for MCE/MCPW workunits, so the
-        # in-place mutation is already reflected in what gets emitted — nothing to do.
-        # A raw MetadataChangeProposal (e.g. workunits from the file source) instead
-        # hands back a throwaway deserialized copy, so the mutation would be silently
-        # dropped unless we re-serialize it into the proposal's generic aspect. Callers
-        # invoke this only when a mutation actually happened, so an unchanged raw MCP is
-        # never re-serialized.
-        if isinstance(wu.metadata, MetadataChangeProposalClass):
-            wu.metadata.aspect = _make_generic_aspect(aspect)
 
     # --- resolution -------------------------------------------------------------
 
