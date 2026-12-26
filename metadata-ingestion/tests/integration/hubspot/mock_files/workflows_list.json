@@ -1,0 +1,24 @@
+{
+  "results": [
+    {
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "flowType": "WORKFLOW",
+      "id": "301",
+      "isEnabled": true,
+      "name": "Lead nurturing",
+      "objectTypeId": "0-1",
+      "revisionId": "7",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "flowType": "WORKFLOW",
+      "id": "302",
+      "isEnabled": false,
+      "name": "Customer onboarding",
+      "objectTypeId": "0-1",
+      "revisionId": "2",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "results": [
+    {
+      "archived": false,
+      "businessUnitId": "0",
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "createdByUserId": "1001",
+      "dashboardIds": [
+        "8001"
+      ],
+      "description": "Closed-won deal amount per month.",
+      "id": "7001",
+      "name": "Deals closed by month",
+      "ownerUserId": "1002",
+      "tags": [
+        {
+          "color": "BLUE",
+          "id": "1",
+          "name": "Sales"
+        }
+      ],
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    }
+  ],
+  "total": 1
+}

@@ -50,6 +50,7 @@
     "sources.hightouch.description": "Modelle, Syncs, Sync-Verlauf und Lineage zwischen Warehouse-Quellen und nachgelagerten Zielen aus Hightouch importieren.",
     "sources.hive.description": "Tables, Views, Databases, Schemas und Statistiken aus Hive importieren.",
     "sources.hiveMetastore.description": "Databases, Tables, Views und Storage-Lineage direkt aus einem Hive Metastore importieren.",
+    "sources.hubspot.description": "CRM-Objects, Properties, Associations, Segmente, Formulare, Workflows, HubDB-Tables und Lineage aus HubSpot importieren.",
     "sources.iceberg.description": "Datenbanken und Tabellen aus jeder Iceberg-Catalog-Implementierung aufnehmen.",
     "sources.informatica.description": "Mappings, Taskflows, Lineage, Ownership und Tags aus der Informatica Intelligent Data Management Cloud (IDMC) importieren.",
     "sources.kafka.description": "Streaming-Topics aus Kafka importieren.",

@@ -1,0 +1,13 @@
+{
+  "results": [
+    {
+      "id": "501",
+      "name": "Revenue Operations"
+    },
+    {
+      "id": "502",
+      "name": "Sales",
+      "parentTeamId": "501"
+    }
+  ]
+}

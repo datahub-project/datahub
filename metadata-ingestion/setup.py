@@ -785,6 +785,7 @@ plugins: Dict[str, Set[str]] = {
         "kerberos>=1.3.0,<2.0.0",
     },
     "hex": {"requests<3.0.0"} | sqlglot_lib,
+    "hubspot": {"requests>=2.27.0,<3.0.0"},
     "iceberg": iceberg_common,
     "iceberg-catalog": aws_common,
     "informatica": {
@@ -1188,6 +1189,7 @@ base_dev_requirements = {
             "powerbi",
             "powerbi-report-server",
             "salesforce",
+            "hubspot",
             "unity-catalog",
             "nifi",
             "notion",
@@ -1384,6 +1386,7 @@ entry_points = {
         "presto-on-hive = datahub.ingestion.source.sql.hive.hive_metastore_source:HiveMetastoreSource",
         "pulsar = datahub.ingestion.source.pulsar:PulsarSource",
         "salesforce = datahub.ingestion.source.salesforce:SalesforceSource",
+        "hubspot = datahub.ingestion.source.hubspot.source:HubSpotSource",
         "demo-data = datahub.ingestion.source.demo_data:DemoDataSource",
         "unity-catalog = datahub.ingestion.source.unity.source:UnityCatalogSource",
         "notion = datahub.ingestion.source.notion.notion_source:NotionSource",

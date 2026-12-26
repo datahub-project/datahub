@@ -1,0 +1,101 @@
+{
+  "lists": [
+    {
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "createdById": "1002",
+      "filterBranch": {
+        "filterBranchOperator": "OR",
+        "filterBranchType": "OR",
+        "filterBranches": [
+          {
+            "filterBranchOperator": "AND",
+            "filterBranchType": "AND",
+            "filterBranches": [
+              {
+                "associationCategory": "HUBSPOT_DEFINED",
+                "associationTypeId": 1,
+                "filterBranchOperator": "AND",
+                "filterBranchType": "ASSOCIATION",
+                "filterBranches": [],
+                "filters": [
+                  {
+                    "filterType": "PROPERTY",
+                    "operation": {
+                      "operationType": "NUMBER",
+                      "operator": "IS_GREATER_THAN",
+                      "value": 1000000
+                    },
+                    "property": "annualrevenue"
+                  }
+                ],
+                "objectTypeId": "0-2",
+                "operator": "IN_LIST"
+              }
+            ],
+            "filters": [
+              {
+                "filterType": "PROPERTY",
+                "operation": {
+                  "operationType": "ENUMERATION",
+                  "operator": "IS_ANY_OF",
+                  "values": [
+                    "lead"
+                  ]
+                },
+                "property": "lifecyclestage"
+              },
+              {
+                "filterType": "FORM_SUBMISSION",
+                "formId": "f1a2b3c4-0000-0000-0000-000000000001",
+                "operator": "FILLED_OUT"
+              }
+            ]
+          }
+        ],
+        "filters": []
+      },
+      "filtersUpdatedAt": "2024-06-01T12:30:00.000Z",
+      "listId": "11",
+      "listVersion": 3,
+      "name": "Marketing qualified leads",
+      "objectTypeId": "0-1",
+      "processingStatus": "COMPLETE",
+      "processingType": "DYNAMIC",
+      "size": 420,
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "createdById": "9999",
+      "filterBranch": {
+        "filterBranchOperator": "OR",
+        "filterBranchType": "OR",
+        "filterBranches": [
+          {
+            "filterBranchOperator": "AND",
+            "filterBranchType": "AND",
+            "filterBranches": [],
+            "filters": [
+              {
+                "filterType": "IN_LIST",
+                "listId": "11",
+                "operation": {
+                  "operator": "IS_IN_LIST"
+                }
+              }
+            ]
+          }
+        ],
+        "filters": []
+      },
+      "listId": "12",
+      "listVersion": 1,
+      "name": "Event follow-up",
+      "objectTypeId": "0-1",
+      "processingStatus": "COMPLETE",
+      "processingType": "MANUAL",
+      "size": 35,
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    }
+  ]
+}

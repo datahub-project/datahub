@@ -1,0 +1,32 @@
+{
+  "results": [
+    {
+      "hubspotField": {
+        "id": "amount",
+        "label": "Amount",
+        "crmProperty": "amount"
+      },
+      "remoteField": {
+        "id": "Amount",
+        "label": "Amount",
+        "upstreamFieldId": "Amount"
+      },
+      "direction": "TWO_WAY",
+      "status": "ENABLED"
+    },
+    {
+      "hubspotField": {
+        "id": "dealname",
+        "label": "Deal name",
+        "crmProperty": "dealname"
+      },
+      "remoteField": {
+        "id": "Name",
+        "label": "Name",
+        "upstreamFieldId": "Name"
+      },
+      "direction": "OUTBOUND",
+      "status": "DISABLED"
+    }
+  ]
+}

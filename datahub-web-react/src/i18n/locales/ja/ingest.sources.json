@@ -50,6 +50,7 @@
     "sources.hightouch.description": "Hightouch からモデル、同期、同期の実行履歴、およびウェアハウスのソースと下流の宛先間のリネージをインポートします。",
     "sources.hive.description": "Hiveからテーブル、ビュー、データベース、Schema、統計情報をインポートします。",
     "sources.hiveMetastore.description": "Hive Metastoreから直接データベース、テーブル、ビュー、ストレージのLineageをインポートします。",
+    "sources.hubspot.description": "HubSpot から CRM オブジェクト、プロパティ、関連付け、セグメント、フォーム、ワークフロー、HubDB テーブル、リネージをインポートします。",
     "sources.iceberg.description": "任意のIcebergカタログ実装からデータベースとテーブルをインポートします。",
     "sources.informatica.description": "Informatica Intelligent Data Management Cloud（IDMC）からマッピング、タスクフロー、Lineage、Owner情報、Tagをインポートします。",
     "sources.kafka.description": "Kafkaからストリーミングトピックをインポートします。",

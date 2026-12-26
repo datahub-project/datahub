@@ -35,6 +35,7 @@ import hightouchLogo from '@images/hightouchlogo.png';
 import hiveLogo from '@images/hivelogo.png';
 import informixLogo from '@images/informixlogo.png';
 import kafkaLogo from '@images/kafkalogo.png';
+import hubspotLogo from '@images/logo-hubspot.svg';
 import lookerLogo from '@images/lookerlogo.svg';
 import mariadbLogo from '@images/mariadblogo.svg';
 import matillionLogo from '@images/matillionlogo.png';
@@ -123,6 +124,8 @@ const GRAFANA = 'grafana';
 const GRAFANA_URN = `urn:li:dataPlatform:${GRAFANA}`;
 const HIVE = 'hive';
 const HIVE_URN = `urn:li:dataPlatform:${HIVE}`;
+const HUBSPOT = 'hubspot';
+const HUBSPOT_URN = `urn:li:dataPlatform:${HUBSPOT}`;
 export const INFORMIX = 'informix';
 export const INFORMIX_URN = `urn:li:dataPlatform:${INFORMIX}`;
 const KAFKA = 'kafka';
@@ -270,6 +273,7 @@ export const PLATFORM_URN_TO_LOGO = {
     [GLUE_URN]: glueLogo,
     [GRAFANA_URN]: grafanaLogo,
     [HIVE_URN]: hiveLogo,
+    [HUBSPOT_URN]: hubspotLogo,
     [INFORMIX_URN]: informixLogo,
     [KAFKA_URN]: kafkaLogo,
     [LOOKER_URN]: lookerLogo,
