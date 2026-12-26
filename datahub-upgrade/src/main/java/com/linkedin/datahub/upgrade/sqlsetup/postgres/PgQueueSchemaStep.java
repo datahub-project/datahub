@@ -4,6 +4,8 @@ import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeStep;
 import com.linkedin.datahub.upgrade.UpgradeStepResult;
 import com.linkedin.datahub.upgrade.impl.DefaultUpgradeStepResult;
+import com.linkedin.gms.factory.common.JdbcConnectionCustomizer;
+import com.linkedin.gms.factory.common.JdbcConnectionCustomizers;
 import com.linkedin.metadata.config.postgres.PgQueueSetupOptions;
 import com.linkedin.metadata.config.postgres.PostgresSqlSetupProperties;
 import com.linkedin.metadata.sqlsetup.postgres.migration.PostgresSqlMigrationRunner;
@@ -18,18 +20,18 @@ import io.ebean.Database;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
 import javax.annotation.Nullable;
-import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.core.env.Environment;
 
 /**
  * Applies PostgreSQL DDL for the DataHub native queue store via {@link PostgresSqlMigrationRunner}
  * (requires {@code pg_partman}; optional {@code pg_cron} when maintenance cron is enabled).
  */
 @Slf4j
-@RequiredArgsConstructor
 public class PgQueueSchemaStep implements UpgradeStep {
 
   private static final Set<String> PGQUEUE_PARTMAN_EXTENSIONS = Set.of("pg_partman");
@@ -37,6 +39,37 @@ public class PgQueueSchemaStep implements UpgradeStep {
 
   private final Database server;
   private final PostgresSqlSetupProperties postgresProperties;
+  @Nullable private final Environment environment;
+  private final List<JdbcConnectionCustomizer> jdbcConnectionCustomizers;
+
+  public PgQueueSchemaStep(
+      final Database server, final PostgresSqlSetupProperties postgresProperties) {
+    this.server = server;
+    this.postgresProperties = postgresProperties;
+    this.environment = null;
+    this.jdbcConnectionCustomizers = JdbcConnectionCustomizers.load(null);
+  }
+
+  private PgQueueSchemaStep(
+      final Database server,
+      final PostgresSqlSetupProperties postgresProperties,
+      @Nullable final Environment environment,
+      final List<JdbcConnectionCustomizer> jdbcConnectionCustomizers) {
+    this.server = server;
+    this.postgresProperties = postgresProperties;
+    this.environment = environment;
+    this.jdbcConnectionCustomizers =
+        jdbcConnectionCustomizers != null ? List.copyOf(jdbcConnectionCustomizers) : List.of();
+  }
+
+  public static PgQueueSchemaStep create(
+      final Database server,
+      final PostgresSqlSetupProperties postgresProperties,
+      @Nullable final Environment environment,
+      final List<JdbcConnectionCustomizer> jdbcConnectionCustomizers) {
+    return new PgQueueSchemaStep(
+        server, postgresProperties, environment, jdbcConnectionCustomizers);
+  }
 
   @Override
   public String id() {
@@ -132,7 +165,9 @@ public class PgQueueSchemaStep implements UpgradeStep {
 
           if (q.isMaintenanceCronEnabled()) {
             String jobDb = connection.getCatalog();
-            try (Connection cronConn = PgCronAdminConnections.open(postgresProperties)) {
+            try (Connection cronConn =
+                PgCronAdminConnections.open(
+                    postgresProperties, environment, jdbcConnectionCustomizers)) {
               maybeCreateExtension(cronConn, "pg_cron", true, PGQUEUE_CRON_EXTENSIONS);
               registerQueueRetentionCronJob(
                   cronConn,
