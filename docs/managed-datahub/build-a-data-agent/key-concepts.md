@@ -53,7 +53,7 @@ Business context is the semantic knowledge that explains what your data means an
 
 Context documents come from two sources:
 
-- **Your team** writes them, or imports them from tools like Notion, Confluence, and GitHub ([step 2](./ingest-context.md)).
+- **Your team** writes them, or imports them from tools like Notion, Confluence, and GitHub ([step 2](./ingest-context.md)). Teams can also manage them as files in git with [Context as Code (ctx)](../../features/feature-guides/context/context-as-code.md), which checks and tests each change and has it reviewed in a pull request before publishing it to DataHub.
 - **[Context Generation](../../features/feature-guides/context/context-generation.md)** writes them for you, by capturing the patterns your team already uses to answer important business questions in its query history, BI tools, and semantic models ([step 3](./generate-context.md)). These cover the long tail no one has time to document by hand.
 
 Context documents are searched by meaning, so an agent's question finds the right document even when its wording differs. If you've worked with agent skills, the idea is similar: focused know-how that an agent loads only when a question calls for it. The difference is that context documents are written, generated, and reviewed by the people who know the data.
