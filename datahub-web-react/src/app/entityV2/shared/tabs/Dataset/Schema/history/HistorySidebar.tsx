@@ -14,6 +14,7 @@ import ChangeTransactionView, {
 } from '@app/entityV2/shared/tabs/Dataset/Schema/history/ChangeTransactionView';
 import {
     PARAM_DESCRIPTION,
+    dropEmptyDescriptions,
     findDescriptionChange,
     getCategoryOptions,
 } from '@app/entityV2/shared/tabs/Dataset/Schema/history/HistorySidebar.utils';
@@ -387,7 +388,7 @@ const HistorySidebar = ({
         // to Documentation ADD events. In all-versions mode this lets ADD events show a diff against
         // the prior version's last known description instead of an all-green empty→new view.
         let lastKnownDescription = '';
-        return baseEntries.map((entry) => {
+        const entries = baseEntries.map((entry) => {
             const docChange = findDescriptionChange(entry.transaction.changes ?? []);
             if (!docChange) return entry;
 
@@ -402,6 +403,7 @@ const HistorySidebar = ({
             if (newDesc) lastKnownDescription = newDesc;
             return result;
         });
+        return dropEmptyDescriptions(entries);
     }, [
         entityTimelineData,
         siblingTimelineData,

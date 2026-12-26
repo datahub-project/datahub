@@ -138,9 +138,43 @@ describe('DocumentationDiff', () => {
         expect(viewer.getAttribute('data-new')).toBe('New text');
     });
 
-    it('returns null when hasDiff is false', () => {
-        // Modify with no prevText — should not render
-        const event = makeChangeEvent(ChangeOperationType.Modify, 'New text');
+    it('renders a MODIFY from an empty description as an added description', async () => {
+        const event = makeChangeEvent(ChangeOperationType.Modify, 'New text', '');
+        render(<DocumentationDiff changeEvent={event} />, { wrapper: Wrapper });
+
+        expect(screen.getByText('documentationAdded')).toBeInTheDocument();
+
+        fireEvent.click(screen.getByText('showDiff'));
+        const viewer = await screen.findByTestId('mock-diff-viewer');
+        expect(viewer.getAttribute('data-old')).toBe('');
+        expect(viewer.getAttribute('data-new')).toBe('New text');
+    });
+
+    it('does not use the inherited description for a MODIFY from an empty description', async () => {
+        const event = makeChangeEvent(ChangeOperationType.Modify, 'New text', '');
+        render(<DocumentationDiff changeEvent={event} inheritedPreviousDescription="Prior text" />, {
+            wrapper: Wrapper,
+        });
+
+        fireEvent.click(screen.getByText('showDiff'));
+        const viewer = await screen.findByTestId('mock-diff-viewer');
+        expect(viewer.getAttribute('data-old')).toBe('');
+    });
+
+    it('renders a MODIFY to an empty description as a removed description', async () => {
+        const event = makeChangeEvent(ChangeOperationType.Modify, '', 'Old text');
+        render(<DocumentationDiff changeEvent={event} />, { wrapper: Wrapper });
+
+        expect(screen.getByText('documentationRemoved')).toBeInTheDocument();
+
+        fireEvent.click(screen.getByText('showDiff'));
+        const viewer = await screen.findByTestId('mock-diff-viewer');
+        expect(viewer.getAttribute('data-old')).toBe('Old text');
+        expect(viewer.getAttribute('data-new')).toBe('');
+    });
+
+    it('renders nothing for a MODIFY between two empty descriptions', () => {
+        const event = makeChangeEvent(ChangeOperationType.Modify, '', '');
         const { container } = render(<DocumentationDiff changeEvent={event} />, { wrapper: Wrapper });
         expect(container.firstChild).toBeNull();
     });
