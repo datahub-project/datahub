@@ -33,6 +33,7 @@
     "list.created": "Создан {{time}}",
     "list.createdBy": "Создан {{time}}, <actor></actor>",
     "list.empty": "Инцидентов пока нет",
+    "list.emptyDescription": "Создайте инцидент, чтобы отметить проблему с данными в этом ассете и отслеживать её.",
     "list.noAdditionalDetails": "Дополнительных деталей нет",
     "list.reopen": "Открыть инцидент заново",
     "list.resolved": "Разрешён {{time}}",
