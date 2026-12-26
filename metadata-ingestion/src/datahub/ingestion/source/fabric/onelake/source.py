@@ -7,6 +7,7 @@ This connector extracts metadata from Microsoft Fabric OneLake including:
 - Schemas as Containers
 - Tables as Datasets with schema metadata
 - Views as Datasets with view definition and lineage parsed from the view SQL
+- Notebooks as Datasets with subtype Notebook, including fabricGitSource contents
 """
 
 import logging
@@ -53,9 +54,11 @@ from datahub.ingestion.source.common.subtypes import (
     DatasetSubTypes,
 )
 from datahub.ingestion.source.fabric.common.auth import FabricAuthHelper
+from datahub.ingestion.source.fabric.common.constants import FABRIC_APP_BASE_URL
 from datahub.ingestion.source.fabric.common.models import FabricWorkspace, WorkspaceKey
 from datahub.ingestion.source.fabric.common.urn_generator import (
     make_lakehouse_name,
+    make_notebook_name,
     make_schema_name,
     make_table_name,
     make_warehouse_name,
@@ -73,6 +76,12 @@ from datahub.ingestion.source.fabric.onelake.models import (
     FabricTable,
     FabricView,
     FabricWarehouse,
+)
+from datahub.ingestion.source.fabric.onelake.notebooks import (
+    FabricNotebook,
+    decode_notebook_definition,
+    notebook_path,
+    truncate_notebook_content,
 )
 from datahub.ingestion.source.fabric.onelake.profiling import (
     FabricProfileTarget,
@@ -117,6 +126,7 @@ from datahub.sdk.container import Container
 from datahub.sdk.dataset import Dataset, parse_cll_mapping
 from datahub.sdk.entity import Entity
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
+from datahub.utilities.perf_timer import PerfTimer
 
 logger = logging.getLogger(__name__)
 
@@ -491,6 +501,144 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                     exc=e,
                     log=False,
                 )
+
+        yield from self._process_notebooks(workspace)
+
+    def _process_notebooks(self, workspace: FabricWorkspace) -> Iterable[Dataset]:
+        """Ingest workspace notebooks as datasets with subtype Notebook."""
+        if not self.config.include_notebooks:
+            return
+
+        try:
+            folders = self.client.list_folders(workspace.id)
+        except Exception as e:
+            # Without folders every path would be /<name>: a folder-based
+            # notebook_pattern deny rule would stop matching and excluded
+            # notebooks would be ingested, and kept ones would get a wrong path.
+            self.report.warning(
+                title="Failed to List Notebook Folders",
+                message=(
+                    "Unable to resolve notebook folder paths, so notebooks in this "
+                    "workspace were not ingested. Notebooks from the last run are "
+                    "kept from stale-entity removal."
+                ),
+                context=f"workspace={workspace.name}",
+                exc=e,
+                log=False,
+            )
+            self._keep_workspace_notebooks(workspace.id)
+            return
+
+        try:
+            notebooks = list(self.client.list_notebooks(workspace.id))
+        except Exception as e:
+            self.report.warning(
+                title="Failed to List Notebooks",
+                message=(
+                    "Unable to retrieve notebooks from workspace. Notebooks from "
+                    "the last run are kept from stale-entity removal."
+                ),
+                context=f"workspace={workspace.name}",
+                exc=e,
+                log=False,
+            )
+            self._keep_workspace_notebooks(workspace.id)
+            return
+
+        # One timed-out definition means the service is slow or stuck; the rest
+        # of the workspace skips the fetch instead of waiting out each deadline.
+        fetch_definitions = True
+        for notebook in notebooks:
+            path = notebook_path(notebook.display_name, notebook.folder_id, folders)
+            if not self.config.notebook_pattern.allowed(path):
+                self.report.report_notebook_filtered(path)
+                continue
+
+            self.report.report_notebook_scanned()
+            logger.info(f"Processing notebook: {path} ({notebook.id})")
+
+            if not fetch_definitions:
+                self.report.notebooks_definition_skipped.append(path)
+                yield self._create_notebook_stub(workspace, notebook)
+                continue
+
+            try:
+                with PerfTimer() as timer:
+                    definition = self.client.get_notebook_definition(
+                        workspace.id, notebook.id
+                    )
+                self.report.notebook_definition_fetch_sec += timer.elapsed_seconds()
+                content, language = decode_notebook_definition(definition)
+            except Exception as e:
+                if isinstance(e, TimeoutError):
+                    fetch_definitions = False
+                self.report.warning(
+                    title="Failed to Get Notebook Definition",
+                    message=(
+                        "Notebook properties from the last run are kept; this run "
+                        "emits the notebook without properties."
+                    ),
+                    context=f"workspace={workspace.name}, notebook={path}",
+                    exc=e,
+                    log=False,
+                )
+                self.report.notebooks_definition_skipped.append(path)
+                # A full datasetProperties upsert without content would erase
+                # the content a previous run stored.
+                yield self._create_notebook_stub(workspace, notebook)
+                continue
+
+            if content:
+                content, truncated = truncate_notebook_content(content)
+                if truncated:
+                    self.report.notebooks_content_truncated.append(path)
+            yield self._create_notebook_dataset(
+                workspace, notebook, path, content=content, language=language
+            )
+
+    def _create_notebook_stub(
+        self, workspace: FabricWorkspace, notebook: FabricNotebook
+    ) -> Dataset:
+        """A notebook dataset with no datasetProperties, so the stored ones stay
+        and the URN still reaches the stale-entity state."""
+        return Dataset(
+            platform=PLATFORM,
+            name=make_notebook_name(workspace.id, notebook.id),
+            platform_instance=self.config.platform_instance,
+            env=self.config.env,
+            parent_container=WorkspaceKey(
+                instance=self.config.platform_instance,
+                env=self.config.env,
+                workspace_id=workspace.id,
+            ),
+            subtype=DatasetSubTypes.NOTEBOOK,
+        )
+
+    def _create_notebook_dataset(
+        self,
+        workspace: FabricWorkspace,
+        notebook: FabricNotebook,
+        path: str,
+        content: Optional[str] = None,
+        language: Optional[str] = None,
+    ) -> Dataset:
+        """Create a notebook dataset, including decoded fabricGitSource contents."""
+        custom_properties = {"path": path}
+        if language:
+            custom_properties["language"] = language
+        if content:
+            custom_properties["content"] = content
+
+        dataset = self._create_notebook_stub(workspace, notebook)
+        dataset.set_display_name(notebook.display_name)
+        if notebook.description:
+            dataset.set_description(notebook.description)
+        dataset.set_external_url(
+            f"{FABRIC_APP_BASE_URL}/groups/{workspace.id}"
+            f"/synapsenotebooks/{notebook.id}"
+        )
+        dataset.set_custom_properties(custom_properties)
+        return dataset
 
     def _process_lakehouse(
         self, workspace: FabricWorkspace, lakehouse: FabricLakehouse
@@ -983,6 +1131,46 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         self._preserve_item_urns_from_last_checkpoint(
             workspace_id, lakehouse_id, "Lakehouse", schema_name=schema_name
         )
+
+    def _keep_workspace_notebooks(self, workspace_id: str) -> None:
+        """Copy this workspace's notebook datasets from the last run, so a failed
+        notebook listing does not soft-delete them. A source failure would have
+        skipped stale-entity removal for the whole run."""
+        handler = self._stale_handler
+        if handler is None or not handler.is_checkpointing_enabled():
+            return
+        last_checkpoint = handler.state_provider.get_last_checkpoint(
+            handler.job_id, handler.state_type_class
+        )
+        if last_checkpoint is None or not last_checkpoint.state:
+            return
+
+        instance_prefix = (
+            f"{self.config.platform_instance}." if self.config.platform_instance else ""
+        )
+        # convert_urns_to_lowercase lowercases the instance in emitted URNs.
+        notebook_prefix = f"{instance_prefix}{workspace_id}.".casefold()
+        platform_urn = make_data_platform_urn(PLATFORM)
+        preserved = 0
+        for urn in last_checkpoint.state.urns:
+            if not urn.startswith("urn:li:dataset:"):
+                continue
+            dataset_urn = DatasetUrn.from_string(urn)
+            if str(dataset_urn.platform) != platform_urn:
+                continue
+            name = dataset_urn.name.casefold()
+            # A notebook is <workspace>.<notebook>; tables have more parts.
+            if (
+                name.startswith(notebook_prefix)
+                and "." not in name[len(notebook_prefix) :]
+            ):
+                handler.add_entity_to_state("dataset", urn)
+                preserved += 1
+        if preserved:
+            logger.info(
+                f"Kept {preserved} previously ingested notebook URN(s) for "
+                f"workspace {workspace_id} because its notebook listing did not finish."
+            )
 
     def _get_columns(
         self,

@@ -294,6 +294,24 @@ class FabricOneLakeSourceConfig(
         ),
     )
 
+    include_notebooks: bool = Field(
+        default=False,
+        description=(
+            "Ingest notebooks as DataHub datasets, with their source code in the "
+            "`content` custom property. Notebook code can contain credentials."
+        ),
+    )
+
+    notebook_pattern: AllowDenyPattern = Field(
+        default=AllowDenyPattern.allow_all(),
+        description=(
+            "Regex patterns to filter notebooks for ingestion. "
+            "Specify regex to match the full notebook path. "
+            "The path is `/<folder>/.../<name>`, or `/<name>` when the notebook "
+            "is in the workspace root. Example: `^/Shared/.*`"
+        ),
+    )
+
     extract_schemas: bool = Field(
         default=True,
         description="Whether to extract schema containers. "
