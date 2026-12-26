@@ -17,7 +17,10 @@ import datahub.client.MetadataWriteResponse;
 import datahub.event.EventFormatter;
 import datahub.event.MetadataChangeProposalWrapper;
 import datahub.event.UpsertAspectRequest;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.nio.ByteBuffer;
+import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.security.KeyManagementException;
 import java.security.KeyStoreException;
@@ -28,14 +31,17 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
+import javax.annotation.Nullable;
 import javax.annotation.concurrent.ThreadSafe;
 import javax.net.ssl.SSLContext;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.hc.client5.http.async.methods.SimpleHttpRequest;
 import org.apache.hc.client5.http.async.methods.SimpleHttpResponse;
 import org.apache.hc.client5.http.async.methods.SimpleRequestBuilder;
+import org.apache.hc.client5.http.async.methods.SimpleRequestProducer;
 import org.apache.hc.client5.http.config.RequestConfig;
 import org.apache.hc.client5.http.config.TlsConfig;
 import org.apache.hc.client5.http.impl.async.CloseableHttpAsyncClient;
@@ -46,8 +52,13 @@ import org.apache.hc.client5.http.ssl.NoopHostnameVerifier;
 import org.apache.hc.client5.http.ssl.TrustAllStrategy;
 import org.apache.hc.core5.concurrent.FutureCallback;
 import org.apache.hc.core5.http.ContentType;
+import org.apache.hc.core5.http.Header;
+import org.apache.hc.core5.http.HttpResponse;
 import org.apache.hc.core5.http.HttpStatus;
+import org.apache.hc.core5.http.Message;
+import org.apache.hc.core5.http.nio.entity.AbstractBinAsyncEntityConsumer;
 import org.apache.hc.core5.http.nio.ssl.TlsStrategy;
+import org.apache.hc.core5.http.nio.support.BasicResponseConsumer;
 import org.apache.hc.core5.http2.HttpVersionPolicy;
 import org.apache.hc.core5.ssl.SSLContexts;
 import org.apache.hc.core5.util.TimeValue;
@@ -330,6 +341,103 @@ public class RestEmitter implements Emitter {
    */
   public Future<MetadataWriteResponse> get(String urlStr) throws IOException {
     return getGeneric(urlStr);
+  }
+
+  /**
+   * The response to {@link #conditionalGet}.
+   *
+   * @param status the HTTP status, e.g. 200 with a body or 304 when {@code If-None-Match} matched
+   * @param body the response body whatever the status, so an error payload can be read; null when
+   *     there is none, as on a 304
+   * @param etag the {@code ETag} response header, to send as {@code If-None-Match} next time
+   */
+  public record ConditionalGetResponse(int status, @Nullable String body, @Nullable String etag) {}
+
+  /**
+   * GETs a path on the server through this emitter's HTTP client, so its token, headers, proxy, TLS
+   * and retry settings apply, revalidating with {@code If-None-Match} when an ETag is given.
+   *
+   * @param path the path on the server, starting with {@code /}
+   * @param etag the ETag of the copy the caller holds, or null
+   * @param timeoutMillis how long to wait for the response; the request is cancelled after it
+   * @param maxBodyBytes the most the body may hold; a larger one fails with an {@link
+   *     ExecutionException}, so a misbehaving server or proxy cannot make the caller hold an
+   *     unbounded response in memory
+   */
+  public ConditionalGetResponse conditionalGet(
+      String path, @Nullable String etag, long timeoutMillis, long maxBodyBytes)
+      throws InterruptedException, ExecutionException, TimeoutException {
+    String server = this.config.getServer();
+    String url = (server.endsWith("/") ? server.substring(0, server.length() - 1) : server) + path;
+    SimpleRequestBuilder request =
+        SimpleRequestBuilder.get(url)
+            .addHeader("Accept", "application/json")
+            .addHeader(RestEmitterConfig.CLIENT_VERSION_HEADER, this.config.getClientVersion());
+    this.config.getExtraHeaders().forEach(request::addHeader);
+    if (this.config.getToken() != null) {
+      request.addHeader("Authorization", "Bearer " + this.config.getToken());
+    }
+    if (etag != null) {
+      request.addHeader("If-None-Match", etag);
+    }
+    Future<Message<HttpResponse, String>> pending =
+        this.httpClient.execute(
+            SimpleRequestProducer.create(request.build()),
+            new BasicResponseConsumer<>(new BoundedTextConsumer(maxBodyBytes)),
+            null);
+    Message<HttpResponse, String> response;
+    try {
+      response = pending.get(timeoutMillis, TimeUnit.MILLISECONDS);
+    } catch (TimeoutException e) {
+      pending.cancel(true);
+      throw e;
+    }
+    Header etagHeader = response.getHead().getFirstHeader("ETag");
+    return new ConditionalGetResponse(
+        response.getHead().getCode(),
+        response.getBody(),
+        etagHeader == null ? null : etagHeader.getValue());
+  }
+
+  /** Reads a text body, refusing one larger than its limit before it is buffered. */
+  private static final class BoundedTextConsumer extends AbstractBinAsyncEntityConsumer<String> {
+    private final long maxBytes;
+    private final ByteArrayOutputStream body = new ByteArrayOutputStream();
+    private Charset charset = StandardCharsets.UTF_8;
+
+    BoundedTextConsumer(long maxBytes) {
+      this.maxBytes = maxBytes;
+    }
+
+    @Override
+    protected void streamStart(ContentType contentType) {
+      if (contentType != null && contentType.getCharset() != null) {
+        charset = contentType.getCharset();
+      }
+    }
+
+    @Override
+    protected int capacityIncrement() {
+      return 64 * 1024;
+    }
+
+    @Override
+    protected void data(ByteBuffer src, boolean endOfStream) throws IOException {
+      if (body.size() + (long) src.remaining() > maxBytes) {
+        throw new IOException("The response body is larger than " + maxBytes + " bytes");
+      }
+      byte[] chunk = new byte[src.remaining()];
+      src.get(chunk);
+      body.write(chunk);
+    }
+
+    @Override
+    protected String generateContent() {
+      return new String(body.toByteArray(), charset);
+    }
+
+    @Override
+    public void releaseResources() {}
   }
 
   @Override

@@ -348,7 +348,8 @@ _NOTICES: Tuple[_Notice, ...] = (
             "This connection was not claimed, so consumers do not resolve its "
             "platform instance. A localhost or loopback address means a different "
             "server on every machine; connect through the server's network name to "
-            "claim it. Any other address listed could not be read as a host and port."
+            "claim it. Any other address listed could not be read as a host and port, "
+            "or the source's settings mean its client may not connect to it as written."
         ),
     ),
 )

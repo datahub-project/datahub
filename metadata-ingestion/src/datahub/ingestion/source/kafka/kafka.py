@@ -26,6 +26,12 @@ from typing import (
 
 from typing_extensions import LiteralString
 
+from datahub.ingestion.connection_registry.claims import (
+    claim_platform_instance_connections,
+)
+from datahub.ingestion.source.kafka.kafka_connection_claims import (
+    build_kafka_connection_claims,
+)
 from datahub.ingestion.source.kafka.kafka_constants import (
     CONFLUENT_MAGIC_BYTE,
     CONFLUENT_WIRE_HEADER_LENGTH,
@@ -108,6 +114,7 @@ from datahub.ingestion.source.kafka.confluent_catalog import KafkaTopicCatalog
 from datahub.ingestion.source.kafka.kafka_config import (
     KafkaConfluentCatalogConfig,
     KafkaSourceConfig,
+    kafka_consumer_settings,
 )
 from datahub.ingestion.source.kafka.kafka_profiler import (
     KafkaProfiler,
@@ -220,15 +227,7 @@ class KafkaTopicConfigKeys(StrEnum):
 def get_kafka_consumer(
     connection: KafkaConsumerConnectionConfig,
 ) -> confluent_kafka.Consumer:
-    consumer = confluent_kafka.Consumer(
-        {
-            "group.id": "datahub-kafka-ingestion",
-            "bootstrap.servers": connection.bootstrap,
-            "auto.offset.reset": "earliest",
-            "enable.auto.commit": False,
-            **connection.consumer_config,
-        }
-    )
+    consumer = confluent_kafka.Consumer(kafka_consumer_settings(connection))
 
     if KafkaOAuthCallbackResolver.is_callable_config(connection.consumer_config):
         # As per documentation, we need to explicitly call the poll method to make sure OAuth callback gets executed
@@ -517,9 +516,21 @@ class KafkaSource(StatefulIngestionSourceBase, TestableSource):
             # PATCH merges with what DataHub holds; without reading it, the
             # schema's values would silently replace UI edits.
             self.ctx.require_graph("Using kafka with write_semantics=PATCH")
-        topics = self.consumer.list_topics(
+        cluster_metadata = self.consumer.list_topics(
             timeout=self.source_config.connection.client_timeout_seconds
-        ).topics
+        )
+        claim_platform_instance_connections(
+            self.ctx,
+            self.report,
+            lambda: build_kafka_connection_claims(
+                self.source_config,
+                cluster_metadata,
+                self.report.platform_instance_claims,
+            ),
+            "kafka",
+            enabled=self.source_config.claim_platform_instance_connections,
+        )
+        topics = cluster_metadata.topics
         extra_topic_details = self.fetch_extra_topic_details(topics.keys())
 
         # Filter allowed topics upfront

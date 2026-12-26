@@ -554,6 +554,11 @@ class UnityCatalogApiProxy(UnityCatalogProxyProfilingMixin):
         )
         return True
 
+    def assigned_metastore_id(self) -> Optional[str]:
+        """The id of the metastore attached to the workspace. Raises when the
+        principal may not read it."""
+        return self._workspace_client.metastores.summary().metastore_id
+
     def catalogs(self) -> Iterable[Catalog]:
         if self.hive_metastore_proxy:
             yield self.hive_metastore_proxy.hive_metastore_catalog()

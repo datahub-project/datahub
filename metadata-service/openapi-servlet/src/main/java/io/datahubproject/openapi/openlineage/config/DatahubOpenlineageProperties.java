@@ -63,6 +63,10 @@ public class DatahubOpenlineageProperties {
   private String hivePlatformAlias = "hive";
   private boolean disableSymlinkResolution = false;
 
+  // Look up the platform instance of datasets this config maps to none in DataHub's platform
+  // instance registry: the instance the upstream platform's own connector claimed.
+  private boolean resolvePlatformInstancesFromRegistry = true;
+
   // Advanced configuration
   // OpenLineage producers split a run's metadata across START, RUNNING and a terminal event.
   // Patch keeps the writes additive; a full-aspect write lets the terminal event overwrite what

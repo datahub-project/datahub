@@ -53,7 +53,7 @@ public class RunEventMapperTest {
         RunEventMapper.MappingConfig.builder()
             .datahubConfig(DatahubOpenlineageConfig.builder().build())
             .build();
-    RunEventMapper.MappingConfig request = shared.forRequest();
+    RunEventMapper.MappingConfig request = shared.forSender(urn -> true);
 
     new RunEventMapper().map(eventWithSymlinkedInput(), request).collect(Collectors.toList());
 

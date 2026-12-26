@@ -135,6 +135,16 @@ A Redshift cluster is keyed on its full endpoint, which includes the AWS account
 with a cluster of the same name in the same region do not collide. Redshift also claims the shorter
 `redshift://<cluster>.<region>:<port>` form that OpenLineage uses.
 
+Athena is keyed on its AWS account and region, `athena://<region>:<account>`, the key a consumer
+builds from an Athena ARN. Athena also claims its region endpoint, `athena.<region>.amazonaws.com`,
+which is all a JDBC URL or an OpenLineage namespace carries. Every account in a region shares that
+endpoint, so when two accounts in one region use different platform instances, the endpoint is
+treated as a disagreement and does not resolve; the account keys still do. Athena reads its account with `sts:GetCallerIdentity`, through the same AWS session its queries
+use, so a role set in `aws_role_arn` or in `options.connect_args` is followed. If that call is not
+allowed, Athena claims nothing. The claim follows the region the connection queries in, including
+`options.connect_args.region_name`. A recipe on an S3 Tables catalog claims nothing: its platform
+instance names that catalog, not the account.
+
 Consumers fetch the claims from `GET /openapi/v3/platform-instances/snapshot`, where each
 connection appears as a SHA-256 of its platform and namespace. The hash is a lookup key, not a
 privacy control: host names are easy to guess, and the claim itself stores the namespace in plain
@@ -154,6 +164,7 @@ retire them; its run report says `Platform instance claims may not be readable`.
 | -------------------------------------------------------------------------- | ---------------------------------------------------------------- |
 | SQLAlchemy-based sources configured with `host_port` (Postgres, MySQL ...) | The server address. Postgres, MySQL and Oracle add a server id   |
 | Snowflake                                                                  | The account, under its account URL, org-account name and locator |
+| Athena                                                                     | The AWS account and region, and the region's endpoint            |
 
 Claiming is on by default and is turned off with `claim_platform_instance_connections: false`. A
 run reports its claims through the recipe's DataHub connection (the `datahub-rest` sink or
@@ -193,6 +204,12 @@ The run report names a connection that did not resolve, or that drifted, by the 
 name for it, such as a Tableau database id or a Looker connection name, never by its address: a
 server address can carry a user name or password, and no reading tells them from a host in every
 address.
+
+A connection can name several servers, such as a Kafka bootstrap list or a PostgreSQL failover URL.
+It resolves through the servers in the list that are claimed, if they agree on the instance and env.
+A server nobody claimed is ignored, and one whose claim is disputed but still resolves counts like
+any other. The list does not resolve when the claim of any server in it is off, or when the token
+may not read one of the servers: grant it READ on every `dataPlatformConnection` to avoid that.
 
 Each claim records the version of the key rules that built it. When a consumer runs a CLI whose
 rules differ from the producer's, the run report counts those claims under

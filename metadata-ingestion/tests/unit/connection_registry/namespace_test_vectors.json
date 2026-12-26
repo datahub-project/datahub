@@ -556,6 +556,15 @@
       "expected": null
     },
     {
+      "input": "jtd\u017f:sqlserver://db.example.com/app",
+      "platform": "mssql",
+      "expected": null
+    },
+    {
+      "input": "sqlserver://;serverName={::\uff11}",
+      "expected": null
+    },
+    {
       "input": "postgresql://pg.internal/x@other.internal/y@pg.internal",
       "expected": null
     },
@@ -887,6 +896,77 @@
     {
       "input": "jdbc:mariadb://mariadb.internal:3307/app",
       "expected": "mariadb://mariadb.internal:3307"
+    },
+    {
+      "input": "jdbc:sqlserver://db.example.com;instanceName=inst;databaseName=app",
+      "expected": "mssql://db.example.com\\inst:1433"
+    },
+    {
+      "input": "jdbc:sqlserver://db.example.com\\inst:1500;user=me@corp.com",
+      "expected": "mssql://db.example.com\\inst:1500"
+    },
+    {
+      "input": "jdbc:sqlserver://;serverName={db.example.com};portNumber=1500",
+      "expected": "mssql://db.example.com:1500"
+    },
+    {
+      "input": "jdbc:sqlserver://db.example.com;portNumber=1500",
+      "expected": "mssql://db.example.com:1500"
+    },
+    {
+      "input": "jdbc:sqlserver://db.example.com;password={a;b}}c}",
+      "expected": "mssql://db.example.com:1433"
+    },
+    {
+      "input": "jdbc:sqlserver://2001:db8::1;databaseName=app",
+      "expected": "mssql://[2001:db8::1]:1433"
+    },
+    {
+      "input": "jdbc:sqlserver://[2001:db8::1]\\inst",
+      "expected": null
+    },
+    {
+      "input": "jdbc:sqlserver://[2001:db8::1];instanceName=inst",
+      "expected": null
+    },
+    {
+      "input": "jdbc:sqlserver://;serverName={db;x}",
+      "expected": null
+    },
+    {
+      "input": "jdbc:sqlserver://db.example.com/app",
+      "expected": null
+    },
+    {
+      "input": "jdbc:sqlserver://svc;@db.example.com?sslmode=require",
+      "expected": null
+    },
+    {
+      "input": "jdbc:jtds:sqlserver://db.example.com:1433/app;instance=inst",
+      "expected": "mssql://db.example.com\\inst:1433"
+    },
+    {
+      "input": "jdbc:jtds:sqlserver://db.example.com/app?x=1",
+      "expected": null
+    },
+    {
+      "input": "postgresql://db.example.com/tenant@archive",
+      "expected": null
+    },
+    {
+      "input": "db.example.com/tenant@archive",
+      "platform": "postgres",
+      "expected": null
+    },
+    {
+      "input": "db.example.com:5432;user=me@corp.com",
+      "platform": "postgres",
+      "expected": "postgres://db.example.com:5432"
+    },
+    {
+      "input": "hive2://hs2.example.com:10000/db;principal=hive/_HOST@EXAMPLE.COM",
+      "platform": "hive",
+      "expected": "hive://hs2.example.com:10000"
     }
   ],
   "keys": [
@@ -1429,5 +1509,112 @@
         "outcome": "miss"
       }
     }
+  ],
+  "snapshotParsing": {
+    "_comment": "One GMS /platform-instances/snapshot body and what the Python and Java parsers must make of it. Each entry names its connection by namespace; the tests replace it with the connection id the server sends as key. Unknown fields are ignored; an entry without a platform is skipped.",
+    "snapshot": {
+      "normalizerVersion": 1,
+      "complete": true,
+      "entries": [
+        {
+          "namespace": "postgres://pg.internal:5432",
+          "platform": "postgres",
+          "instance": "pg_core",
+          "env": "DEV",
+          "state": "ACTIVE",
+          "normalizerVersion": null,
+          "futureField": 1
+        },
+        {
+          "namespace": "mysql://db.internal:3306",
+          "platform": "mysql",
+          "instance": null,
+          "env": null,
+          "state": "ACTIVE"
+        },
+        {
+          "namespace": "mssql://sql.internal:1433",
+          "platform": "mssql",
+          "instance": "sql_a",
+          "env": "PROD",
+          "state": "ACTIVE",
+          "dispute": "recipe_b uses sql_b"
+        },
+        {
+          "namespace": "arn:aws:glue:us-east-1:123456789012",
+          "platform": "glue",
+          "instance": "glue_east",
+          "env": null,
+          "state": "ACTIVE"
+        },
+        {
+          "key": "missing-platform",
+          "instance": "ignored"
+        }
+      ],
+      "conflicted": [
+        {
+          "namespace": "kafka://broker.internal:9092",
+          "platform": "kafka",
+          "dispute": "recipe_a uses kafka_a; recipe_b uses no instance"
+        }
+      ]
+    },
+    "expect": [
+      {
+        "namespace": "postgres://pg.internal:5432",
+        "resolves": true,
+        "instance": "pg_core",
+        "env": "DEV",
+        "disputed": false
+      },
+      {
+        "namespace": "mysql://db.internal:3306",
+        "resolves": true,
+        "instance": null,
+        "env": null,
+        "disputed": false
+      },
+      {
+        "namespace": "mssql://sql.internal:1433",
+        "resolves": true,
+        "instance": "sql_a",
+        "env": "PROD",
+        "disputed": true
+      },
+      {
+        "namespace": "arn:aws:glue:us-east-1:123456789012",
+        "resolves": true,
+        "instance": "glue_east",
+        "env": null,
+        "disputed": false
+      },
+      {
+        "namespace": "kafka://broker.internal:9092",
+        "resolves": false,
+        "conflicted": true
+      },
+      {
+        "namespace": "snowflake://my_account",
+        "resolves": false,
+        "conflicted": false
+      }
+    ]
+  },
+  "serverLists": [
+    {"name": "the claimed servers decide, unclaimed ones say nothing", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}}, "conflicted": [], "expect": {"instance": "kafka_core", "env": "PROD"}},
+    {"name": "servers that agree", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}, "kafka://b2.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}}, "conflicted": [], "expect": {"instance": "kafka_core", "env": "PROD"}},
+    {"name": "servers on two instances", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}, "kafka://b2.internal:9092": {"instance": "kafka_edge", "env": "PROD", "dispute": null}}, "conflicted": [], "expect": null},
+    {"name": "servers in two envs", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}, "kafka://b2.internal:9092": {"instance": "kafka_core", "env": "DEV", "dispute": null}}, "conflicted": [], "expect": null},
+    {"name": "a server whose claim is off", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}}, "conflicted": ["kafka://b2.internal:9092"], "expect": null},
+    {"name": "the list's own claim wins over its servers", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092,b2.internal:9092": {"instance": "kafka_list", "env": "PROD", "dispute": null}, "kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}}, "conflicted": [], "expect": {"instance": "kafka_list", "env": "PROD"}},
+    {"name": "the list's own claim, with a server whose claim is off", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092,b2.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}}, "conflicted": ["kafka://b2.internal:9092"], "expect": null},
+    {"name": "the list's own claim is off", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}, "kafka://b2.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}}, "conflicted": ["kafka://b1.internal:9092,b2.internal:9092"], "expect": null},
+    {"name": "a disputed server that still resolves counts", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": "x uses kafka_x"}}, "conflicted": [], "expect": {"instance": "kafka_core", "env": "PROD"}},
+    {"name": "servers that agree, disputed by different recipes", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": "x uses kafka_x"}, "kafka://b2.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": "y uses kafka_y"}}, "conflicted": [], "expect": {"instance": "kafka_core", "env": "PROD"}},
+    {"name": "servers that agree, one of them disputed", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}, "kafka://b2.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": "y uses kafka_y"}}, "conflicted": [], "expect": {"instance": "kafka_core", "env": "PROD"}},
+    {"name": "a server the client may not be allowed to see", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}}, "conflicted": [], "complete": false, "expect": null},
+    {"name": "every server seen, though other claims are hidden", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}, "kafka://b2.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}}, "conflicted": [], "complete": false, "expect": {"instance": "kafka_core", "env": "PROD"}},
+    {"name": "the list's own claim, with a server the client may not be allowed to see", "list": "kafka://b1.internal:9092,b2.internal:9092", "claims": {"kafka://b1.internal:9092,b2.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}, "kafka://b1.internal:9092": {"instance": "kafka_core", "env": "PROD", "dispute": null}}, "conflicted": [], "complete": false, "expect": null}
   ]
 }

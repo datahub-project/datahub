@@ -1,5 +1,5 @@
 import warnings
-from typing import Dict, Optional
+from typing import Any, Dict, Optional
 
 from pydantic import (
     Field,
@@ -21,6 +21,9 @@ from datahub.configuration.kafka import KafkaConsumerConnectionConfig
 from datahub.configuration.source_common import (
     DatasetSourceConfigMixin,
     LowerCaseDatasetUrnConfigMixin,
+)
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
 )
 from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.ingestion.source.confluent.config import ConfluentStreamCatalogConfig
@@ -316,6 +319,7 @@ class KafkaSourceConfig(
     StatefulIngestionConfigBase,
     DatasetSourceConfigMixin,
     LowerCaseDatasetUrnConfigMixin,
+    PlatformInstanceRegistryProducerConfigMixin,
 ):
     connection: KafkaConsumerConnectionConfig = Field(
         default_factory=KafkaConsumerConnectionConfig
@@ -475,3 +479,16 @@ class KafkaSourceConfig(
         from datahub.ingestion.source.kafka.kafka_probe import KafkaMetadataProbe
 
         return KafkaMetadataProbe
+
+
+def kafka_consumer_settings(
+    connection: KafkaConsumerConnectionConfig,
+) -> Dict[str, Any]:
+    """The settings the source's consumer is built with, in the order it sets them."""
+    return {
+        "group.id": "datahub-kafka-ingestion",
+        "bootstrap.servers": connection.bootstrap,
+        "auto.offset.reset": "earliest",
+        "enable.auto.commit": False,
+        **connection.consumer_config,
+    }

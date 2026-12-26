@@ -3,18 +3,24 @@ import logging
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional
 
+from snowflake.connector.errors import ProgrammingError
+
 from datahub.ingestion.connection_registry.claim_report import (
     ConnectionClaimReport,
 )
 from datahub.ingestion.connection_registry.claims import (
     ConnectionClaim,
+    make_fingerprint,
 )
 from datahub.ingestion.connection_registry.namespace import (
     ConnectionKey,
     make_connection_key,
 )
 from datahub.ingestion.source.snowflake.snowflake_config import SnowflakeV2Config
-from datahub.ingestion.source.snowflake.snowflake_connection import SnowflakeConnection
+from datahub.ingestion.source.snowflake.snowflake_connection import (
+    SnowflakeConnection,
+    SnowflakePermissionError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -22,8 +28,12 @@ _PLATFORM = "snowflake"
 
 _ACCOUNT_IDENTITY_QUERY = (
     "select CURRENT_ORGANIZATION_NAME() as ORG_NAME, "
-    "CURRENT_ACCOUNT_NAME() as ACCOUNT_NAME, CURRENT_ACCOUNT() as ACCOUNT_LOCATOR, "
-    "CURRENT_REGION() as REGION"
+    "CURRENT_ACCOUNT_NAME() as ACCOUNT_NAME"
+)
+# On its own: an account without the organization functions fails the query above, and
+# still has a locator.
+_ACCOUNT_LOCATOR_QUERY = (
+    "select CURRENT_ACCOUNT() as ACCOUNT_LOCATOR, CURRENT_REGION() as REGION"
 )
 _ALLOWLIST_QUERY = "select SYSTEM$ALLOWLIST() as ALLOWLIST"
 # The account's own URLs: the locator host and the org-account host.
@@ -42,27 +52,57 @@ class _AccountIdentity:
     hosts: List[str] = field(default_factory=list)
 
 
+# Snowflake error codes for a function the account does not have and for a missing
+# privilege. The cursor raises ProgrammingError for every failed query, a cancelled or
+# timed-out one too, so the class alone says nothing about the next run.
+_UNKNOWN_FUNCTION = 2140
+_INSUFFICIENT_PRIVILEGES = 3001
+
+
+def _fails_every_run(error: Exception) -> bool:
+    """A missing privilege or a function the account does not have fails the same way
+    on every run. Such a run is still complete: marking it incomplete would stop the
+    recipe from ever releasing an alias it no longer connects with. Anything else, such
+    as a dropped connection or a timeout, may succeed next time."""
+    if isinstance(error, SnowflakePermissionError):
+        return True
+    return isinstance(error, ProgrammingError) and error.errno in (
+        _UNKNOWN_FUNCTION,
+        _INSUFFICIENT_PRIVILEGES,
+    )
+
+
 def _read_account_identity(
     connection: SnowflakeConnection, report: ConnectionClaimReport
 ) -> _AccountIdentity:
-    """A read that fails leaves the claim set short of some account identifiers, so
-    the run is marked incomplete and retires nothing it did not present."""
+    """A read that fails leaves the claim set short of some account identifiers. Unless
+    it fails the same way every run, the run is marked incomplete and retires nothing
+    it did not present."""
     identity = _AccountIdentity()
     problems: List[str] = []
     try:
         for row in connection.query(_ACCOUNT_IDENTITY_QUERY):
             identity.org = row["ORG_NAME"]
             identity.account_name = row["ACCOUNT_NAME"]
-            identity.locator = row["ACCOUNT_LOCATOR"]
-            identity.region = row["REGION"]
     except Exception as e:
         # Older accounts and some roles cannot call the organization functions. The
         # claim still goes ahead for the account id the recipe connects with.
         logger.info(f"Could not read the Snowflake account identity: {e}")
-        problems.append(
-            "Could not read the account identity (CURRENT_ORGANIZATION_NAME, "
-            f"CURRENT_ACCOUNT_NAME): {e}"
-        )
+        if not _fails_every_run(e):
+            problems.append(
+                "Could not read the account identity (CURRENT_ORGANIZATION_NAME, "
+                f"CURRENT_ACCOUNT_NAME): {e}"
+            )
+    try:
+        for row in connection.query(_ACCOUNT_LOCATOR_QUERY):
+            identity.locator = row["ACCOUNT_LOCATOR"]
+            identity.region = row["REGION"]
+    except Exception as e:
+        logger.info(f"Could not read the Snowflake account locator: {e}")
+        if not _fails_every_run(e):
+            problems.append(
+                f"Could not read the account locator (CURRENT_ACCOUNT, CURRENT_REGION): {e}"
+            )
     try:
         for row in connection.query(_ALLOWLIST_QUERY):
             entries: List[Dict[str, object]] = json.loads(row["ALLOWLIST"])
@@ -73,7 +113,8 @@ def _read_account_identity(
             ]
     except Exception as e:
         logger.info(f"Could not read the Snowflake account hosts: {e}")
-        problems.append(f"Could not read SYSTEM$ALLOWLIST: {e}")
+        if not _fails_every_run(e):
+            problems.append(f"Could not read SYSTEM$ALLOWLIST: {e}")
     if problems:
         report.claims_incomplete = " ".join(problems)
     return identity
@@ -139,10 +180,12 @@ def build_snowflake_connection_claims(
     fingerprints = []
     if identity.org and identity.account_name:
         fingerprints.append(
-            f"snowflake:account:{identity.org}.{identity.account_name}".lower()
+            make_fingerprint(
+                "snowflake:account", f"{identity.org}.{identity.account_name}"
+            )
         )
     if identity.locator:
-        fingerprints.append(f"snowflake:locator:{identity.locator}".lower())
+        fingerprints.append(make_fingerprint("snowflake:locator", identity.locator))
 
     identifiers = [config.account_id, *identity.hosts]
     if identity.org and identity.account_name:
