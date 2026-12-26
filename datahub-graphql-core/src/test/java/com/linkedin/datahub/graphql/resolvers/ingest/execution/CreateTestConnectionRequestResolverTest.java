@@ -11,6 +11,7 @@ import com.linkedin.datahub.graphql.generated.CreateTestConnectionRequestInput;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.execution.ExecutionRequestInput;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.config.CliVersionMatrixConfiguration;
 import com.linkedin.metadata.config.IngestionConfiguration;
 import com.linkedin.metadata.ingestion.IngestionCliVersionMatrixService;
 import com.linkedin.metadata.ingestion.NoOpIngestionCliVersionMatrixSource;
@@ -69,6 +70,40 @@ public class CreateTestConnectionRequestResolverTest {
     // Even though the matrix has a value for snowflake, the explicit input.version should win.
     // The resolver may short-circuit before consulting the matrix at all — that's an optimization,
     // not a contract, so we only assert the resolved version here.
+  }
+
+  @Test
+  public void testInputVersionIgnoredWhenTheMatrixOwnsTheCliVersion() throws Exception {
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+    CliVersionMatrixConfiguration matrixConfiguration = new CliVersionMatrixConfiguration();
+    matrixConfiguration.setIgnoreSourceVersion(true);
+    IngestionConfiguration ingestionConfiguration = new IngestionConfiguration();
+    ingestionConfiguration.setDefaultCliVersion(DEFAULT_VERSION);
+    ingestionConfiguration.setCliVersionMatrix(matrixConfiguration);
+
+    IngestionCliVersionMatrixService matrix = Mockito.mock(IngestionCliVersionMatrixService.class);
+    Mockito.when(matrix.hasLoadedMatrix()).thenReturn(true);
+    Mockito.when(matrix.resolveVersionWithSource("snowflake"))
+        .thenReturn(
+            Optional.of(
+                new IngestionCliVersionMatrixService.MatrixResolution(
+                    MATRIX_SNOWFLAKE_VERSION,
+                    IngestionCliVersionMatrixService.MatrixSourceLevel.COHORT)));
+    CreateTestConnectionRequestResolver resolver =
+        new CreateTestConnectionRequestResolver(mockClient, ingestionConfiguration, matrix);
+
+    ExecutionRequestInput captured =
+        runAndCaptureResolution(resolver, mockClient, TEST_INPUT_WITH_VERSION);
+    assertEquals(captured.getArgs().get("version"), MATRIX_SNOWFLAKE_VERSION);
+    assertEquals(captured.getCliVersionAudit().getIgnoredSourceVersion(), EXPLICIT_VERSION);
+
+    // `bundled` picks a runtime rather than a version, so it is still used.
+    EntityClient bundledClient = Mockito.mock(EntityClient.class);
+    runAndVerifyVersion(
+        new CreateTestConnectionRequestResolver(bundledClient, ingestionConfiguration, matrix),
+        bundledClient,
+        new CreateTestConnectionRequestInput(SNOWFLAKE_RECIPE, "bundled"),
+        "bundled");
   }
 
   @Test

@@ -210,6 +210,8 @@
     "multiStep.connection.subtitle": "認証情報を入力し、{{displayName}}から収集するメタデータを定義してください。",
     "multiStep.connection.subtitleDocs": "詳細については<docsLink>{{linkDisplayName}}ガイド</docsLink>をご覧ください。",
     "multiStep.connection.thisSource": "このソース",
+    "multiStep.connection.useBundledVenv.help": "CLI をインストールせず、エグゼキューターのイメージに事前構築された venv で実行します。イメージに含まれるコネクターでのみ動作し、それ以外は \"Bundled startup venv not found\" で失敗します。",
+    "multiStep.connection.useBundledVenv.label": "同梱の venv を使用",
     "multiStep.createPage.selectSourceStepLabel": "データソースを選択",
     "multiStep.createPage.successMessage": "Ingestionソースを作成しました。",
     "multiStep.education.cli": "認証情報をローカルに保持したい場合は、<anchor>DataHubのIngestion CLI</anchor>から始めましょう",

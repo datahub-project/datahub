@@ -14,6 +14,7 @@ import com.linkedin.metadata.config.*;
 import com.linkedin.metadata.config.search.SemanticProfilesConfiguration;
 import com.linkedin.metadata.config.search.SemanticSearchConfiguration;
 import com.linkedin.metadata.config.telemetry.TelemetryConfiguration;
+import com.linkedin.metadata.ingestion.IngestionCliVersionResolutionHelper;
 import com.linkedin.metadata.service.SettingsService;
 import com.linkedin.metadata.version.GitVersion;
 import com.linkedin.settings.global.GlobalSettingsInfo;
@@ -151,6 +152,9 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
 
           final ManagedIngestionConfig ingestionConfig = new ManagedIngestionConfig();
           ingestionConfig.setEnabled(_ingestionConfiguration.isEnabled());
+          ingestionConfig.setSourceCliVersionEnabled(
+              IngestionCliVersionResolutionHelper.honorsSourceVersion(
+                  _ingestionConfiguration, null));
 
           appConfig.setAnalyticsConfig(analyticsConfig);
           appConfig.setPoliciesConfig(policiesConfig);

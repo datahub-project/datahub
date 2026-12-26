@@ -18,9 +18,14 @@ import com.linkedin.execution.ExecutionRequestInput;
 import com.linkedin.ingestion.DataHubIngestionSourceConfig;
 import com.linkedin.ingestion.DataHubIngestionSourceInfo;
 import com.linkedin.ingestion.DataHubIngestionSourceSchedule;
+import com.linkedin.ingestion.DataHubIngestionSourceSource;
+import com.linkedin.ingestion.DataHubIngestionSourceSourceType;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.config.CliVersionMatrixConfiguration;
 import com.linkedin.metadata.config.IngestionConfiguration;
+import com.linkedin.metadata.ingestion.IngestionCliVersionMatrix;
 import com.linkedin.metadata.ingestion.IngestionCliVersionMatrixService;
+import com.linkedin.metadata.ingestion.IngestionCliVersionMatrixSource;
 import com.linkedin.metadata.ingestion.NoOpIngestionCliVersionMatrixSource;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
@@ -46,6 +51,27 @@ public class CreateIngestionExecutionRequestResolverTest {
   private static IngestionCliVersionMatrixService disabledMatrixService() {
     return new IngestionCliVersionMatrixService(
         new NoOpIngestionCliVersionMatrixSource(), null, null);
+  }
+
+  /**
+   * A matrix service whose matrix has loaded but is empty, so resolution falls through to {@code
+   * defaultCliVersion}. Source versions are only ignored once a matrix has loaded.
+   */
+  private static IngestionCliVersionMatrixService loadedEmptyMatrixService() {
+    return new IngestionCliVersionMatrixService(
+        new IngestionCliVersionMatrixSource() {
+          @Override
+          public IngestionCliVersionMatrix getMatrix() {
+            return IngestionCliVersionMatrix.EMPTY;
+          }
+
+          @Override
+          public long getLastFetchedAtMillis() {
+            return 1L;
+          }
+        },
+        null,
+        null);
   }
 
   @Test
@@ -334,6 +360,51 @@ public class CreateIngestionExecutionRequestResolverTest {
     assertEquals(capturedVersion, DEFAULT_CLI_VERSION);
   }
 
+  @Test
+  public void testPinnedVersionIgnoredWhenTheMatrixOwnsTheCliVersion() throws Exception {
+    ExecutionRequestInput execInput =
+        executeAndCaptureInput(
+            buildSourceInfoWithVersion("0.10.5"),
+            ignoringSourceVersion(),
+            loadedEmptyMatrixService());
+    assertEquals(execInput.getArgs().get("version"), DEFAULT_CLI_VERSION);
+    assertEquals(execInput.getCliVersionAudit().getIgnoredSourceVersion(), "0.10.5");
+  }
+
+  @Test
+  public void testPinnedVersionKeptUntilAMatrixLoads() throws Exception {
+    ExecutionRequestInput execInput =
+        executeAndCaptureInput(
+            buildSourceInfoWithVersion("0.10.5"), ignoringSourceVersion(), disabledMatrixService());
+    assertEquals(execInput.getArgs().get("version"), "0.10.5");
+  }
+
+  @Test
+  public void testUserSourceKeepsBundledWhenTheMatrixOwnsTheCliVersion() throws Exception {
+    String capturedVersion =
+        executeAndCaptureVersion(buildSourceInfoWithVersion("bundled"), ignoringSourceVersion());
+    assertEquals(capturedVersion, "bundled");
+  }
+
+  @Test
+  public void testSystemSourceKeepsItsVersionWhenTheMatrixOwnsTheCliVersion() throws Exception {
+    DataHubIngestionSourceInfo systemSource = buildSourceInfoWithVersion("1.2.3");
+    systemSource.setSource(
+        new DataHubIngestionSourceSource().setType(DataHubIngestionSourceSourceType.SYSTEM));
+
+    String capturedVersion = executeAndCaptureVersion(systemSource, ignoringSourceVersion());
+    assertEquals(capturedVersion, "1.2.3");
+  }
+
+  private static IngestionConfiguration ignoringSourceVersion() {
+    CliVersionMatrixConfiguration matrix = new CliVersionMatrixConfiguration();
+    matrix.setIgnoreSourceVersion(true);
+    IngestionConfiguration ingestionConfiguration = new IngestionConfiguration();
+    ingestionConfiguration.setDefaultCliVersion(DEFAULT_CLI_VERSION);
+    ingestionConfiguration.setCliVersionMatrix(matrix);
+    return ingestionConfiguration;
+  }
+
   private static final String DEFAULT_CLI_VERSION = "default";
 
   private static DataHubIngestionSourceInfo buildSourceInfoWithVersion(String version) {
@@ -353,6 +424,24 @@ public class CreateIngestionExecutionRequestResolverTest {
    * from the ingested MetadataChangeProposal.
    */
   private String executeAndCaptureVersion(DataHubIngestionSourceInfo sourceInfo) throws Exception {
+    IngestionConfiguration ingestionConfiguration = new IngestionConfiguration();
+    ingestionConfiguration.setDefaultCliVersion(DEFAULT_CLI_VERSION);
+    return executeAndCaptureVersion(sourceInfo, ingestionConfiguration);
+  }
+
+  private String executeAndCaptureVersion(
+      DataHubIngestionSourceInfo sourceInfo, IngestionConfiguration ingestionConfiguration)
+      throws Exception {
+    return executeAndCaptureInput(sourceInfo, ingestionConfiguration, loadedEmptyMatrixService())
+        .getArgs()
+        .get("version");
+  }
+
+  private ExecutionRequestInput executeAndCaptureInput(
+      DataHubIngestionSourceInfo sourceInfo,
+      IngestionConfiguration ingestionConfiguration,
+      IngestionCliVersionMatrixService matrixService)
+      throws Exception {
     EntityClient mockClient = Mockito.mock(EntityClient.class);
     Mockito.when(
             mockClient.batchGetV2(
@@ -372,11 +461,9 @@ public class CreateIngestionExecutionRequestResolverTest {
                                 Constants.INGESTION_INFO_ASPECT_NAME,
                                 new EnvelopedAspect().setValue(new Aspect(sourceInfo.data())))))));
 
-    IngestionConfiguration ingestionConfiguration = new IngestionConfiguration();
-    ingestionConfiguration.setDefaultCliVersion(DEFAULT_CLI_VERSION);
     CreateIngestionExecutionRequestResolver resolver =
         new CreateIngestionExecutionRequestResolver(
-            mockClient, ingestionConfiguration, disabledMatrixService());
+            mockClient, ingestionConfiguration, matrixService);
 
     QueryContext mockContext = getMockAllowContext();
     DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
@@ -389,11 +476,9 @@ public class CreateIngestionExecutionRequestResolverTest {
         ArgumentCaptor.forClass(MetadataChangeProposal.class);
     Mockito.verify(mockClient).ingestProposal(any(), mcpCaptor.capture(), Mockito.eq(false));
 
-    ExecutionRequestInput execInput =
-        GenericRecordUtils.deserializeAspect(
-            mcpCaptor.getValue().getAspect().getValue(),
-            mcpCaptor.getValue().getAspect().getContentType(),
-            ExecutionRequestInput.class);
-    return execInput.getArgs().get("version");
+    return GenericRecordUtils.deserializeAspect(
+        mcpCaptor.getValue().getAspect().getValue(),
+        mcpCaptor.getValue().getAspect().getContentType(),
+        ExecutionRequestInput.class);
   }
 }

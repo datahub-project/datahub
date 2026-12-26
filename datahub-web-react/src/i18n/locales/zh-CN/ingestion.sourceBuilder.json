@@ -210,6 +210,8 @@
     "multiStep.connection.subtitle": "提供凭据，并定义要从 {{displayName}} 收集哪些元数据。",
     "multiStep.connection.subtitleDocs": "更多信息请查看 <docsLink>{{linkDisplayName}} 指南</docsLink>。",
     "multiStep.connection.thisSource": "此数据源",
+    "multiStep.connection.useBundledVenv.help": "使用执行器镜像中预置的 venv 运行，而不是安装 CLI。仅适用于镜像中包含的连接器；其他连接器会以 \"Bundled startup venv not found\" 失败。",
+    "multiStep.connection.useBundledVenv.label": "使用内置 venv",
     "multiStep.createPage.selectSourceStepLabel": "选择数据源",
     "multiStep.createPage.successMessage": "已成功创建数据引入源！",
     "multiStep.education.cli": "希望将凭据保留在本地？请从 <anchor>DataHub 数据引入 CLI</anchor> 开始",

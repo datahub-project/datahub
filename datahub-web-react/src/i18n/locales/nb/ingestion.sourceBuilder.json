@@ -210,6 +210,8 @@
     "multiStep.connection.subtitle": "Angi legitimasjon og definer hvilke metadata som skal samles inn fra {{displayName}}.",
     "multiStep.connection.subtitleDocs": "Se <docsLink>{{linkDisplayName}}-guiden</docsLink> for mer informasjon.",
     "multiStep.connection.thisSource": "denne kilden",
+    "multiStep.connection.useBundledVenv.help": "Kjører fra venv-en som er forhåndsbygd i executor-imaget i stedet for å installere en CLI. Fungerer bare for koblinger som er med i imaget; andre feiler med \"Bundled startup venv not found\".",
+    "multiStep.connection.useBundledVenv.label": "Bruk innebygd venv",
     "multiStep.createPage.selectSourceStepLabel": "Velg en datakilde",
     "multiStep.createPage.successMessage": "Ingestion-kilden ble opprettet!",
     "multiStep.education.cli": "Foretrekker du å holde legitimasjon lokalt? Kom i gang med <anchor>DataHubs Ingestion-CLI</anchor>",
