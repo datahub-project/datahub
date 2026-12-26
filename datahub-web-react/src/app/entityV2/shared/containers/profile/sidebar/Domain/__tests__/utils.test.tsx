@@ -2,11 +2,15 @@ import { render } from '@testing-library/react';
 import React from 'react';
 import { describe, expect, it } from 'vitest';
 
-import { getContentsSummaryText } from '@app/entityV2/shared/containers/profile/sidebar/Domain/utils';
+import {
+    getContentsSummary,
+    getContentsSummaryText,
+} from '@app/entityV2/shared/containers/profile/sidebar/Domain/utils';
+import { SHARED_COPY_SUBTYPE } from '@app/sharedV2/sharedCopy/sharedCopy.utils';
 import CustomThemeProvider from '@src/CustomThemeProvider';
 import { getTestEntityRegistry } from '@utils/test-utils/TestPageContainer';
 
-import { EntityType } from '@types';
+import { EntityType, FacetMetadata } from '@types';
 
 const entityRegistry = getTestEntityRegistry();
 
@@ -34,5 +38,30 @@ describe('Domain getContentsSummaryText', () => {
         });
 
         expect(container.textContent).toBe('3 table');
+    });
+});
+
+describe('Domain getContentsSummary with shared copies', () => {
+    // A shared copy carries both its real type and Shared Copy, so the subtype facet counts it twice.
+    const FACETS: FacetMetadata[] = [
+        {
+            field: '_entityType',
+            displayName: 'Type',
+            aggregations: [{ value: EntityType.Dataset, count: 3 }],
+        },
+        {
+            field: '_entityType␞typeNames',
+            displayName: 'Type',
+            aggregations: [
+                { value: `${EntityType.Dataset}␞Table`, count: 3 },
+                { value: `${EntityType.Dataset}␞${SHARED_COPY_SUBTYPE}`, count: 1 },
+            ],
+        },
+    ];
+
+    it('counts a shared copy once, under its real type', () => {
+        const summary = getContentsSummary({ start: 0, count: 0, total: 3, searchResults: [], facets: FACETS });
+
+        expect(summary.types.map(({ type, count }) => [type, count])).toEqual([['Table', 3]]);
     });
 });

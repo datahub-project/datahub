@@ -5,6 +5,7 @@ import styled from 'styled-components';
 
 import { EntityTabPath } from '@app/entityV2/shared/constants';
 import filtersToQueryStringParams from '@app/search/utils/filtersToQueryStringParams';
+import { SHARED_COPY_SUBTYPE } from '@app/sharedV2/sharedCopy/sharedCopy.utils';
 import { EntityRegistry } from '@src/entityRegistryContext';
 
 import { AggregationMetadata, EntityType, FacetMetadata, SearchResults } from '@types';
@@ -41,7 +42,9 @@ const mergeEntityTypeSubTypeAggregations = (
         const values = value.split(UNIT_SEPARATOR);
         const entityType = values[0];
         const subType = values.length > 1 ? values[1] : undefined;
-        if (subType) {
+        // Shared Copy marks a dataset that is already counted under its real type (Table/View),
+        // so counting it too would list one dataset twice.
+        if (subType && subType !== SHARED_COPY_SUBTYPE) {
             typeToSummary.set(subType, { count: agg.count, entityType, type: subType });
             if (typeToSummary.has(entityType)) {
                 const entityTypeValue = typeToSummary.get(entityType);

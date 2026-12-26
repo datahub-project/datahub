@@ -412,6 +412,25 @@ def test_columns_of_a_resource_link_say_where_the_schema_lives(
     assert any("resource link" in w for w in result.warnings)
 
 
+def test_columns_of_a_table_with_an_empty_target_is_not_a_resource_link(
+    glue: Stubber,
+) -> None:
+    # Ingestion treats an empty TargetTable as an ordinary table; the probe must say the same.
+    glue.add_response(
+        "get_tables",
+        {"TableList": [{"Name": "orders", "TargetTable": {}}]},
+        {"DatabaseName": "sales"},
+    )
+
+    result = run_probe_method(
+        "glue", _RECIPE, "columns", {"database": "sales", "table": "orders"}
+    )
+
+    assert result.result == []
+    assert not any("resource link" in w for w in result.warnings)
+    assert any("storage descriptor" in w for w in result.warnings)
+
+
 def test_columns_of_an_unknown_table_is_a_caller_error(glue: Stubber) -> None:
     glue.add_response(
         "get_tables", {"TableList": [{"Name": "orders"}]}, {"DatabaseName": "sales"}
