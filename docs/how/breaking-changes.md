@@ -67,6 +67,26 @@ Separately, writes that name their tables through `IDENTIFIER(...)`, inside or o
 - `CALL` Query entities that were already ingested are not deleted, and neither are the shared Query entities of `IDENTIFIER(...)` writes: stale-entity removal does not cover Query entities. Delete them if you want them gone.
 - If you reuse a saved local audit-log file between runs, delete it before the first run on this version. A file saved by an earlier version cannot be read.
 
+### Hard-deleting a dataset also deletes its columns' own metadata ([#22474](https://github.com/datahub-project/datahub/pull/22474))
+
+**Affected:** anyone who hard-deletes datasets with the CLI or through the APIs, and every
+deployment that runs the built-in `datahub-gc` cleanup. That cleanup is on by default. It runs daily
+and hard-deletes datasets that have been soft-deleted for more than 10 days.
+
+**Before:** tags, descriptions and other metadata stored on a dataset's columns as separate
+`schemaField` entities stayed in DataHub after the dataset was hard-deleted.
+
+**Now:** the column entities named in the dataset's current schema are permanently deleted with it.
+If the dataset comes back later, for example because ingestion finds the table again after the
+cleanup removed it, that column metadata is lost. Columns that were already gone from the schema
+keep their entities. Ingestion rollbacks don't delete column metadata.
+
+**Action:** soft-deleting a dataset protects its column metadata only until the cleanup removes the
+dataset. To keep it for longer, raise `soft_deleted_entities_cleanup.retention_days` in the
+`datahub-gc` source. To never delete column metadata with a dataset, set
+`DATAHUB_HARD_DELETE_DELETE_DEPENDENTS_ENABLED=false` on `datahub-gms`. That also keeps the other
+entities that a hard delete removes because they depend on the deleted one.
+
 ### Search templates: named word lists, and Mustache tags no longer call Java methods ([#22183](https://github.com/datahub-project/datahub/pull/22183))
 
 Search templates can define named word lists (`lists`) that query synonyms

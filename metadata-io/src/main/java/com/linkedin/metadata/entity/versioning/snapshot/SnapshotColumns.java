@@ -6,14 +6,11 @@ import static com.linkedin.metadata.Constants.SCHEMA_METADATA_ASPECT_NAME;
 import com.google.common.collect.Iterables;
 import com.linkedin.common.SnapshotProperties;
 import com.linkedin.common.urn.Urn;
-import com.linkedin.data.DataList;
-import com.linkedin.data.DataMap;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.utils.SchemaFieldUtils;
-import com.linkedin.schema.SchemaField;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import java.net.URISyntaxException;
@@ -50,10 +47,8 @@ final class SnapshotColumns {
   }
 
   /**
-   * The live columns HEAD's schemaMetadata names, as schemaField URNs. A v2 field path (nested
-   * schemas, {@code [version=2.0].[type=...]...}) also names its v1 alias, the plain dotted path
-   * that lineage and some writers use, so metadata stored on either URN is found. For a v1 path the
-   * alias is the path itself.
+   * The live columns HEAD's schemaMetadata names, as schemaField URNs, v1 aliases included ({@link
+   * SchemaFieldUtils#namedSchemaFieldUrns}).
    *
    * @param liveUrn HEAD
    * @param liveEntity HEAD's copied aspects
@@ -62,21 +57,9 @@ final class SnapshotColumns {
   @Nonnull
   static Set<Urn> namedBy(@Nonnull Urn liveUrn, @Nonnull EntityResponse liveEntity) {
     final EnvelopedAspect schema = liveEntity.getAspects().get(SCHEMA_METADATA_ASPECT_NAME);
-    final Object fields = schema == null ? null : schema.getValue().data().get("fields");
-    if (!(fields instanceof DataList list)) {
-      return Set.of();
-    }
-    final Set<Urn> urns = new HashSet<>();
-    for (Object field : list) {
-      if (field instanceof DataMap map && map.getString("fieldPath") != null) {
-        final SchemaField schemaField = new SchemaField(map);
-        urns.add(SchemaFieldUtils.generateSchemaFieldUrn(liveUrn, schemaField.getFieldPath()));
-        urns.add(
-            SchemaFieldUtils.generateSchemaFieldUrn(
-                liveUrn, SchemaFieldUtils.downgradeFieldPath(schemaField)));
-      }
-    }
-    return urns;
+    return schema == null
+        ? Set.of()
+        : SchemaFieldUtils.namedSchemaFieldUrns(liveUrn, schema.getValue().data());
   }
 
   /**
