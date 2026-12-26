@@ -32,9 +32,6 @@ _DEFAULT_ENTITY_INDEX_ALIAS = ENTITY_INDEX_PATTERN
 _SYSTEM_METADATA_INDEX = "system_metadata_service_v1"
 # Aspect we drive the migration on; every gap/dual URN writes this aspect.
 _EMBED_ASPECT = "embed"
-_DEFAULT_TARGET_SCHEMA_VERSION = 4
-_DEFAULT_CONVERGE_TIMEOUT_S = 60.0
-_DEFAULT_POLL_INTERVAL_S = 0.5
 
 
 class DataIntegritySnapshotPhase(Phase):
@@ -46,17 +43,11 @@ class DataIntegritySnapshotPhase(Phase):
         mysql: MySQLClient | None = None,
         entity_index_alias: str = _DEFAULT_ENTITY_INDEX_ALIAS,
         systemmetadata_index: str = _SYSTEM_METADATA_INDEX,
-        target_schema_version: int = _DEFAULT_TARGET_SCHEMA_VERSION,
-        converge_timeout_s: float = _DEFAULT_CONVERGE_TIMEOUT_S,
-        poll_interval_s: float = _DEFAULT_POLL_INTERVAL_S,
     ) -> None:
         self._es = es
         self._mysql = mysql
         self._entity_index_alias = entity_index_alias
         self._systemmetadata_index = systemmetadata_index
-        self._target_schema_version = target_schema_version
-        self._converge_timeout_s = converge_timeout_s
-        self._poll_interval_s = poll_interval_s
 
     def run(self, ctx: TestContext) -> PhaseResult:
         start = datetime.utcnow()
@@ -70,9 +61,6 @@ class DataIntegritySnapshotPhase(Phase):
                 duration_s=0.0,
                 details={"reason": "no gap_urns or dual_write_urns to validate"},
             )
-
-        if self._mysql is not None:
-            self._wait_for_sweep_writes(self._mysql, urns)
 
         snap = DataIntegritySnapshot(entity_index_alias=self._entity_index_alias)
         for urn in urns:
@@ -137,38 +125,3 @@ class DataIntegritySnapshotPhase(Phase):
                 "embed_schema_versions_captured": len(snap.embed_schema_versions),
             },
         )
-
-    def _wait_for_sweep_writes(self, mysql: MySQLClient, urns: list[str]) -> None:
-        """Wait until every URN's embed row is at the target schemaVersion.
-
-        The sweep ingests asynchronously, so its "Sweep complete" log line means
-        the writes are queued, not that they are in MySQL. On timeout the
-        snapshot is taken anyway and TC-401 reports the rows left behind.
-        """
-        deadline = time.monotonic() + self._converge_timeout_s
-        pending = urns
-        while True:
-            pending = [u for u in pending if not self._at_target(mysql, u)]
-            if not pending:
-                return
-            if time.monotonic() >= deadline:
-                log.warning(
-                    "[data-integrity] %d/%d URNs not at schemaVersion=%d after %.0fs: %s",
-                    len(pending),
-                    len(urns),
-                    self._target_schema_version,
-                    self._converge_timeout_s,
-                    pending,
-                )
-                return
-            time.sleep(self._poll_interval_s)
-
-    def _at_target(self, mysql: MySQLClient, urn: str) -> bool:
-        try:
-            version = mysql.get_schema_version(urn, _EMBED_ASPECT)
-        except Exception as exc:
-            log.warning(
-                "[data-integrity] MySQL schemaVersion query failed for %s: %s", urn, exc
-            )
-            return False
-        return version == self._target_schema_version
