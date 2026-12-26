@@ -46,6 +46,9 @@ from datahub.ingestion.api.decorators import (
     support_status,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.source.aws.aws_common import (
     RDSIAMTokenManager,
 )
@@ -303,7 +306,11 @@ class MySQLProfilingConfig(ProfilingConfig):
         return self
 
 
-class MySQLConfig(MySQLConnectionConfig, TwoTierSQLAlchemyConfig):
+class MySQLConfig(
+    MySQLConnectionConfig,
+    TwoTierSQLAlchemyConfig,
+    PlatformInstanceRegistryProducerConfigMixin,
+):
     def probe_engine_settings(self, budget: "QueryBudget") -> ProbeEngineSettings:
         return self.with_rds_iam(super().probe_engine_settings(budget))
 

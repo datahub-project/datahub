@@ -70,6 +70,9 @@ from datahub.ingestion.api.decorators import (
     support_status,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.source.common.data_reader import DataReader
 from datahub.ingestion.source.common.subtypes import (
@@ -1217,7 +1220,9 @@ class TeradataReport(SQLSourceReport, BaseTimeWindowReport):
             self.lineage_slow_queries_detected += 1
 
 
-class BaseTeradataConfig(TwoTierSQLAlchemyConfig):
+class BaseTeradataConfig(
+    TwoTierSQLAlchemyConfig, PlatformInstanceRegistryProducerConfigMixin
+):
     scheme: str = Field(default="teradatasql", description="database scheme")
 
     @classmethod

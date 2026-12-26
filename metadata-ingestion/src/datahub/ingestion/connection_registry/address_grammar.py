@@ -51,7 +51,7 @@ Nothing here puts an address into a message: an address can carry credentials.
 
 import ipaddress
 from dataclasses import dataclass
-from typing import Dict, FrozenSet, List, Optional, Tuple
+from typing import Dict, FrozenSet, List, Optional, Tuple, Union
 
 # Taken off the ends of an address, and allowed around a property or parameter name.
 # Spelled out: Python's str.strip() and \s take in Unicode spaces Java's do not.
@@ -210,6 +210,7 @@ def colon_port(authority: str) -> str:
 
 
 def is_ipv6(text: str) -> bool:
+    """An IPv6 literal, with or without a %zone suffix."""
     try:
         ipaddress.IPv6Address(text)
     except ValueError:
@@ -218,6 +219,24 @@ def is_ipv6(text: str) -> bool:
 
 
 # --- scheme -------------------------------------------------------------------------
+
+
+def server_address(host: str, port: Union[int, str, None] = None) -> Optional[str]:
+    """``host:port`` for a registry lookup from a host and a port reported apart, as
+    BI tools report a database server. ``port`` is used only when ``host`` carries none,
+    and only when it is a positive number: Tableau reports a missing port as -1, Looker
+    as 0 or -1. An IPv6 host is bracketed, since the registry key reads a bare one's
+    last group as a port."""
+    host = host.strip(SPACE)
+    if not host:
+        return None
+    if is_ipv6(host):
+        host = f"[{host}]"
+    own_port = ":" in (host.rpartition("]")[2] if host.startswith("[") else host)
+    text = str(port).strip(SPACE) if port is not None else ""
+    if own_port or not (text.isascii() and text.isdigit() and int(text) > 0):
+        return host
+    return f"{host}:{int(text)}"
 
 
 def split_scheme(text: str) -> Tuple[Optional[str], str]:

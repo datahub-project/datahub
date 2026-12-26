@@ -7,7 +7,9 @@ from datahub.ingestion.connection_registry.config import (
 )
 from datahub.ingestion.source.source_registry import source_registry
 from datahub.ingestion.source.sql.hive.hive_metastore_config import HiveMetastore
+from datahub.ingestion.source.sql.postgres.source import PostgresConfig
 from datahub.ingestion.source.sql.sql_common import SQLAlchemySource
+from datahub.ingestion.source.sql.sql_config import BasicSQLAlchemyConfig
 
 # Sources that claim their connections outside SQLAlchemySource. Add a source here when
 # it starts claiming.
@@ -17,9 +19,9 @@ _OTHER_CLAIMING_SOURCES = frozenset(
 
 
 def test_only_sources_that_claim_offer_the_option() -> None:
-    """A config can inherit ``claim_platform_instance_connections`` from a shared base
-    (``BasicSQLAlchemyConfig``) without its source ever claiming. Such a source lists
-    ``NoConnectionClaimsConfigMixin``, so its recipe does not offer a no-op option."""
+    """A config can inherit ``claim_platform_instance_connections`` from a claiming
+    source's config without its own source ever claiming, as a usage source does. Such a
+    source lists ``NoConnectionClaimsConfigMixin``, so its recipe offers no no-op option."""
     offered_but_not_claimed = []
     for source_type in sorted(source_registry.mapping):
         try:
@@ -74,11 +76,12 @@ def test_each_source_names_the_platform_its_claims_are_keyed_under() -> None:
     }
 
 
-def test_hive_metastore_does_not_claim_its_backing_database() -> None:
-    config = HiveMetastore(host_port="metastore-db.internal:3306")
-
-    assert config.claim_platform_instance_connections is False
-    assert (
-        "claim_platform_instance_connections"
-        not in HiveMetastore.model_json_schema()["properties"]
+def test_a_sql_source_claims_only_when_its_config_opts_in() -> None:
+    # A new SQL source whose host_port is not its platform's own server (a generic
+    # SQLAlchemy URI, a metastore's backing database) must not claim by inheriting the
+    # option from the shared base.
+    assert not issubclass(
+        BasicSQLAlchemyConfig, PlatformInstanceRegistryProducerConfigMixin
     )
+    assert not issubclass(HiveMetastore, PlatformInstanceRegistryProducerConfigMixin)
+    assert issubclass(PostgresConfig, PlatformInstanceRegistryProducerConfigMixin)

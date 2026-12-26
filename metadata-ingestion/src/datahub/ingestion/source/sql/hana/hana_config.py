@@ -3,13 +3,18 @@ from typing import Annotated
 from pydantic import Field, PositiveInt, model_validator
 
 from datahub.configuration.common import AllowDenyPattern, Filters, HiddenFromDocs
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.source.common.subtypes import DatasetContainerSubTypes
 from datahub.ingestion.source.sql.hana.constants import DEFAULT_DENY_SCHEMAS
 from datahub.ingestion.source.sql.sql_config import BasicSQLAlchemyConfig
 from datahub.ingestion.source.usage.usage_common import BaseUsageConfig
 
 
-class HanaConfig(BasicSQLAlchemyConfig, BaseUsageConfig):
+class HanaConfig(
+    BasicSQLAlchemyConfig, BaseUsageConfig, PlatformInstanceRegistryProducerConfigMixin
+):
     scheme: HiddenFromDocs[str] = Field(
         default="hana+hdbcli",
         description="SQLAlchemy scheme. Defaults to the official SAP `hdbcli` driver.",

@@ -17,10 +17,10 @@ class PlatformInstanceRegistryProducerConfigMixin(ConfigModel):
 
 
 class NoConnectionClaimsConfigMixin(ConfigModel):
-    """For a source that inherits ``claim_platform_instance_connections`` from a shared
-    base such as ``BasicSQLAlchemyConfig`` but claims no connection: a usage-only source,
-    or one whose ``host_port`` is not the platform's own server. List it before the base
-    so this declaration wins: the option is off and left out of the source's docs."""
+    """For a config derived from a claiming source's config that claims no connection
+    itself, such as a usage-only source. List it before that config so this declaration
+    wins: the option is off and left out of the source's docs. A SQL source claims only
+    when its own config lists ``PlatformInstanceRegistryProducerConfigMixin``."""
 
     claim_platform_instance_connections: HiddenFromDocs[bool] = Field(default=False)
 
@@ -32,12 +32,10 @@ class PlatformInstanceRegistryConsumerConfigMixin(ConfigModel):
             "For upstream connections this recipe maps to no platform instance, look the "
             "instance up in DataHub's platform instance registry: the instance that the "
             "upstream platform's own connector claimed for that connection. Instance "
-            "mappings in this recipe always take precedence."
+            "mappings in this recipe take precedence unless registry_overrides_config "
+            "is on."
         ),
     )
-
-
-class PlatformInstanceRegistryOverrideConfigMixin(ConfigModel):
     registry_overrides_config: bool = Field(
         default=False,
         description=(
