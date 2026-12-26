@@ -160,6 +160,9 @@ class ProfilingMixin(SqlmeshSourceBase):
         External and embedded models are skipped (no materialised output of
         their own to count).
         """
+        if not self.config.include_profiling:
+            return
+
         kind_name = self._get_kind_name(model) or ""
         if kind_name.upper() in (MODEL_KIND_EXTERNAL, MODEL_KIND_EMBEDDED):
             return
