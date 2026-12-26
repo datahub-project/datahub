@@ -36,6 +36,30 @@ When multiple HTTP methods are available for an endpoint, the source prioritizes
 
 The description, tags, and schema metadata all come from the same priority method to ensure consistency.
 
+#### Endpoints as API Entities
+
+By default each path becomes one dataset, so methods that share a path are merged. Set `endpoint_entity_type: api` to ingest one [API](docs/generated/metamodel/entities/api.md) entity per path and HTTP method instead:
+
+```yaml
+source:
+  type: openapi
+  config:
+    name: my_api
+    url: https://api.example.com
+    swagger_file: openapi.json
+    endpoint_entity_type: api
+```
+
+In this mode:
+
+- Each entity has the subtype `REST_ENDPOINT`, its method and path, tags, and a typed input and output signature. The URN is `urn:li:api:<name>/<METHOD>/<path>`.
+- Inputs combine path, query, header and body fields. If a body field has the same name as a parameter, only the parameter is kept. Nested fields are shown as a type, such as `array<object>`.
+- Outputs come from the first 2xx response. Operations without a 200 response, such as a `DELETE` that returns 204, are included.
+- Everything is read from the specification. Example data and live API calls are not used.
+- Browse paths are not emitted.
+
+The DataHub server must support the `api` entity. Switching modes does not remove entities ingested earlier; delete the old ones with the [`datahub delete`](docs/how/delete-metadata.md) command.
+
 #### Browse Paths
 
 All ingested endpoints are organized in DataHub's browse interface using browse paths based on their endpoint path structure. This makes it easy to navigate and discover related endpoints.
@@ -235,7 +259,7 @@ If schemas aren't being extracted:
 
 - **API calls are GET-only**: Live API calls for schema extraction are only made for GET methods. POST, PUT, and PATCH methods rely solely on schema definitions in the OpenAPI specification.
 - **Authentication required for API calls**: If `enable_api_calls_for_schema_extraction=True`, valid credentials must be provided.
-- **200 response codes only**: Only endpoints with 200 response codes are ingested.
+- **200 response codes only**: Only endpoints with 200 response codes are ingested, unless `endpoint_entity_type` is `api`.
 - **Schema extraction from spec is preferred**: The source prioritizes extracting schemas from the OpenAPI specification. API calls are used as a fallback.
 
 ### Troubleshooting
@@ -247,7 +271,7 @@ If ingestion fails, validate credentials, permissions, connectivity, and scope f
 If endpoints aren't appearing in DataHub:
 
 1. **Check ignore_endpoints** - Ensure endpoints aren't in the ignore list
-2. **Verify response codes** - Only endpoints with 200 response codes are ingested
+2. **Verify response codes** - Only endpoints with 200 response codes are ingested (does not apply to `endpoint_entity_type: api`)
 3. **Check OpenAPI spec format** - Ensure the specification is valid OpenAPI v2 or v3
 
 #### Authentication errors
