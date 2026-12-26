@@ -1,5 +1,12 @@
 {
     "resultText.failing": "Underkänd",
     "resultText.passing": "Godkänd",
-    "summary.noTestsRun": "Inga tester har körts"
+    "summary.failingLabel": "Underkända tester",
+    "summary.noTestsRun": "Inga tester har körts",
+    "summary.passingLabel": "Godkända tester",
+    "table.category": "Kategori",
+    "table.description": "Beskrivning",
+    "table.status": "Status",
+    "table.test": "Test",
+    "testResults.emptyDescription": "Styrningstester kontrollerar den här tillgången mot din organisations standarder. Resultaten visas här när testerna har körts."
 }
