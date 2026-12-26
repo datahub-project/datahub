@@ -340,6 +340,12 @@
     "description": "OpenAPI is a specification for building and documenting RESTful APIs. Ingest endpoints and schemas as DataHub datasets and lineage.",
     "img_path": "img/logos/platforms/openapi.png"
   },
+  "opensearch": {
+    "platform_type": "Database",
+    "connection_type": "Pull",
+    "description": "OpenSearch is an open-source search and analytics suite, forked from Elasticsearch, that also powers Amazon OpenSearch Service.",
+    "img_path": "img/logos/platforms/opensearch.svg"
+  },
   "oracle": {
     "platform_type": "Database",
     "connection_type": "Pull",
