@@ -35,6 +35,7 @@
     "entity.list.loadError": "結果の読み込みに失敗しました!予期しないエラーが発生しました。",
     "entity.paginationRange": "<bold>{{start}} - {{end}}</bold>／全<bold>{{total}}</bold>件",
     "entity.partOf": "{{entityName}}の一部",
+    "inputFields.empty": "入力フィールドがありません",
     "properties.addProperty.title": "プロパティを追加",
     "properties.added.success": "Structured Propertyを追加しました!",
     "properties.adding.loading": "追加中...",

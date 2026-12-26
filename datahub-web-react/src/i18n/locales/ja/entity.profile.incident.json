@@ -33,6 +33,7 @@
     "list.created": "{{time}}に作成",
     "list.createdBy": "{{time}}に<actor></actor>が作成",
     "list.empty": "Incidentはまだありません",
+    "list.emptyDescription": "Incidentを作成して、このAssetのデータの問題を報告・追跡します。",
     "list.noAdditionalDetails": "追加の詳細はありません",
     "list.reopen": "Incidentを再オープン",
     "list.resolved": "{{time}}に解決",
