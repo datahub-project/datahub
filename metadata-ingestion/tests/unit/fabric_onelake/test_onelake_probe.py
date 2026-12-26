@@ -386,6 +386,14 @@ def test_a_refused_lakehouse_table_listing_is_a_failure_not_an_empty_list() -> N
     assert run.warnings == []
 
 
+def test_a_refused_schema_is_a_warning_and_the_other_tables_still_answer() -> None:
+    client = FakeOneLakeClient()
+    client.refused_schema = ("shortcut", 403)
+    run = _run({}, "tables", {**_ORDERS, "item_type": "Lakehouse"}, client=client)
+    assert run.failures == []
+    assert any("shortcut" in w and "403" in w for w in run.warnings)
+
+
 def test_a_tables_command_resolves_the_workspace_once() -> None:
     probe, client = _probe()
     probe.tables(

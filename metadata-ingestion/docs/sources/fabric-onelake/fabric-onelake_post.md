@@ -430,6 +430,7 @@ Module behavior is constrained by source APIs, permissions, and metadata exposed
   - Unsupported data types
   - Permission issues
   - Table count limits in very large databases
+- **Unreadable Schemas**: In a schemas-enabled lakehouse, a schema whose table listing returns HTTP 403 or 404 (typically a schema shortcut to a workspace the ingestion identity cannot read, or to a deleted target) is skipped with a warning, and the rest of the lakehouse is still ingested. That schema's tables from earlier runs are left in place, while stale-entity removal still runs for everything else. Restore access, or deny the schema with `schema_pattern` to let its tables be removed. If every schema of a lakehouse is refused, the identity likely lacks `Lakehouse.Read.All`.
 - **Graceful Degradation**: If schema extraction fails for a table, the table will still be ingested without column metadata (no ingestion failure)
 - **View Extraction Requires SQL Endpoint**: Views are only discovered through the SQL Analytics Endpoint. If `sql_endpoint.enabled` is `false`, or if the endpoint is unreachable for a given Lakehouse/Warehouse, views in that item will not be ingested.
 - **Usage Statistics Retention**: Fabric `queryinsights` retains query history for only **30 days**. Older usage cannot be backfilled, regardless of the configured `usage.start_time`.
