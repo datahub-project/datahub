@@ -2,6 +2,8 @@ package com.linkedin.metadata.models.annotation;
 
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertThrows;
+import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.expectThrows;
 
 import com.linkedin.data.DataList;
 import com.linkedin.data.DataMap;
@@ -873,5 +875,110 @@ public class SearchableAnnotationValidatorTest {
         Optional.empty(), // entityFieldName
         Optional.empty(), // eagerGlobalOrdinals
         false);
+  }
+
+  @Test
+  public void testRichTextLabelRejectsOtherFieldTypes() {
+    List<SearchableAnnotationValidator.AnnotatedField> richText =
+        List.of(labelled("RICH_TEXT", "document.text"), labelled("RICH_TEXT", "note.message"));
+    SearchableAnnotationValidator.validateCrossAnnotationCompatibility(richText);
+
+    for (String other : List.of("TEXT", "KEYWORD", "WORD_GRAM")) {
+      List<SearchableAnnotationValidator.AnnotatedField> mixed = new ArrayList<>(richText);
+      mixed.add(labelled(other, "mixed.field"));
+      ModelValidationException thrown =
+          expectThrows(
+              ModelValidationException.class,
+              () -> SearchableAnnotationValidator.validateCrossAnnotationCompatibility(mixed));
+      assertTrue(thrown.getMessage().contains("cannot mix RICH_TEXT"), thrown.getMessage());
+      assertTrue(thrown.getMessage().contains("mixed.field"), thrown.getMessage());
+    }
+  }
+
+  @Test
+  public void testRichTextCannotMixWithTextAcrossSearchLabelAndEntityFieldName() {
+    ModelValidationException error =
+        expectThrows(
+            ModelValidationException.class,
+            () ->
+                SearchableAnnotationValidator.validateCrossAnnotationCompatibility(
+                    List.of(
+                        labelled("RICH_TEXT", "aspectA.body", "searchLabel"),
+                        labelled("TEXT", "aspectB.body", "entityFieldName"))));
+    assertTrue(error.getMessage().contains("cannot mix RICH_TEXT"), error.getMessage());
+  }
+
+  @Test
+  public void testRichTextDegreeLabelsAreDistinctDestinations() {
+    // Degree 1 indexes as body_1, so it shares no destination with degree 0.
+    SearchableAnnotationValidator.validateCrossAnnotationCompatibility(
+        List.of(
+            labelled("RICH_TEXT", "degree1.body", "searchLabel", "body", 1),
+            labelled("TEXT", "degree0.body", "searchLabel", "body", 0)));
+  }
+
+  @Test
+  public void testRichTextCannotMixAtSameIndexedDestination() {
+    // Degree 1 of body and a degree-0 label literally named body_1 index to the same field.
+    ModelValidationException error =
+        expectThrows(
+            ModelValidationException.class,
+            () ->
+                SearchableAnnotationValidator.validateCrossAnnotationCompatibility(
+                    List.of(
+                        labelled("RICH_TEXT", "degree1.body", "searchLabel", "body", 1, 1.0),
+                        labelled("TEXT", "degree0.body1", "searchLabel", "body_1", 0, 1.0))));
+    assertTrue(error.getMessage().contains("cannot mix RICH_TEXT"), error.getMessage());
+  }
+
+  /** Same root and subfields for every type, so only the field type can be rejected. */
+  private static SearchableAnnotationValidator.AnnotatedField labelled(
+      String fieldType, String context) {
+    return labelled(fieldType, context, "searchLabel");
+  }
+
+  private static SearchableAnnotationValidator.AnnotatedField labelled(
+      String fieldType, String context, String destinationKey) {
+    return labelled(fieldType, context, destinationKey, "body", 0);
+  }
+
+  private static SearchableAnnotationValidator.AnnotatedField labelled(
+      String fieldType, String context, String destinationKey, String label, int degree) {
+    return labelled(fieldType, context, destinationKey, label, degree, degree > 0 ? 0.5 : 1.0);
+  }
+
+  private static SearchableAnnotationValidator.AnnotatedField labelled(
+      String fieldType,
+      String context,
+      String destinationKey,
+      String label,
+      int degree,
+      double boostScore) {
+    DataMap root = new DataMap();
+    root.put("type", "KEYWORD");
+    root.put("index", false);
+    root.put("docValues", false);
+    DataMap text = new DataMap();
+    text.put("subfield", "text");
+    text.put("type", "TEXT");
+    DataMap v3 = new DataMap();
+    v3.put("queryByDefault", true);
+    v3.put("boostScore", boostScore);
+    if ("searchLabel".equals(destinationKey)) {
+      v3.put("searchLabel", label);
+      v3.put("degree", degree);
+    }
+    v3.put("mappings", new DataList(List.of(root, text)));
+    DataMap annotation = new DataMap();
+    annotation.put("fieldType", fieldType);
+    if ("entityFieldName".equals(destinationKey)) {
+      annotation.put("entityFieldName", "body");
+    }
+    annotation.put("v3", v3);
+    return new SearchableAnnotationValidator.AnnotatedField(
+        SearchableAnnotation.fromPegasusAnnotationObject(
+            annotation, "field", DataSchema.Type.STRING, context),
+        DataSchema.Type.STRING,
+        context);
   }
 }

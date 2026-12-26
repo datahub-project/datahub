@@ -28,6 +28,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -146,6 +147,15 @@ public final class V3SearchFields {
   public static final String TEXT_SEARCH_ANALYZER = "v3_text_search";
   public static final String STEMMED_ANALYZER = "v3_stemmed";
   public static final String STEMMED_SEARCH_ANALYZER = "v3_stemmed_search";
+
+  /** Analyzers of a {@link #richTextLabels rich-text label}. They keep short words. */
+  public static final String RICH_TEXT_ANALYZER = "v3_rich_text";
+
+  public static final String RICH_TEXT_SEARCH_ANALYZER = "v3_rich_text_search";
+  public static final String RICH_TEXT_PHRASE_ANALYZER = "v3_rich_text_phrase";
+  public static final String RICH_TEXT_STEMMED_ANALYZER = "v3_rich_text_stemmed";
+  public static final String RICH_TEXT_STEMMED_SEARCH_ANALYZER = "v3_rich_text_stemmed_search";
+  public static final String RICH_TEXT_STEMMED_PHRASE_ANALYZER = "v3_rich_text_stemmed_phrase";
 
   /** Word tokenizer of those analyzers, unless a main tokenizer is configured. */
   public static final String WORD_TOKENIZER = "v3_word_tokenizer";
@@ -1348,6 +1358,29 @@ public final class V3SearchFields {
       subfields.put(path, Set.of(TEXT, STEMMED));
     }
     return subfields;
+  }
+
+  /**
+   * Labels fed only by {@code RICH_TEXT} sources. Their analyzed subfields keep short words.
+   * Validation rejects a label that mixes {@code RICH_TEXT} with other types, so every subset of
+   * the registry's entities gives a label the same answer. {@code other} is not a label and keeps
+   * the default analyzers.
+   */
+  @Nonnull
+  public static Set<String> richTextLabels(@Nonnull final Collection<EntitySpec> entitySpecs) {
+    final Set<String> richText = new LinkedHashSet<>();
+    final Set<String> mixed = new HashSet<>();
+    entitySpecs.stream()
+        .flatMap(V3SearchFields::sourceFieldSpecs)
+        .forEach(
+            fieldSpec ->
+                (fieldSpec.getSearchableAnnotation().getFieldType() == FieldType.RICH_TEXT
+                        ? richText
+                        : mixed)
+                    .addAll(labels(fieldSpec)));
+    richText.removeAll(mixed);
+    richText.remove(OTHER);
+    return richText;
   }
 
   private static boolean declaresText(@Nonnull final Collection<SearchableFieldSpec> fieldSpecs) {

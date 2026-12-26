@@ -36,6 +36,9 @@ import com.linkedin.common.BrowsePathEntryArray;
 import com.linkedin.common.BrowsePaths;
 import com.linkedin.common.BrowsePathsV2;
 import com.linkedin.common.ChangeAuditStamps;
+import com.linkedin.common.Documentation;
+import com.linkedin.common.DocumentationAssociation;
+import com.linkedin.common.DocumentationAssociationArray;
 import com.linkedin.common.GlobalTags;
 import com.linkedin.common.Owner;
 import com.linkedin.common.OwnerArray;
@@ -59,6 +62,10 @@ import com.linkedin.dataset.DatasetProperties;
 import com.linkedin.dataset.EditableDatasetProperties;
 import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
+import com.linkedin.knowledge.DocumentContents;
+import com.linkedin.knowledge.DocumentInfo;
+import com.linkedin.knowledge.DocumentState;
+import com.linkedin.knowledge.DocumentStatus;
 import com.linkedin.metadata.aspect.CachingAspectRetriever;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.SystemAspect;
@@ -191,9 +198,12 @@ import org.opensearch.action.admin.indices.delete.DeleteIndexRequest;
 import org.opensearch.action.explain.ExplainResponse;
 import org.opensearch.action.get.GetRequest;
 import org.opensearch.action.get.GetResponse;
+import org.opensearch.action.search.SearchRequest;
 import org.opensearch.client.RequestOptions;
 import org.opensearch.client.indices.GetIndexRequest;
 import org.opensearch.client.indices.GetMappingsRequest;
+import org.opensearch.index.query.QueryBuilders;
+import org.opensearch.search.builder.SearchSourceBuilder;
 import org.springframework.test.context.testng.AbstractTestNGSpringContextTests;
 import org.testng.annotations.AfterClass;
 import org.testng.annotations.BeforeClass;
@@ -224,7 +234,7 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
   private static final Urn NIGHTLY_JOB =
       UrnUtils.getUrn("urn:li:dataJob:(urn:li:dataFlow:(airflow,nightly,PROD),refresh)");
   private static final List<String> EXTRA_ENTITY_TYPES =
-      List.of(DATA_JOB_ENTITY_NAME, "service", "agentSkill");
+      List.of(DATA_JOB_ENTITY_NAME, "service", "agentSkill", "document");
   private static final String BROWSE_DELIMITER = "␟";
   private static final String SEARCH_TEMPLATE = "urn:li:searchTemplate:search";
   private static final String LIST_BY_URN_TEMPLATE = "urn:li:searchTemplate:listUrn";
@@ -2940,6 +2950,189 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
       indexer.processBatch(opContext, Map.of(skill, keyDeletion(skill)), false);
       syncAfterWrite(getBulkProcessor());
     }
+  }
+
+  /**
+   * A document body keeps short words, so a two-letter term finds it, and a phrase tells apart
+   * names that differ only in a short part, a synonym or one side of an underscore. A title keeps
+   * dropping short words.
+   */
+  @Test
+  public void testDocumentBodiesKeepShortWords() throws Exception {
+    Urn sales = UrnUtils.getUrn("urn:li:document:short_words_sales");
+    Urn otherPrefix = UrnUtils.getUrn("urn:li:document:short_words_prefix");
+    Urn synonym = UrnUtils.getUrn("urn:li:document:short_words_synonym");
+    Urn hourly = UrnUtils.getUrn("urn:li:document:short_words_hourly");
+    Map<Urn, List<MCLItem>> documents =
+        Map.of(
+            sales,
+            events(sales, body("plan", "The Q4 IT plan reads db.sales.orders_daily each night")),
+            otherPrefix,
+            events(
+                otherPrefix, body("Z9", "Reads xx.sales.orders_daily and standalone q each night")),
+            synonym,
+            events(synonym, body("synonym", "Reads database.sales.orders_daily each night")),
+            hourly,
+            events(hourly, body("hourly", "Reads db.sales.orders_hourly and db.salesData.raw_x")));
+    UpdateIndicesV3Strategy indexer = longQueryIndexer();
+    try {
+      indexer.processBatch(opContext, documents, false);
+      syncAfterWrite(getBulkProcessor());
+
+      assertEquals(searchDocuments("Q4"), List.of(sales));
+      assertEquals(searchDocuments("IT"), List.of(sales));
+      assertEquals(searchDocuments("q"), List.of());
+
+      for (String field : List.of("text.text", "text.stemmed")) {
+        assertEquals(phraseMatches(field, "db.sales.orders_daily"), Set.of(sales), field);
+        assertEquals(phraseMatches(field, "xx.sales.orders_daily"), Set.of(otherPrefix), field);
+        assertEquals(phraseMatches(field, "database.sales.orders_daily"), Set.of(synonym), field);
+        assertEquals(phraseMatches(field, "db.sales.orders_hourly"), Set.of(hourly), field);
+        assertEquals(phraseMatches(field, "db.salesData.raw_x"), Set.of(hourly), field);
+      }
+      assertEquals(phraseMatches("name.text", "Z9"), Set.of());
+    } finally {
+      indexer.processBatch(
+          opContext,
+          documents.keySet().stream().collect(Collectors.toMap(urn -> urn, this::keyDeletion)),
+          false);
+      syncAfterWrite(getBulkProcessor());
+    }
+  }
+
+  /**
+   * Names drop short words and stop words while documentation keeps them. A {@code /q} query that
+   * requires one still finds a table by name, also when another word is only in its documentation.
+   * One that excludes a word still excludes a body, and does not match what only lacks that word.
+   */
+  @Test
+  public void testStructuredShortWordsMatchNamesAndExcludeBodies() throws Exception {
+    Urn revenue = shortWordTable("zzrevenue_q4");
+    Urn customer = shortWordTable("zzcustomer_id_map");
+    Urn cost = shortWordTable("zzcost_of_zzincome");
+    Urn split = shortWordTable("zzsplit_q4");
+    Urn withShortWord = UrnUtils.getUrn("urn:li:document:short_words_excluded");
+    Urn withoutShortWord = UrnUtils.getUrn("urn:li:document:short_words_kept");
+    Map<Urn, List<MCLItem>> entities =
+        Map.of(
+            split,
+            events(
+                split,
+                new DatasetProperties().setName("zzsplit_q4"),
+                documentation("The zzmargin report")),
+            revenue,
+            events(revenue, new DatasetProperties().setName("zzrevenue_q4")),
+            customer,
+            events(customer, new DatasetProperties().setName("zzcustomer_id_map")),
+            cost,
+            events(cost, new DatasetProperties().setName("zzcost_of_zzincome")),
+            withShortWord,
+            events(withShortWord, body("first", "The zzforecast Q4 numbers")),
+            withoutShortWord,
+            events(withoutShortWord, body("second", "The zzforecast yearly numbers")));
+    UpdateIndicesV3Strategy indexer = longQueryIndexer();
+    try {
+      indexer.processBatch(opContext, entities, false);
+      syncAfterWrite(getBulkProcessor());
+
+      assertEquals(searchStructured("(zzsales OR zzrevenue)+q4"), Set.of(revenue));
+      assertEquals(searchStructured("(zzsales OR zzrevenue)+q4 -zzdraft"), Set.of(revenue));
+      assertEquals(searchStructured("(zzcustomer OR zzaccount)+id"), Set.of(customer));
+      assertEquals(searchStructured("zzcost AND of AND zzincome"), Set.of(cost));
+      assertEquals(searchStructured("zzmargin q4"), Set.of(split));
+      assertEquals(searchStructured("zzmargin q4 AND NOT zzdraft"), Set.of(split));
+      assertEquals(searchStructured("zzmargin AND NOT q4"), Set.of(split));
+      assertEquals(searchStructured("q4 AND NOT zzdraft"), Set.of(withShortWord));
+
+      assertEquals(searchStructured("zzforecast"), Set.of(withShortWord, withoutShortWord));
+      for (String query :
+          List.of(
+              "zzforecast AND NOT q4",
+              "zzforecast AND NOT\"q4\"",
+              "(zzforecast)-q4",
+              "(zzforecast OR zzsales) -q4")) {
+        assertEquals(searchStructured(query), Set.of(withoutShortWord), query);
+      }
+    } finally {
+      indexer.processBatch(
+          opContext,
+          entities.keySet().stream().collect(Collectors.toMap(urn -> urn, this::keyDeletion)),
+          false);
+      syncAfterWrite(getBulkProcessor());
+    }
+  }
+
+  private static Documentation documentation(String text) {
+    return new Documentation()
+        .setDocumentations(
+            new DocumentationAssociationArray(
+                new DocumentationAssociation().setDocumentation(text)));
+  }
+
+  private static Urn shortWordTable(String name) {
+    return UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive," + name + ",PROD)");
+  }
+
+  private Set<Urn> searchStructured(String query) {
+    return searchService
+        .search(
+            opContext.withSearchFlags(flags -> flags.setFulltext(true)),
+            List.of(DATASET_ENTITY_NAME, "document"),
+            STRUCTURED_QUERY_PREFIX + query,
+            null,
+            null,
+            0,
+            10)
+        .getEntities()
+        .stream()
+        .map(SearchEntity::getEntity)
+        .collect(Collectors.toSet());
+  }
+
+  private static DocumentInfo body(String title, String text) {
+    AuditStamp stamp = new AuditStamp().setActor(UrnUtils.getUrn(SYSTEM_ACTOR)).setTime(1L);
+    return new DocumentInfo()
+        .setTitle(title)
+        .setStatus(new DocumentStatus().setState(DocumentState.PUBLISHED))
+        .setContents(new DocumentContents().setText(text))
+        .setCreated(stamp)
+        .setLastModified(stamp);
+  }
+
+  private List<Urn> searchDocuments(String query) {
+    return searchService
+        .search(
+            opContext.withSearchFlags(flags -> flags.setFulltext(true)),
+            List.of("document"),
+            query,
+            null,
+            null,
+            0,
+            10)
+        .getEntities()
+        .stream()
+        .map(SearchEntity::getEntity)
+        .collect(Collectors.toList());
+  }
+
+  private Set<Urn> phraseMatches(String field, String phrase) throws IOException {
+    String index =
+        opContext
+            .getSearchContext()
+            .getIndexConvention()
+            .getEntityIndexNameV3(
+                opContext,
+                V3IndexKeys.resolve(opContext.getEntityRegistry().getEntitySpec("document")));
+    SearchRequest request =
+        new SearchRequest(index)
+            .source(new SearchSourceBuilder().query(QueryBuilders.matchPhraseQuery(field, phrase)));
+    return Arrays.stream(
+            getSearchClient()
+                .search(opContext, request, RequestOptions.DEFAULT)
+                .getHits()
+                .getHits())
+        .map(hit -> UrnUtils.getUrn(String.valueOf(hit.getSourceAsMap().get("urn"))))
+        .collect(Collectors.toSet());
   }
 
   private List<Urn> searchSkills(String query) {

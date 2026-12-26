@@ -37,21 +37,63 @@
                 "boost" : 1.0,
                 "minimum_should_match" : "1",
                 "should" : [ {
-                  "query_string" : {
-                    "auto_generate_synonyms_phrase_query" : true,
+                  "dis_max" : {
                     "boost" : 1.0,
-                    "default_operator" : "and",
-                    "enable_position_increments" : true,
-                    "escape" : false,
-                    "fields" : [ "description.stemmed^0.2", "description.text^0.4", "glossaryTerms.stemmed^0.1", "glossaryTerms.text^0.2", "id.stemmed^0.4", "id.text^0.8", "name.stemmed^2.0", "name.text^4.0", "other.stemmed^0.1", "other.text^0.2", "qualifiedName.stemmed^2.0", "qualifiedName.text^4.0", "tags.stemmed^0.1", "tags.text^0.2", "text.stemmed^0.2", "text.text^0.4" ],
-                    "fuzziness" : "AUTO",
-                    "fuzzy_max_expansions" : 50,
-                    "fuzzy_prefix_length" : 0,
-                    "fuzzy_transpositions" : true,
-                    "max_determinized_states" : 10000,
-                    "phrase_slop" : 0,
-                    "query" : "\"orders\"",
-                    "type" : "best_fields"
+                    "queries" : [ {
+                      "query_string" : {
+                        "auto_generate_synonyms_phrase_query" : true,
+                        "boost" : 1.0,
+                        "default_operator" : "and",
+                        "enable_position_increments" : true,
+                        "escape" : false,
+                        "fields" : [ "description.stemmed^0.2", "description.text^0.4", "glossaryTerms.stemmed^0.1", "glossaryTerms.text^0.2", "id.stemmed^0.4", "id.text^0.8", "name.stemmed^2.0", "name.text^4.0", "other.stemmed^0.1", "other.text^0.2", "qualifiedName.stemmed^2.0", "qualifiedName.text^4.0", "tags.stemmed^0.1", "tags.text^0.2", "text.stemmed^0.2", "text.text^0.4" ],
+                        "fuzziness" : "AUTO",
+                        "fuzzy_max_expansions" : 50,
+                        "fuzzy_prefix_length" : 0,
+                        "fuzzy_transpositions" : true,
+                        "max_determinized_states" : 10000,
+                        "phrase_slop" : 0,
+                        "query" : "\"orders\"",
+                        "type" : "best_fields"
+                      }
+                    }, {
+                      "query_string" : {
+                        "auto_generate_synonyms_phrase_query" : true,
+                        "boost" : 1.0,
+                        "default_operator" : "and",
+                        "enable_position_increments" : true,
+                        "escape" : false,
+                        "fields" : [ "description.stemmed^0.2", "description.text^0.4", "glossaryTerms.stemmed^0.1", "glossaryTerms.text^0.2", "id.stemmed^0.4", "id.text^0.8", "name.stemmed^2.0", "name.text^4.0", "other.stemmed^0.1", "other.text^0.2", "qualifiedName.stemmed^2.0", "qualifiedName.text^4.0", "tags.stemmed^0.1", "tags.text^0.2" ],
+                        "fuzziness" : "AUTO",
+                        "fuzzy_max_expansions" : 50,
+                        "fuzzy_prefix_length" : 0,
+                        "fuzzy_transpositions" : true,
+                        "max_determinized_states" : 10000,
+                        "phrase_slop" : 0,
+                        "query" : "\"orders\"",
+                        "type" : "best_fields"
+                      }
+                    }, {
+                      "query_string" : {
+                        "analyzer" : "v3_text_search",
+                        "auto_generate_synonyms_phrase_query" : true,
+                        "boost" : 1.0,
+                        "default_operator" : "and",
+                        "enable_position_increments" : true,
+                        "escape" : false,
+                        "fields" : [ "description.text^0.4", "glossaryTerms.text^0.2", "id.text^0.8", "name.text^4.0", "other.text^0.2", "qualifiedName.text^4.0", "tags.text^0.2", "text.text^0.4" ],
+                        "fuzziness" : "AUTO",
+                        "fuzzy_max_expansions" : 50,
+                        "fuzzy_prefix_length" : 0,
+                        "fuzzy_transpositions" : true,
+                        "max_determinized_states" : 10000,
+                        "phrase_slop" : 0,
+                        "query" : "\"orders\"",
+                        "quote_analyzer" : "v3_text_search",
+                        "type" : "best_fields"
+                      }
+                    } ],
+                    "tie_breaker" : 0.0
                   }
                 }, {
                   "query_string" : {

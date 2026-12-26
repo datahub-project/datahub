@@ -42,6 +42,18 @@ the one you are on and the one you are moving to, not just the target.
 - **Post-commit side effects:** when the async write of a side effect (an aspect that another write causes) cannot be produced, the call still succeeds, because the write that caused it is already committed. Before, the call failed and the remaining side effects were skipped. The failure is logged at ERROR with the urn and aspect of every side effect in the failed batch, and counted per side effect in the `post_commit_side_effect_produce_failed` metric. A failed side-effect delete is counted in `post_commit_side_effect_delete_failed`.
 - **Action:** to remove a deleted form from the assets that kept it, run `datahub delete references --urn <form-urn>` once they accept the change. It finds those assets by search, so it works after the form itself is gone, including after a delete from the UI. Side effects that were not produced are not replayed: the ERROR log names each urn and aspect to check.
 
+### Search V3: short words in long text are searchable
+
+**Affected:** deployments using Search V3. Search V2 mappings, filters, and default search fields are unchanged.
+
+**Now:**
+
+- **Short words in long text are searchable:** shared labels fed by `RICH_TEXT` fields (`text`: document bodies, documentation, incident notes and notebook text; `queryText`: chart, view and notebook queries) now keep words of at least 2 characters (including stop words such as `IT`) instead of dropping words shorter than `ELASTICSEARCH_MIN_SEARCH_FILTER_LENGTH`, so `Q4` and `IT` find a document body that contains them while single-character tokens are still dropped. A `match_phrase` or `query_string` phrase on these labels ignores synonyms, so `db.sales.orders_daily` does not match `database.sales.orders_daily` (`simple_query_string` still uses the search analyzer). Names, descriptions and `other` still drop short words and stop words. An index keeps its previous behavior until it is reindexed.
+
+**Custom models:** A `v3.searchLabel` can no longer mix `RICH_TEXT` with other field types: a custom field on `text` or `queryText` must be `RICH_TEXT`, or model validation fails at startup.
+
+**Action:** Search V3 indices must be reindexed.
+
 ### dbt: runs that can't read part of the project now fail ([#21994](https://github.com/datahub-project/datahub/pull/21994))
 
 - **Affected:** every dbt Core and dbt Cloud recipe. The new failures fire whether or not stateful ingestion is on.
