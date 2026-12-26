@@ -61,6 +61,9 @@ Optional:
   structured display fields (migrated from the legacy `DatasetAssertionInfo` shape)
 - `logic` — optional raw query / expression rendered in the UI
 - `externalUrl` — optional link back to your monitoring tool
+- `failureSeverityConfig` — optional default severity (DataHub Cloud only), for example `{ defaultSeverity: HIGH }`.
+  It sets the [priority](./incidents.md#setting-a-priority) of incidents raised by failures that are reported without
+  a severity. A reported severity wins. An update without this field removes the default. Rules are not supported.
 - `urn` (mutation argument) — optional stable assertion id; otherwise DataHub generates one
 
 ### Minimal field-level write-back (agent example)
