@@ -185,9 +185,23 @@ public class PlatformInstanceClaimServiceTest {
             });
     PlatformInstanceRegistryCache cache = mock(PlatformInstanceRegistryCache.class);
     when(cache.getClaims()).thenAnswer(invocation -> cached);
+    ConnectionClaimStore store = mock(ConnectionClaimStore.class);
+    when(store.load(any(Urn.class)))
+        .thenAnswer(
+            invocation -> {
+              refreshCache();
+              return ConnectionClaimStore.resolveAliases(cached).stream()
+                  .filter(claim -> claim.getUrn().equals(invocation.getArgument(0)))
+                  .findFirst()
+                  .orElse(null);
+            });
     service =
         new PlatformInstanceClaimService(
-            SYSTEM, entityService, cache, (platform, namespace) -> !namespace.contains("UPPER"));
+            SYSTEM,
+            entityService,
+            store,
+            cache,
+            (platform, namespace) -> !namespace.contains("UPPER"));
   }
 
   private void apply(
@@ -1129,5 +1143,187 @@ public class PlatformInstanceClaimServiceTest {
       org.testng.Assert.assertThrows(InvalidClaimRequest.class, release);
     }
     org.mockito.Mockito.verifyNoInteractions(entityService);
+  }
+
+  @Test
+  public void testAnAliasOfAClaimedServerIsWritten() {
+    ClaimIntent target = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    run("sf-prod", true, target);
+    Urn alias = intent(OTHER_NAMESPACE, null).connectionUrn();
+
+    ClaimChange change =
+        service.addAlias(CALLER, ANYONE, PLATFORM, OTHER_NAMESPACE, target.connectionUrn());
+
+    assertEquals(change.outcome().transition(), ClaimTransition.CREATE);
+    assertEquals(change.outcome().status(), ClaimStatus.WRITTEN);
+    // The answer shows the alias as it resolves, not as an empty claim.
+    assertEquals(change.claim().getAliasOf(), target.connectionUrn());
+    assertEquals(change.claim().getInstance(), "prod_a");
+    assertEquals(stored.get(alias).getAliasOf(), target.connectionUrn());
+  }
+
+  @Test
+  public void testAnAliasOfAnUnclaimedOrSoftDeletedServerIsRefused() {
+    ClaimIntent target = intent(ClaimFixtures.NAMESPACE, "prod_a");
+
+    ClaimOutcome unclaimed =
+        service
+            .addAlias(CALLER, ANYONE, PLATFORM, OTHER_NAMESPACE, target.connectionUrn())
+            .outcome();
+    run("sf-prod", true, target);
+    removed.add(target.connectionUrn());
+    int written = writes.size();
+    ClaimOutcome softDeleted =
+        service
+            .addAlias(CALLER, ANYONE, PLATFORM, OTHER_NAMESPACE, target.connectionUrn())
+            .outcome();
+
+    assertEquals(unclaimed.transition(), ClaimTransition.REJECTED);
+    assertEquals(softDeleted.status(), ClaimStatus.DELETED);
+    assertEquals(writes.size(), written);
+  }
+
+  @Test
+  public void testRemovingAnAliasWithdrawsIt() {
+    ClaimIntent target = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    run("sf-prod", true, target);
+    Urn alias = intent(OTHER_NAMESPACE, null).connectionUrn();
+    service.addAlias(CALLER, ANYONE, PLATFORM, OTHER_NAMESPACE, target.connectionUrn());
+
+    ClaimOutcome outcome = service.removeAlias(CALLER, ANYONE, alias).outcome();
+
+    assertEquals(outcome.transition(), ClaimTransition.WITHDRAW);
+    assertFalse(stored.get(alias).hasAliasOf());
+  }
+
+  @Test
+  public void testAnAliasTheCallerMayNotUpdateIsRefused() {
+    ClaimIntent target = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    run("sf-prod", true, target);
+    int written = writes.size();
+    ClaimAuthorizer nobody = (c, urn, exists) -> false;
+
+    ClaimOutcome added =
+        service
+            .addAlias(CALLER, nobody, PLATFORM, OTHER_NAMESPACE, target.connectionUrn())
+            .outcome();
+    ClaimOutcome removedAlias =
+        service
+            .removeAlias(CALLER, nobody, intent(OTHER_NAMESPACE, null).connectionUrn())
+            .outcome();
+
+    assertEquals(added.status(), ClaimStatus.UNAUTHORIZED);
+    assertEquals(removedAlias.status(), ClaimStatus.UNAUTHORIZED);
+    assertEquals(writes.size(), written);
+  }
+
+  @Test
+  public void testAnAliasOfAServerTheCallerMayNotReadLooksUnclaimed() {
+    ClaimIntent target = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    ClaimIntent missing = intent("postgres://pg-none.internal:5432", "prod_a");
+    run("sf-prod", true, target);
+    int written = writes.size();
+    ClaimAuthorizer updateOnly =
+        new ClaimAuthorizer() {
+          @Override
+          public boolean mayUpdate(OperationContext caller, Urn connection, boolean exists) {
+            return true;
+          }
+
+          @Override
+          public boolean mayRead(OperationContext caller, Urn connection) {
+            return !connection.equals(target.connectionUrn());
+          }
+
+          @Override
+          public boolean mayManage(OperationContext caller) {
+            return true;
+          }
+        };
+
+    ClaimOutcome unreadable =
+        service
+            .addAlias(CALLER, updateOnly, PLATFORM, OTHER_NAMESPACE, target.connectionUrn())
+            .outcome();
+    ClaimOutcome absent =
+        service
+            .addAlias(CALLER, ANYONE, PLATFORM, OTHER_NAMESPACE, missing.connectionUrn())
+            .outcome();
+
+    assertEquals(unreadable.transition(), ClaimTransition.REJECTED);
+    assertEquals(
+        unreadable.notices().get(0).text().replace(target.connectionUrn().toString(), "<target>"),
+        absent.notices().get(0).text().replace(missing.connectionUrn().toString(), "<target>"));
+    assertEquals(writes.size(), written);
+  }
+
+  @Test
+  public void testAnAliasTheCallerMayNotUpdateIsNotToldTheAddressIsSoftDeleted() {
+    ClaimIntent target = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    run("sf-prod", true, target);
+    Urn alias = intent(OTHER_NAMESPACE, null).connectionUrn();
+    removed.add(alias);
+
+    ClaimOutcome outcome =
+        service
+            .addAlias(
+                CALLER,
+                (caller, connection, exists) -> false,
+                PLATFORM,
+                OTHER_NAMESPACE,
+                target.connectionUrn())
+            .outcome();
+
+    assertEquals(outcome.status(), ClaimStatus.UNAUTHORIZED);
+  }
+
+  @Test
+  public void testAnAliasIsShownOnlyWithItsTarget() {
+    ClaimIntent target = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    run("sf-prod", true, target);
+    service.addAlias(CALLER, ANYONE, PLATFORM, OTHER_NAMESPACE, target.connectionUrn());
+    ClaimAuthorizer allButTheTarget =
+        new ClaimAuthorizer() {
+          @Override
+          public boolean mayUpdate(OperationContext caller, Urn connection, boolean exists) {
+            return true;
+          }
+
+          @Override
+          public boolean mayRead(OperationContext caller, Urn connection) {
+            return !connection.equals(target.connectionUrn());
+          }
+
+          @Override
+          public boolean mayManage(OperationContext caller) {
+            return true;
+          }
+        };
+
+    ClaimChange refused =
+        service.claimManually(CALLER, allButTheTarget, intent(OTHER_NAMESPACE, "prod_b"));
+
+    assertEquals(refused.outcome().transition(), ClaimTransition.REJECTED);
+    assertNull(refused.claim());
+  }
+
+  @Test
+  public void testAnAliasUnderAnotherPlatformsNamespaceIsRefused() {
+    ClaimIntent target = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    run("sf-prod", true, target);
+    int written = writes.size();
+
+    ClaimOutcome outcome =
+        service
+            .addAlias(
+                CALLER,
+                ANYONE,
+                UrnUtils.getUrn("urn:li:dataPlatform:postgresql"),
+                OTHER_NAMESPACE,
+                target.connectionUrn())
+            .outcome();
+
+    assertEquals(outcome.status(), ClaimStatus.REJECTED_KEY);
+    assertEquals(writes.size(), written);
   }
 }

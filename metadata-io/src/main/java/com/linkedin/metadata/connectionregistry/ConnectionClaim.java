@@ -50,6 +50,9 @@ public class ConnectionClaim {
   /** The key rules version the claim was built with. */
   int normalizerVersion;
 
+  /** The connection this one is another address of, or null for a claim of its own. */
+  @Nullable Urn aliasOf;
+
   /** The connection entity id: sha256 of platform | namespace. */
   public String getKey() {
     return urn.getId();
@@ -63,11 +66,12 @@ public class ConnectionClaim {
 
   /**
    * The connections a caller must be able to read to see this claim. Everything that shows a claim
-   * to a caller checks these, so the rule is stated once.
+   * to a caller checks these, so the rule is stated once. An alias carries its target's instance,
+   * so it needs READ on the target as well.
    */
   @Nonnull
   public List<Urn> requiredReads() {
-    return List.of(urn);
+    return aliasOf == null ? List.of(urn) : List.of(urn, aliasOf);
   }
 
   /** Whether the pipeline is on this claim, holding it or not. */
@@ -94,6 +98,7 @@ public class ConnectionClaim {
         .resolution(ClaimResolution.of(info))
         .dispute(ClaimParticipants.describeDispute(info))
         .normalizerVersion(info.getNormalizerVersion())
+        .aliasOf(info.getAliasOf())
         .build();
   }
 

@@ -1,5 +1,6 @@
 """Operator actions on the platform instance registry: list claims, explain how an
-address resolves, and take a pipeline off a claim. GMS decides; these ask it, and raise
+address resolves, take a pipeline off a claim, claim a server by hand, and make another
+address of a server an alias of its claim. GMS decides; these ask it, and raise
 RegistryAdminError with a message fit to show the operator. The `datahub
 platform-instance` CLI prints what they return."""
 
@@ -8,12 +9,14 @@ from dataclasses import dataclass
 from typing import Iterator, List, Optional, Protocol, Sequence
 
 from datahub.ingestion.connection_registry.claim_report import is_authorization_error
+from datahub.ingestion.connection_registry.claims import ConnectionClaim
 from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
     ConnectionKey,
     make_connection_key,
 )
 from datahub.ingestion.graph.client import (
+    PlatformInstanceClaimChange,
     PlatformInstanceClaimListing,
     PlatformInstanceListedClaim,
     PlatformInstanceRunResult,
@@ -54,6 +57,22 @@ class AdminGraph(Protocol):
         connections: Optional[List[str]] = None,
         dry_run: bool = False,
     ) -> Optional[PlatformInstanceRunResult]: ...
+
+    def claim_platform_instance_manually(
+        self, claim: ConnectionClaim
+    ) -> Optional[PlatformInstanceClaimChange]: ...
+
+    def unclaim_platform_instance(
+        self, connection_urn: str
+    ) -> Optional[PlatformInstanceClaimChange]: ...
+
+    def add_platform_instance_alias(
+        self, platform: str, namespace: str, alias_of: str
+    ) -> Optional[PlatformInstanceClaimChange]: ...
+
+    def remove_platform_instance_alias(
+        self, connection_urn: str
+    ) -> Optional[PlatformInstanceClaimChange]: ...
 
 
 class RegistryAdminError(Exception):
@@ -189,6 +208,11 @@ def _verdict(
             "registry. Give every recipe the same platform_instance, or pin the server "
             "with a manual claim. See https://docs.datahub.com/docs/platform-instances/"
         )
+    if claim["resolution"] == "WITHDRAWN" and claim.get("aliasOf"):
+        return (
+            f"This address is an alias of {claim['aliasOf']}, which has no claim that "
+            "resolves, so consumers leave its platform instance unset."
+        )
     if claim["resolution"] == "WITHDRAWN":
         return (
             "No recipe on this claim sets a platform instance, so consumers build URNs "
@@ -234,3 +258,87 @@ def release_pipeline(
         f"{pipeline} is not on the claim of {key.namespace}. Pipelines on it: "
         f"{', '.join(listed) or 'none'}."
     )
+
+
+def _accepted(
+    change: Optional[PlatformInstanceClaimChange], key: ConnectionKey
+) -> PlatformInstanceClaimChange:
+    """The server's answer when it did what was asked; otherwise why not, as an error
+    for the operator."""
+    if change is None:
+        raise RegistryAdminError(NO_REGISTRY)
+    outcome = change["outcome"]
+    status = outcome.get("status")
+    if status == "UNAUTHORIZED":
+        raise RegistryAdminError(f"You are not allowed to update {key.namespace}.")
+    if status == "REJECTED_KEY":
+        raise RegistryAdminError(
+            f"DataHub normalizes {key.namespace} differently; upgrade the CLI to match it."
+        )
+    if status == "DELETED":
+        raise RegistryAdminError("DataHub refused this: the claim is soft-deleted.")
+    if status == "FAILED" or outcome.get("transition") == "REJECTED":
+        reasons = "; ".join(n["text"] for n in outcome.get("notices", []))
+        raise RegistryAdminError(
+            f"DataHub refused this: {reasons or 'no reason given'}."
+        )
+    return change
+
+
+def add_alias(
+    graph: AdminGraph, address: str, target: str, platform: Optional[str]
+) -> PlatformInstanceClaimChange:
+    """Makes ADDRESS resolve to whatever TARGET's claim resolves to."""
+    key = connection_key(address, platform)
+    target_key = connection_key(target, platform or key.platform)
+    with _needs_privilege():
+        change = graph.add_platform_instance_alias(
+            key.platform, key.namespace, target_key.urn
+        )
+    return _accepted(change, key)
+
+
+def remove_alias(
+    graph: AdminGraph, address: str, platform: Optional[str]
+) -> PlatformInstanceClaimChange:
+    key = connection_key(address, platform)
+    with _needs_privilege():
+        change = graph.remove_platform_instance_alias(key.urn)
+    return _accepted(change, key)
+
+
+def claim_server(
+    graph: AdminGraph,
+    address: str,
+    instance: Optional[str],
+    env: Optional[str],
+    platform: Optional[str],
+) -> PlatformInstanceClaimChange:
+    """Claims ADDRESS manually for INSTANCE (None: no instance)."""
+    key = connection_key(address, platform)
+    claim = ConnectionClaim(
+        key=key, instance=instance, env=env.upper() if env else None
+    )
+    with _needs_privilege():
+        change = graph.claim_platform_instance_manually(claim)
+    try:
+        return _accepted(change, key)
+    except RegistryAdminError as e:
+        in_the_way = change["claim"] if change else None
+        if in_the_way is None or in_the_way["origin"] != "MANUAL":
+            raise
+        command = "alias remove" if in_the_way.get("aliasOf") else "unclaim"
+        raise RegistryAdminError(
+            f"{e} Run `datahub platform-instance {command}` first."
+        ) from e
+
+
+def unclaim_server(
+    graph: AdminGraph, address: str, platform: Optional[str]
+) -> PlatformInstanceClaimChange:
+    """Removes the manual claim at ADDRESS: GMS hands it to the recipes on the server, or
+    withdraws it when they agree on no instance."""
+    key = connection_key(address, platform)
+    with _needs_privilege():
+        change = graph.unclaim_platform_instance(key.urn)
+    return _accepted(change, key)

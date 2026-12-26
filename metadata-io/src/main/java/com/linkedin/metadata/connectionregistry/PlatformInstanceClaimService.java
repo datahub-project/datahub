@@ -57,6 +57,7 @@ public class PlatformInstanceClaimService {
 
   @Nonnull private final OperationContext systemContext;
   @Nonnull private final EntityService<?> entityService;
+  @Nonnull private final ConnectionClaimStore store;
   @Nonnull private final PlatformInstanceRegistryCache cache;
 
   /**
@@ -310,12 +311,23 @@ public class PlatformInstanceClaimService {
       @Nonnull OperationContext caller,
       @Nonnull ClaimAuthorizer authorizer,
       @Nonnull Urn connection) {
+    return changeStored(caller, authorizer, connection, "unclaim", ClaimPlanner::planUnclaim);
+  }
+
+  /** An operator's change to a claim that already exists, named by its connection. */
+  @Nonnull
+  private ClaimChange changeStored(
+      @Nonnull OperationContext caller,
+      @Nonnull ClaimAuthorizer authorizer,
+      @Nonnull Urn connection,
+      @Nonnull String action,
+      @Nonnull Function<DataPlatformConnectionInfo, ClaimPlan> decide) {
     return guarded(
         caller,
         authorizer,
         connection,
         connection.getId(),
-        "unclaim",
+        action,
         () -> {
           if (!authorizer.mayManage(caller) || !authorizer.mayUpdate(caller, connection, true)) {
             throw new NotAllowed(null);
@@ -323,17 +335,20 @@ public class PlatformInstanceClaimService {
           return change(
               connection.getId(),
               connection,
-              write(
-                  caller, new Prefetched(), connection, existing -> {}, ClaimPlanner::planUnclaim));
+              write(caller, new Prefetched(), connection, existing -> {}, decide));
         });
   }
 
   @Nonnull
-  private static ClaimChange change(
+  private ClaimChange change(
       @Nonnull String namespace, @Nonnull Urn urn, @Nonnull Written written) {
-    return new ClaimChange(
-        ClaimOutcome.of(namespace, written.plan(), written.written()),
-        written.claim() == null ? null : ConnectionClaim.of(urn, written.claim()));
+    DataPlatformConnectionInfo info = written.claim();
+    ConnectionClaim claim = null;
+    if (info != null) {
+      // An alias says nothing by itself: it is shown with what its target resolves to.
+      claim = info.hasAliasOf() ? store.load(urn) : ConnectionClaim.of(urn, info);
+    }
+    return new ClaimChange(ClaimOutcome.of(namespace, written.plan(), written.written()), claim);
   }
 
   @Nonnull
@@ -447,9 +462,74 @@ public class PlatformInstanceClaimService {
       return ClaimChange.refused(namespace, ClaimStatus.FAILED, NOT_WRITTEN);
     }
     boolean revealsNothing = change.claim() == null && change.outcome().notices().isEmpty();
-    return revealsNothing || authorizer.mayRead(caller, urn)
+    if (!revealsNothing && !authorizer.mayRead(caller, urn)) {
+      return new ClaimChange(change.outcome().withoutDetail(), null);
+    }
+    ConnectionClaim claim = change.claim();
+    return claim == null
+            || claim.requiredReads().stream().allMatch(read -> authorizer.mayRead(caller, read))
         ? change
-        : new ClaimChange(change.outcome().withoutDetail(), null);
+        : new ClaimChange(change.outcome(), null);
+  }
+
+  /**
+   * Makes {@code namespace} an alias of the claim {@code target}, as {@link ClaimPlanner#planAlias}
+   * decides. The target is read once to check it; a target changed or removed afterwards leaves the
+   * alias resolving to nothing until it is claimed again, as the registry cache already handles.
+   */
+  @Nonnull
+  public ClaimChange addAlias(
+      @Nonnull OperationContext caller,
+      @Nonnull ClaimAuthorizer authorizer,
+      @Nonnull Urn platform,
+      @Nonnull String namespace,
+      @Nonnull Urn target) {
+    ClaimIntent address = new ClaimIntent(platform, namespace, null, null, List.of());
+    if (!isKeyed(address)) {
+      return ClaimChange.refused(namespace, ClaimStatus.REJECTED_KEY, null);
+    }
+    Urn urn = address.connectionUrn();
+    return guarded(
+        caller,
+        authorizer,
+        urn,
+        namespace,
+        "add an alias",
+        () -> {
+          Prefetched reads = new Prefetched();
+          if (!authorizer.mayManage(caller)
+              || !authorizer.mayUpdate(caller, urn, reads.peek(urn) != null)) {
+            throw new NotAllowed(null);
+          }
+          // A target the caller may not see is treated as unclaimed, so the answer tells them
+          // nothing about it: neither that it exists nor its address.
+          boolean targetVisible = authorizer.mayRead(caller, target);
+          if (reads.isRemoved(urn) || (targetVisible && reads.isRemoved(target))) {
+            return ClaimChange.refused(namespace, ClaimStatus.DELETED, null);
+          }
+          DataPlatformConnectionInfo targetInfo = targetVisible ? reads.peek(target) : null;
+          return change(
+              namespace,
+              urn,
+              write(
+                  caller,
+                  reads,
+                  urn,
+                  existing -> require(authorizer.mayUpdate(caller, urn, existing != null)),
+                  existing ->
+                      ClaimPlanner.planAlias(
+                          platform, namespace, urn, target, targetInfo, existing)));
+        });
+  }
+
+  /** Removes an alias, as {@link ClaimPlanner#planRemoveAlias} decides. */
+  @Nonnull
+  public ClaimChange removeAlias(
+      @Nonnull OperationContext caller,
+      @Nonnull ClaimAuthorizer authorizer,
+      @Nonnull Urn connection) {
+    return changeStored(
+        caller, authorizer, connection, "remove an alias", ClaimPlanner::planRemoveAlias);
   }
 
   /**

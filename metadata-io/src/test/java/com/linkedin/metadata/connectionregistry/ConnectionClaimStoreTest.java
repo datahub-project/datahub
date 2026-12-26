@@ -9,6 +9,8 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
 import com.linkedin.common.AuditStamp;
@@ -29,6 +31,7 @@ import io.datahubproject.metadata.context.OperationContext;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -307,5 +310,172 @@ public class ConnectionClaimStoreTest {
     // Consumers no longer get the expired one, so an operator must not be told it resolves.
     assertEquals(store.load(LIVE).getResolution(), ClaimResolution.WITHDRAWN);
     assertTrue(store.load(OTHER).resolves());
+  }
+
+  @Test
+  public void testOneAliasIsReadWithTheClaimItResolvesThrough() throws Exception {
+    OperationContext opContext = mock(OperationContext.class);
+    EntityService<?> entityService = mock(EntityService.class);
+    Map<Urn, DataPlatformConnectionInfo> stored =
+        Map.of(
+            LIVE,
+            info()
+                .setInstance(
+                    UrnUtils.getUrn(
+                        "urn:li:dataPlatformInstance:(urn:li:dataPlatform:snowflake,prod_a)")),
+            connection('2'),
+            info().setAliasOf(LIVE),
+            connection('3'),
+            info().setAliasOf(connection('9')));
+    when(entityService.getLatestEnvelopedAspects(
+            eq(opContext), any(), eq(Set.of(ASPECT)), eq(false)))
+        .thenAnswer(
+            invocation -> {
+              Set<Urn> urns = invocation.getArgument(1);
+              Map<Urn, List<EnvelopedAspect>> found = new HashMap<>();
+              for (Urn urn : urns) {
+                if (stored.containsKey(urn)) {
+                  found.putAll(Map.of(urn, stored(stored.get(urn))));
+                }
+              }
+              return found;
+            });
+    when(entityService.exists(eq(opContext), anyCollection(), eq(false)))
+        .thenAnswer(invocation -> invocation.getArgument(1));
+    ConnectionClaimStore store =
+        new ConnectionClaimStore(entityService, opContext, 0, Clock.systemUTC());
+    ConnectionClaim alias = store.load(connection('2'));
+    assertEquals(alias.getInstance(), "prod_a");
+    assertEquals(alias.getAliasOf(), LIVE);
+    // An operator still sees an alias whose target is gone, as one that resolves to nothing.
+    ConnectionClaim dangling = store.load(connection('3'));
+    assertEquals(dangling.getAliasOf(), connection('9'));
+    assertEquals(dangling.getResolution(), ClaimResolution.WITHDRAWN);
+  }
+
+  @Test
+  public void testAliasesFollowTheirTargetsCurrentInstance() {
+    Urn target = connection('1');
+    ConnectionClaim server = claim(target, "snowflake", "prod_b", null);
+    ConnectionClaim loadBalancer = claim(connection('2'), "snowflake", null, target);
+    ConnectionClaim readReplica = claim(connection('3'), "snowflake", null, target);
+    ConnectionClaim otherPlatform = claim(connection('4'), "postgres", null, target);
+    ConnectionClaim dangling = claim(connection('5'), "snowflake", null, connection('9'));
+    ConnectionClaim chained = claim(connection('6'), "snowflake", null, connection('2'));
+
+    List<ConnectionClaim> resolved =
+        ConnectionClaimStore.resolveAliases(
+            List.of(server, loadBalancer, readReplica, otherPlatform, dangling, chained));
+
+    List<ConnectionClaim> resolving = resolved.stream().filter(ConnectionClaim::resolves).toList();
+    assertEquals(
+        resolving.stream().map(ConnectionClaim::getUrn).toList(),
+        List.of(target, connection('2'), connection('3')));
+    for (ConnectionClaim claim : resolving) {
+      assertEquals(claim.getInstance(), "prod_b");
+      assertEquals(claim.getEnv(), "PROD");
+    }
+    // An operator can still find, and remove, an alias that names no claim it can stand for.
+    assertEquals(
+        resolved.stream()
+            .filter(c -> c.getResolution() == ClaimResolution.WITHDRAWN)
+            .map(ConnectionClaim::getUrn)
+            .toList(),
+        List.of(connection('4'), connection('5'), connection('6')));
+  }
+
+  @Test
+  public void testAnAliasOfASoftDeletedClaimResolvesToNothing() {
+    ConnectionClaim removed =
+        claim(connection('1'), "snowflake", "prod_b", null).toBuilder().removed(true).build();
+    ConnectionClaim alias = claim(connection('2'), "snowflake", null, connection('1'));
+
+    ConnectionClaim resolved = ConnectionClaimStore.resolveAliases(List.of(removed, alias)).get(1);
+
+    assertEquals(resolved.getResolution(), ClaimResolution.WITHDRAWN);
+    assertNull(resolved.getInstance());
+  }
+
+  @Test
+  public void testAnAliasResolvesInItsTargetsState() {
+    Urn active = connection('1');
+    Urn withdrawn = connection('2');
+    List<ConnectionClaim> resolved =
+        ConnectionClaimStore.resolveAliases(
+            List.of(
+                claim(active, "snowflake", null, null).toBuilder().state("ACTIVE").build(),
+                claim(withdrawn, "snowflake", null, null).toBuilder()
+                    .state("RETIRED")
+                    .resolution(ClaimResolution.WITHDRAWN)
+                    .build(),
+                claim(connection('3'), "snowflake", null, active).toBuilder()
+                    .state("RETIRED")
+                    .build(),
+                claim(connection('4'), "snowflake", null, withdrawn).toBuilder()
+                    .state("ACTIVE")
+                    .build()));
+
+    assertEquals(resolved.get(2).getState(), "ACTIVE");
+    assertEquals(resolved.get(2).getResolution(), ClaimResolution.RESOLVES);
+    assertEquals(resolved.get(3).getState(), "RETIRED");
+    assertEquals(resolved.get(3).getResolution(), ClaimResolution.WITHDRAWN);
+  }
+
+  @Test
+  public void testAnAliasOfAConflictedClaimIsConflicted() {
+    Urn disputed = connection('1');
+    List<ConnectionClaim> resolved =
+        ConnectionClaimStore.resolveAliases(
+            List.of(
+                claim(disputed, "snowflake", "prod_a", null).toBuilder()
+                    .resolution(ClaimResolution.CONFLICTED)
+                    .build(),
+                claim(connection('2'), "snowflake", null, disputed)));
+
+    assertEquals(resolved.get(1).getResolution(), ClaimResolution.CONFLICTED);
+  }
+
+  @Test
+  public void testAnAliasOfADisputedClaimSaysWhoDisagreesWithoutListingThem() {
+    Urn disputed = connection('1');
+    List<ConnectionClaim> resolved =
+        ConnectionClaimStore.resolveAliases(
+            List.of(
+                claim(disputed, "snowflake", "prod_a", null).toBuilder()
+                    .participants(
+                        List.of(
+                            participant("recipe_a", "prod_a", true),
+                            participant("recipe_b", "prod_b", false)))
+                    .resolution(ClaimResolution.RESOLVES_DISPUTED)
+                    .dispute("recipe_b uses prod_b")
+                    .build(),
+                claim(connection('2'), "snowflake", null, disputed)));
+
+    ConnectionClaim alias = resolved.get(1);
+    assertEquals(alias.getResolution(), ClaimResolution.RESOLVES_DISPUTED);
+    assertEquals(alias.getDispute(), "recipe_b uses prod_b");
+    // A recipe's own lookup must not find the alias: it would try to release it.
+    assertFalse(alias.isListing("recipe_a"));
+    assertFalse(alias.isListing("recipe_b"));
+  }
+
+  private static Urn connection(char id) {
+    return UrnUtils.getUrn("urn:li:dataPlatformConnection:" + String.valueOf(id).repeat(64));
+  }
+
+  private static ConnectionClaim.Participant participant(
+      String pipeline, String instance, boolean holds) {
+    return new ConnectionClaim.Participant(
+        pipeline, instance, "PROD", List.of(), "urn:li:corpuser:ingestion", 0L, holds);
+  }
+
+  private static ConnectionClaim claim(Urn urn, String platform, String instance, Urn aliasOf) {
+    return ConnectionClaim.builder()
+        .urn(urn)
+        .platform(platform)
+        .instance(instance)
+        .env(aliasOf == null ? "PROD" : null)
+        .aliasOf(aliasOf)
+        .build();
   }
 }
