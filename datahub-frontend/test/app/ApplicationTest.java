@@ -78,6 +78,7 @@ import play.Application;
 import play.Environment;
 import play.Mode;
 import play.inject.guice.GuiceApplicationBuilder;
+import play.libs.Json;
 import play.mvc.Http;
 import play.mvc.Result;
 import play.test.Helpers;
@@ -680,6 +681,18 @@ public class ApplicationTest extends WithBrowser {
         .overrides(new TestModule())
         .in(new Environment(Mode.TEST))
         .build();
+  }
+
+  @Test
+  public void testAppConfigReportsAnalyticsDisabled() {
+    // DATAHUB_ANALYTICS_ENABLED is false for this class
+    Result result = route(app, fakeRequest(routes.Application.appConfig()));
+
+    assertEquals(OK, result.status());
+    assertFalse(
+        Json.parse(Helpers.contentAsString(result))
+            .at("/config/tracking/isEnabled")
+            .asBoolean(true));
   }
 
   @Test

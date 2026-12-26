@@ -390,8 +390,8 @@ public class TrackingService {
         log.error("Failed to send event to Kafka: {} - Error: {}", eventName, e.getMessage(), e);
       }
     } else if (destinations.contains(TrackingDestination.KAFKA)) {
-      log.warn(
-          "Kafka producer is not available or not requested. Skipping Kafka event: {}", eventName);
+      // Expected for every event when analytics is disabled
+      log.debug("Kafka producer is not available. Skipping Kafka event: {}", eventName);
     }
     return numDestinationsSent;
   }

@@ -6,6 +6,7 @@ import static org.testng.Assert.*;
 import com.datahub.telemetry.MixpanelEventSender;
 import com.datahub.telemetry.TrackingService;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
+import com.linkedin.metadata.config.PlatformAnalyticsConfiguration;
 import com.linkedin.metadata.config.telemetry.TelemetryConfiguration;
 import com.linkedin.metadata.dao.producer.KafkaHealthChecker;
 import com.linkedin.metadata.dao.producer.KafkaUsageEventPublisher;
@@ -140,6 +141,9 @@ public class TrackingServiceFactoryTest extends AbstractTestNGSpringContextTests
       ConfigurationProvider mockProvider = mock(ConfigurationProvider.class);
       when(mockProvider.getTelemetry()).thenReturn(telemetryConfiguration());
       when(mockProvider.getKafka()).thenReturn(kafkaConfiguration());
+      PlatformAnalyticsConfiguration platformAnalytics = new PlatformAnalyticsConfiguration();
+      platformAnalytics.setEnabled(true);
+      when(mockProvider.getPlatformAnalytics()).thenReturn(platformAnalytics);
       return mockProvider;
     }
 
@@ -235,6 +239,9 @@ public class TrackingServiceFactoryTest extends AbstractTestNGSpringContextTests
       ConfigurationProvider mockProvider = mock(ConfigurationProvider.class);
       when(mockProvider.getTelemetry()).thenReturn(telemetryConfiguration());
       when(mockProvider.getKafka()).thenReturn(kafkaConfiguration());
+      PlatformAnalyticsConfiguration platformAnalytics = new PlatformAnalyticsConfiguration();
+      platformAnalytics.setEnabled(true);
+      when(mockProvider.getPlatformAnalytics()).thenReturn(platformAnalytics);
       return mockProvider;
     }
 

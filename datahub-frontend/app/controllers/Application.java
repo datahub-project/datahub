@@ -458,7 +458,7 @@ public class Application extends Controller {
 
     final ObjectNode trackingConfig = Json.newObject();
     trackingConfig.set("trackers", trackers);
-    trackingConfig.put("isEnabled", true);
+    trackingConfig.put("isEnabled", config.getBoolean("analytics.enabled"));
     return trackingConfig;
   }
 
