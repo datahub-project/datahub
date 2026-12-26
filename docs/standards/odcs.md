@@ -5,7 +5,7 @@ description: "ODCS (Open Data Contract Standard) is the Linux Foundation Bitol p
 
 # What is ODCS? The Open Data Contract Standard
 
-The Open Data Contract Standard (ODCS) is a YAML standard, maintained by the Linux Foundation AI & Data's Bitol project, for data contracts that record what a data producer promises consumers about a dataset's schema, quality, and service levels. It is licensed under Apache 2.0 and versioned through releases; the current approved release is **v3.2.0**, published on **September 8, 2026** ([release](https://github.com/bitol-io/open-data-contract-standard/releases/tag/v3.2.0)).
+The Open Data Contract Standard (ODCS) is a YAML standard for data contracts: what a data producer promises consumers about a dataset's schema, quality, and service levels. Bitol, a Linux Foundation AI & Data project, maintains it under the Apache 2.0 license. ODCS is versioned through releases; the current approved release is **v3.2.0**, published on **September 8, 2026** ([release](https://github.com/bitol-io/open-data-contract-standard/releases/tag/v3.2.0)).
 
 A contract file records the table schema, quality rules, service-level agreements (SLAs), responsible team, and servers where the data lives. It describes the promise. Tools validate the file and test whether the data meets it ([specification](https://github.com/bitol-io/open-data-contract-standard/blob/v3.2.0/docs/README.md)).
 
