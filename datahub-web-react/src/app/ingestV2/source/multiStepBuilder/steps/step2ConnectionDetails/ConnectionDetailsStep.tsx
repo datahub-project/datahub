@@ -20,7 +20,7 @@ import { NameAndOwnersSection } from '@app/ingestV2/source/multiStepBuilder/step
 import { RecipeSection } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/RecipeSection';
 import { ScheduleSection } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/sections/syncScheduleSection/ScheduleSection';
 import { IngestionSourceFormStep, MultiStepSourceBuilderState } from '@app/ingestV2/source/multiStepBuilder/types';
-import { getPlaceholderRecipe, getSourceConfigs, jsonToYaml } from '@app/ingestV2/source/utils';
+import { getPlaceholderRecipe, getSourceConfigs, jsonToYaml, mapSourceTypeAliases } from '@app/ingestV2/source/utils';
 import { useMultiStepContext } from '@app/sharedV2/forms/multiStepForm/MultiStepFormContext';
 import { SnowflakePasswordAuthDeprecationWarning } from '@app/sharedV2/ingestionSources/SnowflakePasswordAuthDeprecationWarning';
 
@@ -70,13 +70,13 @@ export function ConnectionDetailsStep() {
                 throw Error('Invalid YAML');
             }
 
-            const sourceType = JSON.parse(recipeJson).source?.type;
+            const sourceType = mapSourceTypeAliases(JSON.parse(recipeJson)?.source)?.type;
 
             if (!sourceType) {
                 throw Error(INGESTION_TYPE_EMPTY_ERROR);
             }
 
-            if (!!state.ingestionSource && sourceType !== state.ingestionSource.type) {
+            if (!!state.ingestionSource && sourceType !== mapSourceTypeAliases(state.ingestionSource)?.type) {
                 throw Error(INGESTION_TYPE_CHANGED_ERROR);
             }
 
@@ -107,12 +107,6 @@ export function ConnectionDetailsStep() {
         },
         [updateRecipe],
     );
-
-    useEffect(() => {
-        if (existingRecipeYaml) {
-            setStagedRecipeYml(existingRecipeYaml);
-        }
-    }, [existingRecipeYaml, state.name]);
 
     const displayRecipe = stagedRecipeYml || placeholderRecipe;
 
@@ -149,6 +143,10 @@ export function ConnectionDetailsStep() {
     const updateOwners = useCallback((newOwners: ActorEntity[]) => updateState({ owners: newOwners }), [updateState]);
 
     const onNextHandler = useCallback(() => {
+        // Stored sources can have a type that differs from their recipe's type (e.g. when created through the API).
+        // Don't block changes to their other fields while the recipe itself is untouched.
+        if (stagedRecipeYml === existingRecipeFromStateYaml) return;
+
         try {
             updateRecipe(stagedRecipeYml, true);
         } catch (e: unknown) {
@@ -161,7 +159,7 @@ export function ConnectionDetailsStep() {
             }
             throw e;
         }
-    }, [stagedRecipeYml, updateRecipe, t]);
+    }, [stagedRecipeYml, existingRecipeFromStateYaml, updateRecipe, t]);
 
     useEffect(() => {
         setOnNextHandler(() => onNextHandler);

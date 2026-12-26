@@ -163,9 +163,15 @@ export function MultiStepFormProvider<TState, TSubmitOptions = any>({
 
     const submit = useCallback(
         async (options?: TSubmitOptions) => {
+            try {
+                onNextHandler?.();
+            } catch (e) {
+                console.error('Submit error', e);
+                return;
+            }
             await onSubmit?.(state, options);
         },
-        [onSubmit, state],
+        [onSubmit, state, onNextHandler],
     );
 
     const cancel = useCallback(() => {
