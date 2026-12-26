@@ -121,4 +121,41 @@ public interface SystemMetadataService {
   @Nonnull
   Map<String, KeyAspectCount> countByKeyAspects(
       @Nonnull OperationContext opContext, @Nonnull List<String> keyAspectNames);
+
+  /**
+   * Returns one page of the records the request selects. Entity consistency checks use this to
+   * discover entities, so an implementation that replaces the {@code systemMetadataService} bean
+   * needs it for those checks to work.
+   *
+   * <p>The default throws {@link UnsupportedOperationException}: without it, consistency checks
+   * fail on their first scroll rather than report results. Consistency checks do not retry that
+   * exception.
+   *
+   * @throws RuntimeException when the store cannot answer. A failed read must not be returned as an
+   *     empty page, which would end the scan early.
+   */
+  @Nonnull
+  default SystemMetadataScrollResult scrollRecords(
+      @Nonnull OperationContext opContext, @Nonnull SystemMetadataScrollRequest request) {
+    throw new UnsupportedOperationException(
+        getClass().getName()
+            + " does not support scrolling system metadata records, which entity consistency"
+            + " checks require");
+  }
+
+  /**
+   * Counts the records the request selects ({@code scrollId} and {@code batchSize} are ignored).
+   * Used for progress estimates by entity consistency checks, which continue without a total when
+   * it is empty.
+   *
+   * <p>The default returns empty, so an implementation that cannot count still supports the checks,
+   * without progress estimates.
+   *
+   * @return the count, or empty when it cannot be obtained
+   */
+  @Nonnull
+  default Optional<Long> countRecords(
+      @Nonnull OperationContext opContext, @Nonnull SystemMetadataScrollRequest request) {
+    return Optional.empty();
+  }
 }

@@ -1030,6 +1030,7 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "management.tracing.enabled",
           "management.tracing.propagation.type",
           // System metadata and updates
+          "systemMetadataService.impl",
           "systemMetadataService.limit.results.apiDefault",
           "systemMetadataService.limit.results.max",
           "systemMetadataService.limit.results.strict",
@@ -1169,6 +1170,7 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "metadataChangeProposal.validation.urlValidation.extraDenyHosts",
           "metadataTests.enabled",
           "platformAnalytics.enabled",
+          "platformAnalytics.usageEvents.impl",
           "platformAnalytics.usageExport.aspectTypes",
           "platformAnalytics.usageExport.enabled",
           "platformAnalytics.usageExport.usageEventTypes",
@@ -1250,6 +1252,7 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "telemetry.enableThirdPartyLogging",
           "timeseriesAspectService.batchAggMaxUrnsPerBatch",
           "timeseriesAspectService.batchLoadEnabled",
+          "timeseriesAspectService.impl",
           "timeseriesAspectService.limit.results.apiDefault",
           "timeseriesAspectService.limit.results.max",
           "timeseriesAspectService.limit.results.strict",

@@ -11,6 +11,13 @@ import lombok.NoArgsConstructor;
 @AllArgsConstructor
 @NoArgsConstructor
 public class TimeseriesAspectServiceConfig {
+  /**
+   * Backend of the {@code timeseriesAspectService} bean ({@code timeseriesAspectService.impl}).
+   * Only {@code elasticsearch} is built in; an alternate implementation can be registered under
+   * another value.
+   */
+  private String impl;
+
   @Builder.Default private ExecutorServiceConfig query = ExecutorServiceConfig.builder().build();
   private LimitConfig limit;
 

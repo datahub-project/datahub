@@ -1,6 +1,7 @@
 package com.linkedin.metadata.aspect.consistency.check;
 
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
+import static io.datahubproject.test.systemmetadata.SystemMetadataServiceTestUtils.elasticSearchService;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -126,7 +127,7 @@ public class StructuredPropertyIndexMismatchCheckTest {
     ConsistencyService service =
         new ConsistencyService(
             entityService,
-            systemMetadata,
+            elasticSearchService(systemMetadata),
             null,
             new ConsistencyCheckRegistry(List.of(check(v2Only()))),
             new ConsistencyFixRegistry(List.of()));
@@ -452,7 +453,7 @@ public class StructuredPropertyIndexMismatchCheckTest {
     ConsistencyService service =
         new ConsistencyService(
             entityService,
-            systemMetadata,
+            elasticSearchService(systemMetadata),
             null,
             new ConsistencyCheckRegistry(List.of(check)),
             new ConsistencyFixRegistry(List.of()));
@@ -1082,7 +1083,7 @@ public class StructuredPropertyIndexMismatchCheckTest {
       StructuredPropertyIndexMismatchCheck check, ESSystemMetadataDAO systemMetadata) {
     return new ConsistencyService(
         entityService,
-        systemMetadata,
+        elasticSearchService(systemMetadata),
         null,
         new ConsistencyCheckRegistry(List.of(check)),
         new ConsistencyFixRegistry(List.of()));

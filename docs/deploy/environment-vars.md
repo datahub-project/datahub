@@ -169,6 +169,22 @@ See [MCP/MCL Events - Aspect Size Validation](../advanced/mcp-mcl.md#aspect-size
 | `GRAPH_SERVICE_LIMIT_RESULTS_API_DEFAULT` | `5000`          | Default API result limit                                                    | GMS               |
 | `GRAPH_SERVICE_LIMIT_RESULTS_STRICT`      | `false`         | Throw exception if strict is true, otherwise override with default and warn | GMS               |
 
+## Service Implementations
+
+Each of these services is selected by one property, like `GRAPH_SERVICE_IMPL` above. Only `elasticsearch` is built in. Any other value, including an empty one, removes the built-in beans listed, so that an alternate implementation can register beans of the same names (the service bean as `@Primary`).
+
+Set each property to the same value on every component that loads these beans: GMS, the MAE consumer, the MCE consumer and the `datahub-upgrade` system-update job.
+
+| Environment Variable             | Default         | Beans replaced                                                    |
+| -------------------------------- | --------------- | ----------------------------------------------------------------- |
+| `TIMESERIES_ASPECT_SERVICE_IMPL` | `elasticsearch` | `timeseriesAspectService`, `elasticSearchTimeseriesAspectService` |
+| `SYSTEM_METADATA_SERVICE_IMPL`   | `elasticsearch` | `systemMetadataService`                                           |
+| `DATAHUB_USAGE_EVENTS_IMPL`      | `elasticsearch` | DataHub usage event beans, listed below                           |
+
+The `elasticSearchSystemMetadataService` bean stays registered whatever the value, because Elasticsearch task status uses it directly. Entity consistency checks (the `/openapi/operations/consistency` endpoints and the system-update entity consistency job) find entities through `systemMetadataService`, so an alternate system metadata implementation must implement its `scrollRecords` and `countRecords` methods for them.
+
+The usage event beans are `dataHubUsageEventIndexer` and `elasticsearchConnector` (MAE consumer), `dataHubUsageService`, `analyticsService`, and the `recentlyViewedCandidateSource`, `recentlyEditedCandidateSource`, `mostPopularCandidateSource` and `recentlySearchedCandidateSource` recommendation sources. An alternate must register all four recommendation sources. `analyticsService` is a class: an alternate registers a subclass, which also serves the analytics charts that read the entity search index (entity counts and the platform and domain breakdowns). Without an `analyticsService` bean, the analytics charts are not served and the daily telemetry report omits usage and metadata analytics. The raw usage event endpoint (`/openapi/v2/analytics/datahub_usage_events/_search`) answers 501 with another implementation.
+
 ## Search Service Configuration
 
 | Environment Variable                                           | Default                | Description                                                                                                                                                                                                                                                                                                                                                                                                          | Components |

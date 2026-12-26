@@ -18,9 +18,13 @@ import java.util.Objects;
 import javax.annotation.Nonnull;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 
 public class DatahubUsageEventsImpl implements DatahubUsageEventsApiDelegate {
+
+  static final String ELASTICSEARCH = "elasticsearch";
 
   @Autowired private ElasticSearchService _searchService;
   @Autowired private AuthorizerChain _authorizationChain;
@@ -30,6 +34,14 @@ public class DatahubUsageEventsImpl implements DatahubUsageEventsApiDelegate {
   OperationContext systemOperationContext;
 
   @Autowired private HttpServletRequest request;
+
+  /**
+   * This endpoint forwards the request to the Elasticsearch usage event index, which another usage
+   * events implementation no longer writes. Same matching as the factories' {@code
+   * ConditionalOnProperty}: absent means elasticsearch, an empty value does not.
+   */
+  @Value("${platformAnalytics.usageEvents.impl:" + ELASTICSEARCH + "}")
+  String usageEventsImplementation = ELASTICSEARCH;
 
   public static final String DATAHUB_USAGE_INDEX = "datahub_usage_event";
 
@@ -46,6 +58,11 @@ public class DatahubUsageEventsImpl implements DatahubUsageEventsApiDelegate {
             authentication,
             true);
     checkAnalyticsAuthorized(opContext);
+
+    if (!ELASTICSEARCH.equalsIgnoreCase(usageEventsImplementation)) {
+      return ResponseEntity.status(HttpStatus.NOT_IMPLEMENTED)
+          .body("Raw usage event queries require the Elasticsearch usage events implementation");
+    }
 
     return ResponseEntity.of(
         _searchService

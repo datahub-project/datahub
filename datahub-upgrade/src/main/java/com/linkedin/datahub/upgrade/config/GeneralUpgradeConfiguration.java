@@ -7,6 +7,7 @@ import com.linkedin.gms.factory.entity.RetentionBufferSchedulingConfig;
 import com.linkedin.gms.factory.event.ExternalEventsServiceFactory;
 import com.linkedin.gms.factory.event.KafkaConsumerPoolFactory;
 import com.linkedin.gms.factory.event.KafkaExternalEventsPollHandlerConfiguration;
+import com.linkedin.gms.factory.graphql.AnalyticsServiceFactory;
 import com.linkedin.gms.factory.graphql.GraphQLEngineFactory;
 import com.linkedin.gms.factory.kafka.KafkaEventConsumerFactory;
 import com.linkedin.gms.factory.kafka.SimpleKafkaConsumerFactory;
@@ -54,6 +55,8 @@ import org.springframework.context.annotation.FilterType;
             SimpleKafkaConsumerFactory.class,
             KafkaEventConsumerFactory.class,
             GraphQLEngineFactory.class,
+            // Serves analytics charts and the daily report, neither of which runs in an upgrade.
+            AnalyticsServiceFactory.class,
             KafkaTraceReaderFactory.class,
             TraceServiceFactory.class,
             KafkaConsumerPoolFactory.class,
