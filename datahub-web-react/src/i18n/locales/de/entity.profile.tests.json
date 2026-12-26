@@ -1,5 +1,12 @@
 {
     "resultText.failing": "Fehlgeschlagen",
     "resultText.passing": "Erfolgreich",
-    "summary.noTestsRun": "Keine Tests ausgeführt"
+    "summary.failingLabel": "Fehlgeschlagene Tests",
+    "summary.noTestsRun": "Keine Tests ausgeführt",
+    "summary.passingLabel": "Erfolgreiche Tests",
+    "table.category": "Kategorie",
+    "table.description": "Beschreibung",
+    "table.status": "Status",
+    "table.test": "Test",
+    "testResults.emptyDescription": "Governance-Tests prüfen dieses Asset anhand der Standards deiner Organisation. Die Ergebnisse werden hier angezeigt, sobald Tests ausgeführt wurden."
 }
