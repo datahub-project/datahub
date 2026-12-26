@@ -2,13 +2,13 @@ version = 1
 revision = 5
 requires-python = ">=3.10"
 resolution-markers = [
-    "python_full_version == '3.13.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "(python_full_version == '3.13.*' and platform_machine != 'arm64') or (python_full_version == '3.13.*' and sys_platform != 'darwin')",
     "python_full_version == '3.13.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "python_full_version == '3.12.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "(python_full_version == '3.12.*' and platform_machine != 'arm64') or (python_full_version == '3.12.*' and sys_platform != 'darwin')",
     "python_full_version == '3.12.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "python_full_version >= '3.11.5' and python_full_version < '3.12' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "(python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine != 'arm64') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform != 'darwin')",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "python_full_version >= '3.11' and python_full_version < '3.11.5' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "(python_full_version >= '3.11' and python_full_version < '3.11.5' and platform_machine != 'arm64') or (python_full_version >= '3.11' and python_full_version < '3.11.5' and sys_platform != 'darwin')",
     "python_full_version >= '3.11' and python_full_version < '3.11.5' and platform_machine == 'arm64' and sys_platform == 'darwin'",
 ]
 supported-markers = [
@@ -2009,11 +2009,11 @@ requires-dist = [
     { name = "deltalake", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'dev'", specifier = ">=0.6.3,!=0.6.4,!=0.18.0,<1.0.0" },
     { name = "deltalake", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'docs'", specifier = ">=0.6.3,!=0.6.4,!=0.18.0,<1.0.0" },
     { name = "deltalake", marker = "platform_machine == 'arm64' and sys_platform == 'darwin' and extra == 'integration-tests'", specifier = ">=0.6.3,!=0.6.4,!=0.18.0,<1.0.0" },
-    { name = "deltalake", marker = "(platform_machine != 'arm64' or sys_platform != 'darwin') and extra == 'all'", specifier = ">=0.6.3,!=0.6.4,<1.0.0" },
-    { name = "deltalake", marker = "(platform_machine != 'arm64' or sys_platform != 'darwin') and extra == 'delta-lake'", specifier = ">=0.6.3,!=0.6.4,<1.0.0" },
-    { name = "deltalake", marker = "(platform_machine != 'arm64' or sys_platform != 'darwin') and extra == 'dev'", specifier = ">=0.6.3,!=0.6.4,<1.0.0" },
-    { name = "deltalake", marker = "(platform_machine != 'arm64' or sys_platform != 'darwin') and extra == 'docs'", specifier = ">=0.6.3,!=0.6.4,<1.0.0" },
-    { name = "deltalake", marker = "(platform_machine != 'arm64' or sys_platform != 'darwin') and extra == 'integration-tests'", specifier = ">=0.6.3,!=0.6.4,<1.0.0" },
+    { name = "deltalake", marker = "(platform_machine != 'arm64' and extra == 'all') or (sys_platform != 'darwin' and extra == 'all')", specifier = ">=0.6.3,!=0.6.4,<1.0.0" },
+    { name = "deltalake", marker = "(platform_machine != 'arm64' and extra == 'delta-lake') or (sys_platform != 'darwin' and extra == 'delta-lake')", specifier = ">=0.6.3,!=0.6.4,<1.0.0" },
+    { name = "deltalake", marker = "(platform_machine != 'arm64' and extra == 'dev') or (sys_platform != 'darwin' and extra == 'dev')", specifier = ">=0.6.3,!=0.6.4,<1.0.0" },
+    { name = "deltalake", marker = "(platform_machine != 'arm64' and extra == 'docs') or (sys_platform != 'darwin' and extra == 'docs')", specifier = ">=0.6.3,!=0.6.4,<1.0.0" },
+    { name = "deltalake", marker = "(platform_machine != 'arm64' and extra == 'integration-tests') or (sys_platform != 'darwin' and extra == 'integration-tests')", specifier = ">=0.6.3,!=0.6.4,<1.0.0" },
     { name = "deprecated", specifier = "<2.0.0" },
     { name = "deprecated", marker = "extra == 'dev'", specifier = "<2.0.0" },
     { name = "deprecated", marker = "extra == 'docs'", specifier = "<2.0.0" },
@@ -2210,9 +2210,9 @@ requires-dist = [
     { name = "humanfriendly", marker = "extra == 'docs'", specifier = "<11.0.0" },
     { name = "hypothesis", marker = "extra == 'dev'", specifier = ">=6.0.0,<7.0.0" },
     { name = "hypothesis", marker = "extra == 'docs'", specifier = ">=6.0.0,<7.0.0" },
-    { name = "ibm-db-sa", marker = "(platform_machine == 'x86_64' or sys_platform == 'darwin') and extra == 'all'", specifier = ">=0.4.4,<0.5.0" },
-    { name = "ibm-db-sa", marker = "(platform_machine == 'x86_64' or sys_platform == 'darwin') and extra == 'db2'", specifier = ">=0.4.4,<0.5.0" },
-    { name = "ibm-db-sa", marker = "(platform_machine == 'x86_64' or sys_platform == 'darwin') and extra == 'integration-tests'", specifier = ">=0.4.4,<0.5.0" },
+    { name = "ibm-db-sa", marker = "(platform_machine == 'x86_64' and extra == 'all') or (sys_platform == 'darwin' and extra == 'all')", specifier = ">=0.4.4,<0.5.0" },
+    { name = "ibm-db-sa", marker = "(platform_machine == 'x86_64' and extra == 'db2') or (sys_platform == 'darwin' and extra == 'db2')", specifier = ">=0.4.4,<0.5.0" },
+    { name = "ibm-db-sa", marker = "(platform_machine == 'x86_64' and extra == 'integration-tests') or (sys_platform == 'darwin' and extra == 'integration-tests')", specifier = ">=0.4.4,<0.5.0" },
     { name = "ijson", specifier = ">=3.2.0,<4.0.0" },
     { name = "ijson", marker = "extra == 'dev'", specifier = ">=3.2.0,<4.0.0" },
     { name = "ijson", marker = "extra == 'docs'", specifier = ">=3.2.0,<4.0.0" },
@@ -4048,7 +4048,7 @@ name = "build"
 version = "1.4.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
-    { name = "colorama", marker = "os_name == 'nt'" },
+    { name = "colorama", marker = "(os_name == 'nt' and platform_machine != 'arm64') or (os_name == 'nt' and sys_platform != 'darwin')" },
     { name = "packaging" },
     { name = "pyproject-hooks" },
 ]
@@ -5268,7 +5268,7 @@ dependencies = [
     { name = "tomlkit" },
     { name = "typing-extensions" },
     { name = "tzdata" },
-    { name = "win-precise-time", marker = "python_full_version != '3.13.*' and os_name == 'nt'" },
+    { name = "win-precise-time", marker = "(python_full_version != '3.13.*' and os_name == 'nt' and platform_machine != 'arm64') or (python_full_version != '3.13.*' and os_name == 'nt' and sys_platform != 'darwin')" },
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/48/20/c47492cd3c78287133fbba98aa41192c8613a371b8db57738d5096d05b8b/dlt-1.26.0.tar.gz", hash = "sha256:1a066fed8df7ace96a695309d9102046f9e3b9d60692e1cb93e842406aaf55ec", size = 1042686, upload-time = "2026-04-28T17:52:20.379Z" }
 wheels = [
@@ -5309,11 +5309,11 @@ wheels = [
 
 [[package]]
 name = "docutils"
-version = "0.22.4"
+version = "0.23.1"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/ae/b6/03bb70946330e88ffec97aefd3ea75ba575cb2e762061e0e62a213befee8/docutils-0.22.4.tar.gz", hash = "sha256:4db53b1fde9abecbb74d91230d32ab626d94f6badfc575d6db9194a49df29968", size = 2291750, upload-time = "2025-12-18T19:00:26.443Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/aa/ff/f2b6db8d41a56842f480de6ee43f5112f5b40981d99327d3733731b1c376/docutils-0.23.1.tar.gz", hash = "sha256:8a83ac8810e41228b6f20e96a183abd2460a1757f78e2603e3d4b31fe7d29622", size = 2304939, upload-time = "2026-12-01T15:56:28.485Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/02/10/5da547df7a391dcde17f59520a231527b8571e6f46fc8efb02ccb370ab12/docutils-0.22.4-py3-none-any.whl", hash = "sha256:d0013f540772d1420576855455d050a2180186c91c15779301ac2ccb3eeb68de", size = 633196, upload-time = "2025-12-18T19:00:18.077Z" },
+    { url = "https://files.pythonhosted.org/packages/be/fd/feddc9e9b09e73ae49bca0e684b3ac24527e8d14b19acdebb5d9ca25599d/docutils-0.23.1-py3-none-any.whl", hash = "sha256:08633ce67a7bf227823a363043f0b0e7b6d731e473276349f3a44f5cba39b0e4", size = 634982, upload-time = "2026-12-01T15:56:22.876Z" },
 ]
 
 [[package]]
@@ -8460,9 +8460,9 @@ name = "numpy"
 version = "2.4.6"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.11.5' and python_full_version < '3.12' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "(python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine != 'arm64') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform != 'darwin')",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "python_full_version >= '3.11' and python_full_version < '3.11.5' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "(python_full_version >= '3.11' and python_full_version < '3.11.5' and platform_machine != 'arm64') or (python_full_version >= '3.11' and python_full_version < '3.11.5' and sys_platform != 'darwin')",
     "python_full_version >= '3.11' and python_full_version < '3.11.5' and platform_machine == 'arm64' and sys_platform == 'darwin'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/d0/ad/fed0499ce6a338d2a03ebae59cd15093910c8875328855781952abf6c2fe/numpy-2.4.6.tar.gz", hash = "sha256:f3a3570c4a2a16746ac2c31a7c7c7b0c186b95ce902e33db6f28094ed7387dda", size = 20735807, upload-time = "2026-05-18T23:37:14.07Z" }
@@ -8545,9 +8545,9 @@ name = "numpy"
 version = "2.5.5"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version == '3.13.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "(python_full_version == '3.13.*' and platform_machine != 'arm64') or (python_full_version == '3.13.*' and sys_platform != 'darwin')",
     "python_full_version == '3.13.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "python_full_version == '3.12.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "(python_full_version == '3.12.*' and platform_machine != 'arm64') or (python_full_version == '3.12.*' and sys_platform != 'darwin')",
     "python_full_version == '3.12.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/4e/3a/8770c288c47f0b5c2a786d3c20e79f66fd245f2d42cd232d7cd5e00e83e5/numpy-2.5.5.tar.gz", hash = "sha256:5cddc243c75114ba845f01b1f87aca1572dbf7b6c2d88636ed3e1d2bccd7f1bf", size = 20873892, upload-time = "2026-11-15T21:32:28.607Z" }
@@ -11592,7 +11592,7 @@ name = "soupsieve"
 version = "2.10"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version >= '3.11' and python_full_version < '3.11.5' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "(python_full_version >= '3.11' and python_full_version < '3.11.5' and platform_machine != 'arm64') or (python_full_version >= '3.11' and python_full_version < '3.11.5' and sys_platform != 'darwin')",
     "python_full_version >= '3.11' and python_full_version < '3.11.5' and platform_machine == 'arm64' and sys_platform == 'darwin'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/71/c3/1b817965ac12dc002d7c9cd7dfffdd7d4fbf9b45763ef2ffe7b86ee94670/soupsieve-2.10.tar.gz", hash = "sha256:49e9380d7d2905463583bafe285e818c7366a9ed7b3aee221c1ac79c905d8bc0", size = 124337, upload-time = "2026-09-24T02:36:35.048Z" }
@@ -11605,11 +11605,11 @@ name = "soupsieve"
 version = "4.1"
 source = { registry = "https://pypi.org/simple" }
 resolution-markers = [
-    "python_full_version == '3.13.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "(python_full_version == '3.13.*' and platform_machine != 'arm64') or (python_full_version == '3.13.*' and sys_platform != 'darwin')",
     "python_full_version == '3.13.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "python_full_version == '3.12.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "(python_full_version == '3.12.*' and platform_machine != 'arm64') or (python_full_version == '3.12.*' and sys_platform != 'darwin')",
     "python_full_version == '3.12.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
-    "python_full_version >= '3.11.5' and python_full_version < '3.12' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "(python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine != 'arm64') or (python_full_version >= '3.11.5' and python_full_version < '3.12' and sys_platform != 'darwin')",
     "python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine == 'arm64' and sys_platform == 'darwin'",
 ]
 sdist = { url = "https://files.pythonhosted.org/packages/95/48/21a393ff731b8f928fa4f8176f9a7ceba2252ee60a5149f25b45c292aa5c/soupsieve-4.1.tar.gz", hash = "sha256:ca9abf7126667010d8f6e9b39bfc1bc3b23c8aed9bcb0f54a754dde969bb8aab", size = 161955, upload-time = "2026-11-10T01:59:50.399Z" }
