@@ -5,6 +5,8 @@
     "queriesTab.addUnauthorizedMessage": "Vous n'êtes pas autorisé à ajouter des requêtes à cette entité.",
     "queriesTab.downstreamQueriesTitle": "Requêtes en aval",
     "queriesTab.downstreamQueriesTooltip": "Requêtes qui alimentent les Assets en aval",
+    "queriesTab.emptyDescription": "Mettez en avant des requêtes qui aident à comprendre et à utiliser ce dataset.",
+    "queriesTab.emptyTitle": "Aucune requête pour le moment",
     "queriesTab.highlightedQueriesTitle": "Requêtes mises en avant",
     "queriesTab.highlightedQueriesTooltip": "Requêtes sélectionnées pertinentes pour ce dataset",
     "queriesTab.noViewPermission": "Vous n'avez pas l'autorisation d'afficher les requêtes de ce Dataset.",
