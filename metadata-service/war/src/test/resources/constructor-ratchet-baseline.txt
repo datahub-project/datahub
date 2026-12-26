@@ -18,7 +18,6 @@ com.linkedin.datahub.graphql.resolvers.knowledge.DocumentResolvers
 com.linkedin.datahub.graphql.resolvers.knowledge.RelatedDocumentsResolver
 com.linkedin.datahub.graphql.resolvers.knowledge.SearchDocumentsResolver
 com.linkedin.datahub.graphql.resolvers.load.EntityRelationshipsResultResolver
-com.linkedin.datahub.graphql.resolvers.load.TimeSeriesAspectResolver
 com.linkedin.datahub.graphql.resolvers.ownership.ListOwnershipTypesResolver
 com.linkedin.datahub.graphql.resolvers.post.ListPostsResolver
 com.linkedin.datahub.graphql.resolvers.query.ListQueriesResolver
