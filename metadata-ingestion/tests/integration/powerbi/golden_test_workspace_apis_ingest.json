@@ -121,6 +121,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/dataflows/8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
             "name": "Policies",
+            "qualifiedName": "demo-workspace.Policies Dataflow.Policies",
             "description": "Policies curated for reporting",
             "tags": []
         }
@@ -278,6 +279,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/dataflows/8b9c0d1e-2f3a-4b4c-8d5e-6f7a8b9c0d1e",
             "name": "Active Agents",
+            "qualifiedName": "demo-workspace.Policies Dataflow.Active Agents",
             "description": "Policies curated for reporting",
             "tags": []
         }
@@ -497,6 +499,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "Claims By State",
+            "qualifiedName": "Insurance_Model.Claims_By_State",
             "description": "Calculated table derived from Policies and Claims.",
             "tags": []
         }
@@ -848,6 +851,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "Claims",
+            "qualifiedName": "Insurance_Model.Claims",
             "description": "Claims filed against policies.",
             "tags": []
         }
@@ -1177,6 +1181,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "Dataflow Policies",
+            "qualifiedName": "Insurance_Model.Dataflow_Policies",
             "description": "Policies as curated by the Policies dataflow.",
             "tags": []
         }
@@ -1468,6 +1473,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "Insurance KPIs",
+            "qualifiedName": "Insurance_Model.Insurance_KPIs",
             "description": "Home for KPI measures; has no data of its own.",
             "tags": []
         }
@@ -1844,6 +1850,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "Policies",
+            "qualifiedName": "Insurance_Model.Policies",
             "description": "One row per insurance policy, loaded from the Snowflake analytics layer.",
             "tags": []
         }
@@ -2712,6 +2719,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "Claims By State",
+            "qualifiedName": "Insurance_Model.Claims_By_State",
             "description": "Calculated table derived from Policies and Claims.",
             "tags": []
         }
@@ -3039,6 +3047,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "Claims",
+            "qualifiedName": "Insurance_Model.Claims",
             "description": "Claims filed against policies.",
             "tags": []
         }
@@ -3344,6 +3353,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "Dataflow Policies",
+            "qualifiedName": "Insurance_Model.Dataflow_Policies",
             "description": "Policies as curated by the Policies dataflow.",
             "tags": []
         }
@@ -3611,6 +3621,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "Insurance KPIs",
+            "qualifiedName": "Insurance_Model.Insurance_KPIs",
             "description": "Home for KPI measures; has no data of its own.",
             "tags": []
         }
@@ -3963,6 +3974,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "Policies",
+            "qualifiedName": "Insurance_Model.Policies",
             "description": "One row per insurance policy, loaded from the Snowflake analytics layer.",
             "tags": []
         }
@@ -5517,6 +5529,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/7A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D/details",
             "name": "claims",
+            "qualifiedName": "Claims_DirectLake_Model.claims",
             "description": "DirectLake table over the lakehouse 'claims' delta table.",
             "tags": []
         }
@@ -5717,6 +5730,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/2B3C4D5E-6F7A-4B8C-9D0E-1F2A3B4C5D6E/details",
             "name": "claims_by_state",
+            "qualifiedName": "Policy_Warehouse_Model.claims_by_state",
             "description": "Import table read from the warehouse through its SQL analytics endpoint.",
             "tags": []
         }
@@ -5923,6 +5937,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/2B3C4D5E-6F7A-4B8C-9D0E-1F2A3B4C5D6E/details",
             "name": "policy_summary",
+            "qualifiedName": "Policy_Warehouse_Model.policy_summary",
             "description": "DirectLake table over the warehouse 'policy_summary' table.",
             "tags": []
         }
@@ -6331,6 +6346,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C22-4684-8180-826122881108/datasets/8B2C3D4E-5F6A-4B7C-9D8E-0F1A2B3C4D5E/details",
             "name": "Executive KPIs",
+            "qualifiedName": "Exec_Composite_Model.Executive_KPIs",
             "description": "Executive measures over the remote Policies table.",
             "tags": []
         }
@@ -6515,6 +6531,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C22-4684-8180-826122881108/datasets/8B2C3D4E-5F6A-4B7C-9D8E-0F1A2B3C4D5E/details",
             "name": "Policies",
+            "qualifiedName": "Exec_Composite_Model.Policies",
             "description": "Policies as read live from the Insurance Model.",
             "tags": []
         }
@@ -6730,6 +6747,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C22-4684-8180-826122881108/datasets/8B2C3D4E-5F6A-4B7C-9D8E-0F1A2B3C4D5E/details",
             "name": "Regions",
+            "qualifiedName": "Exec_Composite_Model.Regions",
             "description": "Remote table whose source table does not exist in the ingested model.",
             "tags": []
         }

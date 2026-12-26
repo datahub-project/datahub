@@ -238,6 +238,7 @@
         "json": {
             "customProperties": {},
             "name": "MYTABLE",
+            "qualifiedName": "TESTDB.COMMENTS.MYTABLE",
             "description": "this is a table comment",
             "tags": []
         }
@@ -382,6 +383,7 @@
                 "view_definition": "create view myview as select * from mytable"
             },
             "name": "MYVIEW",
+            "qualifiedName": "TESTDB.COMMENTS.MYVIEW",
             "description": "this is a view comment",
             "tags": []
         }

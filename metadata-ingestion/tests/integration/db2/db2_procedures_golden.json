@@ -558,6 +558,7 @@
         "json": {
             "customProperties": {},
             "name": "SOURCE_TABLE",
+            "qualifiedName": "TESTDB.PROCEDURES_TARGET.SOURCE_TABLE",
             "tags": []
         }
     },
@@ -697,6 +698,7 @@
         "json": {
             "customProperties": {},
             "name": "TARGET_TABLE",
+            "qualifiedName": "TESTDB.PROCEDURES_TARGET.TARGET_TABLE",
             "tags": []
         }
     },

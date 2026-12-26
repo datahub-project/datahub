@@ -856,6 +856,7 @@ class UnityCatalogSource(StatefulIngestionSourceBase, TestableSource):
             aspects=[
                 DatasetPropertiesClass(
                     name=notebook.path.rsplit("/", 1)[-1],
+                    qualifiedName=notebook.path,
                     customProperties=properties,
                     externalUrl=urljoin(
                         self.config.workspace_url, f"#notebook/{notebook.id}"

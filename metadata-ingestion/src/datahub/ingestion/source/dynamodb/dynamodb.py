@@ -368,6 +368,7 @@ class DynamoDBSource(StatefulIngestionSourceBase):
         )
         dataset_properties = DatasetPropertiesClass(
             name=table_name,
+            qualifiedName=dataset_name,
             tags=[],
             customProperties={
                 "table.arn": table_info["TableArn"],

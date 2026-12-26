@@ -455,6 +455,7 @@ def test_create_neo4j_dataset(source):
 
     assert dataset is not None
     assert dataset.urn.name == "test_node"
+    assert dataset.display_name == "test_node"
     assert dataset.platform.platform_name == "neo4j"
     assert dataset.description == "Test node description"
     assert dataset.subtype == "Neo4j Node"

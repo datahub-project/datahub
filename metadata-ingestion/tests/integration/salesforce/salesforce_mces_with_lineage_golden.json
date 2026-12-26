@@ -16,6 +16,7 @@
                 "External Sharing Model": "Private"
             },
             "name": "Account",
+            "qualifiedName": "Account",
             "tags": []
         }
     },
@@ -1643,6 +1644,7 @@
                 "Manageable State": "unmanaged"
             },
             "name": "Property",
+            "qualifiedName": "Property__c",
             "description": "A tangible asset such as an apartment, a house, etc",
             "tags": []
         }

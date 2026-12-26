@@ -128,6 +128,7 @@
         "json": {
             "customProperties": {},
             "name": "customers",
+            "qualifiedName": "datahub_test.customers",
             "description": "Customers of the business",
             "tags": []
         }
@@ -289,6 +290,7 @@
         "json": {
             "customProperties": {},
             "name": "events",
+            "qualifiedName": "datahub_test.events",
             "tags": []
         }
     },
@@ -436,6 +438,7 @@
         "json": {
             "customProperties": {},
             "name": "orders",
+            "qualifiedName": "datahub_test.orders",
             "description": "Orders placed by customers",
             "tags": []
         }
@@ -611,6 +614,7 @@
                 "view_definition": "CREATE ALGORITHM=UNDEFINED DEFINER=`root`@`%` SQL SECURITY DEFINER VIEW `customer_orders` (`customer_id`, `company`, `amount`) AS SELECT `c`.`id` AS `customer_id`,`c`.`company` AS `company`,`o`.`amount` AS `amount` FROM `datahub_test`.`customers` AS `c` JOIN `datahub_test`.`orders` AS `o` ON `c`.`id`=`o`.`customer_id`"
             },
             "name": "customer_orders",
+            "qualifiedName": "datahub_test.customer_orders",
             "tags": []
         }
     },

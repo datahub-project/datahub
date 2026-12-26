@@ -374,6 +374,7 @@
                 "looker.model": "model_1"
             },
             "name": "book",
+            "qualifiedName": "lkml_refinement_sample1.model_1.view.book",
             "tags": []
         }
     },
@@ -693,6 +694,7 @@
                 "looker.model": "model_1"
             },
             "name": "extend_book",
+            "qualifiedName": "lkml_refinement_sample1.model_1.view.extend_book",
             "tags": []
         }
     },
@@ -937,6 +939,7 @@
                 "looker.model": "model_1"
             },
             "name": "order",
+            "qualifiedName": "lkml_refinement_sample1.model_1.view.order",
             "tags": []
         }
     },
@@ -1258,6 +1261,7 @@
                 "looker.model": "model_2"
             },
             "name": "book",
+            "qualifiedName": "lkml_refinement_sample1.model_2.view.book",
             "tags": []
         }
     },
@@ -1525,6 +1529,7 @@
                 "looker.model": "model_2"
             },
             "name": "issue_history",
+            "qualifiedName": "lkml_refinement_sample1.model_2.view.issue_history",
             "tags": []
         }
     },

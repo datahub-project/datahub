@@ -30,6 +30,8 @@ from datahub.ingestion.source.elastic_search import (
     collapse_urn,
 )
 from datahub.metadata.com.linkedin.pegasus2avro.schema import SchemaField
+from datahub.metadata.schema_classes import DatasetPropertiesClass
+from datahub.metadata.urns import DatasetUrn
 
 logger = logging.getLogger(__name__)
 
@@ -2620,6 +2622,44 @@ def test_index_apis_use_keyword_only_opensearch_3_api(mock_opensearch: Any) -> N
     list(source.get_workunits_internal())
     assert client.indices.get_alias.call_args.args == ()
     assert client.indices.get_alias.call_args.kwargs == {}
+
+
+@patch("datahub.ingestion.source.elastic_search.OpenSearch")
+def test_every_dataset_properties_aspect_has_the_collapsed_name(
+    mock_opensearch: Any,
+) -> None:
+    mappings = {"properties": {"id": {"type": "keyword"}}}
+    indices = {
+        "orders-000001": {"mappings": mappings},
+        ".ds-events-000001": {"mappings": mappings, "data_stream": "events-01"},
+        ".ds-events-000002": {"mappings": mappings, "data_stream": "events-01"},
+    }
+    client = mock_opensearch.return_value
+    client.indices = create_autospec(IndicesClient, instance=True)
+    client.indices.get_alias.return_value = {name: {} for name in indices}
+    client.indices.get.side_effect = lambda index: {index: indices[index]}
+    source = ElasticsearchSource.create(
+        {
+            "host": "localhost:9200",
+            "platform_instance": "prod",
+            "index_pattern": {"allow": [".*"], "deny": []},
+            "collapse_urns": {"urns_suffix_regex": ["-\\d+$"]},
+        },
+        PipelineContext(run_id="test"),
+    )
+
+    names = [
+        (DatasetUrn.from_string(wu.get_urn()).name, props.name)
+        for wu in source.get_workunits_internal()
+        if (props := wu.get_aspect_of_type(DatasetPropertiesClass))
+    ]
+
+    # The data stream is written twice: once from its index, once for its count.
+    assert names == [
+        ("prod.orders", "orders"),
+        ("prod.events", "events"),
+        ("prod.events", "events"),
+    ]
 
 
 _AWS_KEYS_CONFIG: Dict[str, Any] = {

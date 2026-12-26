@@ -3891,6 +3891,25 @@
     "entityType": "dataset",
     "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,test_db.test_schema.sales_model.orders,PROD)",
     "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {},
+            "name": "SALES_MODEL.Orders",
+            "qualifiedName": "TEST_DB.TEST_SCHEMA.SALES_MODEL.Orders",
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1798138796966,
+        "runId": "snowflake-2026_12_24-18_59_54-4pqrox",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,test_db.test_schema.sales_model.orders,PROD)",
+    "changeType": "UPSERT",
     "aspectName": "dataPlatformInstance",
     "aspect": {
         "json": {
@@ -4098,6 +4117,25 @@
     "systemMetadata": {
         "lastObserved": 1796376162874,
         "runId": "snowflake-2026_12_04-09_22_41-16epol",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,test_db.test_schema.sales_model.customers,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "datasetProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {},
+            "name": "SALES_MODEL.CUSTOMERS",
+            "qualifiedName": "TEST_DB.TEST_SCHEMA.SALES_MODEL.CUSTOMERS",
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1798138796968,
+        "runId": "snowflake-2026_12_24-18_59_54-4pqrox",
         "lastRunId": "no-run-id-provided"
     }
 },

@@ -626,6 +626,7 @@ class S3Source(StatefulIngestionSourceBase):
         dataset_properties = DatasetPropertiesClass(
             description="",
             name=table_data.display_name,
+            qualifiedName=browse_path,
             customProperties=customProperties,
             created=(
                 TimeStamp(time=int(min_partition.creation_time.timestamp() * 1000))

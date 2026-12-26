@@ -12,6 +12,7 @@
                 "size_in_bytes": "619"
             },
             "name": "chord_progressions_avro.avro",
+            "qualifiedName": "tests/integration/s3/test_data/local_system/folder_a/folder_aa/folder_aaa/chord_progressions_avro.avro",
             "description": "",
             "tags": []
         }

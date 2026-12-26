@@ -56,6 +56,7 @@
                 "catalog_version": "1.8.0"
             },
             "name": "orders",
+            "qualifiedName": "analytics_db.sales.orders",
             "description": "Orders model of project_a.",
             "tags": []
         }
@@ -338,6 +339,7 @@
                 "catalog_version": "1.8.0"
             },
             "name": "orders_summary",
+            "qualifiedName": "analytics_db.sales.orders_summary",
             "description": "Orders summary model of project_a.",
             "tags": []
         }
@@ -549,6 +551,7 @@
                 "catalog_version": "1.8.0"
             },
             "name": "dim_date",
+            "qualifiedName": "analytics_db.sales.dim_date",
             "description": "Date dimension from a package both projects install.",
             "tags": []
         }
@@ -696,6 +699,7 @@
                 "catalog_version": "1.8.0"
             },
             "name": "orders",
+            "qualifiedName": "semantic_model.project_a.orders",
             "description": "Semantic model for orders",
             "tags": []
         }
@@ -876,6 +880,7 @@
                 "catalog_version": "1.8.0"
             },
             "name": "customers_raw",
+            "qualifiedName": "analytics_db.raw.customers_raw",
             "description": "Raw customers as loaded",
             "tags": []
         }
@@ -1730,6 +1735,7 @@
                 "catalog_version": "1.7.3"
             },
             "name": "customer_stats",
+            "qualifiedName": "analytics_db.crm.customer_stats",
             "description": "Customer stats model of project_b.",
             "tags": []
         }
@@ -1930,6 +1936,7 @@
                 "catalog_version": "1.7.3"
             },
             "name": "customers",
+            "qualifiedName": "analytics_db.crm.customers",
             "description": "Customers model of project_b.",
             "tags": []
         }
@@ -2092,6 +2099,7 @@
                 "catalog_version": "1.7.3"
             },
             "name": "order_rollup",
+            "qualifiedName": "analytics_db.crm.order_rollup",
             "description": "Rollup of project_a orders.",
             "tags": []
         }
@@ -2266,6 +2274,7 @@
                 "catalog_version": "1.7.3"
             },
             "name": "dim_date",
+            "qualifiedName": "analytics_db.customers.dim_date",
             "description": "Date dimension from a package both projects install.",
             "tags": []
         }
@@ -2413,6 +2422,7 @@
                 "catalog_version": "1.7.3"
             },
             "name": "customers",
+            "qualifiedName": "semantic_model.project_b.customers",
             "description": "Semantic model for customers",
             "tags": []
         }
@@ -2593,6 +2603,7 @@
                 "catalog_version": "1.7.3"
             },
             "name": "orders",
+            "qualifiedName": "analytics_db.sales.orders",
             "description": "project_a's orders, consumed as a source",
             "tags": []
         }
@@ -2759,6 +2770,7 @@
                 "catalog_version": "1.7.3"
             },
             "name": "customers_raw",
+            "qualifiedName": "analytics_db.raw.customers_raw",
             "description": "Raw customers as loaded",
             "tags": []
         }

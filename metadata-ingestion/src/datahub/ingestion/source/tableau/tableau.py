@@ -2740,6 +2740,7 @@ class TableauSiteSource:
 
             dataset_properties = DatasetPropertiesClass(
                 name=datasource_name,
+                qualifiedName=f"{project}/{browse_path_name}",
                 description=csql.get(c.DESCRIPTION),
             )
 
@@ -3555,6 +3556,7 @@ class TableauSiteSource:
         # Dataset properties
         dataset_props = DatasetPropertiesClass(
             name=datasource.get(c.NAME),
+            qualifiedName="/".join(filter(None, [browse_path, datasource.get(c.NAME)])),
             description=datasource.get(c.DESCRIPTION),
             customProperties=self.get_custom_props_from_dict(
                 datasource,

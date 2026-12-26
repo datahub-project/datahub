@@ -1478,6 +1478,7 @@
             },
             "externalUrl": "https://looker.company.com/explore/data/my_view",
             "name": "My Explore View",
+            "qualifiedName": "data.explore.my_view",
             "description": "lorem ipsum",
             "tags": []
         }
@@ -1605,6 +1606,7 @@
             },
             "externalUrl": "https://looker.company.com/explore/order_model/order_explore",
             "name": "My Explore View",
+            "qualifiedName": "order_model.explore.order_explore",
             "description": "lorem ipsum",
             "tags": []
         }
@@ -1803,6 +1805,7 @@
             },
             "externalUrl": "https://looker.company.com/explore/sales_model/sales_explore",
             "name": "My Explore View",
+            "qualifiedName": "sales_model.explore.sales_explore",
             "description": "lorem ipsum",
             "tags": []
         }

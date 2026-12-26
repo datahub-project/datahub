@@ -59,6 +59,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "customer_details",
+            "qualifiedName": "pagila.dbt_postgres.customer_details",
             "description": "",
             "tags": [
                 "dbt:test_tag"

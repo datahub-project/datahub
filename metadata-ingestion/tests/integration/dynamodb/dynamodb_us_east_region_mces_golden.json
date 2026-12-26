@@ -71,6 +71,7 @@
                 "Partition Key": "partitionKey"
             },
             "name": "Orders",
+            "qualifiedName": "us-east-1.Orders",
             "tags": []
         }
     },
@@ -181,6 +182,7 @@
                 "Partition Key": "partitionKey"
             },
             "name": "Products",
+            "qualifiedName": "us-east-1.Products",
             "tags": []
         }
     },

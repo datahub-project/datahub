@@ -119,6 +119,8 @@
             "customProperties": {
                 "s3_uri": "s3://enriched-topical-chat"
             },
+            "name": "enriched-topical-chat",
+            "qualifiedName": "enriched-topical-chat",
             "tags": []
         }
     },
@@ -205,6 +207,8 @@
             "customProperties": {
                 "s3_uri": "s3://enriched-topical-chat"
             },
+            "name": "enriched-topical-chat",
+            "qualifiedName": "enriched-topical-chat",
             "tags": []
         }
     },
@@ -406,6 +410,8 @@
             "customProperties": {
                 "uri": "sftp://sftp_public_host/temperature"
             },
+            "name": "temperature",
+            "qualifiedName": "sftp_public_host/temperature",
             "tags": []
         }
     },
@@ -465,6 +471,8 @@
             "customProperties": {
                 "uri": "sftp://sftp_public_host"
             },
+            "name": "sftp_public_host",
+            "qualifiedName": "sftp_public_host",
             "tags": []
         }
     },
@@ -598,6 +606,8 @@
             "customProperties": {
                 "uri": "sftp://sftp_public_host/temperature"
             },
+            "name": "temperature",
+            "qualifiedName": "sftp_public_host/temperature",
             "tags": []
         }
     },
@@ -657,6 +667,8 @@
             "customProperties": {
                 "uri": "sftp://sftp_public_host"
             },
+            "name": "sftp_public_host",
+            "qualifiedName": "sftp_public_host",
             "tags": []
         }
     },
@@ -811,6 +823,8 @@
         "json": {
             "customProperties": {},
             "externalUrl": "http://localhost:9080/nifi/?processGroupId=1c61a8d9-3462-387f-8145-09e6e7785e5c&componentIds=8ef96dcf-017d-1000-ffff-ffff8f7528f0",
+            "name": "s3_data",
+            "qualifiedName": "default.s3_data",
             "tags": []
         }
     },
@@ -869,6 +883,8 @@
         "json": {
             "customProperties": {},
             "externalUrl": "http://localhost:9080/nifi/?processGroupId=8eb4f034-017d-1000-ffff-ffffccebd06c&componentIds=8eb66675-017d-1000-ffff-ffffa56e2758",
+            "name": "sftp_files_out",
+            "qualifiedName": "default.sftp_files_out",
             "tags": []
         }
     },

@@ -269,6 +269,11 @@
                 "op": "add",
                 "path": "/customProperties/create_date",
                 "value": "2026-03-27"
+            },
+            {
+                "op": "add",
+                "path": "/qualifiedName",
+                "value": "db1.map_test"
             }
         ]
     },
@@ -471,6 +476,11 @@
                 "op": "add",
                 "path": "/customProperties/create_date",
                 "value": "2026-03-27"
+            },
+            {
+                "op": "add",
+                "path": "/qualifiedName",
+                "value": "db1.union_test"
             }
         ]
     },
@@ -729,6 +739,11 @@
                 "op": "add",
                 "path": "/customProperties/create_date",
                 "value": "2026-03-27"
+            },
+            {
+                "op": "add",
+                "path": "/qualifiedName",
+                "value": "db1.nested_struct_test"
             }
         ]
     },
@@ -930,6 +945,11 @@
                 "op": "add",
                 "path": "/name",
                 "value": "array_struct_test"
+            },
+            {
+                "op": "add",
+                "path": "/qualifiedName",
+                "value": "db1.array_struct_test"
             },
             {
                 "op": "add",
@@ -1222,6 +1242,11 @@
                 "op": "add",
                 "path": "/customProperties/create_date",
                 "value": "2026-03-27"
+            },
+            {
+                "op": "add",
+                "path": "/qualifiedName",
+                "value": "db1.struct_test"
             }
         ]
     },
@@ -1448,6 +1473,11 @@
                 "op": "add",
                 "path": "/customProperties/create_date",
                 "value": "2026-03-27"
+            },
+            {
+                "op": "add",
+                "path": "/qualifiedName",
+                "value": "db1._test_table_underscore"
             }
         ]
     },
@@ -1626,6 +1656,11 @@
                 "op": "add",
                 "path": "/customProperties/partitioned_columns",
                 "value": "baz"
+            },
+            {
+                "op": "add",
+                "path": "/qualifiedName",
+                "value": "db1.pokes"
             }
         ]
     },
@@ -1898,6 +1933,7 @@
                 "is_view": "True"
             },
             "name": "array_struct_test_presto_view",
+            "qualifiedName": "db1.array_struct_test_presto_view",
             "tags": []
         }
     },

@@ -59,6 +59,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "customer_details",
+            "qualifiedName": "pagila.dbt_postgres.customer_details",
             "description": "",
             "tags": [
                 "dbt:test_tag"
@@ -452,6 +453,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "an-aliased-view-for-monthly-billing",
+            "qualifiedName": "pagila.dbt_postgres.an-aliased-view-for-monthly-billing",
             "description": "",
             "tags": []
         }
@@ -703,6 +705,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "an-aliased-view-for-payments",
+            "qualifiedName": "pagila.dbt_postgres.an-aliased-view-for-payments",
             "description": "",
             "tags": []
         }
@@ -1081,6 +1084,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "payments_by_customer_by_month",
+            "qualifiedName": "pagila.dbt_postgres.payments_by_customer_by_month",
             "description": "",
             "tags": []
         }

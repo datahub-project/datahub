@@ -2144,6 +2144,16 @@ class SupersetSource(StatefulIngestionSourceBase):
 
         dataset_info = DatasetPropertiesClass(
             name=dataset.table_name,
+            qualifiedName=".".join(
+                filter(
+                    None,
+                    [
+                        upstream_warehouse_db_name,
+                        dataset_response.get("result", {}).get("schema"),
+                        dataset.table_name,
+                    ],
+                )
+            ),
             description=dataset.description or "",
             externalUrl=dataset_url,
             lastModified=TimeStamp(time=modified_ts),

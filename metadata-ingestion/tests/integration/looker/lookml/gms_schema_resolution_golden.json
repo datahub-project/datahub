@@ -324,6 +324,7 @@
                 "looker.model": "data"
             },
             "name": "top_10_employee_income_source",
+            "qualifiedName": "lkml_samples.view.top_10_employee_income_source",
             "tags": []
         }
     },

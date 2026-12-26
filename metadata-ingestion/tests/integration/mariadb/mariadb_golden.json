@@ -128,6 +128,7 @@
         "json": {
             "customProperties": {},
             "name": "customer_order_summary",
+            "qualifiedName": "test_db.customer_order_summary",
             "tags": []
         }
     },
@@ -335,6 +336,7 @@
         "json": {
             "customProperties": {},
             "name": "processed_customers",
+            "qualifiedName": "test_db.processed_customers",
             "tags": []
         }
     },
@@ -530,6 +532,7 @@
         "json": {
             "customProperties": {},
             "name": "raw_customer_data",
+            "qualifiedName": "test_db.raw_customer_data",
             "tags": []
         }
     },
@@ -701,6 +704,7 @@
         "json": {
             "customProperties": {},
             "name": "raw_order_data",
+            "qualifiedName": "test_db.raw_order_data",
             "tags": []
         }
     },

@@ -12,6 +12,7 @@
                 "size_in_bytes": "188600"
             },
             "name": "folder_aaa.pokemon_abilities_json",
+            "qualifiedName": "tests/integration/s3/test_data/local_system/folder_a/folder_aa/folder_aaa/pokemon_abilities_json",
             "description": "",
             "tags": []
         }

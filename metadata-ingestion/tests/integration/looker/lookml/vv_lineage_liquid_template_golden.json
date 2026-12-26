@@ -276,6 +276,7 @@
                 "looker.model": "data"
             },
             "name": "activity_logs",
+            "qualifiedName": "lkml_samples.view.activity_logs",
             "tags": []
         }
     },
@@ -567,6 +568,7 @@
                 "looker.model": "data"
             },
             "name": "employee_income_source",
+            "qualifiedName": "lkml_samples.view.employee_income_source",
             "tags": []
         }
     },
@@ -833,6 +835,7 @@
                 "looker.model": "data"
             },
             "name": "employee_total_income",
+            "qualifiedName": "lkml_samples.view.employee_total_income",
             "tags": []
         }
     },
@@ -1099,6 +1102,7 @@
                 "looker.model": "data"
             },
             "name": "top_10_employee_income_source",
+            "qualifiedName": "lkml_samples.view.top_10_employee_income_source",
             "tags": []
         }
     },
@@ -1365,6 +1369,7 @@
                 "looker.model": "data"
             },
             "name": "employee_tax_report",
+            "qualifiedName": "lkml_samples.view.employee_tax_report",
             "tags": []
         }
     },
@@ -1656,6 +1661,7 @@
                 "looker.model": "data"
             },
             "name": "employee_salary_rating",
+            "qualifiedName": "lkml_samples.view.employee_salary_rating",
             "tags": []
         }
     },
@@ -1874,6 +1880,7 @@
                 "looker.model": "data"
             },
             "name": "environment_activity_logs",
+            "qualifiedName": "lkml_samples.view.environment_activity_logs",
             "tags": []
         }
     },
@@ -2165,6 +2172,7 @@
                 "looker.model": "data"
             },
             "name": "employee_income_source_as_per_env",
+            "qualifiedName": "lkml_samples.view.employee_income_source_as_per_env",
             "tags": []
         }
     },
@@ -2415,6 +2423,7 @@
                 "looker.model": "data"
             },
             "name": "rent_as_employee_income_source",
+            "qualifiedName": "lkml_samples.view.rent_as_employee_income_source",
             "tags": []
         }
     },
@@ -2699,6 +2708,7 @@
                 "looker.model": "data"
             },
             "name": "parent_view",
+            "qualifiedName": "lkml_samples.view.parent_view",
             "tags": []
         }
     },
@@ -2992,6 +3002,7 @@
                 "looker.model": "data"
             },
             "name": "child_view",
+            "qualifiedName": "lkml_samples.view.child_view",
             "tags": []
         }
     },

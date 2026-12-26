@@ -419,6 +419,7 @@
             },
             "externalUrl": "https://github.com/datahub/looker-demo/blob/master/foo.view.lkml",
             "name": "my_view",
+            "qualifiedName": "lkml_samples.view.my_view",
             "tags": []
         }
     },
@@ -748,6 +749,7 @@
             },
             "externalUrl": "https://github.com/datahub/looker-demo/blob/master/bar.view.lkml",
             "name": "my_derived_view",
+            "qualifiedName": "lkml_samples.view.my_derived_view",
             "tags": []
         }
     },
@@ -903,6 +905,7 @@
             },
             "externalUrl": "https://github.com/datahub/looker-demo/blob/master/included_view_file.view.lkml",
             "name": "include_able_view",
+            "qualifiedName": "lkml_samples.view.include_able_view",
             "tags": []
         }
     },
@@ -1058,6 +1061,7 @@
             },
             "externalUrl": "https://github.com/datahub/looker-demo/blob/master/view_declarations.view.lkml",
             "name": "looker_events",
+            "qualifiedName": "lkml_samples.view.looker_events",
             "tags": []
         }
     },
@@ -1282,6 +1286,7 @@
             },
             "externalUrl": "https://github.com/datahub/looker-demo/blob/master/view_declarations.view.lkml",
             "name": "extending_looker_events",
+            "qualifiedName": "lkml_samples.view.extending_looker_events",
             "tags": []
         }
     },
@@ -1437,6 +1442,7 @@
             },
             "externalUrl": "https://github.com/datahub/looker-demo/blob/master/view_declarations.view.lkml",
             "name": "autodetect_sql_name_based_on_view_name",
+            "qualifiedName": "lkml_samples.view.autodetect_sql_name_based_on_view_name",
             "tags": []
         }
     },
@@ -1592,6 +1598,7 @@
             },
             "externalUrl": "https://github.com/datahub/looker-demo/blob/master/view_declarations.view.lkml",
             "name": "test_include_external_view",
+            "qualifiedName": "lkml_samples.view.test_include_external_view",
             "tags": []
         }
     },
@@ -1859,6 +1866,7 @@
             },
             "externalUrl": "https://github.com/datahub/looker-demo/blob/master/nested/fragment_derived.view.lkml",
             "name": "fragment_derived_view",
+            "qualifiedName": "lkml_samples.view.fragment_derived_view",
             "tags": []
         }
     },
@@ -2088,6 +2096,7 @@
             },
             "externalUrl": "https://github.com/datahub/looker-demo/blob/master/liquid.view.lkml",
             "name": "customer_facts",
+            "qualifiedName": "lkml_samples.view.customer_facts",
             "tags": []
         }
     },
@@ -2360,6 +2369,7 @@
             },
             "externalUrl": "https://github.com/datahub/looker-demo/blob/master/ability.view.lkml",
             "name": "ability",
+            "qualifiedName": "lkml_samples.view.ability",
             "tags": []
         }
     },
@@ -2602,6 +2612,7 @@
             },
             "externalUrl": "https://github.com/datahub/looker-demo/blob/master/owners.view.lkml",
             "name": "owners",
+            "qualifiedName": "lkml_samples.view.owners",
             "tags": []
         }
     },
@@ -2922,6 +2933,7 @@
             },
             "externalUrl": "https://github.com/datahub/looker-demo/blob/master/native_derived_table.view.lkml",
             "name": "view_derived_explore",
+            "qualifiedName": "lkml_samples.view.view_derived_explore",
             "tags": []
         }
     },
@@ -3148,6 +3160,7 @@
             },
             "externalUrl": "https://github.com/datahub/looker-demo/blob/master/flights.view.lkml",
             "name": "flights",
+            "qualifiedName": "lkml_samples.view.flights",
             "tags": []
         }
     },
