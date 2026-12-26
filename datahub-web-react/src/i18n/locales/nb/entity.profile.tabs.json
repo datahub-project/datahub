@@ -36,6 +36,7 @@
     "entity.list.loadError": "Kunne ikke laste resultater! Det oppstod en uventet feil.",
     "entity.paginationRange": "<bold>{{start}} - {{end}}</bold> av <bold>{{total}}</bold>",
     "entity.partOf": "Del av {{entityName}}",
+    "inputFields.empty": "Ingen inndatafelt",
     "properties.addProperty.title": "Legg til egenskap",
     "properties.added.success": "Strukturert egenskap lagt til!",
     "properties.adding.loading": "Legger til...",

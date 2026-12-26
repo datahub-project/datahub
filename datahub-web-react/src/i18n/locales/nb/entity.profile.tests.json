@@ -1,5 +1,12 @@
 {
     "resultText.failing": "Feiler",
     "resultText.passing": "Består",
-    "summary.noTestsRun": "Ingen tester har kjørt"
+    "summary.failingLabel": "Tester som feiler",
+    "summary.noTestsRun": "Ingen tester har kjørt",
+    "summary.passingLabel": "Tester som består",
+    "table.category": "Kategori",
+    "table.description": "Beskrivelse",
+    "table.status": "Status",
+    "table.test": "Test",
+    "testResults.emptyDescription": "Styringstester kontrollerer denne ressursen mot organisasjonens standarder. Resultatene vises her etter at testene har kjørt."
 }
