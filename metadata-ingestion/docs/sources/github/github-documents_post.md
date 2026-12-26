@@ -46,13 +46,14 @@ Files are imported as **plain markdown or text** by default. Set `enable_okf: tr
 
 #### Open Knowledge Format bundles
 
-Opt in with `enable_okf: true` to import [Open Knowledge Format (OKF) 0.2](https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/main/SPEC.md) concepts alongside ordinary documentation. A concept must be a Markdown file inside an OKF bundle and have a `type` key in its YAML frontmatter. A `type` key alone does not enable OKF handling for a Hugo page or another document outside a bundle.
+Opt in with `enable_okf: true` to import [Open Knowledge Format (OKF) 0.3](https://github.com/open-knowledge-format/open-knowledge-format/blob/main/SPEC.md) concepts alongside ordinary documentation. Bundles written for OKF 0.2 import unchanged. A concept must be a Markdown file inside an OKF bundle and have a `type` key in its YAML frontmatter. A `type` key alone does not enable OKF handling for a Hugo page or another document outside a bundle.
 
-With OKF enabled, the source discovers bundle roots from `index.md` files whose frontmatter contains `okf_version`:
+With OKF enabled, the source discovers bundle roots from `index.md` files that have YAML frontmatter. `okf_version` is optional:
 
 ```markdown
 ---
-okf_version: "0.2"
+okf_version: "0.3"
+title: Analytics knowledge
 ---
 
 # Analytics knowledge bundle
@@ -60,9 +61,9 @@ okf_version: "0.2"
 - [Monthly active users](guides/mau.md)
 ```
 
-An index may define a bundle at the repository root or in a subdirectory, such as `context/index.md`. If bundles nest, the deepest enclosing root determines each concept's identity and version. The source checks ancestor indexes from the existing GitHub tree, even when they sit above `path_prefix`. It fetches each needed index once per run.
+An index may define a bundle at the repository root or in a subdirectory, such as `context/index.md`. If bundles nest, the deepest enclosing root determines each concept's identity and version. Only an index that declares `okf_version` starts a nested bundle: inside a bundle, an `index.md` with frontmatter but no `okf_version` is a folder listing of the enclosing bundle. An `index.md` in a dot-folder inside a bundle, such as `.archive/index.md`, never defines a bundle. Outside bundles, one in a dot-folder (such as `.github/index.md`) defines a bundle only if it declares `okf_version`. The source checks ancestor indexes from the existing GitHub tree, even when they sit above `path_prefix`. It fetches each needed index once per run.
 
-For bundles without a versioned index, declare roots in your ingestion recipe:
+For bundles without an `index.md` with frontmatter, declare roots in your ingestion recipe:
 
 ```yaml
 source:
@@ -74,7 +75,7 @@ source:
     okf_bundle_roots: [context]
 ```
 
-Use `okf_bundle_roots: [""]` for a repository-root bundle. Roots must be repository-relative POSIX paths. Explicit roots supplement discovered roots. A bundle without a declared version has no typed `okfVersion`. Unknown version strings are preserved and consumed on a best-effort basis.
+Use `okf_bundle_roots: [""]` for a repository-root bundle. Roots must be repository-relative POSIX paths. Explicit roots supplement discovered roots. A bundle without a declared version has no typed `okfVersion`. Unknown version strings are preserved and consumed on a best-effort basis. An unquoted version such as `okf_version: 0.3`, which YAML reads as a number, is stored as written (`"0.3"`).
 
 A concept at `context/guides/mau.md` can contain:
 
@@ -87,7 +88,7 @@ owners: [alice@example.com]
 tags: [metrics]
 glossary_terms: [Active User]
 status: stable
-stale_after: 2026-09-23T00:00:00Z
+stale_after: 2026-09-23
 generated: { by: reference_agent/model, at: 2026-06-20T22:53:05Z }
 verified: { by: human:alice, at: 2026-06-25T09:00:00Z }
 audience: analysts
@@ -96,7 +97,11 @@ audience: analysts
 # Monthly active users
 ```
 
-With `context/` as its bundle root, this file has `conceptId: guides/mau`. The identity is scoped to `bundle.location` and `bundle.rootPath`. For GitHub, `bundle.location` is the canonical repository URI, such as `https://github.com/example-org/analytics`, without a branch or trailing slash. `rootPath` is relative to that location, without leading or trailing slashes, and is `.` for a repository-root bundle (an empty value could not be used as a search filter). The optional producer extension `id: guide:mau` becomes `declaredId`. Resolve a declared ID within its bundle, rather than treating it as a global identifier. Only the bundle-root index's `okf_version` supplies `bundle.okfVersion`. OKF permits unversioned bundles; declare these in `okf_bundle_roots`. Index files with frontmatter but no `okf_version` increment `okf_unversioned_index_files` and produce an info entry suggesting this setting. Concept-level version keys remain extensions in the raw frontmatter.
+With `context/` as its bundle root, this file has `conceptId: guides/mau`. The identity is scoped to `bundle.location` and `bundle.rootPath`. For GitHub, `bundle.location` is the canonical repository URI, such as `https://github.com/example-org/analytics`, without a branch or trailing slash. `rootPath` is relative to that location, without leading or trailing slashes, and is `.` for a repository-root bundle (an empty value could not be used as a search filter). The optional producer extension `id: guide:mau` becomes `declaredId`. Resolve a declared ID within its bundle, rather than treating it as a global identifier. Only the bundle-root index's `okf_version` supplies `bundle.okfVersion`. The same frontmatter's OKF 0.3 bundle metadata, `title`, `description` and `license`, is stored on `bundle.title`, `bundle.description` and `bundle.license` of every concept in the bundle (GraphQL `okfProperties.bundle`), including for a root declared in `okf_bundle_roots`. Values are trimmed, empty values are absent, and a non-string value produces an "Invalid OKF bundle metadata" warning. Editing them re-imports the bundle's concepts. A bundle discovered from an index without `okf_version` increments `okf_unversioned_index_files` and produces an info entry. Concept-level version keys remain extensions in the raw frontmatter.
+
+`owners`, `glossary_terms` and `id` are DataHub keys rather than OKF keys. OKF 0.3 reserves keys that start with `x-` for extensions, so the source also accepts `x-datahub-owners`, `x-datahub-glossary_terms` and `x-datahub-id`, mapped exactly like the unprefixed keys. The unprefixed keys stay supported; the prefix is never required. If a file sets both forms of a key, the unprefixed key wins, the prefixed one is ignored, and the run reports a "Conflicting OKF alias keys" warning and increments `okf_conflicting_alias_keys`.
+
+Files and folders whose names start with `.` below a bundle root, such as `.github/` or `guides/.draft.md`, are not part of the bundle and are not imported; they increment `okf_dot_paths_excluded`. A root listed in `okf_bundle_roots` may itself be a dot-folder. Files outside every bundle are imported as before.
 
 For each concept the source:
 
@@ -110,7 +115,12 @@ The file location is the bundle location followed by its root path and `conceptI
 
 GraphQL exposes a read-only, nullable `okfProperties.frontmatter` field containing the keys as a JSON object parsed from `raw` when read. It returns null if parsing fails. Dates remain strings. Ingestion validates JSON-compatible YAML values, rejecting duplicate keys, non-string keys, anchors, and aliases, but stores no JSON copy. Frontmatter blocks are limited to 64 KiB, including delimiters. Unsafe or oversized frontmatter is imported as plain text with a parse warning. Unknown keys remain in `raw`.
 
-Status strings are kept as written, including unknown values. An omitted status remains unset in the aspect. OKF consumers can apply the spec's implicit `stable` default. Timestamps require ISO 8601 datetimes with an explicit offset and are stored as epoch milliseconds. An invalid timestamp produces a warning and leaves the typed timestamp null. Its original value stays in raw YAML. `generated.by` and `verified[].by` retain the producer's actor strings. A single `verified` object is normalized to a one-element list.
+Status strings are kept as written, including unknown values. An omitted status remains unset in the aspect. OKF consumers can apply the spec's implicit `stable` default. Timestamps (`stale_after`, `generated.at` and `verified[].at`) are RFC 3339 date-times with an offset, or dates only, such as `2026-06-30`, which mean the start of that day in UTC. They are stored as epoch milliseconds. A date-time without an offset is invalid. `generated.by` and `verified[].by` retain the producer's actor strings. A single `verified` object is normalized to a one-element list.
+
+A null value, an empty string and an empty list count as an absent key, with no warning. An invalid value produces a warning, increments `okf_invalid_values`, and leaves the typed field null; its original value stays in raw YAML. Two values follow OKF 0.3's stricter rules:
+
+- An unreadable `stale_after` must never count as fresh. `staleAfter` stays null and `staleAfterInvalid` is set to true, so consumers treat the concept as stale. Search can filter on it with `okfStaleAfterInvalid`, and GraphQL exposes it as `okfProperties.staleAfterInvalid`.
+- A `verified` event needs both `by` and a readable `at`. An event missing either is ignored with an "Incomplete OKF verification event" warning and increments `okf_incomplete_verified_events`; it stays in raw YAML.
 
 `index.md` and `log.md` are reserved at every level inside a bundle. They remain imported documents and receive no concept aspect or native OKF mapping, even if they contain `type`. All index and log files retain their full text, including frontmatter. Files outside bundles, non-Markdown files, and files without `type` retain their original text. Malformed concept frontmatter is also imported verbatim with a warning.
 
