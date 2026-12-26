@@ -15,6 +15,10 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Usage user cleanup transformer applies every pattern ([#TODO](https://github.com/datahub-project/datahub/pull/TODO))
+
+- **(Ingestion)** `pattern_cleanup_dataset_usage_user` now applies every entry in `pattern_for_cleanup`, in order, instead of only the last one, so recipes that list several patterns can report different user ids in dataset usage from the next run. **Action:** if your recipe lists more than one pattern, check that the earlier patterns still do what you want and remove any you don't need.
+
 ### Search V3: split column names (`qualifiedName_1` / `name_1`) and opt-in column search ([#22469](https://github.com/datahub-project/datahub/pull/22469))
 
 **Affected:** deployments running Search V3 that filter, facet, or search on `fieldPaths`, or have wide schemas. Search V2/V2.5 mappings, documents, queries, and graph edges are unchanged.

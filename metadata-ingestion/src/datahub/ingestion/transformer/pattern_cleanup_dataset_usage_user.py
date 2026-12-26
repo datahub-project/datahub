@@ -57,8 +57,8 @@ class PatternCleanupDatasetUsageUser(DatasetUsageStatisticsTransformer):
                 for user in out_dataset_properties_aspect.userCounts:
                     user_id: str = user.user.split(_USER_URN_PREFIX)[1]
                     for value in self.config.pattern_for_cleanup:
-                        cleaned_user_id = re.sub(value, "", user_id)
-                        user.user = _USER_URN_PREFIX + cleaned_user_id
+                        user_id = re.sub(value, "", user_id)
+                    user.user = _USER_URN_PREFIX + user_id
 
                 return cast(Aspect, out_dataset_properties_aspect)
             else:

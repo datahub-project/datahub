@@ -4777,6 +4777,47 @@ def test_pattern_cleanup_usage_statistics_user_3(
     assert output[0].record.aspect.userCounts == expectedUsageStatistics.userCounts
 
 
+@pytest.mark.parametrize(
+    "patterns, user_id, expected_user_id",
+    [
+        (["^IAM:", r"@example\.com$"], "IAM:user1@example.com", "user1"),
+        ([r"@example\.com$", "^IAM:"], "IAM:user1@example.com", "user1"),
+        # The example in docs/transformer/dataset_transformer.md
+        (["ABCDEF", r"(?<=_)(\w+)"], "ABCDEFteam_user1", "team_"),
+    ],
+)
+def test_pattern_cleanup_usage_statistics_user_multiple_patterns(
+    mock_datahub_graph_instance: DataHubGraph,
+    patterns: List[str],
+    user_id: str,
+    expected_user_id: str,
+) -> None:
+    pipeline_context: PipelineContext = PipelineContext(
+        run_id="test_pattern_cleanup_usage_statistics_user"
+    )
+    pipeline_context.graph = mock_datahub_graph_instance
+
+    output = run_dataset_transformer_pipeline(
+        transformer_type=PatternCleanupDatasetUsageUser,
+        aspect=models.DatasetUsageStatisticsClass(
+            timestampMillis=1672531200000,
+            userCounts=[
+                DatasetUserUsageCountsClass(
+                    user=builder.make_user_urn(user_id), count=1
+                ),
+            ],
+        ),
+        config={"pattern_for_cleanup": patterns},
+        pipeline_context=pipeline_context,
+    )
+
+    assert output[0].record.aspect.userCounts == [
+        DatasetUserUsageCountsClass(
+            user=builder.make_user_urn(expected_user_id), count=1
+        )
+    ]
+
+
 def test_domain_mapping_based_on_tags_with_valid_tags(mock_datahub_graph_instance):
     acryl_domain = builder.make_domain_urn("acryl.io")
     server_domain = builder.make_domain_urn("test.io")
