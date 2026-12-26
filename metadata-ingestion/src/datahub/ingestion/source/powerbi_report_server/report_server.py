@@ -247,10 +247,10 @@ class Mapper:
         """
 
         def __eq__(self, instance):
-            return self.id == self.id
+            return isinstance(instance, MetadataWorkUnit) and self.id == instance.id
 
         def __hash__(self):
-            return id(self.id)
+            return hash(self.id)
 
     def __init__(self, config: PowerBiReportServerDashboardSourceConfig):
         self.__config = config
