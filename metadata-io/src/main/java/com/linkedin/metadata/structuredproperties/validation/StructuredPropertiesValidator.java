@@ -121,8 +121,20 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
     AspectRetriever aspectRetriever = retrieverContext.getAspectRetriever();
     ObjectMapper objectMapper = resolveObjectMapper(operationContext);
 
+    // A full definition may follow its assignment in the request. A PATCH has no
+    // complete definition at proposal time and must not stand in for one.
+    Map<Urn, Aspect> definitions = new HashMap<>();
+    for (BatchItem item : mcpItems) {
+      if (STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME.equals(item.getAspectName())
+          && CHANGE_TYPES.contains(item.getChangeType())
+          && item.getRecordTemplate() instanceof StructuredPropertyDefinition definition) {
+        definitions.put(item.getUrn(), new Aspect(definition.data()));
+      }
+    }
+
     List<BatchItem> upsertItems =
         mcpItems.stream()
+            .filter(i -> STRUCTURED_PROPERTIES_ASPECT_NAME.equals(i.getAspectName()))
             .filter(i -> CHANGE_TYPES.contains(i.getChangeType()))
             .filter(i -> i.getRecordTemplate() != null)
             .collect(Collectors.toList());
@@ -134,6 +146,7 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
     // proposal rather than a PatchItemImpl.
     List<BatchItem> patchAddItems =
         mcpItems.stream()
+            .filter(i -> STRUCTURED_PROPERTIES_ASPECT_NAME.equals(i.getAspectName()))
             .filter(i -> ChangeType.PATCH.equals(i.getChangeType()))
             .filter(i -> i instanceof MCPItem)
             .map(i -> (MCPItem) i)
@@ -151,7 +164,8 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
         aspectRetriever,
         dropMissingPropertyValuesWithWarning,
         keywordMaxLength,
-        dropOversizedKeywordValuesFromIndex);
+        dropOversizedKeywordValuesFromIndex,
+        definitions);
   }
 
   @Override
@@ -164,6 +178,7 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
     return validateImmutable(
         operationContext,
         changeMCPs.stream()
+            .filter(i -> STRUCTURED_PROPERTIES_ASPECT_NAME.equals(i.getAspectName()))
             .filter(
                 i ->
                     ChangeType.DELETE.equals(i.getChangeType())
@@ -299,9 +314,28 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
       int keywordMaxLength,
       boolean dropOversizedKeywordValuesFromIndex) {
 
+    return validateProposedUpserts(
+        operationContext,
+        mcpItems,
+        aspectRetriever,
+        dropMissingPropertyValuesWithWarning,
+        keywordMaxLength,
+        dropOversizedKeywordValuesFromIndex,
+        Map.of());
+  }
+
+  private static Stream<AspectValidationException> validateProposedUpserts(
+      @Nonnull OperationFingerprint operationContext,
+      @Nonnull Collection<BatchItem> mcpItems,
+      @Nonnull AspectRetriever aspectRetriever,
+      boolean dropMissingPropertyValuesWithWarning,
+      int keywordMaxLength,
+      boolean dropOversizedKeywordValuesFromIndex,
+      @Nonnull Map<Urn, Aspect> definitions) {
     ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
     Map<Urn, Map<String, Aspect>> allStructuredPropertiesAspects =
-        fetchPropertyAspects(operationContext, mcpItems, aspectRetriever, exceptions, false);
+        fetchPropertyAspects(
+            operationContext, mcpItems, aspectRetriever, exceptions, false, definitions);
 
     // Only fetch dataPlatformInstance aspects when at least one property definition restricts by
     // platform — avoids a DB round-trip for the common case where no properties use
@@ -444,7 +478,8 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
 
     ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
     final Map<Urn, Map<String, Aspect>> allStructuredPropertiesAspects =
-        fetchPropertyAspects(operationContext, changeMCPs, aspectRetriever, exceptions, true);
+        fetchPropertyAspects(
+            operationContext, changeMCPs, aspectRetriever, exceptions, true, Map.of());
 
     Set<Urn> immutablePropertyUrns =
         allStructuredPropertiesAspects.keySet().stream()
@@ -733,7 +768,8 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
       @Nonnull Collection<? extends BatchItem> mcpItems,
       AspectRetriever aspectRetriever,
       @Nonnull ValidationExceptionCollection exceptions,
-      boolean includePrevious) {
+      boolean includePrevious,
+      @Nonnull Map<Urn, Aspect> definitions) {
 
     // Validate propertyUrns
     Set<Urn> validPropertyUrns =
@@ -746,13 +782,28 @@ public class StructuredPropertiesValidator extends AspectPayloadValidator {
 
     if (validPropertyUrns.isEmpty()) {
       return Collections.emptyMap();
-    } else {
-      return aspectRetriever.getLatestAspectObjects(
-          operationContext,
-          validPropertyUrns,
-          ImmutableSet.of(
-              Constants.STATUS_ASPECT_NAME, STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME));
     }
+    Map<Urn, Map<String, Aspect>> stored =
+        aspectRetriever.getLatestAspectObjects(
+            operationContext,
+            validPropertyUrns,
+            ImmutableSet.of(
+                Constants.STATUS_ASPECT_NAME, STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME));
+    if (definitions.isEmpty()) {
+      return stored;
+    }
+
+    // Keep stored status (including soft deletes) without mutating the retriever cache.
+    Map<Urn, Map<String, Aspect>> result = new HashMap<>(stored);
+    for (Urn urn : validPropertyUrns) {
+      Aspect definition = definitions.get(urn);
+      if (definition != null) {
+        Map<String, Aspect> aspects = new HashMap<>(stored.getOrDefault(urn, Map.of()));
+        aspects.put(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME, definition);
+        result.put(urn, aspects);
+      }
+    }
+    return result;
   }
 
   /**

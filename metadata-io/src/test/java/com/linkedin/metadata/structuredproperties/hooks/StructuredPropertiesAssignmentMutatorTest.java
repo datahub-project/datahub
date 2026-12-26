@@ -29,6 +29,8 @@ import com.linkedin.util.Pair;
 import java.net.URISyntaxException;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.stream.Collectors;
 import org.testng.annotations.Test;
 
 public class StructuredPropertiesAssignmentMutatorTest {
@@ -113,6 +115,71 @@ public class StructuredPropertiesAssignmentMutatorTest {
         mockRetrieverContext);
     assertEquals(
         test.getProperties().size(), 1, "Expected 1 value because 1 definition is soft deleted");
+
+    // A definition can share its entity URN with a mutated assignment.
+    var result =
+        testHook
+            .readMutation(
+                OperationFingerprint.EMPTY,
+                List.of(
+                    TestMCP.ofOneBatchItem(propertyUrnA, expectedAllValues.copy(), TEST_REGISTRY)
+                        .iterator()
+                        .next(),
+                    TestMCP.ofOneBatchItem(propertyUrnA, stringPropertyDefA, TEST_REGISTRY)
+                        .iterator()
+                        .next()),
+                mockRetrieverContext)
+            .toList();
+    assertEquals(result.get(0).getSecond(), Boolean.TRUE);
+    assertEquals(result.get(1).getSecond(), Boolean.FALSE);
+  }
+
+  @Test
+  public void testWriteKeepsProposedAndStoredDefinitions() throws URISyntaxException {
+    Urn dataset = Urn.createFromString("urn:li:dataset:(urn:li:dataPlatform:hive,asset,PROD)");
+    Urn fresh = Urn.createFromString("urn:li:structuredProperty:example.new");
+    Urn stored = Urn.createFromString("urn:li:structuredProperty:example.stored");
+    Urn missing = Urn.createFromString("urn:li:structuredProperty:example.missing");
+    var definition =
+        new StructuredPropertyDefinition()
+            .setValueType(Urn.createFromString("urn:li:type:datahub.number"));
+    var properties =
+        new StructuredProperties().setProperties(new StructuredPropertyValueAssignmentArray());
+    for (Urn urn : List.of(fresh, missing, stored)) {
+      properties
+          .getProperties()
+          .add(
+              new StructuredPropertyValueAssignment()
+                  .setPropertyUrn(urn)
+                  .setValues(new PrimitivePropertyValueArray(PrimitivePropertyValue.create(1.0))));
+    }
+    var context = mock(RetrieverContext.class);
+    when(context.getAspectRetriever()).thenReturn(new MockAspectRetriever(stored, definition));
+    var value =
+        (ChangeMCP) TestMCP.ofOneUpsertItem(dataset, properties, TEST_REGISTRY).iterator().next();
+    var declared =
+        (ChangeMCP) TestMCP.ofOneUpsertItem(fresh, definition, TEST_REGISTRY).iterator().next();
+    var hook =
+        new StructuredPropertiesAssignmentMutator()
+            .setDropMissingPropertyValuesWithWarning(true)
+            .setConfig(
+                AspectPluginConfig.builder()
+                    .enabled(true)
+                    .className(StructuredPropertiesAssignmentMutator.class.getName())
+                    .supportedOperations(List.of("UPSERT"))
+                    .supportedEntityAspectNames(List.of(AspectPluginConfig.EntityAspectName.ALL))
+                    .build());
+    var result =
+        hook.applyWriteMutation(OperationFingerprint.EMPTY, List.of(value, declared), context)
+            .toList();
+    assertEquals(result.get(0).getSecond(), Boolean.TRUE);
+    assertEquals(result.get(1).getSecond(), Boolean.FALSE);
+    assertEquals(properties.getProperties().size(), 2);
+    assertEquals(
+        properties.getProperties().stream()
+            .map(StructuredPropertyValueAssignment::getPropertyUrn)
+            .collect(Collectors.toSet()),
+        Set.of(fresh, stored));
   }
 
   @Test

@@ -633,6 +633,73 @@ public class StructuredPropertiesValidatorTest {
   private static final Urn PLAIN_PROPERTY_URN =
       UrnUtils.getUrn("urn:li:structuredProperty:plainProperty");
 
+  @DataProvider
+  public Object[][] sameBatchDefinitionCases() {
+    return new Object[][] {
+      // Definition first, drop missing, value type, soft-deleted, expected errors
+      {true, true, "number", false, 0},
+      {false, true, "number", false, 0},
+      {false, false, "number", false, 0},
+      {true, true, "string", false, 1},
+      {false, true, "number", true, 1},
+    };
+  }
+
+  @Test(dataProvider = "sameBatchDefinitionCases")
+  public void testDefinitionAndAssignmentInSameProposal(
+      boolean definitionFirst,
+      boolean dropMissing,
+      String type,
+      boolean removed,
+      int expectedErrors) {
+    StructuredPropertyDefinition definition =
+        new StructuredPropertyDefinition()
+            .setValueType(UrnUtils.getUrn("urn:li:type:datahub." + type));
+    StructuredProperties properties =
+        new StructuredProperties()
+            .setProperties(
+                new StructuredPropertyValueAssignmentArray(
+                    new StructuredPropertyValueAssignment()
+                        .setPropertyUrn(PLAIN_PROPERTY_URN)
+                        .setValues(
+                            new PrimitivePropertyValueArray(PrimitivePropertyValue.create(3.0)))));
+    var value =
+        TestMCP.ofOneUpsertItem(TEST_DATASET_URN, properties, TEST_REGISTRY).iterator().next();
+    var declared =
+        TestMCP.ofOneUpsertItem(PLAIN_PROPERTY_URN, definition, TEST_REGISTRY).iterator().next();
+    RetrieverContext context = mock(RetrieverContext.class);
+    when(context.getAspectRetriever())
+        .thenReturn(
+            removed
+                ? new MockAspectRetriever(
+                    PLAIN_PROPERTY_URN, definition, new Status().setRemoved(true))
+                : new MockAspectRetriever(Map.of()));
+    var validator =
+        new StructuredPropertiesValidator()
+            .setDropMissingPropertyValuesWithWarning(dropMissing)
+            .setConfig(
+                AspectPluginConfig.builder()
+                    .className(StructuredPropertiesValidator.class.getName())
+                    .enabled(true)
+                    .supportedOperations(List.of("UPSERT"))
+                    .supportedEntityAspectNames(List.of(AspectPluginConfig.EntityAspectName.ALL))
+                    .build());
+    var errors =
+        validator
+            .validateProposed(
+                TEST_OP_CONTEXT,
+                definitionFirst ? List.of(declared, value) : List.of(value, declared),
+                context,
+                null)
+            .map(AspectValidationException::getMessage)
+            .toList();
+    assertEquals(errors.size(), expectedErrors, errors.toString());
+    assertEquals(properties.getProperties().size(), 1);
+    if (removed) {
+      Assert.assertTrue(errors.get(0).contains("soft deleted"), errors.toString());
+    }
+  }
+
   @AfterMethod
   public void resetHandling() {
     UnknownDataHandlingsForTests.reset();
