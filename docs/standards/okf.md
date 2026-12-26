@@ -1,11 +1,11 @@
 ---
 title: What is OKF (Open Knowledge Format)?
-description: "Write portable knowledge bundles with Open Knowledge Format 0.3. Record sources, reviews, and freshness, migrate older bundles, and import into DataHub."
+description: "OKF (Open Knowledge Format) is an open format for knowledge about data: Markdown with YAML frontmatter, now at 0.3. An example, review rules, and DataHub import."
 ---
 
 # What is OKF (Open Knowledge Format)?
 
-Open Knowledge Format (OKF), started by Google Cloud's Knowledge Catalog team and now maintained by the [Open Knowledge Format project](https://github.com/open-knowledge-format/open-knowledge-format), stores knowledge about data and systems in Markdown with YAML frontmatter (metadata at the top of each file). The current specification is **0.3**, final on **November 18, 2026** ([origin](https://cloud.google.com/blog/products/data-analytics/how-the-open-knowledge-format-can-improve-data-sharing), [final text](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md)).
+Open Knowledge Format (OKF) is an open format for knowledge about data and systems, written as Markdown files with YAML frontmatter (metadata at the top of each file) that people and agents can both read; the current version is **0.3**, and the [Open Knowledge Format project](https://github.com/open-knowledge-format/open-knowledge-format) maintains its [specification](https://github.com/open-knowledge-format/open-knowledge-format/blob/527e81aff55992be21507e97004286789126f88c/SPEC.md) on GitHub. Version 0.3 became final on **November 18, 2026**. Google Cloud's Knowledge Catalog team started the format ([origin](https://cloud.google.com/blog/products/data-analytics/how-the-open-knowledge-format-can-improve-data-sharing)).
 
 Use OKF to share explanations, their sources, and review history between people and agents. It is distinct from the [Open Knowledge Foundation](https://okfn.org/).
 
