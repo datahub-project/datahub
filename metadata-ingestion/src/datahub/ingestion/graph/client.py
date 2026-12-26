@@ -2418,6 +2418,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         parameters: Optional[Dict] = None,
         native_type: Optional[str] = None,
         native_parameters: Optional[List[Dict[str, str]]] = None,
+        default_severity: Optional[Literal["LOW", "MEDIUM", "HIGH"]] = None,
     ) -> Dict:
         graph_query: str = """
             mutation upsertCustomAssertion(
@@ -2480,6 +2481,16 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             "nativeType": native_type,
             "nativeParameters": native_parameters,
         }
+        if default_severity is not None:
+            # Added only when set, because servers without this field reject it.
+            graph_query = graph_query.replace(
+                "$nativeParameters: [StringMapEntryInput!]",
+                "$nativeParameters: [StringMapEntryInput!], $failureSeverityConfig: AssertionFailureSeverityConfigInput",
+            ).replace(
+                "nativeParameters: $nativeParameters",
+                "nativeParameters: $nativeParameters, failureSeverityConfig: $failureSeverityConfig",
+            )
+            variables["failureSeverityConfig"] = {"defaultSeverity": default_severity}
 
         res = self.execute_graphql(
             query=graph_query,
