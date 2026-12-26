@@ -1225,6 +1225,19 @@ The deprecated GraphQL field `ChartInfo.inputs` is built only from `chartInfo.in
 
 <!--
 
+### Assertion circuit breakers require every assertion to pass ([#19728](https://github.com/datahub-project/datahub/pull/19728))
+
+The circuit clears only when the latest result for every returned assertion is `SUCCESS` within the
+applicable query window. An `ERROR`, `INIT`, missing result, or missing run history keeps the circuit active.
+
+If the breaker uses its fallback `time_delta` window (one day by default), an assertion scheduled less
+frequently can keep the circuit active between runs. A stopped assertion that the query still returns
+can keep it active indefinitely after its last success falls outside the window.
+
+**Before resuming a protected pipeline**, run or repair the required assertions and review
+retired assertions that the query still returns. If the fallback window applies, set `time_delta` to
+cover the intended assertion schedule.
+
 ## <version number>
 
 ### Breaking Changes
