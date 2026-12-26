@@ -34,6 +34,10 @@ export const TIMEOUTS = {
   TEST_LONG: 120000, // Per-test budget for specs with several mutate-and-reload cycles
 } as const;
 
+// Browser contexts ask for reduced motion so antd skips its animations: its dropdowns briefly scale
+// to zero while opening, which makes clicks and visibility checks flaky.
+export const REDUCED_MOTION = 'reduce' as const;
+
 // Interaction delays
 export const DELAYS = {
   TYPING: 10, // Keyboard typing speed
