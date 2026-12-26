@@ -231,10 +231,20 @@ def get_column_type(
     """
 
     TypeClass: Optional[Type] = None
-    for sql_type in _field_type_mapping:
-        if isinstance(column_type, sql_type):
-            TypeClass = _field_type_mapping[sql_type]
+    # Most specific registered class wins: a dialect type registered via
+    # register_custom_type (e.g. postgres JSONB) subclasses a generic type
+    # already in the mapping (types.JSON), so an insertion-order isinstance
+    # scan would never reach the dialect entry. The isinstance scan remains
+    # as a fallback for objects whose __class__ differs from type().
+    for klass in type(column_type).__mro__:
+        if klass in _field_type_mapping:
+            TypeClass = _field_type_mapping[klass]
             break
+    if TypeClass is None:
+        for sql_type in _field_type_mapping:
+            if isinstance(column_type, sql_type):
+                TypeClass = _field_type_mapping[sql_type]
+                break
     if TypeClass is None:
         for sql_type in _known_unknown_field_types:
             if isinstance(column_type, sql_type):
