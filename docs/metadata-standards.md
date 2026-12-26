@@ -76,4 +76,4 @@ Apache Ossie (incubating), also called OSI, is an open standard for exchanging s
 - DataHub does not yet import or export Ossie YAML. Today you load an Ossie model with the Python SDK.
 - A few Ossie fields have no exact DataHub equivalent, so a round trip is not lossless.
 
-Learn more, including a field-by-field mapping and a worked example, in the [Apache Ossie compatibility guide](./features/feature-guides/ossie-compatibility.md).
+Learn more, including a field-by-field mapping and a worked example, in [Load an Apache Ossie model into DataHub](./features/feature-guides/ossie-compatibility.md).
