@@ -293,7 +293,8 @@ public final class SearchQualityPack {
             .fieldNames()
             .forEachRemaining(
                 field -> {
-                  if (!Set.of("exactTopHit", "orderedContains", "containsInTop", "present")
+                  if (!Set.of(
+                          "exactTopHit", "orderedContains", "containsInTop", "present", "nameOrder")
                       .contains(field)) {
                     throw new IllegalStateException(
                         "Profile "

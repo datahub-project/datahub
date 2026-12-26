@@ -118,6 +118,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.TreeSet;
 import java.util.concurrent.ForkJoinPool;
+import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -136,6 +137,7 @@ import org.testng.annotations.Test;
 public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContextTests {
   private static final long PACK_TIME = 1700000000000L;
   private static final Urn ACTOR = UrnUtils.getUrn("urn:li:corpuser:datahub");
+  private static final int PROBE_PAGE = 10;
 
   private final List<String> createdIndices = new ArrayList<>();
   private final List<String> indexedEntityTypes = new ArrayList<>();
@@ -197,14 +199,6 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
                     .v3(new SearchV3Configuration().setTemplates(templateConfiguration()))
                     .build())
             .build();
-    SearchTemplateCoordinator coordinator =
-        new SearchTemplateCoordinator(
-            config,
-            null,
-            new SearchTemplateLoader(0, SearchTemplateSource.STORAGE),
-            ForkJoinPool.commonPool(),
-            componentRegistry(),
-            SearchTemplateGates.none());
     IndexConvention indexConvention =
         new IndexConventionImpl(
             IndexConventionImpl.IndexConventionConfig.builder().hashIdAlgo("MD5").build(),
@@ -223,6 +217,7 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
     List<Pair<Urn, StructuredPropertyDefinition>> structuredProperties = new ArrayList<>();
     Map<Urn, List<MCLItem>> events = new LinkedHashMap<>();
     Set<String> entityTypes = new HashSet<>();
+    Map<String, SearchTemplateProperties> packTemplates = new LinkedHashMap<>();
     for (JsonNode shard : shards) {
       for (JsonNode proposal : shard) {
         Urn urn = UrnUtils.getUrn(proposal.path("entityUrn").asText());
@@ -231,6 +226,13 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
         rememberCard(proposal, aspect);
         // The imported catalog keeps aspects this model does not define.
         if (aspect == null) {
+          continue;
+        }
+        // A pack can carry a search template. It is configuration, not a search result, so it is
+        // served as a stored template and not indexed.
+        if (aspect instanceof SearchTemplateProperties template) {
+          packTemplates.put(urn.toString(), template);
+          definitionAspects.put(urn, List.of(template));
           continue;
         }
         events
@@ -254,6 +256,25 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
                   urn,
                   EntityKeyUtils.convertUrnToEntityKey(urn, entitySpec.getKeyAspectSpec())));
     }
+    // The mock retriever answers that a pack's template is stored, which is what lets its body
+    // name structured properties, but it does not return the stored record. The loader reads the
+    // record from its catalog, so a pack's templates join the shipped ones there. A pack without
+    // templates keeps the shipped catalog.
+    Map<String, SearchTemplateProperties> catalog = null;
+    if (!packTemplates.isEmpty()) {
+      catalog = new LinkedHashMap<>(packTemplates);
+      for (String templateUrn : SearchTemplateBootstrap.urns()) {
+        catalog.putIfAbsent(templateUrn, SearchTemplateBootstrap.get(templateUrn));
+      }
+    }
+    SearchTemplateCoordinator coordinator =
+        new SearchTemplateCoordinator(
+            config,
+            null,
+            new SearchTemplateLoader(0, SearchTemplateSource.STORAGE, catalog),
+            ForkJoinPool.commonPool(),
+            componentRegistry(),
+            SearchTemplateGates.none());
     MockAspectRetriever aspectRetriever = new MockAspectRetriever(definitionAspects);
     aspectRetriever.setEntityRegistry(entityRegistry);
     List<Urn> propertyUrns = structuredProperties.stream().map(Pair::getKey).toList();
@@ -648,7 +669,21 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
     scoreGroup("longtail-ecommerce", true, "javaBuilderLongtailEcommerceNdcgAt10");
   }
 
-  private void assertProbeGroup(String group, int expected) throws Exception {
+  protected void assertProbeGroup(String group, int expected) throws Exception {
+    assertProbeGroup(group, expected, PROBE_PAGE, (judgment, hits) -> List.of());
+  }
+
+  /**
+   * Scores a group with one search of {@code size} results for each probe. A probe's own
+   * expectations read the first ten results, as they do for every group. {@code rules} reads all of
+   * them and returns what does not hold.
+   */
+  protected void assertProbeGroup(
+      String group,
+      int expected,
+      int size,
+      BiFunction<JsonNode, List<RankedSearchHit>, List<String>> rules)
+      throws Exception {
     JsonNode file = judgments();
     List<String> failures = new ArrayList<>();
     List<SearchQualityReport.ProbeScore> probes = new ArrayList<>();
@@ -658,11 +693,22 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
         continue;
       }
       seen++;
-      SearchQualityReport.ProbeScore probe = SearchQualityReport.probe(judgment, run(judgment));
+      RankedSearchResult result = run(judgment, false, 0, size);
+      List<RankedSearchHit> hits = result.getHits();
+      RankedSearchResult firstPage =
+          hits.size() <= PROBE_PAGE
+              ? result
+              : new RankedSearchResult(
+                  result.getQueryId(),
+                  result.getSurface(),
+                  result.getQuery(),
+                  hits.subList(0, PROBE_PAGE));
+      SearchQualityReport.ProbeScore probe = SearchQualityReport.probe(judgment, firstPage);
       probes.add(probe);
       if (!probe.passed()) {
         failures.add(probe.message());
       }
+      failures.addAll(rules.apply(judgment, hits));
     }
     Path report = writeReport(group, 0.0, List.of(), probes);
     assertEquals(seen, expected, group + " probes were not loaded");
@@ -707,11 +753,34 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
     return message + " report=" + report;
   }
 
+  @Nonnull
+  protected List<JsonNode> judgments(@Nonnull String group) {
+    List<JsonNode> matched = new ArrayList<>();
+    for (JsonNode judgment : judgments().path("judgments")) {
+      if (group.equals(judgment.path("group").asText())) {
+        matched.add(judgment);
+      }
+    }
+    return matched;
+  }
+
   private RankedSearchResult run(JsonNode judgment) throws Exception {
     return run(judgment, false);
   }
 
   private RankedSearchResult run(JsonNode judgment, boolean javaBuilder) throws Exception {
+    return run(judgment, javaBuilder, 0, PROBE_PAGE);
+  }
+
+  /** One page of a judgment's query on the template path. */
+  @Nonnull
+  protected RankedSearchResult page(@Nonnull JsonNode judgment, int from, int size)
+      throws Exception {
+    return run(judgment, false, from, size);
+  }
+
+  private RankedSearchResult run(JsonNode judgment, boolean javaBuilder, int from, int size)
+      throws Exception {
     CriterionArray criteria = new CriterionArray();
     if (judgment.hasNonNull("filter")) {
       JsonNode criterion = judgment.get("filter");
@@ -752,7 +821,10 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
         judgment.path("id").asText(),
         javaBuilder,
         "field-probe".equals(judgment.path("group").asText()),
-        highlightFields(judgment));
+        highlightFields(judgment),
+        judgment.path("searchTemplate").asText(null),
+        from,
+        size);
   }
 
   /**
@@ -818,7 +890,10 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
         entityType + ":" + query,
         false,
         false,
-        List.of());
+        List.of(),
+        null,
+        0,
+        10);
   }
 
   private RankedSearchResult search(
@@ -831,7 +906,10 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
       String queryId,
       boolean javaBuilder,
       boolean explain,
-      List<String> highlightFields)
+      List<String> highlightFields,
+      @Nullable String searchTemplate,
+      int from,
+      int size)
       throws Exception {
     OperationContext context =
         baseContext
@@ -843,6 +921,10 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
                   if (explain) {
                     flags.setIncludeExplain(true);
                   }
+                  // A stored template named by the judgment.
+                  if (searchTemplate != null) {
+                    flags.setSearchTemplate(UrnUtils.getUrn(searchTemplate));
+                  }
                   if (!highlightFields.isEmpty()) {
                     flags.setHighlightFields(
                         new HighlightFieldOverrides().setAdd(new StringArray(highlightFields)));
@@ -851,7 +933,7 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
                 });
     SearchEntityArray entities =
         searchService
-            .search(context, entityTypes, query, filter, sortCriteria, 0, 10)
+            .search(context, entityTypes, query, filter, sortCriteria, from, size)
             .getEntities();
     List<RankedSearchHit> hits = new ArrayList<>();
     for (SearchEntity entity : entities) {
