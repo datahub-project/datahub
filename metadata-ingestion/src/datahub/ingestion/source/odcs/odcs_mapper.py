@@ -79,6 +79,7 @@ from datahub.ingestion.source.odcs.odcs_constants import (
     PROP_RULE_METRIC,
     PROP_RULE_NAME,
     PROP_RULE_SEVERITY,
+    PROP_RULE_THRESHOLDS,
     PROP_RULE_TYPE,
     PROP_RULE_UNIT,
     PROP_SCHEMA_NAME,
@@ -1882,8 +1883,12 @@ def _is_plain_number(
 
 
 def _must_be_zero(rule: ODCSQualityRule) -> bool:
-    """True when the rule's threshold is exactly `mustBe: 0`."""
-    return _is_plain_number(rule.mustBe) and float(rule.mustBe) == 0.0
+    """True when the rule's only threshold is exactly `mustBe: 0`."""
+    return (
+        _is_plain_number(rule.mustBe)
+        and float(rule.mustBe) == 0.0
+        and _thresholds_set(rule) == ["mustBe"]
+    )
 
 
 _THRESHOLD_FIELD_NAMES = (
@@ -1898,8 +1903,12 @@ _THRESHOLD_FIELD_NAMES = (
 )
 
 
+def _thresholds_set(rule: ODCSQualityRule) -> List[str]:
+    return [name for name in _THRESHOLD_FIELD_NAMES if getattr(rule, name) is not None]
+
+
 def _has_any_threshold(rule: ODCSQualityRule) -> bool:
-    return any(getattr(rule, name) is not None for name in _THRESHOLD_FIELD_NAMES)
+    return bool(_thresholds_set(rule))
 
 
 def _operator_and_params_from_threshold(
@@ -1910,7 +1919,24 @@ def _operator_and_params_from_threshold(
     Returns `(None, None)` when no native operator applies — either because no
     threshold is provided or because it is an unmappable one such as
     `mustNotBeBetween`.
+
+    A rule may combine thresholds, and all of them must hold. Only `>=` with
+    `<=` is one native operator (`BETWEEN` includes both ends); any other
+    combination returns `(None, None)`, so the rule is kept as a custom
+    assertion with every threshold rather than reduced to the first.
     """
+    combined = _thresholds_set(rule)
+    if len(combined) > 1:
+        if (
+            sorted(combined) == ["mustBeGreaterOrEqualTo", "mustBeLessOrEqualTo"]
+            and _is_plain_number(rule.mustBeGreaterOrEqualTo)
+            and _is_plain_number(rule.mustBeLessOrEqualTo)
+        ):
+            return AssertionStdOperatorClass.BETWEEN, AssertionStdParametersClass(
+                minValue=_num(rule.mustBeGreaterOrEqualTo),
+                maxValue=_num(rule.mustBeLessOrEqualTo),
+            )
+        return None, None
     if rule.mustBeBetween and len(rule.mustBeBetween) == 2:
         return AssertionStdOperatorClass.BETWEEN, AssertionStdParametersClass(
             minValue=_num(rule.mustBeBetween[0]),
@@ -2382,6 +2408,19 @@ def _build_custom_assertion(
         make_schema_field_urn(ctx.entity_urn, ctx.column) if ctx.column else None
     )
     info = _assertion_info_template(ctx, AssertionTypeClass.CUSTOM)
+    combined = _thresholds_set(ctx.rule)
+    props = info.customProperties
+    if (
+        props is not None
+        and combined
+        and (ctx.rule.query or _has_implementation(ctx.rule))
+    ):
+        # The logic then says how to measure, not what passes; keep the thresholds beside it.
+        props[PROP_RULE_THRESHOLDS] = json.dumps(
+            {name: getattr(ctx.rule, name) for name in combined},
+            sort_keys=True,
+            default=str,
+        )
     info.customAssertion = CustomAssertionInfoClass(
         type=resolved_type,
         entity=ctx.entity_urn,
