@@ -209,6 +209,9 @@ LOGICAL_TYPE_MAP: Dict[str, Type] = {
 # dotted physicalName or an explicit override is needed.
 PLATFORM_NAME_PARTS: Dict[str, Tuple[str, ...]] = {
     "postgres": ("database", "schema_"),
+    # AlloyDB contracts declare a `postgres` server; a server override moves
+    # them onto the alloydb platform, which names tables the same way.
+    "alloydb": ("database", "schema_"),
     "redshift": ("database", "schema_"),
     "mssql": ("database", "schema_"),
     "snowflake": ("database", "schema_"),

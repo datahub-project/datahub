@@ -275,6 +275,7 @@ PUBLIC_CONNECTION_KEYS = {
 # (schema.table for Oracle, database.table for MySQL and MariaDB). A shorter name means the script left them to a
 # connection that did not resolve them, so its URN would never match the table.
 QUALIFIED_NAME_PARTS: Dict[str, int] = {
+    "alloydb": 3,
     "bigquery": 3,
     "databricks": 3,
     "mariadb": 2,
