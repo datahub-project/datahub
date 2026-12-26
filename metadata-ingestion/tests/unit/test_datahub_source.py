@@ -10,6 +10,7 @@ from datahub.ingestion.source.datahub.datahub_database_reader import (
     DATETIME_FORMAT,
     DataHubDatabaseReader,
     VersionOrderer,
+    _is_snapshot_row,
 )
 from datahub.ingestion.source.datahub.datahub_source import DataHubSource
 
@@ -365,3 +366,48 @@ def test_soft_deleted_urns_query_uses_dialect_aware_json_extraction(mock_reader)
     query = mock_reader.soft_deleted_urns_query
     assert "JSON_EXTRACT(metadata, '$.removed')" in query
     assert "aspect = 'status'" in query
+
+
+_URN = "urn:li:dataset:(urn:li:dataPlatform:hive,db.t~v1,PROD)"
+_OTHER_URN = "urn:li:dataset:(urn:li:dataPlatform:hive,db.t,PROD)"
+
+
+def _row(system_metadata: Any, urn: str = _URN) -> Dict[str, Any]:
+    return {"systemmetadata": system_metadata, "urn": urn}
+
+
+def _marker(urn: str) -> str:
+    return '{"runId": "r", "properties": {"versionSnapshot": "%s"}}' % urn
+
+
+def test_is_snapshot_row() -> None:
+    assert _is_snapshot_row(_row(_marker(_URN)))
+    assert not _is_snapshot_row(_row('{"runId": "r", "properties": {"other": "1"}}'))
+    assert not _is_snapshot_row(_row(None))
+    # Mentions the marker text but is not valid JSON.
+    assert not _is_snapshot_row(_row("versionSnapshot {"))
+
+
+def test_is_snapshot_row_ignores_marker_naming_another_urn() -> None:
+    # A side effect copied the snapshot's system metadata onto the live entity.
+    assert not _is_snapshot_row(_row(_marker(_URN), urn=_OTHER_URN))
+
+
+@pytest.mark.parametrize("include_snapshots", [False, True])
+def test_get_aspects_skips_snapshot_rows_unless_included(
+    mock_reader: DataHubDatabaseReader, include_snapshots: bool
+) -> None:
+    mock_reader.config.include_version_snapshots = include_snapshots
+    mock_reader.config.include_all_versions = False
+    mock_reader.report = MagicMock()
+    createdon = datetime(2023, 1, 1)
+    rows = [{"createdon": createdon, "systemmetadata": _marker(_URN), "urn": _URN}]
+
+    with (
+        patch.object(mock_reader, "_get_rows", return_value=rows),
+        patch.object(mock_reader, "_parse_row", return_value=MagicMock()) as parse_row,
+    ):
+        result = list(mock_reader.get_aspects(createdon, createdon))
+
+    assert len(result) == (1 if include_snapshots else 0)
+    assert parse_row.call_count == (1 if include_snapshots else 0)

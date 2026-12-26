@@ -49,6 +49,18 @@ class DataHubSourceConfig(StatefulIngestionConfigBase):
         ),
     )
 
+    include_version_snapshots: bool = Field(
+        default=False,
+        description=(
+            "If enabled, the database reader also copies version snapshots: frozen "
+            "copies of a live entity, marked with systemMetadata.properties."
+            "versionSnapshot. Writing them to the destination needs a system actor. "
+            "The API reader never sees snapshots, because search hides them. "
+            "Version sets are still copied, so with snapshots skipped a set's "
+            "`latest` can name a snapshot the destination does not have."
+        ),
+    )
+
     include_soft_deleted_entities: bool = Field(
         default=True,
         description=(

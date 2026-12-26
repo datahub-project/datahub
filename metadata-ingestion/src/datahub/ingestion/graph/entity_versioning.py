@@ -1,5 +1,5 @@
 import uuid
-from typing import Dict, Optional, Protocol, Type
+from typing import Any, Dict, Optional, Protocol, Type
 
 from datahub.emitter.mce_builder import Aspect
 from datahub.metadata.schema_classes import (
@@ -8,6 +8,22 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.metadata.urns import VersionSetUrn
 from datahub.utilities.urns.urn import guess_entity_type
+
+# systemMetadata.properties key that the server sets to a version snapshot's own urn.
+VERSION_SNAPSHOT_MARKER = "versionSnapshot"
+
+
+def is_version_snapshot_marker(properties: Any, urn: Optional[str]) -> bool:
+    """True when system metadata properties mark `urn` itself as a version snapshot.
+
+    Side effects copy a snapshot's system metadata onto writes to other entities, so
+    only a marker naming the entity's own urn counts.
+    """
+    return (
+        urn is not None
+        and isinstance(properties, dict)
+        and properties.get(VERSION_SNAPSHOT_MARKER) == urn
+    )
 
 
 class DataHubGraphProtocol(Protocol):

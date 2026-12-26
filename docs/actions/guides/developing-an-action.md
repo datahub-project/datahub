@@ -17,6 +17,15 @@ To implement an Action, we'll need to extend the `Action` base class and overrid
 - `close()` - This function is invoked when the framework has issued a shutdown of the pipeline. It should be used
   to cleanup any processes happening inside the Action.
 
+Two optional functions have safe defaults:
+
+- `applies_to_version_snapshots()` - Returns `False`, so the pipeline drops change logs of version snapshots (frozen
+  copies of an entity that only the server writes) before they reach the Action. Override it to return `True` if the
+  Action needs them; it can read the Action's own config to let operators decide.
+- `on_skipped_event()` - Invoked instead of `act()` when a filter or transformer drops an event. It returns whether
+  the event can be committed now. An Action that batches events returns `False` while a batch is in flight and
+  commits the event itself later, so the commit does not move past events it has not processed yet.
+
 Let's start by defining a new implementation of Action called `CustomAction`. We'll keep it simple-- this Action will
 print the configuration that is provided when it is created, and print any Events that it receives.
 
