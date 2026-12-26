@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Usage user cleanup transformer applies every pattern and combines equal users ([#TODO](https://github.com/datahub-project/datahub/pull/TODO))
+### Usage user cleanup transformer applies every pattern and combines equal users ([#22520](https://github.com/datahub-project/datahub/pull/22520))
 
 - **(Ingestion)** `pattern_cleanup_dataset_usage_user` now applies every entry in `pattern_for_cleanup`, in order, instead of only the last one. Users who clean up to the same id, also with a single pattern, are now combined into one entry with their counts added. **Action:** if you use this transformer, check that your patterns give the user ids you want and don't make different people share one id.
 
