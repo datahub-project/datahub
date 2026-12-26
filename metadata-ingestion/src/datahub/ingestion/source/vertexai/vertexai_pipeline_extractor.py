@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from functools import partial
 from typing import (
+    AbstractSet,
     Callable,
     Dict,
     Iterable,
@@ -16,6 +17,7 @@ from typing import (
     Tuple,
 )
 
+from google.api_core.exceptions import NotFound
 from google.cloud.aiplatform import PipelineJob
 from google.cloud.aiplatform_v1.types import (
     PipelineJob as PipelineJobType,
@@ -23,7 +25,7 @@ from google.cloud.aiplatform_v1.types import (
 )
 
 import datahub.emitter.mce_builder as builder
-from datahub.emitter.mce_builder import UNKNOWN_USER
+from datahub.emitter.mce_builder import UNKNOWN_USER, get_sys_time
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.subtypes import MLAssetSubTypes
@@ -47,7 +49,7 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     LINEAGE_MAX_LINKS_PER_PATCH,
     MODEL_OUTPUT_NO_VERSION,
     MODEL_OUTPUT_NO_VERSION_TITLE,
-    ORDER_BY_UPDATE_TIME_DESC,
+    ORDER_BY_CREATE_TIME_DESC,
     PIPELINE_BILLING_LABEL,
     TASK_RUN_FAILED_JOB_RECORDS,
     TASK_RUN_FAILED_JOBS,
@@ -57,16 +59,18 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     UNMATCHED_DETAILS,
     UNMATCHED_DETAILS_TITLE,
     UNMATCHED_SAMPLE_SIZE,
+    UPDATE_TIME_FIELD,
     VERTEX_MODEL_SCHEMA_TITLE,
+    WINDOW_OVERLAP,
     DetailCalls,
     DurationUnit,
     LabelFormat,
     ResourceCategory,
     ResourceReads,
-    ResourceTypes,
 )
 from datahub.ingestion.source.vertexai.vertexai_models import (
     ArtifactRefKind,
+    FlowRun,
     HeldTaskRun,
     ModelRef,
     ModelUsageTracker,
@@ -104,6 +108,10 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
     Scope,
     StoppedScopes,
 )
+from datahub.ingestion.source.vertexai.vertexai_state import (
+    VertexAIPairState,
+    VertexAIStateHandler,
+)
 from datahub.ingestion.source.vertexai.vertexai_utils import (
     VertexCaller,
     artifact_uri,
@@ -111,9 +119,12 @@ from datahub.ingestion.source.vertexai.vertexai_utils import (
     gen_edge_aspects,
     gen_resource_subfolder_container,
     get_actor_from_labels,
+    get_by_name,
+    in_flight,
     log_progress,
     output_edges_workunit,
     rate_limited_gapic_list,
+    time_filter,
 )
 from datahub.metadata.schema_classes import (
     AuditStampClass,
@@ -130,7 +141,7 @@ from datahub.metadata.urns import CorpUserUrn, DataFlowUrn, DataJobUrn
 from datahub.sdk.dataflow import DataFlow
 from datahub.sdk.datajob import DataJob
 from datahub.specific.datajob import DataJobPatchBuilder
-from datahub.utilities.time import datetime_to_ts_millis
+from datahub.utilities.time import datetime_to_ts_millis, ts_millis_to_datetime
 
 logger = logging.getLogger(__name__)
 
@@ -142,6 +153,132 @@ def _first_set_millis(*times: Optional[datetime]) -> Optional[int]:
         if millis:
             return millis
     return None
+
+
+def _changed_millis(run: PipelineJob) -> int:
+    # Not the SDK's update_time property, which fetches the run again.
+    return _first_set_millis(run.gca_resource.update_time) or 0
+
+
+@dataclass(frozen=True)
+class ReadRun:
+    """What the saved time needs to know of a run, which itself can be large."""
+
+    name: str
+    changed_millis: int
+    billing_id: str
+
+    @classmethod
+    def of(cls, run: PipelineJob) -> "ReadRun":
+        return cls(
+            name=run.name,
+            changed_millis=_changed_millis(run),
+            billing_id=run.labels.get(PIPELINE_BILLING_LABEL, ""),
+        )
+
+
+@dataclass
+class PipelineWindow:
+    """How the pipeline runs of one project and region are read, and what came of it."""
+
+    # Where the window starts; None when no progress is saved.
+    start_millis: Optional[int]
+    # The start then matters only for what is saved.
+    reads_all: bool = False
+    # What the last ingestion saved for this project and region.
+    prior: Optional[VertexAIPairState] = None
+    # Whether an earlier ingestion wrote this project and region.
+    earlier_state: bool = False
+    # Each listed run once, the one that changed last first.
+    listed: List[PipelineJob] = field(default_factory=list)
+    # Set when the runs were listed without a filter.
+    full_list: Optional[List[PipelineJob]] = None
+    # Host clock before the first page.
+    requested_millis: int = 0
+    # From the list: a run read later on its own can show a newer change.
+    listed_max_millis: Optional[int] = None
+    # By run resource name, each run read this ingestion.
+    read: Dict[str, ReadRun] = field(default_factory=dict)
+    # Runs asked for by name: gone from Vertex AI, or not read for another reason.
+    not_found: Set[str] = field(default_factory=set)
+    unreadable: Set[str] = field(default_factory=set)
+    # Runs whose read fails the same way each time.
+    lost_for_good: List[ReadRun] = field(default_factory=list)
+    # Oldest listed change of a run the next ingestion has to read again.
+    hold_min_millis: Optional[int] = None
+    # Run resource name to billing id, for the runs that have not ended.
+    in_flight: Dict[str, str] = field(default_factory=dict)
+    # Billing ids of the runs behind `hold_min_millis`.
+    held_billing_ids: Set[str] = field(default_factory=set)
+    # What the runs that are not in `full_list` show of their pipelines.
+    flow_runs: List[FlowRun] = field(default_factory=list)
+
+    def covers(self, run: PipelineJob) -> bool:
+        changed = _changed_millis(run) or _first_set_millis(run.create_time)
+        return (
+            self.start_millis is None or changed is None or changed >= self.start_millis
+        )
+
+    def hold(self, run: ReadRun) -> None:
+        changed = run.changed_millis
+        if changed:
+            self.hold_min_millis = min(changed, self.hold_min_millis or changed)
+            self.held_billing_ids.add(run.billing_id)
+
+    def hold_runs_of(self, billing_ids: AbstractSet[str]) -> None:
+        """Those in flight are read again by name."""
+        for name, run in self.read.items():
+            if run.billing_id in billing_ids and name not in self.in_flight:
+                self.hold(run)
+
+    def billing_ids_read_again(self) -> Set[str]:
+        """Of the runs that the next ingestion reads again."""
+        return self.held_billing_ids.union(self.in_flight.values())
+
+    @staticmethod
+    def passed_by(saved_millis: int, runs: Iterable[ReadRun]) -> List[ReadRun]:
+        """The runs the next ingestion leaves out unless they change: its window starts
+        an overlap before the saved time."""
+        start_millis = saved_millis - int(WINDOW_OVERLAP.total_seconds() * 1000)
+        return [run for run in runs if run.changed_millis < start_millis]
+
+
+def cover_steps(runs: Iterable[FlowRun]) -> Dict[str, List[FlowRun]]:
+    """By flow URN, the first of `runs` that together show all its steps."""
+    covering: Dict[str, List[FlowRun]] = {}
+    shown: Set[str] = set()
+    for run in runs:
+        if run.flow_urn not in covering or not run.step_urns <= shown:
+            covering.setdefault(run.flow_urn, []).append(run)
+            shown |= run.step_urns
+    return covering
+
+
+@dataclass
+class SeenPipelines:
+    """What the runs of one project and region show of its pipelines."""
+
+    by_flow: Dict[str, List[FlowRun]]
+    # Whether every run was listed, so a pipeline not in here has no run there.
+    every_run_listed: bool = False
+    # Every run was listed, and not one has a compiled name: that proves nothing,
+    # because the display names they fall back to can be edited.
+    no_run_named: bool = False
+
+    def add(self, runs: Iterable[FlowRun]) -> None:
+        known = itertools.chain(*self.by_flow.values(), runs)
+        self.by_flow = cover_steps(
+            sorted(known, key=lambda run: run.create_millis, reverse=True)
+        )
+
+    @property
+    def urns(self) -> Set[str]:
+        steps = (run.step_urns for runs in self.by_flow.values() for run in runs)
+        return set(self.by_flow).union(*steps)
+
+    @property
+    def run_names(self) -> Dict[str, List[str]]:
+        return {flow: [run.name for run in runs] for flow, runs in self.by_flow.items()}
 
 
 @dataclass(frozen=True, order=True)
@@ -203,6 +340,7 @@ class VertexAIPipelineExtractor:
         stopped_scopes: StoppedScopes,
         carry_forward: CarryForward,
         caller: VertexCaller,
+        state_handler: VertexAIStateHandler,
     ):
         self.config = config
         self.client = client
@@ -220,6 +358,9 @@ class VertexAIPipelineExtractor:
         self._carry = carry_forward
         self._read_detail = DetailReader(report, stopped_scopes, get_scope_fn)
         self._caller = caller
+        self._state_handler = state_handler
+        # The window of the project and region read last.
+        self.window: Optional[PipelineWindow] = None
         self._emitted_pipeline_urns: Set[str] = set()
         self._emitted_task_urns: Set[str] = set()
         # Per project, region and pipeline task, for the "Model output names no
@@ -272,17 +413,20 @@ class VertexAIPipelineExtractor:
             return resource.pipeline_spec or {}
         return {}
 
+    def _compiled_name(self, pipeline: PipelineJob) -> Optional[str]:
+        pipeline_info = self._pipeline_spec(pipeline).get("pipelineInfo")
+        name = pipeline_info.get("name") if isinstance(pipeline_info, Mapping) else None
+        return name if isinstance(name, str) and name else None
+
     def _get_stable_pipeline_id(self, pipeline: PipelineJob) -> str:
         """
         Prefer pipeline_spec.pipelineInfo.name (set at compile time, unaffected by
         display_name edits) over display_name. Falls back to display_name with the
         Kubeflow timestamp suffix stripped for non-Kubeflow pipelines (e.g. AutoML).
         """
-        pipeline_info = self._pipeline_spec(pipeline).get("pipelineInfo")
-        if isinstance(pipeline_info, Mapping):
-            name = pipeline_info.get("name")
-            if isinstance(name, str) and name:
-                return name
+        compiled_name = self._compiled_name(pipeline)
+        if compiled_name:
+            return compiled_name
 
         name = pipeline.display_name or pipeline.name
         return KUBEFLOW_TIMESTAMP_SUFFIX_PATTERN.sub("", name)
@@ -294,6 +438,57 @@ class VertexAIPipelineExtractor:
             flow_id=self._get_stable_pipeline_id(pipeline),
             platform_instance=self.config.platform_instance,
         )
+
+    @staticmethod
+    def _step_urn(flow_urn: DataFlowUrn, path: str) -> DataJobUrn:
+        return DataJobUrn.create_from_ids(data_flow_urn=flow_urn.urn(), job_id=path)
+
+    def _flow_run(self, run: PipelineJob) -> Optional[FlowRun]:
+        """None when the pipeline has no URN. A run whose steps cannot be read keeps
+        its whole pipeline as stored."""
+        try:
+            flow_urn = self._flow_urn(run)
+        except Exception:
+            self._keep_pipeline(run)
+            return None
+        try:
+            steps = [
+                str(self._step_urn(flow_urn, path).urn())
+                for path in build_step_tree(self._pipeline_spec(run))
+            ]
+        except Exception:
+            self._keep_pipeline(run)
+            steps = []
+        return FlowRun(
+            name=run.resource_name,
+            create_millis=_first_set_millis(run.create_time) or 0,
+            flow_urn=str(flow_urn.urn()),
+            step_urns=frozenset(steps),
+        )
+
+    def seen_pipelines(
+        self, listed: Optional[List[PipelineJob]], read: Iterable[FlowRun] = ()
+    ) -> SeenPipelines:
+        """`listed`: every run of the project and region, or None when only the runs
+        in `read` are known."""
+        no_run_named = bool(listed) and not any(map(self._compiled_name, listed or []))
+        # One at a time: a project can list many thousands of runs.
+        flow_runs = map(self._flow_run, listed or [])
+        seen = SeenPipelines(
+            by_flow=cover_steps(run for run in flow_runs if run is not None),
+            every_run_listed=listed is not None and not no_run_named,
+            no_run_named=no_run_named,
+        )
+        seen.add(read)
+        return seen
+
+    def list_pipelines(self) -> SeenPipelines:
+        return self.seen_pipelines(self._list_runs(None))
+
+    def find_run(self, name: str) -> Optional[FlowRun]:
+        """What a saved run shows, or None when it cannot be read or is gone."""
+        run = self.read_run_by_name(PipelineWindow(start_millis=None), name)
+        return self._flow_run(run) if run is not None else None
 
     def _read_pipeline_task_details(
         self, pipeline: PipelineJob
@@ -358,50 +553,229 @@ class VertexAIPipelineExtractor:
             sub_types=[MLAssetSubTypes.FOLDER],
         )
 
-    def get_workunits(self) -> Iterable[MetadataWorkUnit]:
-        logger.info("Fetching PipelineJobs from Vertex AI")
-
-        pipeline_jobs: List[PipelineJob] = rate_limited_gapic_list(
+    def _list_runs(self, filter_str: Optional[str]) -> List[PipelineJob]:
+        """Each listed run once, the one that changed last first."""
+        runs: Dict[str, PipelineJob] = {}
+        for run in rate_limited_gapic_list(
             self.client.PipelineJob,
             self._caller,
             kind=ResourceReads.PIPELINES,
-            order_by=ORDER_BY_UPDATE_TIME_DESC,
+            # A create time never changes, so a run that changes while pages are
+            # read keeps its place and is not skipped.
+            order_by=ORDER_BY_CREATE_TIME_DESC,
+            filter_str=filter_str,
+        ):
+            listed = runs.get(run.resource_name)
+            if listed is None or _changed_millis(run) > _changed_millis(listed):
+                runs[run.resource_name] = run
+        return sorted(runs.values(), key=_changed_millis, reverse=True)
+
+    def _read_window(self) -> PipelineWindow:
+        """Lists the runs of the project and region: those changed since the saved
+        time, or all of them when none is saved."""
+        scope = self._get_scope()
+        project_id, region = scope.project, scope.region or ""
+        reads_all = not self._state_handler.skips_unchanged()
+        window = PipelineWindow(
+            start_millis=None,
+            reads_all=reads_all,
+            earlier_state=not reads_all
+            and self._state_handler.has_earlier_state(project_id, region, self._carry),
+            requested_millis=get_sys_time(),
         )
+        filter_str = None
+        if self._state_handler.saves_progress():
+            window.prior = self._state_handler.pair_prior(project_id, region)
+            saved = window.prior.pipeline_time_millis if window.prior else None
+            if saved is None:
+                window.start_millis = self._state_handler.first_window_start(
+                    project_id, region, window.requested_millis
+                )
+            else:
+                start = ts_millis_to_datetime(saved) - WINDOW_OVERLAP
+                window.start_millis = datetime_to_ts_millis(start)
+                if not window.reads_all:
+                    filter_str = time_filter(UPDATE_TIME_FIELD, start)
+        window.listed = self._list_runs(filter_str)
+        if filter_str is None:
+            window.full_list = window.listed
+        if window.listed:
+            window.listed_max_millis = _changed_millis(window.listed[0]) or None
+        return window
+
+    def _choose_runs(self, window: PipelineWindow) -> List[Tuple[PipelineJob, bool]]:
+        """The listed runs to read, each with whether it writes its pipeline. Those
+        that do come first, the last changed one of all, so of each pipeline the
+        last changed run that can be read writes it."""
+        listed = window.listed
+        if window.reads_all or window.full_list is None:
+            return [(run, True) for run in listed]
+        newest: Dict[str, PipelineJob] = {}
+        for run in listed:
+            try:
+                pipeline_id = self._get_stable_pipeline_id(run)
+            except Exception:
+                # Reported when the run is read, as a pipeline of its own.
+                pipeline_id = run.resource_name
+            newest.setdefault(pipeline_id, run)
+        writers = {run.resource_name for run in listed if window.covers(run)}
+        writers.update(
+            run.resource_name
+            for run in newest.values()
+            if in_flight(run) or not window.earlier_state
+        )
+        return [
+            *((run, True) for run in listed if run.resource_name in writers),
+            *(
+                (run, False)
+                for run in listed
+                if run.resource_name not in writers and in_flight(run)
+            ),
+        ]
+
+    def read_run_by_name(
+        self, window: PipelineWindow, name: str
+    ) -> Optional[PipelineJob]:
+        def read() -> Optional[PipelineJob]:
+            try:
+                return get_by_name(
+                    self.client.PipelineJob,
+                    self._caller,
+                    kind=DetailCalls.PIPELINE_LOOKUP,
+                    name=name,
+                )
+            except NotFound:
+                window.not_found.add(name)
+                return None
+
+        run = self._read_detail(
+            DetailCalls.PIPELINE_LOOKUP, read, item=name.rsplit("/", 1)[-1]
+        ).value
+        if run is None and name not in window.not_found:
+            window.unreadable.add(name)
+        return run
+
+    def get_workunits(self) -> Iterable[MetadataWorkUnit]:
+        logger.info("Fetching PipelineJobs from Vertex AI")
+
+        self.window = None
+        window = self.window = self._read_window()
+        chosen = self._choose_runs(window)
 
         pending = _PendingTaskLineage()
         try:
-            for job_count, pipeline in enumerate(pipeline_jobs, start=1):
-                log_progress(job_count, None, f"{ResourceTypes.PIPELINE_JOB}s")
-
+            for job_count, (pipeline, writes_pipeline) in enumerate(chosen, start=1):
+                log_progress(job_count, None, "PipelineJobs")
                 logger.debug(f"Fetching pipeline ({pipeline.name})")
                 details = self._read_pipeline_task_details(pipeline)
-                pipeline_meta = (
-                    None
-                    if details.keep_previous
-                    else self._read_detail(
-                        DetailCalls.PIPELINE_BUILD,
-                        partial(
-                            self._get_pipeline_metadata, pipeline, details.value or []
-                        ),
-                        item=pipeline.name,
-                    ).value
-                )
-                if pipeline_meta is None:
-                    self._keep_pipeline(pipeline)
-                    continue
-                yield from self._get_pipeline_workunits(
+                if window.full_list is None:
+                    self._note_flow_run(window, pipeline)
+                yield from self._gen_run_workunits(
+                    window,
                     pipeline,
-                    pipeline_meta,
+                    details,
                     pending,
-                    lookup_lost=details.value is None,
+                    writes_pipeline=writes_pipeline,
                 )
-                if pending.count >= LINEAGE_FLUSH_PENDING_LINKS:
-                    yield from self._gen_task_lineage(pending)
+            yield from self._gen_saved_in_flight_runs(
+                window,
+                read={run.resource_name for run, _ in chosen},
+                pending=pending,
+            )
         except Exception:
             # Runs read before the failure keep their lineage.
             yield from self._gen_task_lineage(pending)
             raise
         yield from self._gen_task_lineage(pending)
+
+    def _gen_saved_in_flight_runs(
+        self,
+        window: PipelineWindow,
+        read: Set[str],
+        pending: _PendingTaskLineage,
+    ) -> Iterable[MetadataWorkUnit]:
+        """Reads by name, until they end, the runs the last ingestion left in flight."""
+        saved = window.prior.runs_in_flight if window.prior else {}
+        for name, billing_id in saved.items():
+            if name in read:
+                continue
+            if window.reads_all:
+                # Left to the first ingestion that skips unchanged runs.
+                window.in_flight[name] = billing_id
+                continue
+            run = self.read_run_by_name(window, name)
+            if run is not None:
+                self._note_flow_run(window, run)
+                details = list(run.gca_resource.job_detail.task_details)
+                yield from self._gen_run_workunits(
+                    window,
+                    run,
+                    DetailResult(value=details, keep_previous=False),
+                    pending,
+                    writes_pipeline=False,
+                )
+            elif name in window.unreadable:
+                window.in_flight[name] = billing_id
+
+    def _note_flow_run(self, window: PipelineWindow, run: PipelineJob) -> None:
+        flow_run = self._flow_run(run)
+        if flow_run is not None:
+            window.flow_runs.append(flow_run)
+
+    def _gen_run_workunits(
+        self,
+        window: PipelineWindow,
+        pipeline: PipelineJob,
+        details: DetailResult[List[PipelineTaskDetail]],
+        pending: _PendingTaskLineage,
+        *,
+        writes_pipeline: bool,
+    ) -> Iterable[MetadataWorkUnit]:
+        run = ReadRun.of(pipeline)
+        if in_flight(pipeline):
+            window.in_flight[pipeline.resource_name] = run.billing_id
+        if details.keep_previous:
+            window.hold(run)
+            self._keep_pipeline(pipeline)
+            return
+        pipeline_meta = self._read_detail(
+            DetailCalls.PIPELINE_BUILD,
+            partial(self._get_pipeline_metadata, pipeline, details.value or []),
+            item=pipeline.name,
+        ).value
+        lookup_lost = details.value is None
+        if not lookup_lost:
+            window.read[pipeline.resource_name] = run
+        if (lookup_lost or pipeline_meta is None) and not in_flight(pipeline):
+            window.lost_for_good.append(run)
+        if pipeline_meta is None:
+            self._keep_pipeline(pipeline)
+            return
+        yield from self._get_pipeline_workunits(
+            pipeline,
+            pipeline_meta,
+            pending,
+            lookup_lost=lookup_lost,
+            writes_pipeline=writes_pipeline,
+        )
+        if pending.count >= LINEAGE_FLUSH_PENDING_LINKS:
+            yield from self._gen_task_lineage(pending)
+
+    def _leaves_as_stored(self, urn: str) -> bool:
+        """Whether DataHub has an entity that a run which is not the last changed
+        one of its pipeline must not overwrite. Such an entity is kept."""
+        assert self.window is not None
+        stateful = self.config.stateful_ingestion
+        # With stale removal off, its last state is no longer kept up to date.
+        stored = (
+            self._carry.last_urns()
+            if stateful is not None and stateful.remove_stale_metadata
+            else None
+        )
+        if not (self.window.earlier_state if stored is None else urn in stored):
+            return False
+        self._carry.keep_urn(urn)
+        return True
 
     def report_model_outputs_without_version(self) -> None:
         for task, newest in self._newest_model_outputs.items():
@@ -449,10 +823,12 @@ class VertexAIPipelineExtractor:
         pending: _PendingTaskLineage,
         *,
         lookup_lost: bool,
+        writes_pipeline: bool,
     ) -> Iterable[MetadataWorkUnit]:
         """
         Emit stable DataFlow/DataJob entities only once,
         create DataProcessInstances for each run, and hold its lineage in `pending`.
+        A run that does not write its pipeline adds only what DataHub does not have.
         """
         dataflow_urn = pipeline_meta.urn
         pipeline_urn_str = str(dataflow_urn.urn())
@@ -463,11 +839,17 @@ class VertexAIPipelineExtractor:
             logger.debug(
                 f"Emitting stable DataFlow for pipeline: {pipeline_job.display_name or pipeline_job.name}"
             )
-            yield from self._gen_pipeline_container(
-                stable_pipeline_id, pipeline_container_key
-            )
-            yield from self._get_pipeline_mcps(pipeline_meta, pipeline_container_key)
-            self._emitted_pipeline_urns.add(pipeline_urn_str)
+            if writes_pipeline or not self._leaves_as_stored(
+                pipeline_container_key.as_urn()
+            ):
+                yield from self._gen_pipeline_container(
+                    stable_pipeline_id, pipeline_container_key
+                )
+            if writes_pipeline or not self._leaves_as_stored(pipeline_urn_str):
+                yield from self._get_pipeline_mcps(
+                    pipeline_meta, pipeline_container_key
+                )
+                self._emitted_pipeline_urns.add(pipeline_urn_str)
         else:
             logger.debug(
                 f"Skipping DataFlow (already emitted): {pipeline_job.display_name or pipeline_job.name}"
@@ -500,6 +882,8 @@ class VertexAIPipelineExtractor:
             task_urn_str = str(task.urn.urn())
 
             if task_urn_str not in self._emitted_task_urns:
+                if not writes_pipeline and self._leaves_as_stored(task_urn_str):
+                    continue
                 logger.debug(f"Emitting stable DataJob for task: {task.path}")
                 yield from self._gen_pipeline_task_datajob(
                     task, dataflow_urn, pipeline_container_key, tasks_by_path
@@ -694,20 +1078,10 @@ class VertexAIPipelineExtractor:
             )
         )
 
-    def _count_unusable_refs(self, dpi_urn: str, refs: List[TaskRunRef]) -> None:
+    def _count_unusable_refs(self, refs: List[TaskRunRef]) -> None:
         # Counted here, not when the artifacts are read: a pipeline kept after an
-        # error never gets here, and a run listed twice is counted once.
-        unusable = [
-            held
-            for held in refs
-            if held.ref.kind
-            in (ArtifactRefKind.NOT_A_MODEL, ArtifactRefKind.UNPARSEABLE)
-        ]
-        if not unusable or not self.model_usage_tracker.scope.held.mark_counted(
-            dpi_urn
-        ):
-            return
-        for held in unusable:
+        # error never gets here.
+        for held in refs:
             if held.ref.kind == ArtifactRefKind.NOT_A_MODEL:
                 self.report.report_artifact_refs_not_a_model()
             elif held.ref.kind == ArtifactRefKind.UNPARSEABLE:
@@ -731,7 +1105,7 @@ class VertexAIPipelineExtractor:
             self.report.report_run_skipped_without_time()
             return
         dpi_urn = self._task_run_urn(pipeline.name, run.run_path)
-        self._count_unusable_refs(dpi_urn, task_run.artifacts.refs)
+        self._count_unusable_refs(task_run.artifacts.refs)
         parent_instance: Optional[str]
         if run.parent_run_path is not None:
             parent_instance = self._task_run_urn(pipeline.name, run.parent_run_path)
@@ -1066,6 +1440,8 @@ class VertexAIPipelineExtractor:
                     yield MetadataWorkUnit(
                         id=f"{task_urn}-{patch_mcp.aspectName}-{next(self._lineage_patch_numbers)}",
                         mcp_raw=patch_mcp,
+                        # Else a step left as stored gets a new, shorter browse path.
+                        is_primary_source=task_urn in self._emitted_task_urns,
                     )
         pending.clear()
         self.report.report_pipeline_lineage_sent(patches=patches_sent, links=links_sent)
@@ -1194,13 +1570,9 @@ class VertexAIPipelineExtractor:
                     path=step.path,
                     shown_name=step.shown_name,
                     parent_path=step.parent_path,
-                    urn=DataJobUrn.create_from_ids(
-                        data_flow_urn=pipeline_urn.urn(), job_id=step.path
-                    ),
+                    urn=self._step_urn(pipeline_urn, step.path),
                     upstreams=[
-                        DataJobUrn.create_from_ids(
-                            data_flow_urn=pipeline_urn.urn(), job_id=upstream_path
-                        )
+                        self._step_urn(pipeline_urn, upstream_path)
                         for upstream_path in step.upstream_paths
                     ],
                     input_dataset_urns=list(

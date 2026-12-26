@@ -7,6 +7,7 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     DATASET_READS,
     LINKS_LOST_ON_BUG,
     LINKS_LOST_ON_STOP,
+    MODEL_KEEP_CALLS,
     MODEL_STEP_HELD_BACK_BY_BUG,
     MODEL_STEP_SKIPPED_TITLE,
     PIPELINE_LIST_LOST_JOBS,
@@ -23,6 +24,7 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
     classify_error,
     error_message,
     error_title,
+    is_datahub_error,
     is_google_error,
     keeps_like_temporary,
     scope_context,
@@ -224,6 +226,33 @@ class ReadLedger:
             )
             for lost in self._failed(project_id)
         )
+
+    def holds_pipeline_time(self, project_id: str, region: str) -> bool:
+        """Whether a read that links the region's task runs to models, datasets or
+        jobs may work on the next run, which then has to read the runs again."""
+        return self._stopped.any_transient(
+            Scope(project=project_id, region=region),
+            [*MODEL_KEEP_CALLS, DetailCalls.TRAINING_DATASETS],
+        ) or any(
+            classify_error(error) in _HOLDS_BACK or is_datahub_error(error)
+            for error in self._lost_link_lists(project_id, region)
+        )
+
+    def links_lost_for_good(self, project_id: str, region: str) -> bool:
+        """Whether such a read failed in a way that repeats on every run."""
+        return bool(self._lost_link_lists(project_id, region)) or any(
+            scope.region == region
+            and scope.kind in (*DATASET_READS, DetailCalls.PIPELINE_TASK_ARTIFACTS)
+            for scope, _, _ in self._stopped.lost_in(project_id)
+        )
+
+    def _lost_link_lists(self, project_id: str, region: str) -> List[Exception]:
+        return [
+            lost.error
+            for lost in self._failed(project_id)
+            if lost.region == region
+            and lost.kind in (ResourceReads.MODELS, ResourceReads.TRAINING_JOBS)
+        ]
 
     def _list_context(self, project_id: str, lost: _LostRead) -> str:
         """The context of a lost list read. A temporary loss names the pacing

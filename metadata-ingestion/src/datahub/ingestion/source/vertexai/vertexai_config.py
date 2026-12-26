@@ -28,6 +28,7 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionConfigBase,
 )
 from datahub.ingestion.source.vertexai.vertexai_constants import (
+    DEFAULT_LOOKBACK_DAYS,
     IngestionLimits,
     MLMetadataDefaults,
     TrainingJobTypes,
@@ -138,8 +139,8 @@ class VertexAIConfig(
     max_training_jobs_per_type: Optional[int] = Field(
         default=IngestionLimits.DEFAULT_MAX_TRAINING_JOBS_PER_TYPE,
         le=IngestionLimits.ABSOLUTE_MAX_TRAINING_JOBS_PER_TYPE,
-        description=f"Maximum training jobs per type (CustomJob, AutoML, etc.). Jobs are read in the order Vertex AI "
-        f"returns them, because the connector requests no order, and the limit keeps the first ones of each type. "
+        description=f"Maximum training jobs per type (CustomJob, AutoML, etc.). Vertex AI does not sort its job lists, "
+        f"so the limit keeps an arbitrary subset of the jobs listed for each type. "
         f"Default: {IngestionLimits.DEFAULT_MAX_TRAINING_JOBS_PER_TYPE}, "
         f"Max: {IngestionLimits.ABSOLUTE_MAX_TRAINING_JOBS_PER_TYPE}. Set to None for unlimited (not recommended). "
         "Custom jobs that pipeline tasks ran count toward this limit, although with include_pipelines on they are written as job records, not Training Jobs.",
@@ -232,6 +233,16 @@ class VertexAIConfig(
     stateful_ingestion: Optional[StatefulStaleMetadataRemovalConfig] = Field(
         default=None,
         description="Stateful ingestion configuration for tracking and removing stale metadata.",
+    )
+    skip_unchanged_runs: bool = Field(
+        default=False,
+        description="Off by default, and not ready for use yet: with it on, a model version can lose the pipeline step that made it, or show a wrong one. When on, an ingestion skips the pipeline runs and custom training jobs that have not changed since the last ingestion, instead of reading the whole history every time. This needs a connection to DataHub (a `datahub-rest` sink, or `datahub_api`) and stateful ingestion, which is on by default when the recipe has that connection and a `pipeline_name`. If either is missing, every ingestion reads the whole history.",
+    )
+    initial_lookback_days: int = Field(
+        default=DEFAULT_LOOKBACK_DAYS,
+        ge=1,
+        le=90,
+        description="Has no effect while `skip_unchanged_runs` is off, or without stateful ingestion or a DataHub connection. With it on, the number of days to look back in a project and region where no earlier ingestion saved its progress: the ingestion reads the pipeline runs that changed, and the custom training jobs that were created, in that time. Pipeline runs still in progress are read whatever their age, and on a first install the newest run of each older pipeline is read too. Later ingestions continue from the saved progress and ignore this value.",
     )
 
     @field_validator("project_ids", mode="before")

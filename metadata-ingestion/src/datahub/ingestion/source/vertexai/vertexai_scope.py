@@ -43,6 +43,7 @@ from google.auth.exceptions import (
 )
 from typing_extensions import LiteralString
 
+from datahub.configuration.common import OperationalError
 from datahub.emitter.mce_builder import DEFAULT_ENV
 from datahub.ingestion.source.common.gcp_errors import (
     error_info_permission,
@@ -486,6 +487,9 @@ class CarryForward:
         self._datahub: Set[Scope] = set()
         # Projects with a lost read that covers their experiments.
         self._experiments_lost: Set[str] = set()
+        self._stale_read = False
+        self._stale_urns: Optional[Set[str]] = None
+        self._stale_error: Optional[Exception] = None
 
     def flush(self) -> None:
         if self._state_provider is None or not (
@@ -568,6 +572,30 @@ class CarryForward:
             if self._project_container(scope.project) in last_urns
         }
 
+    def project_ingested_before(self, project_id: str) -> bool:
+        return self._project_container(project_id) in (self.last_urns() or set())
+
+    def last_urns(self) -> Optional[Set[str]]:
+        """Every URN of the last stale-removal state, or None when none is saved."""
+        if self._state_provider is None:
+            return None
+        with self._lock:
+            # One failed read is about 28 s of client retries, so the run does not read again.
+            if not self._stale_read and self._stale_error is None:
+                job_id = StaleEntityRemovalHandler.compute_job_id(self._platform)
+                try:
+                    last = self._state_provider.get_last_checkpoint(
+                        job_id, GenericCheckpointState
+                    )
+                    self._stale_urns = set(last.state.urns) if last else None
+                    self._stale_read = True
+                except (requests.exceptions.RequestException, OperationalError) as e:
+                    self._stale_error = e
+            if self._stale_error is not None:
+                error = self._stale_error
+                raise CheckpointReadError(f"{type(error).__name__}: {error}") from error
+            return self._stale_urns
+
     def _project_container(self, project: str) -> str:
         return get_project_container(
             project_id=project,
@@ -638,14 +666,20 @@ class CarryForward:
     def _keep_own_pipelines(self, projects: Set[str], last_urns: Set[str]) -> None:
         # A flow is this project's when the project's folder for it was written
         # before. The folder key holds the flow id without its instance prefix.
-        if not projects:
-            return
+        for urn, folder in self._pipeline_folders(projects, last_urns, last_urns):
+            self._urns.update((folder, urn))
+            self._flows.add(urn)
+
+    def _pipeline_folders(
+        self, projects: Iterable[str], urns: Set[str], last_urns: Set[str]
+    ) -> Iterable[Tuple[str, str]]:
+        """Each flow in `urns` with each folder of it that the last state holds."""
         instance_prefix = (
             f"{self._platform_instance}." if self._platform_instance else ""
         )
         flows = [
             (urn, name)
-            for urn in last_urns
+            for urn in urns
             if guess_entity_type(urn) == _DATA_FLOW
             and (name := _pipeline_name(urn, instance_prefix)) is not None
         ]
@@ -659,8 +693,41 @@ class CarryForward:
                     pipeline_name=name,
                 ).as_urn()
                 if folder in last_urns:
-                    self._urns.update((folder, urn))
-                    self._flows.add(urn)
+                    yield urn, folder
+
+    def keeps_every_flow(self) -> bool:
+        broad = self._ingested_before(self._broad, self.last_urns() or set())
+        return any(entity_type == _DATA_FLOW for _, entity_type in broad)
+
+    def keeps_flow(self, flow_urn: str) -> bool:
+        return flow_urn in self._flows
+
+    def stored_pipelines(self) -> Dict[str, Set[str]]:
+        """Each flow URN of the last state with the URNs of the flow and its tasks."""
+        stored: Dict[str, Set[str]] = {}
+        for urn in self.last_urns() or set():
+            entity_type = guess_entity_type(urn)
+            flow_urn = (
+                urn
+                if entity_type == _DATA_FLOW
+                else _flow_of_job(urn)
+                if entity_type == _DATA_JOB
+                else None
+            )
+            if flow_urn is not None:
+                stored.setdefault(flow_urn, set()).add(urn)
+        return stored
+
+    def keep_shown_pipelines(self, shown: Set[str], projects: Iterable[str]) -> None:
+        """Keeps the flows and tasks in `shown`, and the folder each kept flow sits in:
+        its folder in any of `projects`, because one flow can have runs in several."""
+        last_urns = self.last_urns() or set()
+        kept = (shown | self._flows) & last_urns
+        self._queue(self._urns, *kept)
+        self._queue(
+            self._urns,
+            *(f for _, f in self._pipeline_folders(projects, kept, last_urns)),
+        )
 
     def keep_urn(self, urn: str) -> None:
         self._queue(self._urns, urn)

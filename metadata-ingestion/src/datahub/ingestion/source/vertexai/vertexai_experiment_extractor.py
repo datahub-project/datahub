@@ -51,7 +51,6 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     MLMetadataDefaults,
     ResourceCategory,
     ResourceReads,
-    ResourceTypes,
 )
 from datahub.ingestion.source.vertexai.vertexai_models import (
     ArtifactRefKind,
@@ -77,16 +76,13 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
     StoppedScopes,
     scope_context,
 )
-from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.ingestion.source.vertexai.vertexai_utils import (
     VertexCaller,
     artifact_uri,
     call_vertex,
-    filter_by_update_time,
     gen_edge_aspects,
     gen_resource_subfolder_container,
     get_actor_from_labels,
-    log_checkpoint_time,
     log_progress,
     rate_limited_gapic_list,
     sort_by_update_time,
@@ -154,7 +150,6 @@ class VertexAIExperimentExtractor:
         model_usage_tracker: ModelUsageTracker,
         platform: str,
         report: VertexAISourceReport,
-        state_handler: VertexAIStateHandler,
         get_scope_fn: Callable[[], Scope],
         stopped_scopes: StoppedScopes,
         carry_forward: CarryForward,
@@ -170,7 +165,6 @@ class VertexAIExperimentExtractor:
         self.model_usage_tracker = model_usage_tracker
         self.platform = platform
         self.report = report
-        self.state_handler = state_handler
         self._caller = caller
         self._legacy_warned = False
         self._get_scope = get_scope_fn
@@ -352,12 +346,6 @@ class VertexAIExperimentExtractor:
     def get_experiment_workunits(self) -> Iterable[MetadataWorkUnit]:
         logger.info("Fetching Experiments from Vertex AI")
 
-        last_checkpoint_millis = self.state_handler.get_last_update_time(
-            ResourceTypes.EXPERIMENT
-        )
-        if last_checkpoint_millis:
-            log_checkpoint_time(last_checkpoint_millis, "Experiment")
-
         experiments = self._list_experiments_rate_limited()
         filtered = [
             e
@@ -375,13 +363,6 @@ class VertexAIExperimentExtractor:
         ]
         sort_by_update_time(experiment_metadata)
 
-        if last_checkpoint_millis:
-            experiment_metadata = filter_by_update_time(
-                experiment_metadata,
-                last_checkpoint_millis,
-                resource_type="experiments",
-            )
-
         if self.config.max_experiments is not None:
             experiment_metadata = experiment_metadata[: self.config.max_experiments]
         self.experiments = experiment_metadata
@@ -389,12 +370,6 @@ class VertexAIExperimentExtractor:
         logger.info(f"Processing {len(self.experiments)} experiments")
         total = len(self.experiments)
         for i, experiment_meta in enumerate(self.experiments, start=1):
-            if experiment_meta.update_time:
-                self.state_handler.update_resource_timestamp(
-                    ResourceTypes.EXPERIMENT,
-                    int(experiment_meta.update_time.timestamp() * 1000),
-                )
-
             log_progress(i, total, "experiments")
             yield from self._gen_experiment_workunits(experiment_meta)
 
@@ -424,12 +399,6 @@ class VertexAIExperimentExtractor:
             self.experiments = experiment_metadata
             logger.info(f"Retrieved {len(self.experiments)} experiments")
 
-        last_checkpoint_millis = self.state_handler.get_last_update_time(
-            ResourceTypes.EXPERIMENT_RUN
-        )
-        if last_checkpoint_millis:
-            log_checkpoint_time(last_checkpoint_millis, "ExperimentRun")
-
         for experiment_meta in self.experiments:
             logger.info(
                 f"Fetching ExperimentRuns for experiment {experiment_meta.name}"
@@ -455,22 +424,10 @@ class VertexAIExperimentExtractor:
             ]
             sort_by_update_time(run_metadata)
 
-            if last_checkpoint_millis:
-                run_metadata = filter_by_update_time(
-                    run_metadata,
-                    last_checkpoint_millis,
-                    resource_type="experiment runs",
-                )
-
             if self.config.max_runs_per_experiment is not None:
                 run_metadata = run_metadata[: self.config.max_runs_per_experiment]
 
             for i, run_meta in enumerate(run_metadata, start=1):
-                if run_meta.update_time:
-                    self.state_handler.update_resource_timestamp(
-                        ResourceTypes.EXPERIMENT_RUN,
-                        int(run_meta.update_time.timestamp() * 1000),
-                    )
                 log_progress(i, None, f"runs for experiment {experiment_meta.name}")
                 yield from self._gen_experiment_run_mcps(experiment_meta, run_meta)
 

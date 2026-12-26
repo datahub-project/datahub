@@ -1,13 +1,24 @@
 import logging
 import types
-from dataclasses import dataclass, replace
-from typing import Callable, Dict, Iterable, List, Mapping, Optional, Union
+from dataclasses import dataclass, field, replace
+from typing import (
+    AbstractSet,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Mapping,
+    Optional,
+    Set,
+    Union,
+)
 
 from google.cloud.aiplatform.base import VertexAiResourceNoun
 from google.cloud.aiplatform.models import Model, VersionInfo
 from google.cloud.aiplatform.training_jobs import _TrainingJob
 
 import datahub.emitter.mce_builder as builder
+from datahub.emitter.mce_builder import get_sys_time
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.common.subtypes import MLAssetSubTypes
@@ -19,9 +30,13 @@ from datahub.ingestion.source.vertexai.vertexai_builder import (
 )
 from datahub.ingestion.source.vertexai.vertexai_config import VertexAIConfig
 from datahub.ingestion.source.vertexai.vertexai_constants import (
+    CREATE_TIME_FIELD,
     JOB_PIPELINE_TASK_RUN,
     PIPELINE_BACKING_JOB_NAME,
     PIPELINE_BILLING_LABEL,
+    TRAINING_JOBS_LEFT_OUT,
+    TRAINING_JOBS_LEFT_OUT_TITLE,
+    TRAINING_JOBS_SKIPPED_LATER,
     DatasetTypes,
     DetailCalls,
     ResourceCategory,
@@ -63,11 +78,12 @@ from datahub.ingestion.source.vertexai.vertexai_utils import (
     build_listed,
     call_vertex,
     get_actor_from_labels,
+    in_flight,
     list_labelled_model_versions,
     list_messages,
-    log_checkpoint_time,
     log_progress,
     rate_limited_gapic_list,
+    time_filter,
 )
 from datahub.metadata.schema_classes import (
     AuditStampClass,
@@ -86,7 +102,7 @@ from datahub.metadata.schema_classes import (
     RunResultTypeClass,
     TimeStampClass,
 )
-from datahub.utilities.time import datetime_to_ts_millis
+from datahub.utilities.time import datetime_to_ts_millis, ts_millis_to_datetime
 
 logger = logging.getLogger(__name__)
 
@@ -104,6 +120,60 @@ class _HeldJob:
     job: VertexAiResourceNoun
     billing_id: str
     task_id: str
+
+
+def _created_millis(job: VertexAiResourceNoun) -> int:
+    created = job.gca_resource.create_time
+    return datetime_to_ts_millis(created) if created else 0
+
+
+@dataclass
+class JobWindow:
+    """How the training jobs of one project and region are read, AutoML jobs
+    excepted, and what came of it."""
+
+    # Host clock before the first list.
+    requested_millis: int
+    # The create time the window starts at; None when no progress is saved.
+    start_millis: Optional[int] = None
+    # The start then matters only for what is saved.
+    reads_all: bool = False
+    # The newest create time that an earlier ingestion listed, and with this one.
+    newest_known_millis: Optional[int] = None
+    newest_listed_millis: Optional[int] = None
+    # Create times of the jobs that the next ingestion has to read again.
+    holding_millis: List[int] = field(default_factory=list)
+    # Runs of backing jobs that were kept as they were, to link by a later ingestion.
+    kept_billing_ids: Set[str] = field(default_factory=set)
+
+    def listed_before(self, job: VertexAiResourceNoun) -> bool:
+        return (
+            self.newest_known_millis is not None
+            and _created_millis(job) <= self.newest_known_millis
+        )
+
+    def take(self, jobs: Iterable[VertexAiResourceNoun]) -> List[VertexAiResourceNoun]:
+        """The jobs inside the window, those that no ingestion listed before first."""
+        if self.start_millis is None:
+            return list(jobs)
+        inside = [
+            job
+            for job in jobs
+            if self.reads_all
+            # A job without a create time cannot be placed, so it is read.
+            or (_created_millis(job) or self.start_millis) >= self.start_millis
+        ]
+        if inside:
+            # A job can start between two lists, so a time after the first says
+            # nothing about the others.
+            newest = min(max(map(_created_millis, inside)), self.requested_millis)
+            self.newest_listed_millis = max(self.newest_listed_millis or 0, newest)
+        return sorted(inside, key=self.listed_before)
+
+    def hold(self, job: VertexAiResourceNoun) -> None:
+        # An older job was read only because every job is.
+        if self.start_millis is not None and _created_millis(job) >= self.start_millis:
+            self.holding_millis.append(_created_millis(job))
 
 
 @dataclass
@@ -159,6 +229,7 @@ class VertexAITrainingExtractor:
         # Listed CustomJobs that Vertex ran for a pipeline task, waiting to be
         # joined to their task run.
         self._held_jobs: List[_HeldJob] = []
+        self.window: Optional[JobWindow] = None
 
     def reset_regional_caches(self) -> None:
         """Clear the cached datasets and training pipelines, which are region-specific."""
@@ -187,61 +258,83 @@ class VertexAITrainingExtractor:
             }
         return self._training_pipelines
 
+    def _open_window(self) -> JobWindow:
+        window = JobWindow(
+            requested_millis=get_sys_time(),
+            reads_all=not self.state_handler.skips_unchanged(),
+        )
+        if not self.state_handler.saves_progress():
+            return window
+        scope = self._get_scope()
+        project_id, region = scope.project, scope.region or ""
+        prior = self.state_handler.pair_prior(project_id, region)
+        if prior is not None:
+            window.start_millis = prior.job_window_start_millis
+            window.newest_listed_millis = prior.newest_job_create_millis
+            if not window.reads_all:
+                window.newest_known_millis = prior.newest_job_create_millis
+        if window.start_millis is None:
+            window.start_millis = self.state_handler.first_window_start(
+                project_id, region, window.requested_millis
+            )
+        return window
+
+    def _list_custom_jobs(self, window: JobWindow) -> List[VertexAiResourceNoun]:
+        start = window.start_millis
+        return rate_limited_gapic_list(
+            getattr(self.client, TrainingJobTypes.CUSTOM_JOB),
+            self._caller,
+            kind=ResourceReads.TRAINING_JOBS,
+            filter_str=(
+                time_filter(CREATE_TIME_FIELD, ts_millis_to_datetime(start))
+                if start is not None and not window.reads_all
+                else None
+            ),
+        )
+
     def get_workunits(self) -> Iterable[MetadataWorkUnit]:
         """Main entry point for training job extraction."""
+        window = self.window = self._open_window()
         for class_name in TrainingJobTypes.all():
             if not self.config.training_job_type_pattern.allowed(class_name):
                 continue
             logger.info(f"Fetching {class_name}s from Vertex AI")
 
-            last_checkpoint_millis = self.state_handler.get_last_update_time(class_name)
-            if last_checkpoint_millis:
-                log_checkpoint_time(last_checkpoint_millis, class_name)
-
             jobs: List[VertexAiResourceNoun] = (
-                rate_limited_gapic_list(
-                    getattr(self.client, class_name),
-                    self._caller,
-                    kind=ResourceReads.TRAINING_JOBS,
-                )
+                self._list_custom_jobs(window)
                 if class_name == TrainingJobTypes.CUSTOM_JOB
                 else self._list_training_pipelines_once()[class_name]
             )
+            # AutoML jobs are read in full every time: only from these does the
+            # connector learn which job made a model and which datasets jobs read.
+            windowed = not class_name.startswith("AutoML")
+            if windowed:
+                jobs = window.take(jobs)
 
             holds_backing_jobs = (
                 self.config.links_pipeline_backed_jobs
                 and class_name == TrainingJobTypes.CUSTOM_JOB
             )
             max_jobs = self.config.max_training_jobs_per_type
+            if max_jobs is not None and len(jobs) > max_jobs:
+                self.report.warning(
+                    title=TRAINING_JOBS_LEFT_OUT_TITLE,
+                    message=TRAINING_JOBS_LEFT_OUT + TRAINING_JOBS_SKIPPED_LATER
+                    if windowed and not window.reads_all
+                    else TRAINING_JOBS_LEFT_OUT,
+                    context=replace(self._get_scope(), kind=class_name).context(),
+                )
+                self.report.report_training_jobs_skipped_by_cap(len(jobs) - max_jobs)
+                jobs = jobs[:max_jobs]
             for job_count, job in enumerate(jobs, start=1):
-                if last_checkpoint_millis:
-                    # Listed message, not the SDK's update_time property, which fetches.
-                    job_update_millis = int(
-                        job.gca_resource.update_time.timestamp() * 1000
-                    )
-                    if job_update_millis <= last_checkpoint_millis:
-                        logger.info(
-                            f"Reached checkpoint timestamp for {class_name}, stopping early (processed {job_count - 1} new jobs)"
-                        )
-                        break
-
                 log_progress(job_count, max_jobs, class_name)
+                if windowed and in_flight(job):
+                    window.hold(job)
                 held_job = self._as_held_job(job) if holds_backing_jobs else None
                 if held_job is not None:
-                    # Its checkpoint time is recorded only if the join writes it.
                     self._held_jobs.append(held_job)
                 else:
-                    if last_checkpoint_millis:
-                        self.state_handler.update_resource_timestamp(
-                            class_name, job_update_millis
-                        )
                     yield from self._get_training_job_mcps(job)
-
-                if max_jobs is not None and job_count >= max_jobs:
-                    logger.info(
-                        f"Reached max_training_jobs_per_type limit of {max_jobs} for {class_name}"
-                    )
-                    break
 
     @staticmethod
     def _as_held_job(job: VertexAiResourceNoun) -> Optional[_HeldJob]:
@@ -257,6 +350,8 @@ class VertexAITrainingExtractor:
         self,
         parents: Mapping[str, Mapping[str, str]],
         *,
+        read_again: AbstractSet[str],
+        pipelines_lost: bool,
         run_not_read: List[str],
         task_not_found: List[str],
     ) -> Iterable[MetadataWorkUnit]:
@@ -264,15 +359,27 @@ class VertexAITrainingExtractor:
 
         `parents` maps a pipeline run's billing id to its task ids and their task run URNs.
         The display names of held jobs whose run is not in `parents` are added to
-        `run_not_read`, and of those whose task is not in their run to `task_not_found`.
+        `run_not_read`, and of those whose task is not in their run to `task_not_found`,
+        unless an earlier ingestion listed them.
+        `read_again` holds the billing ids of the runs that the next ingestion reads
+        again; with `pipelines_lost` that is also every run not in `parents`.
         """
         held, self._held_jobs = self._held_jobs, []
-        # As in the listing loop, a checkpoint time is recorded only after a prior one.
-        has_checkpoint = bool(
-            self.state_handler.get_last_update_time(TrainingJobTypes.CUSTOM_JOB)
-        )
         for held_job in held:
+            assert self.window is not None
             tasks = parents.get(held_job.billing_id)
+            may_link_later = held_job.billing_id in read_again or (
+                pipelines_lost and tasks is None
+            )
+            if may_link_later:
+                self.window.hold(held_job.job)
+            if (
+                self.window.listed_before(held_job.job)
+                and held_job.task_id not in (tasks or {})
+                and not (may_link_later and tasks is None)
+            ):
+                self.report.report_backing_job_relisted()
+                continue
             if tasks is None:
                 self.report.report_backing_job_skipped_run_not_read()
                 run_not_read.append(held_job.job.gca_resource.display_name)
@@ -287,16 +394,12 @@ class VertexAITrainingExtractor:
             for workunit in self._get_training_job_mcps(job, task_run_urn=task_run_urn):
                 written = True
                 yield workunit
-            # A job kept as it was (a stop, an unreadable detail) writes nothing:
-            # it is not linked, and its checkpoint time must not move.
-            if not written:
-                continue
-            self.report.report_backing_job_linked()
-            if has_checkpoint:
-                self.state_handler.update_resource_timestamp(
-                    TrainingJobTypes.CUSTOM_JOB,
-                    int(job.gca_resource.update_time.timestamp() * 1000),
-                )
+            # A job kept as it was (a stop, an unreadable detail) writes nothing
+            # and is not linked.
+            if written:
+                self.report.report_backing_job_linked()
+            else:
+                self.window.kept_billing_ids.add(held_job.billing_id)
 
     def _get_training_job_mcps(
         self, job: VertexAiResourceNoun, task_run_urn: Optional[str] = None
@@ -349,6 +452,8 @@ class VertexAITrainingExtractor:
     def _keep_previous_job(
         self, job: VertexAiResourceNoun, job_config: Optional[AutoMLJobConfig]
     ) -> None:
+        if self.window is not None and not self._is_automl_job(job):
+            self.window.hold(job)
         # The job itself is a process instance, which stale removal never deletes.
         dataset_id = (
             job_config.inputDataConfig.datasetId

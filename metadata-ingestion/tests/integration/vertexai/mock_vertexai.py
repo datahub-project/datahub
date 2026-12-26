@@ -55,6 +55,7 @@ from google.cloud.aiplatform_v1.types import (
 from datahub._codegen.aspect import _Aspect
 from datahub.ingestion.api.source import Source
 from datahub.ingestion.run.pipeline import Pipeline
+from datahub.ingestion.sink.file import FileSink
 from datahub.ingestion.source.vertexai.vertexai_experiment_extractor import (
     VertexAIExperimentExtractor,
     _ExecutionArtifacts,
@@ -218,6 +219,15 @@ class StoredAspectsGraph(MockDataHubGraph):
         return super().get_entities(entity_name, urns, aspects, with_system_metadata)
 
 
+def connect_to_datahub(stack: contextlib.ExitStack) -> None:
+    """Gives a file-sink ingestion a DataHub that stores nothing."""
+    stack.enter_context(
+        patch.object(FileSink, "to_graph", return_value=StoredAspectsGraph())
+    )
+    # Telemetry would read the server config of the in-memory DataHub.
+    stack.enter_context(patch("datahub.ingestion.run.pipeline.telemetry_instance"))
+
+
 def gen_mock_models(num: int = 2) -> List[Model]:
     return [gen_mock_model(i) for i in range(1, num + 1)]
 
@@ -228,6 +238,7 @@ def gen_mock_training_custom_job(labels: Optional[Dict[str, str]] = None) -> Cus
     mock_training_job.create_time = MOCK_CREATE_TIME
     mock_training_job.update_time = MOCK_UPDATE_TIME
     mock_training_job.gca_resource.update_time = MOCK_UPDATE_TIME
+    mock_training_job.gca_resource.create_time = MOCK_CREATE_TIME
     mock_training_job.display_name = "mock_training_job_display_name"
     mock_training_job.description = "mock_training_job_description"
     # labels is a property descriptor on the real class, so set it on the type
@@ -409,10 +420,10 @@ def serve_task_details_from_mock(job: Any) -> None:
     )
 
 
-def get_mock_pipeline_job() -> PipelineJob:
+def get_mock_pipeline_job(pipeline_name: str = "Mock Pipeline") -> PipelineJob:
     mock_pipeline_job = MagicMock(spec=PipelineJob)
     mock_pipeline_job.name = "mock_pipeline_job"
-    mock_pipeline_job.display_name = "Mock Pipeline"
+    mock_pipeline_job.display_name = pipeline_name
     mock_pipeline_job.resource_name = (
         "projects/123/locations/us-central1/pipelineJobs/456"
     )
@@ -441,6 +452,7 @@ def get_mock_pipeline_job() -> PipelineJob:
     mock_pipeline_job.task_details = [task_detail, gen_mock_root_task_detail()]
     serve_task_details_from_mock(mock_pipeline_job)
     gca_resource.pipeline_spec = {
+        "pipelineInfo": {"name": pipeline_name},
         "root": {
             "dag": {
                 "tasks": {
@@ -465,7 +477,7 @@ def get_mock_pipeline_job() -> PipelineJob:
                     },
                 }
             }
-        }
+        },
     }
 
     return mock_pipeline_job

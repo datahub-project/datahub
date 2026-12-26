@@ -664,7 +664,7 @@ def test_state_handler_no_stateful_ingestion_config_does_not_crash() -> None:
     handler = _make_state_handler(stateful_ingestion_config=None)
 
     # These must not raise AttributeError
-    assert handler.get_last_update_time("model") is None
+    assert handler.pair_prior("p", "r") is None
     assert handler.create_checkpoint() is None
 
 
@@ -672,7 +672,7 @@ def test_state_handler_checkpointing_disabled_returns_empty_state() -> None:
     """get_last_checkpoint_state returns an empty state when checkpointing is off."""
     handler = _make_state_handler(stateful_ingestion_config=None)
     state = handler.get_last_checkpoint_state()
-    assert state.last_update_times == {}
+    assert state.pairs == {}
 
 
 def test_a_failed_checkpoint_read_is_not_repeated() -> None:
@@ -684,7 +684,7 @@ def test_a_failed_checkpoint_read_is_not_repeated() -> None:
     ) as read:
         for _ in range(3):
             with pytest.raises(CheckpointReadError):
-                handler.get_last_update_time("model")
+                handler.pair_prior("p", "r")
 
     assert read.call_count == 1
 
