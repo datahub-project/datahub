@@ -66,6 +66,7 @@ from datahub.metadata.schema_classes import (
     DataProcessInstanceOutputClass,
     EdgeClass,
 )
+from datahub.sdk.entity import Entity
 from datahub.utilities.guarded_collections import GuardedSet
 from datahub.utilities.ratelimiter import RateLimiter
 
@@ -483,6 +484,15 @@ def gen_browse_path_from_container(container_key: ContainerKey) -> BrowsePathsV2
         browse_path.insert(0, BrowsePathEntryClass(id=container_urn, urn=container_urn))
         current_container = current_container.parent_key()
     return BrowsePathsV2Class(path=browse_path)
+
+
+def browse_path_first(entity: Entity) -> List[MetadataWorkUnit]:
+    # A record of another thread can land between these. With a platform instance, the
+    # framework writes a path without the folder there and ignores one that comes later.
+    return sorted(
+        entity.as_workunits(),
+        key=lambda wu: wu.get_aspect_of_type(BrowsePathsV2Class) is None,
+    )
 
 
 def time_filter(field: str, start: datetime) -> str:

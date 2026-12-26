@@ -38,7 +38,9 @@ from google.cloud.aiplatform_v1.types import (
 from datahub.ingestion.source.vertexai.vertexai_constants import (
     BACKING_JOBS_SKIPPED_TITLE,
     PIPELINE_BILLING_LABEL,
+    TRAINING_JOBS_LEFT_OUT,
     TRAINING_JOBS_LEFT_OUT_TITLE,
+    TRAINING_JOBS_LIMIT_FIRST,
     TRAINING_JOBS_SKIPPED_LATER,
     WINDOW_OVERLAP,
     TrainingJobTypes,
@@ -48,6 +50,10 @@ from datahub.ingestion.source.vertexai.vertexai_ml_metadata_helper import (
 )
 from datahub.ingestion.source.vertexai.vertexai_models import ExecutionMetadata
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
+from datahub.ingestion.source.vertexai.vertexai_scope import (
+    CarryForward,
+    CheckpointReadError,
+)
 from datahub.ingestion.source.vertexai.vertexai_state import VertexAIPairState, pair_key
 from datahub.utilities.time import datetime_to_ts_millis
 from tests.unit.vertexai.test_vertexai_window import (
@@ -311,6 +317,17 @@ def test_first_run_reads_lookback_days_of_jobs(
     assert result.pair().newest_job_create_millis == datetime_to_ts_millis(ago(days=2))
 
 
+def test_lost_stale_state_read_fails_a_first_run_of_jobs_before_any_list(
+    tmp_path: Path,
+) -> None:
+    vertex = FakeJobs([job(CUSTOM_JOB, "inside", ago(days=2))])
+    lost = CheckpointReadError("DataHub is down")
+    with patch.object(CarryForward, "last_urns", side_effect=lost):
+        result = read(tmp_path, vertex, **only(CUSTOM_JOB))
+    assert vertex.job_filters == []
+    assert report(result).failures
+
+
 def test_each_region_has_its_own_job_window(tmp_path: Path) -> None:
     def in_other_region(job_id: str, created: datetime) -> JobProto:
         other = job(CUSTOM_JOB, job_id, created)
@@ -411,10 +428,11 @@ def test_automl_jobs_keep_todays_cap_order(tmp_path: Path) -> None:
         job(kind, "old2", ago(days=8)),
         job(kind, "new1", CREATED),
     ]
-    for _ in range(2):
-        result = after(tmp_path, FakeJobs(jobs), max_training_jobs_per_type=2)
+    options: Dict[str, Any] = {"max_training_jobs_per_type": 2}
+    for switch in ({}, SWITCH_OFF):
+        result = after(tmp_path, FakeJobs(jobs), **options, **switch)
         assert result.written_runs == {"old1", "old2"}
-        assert asks_for_a_full_read(result) == [False]
+        assert advice(result) == [""]
 
 
 def test_automl_dataset_leaves_when_its_job_is_deleted(tmp_path: Path) -> None:
@@ -464,7 +482,7 @@ def test_job_created_between_the_two_job_lists_is_new_to_the_next_ingestion(
     listed_second = job(
         TrainingJobTypes.CUSTOM_TRAINING_JOB, "second", NOW + timedelta(minutes=2)
     )
-    read(tmp_path, FakeJobs([listed_second]))
+    read(tmp_path, FakeJobs([listed_second]), include_pipelines=True)
     between = job(
         CUSTOM_JOB, "between", NOW + timedelta(minutes=1), billing_id=BILLING_ID
     )
@@ -542,7 +560,11 @@ def test_lost_first_job_list_leaves_the_next_one_its_own_lookback(
         lost.list_errors[REGION] = error
     read(tmp_path, lost, include_pipelines=include_pipelines)
 
-    result = read(tmp_path, FakeJobs(jobs, now=NOW + timedelta(days=1)))
+    result = read(
+        tmp_path,
+        FakeJobs(jobs, now=NOW + timedelta(days=1)),
+        include_pipelines=include_pipelines,
+    )
     assert result.written_runs == {"inside"}
 
 
@@ -939,10 +961,10 @@ def left_out(result: Result) -> List[str]:
     return result.warning_contexts(TRAINING_JOBS_LEFT_OUT_TITLE)
 
 
-def asks_for_a_full_read(result: Result) -> List[bool]:
-    """For each warning on jobs left out."""
+def advice(result: Result) -> List[str]:
+    """What each warning on jobs left out adds to its first sentences."""
     return [
-        warning.message.endswith(TRAINING_JOBS_SKIPPED_LATER)
+        warning.message.replace(TRAINING_JOBS_LEFT_OUT, "")
         for warning in report(result).warnings
         if warning.title == TRAINING_JOBS_LEFT_OUT_TITLE
     ]
@@ -969,7 +991,7 @@ def test_job_past_cap_does_not_hold_window(job_type: str, tmp_path: Path) -> Non
     assert left_out(result) == [
         f"project={PROJECT}, region={REGION}, resource={job_type}"
     ]
-    assert asks_for_a_full_read(result) == [True]
+    assert advice(result) == [TRAINING_JOBS_SKIPPED_LATER]
     assert window_start(result) == NOT_HELD
 
 
@@ -1047,9 +1069,34 @@ def test_switch_off_reads_the_jobs_the_cap_leaves_in_listing_order(
     options = {"window_start": ago(days=3), **only(job_type), **SWITCH_OFF}
     result = after(tmp_path, FakeJobs(jobs), max_training_jobs_per_type=1, **options)
     assert result.written_runs == {"known"}
-    assert asks_for_a_full_read(result) == [False]
+    assert advice(result) == [TRAINING_JOBS_LIMIT_FIRST]
     result = after(tmp_path, FakeJobs(jobs), max_training_jobs_per_type=2, **options)
     assert not left_out(result)
+
+
+@pytest.mark.parametrize("job_type", ONE_OF_EACH_LIST)
+def test_job_past_the_cap_of_a_full_read_is_skipped_until_the_next_full_read(
+    job_type: str, tmp_path: Path
+) -> None:
+    # Why the docs ask for a report without this warning before the switch goes on.
+    jobs = [job(job_type, "within", ago(days=41)), job(job_type, "past", ago(days=40))]
+
+    def next_ingestion(cap: int, **config: Any) -> Result:
+        return read(
+            tmp_path,
+            FakeJobs(jobs),
+            max_training_jobs_per_type=cap,
+            **only(job_type),
+            **config,
+        )
+
+    first = next_ingestion(1, **SWITCH_OFF)
+    assert left_out(first)
+    assert not report(first).failures
+    assert not report(first).lost_reads
+    assert next_ingestion(1).written_runs == set()
+    assert next_ingestion(2).written_runs == set()
+    assert next_ingestion(2, **SWITCH_OFF).written_runs == {"within", "past"}
 
 
 def test_switch_off_warns_of_a_skipped_backing_job_on_every_ingestion(

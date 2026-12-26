@@ -134,6 +134,7 @@ from datahub.ingestion.source.vertexai.vertexai_state import (
     VertexAIStateHandler,
     advance_saved_time,
     job_window_start,
+    window_to_save,
 )
 from datahub.ingestion.source.vertexai.vertexai_training_extractor import (
     VertexAITrainingExtractor,
@@ -762,15 +763,16 @@ class VertexAISource(StatefulIngestionSourceBase):
         if self.state_handler.skips_unchanged():
             # A lost state read must fail the project as one read, naming DataHub,
             # not surface later in whichever phase-1 read meets it first.
-            self.state_handler.read_saved_state()
+            has_saved_state = self.state_handler.has_saved_state()
             if self.config.include_pipelines:
                 self._carry.last_urns()
+            # An older version saves only its stale-removal state.
             if (
-                self.config.include_pipelines or self.config.include_training_jobs
-            ) and self.state_handler.takes_older_runs_note(project_id, self._carry):
-                self.report.info(
-                    title=OLDER_RUNS_NOT_READ_TITLE, message=OLDER_RUNS_NOT_READ
-                )
+                not has_saved_state
+                and (self.config.include_pipelines or self.config.include_training_jobs)
+                and self._carry.project_ingested_before(project_id)
+            ):
+                self.state_handler.note_full_read()
         resources = iter(self._gen_project_resource_workunits(project_id))
         first = next(resources, None)
         # With nothing yielded, the reads are already all done.
@@ -797,6 +799,7 @@ class VertexAISource(StatefulIngestionSourceBase):
     ) -> Iterable[MetadataWorkUnit]:
         """Fetch resource workunits for a project across its configured regions."""
         regions = self._project_to_regions.get(project_id, [self._get_region()])
+        self.state_handler.start_full_read(project_id, regions)
         first_region = True
         for region in regions:
             logger.info(
@@ -902,6 +905,7 @@ class VertexAISource(StatefulIngestionSourceBase):
                     )
                 else:
                     yield from self._gen_model_step_workunits(project_id, region)
+                self._count_rechecks(project_id, region)
             links = self.model_usage_tracker.scope
             links_written = yield from self._join_model_links(project_id, region)
             self._save_pipeline_window(project_id, region, links, links_written)
@@ -1085,8 +1089,7 @@ class VertexAISource(StatefulIngestionSourceBase):
         # No window when the list itself was lost.
         if window is None or window.start_millis is None:
             return
-        if window.reads_all:
-            self.state_handler.note_full_read()
+        self._note_older_runs(window.reads_all or not window.start_millis)
         requested_millis = window.requested_millis
         jobs = self.training_extractor.window
         if jobs is not None:
@@ -1105,21 +1108,30 @@ class VertexAISource(StatefulIngestionSourceBase):
             # every run since then.
             or (window.hold_min_millis or window.start_millis) < window.start_millis
         )
+        prior_time = window.prior.pipeline_time_millis if window.prior else None
         pair = self.state_handler.pair_running(project_id, region)
         if not stopped_partway:
             pair.runs_in_flight = window.in_flight
+        pair.pipeline_window = window_to_save(
+            pair.pipeline_window,
+            window.start_millis,
+            first=prior_time is None,
+            reads_all=window.reads_all,
+        )
         if held:
-            if pair.pipeline_time_millis is None:
+            if prior_time is None and not window.reads_all:
                 pair.first_window_start_millis = window.start_millis
             return
         saved = advance_saved_time(
-            # An empty first list leaves nothing unread up to its start.
-            prior=pair.pipeline_time_millis or window.start_millis,
+            # An empty first list leaves nothing unread up to its start, and an empty
+            # list of everything nothing at all.
+            prior=prior_time or window.start_millis or requested_millis,
             listed_max=window.listed_max_millis,
             requested=requested_millis,
             hold_min=window.hold_min_millis,
         )
         pair.pipeline_time_millis = saved
+        pair.first_window_start_millis = None
         if window.reads_all:
             return
         for run in window.passed_by(saved, window.lost_for_good):
@@ -1143,6 +1155,14 @@ class VertexAISource(StatefulIngestionSourceBase):
                 context=self._current_scope().context(),
             )
 
+    def _note_older_runs(self, reads_older: bool) -> None:
+        if reads_older:
+            self.state_handler.note_full_read()
+        elif self.state_handler.takes_older_runs_note():
+            self.report.info(
+                title=OLDER_RUNS_NOT_READ_TITLE, message=OLDER_RUNS_NOT_READ
+            )
+
     def _save_job_window(self, project_id: str, region: str) -> None:
         window = self.training_extractor.window
         if (
@@ -1152,9 +1172,15 @@ class VertexAISource(StatefulIngestionSourceBase):
             in self._ledger.lost_phase1_kinds(project_id, region)
         ):
             return
-        if window.reads_all:
-            self.state_handler.note_full_read()
+        self._note_older_runs(window.reads_all or not window.start_millis)
+        prior = self.state_handler.pair_prior(project_id, region)
         pair = self.state_handler.pair_running(project_id, region)
+        pair.job_window = window_to_save(
+            pair.job_window,
+            window.start_millis,
+            first=not (prior and prior.job_window_start_millis),
+            reads_all=window.reads_all,
+        )
         pair.job_window_start_millis = job_window_start(
             window.holding_millis, window.requested_millis
         )
@@ -1200,6 +1226,11 @@ class VertexAISource(StatefulIngestionSourceBase):
     ) -> Iterable[MetadataWorkUnit]:
         # Runs on the main thread, so a failure here costs only this region's
         # model step. Item and detail failures are decided inside the extractor.
+        window = self.pipeline_extractor.window
+        pair = None
+        if window is not None and window.start_millis is not None:
+            pair = self.state_handler.pair_running(project_id, region)
+            self.model_extractor.start_rechecks(window, pair.rechecks)
         try:
             if self.config.include_models:
                 yield from self._record_model_output(
@@ -1207,6 +1238,8 @@ class VertexAISource(StatefulIngestionSourceBase):
                     region,
                     auto_workunit(self.model_extractor.get_model_workunits()),
                 )
+                if pair is not None:
+                    pair.settle_rechecks(self.model_extractor.rechecks())
 
                 # Emit lineage updates for models that have tracked lineage but
                 # weren't re-processed (e.g., in incremental mode when a new pipeline
@@ -1227,6 +1260,16 @@ class VertexAISource(StatefulIngestionSourceBase):
             self._lose_model_step(project_id, region, e)
         else:
             self._ledger.record_read(project_id, region, ResourceReads.MODELS)
+
+    def _count_rechecks(self, project_id: str, region: str) -> None:
+        if (
+            self.config.include_models
+            and self.config.include_pipelines
+            and self.state_handler.saves_progress()
+        ):
+            self.report.report_model_producer_may_be_wrong(
+                self.state_handler.recheck_count(project_id, region)
+            )
 
     def _join_model_links(
         self, project_id: str, region: str

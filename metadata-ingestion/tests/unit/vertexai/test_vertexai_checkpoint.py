@@ -235,8 +235,24 @@ def test_saved_fields_of_a_project_and_region_stay_readable() -> None:
         "first_window_start_millis": 2,
         "runs_in_flight": {"run": "42"},
         "saved_runs": {"flow": ["run"]},
+        "rechecks": {"version": ["run"]},
         "job_window_start_millis": 3,
         "newest_job_create_millis": 4,
+        "pipeline_window": {
+            "start_millis": 5,
+            "own_start_millis": 6,
+            "read_all": False,
+            "refused_millis": 9,
+            "first": True,
+        },
+        "job_window": {
+            "start_millis": 7,
+            "own_start_millis": 8,
+            "read_all": False,
+            "refused_millis": None,
+            "first": False,
+        },
+        "settled_rechecks": {"version": ["run"]},
     }
     loaded = VertexAICheckpointState.model_validate(
         {"older_runs_note_shown": False, "pairs": {"p/r": saved}}
@@ -245,6 +261,7 @@ def test_saved_fields_of_a_project_and_region_stay_readable() -> None:
     assert loaded.pairs["p/r"].model_dump(include=set(saved)) == saved
     # None: not known. An empty value would say that there is nothing.
     assert VertexAIPairState().saved_runs is None
+    assert VertexAIPairState().rechecks is None
     assert VertexAICheckpointState().older_runs_note_shown is None
 
 

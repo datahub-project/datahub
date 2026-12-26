@@ -61,7 +61,7 @@ Earlier versions wrote a model entity for each model an experiment run's executi
 
 The connector cannot link:
 
-- A model uploaded with the Vertex AI SDK from inside a custom step. Vertex AI records no typed output for it, so the version has a pipeline producer only when the step also writes the version's name to an output artifact and the rules above pick that step. A model version is linked to the pipeline step that made it when the step's model output URI names the version, using the versioned resource name (projects/PROJECT/locations/REGION/models/MODEL_ID@VERSION_ID, which the SDK returns as model.versioned_resource_name), and the version was created while the step ran. Adding the pipeline run's labels to the version links it to the pipeline run, not to a step; Vertex AI gives every step those labels in the VERTEX_AI_PIPELINES_RUN_LABELS environment variable. Google's ModelUploadOp 2.4.0 or later does both. A "Model output names no version" info entry lists sample pipeline tasks, with their project and region, that have a model output naming a model but not a version. Each task is judged by the newest pipeline run in which it ended with a model output, and by all its model outputs there, because a loop can run a task several times. `pipeline_tasks_model_output_without_version` counts all of these tasks.
+- A model uploaded with the Vertex AI SDK from inside a custom step. Vertex AI records no typed output for it, so the version has a pipeline producer only when the step also writes the version's name to an output artifact and the rules above pick that step. A model version is linked to the pipeline step that made it when the step's model output URI names the version, using the versioned resource name (projects/PROJECT/locations/REGION/models/MODEL_ID@VERSION_ID, which the SDK returns as model.versioned_resource_name), and the version was created while the step ran. Adding the pipeline run's labels to the version links it to the pipeline run, not to a step; Vertex AI gives every step those labels in the VERTEX_AI_PIPELINES_RUN_LABELS environment variable. Google's ModelUploadOp 2.4.0 or later does both. A "Model output names no version" info entry lists sample pipeline tasks, with their project and region, that have a model output naming a model but not a version. Each task is judged by the newest pipeline run this ingestion read in which it ended with a model output, and by all its model outputs there, because a loop can run a task several times. `pipeline_tasks_model_output_without_version` counts all of these tasks.
 - A reference to a model in another project or region. It is counted as not written by this run, as is a reference to a model or version that was filtered out, not read or deleted.
 - A Vertex AI dataset, unless an AutoML training job read in the same ingestion, in the same project and region, used that dataset and the dataset list of that region was read. A task run or an experiment execution links to a Vertex AI dataset only then. Any other reference is counted, not linked: a dataset no such job used, any dataset after the dataset list was lost to a lasting error of Google's, a dataset in another project or region, or any dataset when `include_training_jobs` is off. A task run that uses a dataset only a kept job used (a job in the same project and region as the task run), or any in-scope dataset of the region that this ingestion did not write while its dataset list or its training job list is lost to a temporary error or an error that is not Google's, or an AutoML job's config could not be parsed, keeps the links it had instead, as described above, and its references are still counted.
 
@@ -172,6 +172,64 @@ source:
 - **Snowflake**: Must set `convert_urns_to_lowercase: true` to match the Snowflake connector's default behavior
 - **All other platforms** (GCS, BigQuery, S3, ABS): Use the default `convert_urns_to_lowercase: false`
 
+#### Reading only what changed
+
+By default, every ingestion reads all pipeline runs and training jobs. With `skip_unchanged_runs: true`, an ingestion skips the pipeline runs and custom training jobs that have not changed since the last one.
+
+**How to start: load everything first, then turn it on**
+
+1. Give the recipe a `pipeline_name` and a connection to DataHub: a `datahub-rest` sink, a `datahub-kafka` sink with `rest_fallback`, or `datahub_api`. Stateful ingestion is then on by default, and each ingestion saves its progress.
+2. Run one ingestion without `skip_unchanged_runs`. It reads the whole history.
+3. Look at its report. If it shows any of these, fix the cause and run this ingestion again:
+   - failures, or `loss=lasting` under `lost_reads` (for example missing access)
+   - the warning "Training jobs left out by the limit"
+   - the warning "Region discovery failed"
+   - the warning "Project skipped", for a project that you want to read
+4. Add `skip_unchanged_runs: true` to the recipe. The next ingestion continues from the saved progress.
+
+If a temporary error kept an ingestion with the setting off from finishing a project and region, the next one reads that region from the beginning, with the setting on as well.
+
+Do the same after an upgrade from a version without this setting, because older versions did not save this progress.
+
+**Very large projects.** The first full read can take many hours. If that is too long, turn `skip_unchanged_runs` on from the first ingestion. DataHub then gets the pipeline runs that changed and the custom training jobs that were created in the last `initial_lookback_days` days, the pipeline runs still in progress, and the newest run of each older pipeline. All other pipeline runs and custom training jobs are missing until you run one ingestion with `skip_unchanged_runs: false`. That ingestion reads the whole history, so plan the time for it.
+
+After an upgrade, when DataHub already has the project, such a start does not read the newest run of each older pipeline. DataHub keeps what it already has for them.
+
+If stateful ingestion or the connection is missing, for example with a `file` sink alone, every ingestion reads all pipeline runs and jobs, and `initial_lookback_days` has no effect either. If the recipe sets `skip_unchanged_runs: true`, an info note in the report says that this ingestion read everything, and why.
+
+**What an ingestion with the setting on reads, per project and region**
+
+- **Pipeline runs**: those that changed since the last ingestion, and those that were still running then.
+- **Custom training jobs**, the jobs that pipeline tasks ran included: those created since the last ingestion. If a job was still running then, those created since the oldest job still running.
+- **AutoML training jobs, models, endpoints and evaluations**: all of them, every time.
+- **Experiment runs**: all of them, up to the limits in the recipe.
+
+A project or region that has no saved progress, for example one you add later, starts with the last `initial_lookback_days` days (14 by default). The ingestion also reads its pipeline runs that are still running, whatever their age, and the newest run of each older pipeline. To load its whole history, run one ingestion with `skip_unchanged_runs: false`. Where an earlier ingestion read everything, `initial_lookback_days` is used only when you change a setting (see below).
+
+Limits such as `max_models` and `max_training_jobs_per_type` always apply, with `skip_unchanged_runs` on or off. Vertex AI does not sort its job lists, so a job past the limit can be any job. An AutoML job past the limit is not read, and with `remove_stale_metadata` on its Vertex AI dataset is removed unless another job that is read uses it.
+
+**How it avoids missing changes**
+
+- Each ingestion starts 10 minutes before the point up to which the last one read.
+- What a temporary error kept an ingestion with the setting on from reading is read again by the next one.
+- When an ingestion with the setting on ends with sink failures, the next one reads the same time again. It tries this for 14 days. After that, the warning "Records may be missing from DataHub" names the time it gave up. If the ingestion had the setting off, run it again: the next one with the setting on goes back only about 14 days, and the same warning names the rest. A failure in the last requests of an ingestion is not seen. Then run one ingestion with `skip_unchanged_runs: false`.
+- With `remove_stale_metadata` on, a pipeline deleted in Vertex AI is removed by the next ingestion. If the pipeline runs of a region cannot be read, its pipelines are kept and checked again later.
+- An ingestion with the setting off saves its progress as well, and the next one with the setting on continues from it.
+
+**When to run one ingestion with `skip_unchanged_runs: false`**
+
+- After you fix missing access or another error that repeats. A run or job that failed that way is reported by name and is not read again on its own.
+- After an upgrade, to refresh older task runs and to fill in the pipeline steps of older model versions.
+- After you add a project or region, to load its whole history.
+- After you change a setting, when older runs and jobs should follow it too (see below).
+- When `model_producer_may_be_wrong` in the report stays above zero for days, or `model_producer_timed_pick_not_confirmed` is above zero. Some model versions may then show the wrong pipeline step, or none.
+
+**When you change a setting**
+
+When you change a setting that decides what is written, such as `env` or `training_job_type_pattern`, the next ingestion starts again in every project and region. It reads at least the last `initial_lookback_days` days, the pipeline runs that are still running, and the newest run of each older pipeline. If older runs or jobs are skipped, an info note in the report names the settings. To read everything with the new settings, run one ingestion with `skip_unchanged_runs: false`. Turning `skip_unchanged_runs` on or off does not count as such a change. Changing a setting back has the same effect as changing it. The settings for credentials, projects, regions, rate limits, experiments and evaluations do not cause this.
+
+Give each recipe its own `pipeline_name`. Two recipes that share one replace each other's saved progress, so each of their ingestions reads more than it needs to.
+
 ### Limitations
 
 Module behavior is constrained by source APIs, permissions, and metadata exposed by the platform. Refer to capability notes for unsupported or conditional features.
@@ -179,6 +237,18 @@ Module behavior is constrained by source APIs, permissions, and metadata exposed
 Experiment runs created during the Vertex Experiment Preview have no executions and no logged custom jobs (training-job links), so they are written without them. Their run times come from executions, so they are missing too. One shared info entry in the report covers all such runs, and nothing is kept for them.
 
 The connector reads the links DataHub stores, adds this run's links and writes the result, with no check that the stored links are unchanged at write time. If two runs that read the same Vertex AI project at the same time both read the stored links before either writes, the later write of a model or model group replaces the earlier one, and a link that only the earlier run found is missing until a later run finds it again. This applies to two runs of one recipe, which also overwrite each other's ingestion state because that state is keyed on `pipeline_name`, and to two recipes with different pipeline names that read the same project.
+
+With `skip_unchanged_runs` on, DataHub can differ from Vertex AI in these cases:
+
+- **Same pipeline name in two regions or projects**: both share one page in DataHub, and the page can show an older run of one of them.
+- **Deleted newest run**: when the run of a pipeline that changed last is deleted in Vertex AI and older runs are left, the pipeline page keeps the details of the deleted run until another run changes.
+- **Old job still running at the start**: a custom training job that was already older than 14 days, and still running, during the first ingestion is not read again after you turn the setting on. Its end and result are missing until one more ingestion with `skip_unchanged_runs: false`. If the setting was on from the first ingestion, `initial_lookback_days` counts instead of the 14 days.
+- **Long custom training job**: while it runs, every ingestion reads all jobs created after it again.
+- **Older model version without the pipeline label**: when no ingestion has read the whole history, a version made before the first lookback shows no pipeline step, unless DataHub already has one.
+- **List of regions not read in the first ingestion**: with `discover_regions: true`, an ingestion that cannot read the list of regions reads only the listed `regions`. The others start later with the last `initial_lookback_days` days. To load their whole history, run one more ingestion with `skip_unchanged_runs: false`.
+- **Step matched by time only**: the next ingestion compares the steps again, so a wrong step can show until then.
+- **Experiment run that names a training job**: the link is written even when no ingestion read that job, and then points to a page without details.
+- **Vertex AI stops answering partway on every ingestion**, for example because other tools use up the quota: the oldest new runs and jobs stay unread until an ingestion that can read everything. Each of those ingestions reports "Detail read stopped after a temporary failure".
 
 ### Troubleshooting
 

@@ -115,7 +115,15 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
         not counted.
     model_versions_without_producer: with include_pipelines on, written versions with
         no training job, no producer label and no task run that could have
-        produced them.
+        produced them, for which DataHub shows no maker either.
+    model_producer_may_be_wrong: versions for which DataHub shows one step, while
+        another step fits as well or better. The next ingestion compares the steps. A
+        version that stays in this count for days needs one ingestion with
+        skip_unchanged_runs off.
+    model_producer_timed_pick_not_confirmed: written versions, older than the runs
+        this ingestion read, for which DataHub shows no step and one step it read fits.
+        Another step may fit as well, so none is linked. One ingestion with
+        skip_unchanged_runs off reads every run and can tell.
     model_links_task_runs_held: task runs and experiment executions held until the
         model step finished. Each is written with its links after that step, or
         after phase 1 when no model step runs (models and evaluations both off);
@@ -176,6 +184,8 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
     artifact_refs_not_a_model: int = 0
     artifact_refs_unparseable: int = 0
     model_versions_without_producer: int = 0
+    model_producer_may_be_wrong: int = 0
+    model_producer_timed_pick_not_confirmed: int = 0
     model_links_task_runs_held: int = 0
     model_links_task_runs_held_peak: int = 0
     model_links_task_runs_dropped: int = 0
@@ -338,6 +348,14 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
     def report_model_versions_without_producer(self) -> None:
         with _COUNTER_LOCK:
             self.model_versions_without_producer += 1
+
+    def report_model_producer_may_be_wrong(self, count: int) -> None:
+        with _COUNTER_LOCK:
+            self.model_producer_may_be_wrong += count
+
+    def report_model_producer_timed_pick_not_confirmed(self) -> None:
+        with _COUNTER_LOCK:
+            self.model_producer_timed_pick_not_confirmed += 1
 
     def report_model_links_task_run_held(self, is_new: bool, held: int) -> None:
         """One held task run or experiment execution, and the number its scope holds."""
