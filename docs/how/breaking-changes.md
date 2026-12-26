@@ -67,6 +67,28 @@ Separately, writes that name their tables through `IDENTIFIER(...)`, inside or o
 - `CALL` Query entities that were already ingested are not deleted, and neither are the shared Query entities of `IDENTIFIER(...)` writes: stale-entity removal does not cover Query entities. Delete them if you want them gone.
 - If you reuse a saved local audit-log file between runs, delete it before the first run on this version. A file saved by an earlier version cannot be read.
 
+### Kafka: Avro schemas with registry references are stored self-contained ([#21803](https://github.com/datahub-project/datahub/pull/21803))
+
+**Affected:** Kafka recipes that use the Confluent schema registry and ingest topics whose Avro value or key schema
+uses schema references (named types registered under another subject). Self-contained Avro schemas, JSON Schema and
+Protobuf topics are not affected.
+
+**Before:** a topic whose schema used one referenced type more than once was ingested with no fields. For every topic
+with references, the schema description, tags, owners, terms and message profiling were skipped with an "Unable to
+read schema-level metadata" warning, because the stored schema named types defined only in other subjects.
+
+**Now:** the stored `documentSchema` and `keySchema` have the referenced definitions inlined, so these topics get their
+fields, schema-level metadata and profiling. On the first run after upgrading, each affected topic's schema gets a new
+version even if the registry did not change. URNs and the schema hash are unchanged. The stored schema text is
+compact JSON, and it is larger for schemas with deep reference chains, because each referenced definition is
+included in full. If the references cannot be resolved, for example because a referenced subject cannot be read,
+the topic is ingested without that schema and its fields, as before, and the run reports a warning.
+
+**Action:** none needed. Expect one new schema version per affected topic, plus new descriptions and, where your
+mappings match the schema's annotations, new tags, owners and terms. To merge the new tags, owners, terms and
+structured properties with values already in DataHub instead of replacing them, set `write_semantics: PATCH` (needs
+the `datahub-rest` sink or `datahub_api`).
+
 ### Search templates: named word lists, and Mustache tags no longer call Java methods ([#22183](https://github.com/datahub-project/datahub/pull/22183))
 
 Search templates can define named word lists (`lists`) that query synonyms
