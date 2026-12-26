@@ -22,7 +22,7 @@ This guide helps you answer the structural questions that come up when adopting 
 - What gets ingested automatically from Snowflake and dbt, and where does the Python SDK come in?
 - How do you ground AI agents on your metrics?
 
-Our modeling direction aligns with the emerging [Apache Ossie](https://ossie.apache.org/) spec for semantic interchange, so the patterns here translate cleanly to other Ossie-aligned platforms.
+Our modeling direction aligns with the emerging [Apache Ossie](../../standards/apache-ossie.md) spec for semantic interchange, so the patterns here translate cleanly to other Ossie-aligned platforms.
 
 ---
 

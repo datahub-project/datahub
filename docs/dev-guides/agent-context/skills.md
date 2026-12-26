@@ -9,7 +9,7 @@ DataHub is the first open source metadata platform to ship a skills registry tha
 
 DataHub Skills give your AI agent the **instructions** to work with your data catalog — not just the ability to call APIs, but the knowledge of _how_ to combine those calls into real workflows. Search for trustworthy data, trace lineage, curate metadata, and monitor quality, all from inside Claude Code.
 
-**Skills vs. Tools**: The [MCP Server](../../features/feature-guides/mcp.md) gives agents _tools_ — discrete actions like searching a catalog or reading a schema. Skills give agents _instructions_ — how to chain those tools into multi-step workflows with the right judgment at each step. You need both.
+**Skills vs. Tools**: The [MCP Server](../../features/feature-guides/mcp.md) gives agents _tools_ — discrete actions like searching a catalog or reading a schema. [Skills](../../standards/agent-skills.md) give agents _instructions_ — how to chain those tools into multi-step workflows with the right judgment at each step. You need both.
 
 :::tip On DataHub Cloud with Claude, ChatGPT, or Codex?
 Search for **DataHub** in the plugins of [Claude](https://claude.com/plugins/datahub-cloud), [ChatGPT](https://chatgpt.com/plugins/plugin_asdk_app_6abd46e594a08191a68a2fe9e77a7c88), or [Codex](./plugins.md#codex). The DataHub Cloud plugin includes the MCP server and the search, lineage, quality, SQL, and setup skills. For metadata curation (`datahub-enrich`), developer skills like building connectors, or DataHub Core, use `datahub-skills` from this page.
