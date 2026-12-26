@@ -208,9 +208,10 @@ task yarnBuild(type: YarnTask, dependsOn: [yarnInstall, yarnGenerate]) {
   inputs.dir("src").withPathSensitivity(PathSensitivity.RELATIVE)
   inputs.dir("static").withPathSensitivity(PathSensitivity.RELATIVE)
   inputs.file("yarn.lock").withPathSensitivity(PathSensitivity.RELATIVE)
-  // Docusaurus writes the site to build/. It is not stored in the build cache: the site is
-  // large, and its inputs change with almost every docs commit.
+  // Always render the site from freshly generated pages, including live releases and git history.
   outputs.dir("build")
+  outputs.upToDateWhen { false }
+  outputs.cacheIf { false }
   // See https://stackoverflow.com/questions/53230823/fatal-error-ineffective-mark-compacts-near-heap-limit-allocation-failed-java
   // and https://github.com/facebook/docusaurus/issues/8329.
   // TODO: As suggested in https://github.com/facebook/docusaurus/issues/4765, try switching to swc-loader or esbuild minification.
