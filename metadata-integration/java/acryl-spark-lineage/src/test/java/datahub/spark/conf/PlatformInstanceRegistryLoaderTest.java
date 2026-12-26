@@ -189,6 +189,37 @@ class PlatformInstanceRegistryLoaderTest {
   }
 
   @Test
+  void anApplicationThatStartsAfterTheSnapshotExpiredDoesNotUseIt() {
+    AtomicLong now = new AtomicLong(1_000);
+    PlatformInstanceRegistryLoader.clock = now::get;
+    PlatformInstanceRegistryLoader.load(config());
+
+    // The token may no longer read the claims the expired snapshot holds.
+    status = 403;
+    now.addAndGet(PlatformInstanceRegistryLoader.REFRESH_AFTER_MILLIS);
+    PlatformInstanceRegistry later = PlatformInstanceRegistryLoader.load(config());
+
+    assertTrue(later.lookup(PG, "postgres").isEmpty());
+    assertEquals(2, requests.get());
+  }
+
+  @Test
+  void anApplicationThatStartsDuringAnOutageKeepsTheExpiredSnapshot() {
+    AtomicLong now = new AtomicLong(1_000);
+    PlatformInstanceRegistryLoader.clock = now::get;
+    PlatformInstanceRegistryLoader.load(config());
+
+    status = 500;
+    now.addAndGet(PlatformInstanceRegistryLoader.REFRESH_AFTER_MILLIS);
+    PlatformInstanceRegistry second = PlatformInstanceRegistryLoader.load(config());
+    // Until the retry is due, applications that start do not each wait for the server.
+    PlatformInstanceRegistryLoader.load(config());
+
+    assertEquals("pg_core", second.lookup(PG, "postgres").get().instance());
+    assertEquals(2, requests.get());
+  }
+
+  @Test
   void serverWithoutTheRegistryResolvesNothing() {
     status = 404;
 

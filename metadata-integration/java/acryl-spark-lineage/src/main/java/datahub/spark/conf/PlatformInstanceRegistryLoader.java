@@ -244,17 +244,23 @@ public final class PlatformInstanceRegistryLoader {
       }
     }
 
-    // Applications starting together wait for one fetch rather than each making their own. Checked
-    // before locking too, so a later application does not wait behind a background refresh.
+    // Applications starting together wait for one fetch rather than each making their own. An
+    // expired snapshot is fetched again here, because a lookup would answer from it while it
+    // refreshes. Checked before locking too, so an application that finds a current snapshot does
+    // not wait.
     void ensureLoaded() {
-      if (registry != null) {
+      if (isCurrent()) {
         return;
       }
       synchronized (this) {
-        if (registry == null) {
+        if (!isCurrent()) {
           refresh();
         }
       }
+    }
+
+    private boolean isCurrent() {
+      return registry != null && clock.getAsLong() < expiresAt;
     }
 
     PlatformInstanceRegistry current() {
