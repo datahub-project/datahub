@@ -86,6 +86,12 @@ export interface FetchedEntityV2 {
     versionProperties?: VersionProperties;
     lineageAssets?: Map<string, LineageAsset>;
     lineageSiblingIcon?: string;
+    /** Urns of this dataset's siblings, as reported by its siblings search. Used to combine siblings into one node. */
+    siblingUrns?: string[];
+    /** Whether this dataset is the primary of its sibling group. */
+    isPrimarySibling?: boolean;
+    /** Set on a node that stands for a combined sibling group: every member's platform icon, primary first. */
+    combinedPlatformIcons?: string[];
     containers?: GenericEntityProperties[];
     parent?: GenericEntityProperties; // Schema field parent
     structuredProperties?: StructuredProperties;

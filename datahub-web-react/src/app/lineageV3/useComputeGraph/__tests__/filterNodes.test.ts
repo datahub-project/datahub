@@ -381,4 +381,70 @@ describe('hideNodes', () => {
         expect(result.adjacencyList[LineageDirection.Downstream].get('dataset3')?.size || 0).toEqual(0);
         expect(result.adjacencyList[LineageDirection.Downstream].get('dataset4')?.size || 0).toEqual(0);
     });
+
+    describe('combining siblings', () => {
+        const REPORT = 'urn:li:dataset:(urn:li:dataPlatform:snowflake,db.report,PROD)';
+        const TABLE = 'urn:li:dataset:(urn:li:dataPlatform:snowflake,db.orders,PROD)';
+        const MODEL = 'urn:li:dataset:(urn:li:dataPlatform:dbt,db.orders,PROD)';
+
+        // The report reads the dbt model, which is built into the warehouse table
+        function makeSiblingGraph() {
+            const nodes = new Map([
+                [REPORT, createMockNode(REPORT, EntityType.Dataset)],
+                [MODEL, createMockNode(MODEL, EntityType.Dataset, { siblingUrns: [TABLE] })],
+                [TABLE, createMockNode(TABLE, EntityType.Dataset, { siblingUrns: [MODEL] })],
+            ]);
+            const edges = new Map([
+                [`${MODEL}-:-${REPORT}`, createMockEdge()],
+                [`${MODEL}-:-${TABLE}`, createMockEdge()],
+            ]);
+            const adjacencyList = {
+                [LineageDirection.Upstream]: new Map([
+                    [REPORT, new Set([MODEL])],
+                    [TABLE, new Set([MODEL])],
+                ]),
+                [LineageDirection.Downstream]: new Map([[MODEL, new Set([REPORT, TABLE])]]),
+            };
+            return { nodes, edges, adjacencyList };
+        }
+
+        const config = {
+            hideTransformations: false,
+            hideDataProcessInstances: false,
+            hideGhostEntities: false,
+            ignoreSchemaFieldStatus: false,
+            siblingRepresentatives: new Map([
+                [MODEL, TABLE],
+                [TABLE, TABLE],
+            ]),
+        };
+
+        it('draws a sibling group as its representative', () => {
+            const result = hideNodes(REPORT, EntityType.Dataset, entityRegistry, config, makeSiblingGraph());
+
+            expect(new Set(result.nodes.keys())).toEqual(new Set([REPORT, TABLE]));
+            expect(Array.from(result.edges.keys())).toEqual([`${TABLE}-:-${REPORT}`]);
+        });
+
+        it('keeps the lineage of a sibling that hiding transformations would remove', () => {
+            const separate = hideNodes(
+                REPORT,
+                EntityType.Dataset,
+                entityRegistry,
+                { ...config, hideTransformations: true, siblingRepresentatives: undefined },
+                makeSiblingGraph(),
+            );
+            const combined = hideNodes(
+                REPORT,
+                EntityType.Dataset,
+                entityRegistry,
+                { ...config, hideTransformations: true },
+                makeSiblingGraph(),
+            );
+
+            // The dbt model is a transformation, so hiding it leaves the report with nothing upstream
+            expect(separate.adjacencyList[LineageDirection.Upstream].get(REPORT)?.size ?? 0).toBe(0);
+            expect(combined.adjacencyList[LineageDirection.Upstream].get(REPORT)).toEqual(new Set([TABLE]));
+        });
+    });
 });

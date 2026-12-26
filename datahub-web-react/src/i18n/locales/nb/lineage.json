@@ -19,6 +19,8 @@
     "controls.contractView.label": "Avslutt fullskjerm",
     "controls.expandView.label": "Fullskjerm",
     "controls.filter.label": "Filter",
+    "controls.filters.combineSiblings.description": "Viser søskendatasett, som en dbt-modell og lagertabellen dens, som én node.",
+    "controls.filters.combineSiblings.label": "Kombiner søskendatasett",
     "controls.filters.description": "Skjul eller vis ressurser i grafen.",
     "controls.filters.hideProcessInstances.label": "Skjul oppgavekjøringer",
     "controls.filters.hideProcessInstances.tooltip": "Skjuler oppgavekjøringer. Home-noden skjules ikke.",

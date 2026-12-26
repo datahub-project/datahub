@@ -19,6 +19,8 @@
     "controls.contractView.label": "Quitter le plein écran",
     "controls.expandView.label": "Plein écran",
     "controls.filter.label": "Filtre",
+    "controls.filters.combineSiblings.description": "Affiche les datasets frères, comme un modèle dbt et sa table d'entrepôt, sous la forme d'un seul nœud.",
+    "controls.filters.combineSiblings.label": "Combiner les datasets frères",
     "controls.filters.description": "Masquer ou afficher les actifs du graphe.",
     "controls.filters.hideProcessInstances.label": "Masquer les Process Instances",
     "controls.filters.hideProcessInstances.tooltip": "Masquer les Task Runs. Le nœud Home ne sera pas masqué.",
