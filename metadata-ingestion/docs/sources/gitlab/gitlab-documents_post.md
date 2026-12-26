@@ -70,7 +70,7 @@ source:
 
 #### Shared behaviour with `github-documents`
 
-This source shares its import logic with the [GitHub documents source](https://docs.datahub.com/docs/generated/ingestion/sources/github), so hashing, unchanged-file skipping, stateful soft-deletion, and Open Knowledge Format bundles (`enable_okf: true`) work the same way. The differences are:
+This source shares its import logic with the [GitHub documents source](https://docs.datahub.com/docs/generated/ingestion/sources/github), so hashing, unchanged-file skipping, stateful soft-deletion, and [Open Knowledge Format](../../../standards/okf.md) bundles (`enable_okf: true`) work the same way. The differences are:
 
 - Custom properties use the `gitlab_` prefix: `gitlab_repo`, `gitlab_branch`, `gitlab_file_path`, `gitlab_directory_path`, `gitlab_commit_sha`, and `gitlab_blob_sha`.
 - The OKF `bundle.location` is the project URL, such as `https://gitlab.com/example-group/analytics`.

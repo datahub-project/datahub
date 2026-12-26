@@ -5,6 +5,8 @@ for data contracts, maintained by the Linux Foundation's Bitol project. A contra
 what a dataset should look like: its schema, quality rules, servers, owners, tags, SLAs and
 support channels. The spec text and JSON Schemas live in the
 [open-data-contract-standard repository](https://github.com/bitol-io/open-data-contract-standard).
+New to ODCS? See [What is ODCS?](../../../standards/odcs.md) for the format, its versions and a
+small example.
 
 The `odcs` source reads ODCS v3.0, v3.1 and v3.2 files and turns each `schema[]` entry
 into a dataset with its schema, description, owners, tags, links and glossary terms. By

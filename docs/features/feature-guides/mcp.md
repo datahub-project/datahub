@@ -4,7 +4,7 @@ description: "The DataHub MCP Server lets AI agents query DataHub metadata via t
 
 # DataHub MCP Server
 
-The DataHub MCP Server implements the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/introduction), giving AI agents direct access to your DataHub metadata. Search for data assets, traverse lineage, inspect schemas, and generate SQL — all through natural language in tools like Claude, ChatGPT, Cursor, and Windsurf.
+The DataHub MCP Server implements the [Model Context Protocol (MCP)](https://modelcontextprotocol.io/introduction), [giving AI agents direct access](../../standards/agent-skills-vs-agents-md-vs-mcp.md) to your DataHub metadata. Search for data assets, traverse lineage, inspect schemas, and generate SQL — all through natural language in tools like Claude, ChatGPT, Cursor, and Windsurf.
 
 Want to learn more about the motivation, architecture, and advanced use cases? Check out our [deep dive blog post](https://datahub.com/blog/datahub-mcp-server-block-ai-agents-use-case/).
 
