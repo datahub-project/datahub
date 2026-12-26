@@ -128,6 +128,7 @@ Worth noting:
 
 - Assertions with Anomaly Detection do not support manual severity configuration.
 - Third-party or externally evaluated assertions can report an explicit result severity when they report assertion results.
+- On DataHub Cloud, [custom assertions](../../api/tutorials/custom-assertions.md#required-and-optional-fields) can store a default severity. It sets the priority of incidents raised by failures that are reported without a severity. A reported severity wins, and an update without the field removes the default. Severity rules are not supported.
 
 ## Sifting through the noise & Data Health Reporting
 
