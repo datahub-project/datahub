@@ -275,11 +275,7 @@ class BatchPartitionExecutor(Closeable):
         assert self.max_workers >= 1
 
         self._state_lock = threading.Lock()
-        self._executor = ThreadPoolExecutor(
-            # We add one here to account for the clearinghouse worker thread.
-            max_workers=max_workers + 1,
-            thread_name_prefix=self.__class__.__name__,
-        )
+        self._executor = self._new_thread_pool()
         self._clearinghouse_started = False
 
         # pending_count includes the length of the pending list, plus the
@@ -293,10 +289,18 @@ class BatchPartitionExecutor(Closeable):
         # If this is true, that means shutdown() has been called.
         self._shutting_down = False
 
-        # If this is true, that means shutdown() has been called and self._pending is empty.
+        # If this is true, that means shutdown() or flush() has been called and
+        # self._pending is empty.
         self._queue_empty_for_shutdown = False
 
         _live_executors.add(self)
+
+    def _new_thread_pool(self) -> ThreadPoolExecutor:
+        return ThreadPoolExecutor(
+            # We add one here to account for the clearinghouse worker thread.
+            max_workers=self.max_workers + 1,
+            thread_name_prefix=self.__class__.__name__,
+        )
 
     def _clearinghouse_worker(self) -> None:  # noqa: C901
         # This worker will pull items off the queue, and submit them into the executor
@@ -479,6 +483,23 @@ class BatchPartitionExecutor(Closeable):
         self._pending_count.acquire()
         self._pending.put(_BatchPartitionWorkItem(key, args, done_callback))
 
+    def flush(self) -> None:
+        """Process everything submitted so far, without waiting for full batches, and
+        return once every done_callback has run. The executor stays usable.
+
+        Must not run at the same time as submit().
+        """
+        if not self._clearinghouse_started:
+            return
+
+        self._finish_submitted_items()
+
+        # The next submit() starts a new clearinghouse worker in the new pool.
+        self._executor = self._new_thread_pool()
+        self._queue_empty_for_shutdown = False
+        for _ in range(self.max_pending):
+            self._pending_count.release()
+
     def shutdown(self) -> None:
         self._shutting_down = True
 
@@ -489,7 +510,10 @@ class BatchPartitionExecutor(Closeable):
             return
 
         logger.debug(f"Shutting down {self.__class__.__name__}")
+        self._finish_submitted_items()
+        _live_executors.remove(self)
 
+    def _finish_submitted_items(self) -> None:
         # Send the shutdown signal.
         self._pending.put(None)
 
@@ -504,9 +528,10 @@ class BatchPartitionExecutor(Closeable):
         while self._clearinghouse_started:
             time.sleep(_PARTITION_EXECUTOR_FLUSH_SLEEP_INTERVAL)
 
+        # The permits come back before the done_callbacks run, so only the end of the
+        # threads shows that the callbacks are done.
         self._executor.shutdown(wait=True)
         assert not self._clearinghouse_started
-        _live_executors.remove(self)
 
     def close(self) -> None:
         self.shutdown()

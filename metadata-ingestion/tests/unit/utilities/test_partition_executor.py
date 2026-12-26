@@ -1,3 +1,4 @@
+import functools
 import logging
 import math
 import time
@@ -189,6 +190,40 @@ def test_batch_partition_executor_deadlock():
             executor.submit("key3", "key3", f"task{i}")
 
     assert sum(len(batch) for batch in batches_processed) == n
+
+
+@pytest.mark.timeout(10)
+def test_batch_partition_executor_flush():
+    done = []
+
+    def process_batch(batch: list) -> None:
+        time.sleep(0.1)
+
+    def on_done(name: str, future: Future) -> None:
+        time.sleep(0.05)  # A flush that does not wait for the callbacks misses these.
+        done.append(name)
+
+    with BatchPartitionExecutor(
+        max_workers=2,
+        max_pending=10,
+        process_batch=process_batch,
+        max_per_batch=2,
+        # Longer than the test may take: flush() must not wait for either.
+        min_process_interval=timedelta(seconds=60),
+        read_from_pending_interval=timedelta(seconds=60),
+    ) as executor:
+        executor.flush()  # Nothing was submitted yet.
+        for round_no in range(2):
+            # The third item of key1 has to wait for the batch with the first two.
+            names = [f"{round_no}-{i}" for i in range(4)]
+            for name, key in zip(names, ["key1", "key1", "key1", "key2"], strict=True):
+                executor.submit(
+                    key, name, done_callback=functools.partial(on_done, name)
+                )
+            executor.flush()
+            assert sorted(done) == names
+            done.clear()
+            executor.flush()  # Everything was processed already.
 
 
 def test_empty_batch_partition_executor():
