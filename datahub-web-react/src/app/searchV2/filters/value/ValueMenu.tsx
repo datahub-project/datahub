@@ -106,6 +106,7 @@ export default function ValueMenu({
             <DateRangeMenu
                 field={field}
                 manuallyUpdateFilters={(newValues) => applyNow(() => manuallyUpdateFilters(newValues))}
+                isRenderedInSubMenu={isRenderedInSubMenu}
             />
         );
     }

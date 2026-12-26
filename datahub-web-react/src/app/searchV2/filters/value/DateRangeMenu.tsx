@@ -13,20 +13,27 @@ import DatePicker from '@utils/DayjsDatePicker';
 const DAYJS_DISPLAY_FORMAT = 'll';
 const { RangePicker } = DatePicker;
 
-const Container = styled.div`
-    padding: 16px;
-    background-color: ${(props) => props.theme.colors.bg};
-    box-shadow: ${(props) => props.theme.colors.shadowLg};
-    border-radius: 8px;
+const Container = styled.div<{ $shouldAddWrapperStyles: boolean }>`
     min-width: 225px;
+    /* In a submenu the menu draws the card; match the inset of the option-list submenus. */
+    padding: 4px;
+    ${({ $shouldAddWrapperStyles, theme }) =>
+        $shouldAddWrapperStyles &&
+        `
+        padding: 16px;
+        background-color: ${theme.colors.bg};
+        box-shadow: ${theme.colors.shadowLg};
+        border-radius: 8px;
+    `}
 `;
 
 interface Props {
     field: FilterField | FacetMetadata;
     manuallyUpdateFilters: (newValues: FacetFilterInput[]) => void;
+    isRenderedInSubMenu?: boolean;
 }
 
-export default function DateRangeMenu({ field, manuallyUpdateFilters }: Props) {
+export default function DateRangeMenu({ field, manuallyUpdateFilters, isRenderedInSubMenu }: Props) {
     const { t } = useTranslation('search');
     const displayName = useFilterDisplayName(field);
 
@@ -69,7 +76,7 @@ export default function DateRangeMenu({ field, manuallyUpdateFilters }: Props) {
     }, []);
 
     return (
-        <Container>
+        <Container $shouldAddWrapperStyles={!isRenderedInSubMenu}>
             <Text weight="bold">{t('filters.filterBy', { name: displayName })}</Text>
             <RangePicker
                 ref={ref}
