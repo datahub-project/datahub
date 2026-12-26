@@ -1,8 +1,8 @@
 # test_datahub_event_source.py
 
 import json
-from typing import List, cast
-from unittest.mock import MagicMock, patch
+from typing import Iterable, List, Tuple, cast
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 
@@ -12,6 +12,7 @@ from datahub_actions.event.event_registry import (
     METADATA_CHANGE_LOG_EVENT_V1_TYPE,
     EntityChangeEvent,
     MetadataChangeLogEvent,
+    RelationshipChangeEvent,
 )
 from datahub_actions.pipeline.pipeline_context import PipelineContext
 from datahub_actions.plugin.source.acryl.constants import (
@@ -292,6 +293,169 @@ def test_close(mock_pipeline_context: PipelineContext, base_config_dict: dict) -
     assert source.running is False
     mock_consumer.commit_offsets.assert_called_once_with(offset_id="some-offset-id")
     mock_consumer.close.assert_called_once()
+
+
+def test_commits_processed_offsets_while_running(
+    mock_pipeline_context: PipelineContext, base_config_dict: dict
+) -> None:
+    """
+    A crash skips close(), so offsets must also be committed while the source runs.
+    Only batches whose events were all acked may be committed.
+    """
+    config_model = DataHubEventsSourceConfig.model_validate(base_config_dict)
+    source = DataHubEventSource(config_model, mock_pipeline_context)
+
+    mock_consumer = MagicMock(spec=DataHubEventsConsumer)
+    mock_consumer.offset_id = "offset-0"
+    source.topic_consumers["PlatformEvent_v1"] = mock_consumer
+
+    event_value = json.dumps(
+        {
+            "name": "relationshipChangeEvent",
+            "payload": {"value": "{}", "contentType": "application/json"},
+        }
+    )
+    offsets = iter(range(1, 10))
+
+    def _poll(*args, **kwargs):
+        # Like the real consumer, move offset_id on poll, before events are processed.
+        mock_consumer.offset_id = f"offset-{next(offsets)}"
+        return ExternalEventsResponse(
+            offsetId=mock_consumer.offset_id,
+            count=1,
+            events=[ExternalEvent(contentType="application/json", value=event_value)],
+        )
+
+    mock_consumer.poll_events.side_effect = _poll
+
+    # Each clock reading is an hour later, so any sensible commit interval has passed.
+    with (
+        patch.object(
+            source,
+            "_get_current_timestamp_seconds",
+            side_effect=range(3600, 3600000, 3600),
+        ),
+        patch.object(RelationshipChangeEvent, "from_json", return_value=MagicMock()),
+    ):
+        events = iter(source.events())
+        for _ in range(3):
+            source.ack(next(events))
+        next(events)  # From offset-4, still being processed.
+
+    # close() was never called.
+    committed = [c.kwargs["offset_id"] for c in mock_consumer.commit_offsets.mock_calls]
+    assert "offset-3" in committed
+    assert "offset-4" not in committed
+
+
+def _mcl_event(entity_urn: str) -> ExternalEvent:
+    value = {
+        "entityType": entity_urn.split(":")[2],
+        "entityUrn": entity_urn,
+        "changeType": "UPSERT",
+        "aspectName": "status",
+        "aspect": {"value": "{}", "contentType": "application/json"},
+    }
+    return ExternalEvent(contentType="application/json", value=json.dumps(value))
+
+
+def _mcl_source(
+    ctx: PipelineContext, config_dict: dict, batches: List[List[str]]
+) -> Tuple[DataHubEventSource, MagicMock]:
+    """
+    A source that polls one batch of entity urns at a time and then stops.
+    Batch N has offset-N.
+    """
+    topic = METADATA_CHANGE_LOG_VERSIONED_TOPIC_NAME
+    config_dict["topics"] = topic
+    source = DataHubEventSource.create(config_dict, ctx)
+    assert isinstance(source, DataHubEventSource)
+    consumer = MagicMock(spec=DataHubEventsConsumer)
+    consumer.offset_id = "offset-0"
+    source.topic_consumers[topic] = consumer
+    remaining = list(enumerate(batches, start=1))
+
+    def _poll(*args, **kwargs):
+        if not remaining:
+            source.running = False
+            return ExternalEventsResponse(
+                offsetId=consumer.offset_id, count=0, events=[]
+            )
+        number, urns = remaining.pop(0)
+        consumer.offset_id = f"offset-{number}"
+        return ExternalEventsResponse(
+            offsetId=consumer.offset_id,
+            count=len(urns),
+            events=[_mcl_event(urn) for urn in urns],
+        )
+
+    consumer.poll_events.side_effect = _poll
+    return source, consumer
+
+
+def _run_and_ack(source: DataHubEventSource, clock: Iterable[int]) -> List[str]:
+    urns = []
+    with patch.object(source, "_get_current_timestamp_seconds", side_effect=clock):
+        for envelope in source.events():
+            assert isinstance(envelope.event, MetadataChangeLogEvent)
+            assert envelope.event.entityUrn is not None
+            urns.append(envelope.event.entityUrn)
+            source.ack(envelope)
+    return urns
+
+
+def test_commit_interval(
+    mock_pipeline_context: PipelineContext, base_config_dict: dict
+) -> None:
+    base_config_dict["commit_interval_seconds"] = 30
+    source, consumer = _mcl_source(
+        mock_pipeline_context, base_config_dict, [["urn:li:tag:a"]] * 4
+    )
+
+    # One reading after each batch, plus one for the idle check on the last, empty poll.
+    _run_and_ack(source, clock=[100, 129, 130, 131, 131, 131])
+
+    assert consumer.commit_offsets.mock_calls == [
+        call(offset_id="offset-1"),
+        call(offset_id="offset-3"),
+    ]
+
+
+def test_failed_commit_is_retried_and_does_not_stop_the_source(
+    mock_pipeline_context: PipelineContext, base_config_dict: dict
+) -> None:
+    source, consumer = _mcl_source(
+        mock_pipeline_context, base_config_dict, [["urn:li:tag:a"], ["urn:li:tag:b"]]
+    )
+    consumer.commit_offsets.side_effect = [Exception("server unavailable"), None]
+
+    urns = _run_and_ack(source, clock=range(100, 100000, 100))
+
+    assert urns == ["urn:li:tag:a", "urn:li:tag:b"]
+    assert consumer.commit_offsets.mock_calls == [
+        call(offset_id="offset-1"),
+        call(offset_id="offset-2"),
+    ]
+
+
+def test_own_commits_are_skipped_and_do_not_cause_commits(
+    mock_pipeline_context: PipelineContext, base_config_dict: dict
+) -> None:
+    source, _ = _mcl_source(mock_pipeline_context, base_config_dict, [])
+    (state_urn,) = source.state_resource_urns
+    source, consumer = _mcl_source(
+        mock_pipeline_context,
+        base_config_dict,
+        [["urn:li:tag:a"], [state_urn], [state_urn], ["urn:li:tag:b", state_urn]],
+    )
+
+    urns = _run_and_ack(source, clock=range(100, 100000, 100))
+
+    assert urns == ["urn:li:tag:a", "urn:li:tag:b"]
+    assert consumer.commit_offsets.mock_calls == [
+        call(offset_id="offset-1"),
+        call(offset_id="offset-4"),
+    ]
 
 
 def test_should_idle_timeout(
