@@ -211,7 +211,7 @@ jobs:
       # This pin installs the kjanat/actionlint fork, 1.17.1 (see the action's
       # scripts/install-actionlint.sh). The pre-commit hook runs the same
       # version: on a bump, update mise.toml and run_actionlint.sh with it.
-      - uses: reviewdog/action-actionlint@21b0d2b49e827194ccb5d015624c00b5a84c093b # v1.85.0
+      - uses: reviewdog/action-actionlint@baca625080939c679f32b67cc19d618524b0adc2 # v1.85.2
         with:
           reporter: github-pr-review
 
