@@ -2,13 +2,19 @@ from typing import Any, Iterator, List
 from unittest.mock import Mock
 
 import pytest
+import requests
 
+from datahub.ingestion.source.dremio.dremio_api import (
+    DremioAPIException,
+    DremioAPIOperations,
+)
 from datahub.ingestion.source.dremio.dremio_config import DremioSourceConfig
 from datahub.ingestion.source.dremio.dremio_entities import (
     DremioCatalog,
     DremioDataset,
     DremioGlossaryTerm,
 )
+from datahub.ingestion.source.dremio.dremio_reporting import DremioSourceReport
 from datahub.ingestion.source.dremio.dremio_source import DremioSource
 
 
@@ -38,6 +44,65 @@ class TestDremioIteratorIntegration:
         source.dremio_catalog.dremio_api = Mock()
 
         return source
+
+    @pytest.mark.parametrize(
+        "bad_graph",
+        [
+            requests.Timeout("unavailable"),
+            DremioAPIException("invalid JSON"),
+            {"errorMessage": "access denied"},
+            {"parents": [{"path": None}]},
+            {"parents": [{"path": "space.table"}]},
+        ],
+    )
+    def test_view_parent_failure_keeps_view_and_later_datasets(
+        self, mock_config, monkeypatch, bad_graph
+    ):
+        session = Mock()
+        session.post.return_value.json.return_value = {"token": "dummy-token"}
+        session.get.return_value.status_code = 200  # Enterprise edition
+        monkeypatch.setattr("requests.Session", Mock(return_value=session))
+        report = DremioSourceReport()
+        api = DremioAPIOperations(mock_config, report)
+        monkeypatch.setattr(api, "get_all_containers", lambda: [])
+        monkeypatch.setattr(
+            api,
+            "get_all_tables_and_columns",
+            lambda: [
+                {
+                    "RESOURCE_ID": name,
+                    "TABLE_NAME": name,
+                    "TABLE_SCHEMA": f"[{name}]",
+                    "VIEW_DEFINITION": "SELECT 1",
+                }
+                for name in ("broken", "standalone", "healthy")
+            ],
+        )
+
+        def get(url):
+            if url == "/catalog/broken/graph":
+                if isinstance(bad_graph, Exception):
+                    raise bad_graph
+                return bad_graph
+            if url == "/catalog/standalone/graph":
+                return {"parents": []}
+            if url == "/catalog/healthy/graph":
+                return {"parents": [{"path": ["space", "table"]}]}
+            return {}
+
+        monkeypatch.setattr(api, "get", get)
+        datasets = list(DremioCatalog(api).get_datasets())
+
+        assert [(d.resource_name, d.parents) for d in datasets] == [
+            ("broken", None),
+            ("standalone", []),
+            ("healthy", ["space.table"]),
+        ]
+        assert datasets[0].sql_definition == "SELECT 1"
+        assert report.num_view_parent_lookups_failed == 1
+        assert [f.title for f in report.failures] == ["Dremio view parents unavailable"]
+        assert "broken" in report.failures[0].context[0]
+        assert not report.dataset_fetch_incomplete
 
     def test_iterator_handles_exceptions_gracefully(self, mock_dremio_source):
         """Test that iterator handles exceptions without crashing"""

@@ -23,6 +23,7 @@ class DremioSourceReport(
 ):
     num_containers_failed: int = 0
     num_datasets_failed: int = 0
+    num_view_parent_lookups_failed: int = 0
     # Set when the job-history fetch stopped early; the stateful time window
     # is then left in place so the next run re-reads it.
     query_fetch_incomplete: bool = False
