@@ -358,6 +358,14 @@ def search_documents(
     - okf_stale_after takes epoch-ms comparisons: okf_stale_after < 1767225600000.
       okf_stale_after IS NULL does not mean "never stale": it also matches
       documents whose stale_after value could not be read.
+    - okf.<key> filters on any other top-level frontmatter key (an OKF
+      extension, as seen in the frontmatter), e.g. filter="okf.domain = finance".
+      okf.domain and okf.x-domain both match the key written either way (OKF
+      0.3 prefixes custom keys with x-). It matches the whole value,
+      case-insensitively; a list is joined with ", " (okf.audience = "analysts,
+      engineers"), and nested keys use dots (okf.x-team.lead = alice).
+      okf.<key> IS NOT NULL finds documents that declare the key. Needs a
+      server that indexes OKF extensions; older servers match nothing.
     - The query also finds documents by OKF id: query="guide:mau" (on servers
       with Search V3, which indexes OKF ids).
     - `type` filters on the ENTITY type, which is always document here, so
@@ -424,6 +432,9 @@ def search_documents(
 
     6. Find stable OKF guides:
        search_documents(filter="okf_type = guide AND okf_status = stable")
+
+    7. Find OKF documents by a custom frontmatter key:
+       search_documents(filter="okf.x-domain = finance AND okf_type = guide")
 
     Args:
         query: Search query string
