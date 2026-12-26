@@ -12,6 +12,12 @@ This plugin has the below functionalities:
 - Usage information is computed by querying the `system.query_log` table. In case you have a cluster or need to apply additional
   transformation/filters you can create a view and put to the `query_log_table` setting.
 
+The connector uses the database recorded for each query. For example, if you run
+`SELECT amount FROM orders` in `sales`, usage goes to `sales.orders`. An explicit
+reference to `audit.orders` still goes to `audit.orders`. If you use a custom query-log
+view, include `current_database` to resolve unqualified names. Without this column
+or a nonempty value, the connector leaves those names unqualified.
+
 ### Prerequisites
 
 Before running ingestion, ensure the DataHub host can reach the ClickHouse endpoint (HTTP `8123` / `8443`, or native `9000` / `9440`) and that the DataHub user has read access to the query-log source. These grants assume ClickHouse's SQL-driven access control is enabled (`access_management = 1`).
