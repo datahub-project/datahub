@@ -2,6 +2,7 @@ import { Text } from '@components';
 import React from 'react';
 import styled from 'styled-components';
 
+import { isImportedDocument } from '@app/entityV2/document/importedDocument.utils';
 import { useEntityContext } from '@app/entityV2/shared/EntityContext';
 import BaseProperty from '@app/entityV2/summary/properties/property/properties/BaseProperty';
 import { PropertyComponentProps } from '@app/entityV2/summary/properties/types';
@@ -25,11 +26,14 @@ const DateWithTooltip = styled.span`
 export default function LastIngestedProperty(props: PropertyComponentProps) {
     const { entityData, loading, entityType } = useEntityContext();
 
-    // Documents: only show for externally ingested docs (native ones get a misleading creation stamp).
-    // All other entity types (SemanticModel, Metric, Dataset, etc.): show whenever lastIngested is set.
+    // Documents: only show for ingested docs, EXTERNAL or imported NATIVE ones (hand-written native docs get a
+    // misleading creation stamp). All other entity types (SemanticModel, Metric, Dataset, etc.): show whenever
+    // lastIngested is set.
+    const document = entityData as Document;
     const isEligible =
         entityType !== EntityType.Document ||
-        (entityData as Document)?.info?.source?.sourceType === DocumentSourceType.External;
+        document?.info?.source?.sourceType === DocumentSourceType.External ||
+        isImportedDocument(document);
     const lastIngested = isEligible ? (entityData?.lastIngested ?? undefined) : undefined;
 
     const renderLastIngested = (timestamp: number) => {
