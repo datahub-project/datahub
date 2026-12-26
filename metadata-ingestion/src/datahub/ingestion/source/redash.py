@@ -31,6 +31,7 @@ from datahub.ingestion.api.source import (
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalSourceReport,
+    StatefulStaleMetadataRemovalConfig,
 )
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionConfigBase,
@@ -286,6 +287,13 @@ class RedashConfig(
     env: str = Field(
         default=DEFAULT_ENV,
         description="Environment to use in namespace when constructing URNs.",
+    )
+
+    # Without this re-declaration the inherited field is the bare
+    # StatefulIngestionConfig, which lacks remove_stale_metadata, so stale entity
+    # removal fails to initialize as soon as stateful ingestion is enabled.
+    stateful_ingestion: Optional[StatefulStaleMetadataRemovalConfig] = Field(
+        default=None, description="Redash Stateful Ingestion Config."
     )
 
 
