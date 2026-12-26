@@ -1,6 +1,3 @@
-// antd 5's message, notification and Modal.confirm use ReactDOM.render, removed in React 19.
-// Drop this patch (also in setupTests and .storybook/preview) when migrating to antd 6.
-import '@ant-design/v5-patch-for-react-19';
 import React from 'react';
 import { createRoot } from 'react-dom/client';
 

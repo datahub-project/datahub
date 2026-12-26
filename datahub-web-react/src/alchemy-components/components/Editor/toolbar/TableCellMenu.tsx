@@ -56,6 +56,12 @@ export const TableCellMenu = () => {
     );
 
     return (
-        <StyledDropdownButton size="small" icon={<CaretDown />} placement="bottomLeft" overlay={menu} type="primary" />
+        <StyledDropdownButton
+            size="small"
+            icon={<CaretDown />}
+            placement="bottomLeft"
+            popupRender={() => menu}
+            type="primary"
+        />
     );
 };

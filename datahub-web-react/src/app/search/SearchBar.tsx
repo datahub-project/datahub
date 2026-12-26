@@ -43,7 +43,7 @@ const StyledAutoComplete = styled(AutoComplete)`
     max-width: 650px;
 
     // The input draws its own rounded focus border, so the select's focus ring would show as a second frame.
-    &&& .ant-select-selector {
+    &&& {
         border: none;
         box-shadow: none;
     }

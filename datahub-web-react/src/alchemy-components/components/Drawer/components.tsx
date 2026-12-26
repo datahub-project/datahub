@@ -7,7 +7,7 @@ import styled from 'styled-components';
 const MULISH_STACK = `'Mulish', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, 'Noto Sans', sans-serif`;
 
 export const StyledDrawer = styled(Drawer)`
-    .ant-drawer-content,
+    .ant-drawer-section,
     .ant-drawer-header,
     .ant-drawer-title,
     .ant-drawer-body {

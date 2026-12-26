@@ -92,11 +92,11 @@ const StyledTabsPrimary = styled(AntTabs)<{
         background-color: ${(props) => props.theme.colors.buttonFillBrand};
     }
 
-    .ant-tabs-content-holder {
+    .ant-tabs-body-holder {
         display: flex;
     }
 
-    .ant-tabs-tabpane {
+    .ant-tabs-content {
         height: 100%;
     }
 
@@ -183,11 +183,11 @@ const StyledTabsSecondary = styled(AntTabs)<{
         background-color: transparent;
     }
 
-    .ant-tabs-content-holder {
+    .ant-tabs-body-holder {
         display: flex;
     }
 
-    .ant-tabs-tabpane {
+    .ant-tabs-content {
         height: 100%;
     }
 

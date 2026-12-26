@@ -6,7 +6,7 @@ type ValueType = string;
 
 export type OptionType = DefaultOptionType;
 
-export type AutocompleteDropdownAlign = NonNullable<AntdAutoCompleteProps['dropdownAlign']>;
+export type AutocompleteDropdownAlign = NonNullable<AntdAutoCompleteProps['popupAlign']>;
 
 export interface AutoCompleteProps {
     dataTestId?: string;

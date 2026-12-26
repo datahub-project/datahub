@@ -67,16 +67,16 @@ test.describe.skip('Manage Ingestion and Secret Privileges', () => {
       // eslint-disable-next-line playwright/no-raw-locators -- React-generated HTML id; no data-testid on this button
       await page.locator('#nextButton').click();
       await page.getByTestId('privileges').fill('Ingestion');
-      // eslint-disable-next-line playwright/no-raw-locators -- rc-virtual-list internal class; no data-testid available
-      await page.locator('.rc-virtual-list').getByText('Manage Metadata Ingestion').click({ force: true });
+      // eslint-disable-next-line playwright/no-raw-locators -- antd Select option list class; no data-testid available
+      await page.locator('.ant-select-dropdown-list').getByText('Manage Metadata Ingestion').click({ force: true });
       await page.getByTestId('privileges').blur();
       // eslint-disable-next-line playwright/no-raw-locators -- React-generated HTML id; no data-testid on this button
       await page.locator('#nextButton').click();
 
       // Assign to All Users
       await page.getByTestId('users').fill('All');
-      // eslint-disable-next-line playwright/no-raw-locators -- rc-virtual-list internal class; no data-testid available
-      await page.locator('.rc-virtual-list').getByText('All Users').click({ force: true });
+      // eslint-disable-next-line playwright/no-raw-locators -- antd Select option list class; no data-testid available
+      await page.locator('.ant-select-dropdown-list').getByText('All Users').click({ force: true });
       // eslint-disable-next-line playwright/no-raw-locators -- React-generated HTML id; no data-testid on this button
       await page.locator('#saveButton').click();
       await expect(page.getByText('Successfully saved policy.')).toBeVisible({ timeout: 15000 });

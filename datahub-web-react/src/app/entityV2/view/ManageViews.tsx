@@ -54,18 +54,18 @@ const ListContainer = styled.div`
         margin: 0;
     }
 
-    .ant-tabs-content-holder {
+    .ant-tabs-body-holder {
         flex: 1;
         min-height: 0;
         overflow: hidden;
     }
 
-    .ant-tabs-content {
+    .ant-tabs-body {
         flex: 1;
         min-height: 0;
     }
 
-    .ant-tabs-tabpane-active {
+    .ant-tabs-content-active {
         min-height: 0;
         display: flex;
         flex-direction: column;

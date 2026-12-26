@@ -261,7 +261,7 @@ export default function Column({
                         <CompactFieldIconWithTooltip type={type} nativeDataType={nativeDataType} />
                     </TypeWrapper>
                 )}
-                <ColumnText ellipsis={{ tooltip: { showArrow: false } }}>{columnName}</ColumnText>
+                <ColumnText ellipsis={{ tooltip: { arrow: false } }}>{columnName}</ColumnText>
                 {loading && !hasLineage && <Spin indicator={<StyledLoadingIndicator />} />}
                 {config.featureFlags.schemaFieldCLLEnabled && (
                     <ColumnLinkWrapper

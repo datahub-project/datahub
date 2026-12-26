@@ -1,11 +1,12 @@
 import { Timeline } from 'antd';
+import type { TimelineItemProps } from 'antd';
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled, { useTheme } from 'styled-components';
 
 import { AssertionResultDot } from '@app/entityV2/shared/tabs/Dataset/Validations/assertion/profile/shared/AssertionResultDot';
 import { NoResultsSummary } from '@app/entityV2/shared/tabs/Dataset/Validations/assertion/profile/summary/NoResultsSummary';
-import { AssertionResultsLoadingItems } from '@app/entityV2/shared/tabs/Dataset/Validations/assertion/profile/summary/result/table/AssertionResultsLoadingItems';
+import { getLoadingTimelineItems } from '@app/entityV2/shared/tabs/Dataset/Validations/assertion/profile/summary/result/table/AssertionResultsLoadingItems';
 import { AssertionResultsTableItem } from '@app/entityV2/shared/tabs/Dataset/Validations/assertion/profile/summary/result/table/AssertionResultsTableItem';
 import { getResultColor } from '@app/entityV2/shared/tabs/Dataset/Validations/assertionUtils';
 
@@ -16,7 +17,7 @@ const Container = styled.div`
     margin-top: 20px;
 `;
 
-const StyledTimeline = styled.div`
+const StyledTimeline = styled(Timeline)`
     margin: 12px 4px;
 `;
 
@@ -54,32 +55,22 @@ export const AssertionResultsTable = ({ assertion }: Props) => {
     const showMore = !loading && fetchedRuns.length > count;
     const showLoadingSkeleton = loading && fetchedRuns.length === 0;
 
-    const timelineItems = visibleRuns.map((run) => {
+    const timelineItems: TimelineItemProps[] = visibleRuns.map((run) => {
         return {
-            dot: (
+            icon: (
                 <div style={{ paddingTop: 12 }}>
                     <AssertionResultDot run={run as AssertionRunEvent} />
                 </div>
             ),
             color: getResultColor(theme, run.result?.type as AssertionResultType),
-            children: <AssertionResultsTableItem assertion={assertion} run={run as AssertionRunEvent} />,
+            content: <AssertionResultsTableItem assertion={assertion} run={run as AssertionRunEvent} />,
             key: run.timestampMillis,
         };
     });
 
     return (
         <Container>
-            <StyledTimeline>
-                {showLoadingSkeleton ? (
-                    <AssertionResultsLoadingItems />
-                ) : (
-                    timelineItems.map((item) => (
-                        <Timeline.Item key={item.key} dot={item.dot} color={item.color}>
-                            {item.children}
-                        </Timeline.Item>
-                    ))
-                )}
-            </StyledTimeline>
+            <StyledTimeline items={showLoadingSkeleton ? getLoadingTimelineItems() : timelineItems} />
             {!loading && visibleRuns.length === 0 && <NoResultsSummary />}
             {showMore && (
                 <ShowMoreButton

@@ -81,7 +81,7 @@ export class GlossaryPage extends BasePage {
 
     this.sidebarContainer = page.getByTestId('glossary-browser-sidebar');
     // eslint-disable-next-line playwright/no-raw-locators -- Ant Design active tab panel CSS class; no semantic role for the active tabpanel
-    this.activeTabPanel = page.locator('.ant-tabs-tabpane-active');
+    this.activeTabPanel = page.locator('.ant-tabs-content-active');
 
     // `:visible` needed — multiple instances may exist in the DOM simultaneously.
     // eslint-disable-next-line playwright/no-raw-locators -- Playwright :visible pseudo-selector; no Locator API equivalent for visibility filtering
@@ -94,7 +94,7 @@ export class GlossaryPage extends BasePage {
 
     // Target inner visible dialog content — the AntD modal root is just a wrapper.
     // eslint-disable-next-line playwright/no-raw-locators -- Ant Design modal content CSS class; no data-testid or ARIA role on this wrapper
-    this.moveModalContainer = page.getByTestId('move-glossary-entity-modal').locator('.ant-modal-content');
+    this.moveModalContainer = page.getByTestId('move-glossary-entity-modal').locator('.ant-modal-container');
     // NodeParentSelect is now an alchemy SimpleSelect: the `-base` testid is the trigger that
     // toggles the dropdown, and `dropdown-search-input` is the search bar inside the portaled
     // dropdown (so it's scoped to page, not the modal).

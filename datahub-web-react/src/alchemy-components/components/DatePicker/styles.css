@@ -7,7 +7,7 @@
     color: var(--theme-textOnFillBrand);
 }
 
-.acryl-date-picker .ant-picker-today-btn {
+.acryl-date-picker .ant-picker-now {
     color: var(--theme-iconBrand);
 }
 
