@@ -1,11 +1,11 @@
 ---
 title: What is Apache Ossie?
-description: "Apache Ossie exchanges semantic models between tools. Choose a file shape, validate a model, and migrate older definitions."
+description: "Apache Ossie is an open format for exchanging semantic models (datasets, joins, and metrics) between tools. Which version to write, a small model, and validation."
 ---
 
 # What is Apache Ossie?
 
-Apache Ossie is an open YAML/JSON format for exchanging semantic models (datasets, fields, joins, and metrics) between tools, maintained in the [Apache Incubator](https://incubator.apache.org/projects/ossie.html). It has [no stable release](https://ossie.apache.org/downloads/), and its development format still changes. The current development version is `0.3.0.dev0`, following the [September 2025 launch by Snowflake and partners](https://www.snowflake.com/en/blog/open-semantic-interchange-ai-standard/). [dbt](https://docs.getdbt.com/docs/build/ossie-semantic-models) and [Snowflake](https://docs.snowflake.com/en/sql-reference/stored-procedures/system_create_semantic_view_from_ossie_yaml) currently accept `0.1.1`, not the current development version.
+Apache Ossie is an open YAML/JSON format for exchanging semantic models (datasets, fields, joins, and metrics) between tools, developed as an [incubating project](https://incubator.apache.org/projects/ossie.html) at the Apache Software Foundation. It has [no stable release](https://ossie.apache.org/downloads/), and its development format still changes. The current development version is `0.3.0.dev0`, following the [September 2025 launch by Snowflake and partners](https://www.snowflake.com/en/blog/open-semantic-interchange-ai-standard/). [dbt](https://docs.getdbt.com/docs/build/ossie-semantic-models) and [Snowflake](https://docs.snowflake.com/en/sql-reference/stored-procedures/system_create_semantic_view_from_ossie_yaml) currently accept `0.1.1`, not the current development version.
 
 Open Semantic Interchange (OSI) became Apache Ossie to avoid confusion with other projects using OSI, including the Open Source Initiative. Older articles and product interfaces still use OSI ([rename announcement](https://ossie.apache.org/updates/ossie-enters-apache-incubator/)).
 
@@ -299,7 +299,7 @@ The abandoned `0.2.0.dev0` label covered several incompatible shapes ([history](
 
 ## Using it with DataHub
 
-DataHub catalogs [metrics and semantic models](../features/feature-guides/metrics-and-semantic-models.md). Its [Ossie compatibility guide](../features/feature-guides/ossie-compatibility.md) describes an earlier 0.2.0.dev0 shape; compare field names before mapping a current file.
+DataHub catalogs [metrics and semantic models](../features/feature-guides/metrics-and-semantic-models.md). To catalog a `0.3.0.dev0` model, follow [Load an Apache Ossie model into DataHub](../features/feature-guides/ossie-compatibility.md).
 
 ## Sources
 

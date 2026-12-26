@@ -136,7 +136,7 @@ Consider reviewing both files in the same pull request and adding a CI check tha
 
 ## Using them with DataHub
 
-DataHub's GitHub and GitLab document sources import OKF concepts with `enable_okf: true`; see [OKF with DataHub](./okf.md#using-it-with-datahub). Its semantic model and metric entities can represent Ossie definitions through an SDK mapping; direct Ossie YAML import and export are not implemented. See [Ossie with DataHub](./apache-ossie.md#using-it-with-datahub) and the [compatibility guide](../features/feature-guides/ossie-compatibility.md#map-your-model-to-datahub).
+DataHub's GitHub and GitLab document sources import OKF concepts with `enable_okf: true`; see [OKF with DataHub](./okf.md#using-it-with-datahub). Its semantic model and metric entities can represent Ossie definitions through an SDK mapping; direct Ossie YAML import and export are not implemented. See [Ossie with DataHub](./apache-ossie.md#using-it-with-datahub) and [how to map an Ossie model to DataHub entities](../features/feature-guides/ossie-compatibility.md#map-your-model-to-datahub).
 
 ## Who maintains them?
 
