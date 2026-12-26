@@ -625,6 +625,25 @@ continue; older or more skewed IDs are linked onto a new trace instead.
 **To keep the old behavior:** set `TRACE_INGRESS_PARENT_MODE=honor`. The Trace API limits for those IDs are
 described in [API Tracing](../advanced/api-tracing.md#trace-ids-from-outside-datahub).
 
+### Dremio: Redshift upstream names in `source_mappings` are lowercased ([#20924](https://github.com/datahub-project/datahub/pull/20924))
+
+**Affected:** Dremio recipes that map a Redshift source, when the database in the Dremio source config,
+or a schema or table name in Dremio, has uppercase letters. Also recipes with a Dremio-to-Dremio source.
+
+**Before:** the upstream table kept Dremio's case, so database `DEV` gave `DEV.public.my_table`.
+
+**Now:** the whole name is lowercased (`dev.public.my_table`), as Redshift does with its own names. A
+Dremio-to-Dremio source gets a warning when neither its mapping nor the Dremio recipe sets
+`platform_instance`, because remote and local datasets with the same path then share a URN.
+
+**Action:**
+
+- If your Redshift recipe sets `database` with uppercase letters, or your cluster uses case-sensitive
+  identifiers, set `convert_urns_to_lowercase: false` on the mapping to keep Dremio's case.
+- With `incremental_lineage: true` the old upstream link stays. Run once with
+  `incremental_lineage: false`, or remove the old link.
+- For the Dremio-to-Dremio warning, set `platform_instance` on the mapping or on the Dremio recipe.
+
 ### Dremio: glossary terms from Dremio tags no longer replace other terms on a dataset ([#21760](https://github.com/datahub-project/datahub/pull/21760))
 
 **Affected:** Dremio recipes where datasets have tags in Dremio. Each tag becomes a glossary term on the
