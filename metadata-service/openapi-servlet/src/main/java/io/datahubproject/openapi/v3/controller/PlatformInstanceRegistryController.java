@@ -18,6 +18,7 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RequestContext;
 import io.datahubproject.openapi.platforminstance.ClaimChangeResponse;
 import io.datahubproject.openapi.platforminstance.ConnectionRef;
+import io.datahubproject.openapi.platforminstance.PipelineRelease;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.Snapshot;
 import io.datahubproject.openapi.platforminstance.RunReport;
@@ -221,6 +222,36 @@ public class PlatformInstanceRegistryController {
   private static final String NOT_A_CONNECTION =
       "The connection must be a dataPlatformConnection URN.";
 
+  @PostMapping(
+      value = "/claims/release",
+      consumes = MediaType.APPLICATION_JSON_VALUE,
+      produces = MediaType.APPLICATION_JSON_VALUE)
+  @Operation(
+      summary =
+          "Take a pipeline off platform instance claims, as its own run does when it stops "
+              + "ingesting a connection. For a recipe deleted without a last run. Set dryRun to "
+              + "see what would be released. Needs the Manage Metadata Ingestion privilege and "
+              + "permission to update each connection.")
+  public ResponseEntity<?> releasePipeline(
+      HttpServletRequest request, @RequestBody PipelineRelease release) {
+    OperationContext caller = session(request, "releasePlatformInstancePipeline");
+    if (!ClaimAuthorizer.POLICIES.mayManage(caller)) {
+      return ResponseEntity.status(HttpStatus.FORBIDDEN).build();
+    }
+    return answer(
+        () ->
+            claimService.releasePipeline(
+                caller,
+                ClaimAuthorizer.POLICIES,
+                release.pipeline(),
+                release.connections() == null
+                    ? null
+                    : release.connections().stream()
+                        .map(PlatformInstanceRegistryController::namedConnection)
+                        .toList(),
+                Boolean.TRUE.equals(release.dryRun())));
+  }
+
   /** The body of a 400, so a client can show what was wrong with its request. */
   public record BadRequest(@Nonnull String error) {}
 
@@ -248,6 +279,16 @@ public class PlatformInstanceRegistryController {
     } catch (java.net.URISyntaxException e) {
       return null;
     }
+  }
+
+  /** One connection of a request that names several. */
+  @Nonnull
+  private static Urn namedConnection(@Nullable String connection) {
+    Urn urn = connectionUrn(new ConnectionRef(connection));
+    if (urn == null) {
+      throw new InvalidClaimRequest("Each connection must be a dataPlatformConnection URN.");
+    }
+    return urn;
   }
 
   private static ClaimIntent toIntent(@Nullable RunReport.ReportedClaim claim) {

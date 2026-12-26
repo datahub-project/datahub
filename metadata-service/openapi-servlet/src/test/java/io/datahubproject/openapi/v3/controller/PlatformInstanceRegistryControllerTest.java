@@ -59,6 +59,7 @@ import com.linkedin.policy.PolicyMatchFilter;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.openapi.platforminstance.ClaimChangeResponse;
 import io.datahubproject.openapi.platforminstance.ConnectionRef;
+import io.datahubproject.openapi.platforminstance.PipelineRelease;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.ClaimListing;
 import io.datahubproject.openapi.platforminstance.PlatformInstanceSnapshots.ConflictedEntry;
@@ -726,6 +727,112 @@ public class PlatformInstanceRegistryControllerTest {
           HttpStatus.BAD_REQUEST);
     }
     verify(service, never()).unclaim(any(), any(), any());
+  }
+
+  @Test
+  public void testReleaseNeedsManageIngestion() {
+    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    PlatformInstanceRegistryController controller = controller("no-manage-release", r -> false);
+    ReflectionTestUtils.setField(controller, "claimService", service);
+
+    ResponseEntity<?> response =
+        controller.releasePipeline(
+            new MockHttpServletRequest(),
+            new PipelineRelease("pipeline", List.of(CLAIM_A.getUrn().toString()), false));
+
+    assertEquals(response.getStatusCode(), HttpStatus.FORBIDDEN);
+    verify(service, never()).releasePipeline(any(), any(), any(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testReleaseReturnsReleasedAndRetired() {
+    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    RunResult result =
+        new RunResult(
+            List.of(),
+            List.of(new ClaimRelease("urn:a", "postgres://a:5432", null)),
+            List.of(new ClaimRelease("urn:b", "snowflake://b", null)),
+            List.of(),
+            List.of(),
+            null);
+    when(service.releasePipeline(
+            any(OperationContext.class),
+            any(ClaimAuthorizer.class),
+            eq("pipeline"),
+            any(),
+            anyBoolean()))
+        .thenReturn(result);
+    PlatformInstanceRegistryController controller = controller("manages-release", r -> true);
+    ReflectionTestUtils.setField(controller, "claimService", service);
+
+    ResponseEntity<?> response =
+        controller.releasePipeline(
+            new MockHttpServletRequest(),
+            new PipelineRelease("pipeline", List.of(CLAIM_A.getUrn().toString()), false));
+
+    assertEquals(response.getStatusCode(), HttpStatus.OK);
+    assertSame(response.getBody(), result);
+    verify(service)
+        .releasePipeline(
+            any(OperationContext.class),
+            any(ClaimAuthorizer.class),
+            eq("pipeline"),
+            eq(List.of(CLAIM_A.getUrn())),
+            eq(false));
+  }
+
+  @Test
+  public void testReleasingSomethingOtherThanAConnectionIs400() {
+    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    PlatformInstanceRegistryController controller = controller("releases-a-dataset", r -> true);
+    ReflectionTestUtils.setField(controller, "claimService", service);
+
+    ResponseEntity<?> response =
+        controller.releasePipeline(
+            new MockHttpServletRequest(),
+            new PipelineRelease(
+                "pipeline",
+                List.of("urn:li:dataset:(urn:li:dataPlatform:postgres,db.t,PROD)"),
+                false));
+
+    assertEquals(response.getStatusCode(), HttpStatus.BAD_REQUEST);
+    verify(service, never()).releasePipeline(any(), any(), any(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testAReleaseTakesItsPipelineAndDryRunFromTheBody() {
+    PlatformInstanceClaimService service = mock(PlatformInstanceClaimService.class);
+    PlatformInstanceRegistryController controller = controller("body-release", r -> true);
+    ReflectionTestUtils.setField(controller, "claimService", service);
+
+    controller.releasePipeline(
+        new MockHttpServletRequest(), new PipelineRelease("pg recipe/1", null, true));
+
+    verify(service)
+        .releasePipeline(
+            any(OperationContext.class),
+            any(ClaimAuthorizer.class),
+            eq("pg recipe/1"),
+            eq(null),
+            eq(true));
+  }
+
+  @Test
+  public void testAReleaseWithoutAPipelineIs400() {
+    EntityService<?> entityService = mock(EntityService.class);
+    PlatformInstanceRegistryController controller = controller("no-pipeline", r -> true);
+    ReflectionTestUtils.setField(controller, "claimService", claimService(entityService));
+
+    for (PipelineRelease release :
+        List.of(
+            new PipelineRelease(" ", null, false),
+            new PipelineRelease("x".repeat(2_000), null, false),
+            new PipelineRelease("pipeline", List.of("urn:li:dataset:x"), false))) {
+      assertEquals(
+          controller.releasePipeline(new MockHttpServletRequest(), release).getStatusCode(),
+          HttpStatus.BAD_REQUEST);
+    }
+    verifyNoInteractions(entityService);
   }
 
   /** An active policy granting every privilege READ on a connection needs. */

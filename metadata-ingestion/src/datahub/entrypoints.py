@@ -44,6 +44,7 @@ from datahub.cli.graphql_cli import graphql
 from datahub.cli.ingest_cli import ingest
 from datahub.cli.lineage_cli import lineage
 from datahub.cli.migrate import migrate
+from datahub.cli.platform_instance_cli import platform_instance
 from datahub.cli.profile_cli import profile as profile_command
 from datahub.cli.put_cli import put
 from datahub.cli.recipe_cli import recipe
@@ -697,6 +698,7 @@ datahub.add_command(lineage)
 datahub.add_command(put)
 datahub.add_command(search)
 datahub.add_command(state)
+datahub.add_command(platform_instance)
 datahub.add_command(migrate)
 datahub.add_command(timeline)
 datahub.add_command(user)

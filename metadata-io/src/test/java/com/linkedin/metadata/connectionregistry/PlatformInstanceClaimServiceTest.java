@@ -27,6 +27,7 @@ import com.linkedin.common.AuditStamp;
 import com.linkedin.common.Status;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.dataplatformconnection.DataPlatformConnectionClaimState;
 import com.linkedin.dataplatformconnection.DataPlatformConnectionInfo;
 import com.linkedin.entity.Aspect;
 import com.linkedin.entity.EnvelopedAspect;
@@ -933,5 +934,200 @@ public class PlatformInstanceClaimServiceTest {
     RunResult result = service.reportRun(CALLER, BLIND, "sf-prod", List.of(), true, null, null);
 
     assertTrue(result.failed().isEmpty());
+  }
+
+  @Test
+  public void testReleasingAPipelineTakesItOffOnlyTheNamedClaims() {
+    ClaimIntent only = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    ClaimIntent shared = intent(OTHER_NAMESPACE, "prod_a");
+    run("sf-prod", true, only, shared);
+    run("sf-usage", true, shared);
+
+    RunResult result =
+        service.releasePipeline(CALLER, ANYONE, "sf-prod", List.of(only.connectionUrn()), false);
+
+    assertEquals(namespaces(result.retired()), List.of(ClaimFixtures.NAMESPACE));
+    assertTrue(result.released().isEmpty());
+    assertEquals(holders(stored.get(shared.connectionUrn())), List.of("sf-prod", "sf-usage"));
+  }
+
+  @Test
+  public void testReleasingTheLastHolderHandsTheClaimToTheRecipesThatDisagreed() {
+    // A wrong recipe claimed first and was deleted; the right ones were listed as disagreeing.
+    ClaimIntent wrong = intent(ClaimFixtures.NAMESPACE, "wrong");
+    ClaimIntent right = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    run("deleted", true, wrong);
+    run("sf-prod", true, right);
+    run("sf-usage", true, right);
+    List<Urn> connection = List.of(right.connectionUrn());
+
+    RunResult planned = service.releasePipeline(CALLER, ANYONE, "deleted", connection, true);
+    RunResult result = service.releasePipeline(CALLER, ANYONE, "deleted", connection, false);
+
+    DataPlatformConnectionInfo claim = stored.get(right.connectionUrn());
+    assertEquals(claim.getInstance(), right.instance());
+    assertEquals(claim.getState(), DataPlatformConnectionClaimState.ACTIVE);
+    assertEquals(holders(claim), List.of("sf-prod", "sf-usage"));
+    assertTrue(claim.isEstablished());
+    assertEquals(namespaces(result.released()), List.of(ClaimFixtures.NAMESPACE));
+    assertEquals(namespaces(planned.released()), namespaces(result.released()));
+  }
+
+  @Test
+  public void testARunThatStopsPresentingAServerLeavesTheClaimRetired() {
+    // Unlike an operator's release, a run may miss a server for one day: consumers keep the
+    // instance they resolve until the recipe that disagrees runs again.
+    run("first", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
+    run("second", true, intent(ClaimFixtures.NAMESPACE, "prod_b"));
+    refreshCache();
+
+    run("first", true);
+
+    DataPlatformConnectionInfo claim =
+        stored.get(intent(ClaimFixtures.NAMESPACE, "prod_a").connectionUrn());
+    assertEquals(claim.getState(), DataPlatformConnectionClaimState.RETIRED);
+    assertEquals(claim.getInstance(), intent(ClaimFixtures.NAMESPACE, "prod_a").instance());
+  }
+
+  @Test
+  public void testReleasingTheLastHolderPicksNoWinnerAmongRecipesThatDisagree() {
+    ClaimIntent wrong = intent(ClaimFixtures.NAMESPACE, "wrong");
+    run("deleted", true, wrong);
+    run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
+    run("sf-usage", true, intent(ClaimFixtures.NAMESPACE, "prod_b"));
+
+    RunResult result =
+        service.releasePipeline(CALLER, ANYONE, "deleted", List.of(wrong.connectionUrn()), false);
+
+    assertEquals(namespaces(result.retired()), List.of(ClaimFixtures.NAMESPACE));
+    assertEquals(stored.get(wrong.connectionUrn()).getInstance(), wrong.instance());
+  }
+
+  @Test
+  public void testReleasingAPipelineEverywhereUsesTheClaimsListingIt() {
+    ClaimIntent only = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    ClaimIntent shared = intent(OTHER_NAMESPACE, "prod_a");
+    run("sf-prod", true, only, shared);
+    run("sf-usage", true, shared);
+    refreshCache();
+
+    RunResult result = service.releasePipeline(CALLER, ANYONE, "sf-prod", null, false);
+
+    assertEquals(namespaces(result.retired()), List.of(ClaimFixtures.NAMESPACE));
+    assertEquals(namespaces(result.released()), List.of(OTHER_NAMESPACE));
+    assertEquals(holders(stored.get(shared.connectionUrn())), List.of("sf-usage"));
+  }
+
+  @Test
+  public void testAReleaseTheCallerMayNotUpdateIsRefused() {
+    ClaimIntent claim = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    run("sf-prod", true, claim);
+    int written = writes.size();
+
+    RunResult result =
+        service.releasePipeline(
+            CALLER,
+            new ClaimAuthorizer() {
+              @Override
+              public boolean mayUpdate(OperationContext caller, Urn connection, boolean exists) {
+                return false;
+              }
+
+              @Override
+              public boolean mayRead(OperationContext caller, Urn connection) {
+                return true;
+              }
+            },
+            "sf-prod",
+            List.of(claim.connectionUrn()),
+            false);
+
+    assertEquals(
+        result.unauthorized().stream().map(ClaimRelease::urn).toList(),
+        List.of(claim.connectionUrn().toString()));
+    assertEquals(writes.size(), written);
+  }
+
+  @Test
+  public void testADryRunReleaseReportsWhatItWouldReleaseAndWritesNothing() {
+    ClaimIntent only = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    ClaimIntent shared = intent(OTHER_NAMESPACE, "prod_a");
+    run("sf-prod", true, only, shared);
+    run("sf-usage", true, shared);
+    int written = writes.size();
+
+    RunResult result =
+        service.releasePipeline(
+            CALLER, ANYONE, "sf-prod", List.of(only.connectionUrn(), shared.connectionUrn()), true);
+
+    assertEquals(namespaces(result.retired()), List.of(ClaimFixtures.NAMESPACE));
+    assertEquals(namespaces(result.released()), List.of(OTHER_NAMESPACE));
+    assertEquals(writes.size(), written);
+    assertEquals(holders(stored.get(only.connectionUrn())), List.of("sf-prod"));
+    assertEquals(holders(stored.get(shared.connectionUrn())), List.of("sf-prod", "sf-usage"));
+  }
+
+  @Test
+  public void testAPipelineReleaseTheCallerMayNotReadIsWrittenButNotNamed() {
+    ClaimIntent retired = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    ClaimIntent shared = intent(OTHER_NAMESPACE, "prod_a");
+    run("sf-prod", true, retired, shared);
+    run("other", true, shared);
+    refreshCache();
+
+    for (boolean dryRun : List.of(true, false)) {
+      RunResult result = service.releasePipeline(CALLER, BLIND, "sf-prod", null, dryRun);
+
+      assertTrue(result.retired().isEmpty(), "dryRun=" + dryRun);
+      assertTrue(result.released().isEmpty(), "dryRun=" + dryRun);
+    }
+    assertTrue(holders(stored.get(retired.connectionUrn())).isEmpty());
+    assertEquals(holders(stored.get(shared.connectionUrn())), List.of("other"));
+  }
+
+  @Test
+  public void testAPipelineReleaseNamesOnlyTheClaimsTheCallerMayRead() {
+    ClaimIntent readable = intent(ClaimFixtures.NAMESPACE, "prod_a");
+    ClaimIntent hidden = intent(OTHER_NAMESPACE, "prod_a");
+    run("sf-prod", true, readable, hidden);
+    refreshCache();
+
+    RunResult result =
+        service.releasePipeline(
+            CALLER,
+            new ClaimAuthorizer() {
+              @Override
+              public boolean mayUpdate(OperationContext caller, Urn connection, boolean exists) {
+                return false;
+              }
+
+              @Override
+              public boolean mayRead(OperationContext caller, Urn connection) {
+                return connection.equals(readable.connectionUrn());
+              }
+            },
+            "sf-prod",
+            null,
+            false);
+
+    assertEquals(urns(result.unauthorized()), List.of(readable.connectionUrn().toString()));
+  }
+
+  @Test
+  public void testAnOversizedOrUnnamedReleaseIsRefusedBeforeStorageIsRead() {
+    List<Urn> tooMany =
+        java.util.stream.IntStream.range(0, 1_001)
+            .mapToObj(i -> Urn.createFromTuple("dataPlatformConnection", "c" + i))
+            .toList();
+    org.mockito.Mockito.clearInvocations(entityService);
+
+    for (org.testng.Assert.ThrowingRunnable release :
+        List.<org.testng.Assert.ThrowingRunnable>of(
+            () -> service.releasePipeline(CALLER, ANYONE, " ", null, false),
+            () -> service.releasePipeline(CALLER, ANYONE, "p".repeat(2_000), null, false),
+            () -> service.releasePipeline(CALLER, ANYONE, "sf-prod", tooMany, false))) {
+      org.testng.Assert.assertThrows(InvalidClaimRequest.class, release);
+    }
+    org.mockito.Mockito.verifyNoInteractions(entityService);
   }
 }
