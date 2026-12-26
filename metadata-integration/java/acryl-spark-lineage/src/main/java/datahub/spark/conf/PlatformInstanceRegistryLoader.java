@@ -249,13 +249,16 @@ public final class PlatformInstanceRegistryLoader {
     // refreshes. Checked before locking too, so an application that finds a current snapshot does
     // not wait.
     void ensureLoaded() {
-      if (isCurrent()) {
-        return;
+      if (!isCurrent()) {
+        refreshIfExpired();
       }
-      synchronized (this) {
-        if (!isCurrent()) {
-          refresh();
-        }
+    }
+
+    // Checked again under the lock: another application may have fetched while this one waited for
+    // the lock or for the refresh thread.
+    private synchronized void refreshIfExpired() {
+      if (!isCurrent()) {
+        refresh();
       }
     }
 
@@ -269,7 +272,7 @@ public final class PlatformInstanceRegistryLoader {
           REFRESHER.execute(
               () -> {
                 try {
-                  refresh();
+                  refreshIfExpired();
                 } finally {
                   refreshing.set(false);
                 }
