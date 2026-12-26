@@ -904,10 +904,11 @@ def split_server_address(server: Optional[str]) -> Tuple[Optional[str], Optional
 
 
 def _split_server_list(
-    server: Optional[str],
+    server: Optional[str], as_written: bool = False
 ) -> List[Tuple[Optional[str], Optional[int]]]:
     """The host and port of each server an address names: one, or several for a host
-    list such as a PostgreSQL JDBC failover URL. Empty for an empty address."""
+    list such as a PostgreSQL JDBC failover URL. Empty for an empty address.
+    ``as_written`` keeps the case of a URL's host."""
     server = (server or "").strip()
     if not server:
         return []
@@ -915,7 +916,9 @@ def _split_server_list(
     # platform is not known here, but no other server is named by a number alone.
     authority = colon_port(read_authority(server))
     body = server[len("jdbc:") :] if server.lower().startswith("jdbc:") else server
-    lowercase = "://" in server or body.lower().startswith(ORACLE_THIN_PREFIX)
+    lowercase = not as_written and (
+        "://" in server or body.lower().startswith(ORACLE_THIN_PREFIX)
+    )
     return [_split_authority(part, lowercase) for part in authority.split(",")]
 
 
@@ -963,6 +966,21 @@ def _host_of(server: str) -> Optional[str]:
         return split_server_address(server)[0]
     except ValueError:
         return None
+
+
+def _written_hosts(server: str) -> List[str]:
+    """``host:port`` and the host of a server address, in the case it is written in."""
+    try:
+        servers = _split_server_list(server, as_written=True)
+    except ValueError:
+        return []
+    if len(servers) != 1:
+        return []
+    host, port = servers[0]
+    if host is None:
+        return []
+    address = server_address(host, port)
+    return [host] if address is None else [address, host]
 
 
 def database_server_address(
@@ -1041,7 +1059,10 @@ def _recipe_hostname_keys(
 
     A SQL Server named instance reads as ``host\\instance``, the registry's key for it.
     Its physical host comes last, for the recipe only: recipes written before the
-    registry key the server by host name alone."""
+    registry key the server by host name alone.
+
+    A JDBC URL's host is tried lowercased, then as written: the registry needs one
+    spelling, but a recipe key only has to match what its author sees in Tableau."""
     servers: List[str] = []
     if upstream_db_id is not None:
         for server_map in (database_server_address_map, database_server_hostname_map):
@@ -1062,11 +1083,13 @@ def _recipe_hostname_keys(
         host = _host_of(server)
         # A portless IPv6 key may be written bracketed, as the address itself is.
         bracketed = f"[{host}]" if host is not None and ":" in host else None
-        for hostname in (server, host, bracketed):
+        written = _written_hosts(server)
+        for hostname in (server, host, bracketed, *written):
             if hostname is not None and hostname not in hostnames:
                 hostnames.append(hostname)
-        if host is not None and "\\" in host:
-            physical_hosts.append(host.split("\\", 1)[0])
+        for named in (host, *written):
+            if named is not None and "\\" in named:
+                physical_hosts.append(named.split("\\", 1)[0])
     hostnames.extend(h for h in dict.fromkeys(physical_hosts) if h not in hostnames)
     return hostnames
 

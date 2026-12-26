@@ -417,6 +417,46 @@ def test_mixed_case_hostname_mapping_wins_on_both_lineage_paths(
     assert len(source.platform_instance_resolver.report.drift) == 1
 
 
+@pytest.mark.parametrize(
+    "server, recipe_key",
+    [
+        ("jdbc:postgresql://DB.Example.com:5440/catalog", "DB.Example.com"),
+        ("jdbc:postgresql://DB.Example.com:5440/catalog", "DB.Example.com:5440"),
+        ("jdbc:postgresql://DB.Example.com:5440/catalog", "db.example.com"),
+        ("jdbc:oracle:thin:@DB.Example.com:5440/catalog", "DB.Example.com"),
+        ("jdbc:sqlserver://DB.Example.com;instanceName=inst", "DB.Example.com"),
+    ],
+)
+def test_a_jdbc_host_matches_a_recipe_key_as_written_or_lowercased(
+    site_source: Any, server: str, recipe_key: str
+) -> None:
+    source = _source_mapping_the_host(site_source, host=recipe_key)
+
+    def servers(**kwargs: Any) -> Iterator[Dict[str, Any]]:
+        yield {"id": "pg-reporting", "hostName": server}
+
+    with mock.patch.object(source, "get_connection_objects", side_effect=servers):
+        source._populate_database_server_hostname_map()
+    table_upstreams, _ = source.get_upstream_tables(
+        [_POSTGRES_TABLE], "ds", None, False
+    )
+    initial_sql = source._initial_sql_result_from_connections(
+        extract_initial_sql_connections(
+            _TDS_WITH_INITIAL_SQL_ON_A_PORT.replace(
+                b"server='db.example.com'", f"server='{server}'".encode()
+            )
+        ),
+        "urn:li:dataset:(urn:li:dataPlatform:tableau,ds,PROD)",
+    )
+
+    expected = (
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,"
+        "pg_recipe.catalog.public.orders,PROD)"
+    )
+    assert [u.dataset for u in table_upstreams] == [expected]
+    assert [u.dataset for u in initial_sql.upstreams] == [expected]
+
+
 def test_a_named_instance_matches_a_host_name_key_on_both_lineage_paths(
     site_source: Any,
 ) -> None:
