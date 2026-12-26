@@ -172,10 +172,15 @@ public class UsageServiceUtil {
             MetricUtils.name(UsageServiceUtil.class, "getAggregations"));
     log.debug("Usage stats aggregation for resource {}", resource);
 
-    // 4. Compute totalSqlQuery count from the buckets itself.
+    // 4. Combine query totals and check whether the buckets report any users.
     // We want to avoid issuing an additional query with a sum aggregation.
     Integer totalQueryCount = null;
+    boolean hasReportedUsers = false;
     for (UsageAggregation bucket : buckets) {
+      Integer users = bucket.getMetrics().getUniqueUserCount();
+      if (users != null && users > 0) {
+        hasReportedUsers = true;
+      }
       if (bucket.getMetrics().getTotalSqlQueries() != null) {
         if (totalQueryCount == null) {
           totalQueryCount = 0;
@@ -186,6 +191,11 @@ public class UsageServiceUtil {
 
     if (totalQueryCount != null) {
       aggregations.setTotalSqlQueries(totalQueryCount);
+    }
+
+    // Without user identities we cannot deduplicate positive counts across buckets.
+    if (!aggregations.getUsers().isEmpty() || !hasReportedUsers) {
+      aggregations.setUniqueUserCount(aggregations.getUsers().size());
     }
 
     // 5. Populate and return the result.
@@ -280,7 +290,6 @@ public class UsageServiceUtil {
     List<UserUsageCounts> userUsageCounts =
         getUserUsageCounts(opContext, timeseriesAspectService, filter);
     aggregations.setUsers(new UserUsageCountsArray(userUsageCounts));
-    aggregations.setUniqueUserCount(userUsageCounts.size());
 
     List<FieldUsageCounts> fieldUsageCounts =
         getFieldUsageCounts(opContext, timeseriesAspectService, filter);

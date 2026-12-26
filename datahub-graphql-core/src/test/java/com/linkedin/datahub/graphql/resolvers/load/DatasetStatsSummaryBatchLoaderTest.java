@@ -14,6 +14,7 @@ import com.linkedin.metadata.config.search.TimeCanonicalizationConfiguration;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import com.linkedin.metadata.utils.elasticsearch.canonicalization.QueryTimeCanonicalizer;
+import com.linkedin.timeseries.AggregationSpec;
 import com.linkedin.timeseries.GenericTable;
 import com.linkedin.timeseries.GroupingBucket;
 import com.linkedin.timeseries.GroupingBucketType;
@@ -44,7 +45,7 @@ public class DatasetStatsSummaryBatchLoaderTest {
   public void testBatchesAndAssemblesPerUrn() throws Exception {
     final TimeseriesAspectService ts = Mockito.mock(TimeseriesAspectService.class);
 
-    // queryCount shape: DATE bucket + LATEST totalSqlQueries. Rows [dayTs, totalSqlQueries].
+    // DATE bucket with daily queries and no reported daily user counts.
     final Map<Urn, GenericTable> queryCounts = new HashMap<>();
     queryCounts.put(Urn.createFromString(DATASET_A), table("3", "5")); // sum = 8
     queryCounts.put(Urn.createFromString(DATASET_B), table("2")); // sum = 2
@@ -83,6 +84,49 @@ public class DatasetStatsSummaryBatchLoaderTest {
     // Dataset B: queryCount 2, 1 unique user.
     assertEquals(result.get(1).getQueryCountLast30Days().intValue(), 2);
     assertEquals(result.get(1).getUniqueUserCountLast30Days().intValue(), 1);
+  }
+
+  @Test
+  public void testMissingUserBreakdownIsDistinctFromZeroUsers() throws Exception {
+    final TimeseriesAspectService ts = Mockito.mock(TimeseriesAspectService.class);
+    final Urn a = Urn.createFromString(DATASET_A);
+    final Urn b = Urn.createFromString(DATASET_B);
+    stubBatch(
+        ts,
+        true,
+        Map.of(
+            a,
+                new GenericTable()
+                    .setRows(
+                        new StringArrayArray(
+                            new StringArray("0", "30", "4"),
+                            new StringArray("86400000", "22", "3"))),
+            b, new GenericTable().setRows(new StringArrayArray(new StringArray("0", "0", "0")))));
+    stubBatch(ts, false, Map.of(a, userTable(), b, userTable()));
+
+    final DatasetStatsSummaryBatchLoader loader =
+        new DatasetStatsSummaryBatchLoader(
+            ts, DatasetStatsSummaryBatchLoader.newCache(), (ctx, urn) -> true);
+    final List<DatasetStatsSummary> result =
+        loader.batchLoad(ImmutableList.of(a, b), mockContext());
+
+    assertEquals(result.get(0).getQueryCountLast30Days().intValue(), 52);
+    assertNull(result.get(0).getUniqueUserCountLast30Days());
+    assertNull(result.get(0).getTopUsersLast30Days());
+    assertEquals(result.get(1).getUniqueUserCountLast30Days().intValue(), 0);
+    Mockito.verify(ts)
+        .batchGetAggregatedStats(
+            any(),
+            any(),
+            any(),
+            Mockito.argThat(
+                (AggregationSpec[] specs) ->
+                    specs.length == 2
+                        && "totalSqlQueries".equals(specs[0].getFieldPath())
+                        && "uniqueUserCount".equals(specs[1].getFieldPath())),
+            any(),
+            any(),
+            any());
   }
 
   /** Top users are capped at 5 and ordered by summed count descending. */
@@ -281,12 +325,12 @@ public class DatasetStatsSummaryBatchLoaderTest {
     final StringArrayArray rows = new StringArrayArray();
     long ts = 1000;
     for (String q : totalSqlQueriesPerDay) {
-      rows.add(new StringArray(ImmutableList.of(Long.toString(ts), q)));
+      rows.add(new StringArray(Long.toString(ts), q, "NULL"));
       ts += 1;
     }
     return new GenericTable()
-        .setColumnNames(new StringArray(ImmutableList.of("timestamp", "totalSqlQueries")))
-        .setColumnTypes(new StringArray("long", "int"))
+        .setColumnNames(new StringArray("timestamp", "totalSqlQueries", "uniqueUserCount"))
+        .setColumnTypes(new StringArray("long", "int", "int"))
         .setRows(rows);
   }
 
