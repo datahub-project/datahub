@@ -1,3 +1,4 @@
+import { ArrowSquareOut } from '@phosphor-icons/react/dist/csr/ArrowSquareOut';
 import { Link as LinkIcon } from '@phosphor-icons/react/dist/csr/Link';
 import { LinkBreak } from '@phosphor-icons/react/dist/csr/LinkBreak';
 import { PencilSimple } from '@phosphor-icons/react/dist/csr/PencilSimple';
@@ -9,10 +10,11 @@ import React, { useMemo, useState } from 'react';
 import { createMarkPositioner } from 'remirror/extensions';
 import styled from 'styled-components';
 
+import { openEditorLink } from '@components/components/Editor/linkUtils';
+import { isSafeHref } from '@components/components/Editor/readOnlyHtml';
 import { CommandButton } from '@components/components/Editor/toolbar/CommandButton';
 import { CodeIcon } from '@components/components/Editor/toolbar/Icons';
 import { LinkModal } from '@components/components/Editor/toolbar/LinkModal';
-import { Text } from '@components/components/Text';
 
 export const ToolbarContainer = styled.span`
     display: flex;
@@ -25,12 +27,19 @@ export const ToolbarContainer = styled.span`
     z-index: 300;
 `;
 
-const LinkText = styled(Text)`
+const LinkText = styled.a`
     padding-left: 4px;
     max-width: 250px;
     text-overflow: ellipsis;
     white-space: nowrap;
     overflow: hidden;
+    font-size: 14px;
+    color: ${(props) => props.theme.colors.textSecondary};
+
+    &:hover {
+        color: ${(props) => props.theme.colors.textBrand};
+        text-decoration: underline;
+    }
 `;
 
 export const FloatingToolbar = () => {
@@ -40,6 +49,7 @@ export const FloatingToolbar = () => {
 
     const linkPositioner = useMemo(() => createMarkPositioner({ type: 'link' }), []);
     const href = (useAttrs().link()?.href as string) ?? '';
+    const canOpenLink = !!href && isSafeHref(href);
 
     const handleEditLink = () => {
         setModalVisible(true);
@@ -49,9 +59,21 @@ export const FloatingToolbar = () => {
 
     const linkCommmands = (
         <ToolbarContainer>
-            <LinkText type="span" color="textSecondary">
+            <LinkText
+                href={canOpenLink ? href : undefined}
+                target="_blank"
+                rel="noopener noreferrer"
+                data-testid="floating-link-href"
+            >
                 {href}
             </LinkText>
+            <CommandButton
+                size="small"
+                icon={<ArrowSquareOut />}
+                commandName="openLink"
+                disabled={!canOpenLink}
+                onClick={() => openEditorLink(href)}
+            />
             <CommandButton size="small" icon={<PencilSimple />} commandName="editLink" onClick={handleEditLink} />
             <CommandButton
                 size="small"
