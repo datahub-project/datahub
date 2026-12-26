@@ -1041,6 +1041,8 @@ class HasStructuredProperties(Entity):
         if existing_prop:
             # Update existing property
             existing_prop.values = list(values)
+            # Names who set the previous values; sent back, it would credit this write to them.
+            existing_prop.attribution = None
             existing_prop.lastModified = models.AuditStampClass(
                 time=current_timestamp,
                 actor=DEFAULT_ACTOR_URN,
