@@ -179,7 +179,7 @@
                 "github_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "import_source_id": "github.example-org.analytics.guides.broken",
                 "content_hash": "db536c4b7cc9f8c57987f6b3462e7304ab8d03ebac9d373f3f4f54376adb1d82",
-                "source_content_hash": "f865e4e22734769e1ea8e4d3671c755f13313f84a6d9a909ec3138f4e75dfd76",
+                "source_content_hash": "3b9e1e2daabc3536d6347c93d35a4f3b60a080e8f007fd347bec035b4410c236",
                 "extraction_algo_version": "2",
                 "github_blob_sha": "2379207268f21baec301446363a89396d7e96d4c"
             },
@@ -291,7 +291,7 @@
                 "github_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "import_source_id": "github.example-org.analytics.guides.mau",
                 "content_hash": "618b6ce523a5ca19616f00ba07bffe5916fc222e1cfb1266f95b63c66fffeb01",
-                "source_content_hash": "9eb59c7a38cde479bd3ab26d56ea814498aeb5cbfa5b82aef8860131124aa6b7",
+                "source_content_hash": "cdc138ec09cbd73166e93228e3d531e9d6fa36abfed1f40ed7bd95ebfb92a4dd",
                 "extraction_algo_version": "2",
                 "github_blob_sha": "ab354c614d205f21b831c77612fa615b2920f689"
             },
@@ -390,6 +390,10 @@
                     "at": 1782378000000
                 }
             ],
+            "extensions": {
+                "audience": "analysts",
+                "depends_on": "table:events"
+            },
             "raw": "---\nid: guide:mau\ntype: Guide\ntitle: Monthly active users\ndescription: How MAU is defined and which table to use.\nstatus: stable\nstale_after: 2026-09-23T00:00:00Z\ngenerated: {by: reference_agent/model, at: 2026-06-20T22:53:05Z}\nverified: {by: human:alice, at: 2026-06-25T09:00:00Z}\nowners: [alice@example.com, \"urn:li:corpGroup:data-platform\"]\ntags: [metrics]\nglossary_terms: [\"urn:li:glossaryTerm:active-user-id\"]\naudience: analysts\ndepends_on: [\"table:events\"]\n---\n",
             "revision": {
                 "ref": "main",
@@ -457,7 +461,7 @@
                                 "conceptId": "guides/mau",
                                 "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                                 "key": "owners",
-                                "mappingVersion": "6"
+                                "mappingVersion": "7"
                             }
                         }
                     }
@@ -479,7 +483,7 @@
                                 "conceptId": "guides/mau",
                                 "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                                 "key": "owners",
-                                "mappingVersion": "6"
+                                "mappingVersion": "7"
                             }
                         }
                     }
@@ -524,7 +528,7 @@
                                 "conceptId": "guides/mau",
                                 "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                                 "key": "tags",
-                                "mappingVersion": "6"
+                                "mappingVersion": "7"
                             }
                         }
                     }
@@ -569,7 +573,7 @@
                                 "conceptId": "guides/mau",
                                 "commit": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                                 "key": "glossary_terms",
-                                "mappingVersion": "6"
+                                "mappingVersion": "7"
                             }
                         }
                     }
@@ -625,7 +629,7 @@
                 "github_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "import_source_id": "github.example-org.analytics.guides.no-type",
                 "content_hash": "f6fc372a2f0454bccaa5d889a01835f59de10ee0b9fd6f289c56f73abe305dc0",
-                "source_content_hash": "54d4b321aa3c78175eb767694e052e47272e9a0483e92b6f65b5da84bbf1393c",
+                "source_content_hash": "3a33cd984dae2cb9b88ffb7a6644cecf574ba9fcddd1dc69e595e525f75cb4f9",
                 "extraction_algo_version": "2",
                 "github_blob_sha": "a489440ef2f01af8bd3993b3e488f184542f48d7"
             },
@@ -737,7 +741,7 @@
                 "github_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "import_source_id": "github.example-org.analytics.guides.plain",
                 "content_hash": "15d93d955bfa541350a4fd53e30fe3e5da7b6918ef1c985ad5697e030f0063ed",
-                "source_content_hash": "a2046a410e8b91feedd335d7fd83557bac959dce77fd37d958f739cc0d96c64e",
+                "source_content_hash": "20fd71bd6f105e0c85232ab72be877d22e76be214a6ba28a241d3e88815c0d37",
                 "extraction_algo_version": "2",
                 "github_blob_sha": "ce2c2b7a82b88acee2e9fdc65370d783af35a260"
             },
@@ -849,7 +853,7 @@
                 "github_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "import_source_id": "github.example-org.analytics.index",
                 "content_hash": "f508de285142d8aff109d44cd1c90b1520235e1c254f30a74561f1c1dd89ba4b",
-                "source_content_hash": "d24e1eda7b902c65e6c79b531474938321706b1f74032b24f459914afdc655e9",
+                "source_content_hash": "3aa18da7e1e87e4b6f47bd57cfae45c15ed17faaf021f6b28ab7474458e880da",
                 "extraction_algo_version": "2",
                 "github_blob_sha": "f45872f0101a221b869987f6b2e63f9c3b89207b"
             },
@@ -952,7 +956,7 @@
                 "github_commit_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
                 "import_source_id": "github.example-org.analytics.log",
                 "content_hash": "560b9e4ebfa0f3c17386a5cb3a2b3cacf0a239a185e92aeb2e7d5827ed8b4d50",
-                "source_content_hash": "0288e1b6668d486e0b0638541186b70200f3bb435c3e7cce2c121e09458fc909",
+                "source_content_hash": "7ff90403c685773ec517084cec91ac14d1f36b37a07081d9e23926b87535d5b4",
                 "extraction_algo_version": "2",
                 "github_blob_sha": "d273b32ed24d7d0b67937f688ac5b32e2b826197"
             },
