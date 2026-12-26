@@ -58,11 +58,11 @@ function buildOkf(overrides: Partial<OkfProperties> = {}): OkfProperties {
     };
 }
 
-function renderCard(okfProperties?: OkfProperties | null, mocks: MockedResponse[] = []) {
+function renderCard(okfProperties?: OkfProperties | null, mocks: MockedResponse[] = [], hideDescription = false) {
     return render(
         <MockedProvider mocks={mocks}>
             <TestPageContainer>
-                <OkfFrontmatterCard okfProperties={okfProperties} />
+                <OkfFrontmatterCard okfProperties={okfProperties} hideDescription={hideDescription} />
             </TestPageContainer>
         </MockedProvider>,
     );
@@ -80,7 +80,8 @@ describe('OkfFrontmatterCard', () => {
     it('shows pills, description, unmapped keys and footer, hiding natively shown keys', () => {
         renderCard(buildOkf());
 
-        expect(screen.getByTestId('okf-status-pill')).toHaveTextContent('Stable');
+        // The status pill lives next to the native Status in the summary properties row, not in the card.
+        expect(screen.queryByTestId('okf-status-pill')).not.toBeInTheDocument();
         expect(screen.getByTestId('okf-stale-pill')).toHaveTextContent('Stale');
         expect(screen.getByTestId('okf-verified')).toHaveTextContent(/Verified By.*alice$/);
         expect(screen.getByText('How MAU is defined.')).toBeInTheDocument();
@@ -151,15 +152,14 @@ describe('OkfFrontmatterCard', () => {
         expect(screen.getByText(/Line one\s+Line two/)).toHaveStyle({ whiteSpace: 'pre-wrap' });
     });
 
-    it('shows a stable status pill when no status is declared', () => {
-        renderCard(buildOkf({ status: null }));
-        expect(screen.getByTestId('okf-status-pill')).toHaveTextContent('Stable');
+    it('leaves the description out when the page shows it elsewhere', () => {
+        renderCard(buildOkf(), [], true);
+        expect(screen.getByTestId('okf-frontmatter-card')).toBeInTheDocument();
+        expect(screen.queryByText('How MAU is defined.')).not.toBeInTheDocument();
     });
 
-    it('explains the status and stale pills on hover', async () => {
+    it('explains the stale pill on hover', async () => {
         renderCard(buildOkf());
-        fireEvent.mouseEnter(screen.getByTestId('okf-status-pill'));
-        expect(await screen.findByText(/ready to rely on/)).toBeInTheDocument();
         fireEvent.mouseEnter(screen.getByTestId('okf-stale-pill'));
         expect(await screen.findByText(/Past its review date/)).toBeInTheDocument();
     });
@@ -382,11 +382,6 @@ describe('OkfFrontmatterCard', () => {
         ]);
         fireEvent.mouseEnter(screen.getByTestId('okf-verifier'));
         expect(screen.queryByText(/isn't a DataHub user/)).not.toBeInTheDocument();
-    });
-
-    it('shows an unknown status as written', () => {
-        renderCard(buildOkf({ status: 'Experimental' }));
-        expect(screen.getByTestId('okf-status-pill')).toHaveTextContent('Experimental');
     });
 
     it('shows the stale pill when stale_after cannot be read', () => {
