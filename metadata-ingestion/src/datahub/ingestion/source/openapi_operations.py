@@ -1,8 +1,9 @@
 """Projects OpenAPI operations (path + HTTP method) onto DataHub `api` entities."""
 
+import json
 import logging
 from collections import Counter
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 from datahub.api.entities.agent.api import API_SUBTYPE_REST_ENDPOINT, Api, ApiParam
 from datahub.ingestion.source.openapi_parser import (
@@ -97,9 +98,7 @@ def _schema_params(schema: Any, sw_dict: Dict, max_depth: int) -> List[ApiParam]
     ]
 
 
-def _input_params(
-    path_item: Dict, operation: Dict, sw_dict: Dict, max_depth: int
-) -> List[ApiParam]:
+def _declared_parameters(path_item: Dict, operation: Dict, sw_dict: Dict) -> List[Dict]:
     # Keyed by (name, in) so that an operation overrides a path-level parameter.
     declared: Dict[Any, Dict] = {}
     for owner in (path_item, operation):
@@ -108,12 +107,70 @@ def _input_params(
             param = _resolve_ref(raw, sw_dict)
             if isinstance(param, dict) and _text(param.get("name")):
                 declared[(param["name"], param.get("in"))] = param
+    return list(declared.values())
 
+
+def _copy_ref_targets(value: Any, sw_dict: Dict, into: Dict, seen: Set[str]) -> None:
+    """Copy everything `value` references into `into`, at the same JSON pointer."""
+    pending = [value]
+    while pending:
+        node = pending.pop()
+        if isinstance(node, list):
+            pending.extend(node)
+            continue
+        if not isinstance(node, dict):
+            continue
+        pending.extend(node.values())
+        ref = node.get("$ref")
+        if not isinstance(ref, str) or not ref.startswith("#/") or ref in seen:
+            continue
+        seen.add(ref)
+        *parents, name = [_decode_json_pointer_token(t) for t in ref[2:].split("/")]
+        source: Any = sw_dict
+        for token in (*parents, name):
+            source = source.get(token) if isinstance(source, dict) else None
+        if source is None:
+            continue
+        target = into
+        for token in parents:
+            target = target.setdefault(token, {})
+        target[name] = source
+        pending.append(source)
+
+
+def _schema_definition(
+    parameters: List[Dict], operation: Dict, responses: Dict, sw_dict: Dict
+) -> Optional[str]:
+    """The operation's contract as a self-contained OpenAPI fragment.
+
+    `$ref`s are kept and their targets included, rather than expanded: that stays
+    lossless, and finite for recursive schemas.
+    """
+    contract = {
+        "parameters": parameters,
+        "requestBody": operation.get("requestBody"),
+        "responses": responses,
+    }
+    contract = {key: value for key, value in contract.items() if value}
+    if not contract:
+        return None
+    components: Dict[str, Any] = {}
+    _copy_ref_targets(contract, sw_dict, components, set())
+    # Nested under "operation" because Swagger v2 keeps shared `parameters` and
+    # `responses` at the document root. YAML specs can hold dates, hence `default`.
+    return json.dumps(
+        {"operation": contract, **components}, ensure_ascii=False, default=str
+    )
+
+
+def _input_params(
+    parameters: List[Dict], operation: Dict, sw_dict: Dict, max_depth: int
+) -> List[ApiParam]:
     params: List[ApiParam] = []
     body_schemas: List[Any] = [
         _json_schema(_resolve_ref(operation.get("requestBody"), sw_dict))
     ]
-    for param in declared.values():
+    for param in parameters:
         if param.get("in") == "body":
             body_schemas.append(param.get("schema"))
             continue
@@ -179,6 +236,7 @@ def get_api_operations(
                 logger.warning("Skipping malformed 'tags' on %r", context)
                 tags = []
 
+            parameters = _declared_parameters(path_item, operation, sw_dict)
             yield ApiOperation(
                 id=Api.rest_id(service_id, method, path),
                 name=f"{method.upper()} {path}",
@@ -186,11 +244,14 @@ def get_api_operations(
                 description=_text(
                     operation.get("description"), operation.get("summary")
                 ),
-                parameters=_input_params(path_item, operation, sw_dict, max_depth),
+                parameters=_input_params(parameters, operation, sw_dict, max_depth),
                 returns=_schema_params(
                     _json_schema(_success_response(responses, sw_dict)),
                     sw_dict,
                     max_depth,
+                ),
+                schema_definition=_schema_definition(
+                    parameters, operation, responses, sw_dict
                 ),
                 platform=platform,
                 method=method,

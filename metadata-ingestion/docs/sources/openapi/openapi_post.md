@@ -54,6 +54,7 @@ In this mode:
 
 - Each entity has the subtype `REST_ENDPOINT`, its method and path, tags, and a typed input and output signature. The URN is `urn:li:api:<name>/<METHOD>/<path>`.
 - Inputs combine path, query, header and body fields. If a body field has the same name as a parameter, only the parameter is kept. Nested fields are shown as a type, such as `array<object>`.
+- The full contract, including nested fields and error responses, is stored in `schemaDefinition` of the `apiSignature` aspect as an OpenAPI fragment (JSON) with every local `$ref` target included. The Signature tab does not display it.
 - Outputs come from the first 2xx response. Operations without a 200 response, such as a `DELETE` that returns 204, are included.
 - Everything is read from the specification. Example data and live API calls are not used.
 - Browse paths are not emitted.

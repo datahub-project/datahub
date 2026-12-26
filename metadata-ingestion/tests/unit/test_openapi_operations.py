@@ -1,3 +1,6 @@
+import copy
+import datetime
+import json
 from typing import Any, Dict, List, Optional, Type, TypeVar
 from unittest.mock import patch
 
@@ -158,6 +161,91 @@ def test_signature_resolves_refs_and_content_types() -> None:
     assert _fields(signatures[READ].outputFields) == order
     assert _fields(signatures[DELETE].inputFields) == {"id": ("integer", False)}
     assert signatures[DELETE].outputFields == []
+
+
+def _definition(spec: Dict[str, Any], urn: str) -> Dict[str, Any]:
+    definition = _aspects(_run(_source(), spec), ApiSignatureClass)[
+        urn
+    ].schemaDefinition
+    assert definition is not None
+    return json.loads(definition)
+
+
+def test_schema_definition_is_a_self_contained_fragment() -> None:
+    definition = _definition(SPEC, CREATE)
+
+    assert definition == {
+        "operation": {
+            "requestBody": {"$ref": "#/components/requestBodies/Order"},
+            "responses": SPEC["paths"]["/orders"]["post"]["responses"],
+        },
+        "components": {
+            "schemas": {"Order": ORDER},
+            "requestBodies": SPEC["components"]["requestBodies"],
+        },
+    }
+    assert _definition(SPEC, READ)["operation"]["parameters"] == [
+        SPEC["components"]["parameters"]["OrderId"]
+    ]
+
+
+def test_schema_definition_keeps_what_fields_cannot_express() -> None:
+    node = {
+        "type": "object",
+        "properties": {
+            "children": {
+                "type": "array",
+                "items": {"$ref": "#/components/schemas/Node"},
+            },
+            "kind": {"$ref": "#/components/schemas/Node/$defs/a~1b"},
+            "gone": {"$ref": "#/components/schemas/Missing"},
+        },
+        "$defs": {"a/b": {"enum": ["x"], "example": datetime.date(2024, 1, 2)}},
+    }
+    response = {
+        "oneOf": [{"$ref": "#/components/schemas/Node"}, {"type": "string"}],
+    }
+    spec = {
+        "openapi": "3.1.0",
+        "paths": {
+            "/orders": {
+                "post": {
+                    "responses": {
+                        200: {"content": {"application/json": {"schema": response}}}
+                    }
+                }
+            }
+        },
+        "components": {"schemas": {"Node": node, "Unused": {"type": "string"}}},
+    }
+    original = copy.deepcopy(spec)
+    definition = _definition(spec, CREATE)
+
+    media = definition["operation"]["responses"]["200"]["content"]["application/json"]
+    assert media["schema"] == response
+    assert list(definition["components"]["schemas"]) == ["Node"]
+    assert definition["components"]["schemas"]["Node"]["$defs"]["a/b"] == {
+        "enum": ["x"],
+        "example": "2024-01-02",
+    }
+    assert spec == original
+
+
+def test_schema_definition_keeps_swagger_v2_shared_responses_apart() -> None:
+    responses = {
+        "200": {"description": "ok"},
+        "404": {"$ref": "#/responses/NotFound"},
+    }
+    spec = {
+        "swagger": "2.0",
+        "paths": {"/orders": {"post": {"responses": responses}}},
+        "responses": {"NotFound": {"description": "Not found"}},
+    }
+
+    assert _definition(spec, CREATE) == {
+        "operation": {"responses": responses},
+        "responses": {"NotFound": {"description": "Not found"}},
+    }
 
 
 def test_path_parameter_wins_over_body_property_of_the_same_name() -> None:
