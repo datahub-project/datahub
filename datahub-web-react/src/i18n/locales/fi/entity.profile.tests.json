@@ -1,5 +1,12 @@
 {
     "resultText.failing": "Epäonnistunut",
     "resultText.passing": "Läpäisty",
-    "summary.noTestsRun": "Yhtään testiä ei ole ajettu"
+    "summary.failingLabel": "Epäonnistuneet testit",
+    "summary.noTestsRun": "Yhtään testiä ei ole ajettu",
+    "summary.passingLabel": "Läpäistyt testit",
+    "table.category": "Kategoria",
+    "table.description": "Kuvaus",
+    "table.status": "Tila",
+    "table.test": "Testi",
+    "testResults.emptyDescription": "Governance-testit tarkistavat tämän kohteen organisaatiosi standardeja vasten. Tulokset näkyvät tässä, kun testit on ajettu."
 }
