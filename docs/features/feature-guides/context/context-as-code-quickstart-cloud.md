@@ -66,7 +66,7 @@ Set `--table-platform` to the DataHub platform of your warehouse (`snowflake`, `
 ctx new guide churn-by-segment --domain revenue --covers table:analytics.core.accounts
 ```
 
-`--covers` names the table the page is about, as `database.schema.table`, the way the table is named in DataHub. `ctx new` writes `domains/revenue/guides/churn-by-segment.md` with placeholder sections. Replace them with what the agent needs to know:
+`--covers` names the table the page is about, as `database.schema.table`, the way the table is named in DataHub. `ctx new` writes `domains/revenue/guides/churn-by-segment.md` with placeholder sections. Replace them with what the agent needs to know. Write each rule the way your eval's reference query will write it, so the agent's SQL can match it:
 
 ```markdown
 ---
@@ -81,7 +81,7 @@ covers:
 
 # Churn by segment
 
-Churn is counted per account, monthly. Use `analytics.core.accounts.churned_at`, and leave out test accounts (`is_test = true`).
+Churn is counted per account, monthly. Use `analytics.core.accounts.churned_at`, and count only real accounts: `WHERE is_test = false` (test accounts have `is_test = true`).
 ```
 
 ## Step 6: Write the question down as an eval
@@ -125,12 +125,13 @@ ctx test
 
 `ctx test` asks DataHub's AI agent the eval's question twice: once with the pages on `main`, which don't have your guide, and once with your branch. An AI judge grades each answer against your reference query. The report's heading and the eval's row tell you what the page did:
 
-| You see                                                                   | What it means, and what to do                                                                                            |
-| ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| **✅ Safe to merge**, and the eval's result is **✅ Better**              | The answer was wrong without your page and right with it. That's the proof.                                              |
-| "...the agent already answered it correctly on main"                      | The agent got it right without the page. Pick a question it gets wrong (Step 1).                                         |
-| "...didn't use what this PR changes" or "...never shown the changed page" | The agent didn't use the page. Check that the question is one the page answers, and that the page names the right table. |
-| **⚠️ Probably safe · 1 question worse**                                   | The answer got worse with your page. A `candidate` eval reports this but doesn't block. Read both answers in the output. |
+| You see                                                                   | What it means, and what to do                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **✅ Safe to merge**, and the eval's result is **✅ Better**              | The answer was wrong without your page and right with it. That's the proof.                                                                                                                                                                                                                                                                                                        |
+| "...the agent already answered it correctly on main"                      | The agent got it right without the page. Pick a question it gets wrong (Step 1).                                                                                                                                                                                                                                                                                                   |
+| "...didn't use what this PR changes" or "...never shown the changed page" | The agent didn't use the page. Check that the question is one the page answers, and that the page names the right table.                                                                                                                                                                                                                                                           |
+| **⚠️ Probably safe · 1 question worse**                                   | The answer got worse with your page. A `candidate` eval reports this but doesn't block. Read both answers in the output.                                                                                                                                                                                                                                                           |
+| **⚠️ Nothing got worse**, and the eval fails on both sides                | The page changed the answer, but the judge still marks it wrong. Read the judge's reason for your branch: often the page states a rule differently from `reference_query` (for example `is_test IS NOT TRUE` against `is_test = false`, which differ when the column is NULL). Write the rule in the page the way the reference query writes it, commit, and run `ctx test` again. |
 
 The output shows each answer's SQL and the judge's reason, on both sides. In a pull request, the same result arrives as a comment. See [Testing Your Context](context-as-code-testing.md) for every verdict.
 

@@ -88,7 +88,7 @@ covers:
 
 # Churn by segment
 
-Churn is counted per account, monthly. Use `db.s.accounts.churned_at`, and leave out test accounts (`is_test = true`).
+Churn is counted per account, monthly. Use `db.s.accounts.churned_at`, and count only real accounts: `WHERE is_test = false` (test accounts have `is_test = true`).
 ```
 
 The frontmatter says what the page is, which domain it belongs to and which tables it covers. The body is ordinary Markdown, written for an agent to read.
