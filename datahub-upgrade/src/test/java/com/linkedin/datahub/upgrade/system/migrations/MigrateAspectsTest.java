@@ -1,15 +1,26 @@
 package com.linkedin.datahub.upgrade.system.migrations;
 
+import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME;
+import static org.mockito.ArgumentMatchers.*;
 import static org.mockito.Mockito.*;
 import static org.testng.Assert.*;
 
+import com.linkedin.datahub.upgrade.Upgrade;
+import com.linkedin.datahub.upgrade.UpgradeContext;
+import com.linkedin.datahub.upgrade.UpgradeReport;
 import com.linkedin.metadata.aspect.hooks.AspectMigrationMutator;
 import com.linkedin.metadata.aspect.hooks.AspectMigrationMutatorChain;
 import com.linkedin.metadata.entity.AspectDao;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
+import com.linkedin.metadata.entity.ebean.PartitionedStream;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.stream.Stream;
+import org.mockito.ArgumentCaptor;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -97,7 +108,64 @@ public class MigrateAspectsTest {
     assertEquals(upgrade.steps().get(0).id(), "migrate-aspects-" + UPGRADE_VERSION);
   }
 
+  @Test
+  public void testSweepTargetIsCurrentSchemaVersionWhenAboveLastMutator() {
+    long schemaVersion =
+        OP_CONTEXT
+            .getEntityRegistry()
+            .getAspectSpecs()
+            .get(SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME)
+            .getSchemaVersion();
+
+    assertEquals(
+        sweepTargets(mutatorFor(SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME, 1L, schemaVersion - 1)),
+        Map.of(SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME, schemaVersion));
+  }
+
+  @Test
+  public void testSweepTargetIsLastMutatorWhenAboveSchemaVersionOrAspectUnknown() {
+    assertEquals(
+        sweepTargets(
+            mutatorFor(SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME, 1L, 1000L),
+            mutatorFor("testAspect", 1L, 2L),
+            mutatorFor("testAspect", 2L, 3L)),
+        Map.of(SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME, 1000L, "testAspect", 3L));
+  }
+
   // ── helpers ────────────────────────────────────────────────────────────────
+
+  /** The target versions the sweep selects rows by. */
+  @SuppressWarnings("unchecked")
+  private Map<String, Long> sweepTargets(AspectMigrationMutator... mutators) {
+    when(mockAspectDao.streamAspectBatchesForMigration(anyMap(), anyLong(), anyInt(), anyInt()))
+        .thenReturn(
+            PartitionedStream.<EbeanAspectV2>builder().delegateStream(Stream.empty()).build());
+    UpgradeContext upgradeContext = mock(UpgradeContext.class);
+    Upgrade upgrade = mock(Upgrade.class);
+    when(upgradeContext.upgrade()).thenReturn(upgrade);
+    when(upgradeContext.report()).thenReturn(mock(UpgradeReport.class));
+    when(upgrade.getUpgradeResult(any(), any(), any())).thenReturn(Optional.empty());
+
+    new MigrateAspects(
+            OP_CONTEXT,
+            mockEntityService,
+            mockAspectDao,
+            new AspectMigrationMutatorChain(List.of(mutators)),
+            UPGRADE_VERSION,
+            true,
+            100,
+            0,
+            0)
+        .steps()
+        .get(0)
+        .executable()
+        .apply(upgradeContext);
+
+    ArgumentCaptor<Map<String, Long>> targets = ArgumentCaptor.forClass(Map.class);
+    verify(mockAspectDao)
+        .streamAspectBatchesForMigration(targets.capture(), anyLong(), anyInt(), anyInt());
+    return targets.getValue();
+  }
 
   private static AspectMigrationMutator mutatorFor(
       String aspectName, long sourceVersion, long targetVersion) {

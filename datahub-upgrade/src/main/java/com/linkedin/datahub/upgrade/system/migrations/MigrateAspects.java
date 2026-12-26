@@ -9,11 +9,13 @@ import com.linkedin.metadata.aspect.hooks.AspectMigrationMutator;
 import com.linkedin.metadata.aspect.hooks.AspectMigrationMutatorChain;
 import com.linkedin.metadata.entity.AspectDao;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.models.AspectSpec;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 
 /**
@@ -56,17 +58,13 @@ public class MigrateAspects implements NonBlockingSystemUpgrade {
       return;
     }
 
-    // Build aspectName → maxTargetVersion from the mutator chain.
+    final Map<String, AspectSpec> aspectSpecs = opContext.getEntityRegistry().getAspectSpecs();
     Map<String, Long> aspectTargetVersions =
         chainByAspect.entrySet().stream()
             .collect(
                 Collectors.toMap(
                     Map.Entry::getKey,
-                    e ->
-                        e.getValue().stream()
-                            .mapToLong(AspectMigrationMutator::getTargetVersion)
-                            .max()
-                            .orElse(DEFAULT_SCHEMA_VERSION)));
+                    e -> targetVersion(e.getValue(), aspectSpecs.get(e.getKey()))));
 
     _steps =
         ImmutableList.of(
@@ -85,6 +83,24 @@ public class MigrateAspects implements NonBlockingSystemUpgrade {
         aspectTargetVersions.size(),
         upgradeVersion,
         aspectTargetVersions);
+  }
+
+  /**
+   * The version a fully migrated row is stored at: the last mutator's target, or the aspect's
+   * current schema version when that is higher. The chain advances every write to the current
+   * schema version, so with only the mutator's target the sweep would select up-to-date rows on
+   * every run.
+   */
+  private static long targetVersion(
+      @Nonnull final List<AspectMigrationMutator> mutators, @Nullable final AspectSpec aspectSpec) {
+    final long mutatorTarget =
+        mutators.stream()
+            .mapToLong(AspectMigrationMutator::getTargetVersion)
+            .max()
+            .orElse(DEFAULT_SCHEMA_VERSION);
+    return aspectSpec == null
+        ? mutatorTarget
+        : Math.max(mutatorTarget, aspectSpec.getSchemaVersion());
   }
 
   @Override
