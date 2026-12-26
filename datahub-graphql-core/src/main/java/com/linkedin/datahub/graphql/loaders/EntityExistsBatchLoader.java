@@ -13,6 +13,7 @@ import java.util.List;
 import java.util.Set;
 import org.dataloader.BatchLoaderContextProvider;
 import org.dataloader.DataLoader;
+import org.dataloader.DataLoaderFactory;
 import org.dataloader.DataLoaderOptions;
 
 /**
@@ -33,12 +34,12 @@ public final class EntityExistsBatchLoader {
       final EntityService<?> entityService, final QueryContext queryContext) {
     final BatchLoaderContextProvider provider = () -> queryContext;
     final DataLoaderOptions options =
-        DataLoaderOptions.newOptions().setBatchLoaderContextProvider(provider);
+        DataLoaderOptions.newOptions().setBatchLoaderContextProvider(provider).build();
 
     // Keep the batchLoad span under the operation rather than the executor thread.
     final Context batchContext = Context.current();
 
-    return DataLoader.newDataLoader(
+    return DataLoaderFactory.newDataLoader(
         (keys, env) ->
             GraphQLConcurrencyUtils.supplyAsync(
                 () -> {

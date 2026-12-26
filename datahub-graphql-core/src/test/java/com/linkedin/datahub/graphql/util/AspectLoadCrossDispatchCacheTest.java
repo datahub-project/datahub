@@ -156,7 +156,7 @@ public class AspectLoadCrossDispatchCacheTest {
         new LoadableTypeResolver<>(datasetType, e -> URN);
     CompletableFuture<Dataset> narrowFuture =
         resolver.get(envWithSelection(context, registry, "ownership", "ownership"));
-    loader.dispatch();
+    registry.dispatchAll();
     assertNotNull(narrowFuture.get().getOwnership());
 
     // Dispatch 2: the opaque batch path loads the same URN and must not reuse the narrow result.
@@ -166,7 +166,7 @@ public class AspectLoadCrossDispatchCacheTest {
     CompletableFuture<List<com.linkedin.datahub.graphql.generated.Entity>> batchFuture =
         com.linkedin.datahub.graphql.resolvers.BatchLoadUtils.batchLoadEntitiesOfSameType(
             List.of(stub), List.of(datasetType), registry, context);
-    loader.dispatch();
+    registry.dispatchAll();
     Dataset fromBatch = (Dataset) unwrap(batchFuture.get().get(0));
 
     assertNotNull(
@@ -225,7 +225,7 @@ public class AspectLoadCrossDispatchCacheTest {
     DataFetchingEnvironment envOwnership =
         envWithSelection(context, registry, "ownership", "ownership");
     CompletableFuture<Dataset> futureOwnership = resolver.get(envOwnership);
-    loader.dispatch();
+    registry.dispatchAll();
     Dataset first = futureOwnership.get();
     assertNotNull(first.getOwnership(), "first dispatch should hydrate ownership");
     assertNull(first.getTags(), "first dispatch must not include tags aspect");
@@ -233,7 +233,7 @@ public class AspectLoadCrossDispatchCacheTest {
     // Dispatch 2: disjoint globalTags for the same URN in the same request / loader.
     DataFetchingEnvironment envTags = envWithSelection(context, registry, "tags", "tags");
     CompletableFuture<Dataset> futureTags = resolver.get(envTags);
-    loader.dispatch();
+    registry.dispatchAll();
     Dataset second = futureTags.get();
 
     assertNotNull(
