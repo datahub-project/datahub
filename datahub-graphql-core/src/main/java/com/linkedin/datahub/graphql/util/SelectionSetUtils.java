@@ -61,6 +61,70 @@ public class SelectionSetUtils {
   }
 
   /**
+   * True when a field named {@code fieldName} is selected anywhere below the field being resolved,
+   * at any depth, resolving fragment spreads and inline fragments. This is the AST counterpart of
+   * {@code environment.getSelectionSet().contains()} with a glob that matches the field at any
+   * depth, without normalizing the whole operation.
+   *
+   * <p>Matches on the field name alone, whatever the parent type, so a same-named field elsewhere
+   * in the subtree also counts. Like the rest of this class it errs towards reporting the field as
+   * selected.
+   */
+  public static boolean selectsFieldAtAnyDepth(
+      @Nonnull final DataFetchingEnvironment environment, @Nonnull final String fieldName) {
+    final Map<String, FragmentDefinition> fragments = environment.getFragmentsByName();
+    // Sharing one visited set across the whole walk is safe here: a fragment's subtree is the same
+    // wherever it is spread, and the walk returns as soon as it finds a match, so a fragment that
+    // was already expanded is known not to contain the field.
+    final Set<String> visitedFragments = new HashSet<>();
+    for (Field field : environment.getMergedField().getFields()) {
+      if (containsFieldAtAnyDepth(
+          field.getSelectionSet(), fieldName, fragments, visitedFragments)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private static boolean containsFieldAtAnyDepth(
+      @Nullable final SelectionSet selectionSet,
+      final String fieldName,
+      final Map<String, FragmentDefinition> fragments,
+      final Set<String> visitedFragments) {
+    if (selectionSet == null) {
+      return false;
+    }
+    for (Selection<?> selection : selectionSet.getSelections()) {
+      if (selection instanceof Field) {
+        final Field field = (Field) selection;
+        if (fieldName.equals(field.getName())
+            || containsFieldAtAnyDepth(
+                field.getSelectionSet(), fieldName, fragments, visitedFragments)) {
+          return true;
+        }
+      } else if (selection instanceof InlineFragment) {
+        if (containsFieldAtAnyDepth(
+            ((InlineFragment) selection).getSelectionSet(),
+            fieldName,
+            fragments,
+            visitedFragments)) {
+          return true;
+        }
+      } else if (selection instanceof FragmentSpread) {
+        final String name = ((FragmentSpread) selection).getName();
+        final FragmentDefinition fragment = fragments.get(name);
+        if (fragment != null
+            && visitedFragments.add(name)
+            && containsFieldAtAnyDepth(
+                fragment.getSelectionSet(), fieldName, fragments, visitedFragments)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /**
    * @param allowed when non-null, the walk stops as soon as a field outside this set is selected
    * @return true if the walk stopped early on a disallowed field
    */

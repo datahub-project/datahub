@@ -50,7 +50,8 @@ public class SelectionSetUtilsTest {
         SelectionSetUtils.selectedSubFieldNames(env), ImmutableSet.of("total", "searchResults"));
   }
 
-  @Test
+  // Fails fast instead of hanging the suite if fragments stop being expanded once.
+  @Test(timeOut = 10_000)
   public void testRepeatedFragmentSpreadsAreExpandedOnce() {
     // Each fragment spreads the next one twice, so a walk that re-expands every occurrence costs
     // 2^DEPTH. The document itself is tiny and cycle-free, so it passes validation and reaches the
@@ -256,6 +257,144 @@ public class SelectionSetUtilsTest {
     // An empty selection is ineligible rather than trivially satisfying the constraint.
     final DataFetchingEnvironment empty = env(Collections.emptyList(), Collections.emptyMap());
     assertFalse(SelectionSetUtils.selectsOnly(empty, ImmutableSet.of("total", "__typename")));
+  }
+
+  @Test
+  public void testSelectsFieldAtAnyDepth() {
+    // usageStats { buckets { metrics { topSqlQueries } } }: the field sits three levels down.
+    final Field nested =
+        Field.newField("buckets")
+            .selectionSet(
+                selectionSet(
+                    ImmutableList.of(
+                        Field.newField("metrics")
+                            .selectionSet(
+                                selectionSet(
+                                    ImmutableList.of(
+                                        field("totalSqlQueries"), field("topSqlQueries"))))
+                            .build())))
+            .build();
+    assertTrue(
+        SelectionSetUtils.selectsFieldAtAnyDepth(
+            env(ImmutableList.of(nested), Collections.emptyMap()), "topSqlQueries"));
+
+    // A direct sub-field counts too.
+    assertTrue(
+        SelectionSetUtils.selectsFieldAtAnyDepth(
+            env(ImmutableList.of(field("topSqlQueries")), Collections.emptyMap()),
+            "topSqlQueries"));
+
+    final Field numericOnly =
+        Field.newField("buckets")
+            .selectionSet(
+                selectionSet(
+                    ImmutableList.of(
+                        Field.newField("metrics")
+                            .selectionSet(selectionSet(ImmutableList.of(field("totalSqlQueries"))))
+                            .build())))
+            .build();
+    assertFalse(
+        SelectionSetUtils.selectsFieldAtAnyDepth(
+            env(ImmutableList.of(numericOnly), Collections.emptyMap()), "topSqlQueries"));
+  }
+
+  @Test
+  public void testSelectsFieldAtAnyDepthThroughFragments() {
+    // The UI reaches the field through a named fragment that itself nests an inline fragment, so
+    // both kinds have to be expanded below the first level.
+    final Map<String, FragmentDefinition> fragments =
+        ImmutableMap.of(
+            "metricsFields",
+            fragment(
+                "metricsFields",
+                ImmutableList.of(
+                    InlineFragment.newInlineFragment()
+                        .selectionSet(selectionSet(ImmutableList.of(field("topSqlQueries"))))
+                        .build())));
+    final Field buckets =
+        Field.newField("buckets")
+            .selectionSet(
+                selectionSet(
+                    ImmutableList.of(
+                        Field.newField("metrics")
+                            .selectionSet(
+                                selectionSet(ImmutableList.of(new FragmentSpread("metricsFields"))))
+                            .build())))
+            .build();
+
+    assertTrue(
+        SelectionSetUtils.selectsFieldAtAnyDepth(
+            env(ImmutableList.of(buckets), fragments), "topSqlQueries"));
+  }
+
+  @Test
+  public void testSelectsFieldAtAnyDepthKeepsLookingPastNonMatchingFragments() {
+    // An inline fragment without the field and a spread of an unknown fragment must not end the
+    // walk early: the field selected after them still has to be found.
+    final List<Selection<?>> selections =
+        ImmutableList.of(
+            InlineFragment.newInlineFragment()
+                .selectionSet(selectionSet(ImmutableList.of(field("totalSqlQueries"))))
+                .build(),
+            new FragmentSpread("missing"),
+            field("topSqlQueries"));
+
+    assertTrue(
+        SelectionSetUtils.selectsFieldAtAnyDepth(
+            env(selections, Collections.emptyMap()), "topSqlQueries"));
+    assertFalse(
+        SelectionSetUtils.selectsFieldAtAnyDepth(
+            env(selections.subList(0, 2), Collections.emptyMap()), "topSqlQueries"));
+  }
+
+  @Test
+  public void testSelectsFieldAtAnyDepthMatchesAliasedAndSkippedFields() {
+    // Over-approximation, in the safe direction for an authorization check: an alias does not hide
+    // the field, and a @skip that may not apply at runtime is ignored.
+    final Field aliased = Field.newField("topSqlQueries").alias("q").build();
+    assertTrue(
+        SelectionSetUtils.selectsFieldAtAnyDepth(
+            env(ImmutableList.of(aliased), Collections.emptyMap()), "topSqlQueries"));
+
+    final Field skipped =
+        Field.newField("topSqlQueries").directives(Collections.singletonList(skipIfTrue())).build();
+    assertTrue(
+        SelectionSetUtils.selectsFieldAtAnyDepth(
+            env(ImmutableList.of(skipped), Collections.emptyMap()), "topSqlQueries"));
+
+    // The response key is not the field: a different field aliased to the name does not match.
+    final Field aliasOnly = Field.newField("totalSqlQueries").alias("topSqlQueries").build();
+    assertFalse(
+        SelectionSetUtils.selectsFieldAtAnyDepth(
+            env(ImmutableList.of(aliasOnly), Collections.emptyMap()), "topSqlQueries"));
+  }
+
+  // Fails fast instead of hanging the suite if fragments stop being expanded once.
+  @Test(timeOut = 10_000)
+  public void testSelectsFieldAtAnyDepthExpandsRepeatedFragmentsOnce() {
+    // Same 2^depth document as testRepeatedFragmentSpreadsAreExpandedOnce, with the target absent
+    // so the walk has to visit everything: it must still return immediately.
+    final int depth = 30;
+    final Map<String, FragmentDefinition> fragments = new HashMap<>();
+    for (int i = 0; i < depth; i++) {
+      fragments.put(
+          "F" + i,
+          fragment(
+              "F" + i,
+              ImmutableList.of(
+                  Field.newField("child")
+                      .selectionSet(
+                          selectionSet(
+                              ImmutableList.of(
+                                  new FragmentSpread("F" + (i + 1)),
+                                  new FragmentSpread("F" + (i + 1)))))
+                      .build())));
+    }
+    fragments.put("F" + depth, fragment("F" + depth, ImmutableList.of(field("total"))));
+    final DataFetchingEnvironment env = env(ImmutableList.of(new FragmentSpread("F0")), fragments);
+
+    assertFalse(SelectionSetUtils.selectsFieldAtAnyDepth(env, "topSqlQueries"));
+    assertTrue(SelectionSetUtils.selectsFieldAtAnyDepth(env, "total"));
   }
 
   private static Field field(final String name) {
