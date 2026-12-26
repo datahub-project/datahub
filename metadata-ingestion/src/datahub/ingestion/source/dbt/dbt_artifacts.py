@@ -11,12 +11,12 @@ from datahub.ingestion.source.common.gcs_connection_config import GCSConnectionC
 from datahub.ingestion.source.common.object_store_files import (
     expand_local_glob,
     expand_object_store_glob,
-    has_glob_characters,
     is_http_uri,
     read_file_as_bytes,
 )
 from datahub.ingestion.source.dbt.dbt_common import DBTSourceReport
 from datahub.ingestion.source.gcs.gcs_utils import is_gcs_uri
+from datahub.utilities.glob_characters import has_glob_characters
 
 logger = logging.getLogger(__name__)
 

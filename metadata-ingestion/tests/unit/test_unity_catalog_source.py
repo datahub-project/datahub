@@ -3453,7 +3453,7 @@ class TestUnityCatalogVolumes:
         ):
             assert list(source.process_volumes(self._schema())) == []
 
-        assert [w.title for w in source.report.warnings] == ["Failed to ingest volumes"]
+        assert [f.title for f in source.report.failures] == ["Failed to ingest volumes"]
 
     def test_include_volumes_false_makes_no_api_call(self) -> None:
         source = self._build_source()

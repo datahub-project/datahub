@@ -121,6 +121,9 @@ class HiveTableType(Enum):
     UNKNOWN = "UNKNOWN"
 
 
+VOLUMES_ROOT = "/Volumes/"
+
+
 @dataclass
 class CommonProperty:
     id: str
@@ -178,6 +181,12 @@ class Volume(CommonProperty):
     browse_only: Optional[bool]
     access_point: Optional[str]
     encryption_algorithm: Optional[str]
+
+    @property
+    def fs_root(self) -> str:
+        return (
+            f"{VOLUMES_ROOT}{self.schema.catalog.name}/{self.schema.name}/{self.name}"
+        )
 
 
 @dataclass
@@ -306,6 +315,13 @@ class ExternalTableReference:
 class NotebookReference:
     id: int
     last_updated: Optional[datetime] = None
+
+
+@dataclass(frozen=True)
+class VolumeFile:
+    path: str
+    size: Optional[int]
+    last_modified: Optional[datetime]
 
 
 @dataclass

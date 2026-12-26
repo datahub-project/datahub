@@ -163,6 +163,10 @@ class UnityVolumeKey(UnitySchemaKey):
     volume: str
 
 
+class UnityVolumeFolderKey(UnityVolumeKey):
+    folder_path: str
+
+
 class BigQueryDatasetKey(ProjectIdKey):
     dataset_id: str
 

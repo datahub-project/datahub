@@ -30,6 +30,9 @@ class UnityCatalogReport(SQLSourceReport, SemanticModelEmissionReport):
         type="ml_model_version"
     )
     metric_views: EntityFilterReport = EntityFilterReport.field(type="metric_view")
+    volume_datasets: EntityFilterReport = EntityFilterReport.field(
+        type="volume dataset"
+    )
 
     hive_metastore_catalog_found: Optional[bool] = None
 
@@ -39,6 +42,12 @@ class UnityCatalogReport(SQLSourceReport, SemanticModelEmissionReport):
     num_column_lineage_upstream_without_columns: int = 0
     num_external_upstreams_lacking_permissions: int = 0
     num_external_upstreams_unsupported: int = 0
+    num_external_upstreams_volume_resolved: int = 0
+    # /Volumes/... reads no volume_path_specs dataset matches; skipped.
+    num_external_upstreams_volume_unmatched: int = 0
+    # Volume lineage paths the Files API could not classify as file or folder,
+    # so their name decided.
+    num_external_upstreams_volume_kind_guessed: int = 0
     num_external_upstreams_partition_stripped: int = 0
 
     num_queries: int = 0
@@ -106,6 +115,14 @@ class UnityCatalogReport(SQLSourceReport, SemanticModelEmissionReport):
     num_catalogs_missing_name: int = 0
     num_schemas_missing_name: int = 0
     num_tables_missing_name: int = 0
+    num_volume_files_list_failed: int = 0
+    num_volume_entries_outside_volume: int = 0
+    num_volume_folders_emitted: int = 0
+    num_volume_datasets_urn_too_long: int = 0
+    num_volume_dataset_schemas_inferred: int = 0
+    num_volume_dataset_schema_failed: int = 0
+    # Unsupported format, sample over volume_schema_max_bytes, or no fields found.
+    num_volume_dataset_schema_skipped: int = 0
     num_federation_connections_list_failed: int = 0
     num_foreign_catalogs: int = 0
     num_federation_links_emitted: int = 0
