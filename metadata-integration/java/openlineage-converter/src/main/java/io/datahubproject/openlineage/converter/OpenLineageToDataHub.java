@@ -77,6 +77,8 @@ import io.datahubproject.openlineage.dataset.DatahubJob;
 import io.datahubproject.openlineage.dataset.HdfsPathDataset;
 import io.datahubproject.openlineage.dataset.HdfsPlatform;
 import io.datahubproject.openlineage.dataset.PathSpec;
+import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
+import io.datahubproject.openlineage.registry.PlatformInstanceResolution;
 import io.datahubproject.openlineage.utils.DatahubUtils;
 import io.openlineage.client.OpenLineage;
 import io.openlineage.client.OpenLineageClientUtils;
@@ -162,9 +164,17 @@ public class OpenLineageToDataHub {
   public static final String TABLE_PREFIX = "table/";
   // Matches an OpenLineage Glue namespace (with or without the "arn:" prefix), capturing region
   // (group 1) and account (group 2) from arn:aws:glue:{region}:{account}. Both are needed to
-  // identify the catalog — account alone isn't unique across regions.
+  // identify the catalog — account alone isn't unique across regions. Any AWS partition (aws,
+  // aws-cn, aws-us-gov) matches: the region already tells them apart. Case-insensitive, like the
+  // claim key it is looked up under. Anchored at the start, so an ARN inside another namespace
+  // (a query parameter, say) is not read as one.
   private static final Pattern GLUE_ARN_PATTERN =
-      Pattern.compile("(?:arn:)?aws:glue:([^:]+):([^:]+)");
+      Pattern.compile("^(?:arn:)?aws(?:-[a-z]+)*:glue:([^:]+):([^:]+)", Pattern.CASE_INSENSITIVE);
+  // An Athena ARN namespace, arn:aws:athena:{region}:{account}:..., which names the account its
+  // tables live in.
+  private static final Pattern ATHENA_ARN_PATTERN =
+      Pattern.compile(
+          "^(?:arn:)?aws(?:-[a-z]+)*:athena:([^:]+):([0-9]+)", Pattern.CASE_INSENSITIVE);
   // A namespace with no authority: a bare platform name such as "hive".
   private static final Pattern BARE_NAMESPACE = Pattern.compile("[A-Za-z][A-Za-z0-9+.-]*");
   public static final String WAREHOUSE_PATH_PATTERN = "/warehouse/";
@@ -197,8 +207,8 @@ public class OpenLineageToDataHub {
         if ("TABLE".equals(symlink.getType())) {
           // Before OpenLineage 0.17.1 the namespace started with "aws:glue:" and after that it was
           // changed to :arn:aws:glue:"
-          if (symlink.getNamespace().startsWith("aws:glue:")
-              || symlink.getNamespace().startsWith("arn:aws:glue:")) {
+          boolean glueSymlink = isGlueSymlink(symlink.getNamespace(), mappingConfig);
+          if (glueSymlink) {
             namespace = "glue";
           } else {
             namespace = mappingConfig.getHivePlatformAlias();
@@ -210,8 +220,12 @@ public class OpenLineageToDataHub {
           }
           // Derive the connection-instance map key from the symlink's own namespace before it is
           // flattened above (e.g. the Glue ARN, which "glue" alone can't recover). toConnectionKey
-          // dispatches on the namespace protocol — it is not Glue-specific.
-          connectionKey = toConnectionKey(symlink.getNamespace());
+          // dispatches on the namespace protocol — it is not Glue-specific. A Glue ARN that is not
+          // read as Glue gets no key: its table keeps the URN it had before, which no configured
+          // connection applied to.
+          boolean unreadGlueArn =
+              !glueSymlink && GLUE_ARN_PATTERN.matcher(symlink.getNamespace()).lookingAt();
+          connectionKey = unreadGlueArn ? null : toConnectionKey(symlink.getNamespace());
         }
       }
       Optional<DatasetUrn> symlinkedUrn =
@@ -331,6 +345,7 @@ public class OpenLineageToDataHub {
       // otherwise the URN silently falls back to the global platform_instance/env and dangles.
       // A matched key equals a configured one, so it is logged whole. An unmatched key may hold
       // credentials, so the configured keys with its scheme are logged next to it instead.
+      // The namespace can carry user:password@, so the dataset is named instead.
       log.debug(
           "Connection-instance lookup: namespace={} -> key={} -> matched={}{}",
           redactedNamespace(namespace),
@@ -343,7 +358,37 @@ public class OpenLineageToDataHub {
                       mappingConfig.getConnectionInstanceMap().keySet(), connectionKey));
     }
     String platformInstance = getPlatformInstance(mappingConfig, platform, connectionDetail);
-    String env = getEnv(mappingConfig, platform, connectionDetail);
+    PlatformInstanceResolution.ResolvedEnv resolvedEnv =
+        getEnv(mappingConfig, platform, connectionDetail);
+    String env = resolvedEnv.value();
+    PlatformInstanceRegistry registry = mappingConfig.getPlatformInstanceRegistry();
+    if (registry != null && connectionKey != null) {
+      // An ARN namespace has no scheme, so its dataset platform is the ARN itself. Its claim is
+      // under the service's platform, which the URN takes only when that claim resolves: without
+      // one the URN stays what it was before the registry.
+      String arnPlatform = arnPlatform(namespace);
+      String lookupPlatform = arnPlatform != null ? arnPlatform : platform;
+      PlatformInstanceResolution.Result resolved =
+          PlatformInstanceResolution.resolve(
+              registry,
+              connectionKey,
+              lookupPlatform,
+              platformInstance,
+              resolvedEnv,
+              lookupPlatform + " dataset " + datasetName);
+      platformInstance = resolved.platformInstance();
+      env = resolved.env();
+      if (arnPlatform != null
+          && (resolved.outcome() == PlatformInstanceResolution.Outcome.REGISTRY
+              || resolved.outcome() == PlatformInstanceResolution.Outcome.REGISTRY_DISPUTED)) {
+        platform = arnPlatform;
+        // Named as the service's own source names it, as the symlink path does: OpenLineage
+        // names a Glue table table/{database}/{table}, the Glue source {database}.{table}.
+        if ("glue".equals(arnPlatform) && datasetName.startsWith(TABLE_PREFIX)) {
+          datasetName = datasetName.substring(TABLE_PREFIX.length()).replace("/", ".");
+        }
+      }
+    }
     DatasetUrn urn = DatahubUtils.createDatasetUrn(platform, platformInstance, datasetName, env);
     return Optional.of(urn);
   }
@@ -379,13 +424,49 @@ public class OpenLineageToDataHub {
   }
 
   /**
+   * Whether a TABLE symlink names a Glue table. Every AWS partition's ARN does, but before the
+   * registry only the commercial partition's was read that way, and a Glue table in another
+   * partition was named under the Hive alias. Such a table keeps that URN until a claim the sender
+   * may read resolves its catalog: only then does it meet what the Glue source ingested.
+   */
+  private static boolean isGlueSymlink(
+      String symlinkNamespace, DatahubOpenlineageConfig mappingConfig) {
+    if (symlinkNamespace.startsWith("aws:glue:") || symlinkNamespace.startsWith("arn:aws:glue:")) {
+      return true;
+    }
+    PlatformInstanceRegistry registry = mappingConfig.getPlatformInstanceRegistry();
+    if (registry == null || !GLUE_ARN_PATTERN.matcher(symlinkNamespace).lookingAt()) {
+      return false;
+    }
+    try {
+      return registry.lookup(symlinkNamespace, "glue").isPresent();
+    } catch (RuntimeException | LinkageError e) {
+      // The registry only ever adds to a URN; an unreadable one leaves it as it was.
+      return false;
+    }
+  }
+
+  /** The DataHub platform an ARN namespace names, or null when it is not a Glue or Athena ARN. */
+  @Nullable
+  private static String arnPlatform(String namespace) {
+    if (GLUE_ARN_PATTERN.matcher(namespace).lookingAt()) {
+      return "glue";
+    }
+    if (ATHENA_ARN_PATTERN.matcher(namespace).lookingAt()) {
+      return "athena";
+    }
+    return null;
+  }
+
+  /**
    * Converts an OpenLineage dataset namespace to the connection-instance map key, dispatching on
    * the namespace's protocol. Not platform-specific:
    *
    * <ul>
    *   <li>Glue arrives as an ARN ({@code arn:aws:glue:{region}:{account}}, or the pre-0.17.1 {@code
    *       aws:glue:...} form) rather than a {@code scheme://authority} URI — normalized to the
-   *       canonical ARN authority (account + region).
+   *       canonical ARN authority (account + region). An Athena ARN ({@code
+   *       arn:aws:athena:{region}:{account}:...}) is normalized the same way.
    *   <li>URI namespaces ({@code snowflake://...}, {@code postgres://host:port}, {@code
    *       kafka://...}, …) carry the connection authority directly and are used verbatim.
    *   <li>A bare platform name (e.g. {@code hive}, or the symlink-flattened {@code glue}) has no
@@ -400,8 +481,14 @@ public class OpenLineageToDataHub {
       return null;
     }
     Matcher glueArn = GLUE_ARN_PATTERN.matcher(olNamespace);
-    if (glueArn.find()) {
+    if (glueArn.lookingAt()) {
+      // The region keeps its case: a configured `connections` key matches the job's own spelling,
+      // and the registry folds case itself when it builds the claim key.
       return "arn:aws:glue:" + glueArn.group(1) + ":" + glueArn.group(2);
+    }
+    Matcher athenaArn = ATHENA_ARN_PATTERN.matcher(olNamespace);
+    if (athenaArn.lookingAt()) {
+      return "arn:aws:athena:" + athenaArn.group(1) + ":" + athenaArn.group(2);
     }
     if (olNamespace.contains(SCHEME_SEPARATOR)) {
       return olNamespace;
@@ -409,12 +496,12 @@ public class OpenLineageToDataHub {
     return null;
   }
 
-  /** A FabricType value or a registered custom environment. */
-  private static String getEnv(
+  // The env, and whether config set it: a registry claim may only replace a defaulted env.
+  private static PlatformInstanceResolution.ResolvedEnv getEnv(
       DatahubOpenlineageConfig mappingConfig, String platform, ConnectionInstanceDetail detail) {
     if (detail != null && detail.getEnvName().isPresent()) {
       // env is validated at config-load time, so it is used directly here.
-      return detail.getEnvName().get();
+      return new PlatformInstanceResolution.ResolvedEnv(detail.getEnvName().get(), true);
     }
     if (mappingConfig.getPathSpecs() != null
         && mappingConfig.getPathSpecs().containsKey(platform)) {
@@ -424,11 +511,12 @@ public class OpenLineageToDataHub {
         if (pathSpecEnv.isPresent()) {
           // Built-in values only, as before: an unknown value is ignored rather than used as a
           // custom env, so a misconfigured path spec keeps falling back to the job env.
-          return pathSpecEnv.get().name();
+          return new PlatformInstanceResolution.ResolvedEnv(pathSpecEnv.get().name(), true);
         }
       }
     }
-    return mappingConfig.getEnv();
+    return new PlatformInstanceResolution.ResolvedEnv(
+        mappingConfig.getEnv(), mappingConfig.isEnvExplicit());
   }
 
   private static String getPlatformInstance(

@@ -348,3 +348,30 @@ def test_resolution_ladder_matches_the_shared_vectors() -> None:
             expect["env"],
             expect["outcome"],
         ), case["name"]
+
+
+def test_the_golden_snapshot_parses_as_the_java_client_parses_it() -> None:
+    # The same block pins SnapshotPlatformInstanceRegistry in the OpenLineage converter.
+    vectors = json.loads(
+        (Path(__file__).parent / "namespace_test_vectors.json").read_text()
+    )["snapshotParsing"]
+    snapshot = vectors["snapshot"]
+    for raw in snapshot["entries"] + snapshot["conflicted"]:
+        if "namespace" in raw:
+            raw_key = make_connection_key(raw.pop("namespace"))
+            assert raw_key is not None
+            raw["key"] = raw_key.id
+    resolver = PlatformInstanceResolver.from_snapshot(snapshot)
+
+    for case in vectors["expect"]:
+        key = make_connection_key(case["namespace"])
+        assert key is not None, case
+        found = resolver.lookup(key)
+        assert found.resolved == case["resolves"], case
+        if case["resolves"]:
+            assert (found.instance, found.env) == (case["instance"], case["env"]), case
+            assert (found.disputed is not None) == case["disputed"], case
+        else:
+            before = resolver.report.conflicted
+            resolver.resolve(key.platform, case["namespace"], label="golden")
+            assert (resolver.report.conflicted > before) == case["conflicted"], case

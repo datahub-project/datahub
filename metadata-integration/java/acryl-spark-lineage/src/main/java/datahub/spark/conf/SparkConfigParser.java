@@ -10,6 +10,7 @@ import com.typesafe.config.ConfigFactory;
 import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
 import io.datahubproject.openlineage.dataset.ConnectionInstanceDetail;
 import io.datahubproject.openlineage.dataset.PathSpec;
+import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
 import java.net.URISyntaxException;
 import java.util.Arrays;
 import java.util.Enumeration;
@@ -68,6 +69,10 @@ public class SparkConfigParser {
   public static final String DATASET_MATERIALIZE_KEY = "metadata.dataset.materialize";
   public static final String DATASET_PLATFORM_INSTANCE_KEY = "metadata.dataset.platformInstance";
   public static final String DATASET_CONNECTIONS_KEY = "metadata.dataset.connections";
+  public static final String DATASET_RESOLVE_FROM_REGISTRY_KEY =
+      "metadata.dataset.resolvePlatformInstancesFromRegistry";
+  public static final String DATASET_REGISTRY_REFRESH_MINUTES_KEY =
+      "metadata.dataset.platformInstanceRegistryRefreshMinutes";
   public static final String DATASET_INCLUDE_SCHEMA_METADATA_DEPRECATED_ALIAS =
       "metadata.dataset.experimental_include_schema_metadata";
   public static final String DATASET_INCLUDE_SCHEMA_METADATA =
@@ -165,9 +170,16 @@ public class SparkConfigParser {
   }
 
   public static DatahubOpenlineageConfig sparkConfigToDatahubOpenlineageConf(
-      Config sparkConfig, SparkAppContext sparkAppContext) {
+      Config sparkConfig,
+      SparkAppContext sparkAppContext,
+      PlatformInstanceRegistry platformInstanceRegistry) {
     DatahubOpenlineageConfig.DatahubOpenlineageConfigBuilder builder =
         DatahubOpenlineageConfig.builder();
+    builder.platformInstanceRegistry(platformInstanceRegistry);
+    // An env that falls back to PROD is a default, not the user's choice.
+    builder.envExplicit(
+        sparkConfig.hasPath(DATASET_ENV_KEY)
+            && FabricTypeNames.canonical(sparkConfig.getString(DATASET_ENV_KEY)).isPresent());
     builder.isSpark(true);
     builder.filePartitionRegexpPattern(
         SparkConfigParser.getFilePartitionRegexpPattern(sparkConfig));
@@ -487,6 +499,20 @@ public class SparkConfigParser {
 
     return datahubConfig.hasPath(STAGE_METADATA_COALESCING)
         && datahubConfig.getBoolean(STAGE_METADATA_COALESCING);
+  }
+
+  /** How often a long-running application refreshes the registry snapshot; at least a minute. */
+  public static long getRegistryRefreshMillis(Config datahubConfig) {
+    long minutes =
+        datahubConfig.hasPath(DATASET_REGISTRY_REFRESH_MINUTES_KEY)
+            ? datahubConfig.getLong(DATASET_REGISTRY_REFRESH_MINUTES_KEY)
+            : 15;
+    return Math.max(1, minutes) * 60_000L;
+  }
+
+  public static boolean isResolvePlatformInstancesFromRegistry(Config datahubConfig) {
+    return !datahubConfig.hasPath(DATASET_RESOLVE_FROM_REGISTRY_KEY)
+        || datahubConfig.getBoolean(DATASET_RESOLVE_FROM_REGISTRY_KEY);
   }
 
   public static boolean isLowerCaseDatasetUrns(Config datahubConfig) {
