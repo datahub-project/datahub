@@ -33,6 +33,7 @@
     "list.created": "Creato {{time}}",
     "list.createdBy": "Creato {{time}} da <actor></actor>",
     "list.empty": "Ancora nessun Incidente",
+    "list.emptyDescription": "Creare un incidente per segnalare e monitorare un problema dei dati su questo asset.",
     "list.noAdditionalDetails": "Nessun dettaglio aggiuntivo",
     "list.reopen": "Riapri Incidente",
     "list.resolved": "Risolto {{time}}",
