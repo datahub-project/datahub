@@ -38,9 +38,13 @@ public class MixpanelEventSenderTest {
   public void testSubmitDeliversOnBackgroundThread() throws Exception {
     MixpanelAPI api = mock(MixpanelAPI.class);
     AtomicReference<Thread> deliveryThread = new AtomicReference<>();
+    // Mockito records the invocation before it runs the answer, so verify() can return before
+    // deliveryThread is set. Wait on the latch the answer releases instead.
+    CountDownLatch delivered = new CountDownLatch(1);
     doAnswer(
             invocation -> {
               deliveryThread.set(Thread.currentThread());
+              delivered.countDown();
               return null;
             })
         .when(api)
@@ -49,7 +53,8 @@ public class MixpanelEventSenderTest {
     MixpanelEventSender sender = new MixpanelEventSender("test", api, metricUtils);
     try {
       assertTrue(sender.submit(event("one")));
-      verify(api, timeout(WAIT_MILLIS)).deliver(any(ClientDelivery.class));
+      assertTrue(delivered.await(WAIT_MILLIS, TimeUnit.MILLISECONDS));
+      verify(api).deliver(any(ClientDelivery.class));
       assertNotNull(deliveryThread.get());
       assertNotEquals(deliveryThread.get(), Thread.currentThread());
       verify(metricUtils, timeout(WAIT_MILLIS))
