@@ -56,6 +56,13 @@ public class EntityWithPropertyIterator implements Iterator<ScrollResult> {
   }
 
   private Filter getFilter() {
+    return propertyExistsFilter(propertyUrn, definition);
+  }
+
+  /** Matches documents that hold a value for the property. */
+  @Nonnull
+  public static Filter propertyExistsFilter(
+      @Nonnull Urn propertyUrn, @Nullable StructuredPropertyDefinition definition) {
     Filter propertyFilter = new Filter();
     final ConjunctiveCriterionArray disjunction = new ConjunctiveCriterionArray();
     final ConjunctiveCriterion conjunction = new ConjunctiveCriterion();

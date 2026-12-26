@@ -173,6 +173,16 @@ extend type Api implements SupportsVersions {
     @aspectMapping(aspects: ["versionProperties"])
 }
 
+extend type Assertion implements SupportsVersions {
+  versionProperties: VersionProperties
+    @aspectMapping(aspects: ["versionProperties"])
+}
+
+extend type DataProduct implements SupportsVersions {
+  versionProperties: VersionProperties
+    @aspectMapping(aspects: ["versionProperties"])
+}
+
 """
 A caller-supplied snapshot label and the sortId that orders it
 """

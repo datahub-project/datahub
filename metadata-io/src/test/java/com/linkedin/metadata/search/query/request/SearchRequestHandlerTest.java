@@ -24,6 +24,7 @@ import static org.testng.Assert.*;
 import static org.testng.Assert.assertFalse;
 
 import com.datahub.context.OperationFingerprint;
+import com.datahub.plugins.auth.authorization.Authorizer;
 import com.datahub.util.exception.ESQueryException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -80,6 +81,7 @@ import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateR
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.RequestContext;
 import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.datahubproject.test.search.config.SearchCommonTestConfiguration;
@@ -2123,9 +2125,13 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
     Filter filter = new Filter();
     filter.setOr(conjunctiveCriterionArray);
 
+    // As a caller: the server's own searches may filter on a removed property.
+    OperationContext callerContext =
+        mockRetrieverContext.asSession(
+            RequestContext.TEST, Authorizer.EMPTY, TestOperationContexts.TEST_USER_AUTH);
     BoolQueryBuilder test =
         SearchRequestHandler.getFilterQuery(
-            mockRetrieverContext.withSearchFlags(flags -> flags.setFulltext(false)),
+            callerContext.withSearchFlags(flags -> flags.setFulltext(false)),
             Collections.emptyList(),
             filter,
             new HashMap<>(),
