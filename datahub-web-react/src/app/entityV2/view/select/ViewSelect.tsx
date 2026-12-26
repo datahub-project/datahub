@@ -1,4 +1,4 @@
-import { Popover } from '@components';
+import { Popover, zIndices } from '@components';
 import React from 'react';
 import { createPortal } from 'react-dom';
 import styled, { useTheme } from 'styled-components';
@@ -55,6 +55,11 @@ const ViewSelectContainer = styled.div`
     }
 `;
 
+// Above in-page sticky layers (e.g. table headers) so the backdrop covers the whole page, and below antd's
+// popups (zIndices.dropdown and up) so menus and confirmations opened from the panel stay on top of it.
+const BACKDROP_Z_INDEX = zIndices.dropdown - 2;
+const PANEL_Z_INDEX = zIndices.dropdown - 1;
+
 const overlayInnerStyle = {
     background: 'transparent',
     display: 'flex',
@@ -80,7 +85,7 @@ const getOverlayStyle = (isShowNavBarRedesign?: boolean, themeObj?: any) => {
     if (isShowNavBarRedesign)
         return {
             left: '0px',
-            zIndex: 13,
+            zIndex: PANEL_Z_INDEX,
             paddingTop: '5px',
             'transform-origin': '0',
             width: '100%',
@@ -91,7 +96,7 @@ const getOverlayStyle = (isShowNavBarRedesign?: boolean, themeObj?: any) => {
         backgroundColor: themeObj?.colors?.bg,
         backdropFilter: 'blur(5px)',
         opacity: 0.97,
-        zIndex: 13,
+        zIndex: PANEL_Z_INDEX,
         'transform-origin': '0',
     };
 };
@@ -102,7 +107,7 @@ const Blur = styled.div<{ $isOpen?: boolean }>`
     left: 0;
     width: 100%;
     height: calc(100vh - 69px);
-    z-index: 12;
+    z-index: ${BACKDROP_Z_INDEX};
     backdrop-filter: blur(2px);
     ${(props) => !props.$isOpen && 'display: none;'}
 `;
