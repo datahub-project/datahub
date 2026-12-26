@@ -433,6 +433,9 @@ public class DatahubSparkListener extends SparkListener {
   static final String DATAHUB_FILE_PARTITION_REGEXP_KEY =
       "spark.datahub." + SparkConfigParser.FILE_PARTITION_REGEXP_PATTERN;
 
+  static final String DATAHUB_REMOVE_PARTITION_PATTERN_KEY =
+      "spark.datahub." + SparkConfigParser.REMOVE_PARTITION_PATTERN;
+
   /** Fully-qualified class names of OpenLineage's built-in dataset-name trimmers. */
   static final String OL_DEFAULT_DISABLED_TRIMMERS =
       "io.openlineage.client.dataset.partition.trimmer.DateTrimmer;"
@@ -496,7 +499,8 @@ public class DatahubSparkListener extends SparkListener {
   }
 
   private static boolean isDatahubPathTrimmingConfigured(SparkConf sparkConf) {
-    if (sparkConf.contains(DATAHUB_FILE_PARTITION_REGEXP_KEY)) {
+    if (sparkConf.contains(DATAHUB_FILE_PARTITION_REGEXP_KEY)
+        || sparkConf.contains(DATAHUB_REMOVE_PARTITION_PATTERN_KEY)) {
       return true;
     }
     return Arrays.stream(sparkConf.getAll())

@@ -161,6 +161,20 @@ resolved in the owning workspace. Entity URNs do not change.
 **Action:** Rerun Power BI ingestion to correct workspace placement. If a `profile_pattern` named
 the consuming workspace for a shared model, change it to the owning workspace.
 
+### Spark lineage: `remove_partition_pattern` is now applied ([#11942](https://github.com/datahub-project/datahub/issues/11942))
+
+**(Spark lineage / acryl-spark-lineage)**
+
+**Before:** `spark.datahub.metadata.remove_partition_pattern` was documented but ignored, so file
+dataset URNs kept their partition directories.
+
+**Now:** It is an alias for `spark.datahub.file_partition_regexp`: the pattern is stripped from the
+end of file dataset paths, and OpenLineage's own dataset-name trimmers are turned off, as with
+`file_partition_regexp`. If both are set, `file_partition_regexp` wins.
+
+**Action:** If you set `remove_partition_pattern`, the URNs of matching file datasets change to
+the path without the partition. Remove the setting to keep the old URNs.
+
 ### Azure Data Factory and Power BI: Databricks metastore setting removed ([#22290](https://github.com/datahub-project/datahub/pull/22290))
 
 **(Ingestion / Azure Data Factory, Power BI)**

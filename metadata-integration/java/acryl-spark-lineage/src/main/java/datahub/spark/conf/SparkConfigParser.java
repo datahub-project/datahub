@@ -396,10 +396,14 @@ public class SparkConfigParser {
         : null;
   }
 
+  /**
+   * Returns the regexp stripped from the end of file dataset paths. {@code file_partition_regexp}
+   * wins; otherwise the documented {@code metadata.remove_partition_pattern} is used as an alias.
+   */
   public static String getFilePartitionRegexpPattern(Config config) {
     return config.hasPath(FILE_PARTITION_REGEXP_PATTERN)
         ? config.getString(FILE_PARTITION_REGEXP_PATTERN)
-        : null;
+        : getRemovePartitionPattern(config);
   }
 
   public static int getStreamingHeartbeatSec(Config datahubConfig) {
