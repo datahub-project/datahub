@@ -312,7 +312,7 @@ public final class PlatformInstanceRegistryLoader {
         // In a finally so that an Error the fetch did not catch still schedules a retry instead of
         // one on every lookup. The deadline is written before the registry is published, so
         // whoever sees the result of this refresh also sees when the next one is due.
-        expiresAt = clock.getAsLong() + (fetched.ok() ? refreshAfterMillis : RETRY_AFTER_MILLIS);
+        expiresAt = clock.getAsLong() + validForMillis(fetched);
         if (fetched.registry() != null) {
           registry = fetched.registry();
         } else if (registry == null) {
@@ -325,7 +325,20 @@ public final class PlatformInstanceRegistryLoader {
      * What one fetch produced: the registry to publish, or null to keep the current one, and
      * whether it succeeded (false means retry soon).
      */
-    private record Fetched(PlatformInstanceRegistry registry, boolean ok) {}
+    private record Fetched(PlatformInstanceRegistry registry, boolean ok, boolean interrupted) {
+      Fetched(PlatformInstanceRegistry registry, boolean ok) {
+        this(registry, ok, false);
+      }
+    }
+
+    private long validForMillis(Fetched fetched) {
+      if (fetched.interrupted()) {
+        // The application was cancelled, which says nothing about the server: the next one to
+        // start fetches at once instead of going without the registry until a retry is due.
+        return 0;
+      }
+      return fetched.ok() ? refreshAfterMillis : RETRY_AFTER_MILLIS;
+    }
 
     /**
      * Fetches the snapshot. A timeout, server error or 404 keeps the last good snapshot, because a
@@ -343,8 +356,13 @@ public final class PlatformInstanceRegistryLoader {
             emitter.conditionalGet(SNAPSHOT_PATH, etag, FETCH_TIMEOUT_MILLIS, MAX_SNAPSHOT_BYTES);
       } catch (InterruptedException e) {
         Thread.currentThread().interrupt();
-        return new Fetched(null, false);
+        return new Fetched(null, false, true);
       } catch (ExecutionException | TimeoutException | RuntimeException | Error e) {
+        // An interrupt while the request is being sent reaches here wrapped by the HTTP client,
+        // in a type it shares with socket timeouts; only the thread's flag tells them apart.
+        if (Thread.currentThread().isInterrupted()) {
+          return new Fetched(null, false, true);
+        }
         log.warn(
             "Could not load the platform instance registry; continuing without it: {}", redact(e));
         return new Fetched(null, false);
