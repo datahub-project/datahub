@@ -3506,6 +3506,102 @@ def test_pattern_dataset_schema_tags_transformation_patch(
     assert builder.make_tag_urn("Name") in global_tags_urn
 
 
+@pytest.mark.parametrize(
+    "semantics, source_tags, server_tags, expected_tags",
+    [
+        pytest.param(
+            TransformerSemantics.PATCH,
+            [],
+            [("pii", "server"), ("email", None)],
+            [("pii", "server"), ("email", None)],
+            id="patch_server_has_all_tags",
+        ),
+        pytest.param(
+            TransformerSemantics.PATCH,
+            [],
+            [("pii", "server")],
+            [("email", None), ("pii", "server")],
+            id="patch_server_has_some_tags",
+        ),
+        # Past runs put their copies before the entry that was there first.
+        pytest.param(
+            TransformerSemantics.PATCH,
+            [],
+            [("pii", None), ("pii", "server"), ("email", None)],
+            [("pii", "server"), ("email", None)],
+            id="patch_server_has_duplicate",
+        ),
+        pytest.param(
+            TransformerSemantics.OVERWRITE,
+            [("pii", "source"), ("other", "source")],
+            [],
+            [("pii", None), ("email", None), ("other", "source")],
+            id="overwrite_source_has_tag",
+        ),
+    ],
+)
+def test_pattern_dataset_schema_tags_no_duplicates(
+    mock_datahub_graph_instance: DataHubGraph,
+    semantics: TransformerSemantics,
+    source_tags: List[Tuple[str, Optional[str]]],
+    server_tags: List[Tuple[str, Optional[str]]],
+    expected_tags: List[Tuple[str, Optional[str]]],
+) -> None:
+    def make_schema(
+        tags: List[Tuple[str, Optional[str]]],
+    ) -> models.SchemaMetadataClass:
+        return models.SchemaMetadataClass(
+            schemaName="customer",
+            platform=builder.make_data_platform_urn("hive"),
+            version=0,
+            hash="",
+            platformSchema=models.OtherSchemaClass(rawSchema=""),
+            fields=[
+                models.SchemaFieldClass(
+                    fieldPath="email",
+                    type=models.SchemaFieldDataTypeClass(type=models.StringTypeClass()),
+                    nativeDataType="VARCHAR(100)",
+                    globalTags=models.GlobalTagsClass(
+                        tags=[
+                            TagAssociationClass(
+                                tag=builder.make_tag_urn(tag), context=context
+                            )
+                            for tag, context in tags
+                        ]
+                    ),
+                )
+            ],
+        )
+
+    pipeline_context = PipelineContext(run_id="test_pattern_dataset_schema_tags")
+    pipeline_context.graph = mock_datahub_graph_instance
+    pipeline_context.graph.get_schema_metadata = (  # type: ignore
+        lambda entity_urn: make_schema(server_tags)
+    )
+
+    output = run_dataset_transformer_pipeline(
+        transformer_type=PatternAddDatasetSchemaTags,
+        pipeline_context=pipeline_context,
+        config={
+            "semantics": semantics,
+            "tag_pattern": {
+                "rules": {
+                    "email": [
+                        builder.make_tag_urn("pii"),
+                        builder.make_tag_urn("email"),
+                    ]
+                }
+            },
+        },
+        aspect=make_schema(source_tags),
+    )
+
+    assert output[0].record.aspect.fields[0].globalTags.tags == [
+        TagAssociationClass(tag=builder.make_tag_urn(tag), context=context)
+        for tag, context in expected_tags
+    ]
+
+
 def test_dataproduct_mapping_based_on_tags_with_valid_tags(
     mock_datahub_graph_instance,
 ):
