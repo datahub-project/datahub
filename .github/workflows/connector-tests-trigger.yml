@@ -17,6 +17,7 @@ jobs:
     permissions:
       actions: read
       contents: read
+      pull-requests: read
     steps:
       - name: Generate GitHub App token
         id: app-token
