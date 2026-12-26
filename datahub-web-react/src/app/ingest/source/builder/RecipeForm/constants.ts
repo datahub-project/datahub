@@ -319,6 +319,16 @@ import {
     SAC_TOKEN_URL,
 } from '@app/ingest/source/builder/RecipeForm/sac';
 import {
+    SHAREPOINT_CLIENT_ID,
+    SHAREPOINT_CLIENT_SECRET,
+    SHAREPOINT_HOSTNAME,
+    SHAREPOINT_MODE,
+    SHAREPOINT_SITE_ALLOW,
+    SHAREPOINT_SITE_DENY,
+    SHAREPOINT_SITE_PATHS,
+    SHAREPOINT_TENANT_ID,
+} from '@app/ingest/source/builder/RecipeForm/sharepoint';
+import {
     SNOWFLAKE_ACCOUNT_ID,
     SNOWFLAKE_AUTHENTICATION_TYPE,
     SNOWFLAKE_PASSWORD,
@@ -413,6 +423,7 @@ import {
     OKTA,
     POWER_BI,
     SAC,
+    SHAREPOINT,
     SQLMESH,
     VERTICA,
 } from '@app/ingest/source/builder/constants';
@@ -976,6 +987,21 @@ export const RECIPE_FIELDS: RecipeFields = {
         advancedFields: [],
         filterSectionTooltip:
             'Control which Confluence content is ingested by filtering spaces and pages. Leave empty to ingest all accessible content.',
+    },
+    [SHAREPOINT]: {
+        fields: [
+            SHAREPOINT_TENANT_ID,
+            SHAREPOINT_CLIENT_ID,
+            SHAREPOINT_CLIENT_SECRET,
+            SHAREPOINT_HOSTNAME,
+            SHAREPOINT_SITE_PATHS,
+            SHAREPOINT_MODE,
+        ],
+        filterFields: [SHAREPOINT_SITE_ALLOW, SHAREPOINT_SITE_DENY],
+        advancedFields: [],
+        get filterSectionTooltip() {
+            return i18next.t('ingestion.sourceBuilder:sharepoint.filterSection.tooltip');
+        },
     },
     [CUBE]: {
         fields: [

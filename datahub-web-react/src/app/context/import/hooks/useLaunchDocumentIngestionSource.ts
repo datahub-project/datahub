@@ -16,6 +16,10 @@ import {
     NOTION_INGESTION_SOURCE_TYPE,
     buildNotionDocumentsIngestionState,
 } from '@app/context/import/buildNotionDocumentsIngestionState';
+import {
+    SHAREPOINT_INGESTION_SOURCE_TYPE,
+    buildSharePointDocumentsIngestionState,
+} from '@app/context/import/buildSharePointDocumentsIngestionState';
 import { ImportSourceType } from '@app/context/import/import.types';
 import { useLaunchIngestionSourceCreate } from '@app/ingestV2/source/multiStepBuilder/hooks/useLaunchIngestionSourceCreate';
 
@@ -51,6 +55,12 @@ export function useLaunchDocumentIngestionSource() {
                     launchIngestionSourceCreate({
                         sourceType: CONFLUENCE_INGESTION_SOURCE_TYPE,
                         initialBuilderState: buildConfluenceDocumentsIngestionState(),
+                    });
+                    break;
+                case ImportSourceType.SHAREPOINT:
+                    launchIngestionSourceCreate({
+                        sourceType: SHAREPOINT_INGESTION_SOURCE_TYPE,
+                        initialBuilderState: buildSharePointDocumentsIngestionState(),
                     });
                     break;
                 default:
