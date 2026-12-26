@@ -110,6 +110,11 @@ public class ElasticSearchServiceFactory {
     ElasticSearchConfiguration elasticSearchConfiguration =
         configurationProvider.getElasticSearch();
     searchV3ReadHold.applyTo(elasticSearchConfiguration);
+    // SearchConfiguration is bound by Spring Boot, not registered as a bean, so @PostConstruct
+    // would never run its validation.
+    if (elasticSearchConfiguration.getSearch() != null) {
+      elasticSearchConfiguration.getSearch().validate();
+    }
     log.info("Search configuration: {}", elasticSearchConfiguration.getSearch());
     return elasticSearchConfiguration;
   }

@@ -1,6 +1,5 @@
 package com.linkedin.metadata.config.search;
 
-import jakarta.annotation.PostConstruct;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -56,8 +55,11 @@ public class SearchConfiguration {
 
   private EntityTypeListConfig prioritizedDatahubEntityTypes;
 
-  /** Validate configuration parameters on bean creation */
-  @PostConstruct
+  /**
+   * Logs a warning for settings that won't take effect as configured. Called once at startup by
+   * ElasticSearchServiceFactory: this class is bound by Spring Boot rather than registered as a
+   * bean, so a @PostConstruct hook would never run.
+   */
   public void validate() {
     if (isDefaultMaxAggValuesAboveMaxTermBucketSize()) {
       log.warn(
