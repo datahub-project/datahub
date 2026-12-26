@@ -245,6 +245,42 @@ class TestSqlEndpointDependencyValidator:
         )
         assert config.profiling._allow_deny_patterns.allow == ["dbo.orders"]
 
+    def test_ownership_type_accepts_datahub_types_and_custom_urns(self) -> None:
+        technical = FabricOneLakeSourceConfig(
+            credential=AzureCredentialConfig(),
+            extract_owners={"ownership_type": "technical_owner"},
+        )
+        # Off by default: each item costs extra API calls, and the full
+        # ownership aspect replaces owners added in the UI.
+        assert technical.extract_owners.enabled is False
+        assert technical.extract_owners.ownership_type == "TECHNICAL_OWNER"
+        assert technical.extract_owners.cascade_ownership is True
+
+        custom = FabricOneLakeSourceConfig(
+            credential=AzureCredentialConfig(),
+            extract_owners={
+                "enabled": False,
+                "ownership_type": "urn:li:ownershipType:architect",
+                "cascade_ownership": False,
+            },
+        )
+        assert custom.extract_owners.enabled is False
+        assert custom.extract_owners.ownership_type == "urn:li:ownershipType:architect"
+        assert custom.extract_owners.cascade_ownership is False
+
+    @pytest.mark.parametrize(
+        "ownership_type",
+        ["not-a-type", "CUSTOM", "urn:li:ownershipType:", "urn:li:corpuser:x"],
+    )
+    def test_ownership_type_rejects_unknown_and_bare_custom(
+        self, ownership_type: str
+    ) -> None:
+        with pytest.raises(ValidationError):
+            FabricOneLakeSourceConfig(
+                credential=AzureCredentialConfig(),
+                extract_owners={"ownership_type": ownership_type},
+            )
+
     def test_usage_requires_enabled_sql_endpoint(self) -> None:
         with pytest.raises(ValidationError, match="usage.include_usage_statistics"):
             FabricOneLakeSourceConfig(

@@ -6,9 +6,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-import datahub.ingestion.source.fabric.onelake.client as client_module
 from datahub.configuration.common import AllowDenyPattern
 from datahub.ingestion.source.fabric.common.models import FabricWorkspace
+from datahub.ingestion.source.fabric.onelake import client as client_module
 from datahub.ingestion.source.fabric.onelake.client import OneLakeClient
 from datahub.ingestion.source.fabric.onelake.notebooks import (
     NOTEBOOK_CONTENT_MAX_CHARS,
@@ -20,6 +20,7 @@ from datahub.ingestion.source.fabric.onelake.notebooks import (
 from datahub.ingestion.source.fabric.onelake.report import FabricOneLakeSourceReport
 from datahub.ingestion.source.fabric.onelake.source import FabricOneLakeSource
 from datahub.metadata.schema_classes import DatasetPropertiesClass, SubTypesClass
+from datahub.sdk.dataset import Dataset
 from tests.unit.fabric_onelake.conftest import (
     OneLakeSourceFactory,
     checkpoint_handler,
@@ -185,6 +186,7 @@ def test_process_notebooks_emits_dataset_with_contents() -> None:
 
     assert len(datasets) == 1
     dataset = datasets[0]
+    assert isinstance(dataset, Dataset)
     assert dataset.display_name == "analysis"
     assert dataset.external_url == (
         "https://app.fabric.microsoft.com/groups/ws-1/synapsenotebooks/nb-1"
@@ -220,8 +222,10 @@ def test_definition_failure_emits_notebook_without_properties() -> None:
     # Properties stored by an earlier run (content included) must not be
     # overwritten by a properties aspect that lacks them.
     assert len(datasets) == 1
-    assert datasets[0]._get_aspect(DatasetPropertiesClass) is None
-    assert "ws-1.nb-1" in str(datasets[0].urn)
+    stub = datasets[0]
+    assert isinstance(stub, Dataset)
+    assert stub._get_aspect(DatasetPropertiesClass) is None
+    assert "ws-1.nb-1" in str(stub.urn)
     assert list(source.report.notebooks_definition_skipped) == ["/Shared/analysis"]
     assert [w.title for w in source.report.warnings] == [
         "Failed to Get Notebook Definition"
@@ -235,7 +239,9 @@ def test_long_notebook_content_is_truncated() -> None:
     )
     datasets = list(FabricOneLakeSource._process_notebooks(source, workspace))
 
-    content = datasets[0].custom_properties["content"]
+    dataset = datasets[0]
+    assert isinstance(dataset, Dataset)
+    content = dataset.custom_properties["content"]
     assert (
         content == "x" * NOTEBOOK_CONTENT_MAX_CHARS + NOTEBOOK_CONTENT_TRUNCATION_MARKER
     )
