@@ -5,6 +5,8 @@
     "queriesTab.addUnauthorizedMessage": "你无权为该实体添加查询。",
     "queriesTab.downstreamQueriesTitle": "下游查询",
     "queriesTab.downstreamQueriesTooltip": "驱动下游数据资产的查询",
+    "queriesTab.emptyDescription": "突出展示有助于他人理解和使用此数据集的查询。",
+    "queriesTab.emptyTitle": "暂无查询",
     "queriesTab.highlightedQueriesTitle": "重点查询",
     "queriesTab.highlightedQueriesTooltip": "与该数据集相关的精选查询",
     "queriesTab.noViewPermission": "你无权查看此数据集的查询。",
