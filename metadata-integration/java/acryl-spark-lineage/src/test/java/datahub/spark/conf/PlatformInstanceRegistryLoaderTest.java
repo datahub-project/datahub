@@ -20,6 +20,8 @@ import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -217,6 +219,37 @@ class PlatformInstanceRegistryLoaderTest {
 
     assertEquals("pg_core", second.lookup(PG, "postgres").get().instance());
     assertEquals(2, requests.get());
+  }
+
+  @Test
+  void aQueuedRefreshIsSkippedWhenAStartingApplicationAlreadyFetched() throws Exception {
+    AtomicLong now = new AtomicLong(1_000);
+    PlatformInstanceRegistryLoader.clock = now::get;
+    CountDownLatch release = new CountDownLatch(1);
+    PlatformInstanceRegistryLoader.refusalWarnings =
+        message -> {
+          try {
+            release.await(10, TimeUnit.SECONDS);
+          } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+          }
+        };
+    PlatformInstanceRegistry other = PlatformInstanceRegistryLoader.load(config("other"));
+    PlatformInstanceRegistry shared = PlatformInstanceRegistryLoader.load(config());
+    now.addAndGet(PlatformInstanceRegistryLoader.REFRESH_AFTER_MILLIS);
+
+    // The other token's refused refresh holds the one refresh thread, so this one waits in line.
+    status = 403;
+    other.lookup(PG, "postgres");
+    awaitRequests(3);
+    status = 200;
+    shared.lookup(PG, "postgres");
+    PlatformInstanceRegistryLoader.load(config());
+    assertEquals(4, requests.get());
+
+    release.countDown();
+    PlatformInstanceRegistryLoader.awaitRefresherForTesting();
+    assertEquals(4, requests.get());
   }
 
   @Test
