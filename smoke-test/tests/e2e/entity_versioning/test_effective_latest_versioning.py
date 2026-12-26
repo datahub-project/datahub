@@ -21,6 +21,7 @@ Covered scenarios:
     effective latest, not hidden absolute latest)
   - Returning version is NOT re-promoted when a newer visible version exists
   - All versions hidden → no effective latest (both isLatest=False)
+  - A demoted draft stays listed for callers that ask for hidden lifecycle stages
 """
 
 from __future__ import annotations
@@ -110,6 +111,25 @@ def _get_vsp_latest(graph_client: DataHubGraph, version_set_urn: str) -> Optiona
 
 def _search_default(graph_client: DataHubGraph, name: str) -> List[str]:
     """Default GLOSSARY_TERM search — hidden lifecycle stages excluded."""
+    return _search_terms(graph_client, name, {"skipCache": True})
+
+
+def _search_with_hidden_stages(graph_client: DataHubGraph, name: str) -> List[str]:
+    """GLOSSARY_TERM search that hides old versions but asks for hidden lifecycle stages."""
+    return _search_terms(
+        graph_client,
+        name,
+        {
+            "skipCache": True,
+            "filterNonLatestVersions": True,
+            "includeHiddenLifecycleStages": True,
+        },
+    )
+
+
+def _search_terms(
+    graph_client: DataHubGraph, name: str, search_flags: dict
+) -> List[str]:
     result = graph_client.execute_graphql(
         """
         query SearchTerms($input: SearchInput!) {
@@ -124,7 +144,7 @@ def _search_default(graph_client: DataHubGraph, name: str) -> List[str]:
                 "type": "GLOSSARY_TERM",
                 "query": name,
                 "count": 50,
-                "searchFlags": {"skipCache": True},
+                "searchFlags": search_flags,
             }
         },
     )
@@ -377,6 +397,46 @@ class TestEffectiveLatestVersioning:
         _v2_back_in_search()
         logger.info(
             "PASS: search visibility tracks effective latest through full DRAFT cycle"
+        )
+
+    def test_hidden_stage_search_shows_demoted_draft(self):
+        """
+        v2 → DRAFT demotes v2 (isLatest=False) and promotes v1. A search that asks
+        for hidden lifecycle stages still lists v2; a default search does not.
+        """
+        self._create_v1()
+        self._create_v2()
+
+        _set_stage(self.graph_client, self.v2_urn, DRAFT_URN)
+        wait_for_writes_to_sync()
+
+        @with_test_retry(max_attempts=12)
+        def _v2_demoted():
+            assert _get_is_latest(self.graph_client, self.v1_urn) is True
+            assert _get_is_latest(self.graph_client, self.v2_urn) is False
+
+        _v2_demoted()
+
+        @with_test_retry(max_attempts=12)
+        def _draft_listed_only_for_hidden_stage_callers():
+            v1_hidden = _search_with_hidden_stages(self.graph_client, self.v1_name)
+            assert self.v1_urn in v1_hidden, (
+                "v1 (latest) should appear when asking for hidden stages"
+            )
+            v2_hidden = _search_with_hidden_stages(self.graph_client, self.v2_name)
+            assert self.v2_urn in v2_hidden, (
+                "v2 (DRAFT, isLatest=False) should appear when asking for hidden stages"
+            )
+            assert self.v1_urn in _search_default(self.graph_client, self.v1_name), (
+                "v1 (latest) should appear in default search"
+            )
+            assert self.v2_urn not in _search_default(
+                self.graph_client, self.v2_name
+            ), "v2 (DRAFT, isLatest=False) should NOT appear in default search"
+
+        _draft_listed_only_for_hidden_stage_callers()
+        logger.info(
+            "PASS: demoted draft v2 listed only for callers asking for hidden stages"
         )
 
     # ── Critical edge case: new version created while latest is hidden ─────────
