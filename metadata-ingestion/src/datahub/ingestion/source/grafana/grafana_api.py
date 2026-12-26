@@ -111,16 +111,24 @@ class GrafanaAPIClient:
         return session
 
     def get_folders(self) -> FolderListing:
-        """Fetch all folders from Grafana with pagination."""
+        """Fetch all folders (including subfolders) from /api/search with pagination."""
         listing = FolderListing()
+        seen_ids: Set[str] = set()
         for batch in self._iter_pages(
-            path="/api/folders",
-            params={},
+            path="/api/search",
+            params={"type": "dash-folder"},
             error_title=FOLDER_FETCH_ERROR_TITLE,
             error_message=FOLDER_FETCH_ERROR_MESSAGE,
             unexpected_response_message=FOLDER_UNEXPECTED_RESPONSE_MESSAGE,
         ):
-            self._parse_folders(batch, listing)
+            parsed = FolderListing()
+            self._parse_folders(batch, parsed)
+            listing.unparseable += parsed.unparseable
+            for folder in parsed.folders:
+                if folder.id in seen_ids:
+                    continue
+                seen_ids.add(folder.id)
+                listing.folders.append(folder)
         return listing
 
     def _parse_folders(self, batch: Sequence[object], listing: FolderListing) -> None:

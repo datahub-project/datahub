@@ -89,6 +89,58 @@ def test_get_folders_success(api_client, mock_session):
     assert all(isinstance(f, Folder) for f in folders)
     assert folders[0].id == "1"
     assert folders[0].title == "Folder 1"
+    assert mock_session.get.call_args_list[0].args == (
+        "http://grafana.test/api/search",
+    )
+    assert mock_session.get.call_args_list[0].kwargs == {
+        "params": {"type": "dash-folder", "page": 1, "limit": 100}
+    }
+    assert mock_session.get.call_args_list[1].args == (
+        "http://grafana.test/api/search",
+    )
+    assert mock_session.get.call_args_list[1].kwargs == {
+        "params": {"type": "dash-folder", "page": 2, "limit": 100}
+    }
+
+
+def test_get_folders_deduplicates_by_id_and_preserves_parent_fields(
+    api_client, mock_session
+):
+    api_client.page_size = 3
+    mock_session.get.side_effect = [
+        _json_response(
+            [
+                {"title": "Missing id"},
+                {"id": 1, "uid": "parent-uid", "title": "Parent"},
+                {"id": 1, "uid": "parent-uid", "title": "Parent duplicate"},
+            ]
+        ),
+        _json_response(
+            [
+                {"id": "1", "uid": "parent-uid", "title": "Parent page 2"},
+                {
+                    "id": 2,
+                    "uid": "child-uid",
+                    "title": "Child",
+                    "folderUid": "parent-uid",
+                    "folderId": 1,
+                },
+            ]
+        ),
+        _json_response([]),
+    ]
+
+    listing = api_client.get_folders()
+
+    assert [(f.id, f.uid, f.folder_uid, f.folder_id) for f in listing.folders] == [
+        ("1", "parent-uid", None, None),
+        ("2", "child-uid", "parent-uid", "1"),
+    ]
+    assert listing.folders[0].title == "Parent"
+    assert listing.unparseable == 1
+    assert api_client.report.folders_unparseable == 1
+    assert log_titles(api_client.report.warnings) == {FOLDER_PARSE_ERROR_TITLE}
+    assert not api_client.report.failures
 
 
 def test_get_folders_error(api_client, mock_session):

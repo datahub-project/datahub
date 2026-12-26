@@ -214,6 +214,60 @@ def test_folder():
     assert folder.id == "1"
     assert folder.title == "Test Folder"
     assert folder.description == "Test Description"
+    assert folder.folder_id is None
+    assert folder.folder_uid is None
+
+
+@pytest.mark.parametrize(
+    "folder_data, expected_folder_uid, expected_folder_id",
+    [
+        pytest.param(
+            {"id": "2", "uid": "child-uid", "title": "Child", "folderUid": "p-uid"},
+            "p-uid",
+            None,
+            id="grafana-11-folder-uid-only",
+        ),
+        pytest.param(
+            {
+                "id": 2,
+                "uid": "child-uid",
+                "title": "Child",
+                "folderUid": "p-uid",
+                "folderId": 1,
+            },
+            "p-uid",
+            "1",
+            id="grafana-12-plus-int-folder-id",
+        ),
+        pytest.param(
+            {
+                "id": "2",
+                "title": "Child",
+                "folder_uid": "p-uid",
+                "folder_id": "1",
+            },
+            "p-uid",
+            "1",
+            id="snake-case",
+        ),
+        pytest.param(
+            {"id": "2", "title": "Root", "folderId": 0},
+            None,
+            "0",
+            id="zero-folder-id-coerced-to-str",
+        ),
+        pytest.param(
+            {"id": "2", "title": "Root", "folderId": None, "folderUid": None},
+            None,
+            None,
+            id="explicit-none-parent-fields",
+        ),
+    ],
+)
+def test_folder_parent_fields(folder_data, expected_folder_uid, expected_folder_id):
+    folder = Folder.model_validate(folder_data)
+    assert folder.folder_uid == expected_folder_uid
+    assert folder.folder_id == expected_folder_id
 
 
 # Tests for validation fixes - handling missing fields gracefully

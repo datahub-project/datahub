@@ -1,5 +1,5 @@
 import logging
-from typing import Dict, Iterable, List, Literal
+from typing import Dict, Iterable, List, Literal, Optional, Set, Tuple
 
 import requests
 from typing_extensions import assert_never
@@ -31,6 +31,8 @@ from datahub.ingestion.source.grafana.constants import (
     DASHBOARD_WITHOUT_FOLDER_ID_TITLE,
     DASHBOARDS_SKIPPED_MESSAGE,
     DASHBOARDS_SKIPPED_TITLE,
+    FOLDER_PARENT_NOT_INGESTED_MESSAGE,
+    FOLDER_PARENT_NOT_INGESTED_TITLE,
     FOLDERS_UNPARSEABLE_MESSAGE,
     FOLDERS_UNPARSEABLE_TITLE,
     GRAFANA_BASIC_EXTRACTION,
@@ -255,13 +257,26 @@ class GrafanaSource(StatefulIngestionSourceBase):
                     message=FOLDERS_UNPARSEABLE_MESSAGE,
                     context=f"{listing.unparseable} folder(s)",
                 )
-            for folder in listing.folders:
-                if self.config.folder_pattern.allowed(folder.title):
-                    self.report.report_folder_scanned()
-                    yield from self._process_folder(folder)
-                    self._folder_placements[folder.id] = FolderPlacement.PLACED
-                else:
-                    self._folder_placements[folder.id] = FolderPlacement.FILTERED
+            for (
+                folder,
+                parent_folder_id,
+                warn_missing_parent,
+            ) in self._iter_folders_in_parent_order(listing.folders):
+                if warn_missing_parent:
+                    context_parts = [f"id {folder.id}"]
+                    if folder.folder_uid:
+                        context_parts.append(f"parent_uid {folder.folder_uid}")
+                    if folder.folder_id is not None:
+                        context_parts.append(f"parent_id {folder.folder_id}")
+                    self.report.warning(
+                        title=FOLDER_PARENT_NOT_INGESTED_TITLE,
+                        message=FOLDER_PARENT_NOT_INGESTED_MESSAGE,
+                        context=f"{folder.title} ({', '.join(context_parts)})",
+                    )
+                self.report.report_folder_scanned()
+                yield from self._process_folder(
+                    folder, parent_folder_id=parent_folder_id
+                )
 
         # Process dashboards
         with self.report.new_stage(GRAFANA_DASHBOARD_EXTRACTION):
@@ -272,12 +287,123 @@ class GrafanaSource(StatefulIngestionSourceBase):
                     self.report.report_dashboard_scanned()
                     yield from self._process_dashboard(dashboard)
 
-    def _process_folder(self, folder: Folder) -> Iterable[MetadataWorkUnit]:
+    @staticmethod
+    def _resolve_folder_parent(
+        folder: Folder, uid_to_id: Dict[str, str]
+    ) -> Tuple[Optional[str], bool]:
+        """Resolve a folder's parent id from folderUid (preferred) or folderId.
+
+        Returns (parent_id, unresolved_declared_parent).
+        """
+        if folder.folder_uid:
+            resolved = uid_to_id.get(folder.folder_uid)
+            if resolved is not None:
+                if resolved == GRAFANA_GENERAL_FOLDER_ID:
+                    return None, False
+                return resolved, False
+            if folder.folder_id and folder.folder_id != GRAFANA_GENERAL_FOLDER_ID:
+                return folder.folder_id, False
+            return None, True
+        if folder.folder_id and folder.folder_id != GRAFANA_GENERAL_FOLDER_ID:
+            return folder.folder_id, False
+        return None, False
+
+    @staticmethod
+    def _pick_cycle_breaker(pending: List[Folder], uid_to_id: Dict[str, str]) -> Folder:
+        """Walk parent pointers from pending[0] to pick an actual cycle member."""
+        by_id = {folder.id: folder for folder in pending}
+        current = pending[0]
+        visited: Set[str] = set()
+        while current.id not in visited:
+            visited.add(current.id)
+            parent_id, _ = GrafanaSource._resolve_folder_parent(current, uid_to_id)
+            if parent_id is None or parent_id not in by_id:
+                break
+            current = by_id[parent_id]
+        return current
+
+    def _iter_folders_in_parent_order(
+        self, folders: List[Folder]
+    ) -> Iterable[Tuple[Folder, Optional[str], bool]]:
+        """Yield allowed folders parent-before-child with cycle/missing-parent guards.
+
+        Each yielded tuple is (folder, parent_folder_id, warn_missing_parent).
+        """
+        self._folder_placements.clear()
+        unique_folders: List[Folder] = []
+        seen_ids: Set[str] = set()
+        for folder in folders:
+            if folder.id in seen_ids:
+                continue
+            seen_ids.add(folder.id)
+            unique_folders.append(folder)
+
+        uid_to_id: Dict[str, str] = {}
+        for folder in unique_folders:
+            if folder.uid and folder.uid not in uid_to_id:
+                uid_to_id[folder.uid] = folder.id
+
+        pending: List[Folder] = []
+        for folder in unique_folders:
+            if self.config.folder_pattern.allowed(folder.title):
+                pending.append(folder)
+            else:
+                self._folder_placements[folder.id] = FolderPlacement.FILTERED
+
+        while pending:
+            pending_ids = {folder.id for folder in pending}
+            next_pending: List[Folder] = []
+            progressed = False
+
+            for folder in pending:
+                parent_id, unresolved = self._resolve_folder_parent(folder, uid_to_id)
+                if unresolved:
+                    self._folder_placements[folder.id] = FolderPlacement.PLACED
+                    yield folder, None, True
+                    progressed = True
+                elif parent_id is None:
+                    self._folder_placements[folder.id] = FolderPlacement.PLACED
+                    yield folder, None, False
+                    progressed = True
+                elif parent_id in self._folder_placements:
+                    emitted_parent = (
+                        parent_id
+                        if self._folder_placements[parent_id] == FolderPlacement.PLACED
+                        else None
+                    )
+                    self._folder_placements[folder.id] = FolderPlacement.PLACED
+                    yield folder, emitted_parent, False
+                    progressed = True
+                elif parent_id == folder.id or parent_id not in pending_ids:
+                    self._folder_placements[folder.id] = FolderPlacement.PLACED
+                    yield folder, None, True
+                    progressed = True
+                else:
+                    next_pending.append(folder)
+
+            if not progressed:
+                # Break any cycle on an actual cycle member so descendants stay
+                # nested beneath it and the emitted hierarchy stays acyclic.
+                cycle_breaker = self._pick_cycle_breaker(next_pending, uid_to_id)
+                next_pending.remove(cycle_breaker)
+                self._folder_placements[cycle_breaker.id] = FolderPlacement.PLACED
+                yield cycle_breaker, None, True
+
+            pending = next_pending
+
+    def _process_folder(
+        self, folder: Folder, parent_folder_id: Optional[str] = None
+    ) -> Iterable[MetadataWorkUnit]:
         """Process Grafana folder metadata"""
         yield from gen_containers(
             container_key=self._folder_key(folder.id),
             name=folder.title,
             sub_types=[BIContainerSubTypes.LOOKER_FOLDER],
+            parent_container_key=(
+                self._folder_key(parent_folder_id)
+                if parent_folder_id is not None
+                else None
+            ),
             description=folder.description,
         )
 

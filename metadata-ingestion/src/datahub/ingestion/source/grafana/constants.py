@@ -23,7 +23,7 @@ class FolderPlacement(StrEnum):
     PLACED = "placed"  # folder container emitted this run
     GENERAL = "general"  # Grafana's root folder; no container exists
     FILTERED = "filtered"  # folder excluded by folder_pattern
-    NOT_INGESTED = "not_ingested"  # folder not returned by /api/folders
+    NOT_INGESTED = "not_ingested"  # folder not returned by /api/search
 
 
 _LATER_PAGES_NOT_PLACED = (
@@ -34,13 +34,13 @@ FOLDER_FETCH_ERROR_MESSAGE = (
     f"Failed to fetch folders on page; {_LATER_PAGES_NOT_PLACED}"
 )
 FOLDER_UNEXPECTED_RESPONSE_MESSAGE = (
-    "Grafana /api/folders returned a page that is not a list; "
-    f"{_LATER_PAGES_NOT_PLACED}"
+    f"Grafana /api/search returned a page that is not a list; {_LATER_PAGES_NOT_PLACED}"
 )
 FOLDER_PARSE_ERROR_TITLE = "Folder Parse Error"
 FOLDER_PARSE_ERROR_MESSAGE = (
     "Skipped a folder Grafana returned in an unexpected shape; its dashboards "
-    "are not placed in a folder on this run"
+    "are not placed in a folder and its subfolders are emitted at the root "
+    "level on this run"
 )
 FOLDERS_UNPARSEABLE_TITLE = "Folders could not be parsed"
 FOLDERS_UNPARSEABLE_MESSAGE = (
@@ -55,9 +55,9 @@ FOLDERS_UNPARSEABLE_MESSAGE = (
 DASHBOARD_FOLDER_NOT_INGESTED_TITLE = "Dashboard folder not ingested"
 DASHBOARD_FOLDER_NOT_INGESTED_MESSAGE = (
     "The dashboard's folder was not ingested, so the dashboard was not placed in "
-    "a folder. The folder may be nested (only top-level folders are listed by "
-    "/api/folders), on a folder page that failed to load, or skipped because it "
-    f"could not be parsed; check for {FOLDER_FETCH_ERROR_TITLE} or "
+    "a folder. The folder may not be returned by /api/search?type=dash-folder, "
+    "may be on a folder page that failed to load, or may have been skipped "
+    f"because it could not be parsed; check for {FOLDER_FETCH_ERROR_TITLE} or "
     f"{FOLDER_PARSE_ERROR_TITLE} entries in this report."
 )
 DASHBOARD_WITHOUT_FOLDER_ID_TITLE = "Dashboard has no folderId"
@@ -101,6 +101,13 @@ REPEATED_PAGE_MESSAGE = (
     "Grafana returned a full page it had already returned, so paging stopped and "
     "later pages may be missing; the API may be ignoring the page parameter. "
     "This run removes no stale metadata, so nothing missing is soft-deleted."
+)
+FOLDER_PARENT_NOT_INGESTED_TITLE = "Folder parent not ingested"
+FOLDER_PARENT_NOT_INGESTED_MESSAGE = (
+    "The folder's parent folder was not ingested or forms a cycle, so the "
+    "folder was emitted at the root level. Check for "
+    f"{FOLDER_FETCH_ERROR_TITLE}, {FOLDER_PARSE_ERROR_TITLE}, or "
+    f"{REPEATED_PAGE_TITLE} entries in this report."
 )
 PANEL_SKIPPED_TITLE = "Panel Skipped"
 PANEL_SKIPPED_MESSAGE = (

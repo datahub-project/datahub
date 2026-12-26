@@ -350,6 +350,8 @@ class Folder(_GrafanaBaseModel):
     title: str
     uid: Optional[str] = None
     description: Optional[str] = ""
+    folder_id: Optional[str] = Field(default=None, alias="folderId")
+    folder_uid: Optional[str] = Field(default=None, alias="folderUid")
 
     @model_validator(mode="before")
     @classmethod
@@ -391,7 +393,7 @@ class DashboardListing:
 
 @dataclass
 class FolderListing:
-    """The folders /api/folders returned, and how many could not be parsed."""
+    """The folders /api/search returned, and how many could not be parsed."""
 
     folders: List[Folder] = field(default_factory=list)
     unparseable: int = 0
