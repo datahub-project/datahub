@@ -1118,6 +1118,7 @@ Reference Links:
 | `CUSTOM_FABRIC_TYPES_ENABLED`             | `false` | Allow custom environments. Enable once all GMS and consumers run this release; then never roll back or turn off | GMS        |
 | `ENTITY_SNAPSHOTTING_ENABLED`             | `false` | Enable version snapshots (the snapshot APIs also need `ENTITY_VERSIONING_ENABLED`)                              | GMS        |
 | `SHOW_HAS_SIBLINGS_FILTER`                | `false` | Show "has siblings" filter in search                                                                            | GMS        |
+| `SHOW_SCHEMA_FIELD_PARENT_IN_SEARCH`      | `false` | Column results in search and the search bar name their dataset and link to the column                           | GMS        |
 | `SHOW_SEARCH_BAR_AUTOCOMPLETE_REDESIGN`   | `false` | Show redesigned search bar autocomplete                                                                         | GMS        |
 | `SHOW_MANAGE_TAGS`                        | `true`  | Allow users to manage tags in UI                                                                                | GMS        |
 | `SHOW_INTRODUCE_PAGE`                     | `true`  | Show introduce page in V2 UI                                                                                    | GMS        |

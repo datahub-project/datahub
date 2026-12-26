@@ -100,6 +100,7 @@ export const DEFAULT_APP_CONFIG = {
         showAutoCompleteResults: false,
         entityVersioningEnabled: false,
         showHasSiblingsFilter: false,
+        showSchemaFieldParentInSearch: false,
         showIngestionSourceLastRunControls: false,
         showSearchBarAutocompleteRedesign: false,
         showManageTags: false,

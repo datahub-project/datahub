@@ -299,6 +299,7 @@ public class AppConfigResolver implements DataFetcher<CompletableFuture<AppConfi
                   .setEntityVersioningEnabled(_featureFlags.isEntityVersioning())
                   .setEntitySnapshottingEnabled(_featureFlags.isEntitySnapshotting())
                   .setShowHasSiblingsFilter(_featureFlags.isShowHasSiblingsFilter())
+                  .setShowSchemaFieldParentInSearch(_featureFlags.isShowSchemaFieldParentInSearch())
                   .setShowIngestionSourceLastRunControls(
                       _featureFlags.isShowIngestionSourceLastRunControls())
                   .setShowSearchBarAutocompleteRedesign(
