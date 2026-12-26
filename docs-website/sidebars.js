@@ -974,6 +974,11 @@ module.exports = {
               ],
             },
             {
+              label: "Entity Versioning",
+              type: "doc",
+              id: "docs/features/feature-guides/entity-versioning",
+            },
+            {
               label: "Internationalization",
               type: "doc",
               id: "docs/features/feature-guides/multi-language-support",
@@ -1858,6 +1863,7 @@ module.exports = {
         },
         "docs/modeling/extending-the-metadata-model",
         "docs/advanced/api-tracing",
+        "docs/advanced/version-snapshots",
         "docs/advanced/micrometer-best-practices",
         "datahub-web-react/src/app/analytics/README",
         // "smoke-test/test_resources/analytics_backfill/README",
