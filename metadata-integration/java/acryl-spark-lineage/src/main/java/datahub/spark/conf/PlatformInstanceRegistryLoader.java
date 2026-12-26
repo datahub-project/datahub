@@ -1,5 +1,6 @@
 package datahub.spark.conf;
 
+import com.linkedin.metadata.connectionregistry.ConnectionKeys.ConnectionKey;
 import datahub.client.rest.RestEmitter;
 import datahub.client.rest.RestEmitterConfig;
 import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
@@ -178,8 +179,10 @@ public final class PlatformInstanceRegistryLoader {
   private static final class Entry {
     private final RestEmitterConfig config;
     private final AtomicBoolean refreshing = new AtomicBoolean();
-    // Forwards every lookup to the current snapshot, including why a connection does not
-    // resolve: a lambda would only forward get() and drop the conflict the snapshot reports.
+    // Forwards every question to the current snapshot: one left to the interface's default would
+    // drop what the snapshot knows, such as why a connection does not resolve or that it may have
+    // claims this token cannot read. A lookup of a server list is forwarded whole, so a refresh
+    // halfway cannot answer it from two snapshots.
     final PlatformInstanceRegistry view =
         new PlatformInstanceRegistry() {
           @Override
@@ -190,6 +193,21 @@ public final class PlatformInstanceRegistryLoader {
           @Override
           public String conflict(@Nonnull String platform, @Nonnull String connectionId) {
             return current().conflict(platform, connectionId);
+          }
+
+          @Override
+          public boolean isKnown(@Nonnull String platform, @Nonnull String connectionId) {
+            return current().isKnown(platform, connectionId);
+          }
+
+          @Override
+          public Claim claimFor(@Nonnull ConnectionKey key) {
+            return current().claimFor(key);
+          }
+
+          @Override
+          public String conflictFor(@Nonnull ConnectionKey key) {
+            return current().conflictFor(key);
           }
         };
     // Closed when the entry is evicted; its HTTP client runs on daemon threads, so it does not

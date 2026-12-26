@@ -33,6 +33,8 @@ class PlatformInstanceRegistryLoaderTest {
 
   private static final String PG = "postgres://pg.internal:5432";
   private static final String SPLIT = "postgres://pg-split.internal:5432";
+  private static final String BROKER = "kafka://broker-1.internal:9092";
+  private static final String BROKER_LIST = "kafka://broker-1.internal:9092,broker-2.internal:9092";
   private static final String ETAG = "\"v1\"";
 
   private HttpServer server;
@@ -41,20 +43,24 @@ class PlatformInstanceRegistryLoaderTest {
   private final AtomicReference<String> ifNoneMatch = new AtomicReference<>();
   private final AtomicInteger notModified = new AtomicInteger();
   private volatile int status = 200;
+  private volatile boolean complete = true;
 
   @BeforeEach
   void start() throws IOException {
     PlatformInstanceRegistryLoader.clearForTesting();
     String key = ConnectionKeys.connectionKey(PG, null).id();
     String splitKey = ConnectionKeys.connectionKey(SPLIT, null).id();
-    byte[] snapshot =
-        ("{\"normalizerVersion\":1,\"entries\":[{\"platform\":\"postgres\",\"key\":\""
-                + key
-                + "\",\"instance\":\"pg_core\",\"env\":\"PROD\"}],"
-                + "\"conflicted\":[{\"platform\":\"postgres\",\"key\":\""
-                + splitKey
-                + "\",\"dispute\":\"recipe_a uses pg_a; recipe_b uses pg_b\"}]}")
-            .getBytes(StandardCharsets.UTF_8);
+    String brokerKey = ConnectionKeys.connectionKey(BROKER, null).id();
+    String body =
+        "\"normalizerVersion\":1,\"entries\":[{\"platform\":\"postgres\",\"key\":\""
+            + key
+            + "\",\"instance\":\"pg_core\",\"env\":\"PROD\"},"
+            + "{\"platform\":\"kafka\",\"key\":\""
+            + brokerKey
+            + "\",\"instance\":\"events\",\"env\":\"PROD\"}],"
+            + "\"conflicted\":[{\"platform\":\"postgres\",\"key\":\""
+            + splitKey
+            + "\",\"dispute\":\"recipe_a uses pg_a; recipe_b uses pg_b\"}]}";
     server = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
     server.createContext(
         PlatformInstanceRegistryLoader.SNAPSHOT_PATH,
@@ -62,6 +68,8 @@ class PlatformInstanceRegistryLoaderTest {
           requests.incrementAndGet();
           authorization.set(exchange.getRequestHeaders().getFirst("Authorization"));
           ifNoneMatch.set(exchange.getRequestHeaders().getFirst("If-None-Match"));
+          byte[] snapshot =
+              ("{\"complete\":" + complete + "," + body).getBytes(StandardCharsets.UTF_8);
           if (status == 200 && ETAG.equals(ifNoneMatch.get())) {
             notModified.incrementAndGet();
             exchange.getResponseHeaders().set("ETag", ETAG);
@@ -117,6 +125,22 @@ class PlatformInstanceRegistryLoaderTest {
     assertTrue(registry.lookup(SPLIT, "postgres").isEmpty());
     String conflict = registry.conflict("postgres", splitKey);
     assertTrue(conflict != null && conflict.contains("recipe_b"), String.valueOf(conflict));
+  }
+
+  @Test
+  void aServerListResolvesOnlyWhenTheSnapshotShowsEveryServer() {
+    assertEquals(
+        "events",
+        PlatformInstanceRegistryLoader.load(config())
+            .lookup(BROKER_LIST, "kafka")
+            .get()
+            .instance());
+
+    // This token may not read every claim, so the second broker may have one it cannot see.
+    complete = false;
+    PlatformInstanceRegistry restricted = PlatformInstanceRegistryLoader.load(config("restricted"));
+    assertTrue(restricted.lookup(BROKER_LIST, "kafka").isEmpty());
+    assertEquals("events", restricted.lookup(BROKER, "kafka").get().instance());
   }
 
   @Test
