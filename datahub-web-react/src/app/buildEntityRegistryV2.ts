@@ -2,6 +2,7 @@ import { RoleEntity } from '@app/entityV2/Access/RoleEntity';
 import EntityRegistry from '@app/entityV2/EntityRegistry';
 import { ApiEntity } from '@app/entityV2/api/ApiEntity';
 import { ApplicationEntity } from '@app/entityV2/application/ApplicationEntity';
+import { AssertionEntity } from '@app/entityV2/assertion/AssertionEntity';
 import { BusinessAttributeEntity } from '@app/entityV2/businessAttribute/BusinessAttributeEntity';
 import { ChartEntity } from '@app/entityV2/chart/ChartEntity';
 import { ContainerEntity } from '@app/entityV2/container/ContainerEntity';
@@ -37,6 +38,7 @@ export default function buildEntityRegistryV2() {
     const registry = new EntityRegistry();
     registry.register(new DatasetEntity());
     registry.register(new DataContractEntity());
+    registry.register(new AssertionEntity());
     registry.register(new DashboardEntity());
     registry.register(new ChartEntity());
     registry.register(new UserEntity());
