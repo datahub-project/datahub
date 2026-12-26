@@ -76,6 +76,10 @@ must agree on the dataset name. Key config options:
 - **`target_platform_instance`** — must match the `platform_instance` in your warehouse recipe exactly.
 - **`default_catalog`** — required when SQLMesh model names are two-part (`schema.model`) but
   your warehouse connector emits three-part URNs (`catalog.schema.table`).
+- **`catalog_mapping`** — remaps catalog aliases in three-part warehouse URNs (e.g. when a
+  federated query engine like Trino or Presto exposes a catalog under a different alias than the
+  underlying metastore connector's URN prefix). SQLMesh-platform URNs keep their original catalog
+  names.
 - **`convert_urns_to_lowercase`** — auto-enabled for Snowflake; set manually for other
   case-folding warehouses.
 
@@ -131,11 +135,11 @@ sibling URN to the correct warehouse platform automatically.
 
 Configuration:
 
-- Top-level `target_platform` / `target_platform_instance` / `default_catalog`
-  continue to apply to the project's **default** gateway (`default_gateway:`
+- Top-level `target_platform` / `target_platform_instance` / `default_catalog` /
+  `catalog_mapping` continue to apply to the project's **default** gateway (`default_gateway:`
   in the SQLMesh config).
 - `gateway_overrides:` provides per-gateway values for any non-default
-  gateway. Each entry takes the same four fields, all optional. Anything
+  gateway. Each entry takes the same five fields, all optional. Anything
   omitted is auto-detected from the gateway's connection config or falls
   back to the project-level default.
 
