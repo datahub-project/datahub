@@ -97,6 +97,7 @@ query appConfig {
             showAutoCompleteResults
             entityVersioningEnabled
             showHasSiblingsFilter
+            showLogicalModelFilter
             showIngestionSourceLastRunControls
             showSearchBarAutocompleteRedesign
             showManageTags

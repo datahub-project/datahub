@@ -2350,6 +2350,7 @@ featureFlags:
   entityVersioning: ${ENTITY_VERSIONING_ENABLED:false} # Enables entity versioning APIs, validators, and side effects
   entitySnapshotting: ${ENTITY_SNAPSHOTTING_ENABLED:false} # Gates the version snapshot service (create, resolve, list current versions); the snapshot APIs check entityVersioning as well. Also turns on stamping the snapshot marker on writes and replays of snapshot rows, so once snapshots exist it must stay on and be set on every component (GMS, consumers, system-update). Authorization and search authorize snapshots as their HEAD, and search returns snapshots a filter names by URN, only while it is on; other code that only reads markers already on snapshot data runs regardless of this flag.
   showHasSiblingsFilter: ${SHOW_HAS_SIBLINGS_FILTER:false} # If turned on, the "has siblings" filter will be visible in search results page
+  showLogicalModelFilter: ${SHOW_LOGICAL_MODEL_FILTER:false} # If turned on, the "linked to a logical model" filter will be visible in search results page
   # Sort and filter ingestion sources by their latest run. The fields come from the run event hook, so this follows it unless set.
   showIngestionSourceLastRunControls: ${SHOW_INGESTION_SOURCE_LAST_RUN_CONTROLS:${ENABLE_INGESTION_SOURCE_RUN_EVENTS_HOOK:true}}
   showSearchBarAutocompleteRedesign: ${SHOW_SEARCH_BAR_AUTOCOMPLETE_REDESIGN:true} # If turned on, show the redesigned search bar's autocomplete

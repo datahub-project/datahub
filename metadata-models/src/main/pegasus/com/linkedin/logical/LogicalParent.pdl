@@ -6,7 +6,8 @@ import com.linkedin.common.Edge
  * Relates a physical asset to a logical model.
  */
 @Aspect = {
-  "name": "logicalParent"
+  "name": "logicalParent",
+  "schemaVersion": 2
 }
 record LogicalParent {
   @Relationship = {
@@ -27,6 +28,7 @@ record LogicalParent {
       "queryByDefault": false,
       "addToFilters": true,
       "hasValuesFieldName": "hasLogicalParent",
+      "addHasValuesToFilters": true,
       "filterNameOverride": "Physical Instance Of"
     }
   }
