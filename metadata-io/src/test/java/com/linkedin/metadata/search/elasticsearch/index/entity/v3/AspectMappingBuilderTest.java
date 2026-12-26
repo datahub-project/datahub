@@ -185,6 +185,32 @@ public class AspectMappingBuilderTest {
         fields.get("removed"), Map.of(TYPE, "boolean", "index", false, "doc_values", false));
   }
 
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testSameFieldNameAtTwoPathsInOneAspectCombinesCopyToTargets() {
+    SearchableFieldSpec first = mockField("shared", FieldType.TEXT);
+    when(first.getSearchableAnnotation().isQueryByDefault()).thenReturn(true);
+    when(first.getSearchableAnnotation().indexedFieldName()).thenReturn(Optional.of("name"));
+    when(first.getSearchableAnnotation().getSearchLabel()).thenReturn(Optional.of("name"));
+    when(first.getSearchableAnnotation().getEntityFieldName()).thenReturn(Optional.empty());
+
+    SearchableFieldSpec second = mockField("shared", FieldType.TEXT);
+    when(second.getSearchableAnnotation().isCopyToOther()).thenReturn(true);
+    when(second.getSearchableAnnotation().indexedFieldName()).thenReturn(Optional.empty());
+    when(second.getSearchableAnnotation().getSearchLabel()).thenReturn(Optional.empty());
+    when(second.getSearchableAnnotation().getEntityFieldName()).thenReturn(Optional.empty());
+
+    when(mockAspectSpec1.getSearchableFieldSpecs()).thenReturn(List.of(first, second));
+
+    Map<String, Object> aspect =
+        (Map<String, Object>)
+            AspectMappingBuilder.createAspectMappings(mockEntitySpec, null, null).get("testAspect");
+    Map<String, Object> fields = (Map<String, Object>) aspect.get(PROPERTIES);
+    Map<String, Object> shared = (Map<String, Object>) fields.get("shared");
+
+    assertEquals(shared.get("copy_to"), List.of("name", "other"), shared.toString());
+  }
+
   private static SearchableFieldSpec mockField(String fieldName, FieldType fieldType) {
     SearchableAnnotation annotation = mock(SearchableAnnotation.class);
     when(annotation.getFieldName()).thenReturn(fieldName);

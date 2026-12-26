@@ -6,6 +6,7 @@
     "aspectName": "datasetProperties",
     "aspect": {
       "json": {
+        "name": "SamplePlaywrightHdfsDataset",
         "customProperties": {},
         "description": "Test dataset for autocomplete search",
         "tags": []

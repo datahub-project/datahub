@@ -31,6 +31,15 @@ def dataset_urn(name: str) -> str:
     return f"urn:li:dataset:(urn:li:dataPlatform:snowflake,snap_{unique_suffix()}.{name},PROD)"
 
 
+def dataset_names(urn: str) -> Dict[str, str]:
+    """The name and qualifiedName a connector would send for this dataset."""
+    qualified_name = urn.split(",")[1]
+    return {
+        "name": qualified_name.rsplit(".", 1)[-1],
+        "qualifiedName": qualified_name,
+    }
+
+
 def schema_aspect(fields: Iterable[str] = STRING_COLUMNS) -> Dict[str, Any]:
     return {
         "schemaName": "s",

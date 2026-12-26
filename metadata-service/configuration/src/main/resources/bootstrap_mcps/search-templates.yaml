@@ -883,6 +883,17 @@
             }
             {{/spacelessDotted}}
             {{/qualifiedNameFields}}
+            {{#idFields}}
+            {{^spacelessDotted}}
+            ,{
+              "simple_query_string": {
+                "query": "{{escaped}}",
+                "fields": {{&idFieldsJson}},
+                "default_operator": "AND"
+              }
+            }
+            {{/spacelessDotted}}
+            {{/idFields}}
             {{/wholeIdentifier}}
             {{#multiWord}}
             ,{
@@ -1358,6 +1369,16 @@
                 }
               }
             },
+            {{#qualifiedNameFields}}
+            {
+              "match_phrase_prefix": {
+                "{{qualifiedNameText}}": {
+                  "query": "{{unquoted}}",
+                  "boost": {{prefixFactor}}
+                }
+              }
+            },
+            {{/qualifiedNameFields}}
             {
               "term": {
                 "{{entityNameField}}": {

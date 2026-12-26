@@ -84,6 +84,16 @@
                 }
               }
             }, {
+              "match_phrase_prefix" : {
+                "qualifiedName.text" : {
+                  "boost" : 1.1,
+                  "max_expansions" : 50,
+                  "query" : "customer orders",
+                  "slop" : 0,
+                  "zero_terms_query" : "NONE"
+                }
+              }
+            }, {
               "term" : {
                 "name" : {
                   "_name" : "matchedField:name",
