@@ -49,11 +49,13 @@ from datahub.ingestion.source.sqlmesh.constants import (
     DATASET_NAME_DELIMITER,
     DEFAULT_GATEWAY,
     ENV_SUFFIX_TARGET_SCHEMA,
+    PROD_ENVIRONMENT,
     PROP_FINGERPRINT_STALE,
     SNOWFLAKE_PLATFORM,
     SQLMESH_DISPLAY_NAME,
     SQLMESH_LOGO_URL,
     SQLMESH_PLATFORM,
+    VIRTUAL_ENVIRONMENT_MODE_DEV_ONLY,
 )
 from datahub.ingestion.source.sqlmesh.containers import ContainerMixin
 from datahub.ingestion.source.sqlmesh.lineage import LineageMixin
@@ -376,7 +378,7 @@ class SqlmeshSource(
 
                 # Read environment suffix config directly from the loaded Context — no user config needed.
                 env_suffix_target = ENV_SUFFIX_TARGET_SCHEMA
-                env_catalog_mapping: Dict[str, str] = {}
+                env_catalog_mapping: Dict[re.Pattern, str] = {}
                 try:
                     env_suffix_target = (
                         str(sqlmesh_ctx.config.environment_suffix_target)
@@ -387,6 +389,14 @@ class SqlmeshSource(
                         getattr(sqlmesh_ctx.config, "environment_catalog_mapping", {})
                         or {}
                     )
+                    if (
+                        effective.environment.lower() == PROD_ENVIRONMENT
+                        and sqlmesh_ctx.config.virtual_environment_mode
+                        == VIRTUAL_ENVIRONMENT_MODE_DEV_ONLY
+                    ):
+                        # SQLMesh maps the catalogs of views, and in this mode prod
+                        # has none: its tables are built under the model names.
+                        env_catalog_mapping = {}
                 except Exception as e:
                     # Outside prod the fallback names the wrong views, and lineage
                     # is patched onto them, so this must reach the summary.

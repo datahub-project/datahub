@@ -24,6 +24,9 @@ lineage runs through SQLMesh from table to table:
 - Outside `prod`, models link to their environment's views (for example
   `analytics__dev.orders`). External models and undeclared tables keep their own
   names, because SQLMesh doesn't create environment copies of them.
+- If the project's `environment_catalog_mapping` matches the environment, the mapped
+  catalog replaces the model's own, in `prod` too unless `virtual_environment_mode` is
+  `dev_only`, and outside `prod` the environment suffix is still added.
 - If the warehouse platform can't be resolved (no `target_platform`, and none detected
   from the gateway), the warehouse links are skipped and the run reports a warning.
   Upstream lineage from undeclared tables is dropped too, and the report lists the

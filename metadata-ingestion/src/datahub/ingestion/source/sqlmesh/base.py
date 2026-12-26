@@ -725,27 +725,24 @@ class SqlmeshSourceBase:
 
     def _apply_env_suffix(self, fqn: str, effective: _EffectiveProjectConfig) -> str:
         """
-        Apply SQLMesh's environment suffix to a model FQN to get the warehouse view name
-        for non-prod environments.
+        Apply SQLMesh's environment naming to a model FQN to get the warehouse view name.
 
         SQLMesh's environment_suffix_target config controls where the env name is appended:
         - schema (default): catalog.schema__<env>.model
         - table:            catalog.schema.model__<env>
         - catalog:          catalog__<env>.schema.model
 
-        For prod, or when environment_catalog_mapping overrides the env, apply those instead.
+        Prod gets no suffix. A matching environment_catalog_mapping entry replaces the
+        catalog in every environment; outside prod the suffix is added as well.
         Auto-detected from context.config — no user configuration needed.
         """
         env = effective.environment.lower()
-        if env == PROD_ENVIRONMENT:
-            return fqn  # no suffix in prod
-
         parts = fqn.split(".")
 
-        # environment_catalog_mapping takes precedence over suffix modes.
-        # It maps env name regex → catalog name for that environment.
+        # environment_catalog_mapping maps env name regex → catalog name for that
+        # environment. Like SQLMesh, take the first match from the start of the name.
         for pattern, catalog_override in effective.env_catalog_mapping.items():
-            if re.search(pattern, env):
+            if re.match(pattern, env):
                 # The rest of the FQN was already lowercased by _normalize_name;
                 # apply the same normalization to the mapped catalog so a
                 # mixed-case mapping value doesn't break sibling stitching when
@@ -757,9 +754,11 @@ class SqlmeshSourceBase:
                     parts[0] = catalog_override
                 elif len(parts) == 2:
                     parts = [catalog_override] + parts
-                return ".".join(parts)
+                break
 
-        # No catalog mapping matched — apply suffix based on mode.
+        if env == PROD_ENVIRONMENT:
+            return ".".join(parts)  # no suffix in prod
+
         suffix = f"__{env}"
         mode = effective.env_suffix_target  # "schema", "table", or "catalog"
 
