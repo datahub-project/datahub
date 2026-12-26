@@ -1,5 +1,12 @@
 {
     "resultText.failing": "Falhando",
     "resultText.passing": "Passando",
-    "summary.noTestsRun": "Nenhum teste foi executado"
+    "summary.failingLabel": "Testes falhando",
+    "summary.noTestsRun": "Nenhum teste foi executado",
+    "summary.passingLabel": "Testes passando",
+    "table.category": "Categoria",
+    "table.description": "Descrição",
+    "table.status": "Status",
+    "table.test": "Teste",
+    "testResults.emptyDescription": "Os testes de governança verificam este ativo em relação aos padrões da sua organização. Os resultados aparecerão aqui após a execução dos testes."
 }
