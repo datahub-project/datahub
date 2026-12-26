@@ -30,6 +30,7 @@ from datahub.emitter.rest_emitter import (
 from datahub.emitter.token_provider import TokenProviderAuth
 from datahub.errors import DataHubDeprecationWarning
 from datahub.ingestion.api.common import PipelineContext, RecordEnvelope
+from datahub.ingestion.api.sink import NoopWriteCallback
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.graph.config import DatahubClientConfig
@@ -1373,6 +1374,34 @@ def test_sync_mode_reports_rejected_record_as_failure():
 
     write_callback.on_failure.assert_called_once()
     sink.report.report_failure.assert_called_once()
+
+
+@pytest.mark.timeout(10)
+@pytest.mark.parametrize("mode", list(RestSinkMode))
+def test_flush_reports_refused_records_before_close(
+    requests_mock: requests_mock_module.Mocker, mode: RestSinkMode
+) -> None:
+    requests_mock.get(f"{MOCK_GMS_ENDPOINT}/config", json={"noCode": "true"})
+    requests_mock.post(
+        requests_mock_module.ANY, status_code=422, json={"message": "refused"}
+    )
+    config = DatahubRestSinkConfig(server=MOCK_GMS_ENDPOINT, mode=mode)
+    with DatahubRestSink(PipelineContext(run_id="flush-test"), config) as sink:
+        sink.flush()
+        for written in (1, 2):
+            sink.write_record_async(
+                RecordEnvelope(
+                    MetadataChangeProposalWrapper(
+                        entityUrn=f"urn:li:corpuser:user-{written}",
+                        aspect=models.StatusClass(removed=False),
+                    ),
+                    metadata={},
+                ),
+                NoopWriteCallback(),
+            )
+            sink.flush()
+            assert len(sink.report.failures) == written
+            assert sink.report.pending_requests == 0
 
 
 def test_async_batch_lets_soft_delete_of_bad_urn_through():
