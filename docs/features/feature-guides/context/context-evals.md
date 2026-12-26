@@ -36,11 +36,12 @@ _Screenshot: tracking eval results in Validation > Evals._
 
 ## Creating evals
 
-Evals live under **Validation > Evals**. You can create them in three ways:
+Evals live under **Validation > Evals**. You can create them in four ways:
 
 - **Write them yourself** from the questions your team actually asks. This is the best way to start, with 20 to 50 questions written or reviewed by a data expert.
 - **Generate them** from your published context documents. DataHub drafts questions and expected answers, and an admin reviews each one before it's added.
 - **Define them in code,** in YAML, and manage them from CI with the [evals CLI](../../../cli-commands/evals.md).
+- **Keep them in git** next to the context they test, with [Context as Code (ctx)](./context-as-code.md). On each pull request that changes context, it runs the evals the change could affect, with and without the change, before the change merges. See [Testing Your Context](./context-as-code-testing.md).
 
 Evals for a custom agent can also be added from that agent's **Evals** tab.
 
