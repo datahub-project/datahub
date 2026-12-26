@@ -3423,3 +3423,102 @@ def test_incremental_lineage_unset_does_not_warn() -> None:
     with warnings.catch_warnings():
         warnings.simplefilter("error", ConfigurationWarning)
         _make_source()
+
+
+class TestSnapshotLookupCache:
+    """Verify ``sqlmesh_ctx.snapshots`` is evaluated at most once per Context."""
+
+    @staticmethod
+    def _wrap_ctx(inner: MagicMock, snapshots_fn: object) -> object:
+        class _CountingContext:
+            @property
+            def snapshots(self) -> dict:
+                assert callable(snapshots_fn)
+                return snapshots_fn()
+
+            def __getattr__(self, name: str) -> object:
+                return getattr(inner, name)
+
+        return _CountingContext()
+
+    def test_snapshots_property_evaluated_once_across_all_models(self) -> None:
+        source = _make_source(
+            {
+                "detect_stale_fingerprints": True,
+                "fingerprint_staleness_threshold_hours": 1,
+                "include_column_lineage": False,
+            }
+        )
+        models = {}
+        for i in range(5):
+            model = _make_mock_model(f"analytics.model_{i}")
+            model.gateway = None
+            models[f"analytics.model_{i}"] = model
+        snapshot_map = {
+            fqn: MagicMock(
+                updated_ts=1_700_000_000_000 + idx,
+                table_name=MagicMock(return_value=f"analytics.phys_{idx}"),
+            )
+            for idx, fqn in enumerate(models)
+        }
+
+        inner = _make_mock_context(models, snapshot_map)
+        inner.state_reader.get_environments.return_value = []
+        inner.engine_adapter.fetchone.side_effect = [
+            (1,),
+            *[(idx + 10,) for idx in range(5)],
+        ]
+
+        access_count = 0
+
+        def _counting_snapshots() -> dict:
+            nonlocal access_count
+            access_count += 1
+            return snapshot_map
+
+        ctx = self._wrap_ctx(inner, _counting_snapshots)
+
+        with patch(
+            "datahub.ingestion.source.sqlmesh.sqlmesh_source.SqlmeshContext",
+            return_value=ctx,
+        ):
+            workunits = list(source._ingest_project())
+
+        assert workunits
+        assert access_count == 1
+        assert source.report.num_operations_skipped == 0
+        # Cache is released once the project ingestion completes.
+        assert source._snapshots_cache is None
+        assert source._snapshots_cache_ctx_id is None
+
+    def test_snapshots_failure_is_cached_per_context(self) -> None:
+        source = _make_source({"include_column_lineage": False})
+        models = {}
+        for i in range(4):
+            model = _make_mock_model(f"analytics.model_{i}")
+            model.gateway = None
+            models[f"analytics.model_{i}"] = model
+        inner = _make_mock_context(models, {})
+        inner.state_reader.get_environments.return_value = []
+        inner.engine_adapter.fetchone.side_effect = RuntimeError(
+            "warehouse unavailable"
+        )
+
+        access_count = 0
+
+        def _failing_snapshots() -> dict:
+            nonlocal access_count
+            access_count += 1
+            raise RuntimeError("state backend timeout")
+
+        ctx = self._wrap_ctx(inner, _failing_snapshots)
+
+        with patch(
+            "datahub.ingestion.source.sqlmesh.sqlmesh_source.SqlmeshContext",
+            return_value=ctx,
+        ):
+            list(source._ingest_project())
+
+        assert access_count == 1
+        assert source.report.num_operations_skipped == len(models)
+        assert source._snapshots_cache_error is None
