@@ -1,14 +1,14 @@
 # NOTE: This file is being migrated to pyproject.toml (PEP 621).
 # pyproject.toml is now the source of truth for uv lock / uv sync.
 # setup.py is kept during the transition for backward compatibility
-# (data_files with sysconfig.get_path() cannot be expressed in pyproject.toml).
+# (installing .pth files at the wheel root requires a custom build_py command).
 #
 # After editing dependencies or entry points here, regenerate pyproject.toml:
 #   python scripts/generate_pyproject_deps.py
 #   python scripts/verify_pyproject_equivalence.py
 
-import sysconfig
-from typing import Dict, Set
+import os
+from typing import Any, Dict, Set
 
 import setuptools
 
@@ -1481,6 +1481,48 @@ entry_points = {
 }
 
 
+# Install .pth files that run at interpreter startup:
+# - setproctitle patch avoids a SIGSEGV when a multi-threaded process forks
+#   and something calls setproctitle (macOS).
+# - force_pure_python_sqlglot honours DATAHUB_SQLGLOT_DISABLE_C by loading
+#   sqlglot from .py instead of the mypyc .so extensions.
+_PTH_FILES = (
+    "datahub_setproctitle_patch.pth",
+    "datahub_force_pure_python_sqlglot.pth",
+)
+
+
+def _build_cmdclass() -> Dict[str, Any]:
+    # Metadata-only loaders stub setuptools without subpackages.
+    if not hasattr(setuptools, "__path__"):
+        return {}
+
+    from setuptools.command.build_py import build_py
+
+    class _BuildPy(build_py):
+        def run(self) -> None:
+            super().run()
+            if self.editable_mode:
+                return
+            self.mkpath(self.build_lib)
+            for pth_file in _PTH_FILES:
+                self.copy_file(pth_file, os.path.join(self.build_lib, pth_file))
+
+        def get_source_files(self) -> list[str]:
+            return [*super().get_source_files(), *_PTH_FILES]
+
+        def get_outputs(self, include_bytecode: bool = True) -> list[str]:
+            outputs = super().get_outputs(include_bytecode)
+            if self.editable_mode:
+                return outputs
+            return [
+                *outputs,
+                *(os.path.join(self.build_lib, pth_file) for pth_file in _PTH_FILES),
+            ]
+
+    return {"build_py": _BuildPy}
+
+
 setuptools.setup(
     # Package metadata.
     name=package_metadata["__package_name__"],
@@ -1530,20 +1572,7 @@ setuptools.setup(
         "datahub.cli.resources": ["*.md"],
         "datahub.cli.datapack.resources": ["*.md", "*.json"],
     },
-    # Install .pth files that run at interpreter startup:
-    # - setproctitle patch avoids a SIGSEGV when a multi-threaded process forks
-    #   and something calls setproctitle (macOS).
-    # - force_pure_python_sqlglot honours DATAHUB_SQLGLOT_DISABLE_C by loading
-    #   sqlglot from .py instead of the mypyc .so extensions.
-    data_files=[
-        (
-            sysconfig.get_path("purelib"),
-            [
-                "datahub_setproctitle_patch.pth",
-                "datahub_force_pure_python_sqlglot.pth",
-            ],
-        ),
-    ],
+    cmdclass=_build_cmdclass(),
     entry_points=entry_points,
     # Dependencies.
     install_requires=list(base_requirements | framework_common),
