@@ -414,6 +414,19 @@ an untitled tile `Tile <n>` after its 1-based position in the dashboard's tile l
 `name_untitled_tiles`, note that reordering a dashboard's tiles can rename its untitled tiles; the
 chart URNs do not change.
 
+### Kafka: profiling separates fields with the same name at different paths ([#22095](https://github.com/datahub-project/datahub/pull/22095))
+
+**Affected:** Kafka topics with profiling enabled and fields such as `id` and `order.id`.
+
+**Now:** each field gets its own statistics in new dataset profiles. Previously, values
+from both paths could be combined into one field's statistics. Dataset URNs and schemas
+are unchanged.
+Array-element field profiles now use their schema paths instead of per-index sample paths.
+When an exact path is unavailable, a unique field name still resolves to its schema
+path, including for fields inside nullable JSON Schema arrays and Avro maps of records.
+
+**What to do:** run Kafka ingestion with profiling enabled to refresh affected profiles.
+
 ### Qlik Sense on-prem: QVD paths with reload variables or wildcards become pattern datasets ([#22160](https://github.com/datahub-project/datahub/pull/22160))
 
 **Before:** a QVD path whose folders or file name hold variables set at reload, such as
