@@ -493,6 +493,25 @@ yourself.
 Anything added by hand to the old dataJobs (docs, owners, tags, lineage) has to be added again to the
 step dataJobs.
 
+### Ingestion: connectors claim their connections for automatic platform instance resolution ([#21903](https://github.com/datahub-project/datahub/pull/21903))
+
+**Affected:** recipes that set `pipeline_name`, with or without a `platform_instance`, for a source that
+claims its connections (SQL sources with `host_port`, Snowflake), run with a token that has no
+privileges on the new `dataPlatformConnection` entity type.
+
+**Now:** each run reports which server it ingested and under which platform instance, if any, so other
+sources can look the instance up (see
+[Automatic Platform Instance Resolution](../platform-instances.md#automatic-platform-instance-resolution)).
+DataHub writes the claim. A token without **Create Entity** and **Edit Entity** on
+`dataPlatformConnection` gets the warning `Platform instance claim not authorized` in its run
+report; ingestion itself is not affected. Manual claims, `unclaim`, deleting a claim, and acting on a
+pipeline another token reported need **Manage Metadata Ingestion**. Writing the
+`dataPlatformConnectionInfo` aspect directly is refused.
+
+**What to do:** grant the ingestion token Create Entity and Edit Entity on the
+`dataPlatformConnection` entity type, or set `claim_platform_instance_connections: false` in the
+recipe to stop claiming.
+
 ### SQLMesh: external models with variables in their names get new URNs ([#22049](https://github.com/datahub-project/datahub/pull/22049))
 
 **Affected:** SQLMesh ingestion of external models whose names use SQLMesh variables, such as

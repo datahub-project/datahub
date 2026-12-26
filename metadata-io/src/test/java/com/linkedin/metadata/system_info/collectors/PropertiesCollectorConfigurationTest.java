@@ -1203,6 +1203,8 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "searchService.queryFilterRewriter.domainExpansion.limit",
           "searchService.queryFilterRewriter.domainExpansion.pageSize",
           "searchService.resultBatchSize",
+          "platformInstanceRegistry.cacheRefreshIntervalSeconds",
+          "platformInstanceRegistry.retiredClaimTtlDays",
           "siblings.consumerGroupSuffix",
           "siblings.enabled",
           "siblings.maxGroupHops",

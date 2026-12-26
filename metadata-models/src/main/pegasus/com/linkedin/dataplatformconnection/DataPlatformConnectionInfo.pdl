@@ -1,0 +1,81 @@
+namespace com.linkedin.dataplatformconnection
+
+import com.linkedin.common.Urn
+import com.linkedin.common.FabricTypeName
+
+/**
+ * A claim: which platform instance a connection belongs to. Only GMS writes it, deciding from what
+ * the connectors that ingest the platform report (or what an operator states); consumers such as BI
+ * sources, Spark and Airflow read it, so they can build the same dataset URNs without their own
+ * instance mapping.
+ */
+@Aspect = {
+  "name": "dataPlatformConnectionInfo"
+}
+record DataPlatformConnectionInfo {
+  /**
+   * The data platform the connection belongs to.
+   */
+  platform: Urn
+
+  /**
+   * The normalized connection namespace, "{datahub platform}://{authority}",
+   * e.g. "snowflake://acme-prod" or "postgres://pg.internal:5432".
+   */
+  connectionNamespace: string
+
+  /**
+   * The platform instance this connection resolves to. Absent means the connection is claimed
+   * with no instance: consumers emit URNs without an instance, exactly as today.
+   */
+  instance: optional Urn
+
+  /**
+   * Env of the claim. A consumer uses it only when its own env is a default. On a connector
+   * claim it is the env every holder reported, and absent while they differ or one is unknown;
+   * on a manual claim it is the env stated with it.
+   */
+  env: optional FabricTypeName
+
+  /**
+   * Every ingestion pipeline that presents this connection, with the instance, env and server
+   * its last run reported. The participants whose instance is the claim's hold it; the others
+   * reach the connection with a different platform instance, or with none. One server should have
+   * one platform instance (see the platform instances guide), so a disagreement is noted in each
+   * pipeline's run report. Whether the claim still resolves then depends on established. A manual
+   * claim lists them too, though none of them changes it. A pipeline leaves this list when it stops
+   * presenting the connection.
+   */
+  participants: array[DataPlatformConnectionParticipant] = []
+
+  /**
+   * True once the claim has resolved with no participant disagreeing, for as long as the
+   * pipelines that held it then keep holding it (a holder may move it to another instance). An
+   * established ACTIVE connector claim keeps resolving when a participant disagrees, so a
+   * newcomer cannot take away an instance consumers already use. A connector claim that is not
+   * established does not resolve while any participant disagrees: consumers build URNs exactly as
+   * they would without a claim. An established claim does not resolve either while a disagreeing
+   * participant's fingerprints name a server none of the holders read; that is read from the
+   * participants, so it ends when they do. A manual claim always resolves. Set on every write.
+   */
+  established: boolean = false
+
+  /**
+   * Who made the claim. Decides which claim wins when two disagree.
+   */
+  origin: DataPlatformConnectionClaimOrigin
+
+  /**
+   * ACTIVE while some pipeline holds this connection, or while a manual claim stands; RETIRED once
+   * no pipeline presents it (it still resolves); WITHDRAWN once nobody holds an instance on it (it
+   * resolves like no claim).
+   */
+  state: DataPlatformConnectionClaimState = "ACTIVE"
+
+  /**
+   * The version of the connection key rules that built connectionNamespace. A consumer on other
+   * rules can build a different key for the same server and miss the claim, so it reports claims
+   * built by another version instead of missing them silently.
+   */
+  normalizerVersion: int
+}

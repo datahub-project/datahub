@@ -49,6 +49,7 @@ source:
         - ^urn:li:inviteToken.*
         - ^urn:li:globalSettings.*
         - ^urn:li:dataHubStepState.*
+        - ^urn:li:dataPlatformConnection.* # Platform instance claims: the target refuses them
 ```
 
 ### Limitations

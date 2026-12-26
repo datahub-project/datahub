@@ -98,6 +98,243 @@ sink:
   # sink configs
 ```
 
+## Automatic Platform Instance Resolution
+
+A platform instance only lines up when every recipe that refers to a server uses the same instance
+name. Sources that only see a server from the outside, such as a BI tool, have needed their own
+mapping from connection to instance, repeated in each recipe. Automatic resolution removes that
+mapping: the connector that ingests a server records which instance its connection belongs to, and
+the other sources look it up.
+
+### How it works
+
+When a producer connector runs, it **claims** its connection. A claim says "this server belongs to
+platform instance `X` in env `Y`". A recipe without a `platform_instance` claims no instance;
+DataHub only records that it reaches the server. Claims are stored in DataHub as `dataPlatformConnection` entities. When a consumer meets a connection that its own recipe maps
+to no instance, it looks the connection up in the claims and builds dataset URNs with the claimed
+instance.
+
+A claim is keyed on the platform and the server's address, written as a connection namespace such
+as `postgres://pg.internal:5432`. The address is normalized the same way on both sides: the host
+is lowercased, a trailing dot is dropped, an IPv6 address is written in its short form, the
+platform's default port is filled in, the hosts of a multi-host address are sorted, and
+credentials, the database name and URL parameters are dropped. So these forms all resolve to the
+same claim:
+
+```text
+pg.internal
+PG.internal:5432
+jdbc:postgresql://pg.internal:5432/app?user=etl
+postgres://pg.internal:5432/billing
+```
+
+A platform instance is the whole server, so one claim covers every database on it. Dataset names
+already tell the databases apart.
+
+A Redshift cluster is keyed on its full endpoint, which includes the AWS account, so two accounts
+with a cluster of the same name in the same region do not collide. Redshift also claims the shorter
+`redshift://<cluster>.<region>:<port>` form that OpenLineage uses.
+
+Consumers fetch the claims from `GET /openapi/v3/platform-instances/snapshot`, where each
+connection appears as a SHA-256 of its platform and namespace. The hash is a lookup key, not a
+privacy control: host names are easy to guess, and the claim itself stores the namespace in plain
+text, readable by anyone who can read the entity. READ on `dataPlatformConnection` therefore shows
+which servers DataHub ingests and their addresses, as reading the ingestion recipes would; grant it
+to the same people.
+
+Each claim is served only to a caller with READ on its `dataPlatformConnection` entity. A token whose
+READ names particular connections, or excludes some, gets the claims it may read, and the response
+says claims may be missing; for a token limited to particular connections it says so whether or not
+any are. Their connections do not resolve, and a producer does not release or
+retire them; its run report says `Platform instance claims may not be readable`.
+
+### Producers: who claims
+
+| Source                                                                     | What it claims                                                   |
+| -------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| SQLAlchemy-based sources configured with `host_port` (Postgres, MySQL ...) | The server address. Postgres, MySQL and Oracle add a server id   |
+| Snowflake                                                                  | The account, under its account URL, org-account name and locator |
+
+Claiming is on by default and is turned off with `claim_platform_instance_connections: false`. A
+run reports its claims through the recipe's DataHub connection (the `datahub-rest` sink or
+`datahub_api`), never through a Kafka or file sink, so a recipe that has neither claims nothing.
+A recipe must also set `pipeline_name`: a claim records the pipelines that present it, which is
+what lets it follow a recipe and be retired later. Ingestion sources created in the UI have one. A
+`--dry-run` or `--preview` run claims nothing. The run report lists the claims written, unchanged,
+conflicting and retired. Only a claim someone has to fix is a run warning: one that could not be
+written or was refused, a recipe that a manual claim overrides, and two servers sharing one
+instance. The other outcomes, such as a disagreement the claim already settles or a local address
+left unclaimed, are infos.
+
+The server id is a fingerprint: an identity that survives a change of address. Reading it needs
+a grant on some platforms; without it the claim is still made, and the run report says why it has
+no fingerprint.
+
+| Platform | Server id                       | Grant                                              |
+| -------- | ------------------------------- | -------------------------------------------------- |
+| Postgres | The cluster's system identifier | `pg_monitor`                                       |
+| Oracle   | The database id                 | `SELECT` on `V_$DATABASE` or `SELECT_CATALOG_ROLE` |
+
+MySQL has none: its server UUID names one node, so replicas behind one endpoint would look like
+different servers.
+
+A shared fingerprint never merges two claims on its own. It is recorded for an operator to confirm
+a match later.
+
+### Consumers: who resolves
+
+A consumer turns resolution on and off with `resolve_platform_instances_from_registry`. An
+instance configured in the consumer's own recipe always wins. When it disagrees with the claim,
+the run report shows the difference as drift and the configured instance is kept, unless the recipe
+sets `registry_overrides_config: true`. A consumer reads the claims once per run. If DataHub cannot be reached, URNs are built exactly as
+before.
+
+The run report names a connection that did not resolve, or that drifted, by the consumer's own
+name for it, such as a Tableau database id or a Looker connection name, never by its address: a
+server address can carry a user name or password, and no reading tells them from a host in every
+address.
+
+Each claim records the version of the key rules that built it. When a consumer runs a CLI whose
+rules differ from the producer's, the run report counts those claims under
+`claims_from_other_normalizer`, since the consumer may build another key for the same server. Run
+the producing and consuming pipelines with the same CLI version to clear it.
+
+When a release changes the key rules, each producer claims its server under the new key on its next
+run. The claim under the old key is released, retired, and stops resolving after the retired-claim
+TTL. No recipe reports a manual claim, so it stays under the old key; make it again after such a
+release.
+
+### When claims disagree, change or go away
+
+- **Two recipes, same server, same instance.** The second recipe joins the claim. Splitting one
+  server's tables across several recipes for horizontal scaling works this way.
+- **Two recipes, same server, same instance, different env.** The claim drops its env, so each
+  consumer keeps the env of its own recipe, and the runs report `Platform instance claim env differs`.
+- **Two recipes, two servers behind one address, same instance.** The claim resolves to that
+  instance, which both recipes' tables already use, and the joining recipe's run reports
+  `Two servers use the same platform instance` on every run. Tables with the same name and env
+  on the two servers overwrite each other in DataHub; give each server its own
+  `platform_instance`. The claim records each recipe's server. If one of them still ingests the address
+  but changes or drops its instance, the claim turns off for as long as they disagree and read
+  different servers. A recipe that stops ingesting the address is released and takes its server
+  with it.
+- **Two recipes, same server, different instances.** A server should have one platform instance.
+  The claim lists the second recipe as a conflict, and every run of either recipe reports
+  `Platform instance differs between recipes`. Ingestion is not affected. A claim that has already
+  resolved keeps its instance: consumers already use it, and a new recipe, a test source or a
+  one-off run must not turn their lineage into ghosts. The other recipe's tables are not matched
+  until the recipes agree, and consumers that resolve through the claim list the connection under
+  `disputed_connections` in their run report, so whoever owns that lineage can see why. A claim that has never resolved with every recipe agreeing, such as one
+  a disagreeing recipe took over while another still disagrees, does not resolve: consumers build
+  URNs exactly as they would without the registry and report the connection as conflicted, naming
+  the recipes and their instances. The conflict ends once the recipes agree, or once one of them
+  stops ingesting the server. A manual claim resolves regardless. Which recipe's instance a
+  disputed claim keeps depends on which recipe claimed the server first, so give every recipe
+  that ingests a server the same instance, or pin it with a manual claim.
+- **Two recipes, two servers behind one address, different instances.** Two networks can reuse one
+  private host name, and every AWS account in a region uses the same Athena endpoint. When the
+  recipes' server fingerprints show this, no recipe wins: the claim turns off, even if it has
+  resolved before, because either instance would be wrong for the other server's tables. It resolves
+  again as soon as the recipes report the same server or the same instance.
+- **A server is rebuilt or replaced behind its address.** Nothing changes when one recipe ingests it,
+  or when every recipe uses the same instance. When recipes disagree on the instance and only some
+  have run since, DataHub cannot tell the new server from a second one, so the claim turns off until
+  the others run. If a recipe is paused, release it or pin the server with a manual claim.
+- **The recipe that claimed first has the wrong instance**, for example a test source, or a recipe
+  that a new one with the right instance was meant to replace. Its claim keeps resolving, so the
+  other recipe's tables resolve to the wrong instance. Fix the instance in the recipe that claimed
+  first, or remove it: once it stops ingesting the server, the recipe with the right instance takes
+  the claim over on its next run. Deleting a recipe without a last run leaves it on the claim.
+- **A recipe changes its `platform_instance` or `env`.** When that recipe is the only one on the
+  claim, the claim follows it on its next run, and keeps resolving even if another recipe
+  disagrees with it. When other recipes share the claim, it is listed as
+  a conflict until they agree again; once every recipe on the claim has changed, the last one moves
+  it and the others join on their next run.
+- **A recipe stops ingesting a server**, or turns claiming off. Its claim is released. When no
+  recipe presents it any more, the claim is retired. A retired claim still resolves unless a recipe that reaches the server
+  disagrees with it, so consumers that still see the old
+  address keep matching, and a later active claim replaces it. A retired claim that has not been
+  written for 90 days stops resolving; set `PLATFORM_INSTANCE_REGISTRY_RETIRED_CLAIM_TTL_DAYS` on
+  GMS to change that, or `0` to keep them.
+- **A recipe drops its `platform_instance`.** When it is the only recipe on the claim, the claim is
+  withdrawn, so consumers stop resolving the old one and another recipe may claim
+  the server. When other recipes make the claim, no instance counts as a different instance: the
+  recipe is listed as a conflict, and the claim keeps resolving only if it already did.
+- **A recipe without a `platform_instance` ingests a server nobody has claimed.** DataHub records the
+  recipe on a claim that resolves to nothing, so consumers build URNs without an instance as before.
+  If another recipe later claims the server with an instance, for example a test source, the two
+  disagree and the claim stays off, so lineage to the first recipe's tables keeps working. It
+  resolves once both recipes use the same instance, or once the recipe without one is released. The
+  first recipe has to run once after you upgrade for DataHub to know about it.
+- **An operator soft-deletes a claim.** Consumers stop resolving it and connectors do not claim it
+  again. Hard-delete it to let the next run claim the address anew.
+
+A claim written by hand (origin `MANUAL`) takes precedence over claims made by connectors: a
+connector's claim never replaces it, even a retired one. Every recipe that reaches the server is
+still listed on it with the instance it uses, so you can see who disagrees. Make one with the Python SDK, which
+computes the connection's key the way connectors do:
+
+```python
+from datahub.ingestion.connection_registry.claims import ConnectionClaim
+from datahub.ingestion.connection_registry.namespace import make_connection_key
+from datahub.ingestion.graph.client import get_default_graph
+
+key = make_connection_key("db.example.com:5432", platform="postgres")
+assert key is not None
+with get_default_graph() as graph:
+    change = graph.claim_platform_instance_manually(
+        ConnectionClaim(key=key, instance="core", env="PROD")
+    )
+```
+
+`graph.unclaim_platform_instance(key.urn)` hands a manual claim back to the recipes that ingest
+the server. When the only ones left disagreed with the manual claim but agree on one instance among
+themselves, the claim moves to theirs. When no recipe ingests the server, the claim is withdrawn: it
+resolves like no claim, and the next recipe that ingests the server claims it. Both calls answer
+with the claim as it is after the write.
+
+### Who writes claims
+
+DataHub decides and writes every claim. A connector reports what its run read to
+`POST /openapi/v3/platform-instances/runs`, and DataHub applies the rules above and answers with
+what it did, which the run report shows. Writing the `dataPlatformConnectionInfo` aspect directly
+is refused, so no client can store a claim that breaks these rules.
+
+- Reporting a run needs the **Edit Entity** privilege on each connection it claims or releases, or
+  **Create Entity** for one with no claim yet. Grant them on the `dataPlatformConnection` entity
+  type to the ingestion token.
+- A manual claim and `unclaim` also need **Manage Metadata Ingestion**: a manual claim overrides
+  what every recipe says about a server.
+- A pipeline on a claim is tied to the user or token that last reported it. Changing or releasing
+  it with another one needs **Manage Metadata Ingestion**, so a token cannot take over a pipeline
+  name another team's token reports. Running a recipe with a new token therefore needs that
+  privilege once, or a release of the old pipeline first; until then its run warns
+  `Platform instance claim not authorized` and says so.
+- Deleting a claim, or soft-deleting or restoring it, needs **Manage Metadata Ingestion**.
+
+`GET /openapi/v3/platform-instances/claims` lists the claims the caller may read, with what
+consumers do with each (resolves, resolves while disputed, conflicted or withdrawn), and its
+`participants`: every recipe that reaches the server, with its instance and env, the server it read,
+who last reported it and on which day, and whether it holds the claim. Filter it with
+`pipeline` and `platforms`, or read one connection with `connection=<urn>`. Adding
+`includeRemoved=true` includes soft-deleted claims and needs **Manage Metadata Ingestion**. The `datahub platform-instance` CLI reads it.
+
+### Known limitations
+
+- **One instance per server address.** Every database on a server resolves to the same instance.
+  Two recipes that give different instances to databases of the same server conflict: the claim
+  keeps the first recipe's instance, so the second recipe's tables are not matched until the
+  recipes agree or a manual claim pins the server.
+- **Different addresses do not match on their own.** A consumer that reaches a server through a
+  DNS alias, a load balancer, a private endpoint or another port finds no claim. Map the instance
+  in the consumer's recipe.
+- **Local addresses are not claimed.** A source connecting through `localhost`, a loopback IP or `host.docker.internal`
+  claims nothing for it, because that address means a different server on every machine. The run
+  report notes it.
+- **Consumers see changes after a refresh.** DataHub refreshes the claims it serves every 60
+  seconds (`PLATFORM_INSTANCE_REGISTRY_CACHE_REFRESH_INTERVAL_SECONDS`), so a new claim reaches a
+  consumer on its next run.
+
 ## Alternative Solutions to URN Immutability Challenges
 
 Instead of changing URNs when organizational taxonomy evolves, DataHub provides several alternative approaches that maintain URN immutability while enabling flexible business context management:

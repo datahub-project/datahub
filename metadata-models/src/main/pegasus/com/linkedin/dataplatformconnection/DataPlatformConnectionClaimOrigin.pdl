@@ -1,0 +1,18 @@
+namespace com.linkedin.dataplatformconnection
+
+/**
+ * How a connection claim was made. Decides which claim wins when two disagree: MANUAL beats
+ * CONNECTOR. GMS writes every claim; a MANUAL one only for a caller with the Manage Metadata
+ * Ingestion privilege.
+ */
+enum DataPlatformConnectionClaimOrigin {
+  /**
+   * Decided from the run reports of the connectors that ingest the platform.
+   */
+  CONNECTOR
+
+  /**
+   * Stated by an operator, through the CLI or the API, rather than by an ingestion run.
+   */
+  MANUAL
+}

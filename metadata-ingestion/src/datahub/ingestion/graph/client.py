@@ -26,6 +26,7 @@ from typing import (
     SupportsIndex,
     Tuple,
     Type,
+    TypedDict,
     Union,
 )
 
@@ -52,6 +53,7 @@ from datahub.emitter.rest_emitter import DatahubRestEmitter
 from datahub.emitter.serialization_helper import post_json_transform
 from datahub.emitter.token_provider import TokenProviderAuth
 from datahub.ingestion.auth.registry import build_token_provider
+from datahub.ingestion.connection_registry.namespace import NORMALIZER_VERSION
 from datahub.ingestion.graph.config import (
     ClientMode,
     DatahubClientConfig as DatahubClientConfig,
@@ -121,6 +123,7 @@ from datahub.utilities.urns.structured_properties_urn import (
 from datahub.utilities.urns.urn import guess_entity_type
 
 if TYPE_CHECKING:
+    from datahub.ingestion.connection_registry.claims import ConnectionClaim
     from datahub.ingestion.sink.datahub_rest import (
         DatahubRestSink,
         DatahubRestSinkConfig,
@@ -257,6 +260,154 @@ def _parse_graphql_errors(value: object) -> Tuple[GraphQLErrorDetail, ...]:
                 )
             )
     return tuple(details)
+
+
+class PlatformInstanceClaimParticipant(TypedDict):
+    """One pipeline on a claim, with what its last run reported."""
+
+    pipeline: str
+    # The instance and env this pipeline uses; None for none.
+    instance: Optional[str]
+    env: Optional[str]
+    # Identities of the server it read; empty when it could not read any.
+    fingerprints: List[str]
+    # The user or token that last reported it.
+    reportedBy: str
+    # The day (epoch millis) it last reported the connection.
+    lastReportedAt: int
+    # Whether it uses the claim's instance; otherwise it disagrees with the claim.
+    holds: bool
+
+
+class PlatformInstanceSnapshotEntry(TypedDict, total=False):
+    """One claim in the platform instance registry snapshot."""
+
+    platform: str
+    # The connection id: SHA-256 of platform|namespace.
+    key: str
+    instance: Optional[str]
+    env: Optional[str]
+    # ACTIVE or RETIRED.
+    state: str
+    normalizerVersion: Optional[int]
+    # Present only when recipes disagree on this claim's instance and it still
+    # resolves, because it resolved before they disagreed: who uses what, worded by the
+    # server for the consumer's report.
+    dispute: str
+
+
+class PlatformInstanceSnapshotConflicted(TypedDict, total=False):
+    """A claim that does not resolve because recipes disagree on its instance."""
+
+    platform: str
+    key: str
+    # Who uses which instance, worded by the server for the consumer's report.
+    dispute: str
+
+
+class PlatformInstanceSnapshot(TypedDict, total=False):
+    """The body of GET /openapi/v3/platform-instances/snapshot."""
+
+    normalizerVersion: int
+    # False when this token may not read every claim, so claims can be missing.
+    complete: bool
+    entries: List[PlatformInstanceSnapshotEntry]
+    # Claims left out of entries because recipes disagree on their instance.
+    conflicted: List[PlatformInstanceSnapshotConflicted]
+
+
+class PlatformInstanceListedClaim(TypedDict, total=False):
+    """One claim as GMS decides it, for operators."""
+
+    urn: str
+    platform: str
+    namespace: Optional[str]
+    # None when the claim says no instance.
+    instance: Optional[str]
+    env: Optional[str]
+    # ACTIVE, RETIRED or WITHDRAWN.
+    state: str
+    # CONNECTOR or MANUAL.
+    origin: str
+    # RESOLVES, RESOLVES_DISPUTED, CONFLICTED or WITHDRAWN.
+    resolution: str
+    # Every pipeline that reaches the connection.
+    participants: List[PlatformInstanceClaimParticipant]
+    normalizerVersion: int
+    # Soft-deleted: the registry does not serve it.
+    removed: bool
+
+
+class PlatformInstanceClaimListing(TypedDict, total=False):
+    """The body of GET /openapi/v3/platform-instances/claims."""
+
+    claims: List[PlatformInstanceListedClaim]
+    normalizerVersion: int
+    # False when this token may not read every claim, so claims can be missing.
+    complete: bool
+
+
+class PlatformInstanceClaimNotice(TypedDict):
+    # REJECTED, OUTRANKED, ENV_CONFLICT, SHARED_INSTANCE, CONFLICTED or ERROR.
+    kind: str
+    text: str
+
+
+class PlatformInstanceClaimOutcome(TypedDict, total=False):
+    """What the server did with one claim a run reported."""
+
+    namespace: str
+    # WRITTEN, UNCHANGED, SKIPPED (the planner wrote nothing), or why it was not
+    # written: REJECTED_KEY, UNAUTHORIZED, DELETED or FAILED.
+    status: str
+    # What the server's claim planner decided, such as CREATE, JOIN, MOVE, CONFLICT,
+    # REJECTED or WITHDRAW; None when the claim was refused before planning.
+    transition: Optional[str]
+    notices: List[PlatformInstanceClaimNotice]
+
+
+class PlatformInstanceClaimChange(TypedDict):
+    """The answer to an operator's write."""
+
+    outcome: PlatformInstanceClaimOutcome
+    # The claim as the listing shows it after the write; None when there is none, or
+    # when this token may not read it.
+    claim: Optional[PlatformInstanceListedClaim]
+
+
+class PlatformInstanceClaimRelease(TypedDict, total=False):
+    """A claim a run released or retired, or could not release."""
+
+    urn: str
+    # None when the caller may not see the claim's namespace.
+    namespace: Optional[str]
+    reason: Optional[str]
+
+
+class PlatformInstanceRunResult(TypedDict, total=False):
+    """The body of POST /openapi/v3/platform-instances/runs."""
+
+    # One per claim the run reported; a refused claim is listed here only.
+    claims: List[PlatformInstanceClaimOutcome]
+    # Claims this pipeline no longer presents, taken off them.
+    released: List[PlatformInstanceClaimRelease]
+    # Claims no pipeline presents any more.
+    retired: List[PlatformInstanceClaimRelease]
+    # Releases that could not be written, and releases the caller may not make.
+    failed: List[PlatformInstanceClaimRelease]
+    unauthorized: List[PlatformInstanceClaimRelease]
+    # Why nothing was released, when the run's claim set could not be trusted.
+    notReleased: Optional[str]
+
+
+def _claim_body(claim: "ConnectionClaim") -> Dict[str, Any]:
+    return {
+        "platform": claim.key.platform,
+        "namespace": claim.key.namespace,
+        "instance": claim.instance,
+        "env": claim.env,
+        "fingerprints": list(claim.fingerprints),
+    }
 
 
 class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
@@ -2178,6 +2329,104 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             version = str(max(1, envelope.get("version") or 0))
         aspect = aspect_type.from_obj(post_json_transform(envelope["value"]))
         return aspect, version
+
+    def report_platform_instance_claims(
+        self,
+        pipeline: str,
+        claims: Sequence["ConnectionClaim"],
+        complete: bool,
+        platforms: Optional[Sequence[str]] = None,
+    ) -> Optional[PlatformInstanceRunResult]:
+        """Reports the connections one run of ``pipeline`` read. The server decides and
+        writes the claims and releases those a complete run no longer presents.
+        Returns None when the server predates the endpoint.
+        """
+        body = {
+            "pipeline": pipeline,
+            "complete": complete,
+            "platforms": list(platforms) if platforms is not None else None,
+            # Lets the server say whether it or the client is behind when it rejects
+            # a namespace.
+            "normalizerVersion": NORMALIZER_VERSION,
+            "claims": [_claim_body(claim) for claim in claims],
+        }
+        return self._post_platform_instances("runs", body)
+
+    def claim_platform_instance_manually(
+        self, claim: "ConnectionClaim"
+    ) -> Optional[PlatformInstanceClaimChange]:
+        """Pins a connection to an instance by hand; a manual claim outranks every
+        connector's. Needs the Manage Metadata Ingestion privilege. Returns None when
+        the server predates the endpoint."""
+        return self._post_platform_instances("claims/manual", _claim_body(claim))
+
+    def unclaim_platform_instance(
+        self, connection_urn: str
+    ) -> Optional[PlatformInstanceClaimChange]:
+        """Hands a manual claim back to the recipes that ingest the connection, or
+        withdraws it when none does. Returns None when the server predates the
+        endpoint."""
+        return self._post_platform_instances(
+            "claims/unclaim", {"connection": connection_urn}
+        )
+
+    def _post_platform_instances(self, path: str, body: Dict[str, Any]) -> Any:
+        url = f"{self._gms_server}/openapi/v3/platform-instances/{path}"
+        response = self._session.post(url, json=body)
+        if response.status_code == 404:
+            return None
+        if response.status_code == 400:
+            try:
+                reason = response.json().get("error")
+            except (ValueError, AttributeError):
+                reason = None
+            if reason:
+                raise HTTPError(f"400 Bad Request: {reason}", response=response)
+        response.raise_for_status()
+        return response.json()
+
+    def get_platform_instance_snapshot(
+        self, platforms: Optional[Sequence[str]] = None
+    ) -> Optional[PlatformInstanceSnapshot]:
+        """The platform instance registry snapshot: every claimed connection as hashed key
+        to (instance, env). Returns None when the server predates the registry.
+        """
+        url = f"{self._gms_server}/openapi/v3/platform-instances/snapshot"
+        params = {"platforms": ",".join(platforms)} if platforms else None
+        response = self._session.get(url, params=params)
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        return response.json()
+
+    def list_platform_instance_claims(
+        self,
+        pipeline: Optional[str] = None,
+        platforms: Optional[Sequence[str]] = None,
+        connection: Optional[str] = None,
+        include_removed: bool = False,
+    ) -> Optional[PlatformInstanceClaimListing]:
+        """The platform instance claims this token may read, each with what consumers do
+        with it. ``pipeline`` keeps the claims that list it, holding or disagreeing;
+        ``connection`` keeps the one with that URN, read as stored now rather than from
+        the server's cache; ``include_removed`` adds soft-deleted claims and needs the
+        Manage Metadata Ingestion privilege. Returns None when the server predates the
+        registry."""
+        url = f"{self._gms_server}/openapi/v3/platform-instances/claims"
+        params: Dict[str, str] = {}
+        if pipeline is not None:
+            params["pipeline"] = pipeline
+        if platforms:
+            params["platforms"] = ",".join(platforms)
+        if connection is not None:
+            params["connection"] = connection
+        if include_removed:
+            params["includeRemoved"] = "true"
+        response = self._session.get(url, params=params)
+        if response.status_code == 404:
+            return None
+        response.raise_for_status()
+        return response.json()
 
     def _assertion_result_shared(self) -> str:
         fragment: str = """

@@ -17,6 +17,11 @@ from datahub.configuration.common import (
     OperationalError,
 )
 from datahub.emitter.emit_mode import EmitMode
+from datahub.ingestion.connection_registry.claims import ConnectionClaim
+from datahub.ingestion.connection_registry.namespace import (
+    NORMALIZER_VERSION,
+    make_connection_key,
+)
 from datahub.ingestion.graph.client import _APPEND_MAX_ATTEMPTS, DataHubGraph
 from datahub.metadata.schema_classes import (
     AuditStampClass,
@@ -766,3 +771,113 @@ class TestExecuteGraphqlErrors:
         assert isinstance(restored, GraphQLQueryError)
         assert restored.args == error.args
         assert vars(restored) == {"errors": error.errors, "hint": "retry later"}
+
+
+class TestPlatformInstanceClaims:
+    @staticmethod
+    def _claim() -> ConnectionClaim:
+        key = make_connection_key("pg.internal", platform="postgres")
+        assert key is not None
+        return ConnectionClaim(
+            key=key, instance="pg_a", env="PROD", fingerprints=("postgres:sysid:1",)
+        )
+
+    @staticmethod
+    def _response(status: int, body: Optional[Dict[str, Any]] = None) -> MagicMock:
+        response = MagicMock()
+        response.status_code = status
+        response.json.return_value = body or {}
+        return response
+
+    def test_a_run_is_posted_with_what_each_claim_says(self) -> None:
+        session = MagicMock()
+        session.post.return_value = self._response(200, {"claims": []})
+
+        result = _graph(session).report_platform_instance_claims(
+            "pg_recipe", [self._claim()], complete=False
+        )
+
+        assert result == {"claims": []}
+        url = session.post.call_args.args[0]
+        assert url == "http://localhost:8080/openapi/v3/platform-instances/runs"
+        assert session.post.call_args.kwargs["json"] == {
+            "pipeline": "pg_recipe",
+            "complete": False,
+            "platforms": None,
+            "normalizerVersion": NORMALIZER_VERSION,
+            "claims": [
+                {
+                    "platform": "postgres",
+                    "namespace": "postgres://pg.internal:5432",
+                    "instance": "pg_a",
+                    "env": "PROD",
+                    "fingerprints": ["postgres:sysid:1"],
+                }
+            ],
+        }
+
+    def test_a_bad_request_raises_with_the_servers_reason(self) -> None:
+        session = MagicMock()
+        response = self._response(400, {"error": "needs a pipeline name"})
+        response.raise_for_status.side_effect = HTTPError(response=response)
+        session.post.return_value = response
+
+        with pytest.raises(HTTPError, match="needs a pipeline name"):
+            _graph(session).report_platform_instance_claims("p", [], complete=True)
+
+    def test_the_claim_listing_is_read_with_its_filters(self) -> None:
+        session = MagicMock()
+        listing = {"claims": [], "normalizerVersion": 1, "complete": True}
+        session.get.return_value = self._response(200, listing)
+
+        result = _graph(session).list_platform_instance_claims(
+            pipeline="pg_recipe",
+            platforms=["postgres"],
+            connection="urn:li:dataPlatformConnection:abc",
+            include_removed=True,
+        )
+
+        assert result == listing
+        assert session.get.call_args.args[0].endswith("/platform-instances/claims")
+        assert session.get.call_args.kwargs["params"] == {
+            "pipeline": "pg_recipe",
+            "platforms": "postgres",
+            "connection": "urn:li:dataPlatformConnection:abc",
+            "includeRemoved": "true",
+        }
+
+    def test_a_server_without_the_run_endpoint_answers_none(self) -> None:
+        session = MagicMock()
+        session.post.return_value = self._response(404)
+
+        assert (
+            _graph(session).report_platform_instance_claims("p", [], complete=True)
+            is None
+        )
+
+    def test_a_manual_claim_is_posted(self) -> None:
+        session = MagicMock()
+        change = {
+            "outcome": {"status": "WRITTEN"},
+            "claim": {"instance": "pg_a", "resolution": "RESOLVES"},
+        }
+        session.post.return_value = self._response(200, change)
+
+        result = _graph(session).claim_platform_instance_manually(self._claim())
+
+        assert result == change
+        assert session.post.call_args.args[0].endswith(
+            "/platform-instances/claims/manual"
+        )
+        assert session.post.call_args.kwargs["json"]["instance"] == "pg_a"
+
+    def test_unclaim_is_posted_with_the_connection(self) -> None:
+        session = MagicMock()
+        session.post.return_value = self._response(200, {"status": "WRITTEN"})
+
+        _graph(session).unclaim_platform_instance("urn:li:dataPlatformConnection:abc")
+
+        assert session.post.call_args.args[0].endswith("/claims/unclaim")
+        assert session.post.call_args.kwargs["json"] == {
+            "connection": "urn:li:dataPlatformConnection:abc"
+        }
