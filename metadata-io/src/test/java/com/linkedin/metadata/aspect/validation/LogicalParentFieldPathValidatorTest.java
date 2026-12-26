@@ -16,7 +16,6 @@ import com.linkedin.metadata.aspect.CachingAspectRetriever;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.BatchItem;
-import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.models.registry.EntityRegistry;
@@ -54,15 +53,7 @@ public class LogicalParentFieldPathValidatorTest {
 
   @BeforeMethod
   public void setup() {
-    validator =
-        new LogicalParentFieldPathValidator()
-            .setConfig(
-                AspectPluginConfig.builder()
-                    .className("test")
-                    .enabled(true)
-                    .supportedOperations(List.of("UPSERT"))
-                    .supportedEntityAspectNames(List.of())
-                    .build());
+    validator = LogicalParentFieldPathValidator.create();
     mockAspectRetriever = Mockito.mock(CachingAspectRetriever.class);
     schemaAspects.clear();
     Mockito.doAnswer(
@@ -88,13 +79,26 @@ public class LogicalParentFieldPathValidatorTest {
             .build();
   }
 
-  private void stubSchema(Urn datasetUrn, String... fieldPaths) {
+  private SchemaMetadata schema(String... fieldPaths) {
     SchemaFieldArray fields = new SchemaFieldArray();
     for (String path : fieldPaths) {
       fields.add(new SchemaField().setFieldPath(path));
     }
-    SchemaMetadata schema = new SchemaMetadata().setFields(fields);
-    schemaAspects.put(datasetUrn, new Aspect(schema.data()));
+    return new SchemaMetadata().setFields(fields);
+  }
+
+  private void stubSchema(Urn datasetUrn, String... fieldPaths) {
+    schemaAspects.put(datasetUrn, new Aspect(schema(fieldPaths).data()));
+  }
+
+  private BatchItem proposedSchema(Urn dataset, String... fields) {
+    return TestMCP.ofOneUpsertItem(dataset, schema(fields), registry).iterator().next();
+  }
+
+  private List<AspectValidationException> validateBatch(BatchItem... items) {
+    return validator
+        .validateProposed(OperationFingerprint.EMPTY, List.of(items), retrieverContext, null)
+        .toList();
   }
 
   private BatchItem columnLink(String childField, String parentField) {
@@ -103,6 +107,81 @@ public class LogicalParentFieldPathValidatorTest {
     LogicalParent aspect =
         new LogicalParent().setParent(new Edge().setDestinationUrn(parentFieldUrn));
     return TestMCP.ofOneUpsertItem(childFieldUrn, aspect, registry).stream().findFirst().get();
+  }
+
+  @Test
+  public void testProposedSchemasAreVisibleInEitherOrder() {
+    BatchItem parent = proposedSchema(PARENT_DATASET, "key");
+    BatchItem child = proposedSchema(CHILD_DATASET, "id");
+    BatchItem link = columnLink("id", "key");
+
+    Assert.assertTrue(validateBatch(parent, child, link).isEmpty());
+    Assert.assertTrue(validateBatch(link, child, parent).isEmpty());
+    Mockito.verifyNoInteractions(mockAspectRetriever);
+  }
+
+  @Test
+  public void testOnlyMissingSchemaIsRead() {
+    stubSchema(PARENT_DATASET, "key");
+    stubSchema(CHILD_DATASET, "old");
+    Assert.assertTrue(
+        validateBatch(columnLink("id", "key"), proposedSchema(CHILD_DATASET, "id")).isEmpty());
+    Mockito.verify(mockAspectRetriever)
+        .getLatestAspectObjects(
+            any(OperationFingerprint.class),
+            eq(Set.of(PARENT_DATASET)),
+            eq(Set.of(SCHEMA_METADATA_ASPECT_NAME)));
+  }
+
+  @Test
+  public void testProposedSchemaDoesNotRetainRemovedFields() {
+    stubSchema(PARENT_DATASET, "removed");
+    List<AspectValidationException> errors =
+        validateBatch(
+            proposedSchema(CHILD_DATASET, "id"),
+            columnLink("id", "removed"),
+            proposedSchema(PARENT_DATASET, "replacement"));
+    Assert.assertEquals(errors.size(), 1);
+    Assert.assertTrue(
+        errors.get(0).getMessage().contains("Field path 'removed' not found on parent"));
+    Mockito.verifyNoInteractions(mockAspectRetriever);
+  }
+
+  @Test
+  public void testEmptyProposedSchemaDoesNotFallBackToStoredFields() {
+    stubSchema(CHILD_DATASET, "id");
+    List<AspectValidationException> errors =
+        validateBatch(
+            proposedSchema(CHILD_DATASET),
+            columnLink("id", "key"),
+            proposedSchema(PARENT_DATASET, "key"));
+    Assert.assertEquals(errors.size(), 1);
+    Assert.assertTrue(errors.get(0).getMessage().contains("Field path 'id' not found on child"));
+    Mockito.verifyNoInteractions(mockAspectRetriever);
+  }
+
+  @Test
+  public void testSchemaPatchIsNotACompleteSchema() {
+    stubSchema(CHILD_DATASET, "id");
+    BatchItem patch =
+        TestPatchMCP.of(
+            CHILD_DATASET,
+            SCHEMA_METADATA_ASPECT_NAME,
+            "[{\"op\":\"replace\",\"path\":\"/version\",\"value\":1}]");
+    Assert.assertTrue(
+        validateBatch(patch, proposedSchema(PARENT_DATASET, "key"), columnLink("id", "key"))
+            .isEmpty());
+    Mockito.verify(mockAspectRetriever)
+        .getLatestAspectObjects(
+            any(OperationFingerprint.class),
+            eq(Set.of(CHILD_DATASET)),
+            eq(Set.of(SCHEMA_METADATA_ASPECT_NAME)));
+  }
+
+  @Test
+  public void testSchemaWithoutLinkNeedsNoReads() {
+    Assert.assertTrue(validateBatch(proposedSchema(CHILD_DATASET, "id")).isEmpty());
+    Mockito.verifyNoInteractions(mockAspectRetriever);
   }
 
   @Test
