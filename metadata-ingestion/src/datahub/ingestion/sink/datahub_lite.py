@@ -51,5 +51,6 @@ class DataHubLiteSink(Sink[DataHubLiteSinkConfig, SinkReport]):
                 write_callback.on_success(record_envelope, success_metadata={})
 
     def close(self):
+        super().close()
         if self.datahub_lite:
             self.datahub_lite.close()
