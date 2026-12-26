@@ -12,6 +12,7 @@ from typing import Any, Dict, Iterator, List, Mapping, Optional, Set, Tuple, Uni
 from urllib.parse import quote
 
 import requests
+from pydantic import ValidationError
 from requests.adapters import HTTPAdapter
 from typing_extensions import LiteralString
 from urllib3 import Retry
@@ -27,6 +28,7 @@ from datahub.ingestion.source.dremio.dremio_models import (
     DremioContainerResponse,
     DremioEntityContainerType,
     DremioJobState,
+    DremioViewGraph,
 )
 from datahub.ingestion.source.dremio.dremio_reporting import DremioSourceReport
 from datahub.ingestion.source.dremio.dremio_sql_queries import DremioSQLQueries
@@ -1210,21 +1212,26 @@ class DremioAPIOperations:
 
         return False
 
-    def get_view_parents(self, dataset_id: str) -> List:
-        parents_list = []
+    def get_view_parents(self, dataset_id: str) -> Optional[List[str]]:
+        if self.edition != DremioEdition.ENTERPRISE:
+            return []
 
-        if self.edition == DremioEdition.ENTERPRISE:
-            parents = self.get(
-                url=f"/catalog/{dataset_id}/graph",
-            ).get("parents")
+        try:
+            graph = DremioViewGraph.model_validate(
+                self.get(url=f"/catalog/{dataset_id}/graph")
+            )
+        except (DremioAPIException, requests.RequestException, ValidationError) as exc:
+            # Raising here closes the catalog iterator before the view or any
+            # subsequent datasets reach the source. Keep SQL lineage available.
+            self.report.num_view_parent_lookups_failed += 1
+            self.report.failure(
+                title="Dremio view parents unavailable",
+                message="Could not read the view's parent graph. Lineage from its SQL definition may be incomplete.",
+                context=f"{dataset_id} ({type(exc).__name__})",
+            )
+            return None
 
-            if not parents:
-                return []
-
-            for parent in parents:
-                parents_list.append(".".join(parent.get("path")))
-
-        return parents_list
+        return [".".join(parent.path) for parent in graph.parents]
 
     def _supports_array_queried_datasets(self) -> bool:
         """Detect whether sys.jobs_recent.queried_datasets is ARRAY<VARCHAR>
