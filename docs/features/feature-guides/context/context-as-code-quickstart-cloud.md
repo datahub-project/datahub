@@ -17,7 +17,7 @@ Using open-source DataHub? See [Quickstart: Context as Code](context-as-code-qui
 
 ## What you need
 
-- DataHub Cloud 2.4.4 or later, with the **Context** add-on. If you're not sure you have it, ask your DataHub admin or your DataHub account team.
+- DataHub Cloud 2.4.4 or later, with the **Context** add-on and AI features turned on. If you're not sure you have it, ask your DataHub admin or your DataHub account team.
 - A DataHub [personal access token](../../../authentication/personal-access-tokens.md). An Admin's token has everything this quickstart needs. With another token, `ctx doctor` in Step 8 lists any privilege it lacks.
 - [uv](https://docs.astral.sh/uv/) and git.
 
@@ -25,7 +25,7 @@ Using open-source DataHub? See [Quickstart: Context as Code](context-as-code-qui
 
 Pick a table your team knows well, and a question about it that has a catch: a filter everyone forgets, a column that looks right but isn't, a definition that differs from the obvious one. Put the question to Ask DataHub, and note its answer.
 
-This quickstart uses `analytics.core.accounts` and "How many accounts churned last month?", where the catch is that test accounts must be left out. Use your own table and question.
+This quickstart uses `analytics.core.accounts` and "How many accounts churned last month?", where the catch is that test accounts must be left out. Use your own: from here on, replace `analytics.core.accounts`, the rule and the SQL with yours. The agent can only use a page about a table that's in your DataHub.
 
 ## Step 2: Point ctx at your instance
 
@@ -47,7 +47,7 @@ UV_INDEX_CTX_USERNAME=__token__ UV_INDEX_CTX_PASSWORD=$DATAHUB_GMS_TOKEN \
   --with 'datahub-context-cloud>=0.1.0.dev0' \
   'datahub-context[deploy,evals]'
 ctx --version
-ctx plugins   # confirm the curator eval harness is listed
+ctx plugins   # confirm it lists an eval harness from datahub-context-cloud
 ```
 
 ## Step 4: Create a context repository
@@ -123,7 +123,7 @@ ctx test --dry-run   # which evals would run, and why. Offline: lists eval:month
 ctx test
 ```
 
-`ctx test` asks DataHub's AI agent the eval's question twice: once with the pages on `main`, which don't have your guide, and once with your branch. An AI judge grades each answer against your reference query. The report's heading and the eval's row tell you what the page did:
+`ctx test` takes a few minutes. It asks DataHub's AI agent the eval's question twice: once with the pages on `main`, which don't have your guide, and once with your branch. An AI judge grades each answer against your reference query. The report's heading and the eval's row tell you what the page did:
 
 | You see                                                                   | What it means, and what to do                                                                                                                                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -143,7 +143,7 @@ Merge the branch, as a reviewer would after reading the test result:
 git switch main && git merge add-churn-guide
 ```
 
-Check the token, and preview what will be published. The preview lists your guide and eval, and lists the starter pages `domain.md` and `gotchas.md` as **held back**: until someone replaces their starter text, they're published as unpublished, so they never show up in search or in answers.
+Check the token, and preview what will be published. The preview lists your guide and eval, and lists the starter pages `domain.md` and `gotchas.md` as **held back**: until someone replaces their starter text, they're published but hidden from search and answers ([why](context-as-code-publishing.md#what-deploy-publishes)).
 
 ```bash
 ctx doctor            # can this token publish the repository? Writes nothing.
@@ -165,14 +165,19 @@ The preview also lists `domain:revenue` as not linked. `ctx` never creates DataH
 
 ## Next steps
 
-- **Share the repository.** Before running `--set-secrets`, switch `DATAHUB_GMS_TOKEN` from your personal token to a service account’s token. Replace the placeholder teams in `CODEOWNERS` and commit the file. Then push to a new private GitHub repository and set up CI:
+- **Share the repository:**
 
-  ```bash
-  gh repo create <owner>/<name> --private --source . --push
-  ctx init . --github <owner>/<name> --set-secrets --protect
-  ```
+  1. Set `DATAHUB_GMS_TOKEN` to a [service account's token](context-as-code.md#create-a-service-account-for-ci) instead of your own.
+  2. Replace the placeholder teams in `CODEOWNERS`, and commit.
+  3. Push to a new private GitHub repository, and let `ctx init` store the secrets and turn on branch protection (it writes no files this time):
 
-  Because the repository is already on GitHub, `ctx init` writes no files: it stores the secrets and turns on branch protection. After that, pull requests with access to both secrets get a test-result comment, and every merge previews what it would publish until you set `deploy: merge`. After the first successful publish under the repository's GitHub name, delete the `local/acme-context` documents and eval from DataHub. See [Context as Code (ctx)](context-as-code.md#step-2-create-the-repository).
+     ```bash
+     gh repo create <owner>/<name> --private --source . --push
+     ctx init . --github <owner>/<name> --set-secrets --protect
+     ```
+
+  4. Pull requests now get a test-result comment, and merges only preview. When the preview looks right, set `deploy: merge` in `ctx.yaml` (see [Step 4](context-as-code.md#step-4-publish-for-the-first-time)).
+  5. After the first publish under the repository's GitHub name, delete the `local/acme-context` documents and eval from DataHub.
 
 - **Bring in what you have.** `ctx import` brings in Markdown guides and DataHub documents, and `ctx import evals` brings in the evals you already have in DataHub. See [Step 3](context-as-code.md#step-3-bring-in-what-you-already-have).
 - **Certify pages.** When a person verifies a page in review, deploy certifies it in DataHub, so agents and people know to trust it. See [Draft, verified and certified pages](context-as-code-publishing.md#draft-verified-and-certified-pages).

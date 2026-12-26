@@ -338,12 +338,12 @@ module.exports = {
               },
               items: [
                 {
-                  label: "Quickstart",
+                  label: "Quickstart (open source)",
                   type: "doc",
                   id: "docs/features/feature-guides/context/context-as-code-quickstart",
                 },
                 {
-                  label: "Quickstart on DataHub Cloud",
+                  label: "Quickstart (DataHub Cloud)",
                   type: "doc",
                   id: "docs/features/feature-guides/context/context-as-code-quickstart-cloud",
                   className: "saasOnly",

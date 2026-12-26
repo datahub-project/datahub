@@ -13,12 +13,20 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 The static tests run offline, with any DataHub or none. The evals need an eval harness installed next to `ctx`: DataHub Cloud provides one, or you can write your own. See [What works with open-source DataHub](context-as-code.md#what-works-with-open-source-datahub-and-what-cloud-adds).
 :::
 
-`ctx test` runs two kinds of test on a change, in order:
+`ctx test` first runs offline checks on your change, then asks your agent each question the change could affect, once without the change and once with it, and reports whether any answer got worse. To read a result, jump to [The verdict](#the-verdict).
 
-1. **Static tests.** Everything `ctx check` checks: frontmatter against the schemas, references that name nothing, layout, and any other rules your repository turns on. Some rules are off by default, among them the wording checks and the warning for a change that edits an existing eval together with the page it grades (see [Choosing your rules](context-as-code.md#choosing-your-rules)). They are offline and take seconds. If one fails, `ctx test` stops there and no eval runs. Then a few checks only `ctx test` runs, such as which references a deploy would leave unlinked. If one of these fails, the evals still run, and `ctx test` fails at the end. `ctx check` doesn't run them; `ctx test --static` does.
-2. **Evals.** A change to a guide can read perfectly well, pass review, and still send your agent the wrong way. You only find out by asking the agent. The evals do that: `ctx test` asks your agent the questions the change could affect, once with the pages at the base revision and once with the change, and reports whether any answer got worse.
+A change to a guide can read perfectly well, pass review, and still send your agent the wrong way. You only find out by asking the agent, and that's what the evals do.
+
+<details>
+<summary>Static tests, and what each run compares</summary>
+
+**Static tests.** Everything `ctx check` checks: frontmatter against the schemas, references that name nothing, layout, and any other rules your repository turns on. Some rules are off by default, among them the wording checks and the warning for a change that edits an existing eval together with the page it grades (see [Choosing your rules](context-as-code.md#choosing-your-rules)). They are offline and take seconds. If one fails, `ctx test` stops there and no eval runs. Then a few checks only `ctx test` runs, such as which references a deploy would leave unlinked. If one of these fails, the evals still run, and `ctx test` fails at the end. `ctx check` doesn't run them; `ctx test --static` does.
 
 `ctx test` runs in CI on every pull request that changes context (the **ctx test** check, `ctx-test`), provided both DataHub secrets are available and the pull request lacks the `ctx:skip-evals` label. CI compares the pull request’s base and head commits. Locally, the default comparison runs from where your branch diverged from the default branch to your working tree, including uncommitted edits. Use `--base` and `--head` to choose specific commits. `ctx test --static` runs only the static tests, offline, with no credentials. `ctx check` runs the first set of checks and can fix some findings (`ctx check --fix`); use it while you edit.
+
+</details>
+
+On DataHub Cloud, [Context Evals](context-evals.md) are these same evals after `ctx deploy` publishes them: DataHub runs them on a schedule and keeps their results.
 
 ## Evals: the questions it asks
 
@@ -70,25 +78,28 @@ snapshot_date: 2026-11-01
 
 Create one with `ctx new eval <name> --domain <domain> --question "..." --covers ...`. It writes a query eval; add `--grading answer` for a metadata eval, which starts with today's `snapshot_date`. The new eval is a `candidate` with the owner `TODO(owner)`, so it reports but never blocks. Write the reference first. When you trust the eval, set `tier: locked` in a pull request of its own, and give it a real owner: replace `TODO(owner)`, or leave it and let its folder's `CODEOWNERS` team own it. On DataHub Cloud, you can also bring in existing evals with `ctx import evals`.
 
-Repositories made by older builds of `ctx` may have query evals whose SQL is under `reference_answer`. They still work. New evals use `reference_query`.
+Start with the twenty or so questions your team is actually asked. Add an eval for each rule you add to a page, in the same pull request, written before the page change so it states what a good answer is. A new eval runs from the pull request; an eval that already exists is graded at its base version, so a pull request can't loosen the eval that grades it.
 
-Start with the twenty or so questions your team is actually asked. Add an eval for each rule you add to a page, in the same pull request as the page change, written before the page change so it states what a good answer is. `ctx test` runs a new eval from the pull request's YAML, with and without the page change, so it can show whether the answer improved. An eval that already exists is graded at its base version, so a pull request cannot loosen the eval that grades it. Evals brought in with `ctx import evals` are the exception: by default, `ctx test` grades with the eval's current version in DataHub, including edits made there. To grade every eval from its file in the repository, run `ctx test --evals-from repo`, and add `--evals-from repo` to the `ctx test` step in `.github/workflows/ctx-test.yml`. `ctx upgrade` rewrites that workflow, so add it again after an upgrade.
+<details>
+<summary>Evals imported from DataHub</summary>
+
+By default, `ctx test` grades an eval brought in with `ctx import evals` with its current version in DataHub, including edits made there. To grade every eval from its file in the repository, run `ctx test --evals-from repo`, and add `--evals-from repo` to the `ctx test` step in `.github/workflows/ctx-test.yml`. `ctx upgrade` rewrites that workflow, so add it again after an upgrade.
+
+</details>
 
 ## What runs
 
-1. **Pick the evals.** A change to any page can pick evals: a table page, guide, policy, decision, runbook, routing, domain or gotchas page. An eval runs when its `covers` names a page your change touches, a table that a changed guide, decision, runbook, domain or gotchas page covers, or something a changed policy applies to; or when the eval belongs to the domain of a changed domain or gotchas page. Locked evals go first, and by default at most six run per pull request: `test.max_evals` in `ctx.yaml` or `--max-evals` changes the limit, and `--all-evals` (the `ctx:all-evals` label in CI) runs every affected eval. When more are affected, the pull request comment says how many ran.
+1. **Pick the evals.** An eval runs when its `covers` names a page your change touches, or a table a changed page covers. Locked evals go first, and at most six run per pull request unless you raise `test.max_evals` in `ctx.yaml`; the comment says when more were affected.
 2. **Skip changes an agent can't see.** A change that alters how a page is written but not what it says (reordered frontmatter, reflowed whitespace, a renamed `title` key) is reported and not tested.
-3. **Ask both sides.** Each eval is asked against your live DataHub twice, with the same agent and the same grader: once with the pages at the base revision, once with your change. Copies of the changed pages that the repository has retired are hidden on both sides, so the change is the only difference.
-4. **Grade.** The harness's grader (on DataHub Cloud, an AI judge) grades each answer against the eval's reference. For a query eval, it compares the agent's query with `reference_query`. For a metadata eval, it compares the agent's answer with `reference_answer`. Queries are graded, not run against your warehouse.
+3. **Ask both sides.** Each eval is asked against your live DataHub twice: once with the pages at the base revision, once with your change.
+4. **Grade.** Each answer is graded against the eval's reference: the agent's query against `reference_query`, or its answer against `reference_answer`. Queries are graded, not run against your warehouse.
 5. **Retry disagreements.** When the two sides disagree, each side is asked twice more, and the majority decides.
 
 `ctx test --dry-run` shows which evals would run, offline, without credentials. Use it before you push.
 
 ## The verdict
 
-`ctx test` posts one comment on the pull request, and prints the same report when you run it locally. Its heading starts `ctx test report ·` and a few words for the result, such as `✅ Safe to merge`, `⚠️ Probably safe · 1 question worse` or `❌ Got worse`. Then come a line on what the pull request changes, at most one line explaining the result when the table alone would mislead, and a table of the evals. Under it, a collapsible **Details** block has one part per question, in the table's order (worst first), with the agent's answer on `main` and with your change (the SQL for a query eval, the text for a metadata eval) and the grader's reason for each side. For a query eval the comment shows the answer's main query, the first one that reads a table, which the grader judges, and says so when the answer holds more than one query. Long answers are shortened; in CI, this run's artifact holds all of it (see [Tips](#tips)). When the harness couldn't show a changed page to the agent, for example because the tenant's default view hides it, the comment lists it as a page that couldn't be tested. A run that stops on the static tests lists the errors instead, and says no eval ran.
-
-The heading, and `ctx test`'s exit code:
+`ctx test` posts one comment on the pull request, and prints the same report when you run it locally. Its heading, and `ctx test`'s exit code:
 
 | Heading                                                                           | Exit code | Meaning                                                                                                                                                                                                                                                                                                    |
 | --------------------------------------------------------------------------------- | --------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -104,6 +115,8 @@ The heading, and `ctx test`'s exit code:
 | **➖ Not checked**                                                                | 0         | No eval ran: the change doesn't alter what an agent reads, or no eval covers the changed pages. Add an eval in the same pull request to test the change.                                                                                                                                                   |
 | **⏭️ Skipped**                                                                    | 0         | The evals did not run: no eval harness is installed (see [Troubleshooting](context-as-code.md#troubleshooting)), or the pull request has the `ctx:skip-evals` label (the heading then reads `ctx test: evals skipped`).                                                                                    |
 
+Under the heading, a table lists each eval's result, worst first, and a collapsible **Details** block shows each answer on `main` and with your change (the SQL for a query eval), with the grader's reason for each side. Long answers are shortened; in CI, the run's artifact holds all of it (see [Tips](#tips)). When a changed page couldn't be tested, the comment lists it. A run that stops on the static tests lists the errors instead.
+
 When the table alone would mislead, the line under the heading says what the run shows about the change: for example, that the questions that test it were already answered correctly on `main`, that they fail on `main` and with the change (_1 of the 2 questions that test this change fails on main and with this PR_), that the agent read the changed page but no answer got better, or that the evals that ran didn't use what the change says. When questions fail on both sides, check that the tables they ask about are in DataHub and that their references are right. `ctx test --json` and the run's `verdicts.json` give the same result as a `helps` value.
 
 ### Evals that need attention
@@ -111,7 +124,7 @@ When the table alone would mislead, the line under the heading says what the run
 The comment lists evals that can't fully judge a change. Candidate evals and evals with no owner never block; the others still block when they get worse.
 
 - **Candidate eval** or **no owner**: the eval reports but can't block. Set `tier: locked` and a real owner when you trust it.
-- **No snapshot date**: an eval graded on a value (`grading: answer`, `number`, `both` or `judge_only`) doesn't say when its reference was true, so a right answer can fail once the data changes. Set `snapshot_date: YYYY-MM-DD` to the date the reference was true, or `stable_source` to a table whose data doesn't change. `ctx check` reports the same evals (`EVL002`). A query eval is graded on its query, so it needs neither.
+- **No snapshot date**: an eval graded on its answer rather than its query doesn't say when its reference was true, so a right answer can fail once the data changes. Set `snapshot_date: YYYY-MM-DD` to the date the reference was true, or `stable_source` to a table whose data doesn't change. `ctx check` reports the same evals (`EVL002`). A query eval is graded on its query, so it needs neither.
 - **Default grading guidelines**: the eval uses the standard grading rubric. To say what a good answer must and must not contain, write your own under `judge.guidelines`.
 
 ## Tips
