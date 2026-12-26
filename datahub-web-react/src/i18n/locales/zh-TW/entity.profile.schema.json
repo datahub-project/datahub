@@ -77,6 +77,7 @@
     "fieldLogical.physicalChildrenTitle": "實體子項",
     "fieldLogical.viewAllPhysicalChildren": "檢視所有實體子項",
     "historySidebar.categoryLifecycle": "生命週期階段",
+    "emptyState.title": "沒有欄位",
     "fieldPath.levelsNested_other": "巢狀 {{count}} 層",
     "fieldPopularity.noUsageData": "沒有欄位使用資料",
     "fieldPopularity.queriesPerMonth": "每月 {{count}} 次查詢",

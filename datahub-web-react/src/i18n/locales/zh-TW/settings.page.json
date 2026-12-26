@@ -12,11 +12,14 @@
     "nav.myNotifications": "我的通知",
     "nav.mySubscriptions": "我的訂閱",
     "nav.ownershipTypes": "擁有權類型",
+    "nav.environments": "環境",
     "nav.permissions": "權限",
     "nav.personal": "個人",
     "nav.preferences": "偏好設定",
     "nav.usersGroups": "使用者與群組",
     "nav.views": "檢視",
     "subTitle": "管理你的設定",
-    "title": "設定"
+    "title": "設定",
+    "nav.ai": "AI",
+    "nav.platform": "平台"
 }

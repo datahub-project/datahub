@@ -5,6 +5,8 @@
     "queriesTab.addUnauthorizedMessage": "你未獲授權為此實體新增查詢。",
     "queriesTab.downstreamQueriesTitle": "下游查詢",
     "queriesTab.downstreamQueriesTooltip": "驅動下游資料資產的查詢",
+    "queriesTab.emptyDescription": "標示能協助大家理解與使用此資料集的查詢。",
+    "queriesTab.emptyTitle": "尚無查詢",
     "queriesTab.highlightedQueriesTitle": "精選查詢",
     "queriesTab.highlightedQueriesTooltip": "與此資料集相關的精選查詢",
     "queriesTab.noViewPermission": "你沒有權限檢視此資料集的查詢。",
