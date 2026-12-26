@@ -1,5 +1,8 @@
 package com.linkedin.metadata.aspect.validation;
 
+import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.LOGICAL_PARENT_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.SCHEMA_FIELD_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.SCHEMA_METADATA_ASPECT_NAME;
 
 import com.datahub.context.OperationFingerprint;
@@ -25,6 +28,7 @@ import com.linkedin.util.Pair;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -54,6 +58,29 @@ import lombok.extern.slf4j.Slf4j;
 public class LogicalParentFieldPathValidator extends AspectPayloadValidator {
   @Nonnull private AspectPluginConfig config;
 
+  /** Include dataset schemas so the proposal filter retains dependencies of column links. */
+  @Nonnull
+  public static LogicalParentFieldPathValidator create() {
+    return new LogicalParentFieldPathValidator()
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(LogicalParentFieldPathValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(
+                    List.of("CREATE", "CREATE_ENTITY", "UPSERT", "UPDATE", "PATCH"))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(SCHEMA_FIELD_ENTITY_NAME)
+                            .aspectName(LOGICAL_PARENT_ASPECT_NAME)
+                            .build(),
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(DATASET_ENTITY_NAME)
+                            .aspectName(SCHEMA_METADATA_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
   private record FieldCheck(BatchItem item, Urn datasetUrn, String fieldPath, String role) {}
 
   @Override
@@ -69,6 +96,10 @@ public class LogicalParentFieldPathValidator extends AspectPayloadValidator {
 
     mcpItems.forEach(
         item -> {
+          if (!LOGICAL_PARENT_ASPECT_NAME.equals(item.getAspectName())
+              || !SCHEMA_FIELD_ENTITY_NAME.equals(item.getUrn().getEntityType())) {
+            return;
+          }
           if (ChangeType.PATCH.equals(item.getChangeType()) && item instanceof MCPItem) {
             collectPatchItemChecks((MCPItem) item, fieldChecks);
             return;
@@ -83,6 +114,7 @@ public class LogicalParentFieldPathValidator extends AspectPayloadValidator {
     final Map<Urn, Set<String>> fieldPathsByDataset =
         readFieldPaths(
             fieldChecks.stream().map(FieldCheck::datasetUrn).collect(Collectors.toSet()),
+            mcpItems,
             operationContext,
             retrieverContext);
 
@@ -156,35 +188,49 @@ public class LogicalParentFieldPathValidator extends AspectPayloadValidator {
   @Nonnull
   private Map<Urn, Set<String>> readFieldPaths(
       @Nonnull final Set<Urn> datasetUrns,
+      @Nonnull final Collection<? extends BatchItem> mcpItems,
       @Nonnull final OperationFingerprint operationContext,
       @Nonnull final RetrieverContext retrieverContext) {
+    // Resolve both ends after collecting all links, independent of proposal order. A schema
+    // PATCH is a delta, not a replacement for the stored field list.
+    final Map<Urn, Set<String>> fieldPathsByDataset = new HashMap<>();
+    for (BatchItem item : mcpItems) {
+      if (SCHEMA_METADATA_ASPECT_NAME.equals(item.getAspectName())
+          && !ChangeType.PATCH.equals(item.getChangeType())
+          && datasetUrns.contains(item.getUrn())) {
+        final SchemaMetadata schema = item.getAspect(SchemaMetadata.class);
+        if (schema != null) {
+          fieldPathsByDataset.put(item.getUrn(), fieldPaths(schema));
+        }
+      }
+    }
+
+    final Set<Urn> missing = new HashSet<>(datasetUrns);
+    missing.removeAll(fieldPathsByDataset.keySet());
     // A schemaField urn's parent is an arbitrary entity urn (dataset, chart, ...), so the batch can
     // span entity types; getLatestAspectObjects is scoped to a single one.
     final Map<Urn, Map<String, Aspect>> aspects =
         AspectRetriever.getLatestAspectObjectsAcrossEntityTypes(
             retrieverContext.getAspectRetriever(),
             operationContext,
-            datasetUrns,
+            missing,
             Set.of(SCHEMA_METADATA_ASPECT_NAME));
 
-    final Map<Urn, Set<String>> fieldPathsByDataset = new HashMap<>();
     aspects.forEach(
         (datasetUrn, aspectsByName) -> {
           final Aspect aspect = aspectsByName.get(SCHEMA_METADATA_ASPECT_NAME);
-          if (aspect == null) {
-            return;
+          if (aspect != null) {
+            fieldPathsByDataset.put(datasetUrn, fieldPaths(new SchemaMetadata(aspect.data())));
           }
-          final SchemaMetadata schema = new SchemaMetadata(aspect.data());
-          if (!schema.hasFields()) {
-            return;
-          }
-          fieldPathsByDataset.put(
-              datasetUrn,
-              schema.getFields().stream()
-                  .map(SchemaField::getFieldPath)
-                  .collect(Collectors.toSet()));
         });
     return fieldPathsByDataset;
+  }
+
+  @Nonnull
+  private static Set<String> fieldPaths(@Nonnull SchemaMetadata schema) {
+    return schema.hasFields()
+        ? schema.getFields().stream().map(SchemaField::getFieldPath).collect(Collectors.toSet())
+        : Set.of();
   }
 
   @Override
