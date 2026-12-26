@@ -73,7 +73,11 @@ public class V2SemanticSearchMappingsBuilder implements MappingsBuilder {
    */
   private Collection<IndexMapping> addSemanticMappings(
       @Nonnull OperationContext opContext, Collection<IndexMapping> baseIndexMappings) {
-    Set<String> enabledEntities = semanticConfig.getEnabledEntities();
+    // Index-derived entity names are lowercase; enabled entities use registry names (dataJob)
+    Set<String> enabledEntities = new HashSet<>();
+    for (String entity : semanticConfig.getEnabledEntities()) {
+      enabledEntities.add(entity.toLowerCase(Locale.ROOT));
+    }
     Map<String, Object> embeddingFieldConfig = buildEmbeddingFieldConfig();
     ArrayList<IndexMapping> semanticIndexMappings = new ArrayList<>();
 
@@ -82,7 +86,7 @@ public class V2SemanticSearchMappingsBuilder implements MappingsBuilder {
       String entityName = indexConvention.getEntityName(opContext, indexName).orElse(null);
 
       // Only create semantic search index for enabled entities
-      if (!enabledEntities.contains(entityName)) {
+      if (entityName == null || !enabledEntities.contains(entityName)) {
         log.debug(
             "Skipping semantic search index for entity '{}' (not in enabled list: {})",
             entityName,
