@@ -15,6 +15,7 @@ import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.execution.ExecutionRequestResult;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.config.SystemMetadataServiceConfig;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.RollbackRunResult;
@@ -230,6 +231,10 @@ public class RollbackService {
       final Map<String, Long> unknownByUrn = unknownToRegistryByUrn(opContext, aspectRowsToDelete);
       int rowsDeletedFromEntityDeletion = rollbackRunResult.getRowsDeletedFromEntityDeletion();
       recordRollbackPage(metrics, rollbackRunResult);
+      // Side effect writes held back because a page was about to remove their target. The target
+      // can be on a later page, so they are replayed only once every page has run.
+      final List<MCPItem> droppedSideEffects = new ArrayList<>();
+      addDroppedSideEffects(droppedSideEffects, rollbackRunResult);
 
       // Accumulate key aspects across all pages. Master only kept the last page, which undercounted
       // entitiesDeleted and made affected/unsafe entity math depend on the final page only.
@@ -260,11 +265,14 @@ public class RollbackService {
         unknownToRegistryByUrn(opContext, aspectRowsToDelete)
             .forEach((urn, rows) -> unknownByUrn.merge(urn, rows, Long::sum));
         rowsDeletedFromEntityDeletion += rollbackRunResult.getRowsDeletedFromEntityDeletion();
+        addDroppedSideEffects(droppedSideEffects, rollbackRunResult);
         aspectRowsToDelete.stream()
             .filter(row -> row.isKeyAspect() && !isUnknownToRegistry(opContext, row))
             .forEach(allKeyAspects::add);
         recordRollbackPage(metrics, rollbackRunResult);
       }
+
+      entityService.applyDroppedRollbackSideEffects(opContext, runId, droppedSideEffects);
 
       // Rollback timeseries aspects
       DeleteAspectValuesResult timeseriesRollbackResult =
@@ -387,6 +395,13 @@ public class RollbackService {
       throw e;
     } finally {
       metrics.finish();
+    }
+  }
+
+  private static void addDroppedSideEffects(
+      @Nonnull List<MCPItem> droppedSideEffects, @Nonnull RollbackRunResult page) {
+    if (page.getDroppedSideEffects() != null) {
+      droppedSideEffects.addAll(page.getDroppedSideEffects());
     }
   }
 

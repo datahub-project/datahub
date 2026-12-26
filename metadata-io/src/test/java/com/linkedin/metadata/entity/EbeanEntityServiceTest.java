@@ -11,6 +11,7 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -37,6 +38,7 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.DataTemplateUtil;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.entity.EnvelopedAspect;
+import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.identity.CorpUserEditableInfo;
 import com.linkedin.identity.CorpUserInfo;
 import com.linkedin.metadata.AspectGenerationUtils;
@@ -1111,6 +1113,10 @@ public class EbeanEntityServiceTest
           _entityServiceImpl.rollbackRun(
               opContext, List.of(ownershipRow(rolledBack, run)), run, true);
       assertEquals(result.getRowsRolledBack().size(), 1);
+      // Held back for the replay after the rollback, not discarded.
+      assertEquals(
+          result.getDroppedSideEffects().stream().map(MCPItem::getUrn).collect(Collectors.toList()),
+          List.of(target));
       sideEffects.verify(
           () -> AspectsBatch.applyPostMCPSideEffects(any(), any(), any()), atLeastOnce());
       verify(_mockProducer, never())
@@ -1120,6 +1126,55 @@ public class EbeanEntityServiceTest
           opContext, deleted.toString(), "ownership", Map.of(), true, false);
       verify(_mockProducer).produceMetadataChangeProposal(any(), eq(target), any(MCPItem.class));
     }
+  }
+
+  @Test
+  public void testHeldBackRollbackSideEffectsReplayOnlyWhereTheTargetIsKept() {
+    // After the rollback: a target it removed gets nothing. A patch to a target another writer
+    // changed during the rollback is applied to the current value. A full write over that writer's
+    // row is skipped, as it would undo that write. A full write to a target still the run's (the
+    // rollback did not reach it) is applied.
+    String run = "rb_replay-r1";
+    String other = "rb_replay-other";
+    Urn removed = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_rp_removed,PROD)");
+    Urn changed = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_rp_changed,PROD)");
+    Urn stillTheRuns =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_rp_still_the_runs,PROD)");
+    ingestOwnership(changed, run, "urn:li:corpuser:alice");
+    ingestOwnership(changed, other, "urn:li:corpuser:alice", "urn:li:corpuser:bob");
+    ingestOwnership(stillTheRuns, run, "urn:li:corpuser:alice");
+    MCPItem patchToRemoved = ownershipPatch(removed);
+    MCPItem patchToChanged = ownershipPatch(changed);
+    MCPItem fullWriteToChanged = clearOwnershipWrite(changed);
+    MCPItem fullWriteToStillTheRuns = clearOwnershipWrite(stillTheRuns);
+    EntityServiceImpl entityService = spy(_entityServiceImpl);
+    doNothing().when(entityService).applyPostCommitMcpSideEffects(any(), any(), anyBoolean());
+
+    entityService.applyDroppedRollbackSideEffects(
+        opContext,
+        run,
+        List.of(patchToRemoved, patchToChanged, fullWriteToChanged, fullWriteToStillTheRuns));
+
+    verify(entityService)
+        .applyPostCommitMcpSideEffects(
+            any(), eq(List.of(patchToChanged, fullWriteToStillTheRuns)), eq(false));
+  }
+
+  @Test
+  public void testHeldBackRollbackSideEffectsAreNotReplayedWhenTheTargetsCannotBeRead() {
+    // A replayed write to a target the rollback removed could create its entity again, so a failed
+    // read replays nothing.
+    Urn target = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,rb_rp_unread,PROD)");
+    EbeanAspectDao aspectDao = spy(_aspectDao);
+    doThrow(new IllegalStateException("read failed"))
+        .when(aspectDao)
+        .getLatestAspects(any(), any(), anyBoolean());
+    EntityServiceImpl entityService = spy(entityServiceOn(aspectDao));
+
+    entityService.applyDroppedRollbackSideEffects(
+        opContext, "rb_replay_unread-r1", List.of(ownershipPatch(target)));
+
+    verify(entityService, never()).applyPostCommitMcpSideEffects(any(), any(), anyBoolean());
   }
 
   @Test
@@ -1330,6 +1385,14 @@ public class EbeanEntityServiceTest
   }
 
   /** Every post-commit side effect run yields one write to {@code target}'s ownership. */
+  private static MCPItem ownershipPatch(Urn urn) {
+    MCPItem patch = mock(MCPItem.class);
+    when(patch.getUrn()).thenReturn(urn);
+    when(patch.getAspectName()).thenReturn("ownership");
+    when(patch.getChangeType()).thenReturn(ChangeType.PATCH);
+    return patch;
+  }
+
   private MockedStatic<AspectsBatch> sideEffectsWritingTo(Urn target) {
     return Mockito.mockStatic(
         AspectsBatch.class,

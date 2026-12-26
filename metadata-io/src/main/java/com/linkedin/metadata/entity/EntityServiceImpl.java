@@ -131,6 +131,7 @@ import java.util.Collection;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
@@ -1538,16 +1539,17 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
   }
 
   /**
-   * @param rollbackRunId the run being rolled back when the MCLs come from a run rollback deleting
-   *     rows with no surviving version. Side effect writes to aspects that run still owns are
-   *     dropped: the rollback removes those rows itself, and a cleanup write applied first would
-   *     leave them with another run id, so the rollback would keep the entity as written by someone
-   *     else.
+   * @param rollback set when the MCLs come from a hard run rollback deleting rows with no surviving
+   *     version. Side effect writes to aspects that run still owns are held back in its {@link
+   *     RollbackSideEffects#dropped()}: the rollback removes those rows itself, and a cleanup write
+   *     applied first would leave them with another run id, so the rollback would keep the entity
+   *     as written by someone else. {@link #applyDroppedRollbackSideEffects} replays the writes
+   *     whose target the rollback did not remove, once it has finished.
    */
   private void processPostCommitMCLSideEffects(
       @Nonnull OperationContext opContext,
       List<MetadataChangeLog> mcls,
-      @Nullable String rollbackRunId) {
+      @Nullable RollbackSideEffects rollback) {
     // A source write whose search update ran inline has its semanticContent side effects applied
     // inline too, so the embedding is in primary storage when the request returns.
     Map<Boolean, List<MetadataChangeLog>> byLane =
@@ -1556,10 +1558,10 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                 Collectors.partitioningBy(
                     mcl -> isSyncIndexUpdate(opContext, mcl), Collectors.toList()));
     if (!byLane.get(false).isEmpty()) {
-      processPostCommitMCLSideEffects(opContext, byLane.get(false), false, rollbackRunId);
+      processPostCommitMCLSideEffects(opContext, byLane.get(false), false, rollback);
     }
     if (!byLane.get(true).isEmpty()) {
-      processPostCommitMCLSideEffects(opContext, byLane.get(true), true, rollbackRunId);
+      processPostCommitMCLSideEffects(opContext, byLane.get(true), true, rollback);
     }
   }
 
@@ -1567,7 +1569,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       @Nonnull OperationContext opContext,
       List<MetadataChangeLog> mcls,
       boolean synchronousSemanticApply,
-      @Nullable String rollbackRunId) {
+      @Nullable RollbackSideEffects rollback) {
     log.debug("Considering {} MCLs post commit side effects.", mcls.size());
     List<MCLItem> batch =
         mcls.stream().map(mcl -> sideEffectItem(opContext, mcl)).collect(Collectors.toList());
@@ -1575,8 +1577,15 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     try (Stream<MCPItem> sideEffectStream =
         AspectsBatch.applyPostMCPSideEffects(opContext, batch, opContext.getRetrieverContext())) {
       List<MCPItem> sideEffects = sideEffectStream.collect(Collectors.toList());
-      if (rollbackRunId != null) {
-        sideEffects = withoutWritesToRunOwnedAspects(opContext, sideEffects, rollbackRunId);
+      if (rollback != null) {
+        final List<MCPItem> kept =
+            withoutWritesToRunOwnedAspects(opContext, sideEffects, rollback.runId());
+        if (kept.size() < sideEffects.size()) {
+          final Set<MCPItem> keptItems = Collections.newSetFromMap(new IdentityHashMap<>());
+          keptItems.addAll(kept);
+          sideEffects.stream().filter(item -> !keptItems.contains(item)).forEach(rollback::drop);
+        }
+        sideEffects = kept;
       }
       applyPostCommitMcpSideEffects(opContext, sideEffects, synchronousSemanticApply);
     }
@@ -1590,11 +1599,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
    * an earlier version by someone else is kept: the rollback restores that version, which can still
    * reference what the rollback deleted.
    *
-   * <p>Known limitation: the check runs when the side effect is produced, and the target row is
-   * removed later in the same rollback. If another writer changes the target in between, the
-   * rollback keeps that aspect and the dropped write is not retried, so its reference to the
-   * deleted entity stays. This needs a concurrent write, during the rollback, to an aspect the run
-   * wrote all of; the rollback keeps no record of dropped writes to replay afterwards.
+   * <p>The check runs when the side effect is produced, and the target row is removed later in the
+   * same rollback, possibly on a later page. If another writer changes the target in between, the
+   * rollback keeps that aspect, so a dropped write is held back rather than discarded: {@link
+   * #applyDroppedRollbackSideEffects} replays it once the rollback has finished, when its target is
+   * still there.
    *
    * <p>Fails open: if the stored rows cannot be read, every write is kept, as without a run id.
    */
@@ -1651,6 +1660,99 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
               return !removed;
             })
         .collect(Collectors.toList());
+  }
+
+  /**
+   * The side effect filter of one hard run rollback: its run id and the writes it held back, across
+   * every row the rollback call deletes.
+   */
+  record RollbackSideEffects(@Nonnull String runId, @Nonnull List<MCPItem> dropped) {
+    RollbackSideEffects(@Nonnull String runId) {
+      this(runId, Collections.synchronizedList(new ArrayList<>()));
+    }
+
+    void drop(@Nonnull MCPItem item) {
+      dropped.add(item);
+    }
+  }
+
+  /**
+   * Replays the side effect writes a hard run rollback held back (see {@link
+   * #withoutWritesToRunOwnedAspects}), once every page of it has run. A write whose target aspect
+   * is gone is discarded: the rollback removed it, as expected. A write whose target is still there
+   * is applied: another writer changed it during the rollback, or the rollback did not reach it,
+   * and the write still has to remove its reference to what the rollback deleted. A patch is
+   * applied to the target's current value. A full write was computed from the value at the time, so
+   * it is applied only while the target's latest row is still the run's; over another writer's row
+   * it would undo that write, and it is skipped and logged instead.
+   *
+   * <p>Fails closed: if the targets cannot be read, nothing is replayed, since a write to a removed
+   * target could create its entity again.
+   */
+  @Override
+  public void applyDroppedRollbackSideEffects(
+      @Nonnull OperationContext opContext,
+      @Nonnull String runId,
+      @Nonnull List<MCPItem> droppedSideEffects) {
+    if (droppedSideEffects.isEmpty()) {
+      return;
+    }
+    final Map<String, Set<String>> targets = new HashMap<>();
+    droppedSideEffects.forEach(
+        item ->
+            targets
+                .computeIfAbsent(item.getUrn().toString(), urn -> new HashSet<>())
+                .add(item.getAspectName()));
+    final Map<String, Map<String, SystemAspect>> latest;
+    try {
+      latest = aspectDao.getLatestAspects(primaryRead(opContext), targets, false);
+    } catch (RuntimeException e) {
+      log.warn(
+          "Rollback of run {} could not read the targets of {} held back side effect writes; not"
+              + " replaying them. {} target entities, for example: {}",
+          runId,
+          droppedSideEffects.size(),
+          targets.size(),
+          targets.keySet().stream().limit(5).collect(Collectors.toList()),
+          e);
+      return;
+    }
+    final List<MCPItem> replay = new ArrayList<>();
+    final List<MCPItem> skipped = new ArrayList<>();
+    for (MCPItem item : droppedSideEffects) {
+      final SystemAspect row =
+          latest.getOrDefault(item.getUrn().toString(), Map.of()).get(item.getAspectName());
+      if (row == null) {
+        continue;
+      }
+      final boolean stillTheRuns =
+          row.getSystemMetadata() != null
+              && runId.equals(row.getSystemMetadata().getRunId(GetMode.NULL));
+      if (ChangeType.PATCH.equals(item.getChangeType()) || stillTheRuns) {
+        replay.add(item);
+      } else {
+        skipped.add(item);
+      }
+    }
+    if (!skipped.isEmpty()) {
+      log.warn(
+          "Rollback of run {} skips {} held back side effect writes that replace a target another"
+              + " writer changed during the rollback, for example: {}",
+          runId,
+          skipped.size(),
+          skipped.stream()
+              .limit(5)
+              .map(item -> item.getUrn() + " " + item.getAspectName())
+              .collect(Collectors.toList()));
+    }
+    if (replay.isEmpty()) {
+      return;
+    }
+    log.info(
+        "Rollback of run {} replays {} held back side effect writes whose target it kept",
+        runId,
+        replay.size());
+    applyPostCommitMcpSideEffects(withRollbackDeletion(opContext), replay, false);
   }
 
   /**
@@ -4302,6 +4404,16 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     List<AspectRowSummary> removedAspects = new ArrayList<>();
     List<RollbackResult> removedAspectResults = new ArrayList<>();
     AtomicInteger rowsDeletedFromEntityDeletion = new AtomicInteger(0);
+    // Only a hard rollback whose only condition is the run id filters its side effects. A soft
+    // rollback lists only rows of entities that are not soft-deleted, so it may never reach a
+    // target the filter would count on it removing, and the filter checks the run id alone.
+    final RollbackSideEffects rollbackSideEffects =
+        deletePurpose == DeletePurpose.ROLLBACK
+                && hardDelete
+                && conditions.size() == 1
+                && conditions.get("runId") != null
+            ? new RollbackSideEffects(conditions.get("runId"))
+            : null;
 
     List<Future<?>> futures =
         aspectRows.stream()
@@ -4328,7 +4440,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                           aspectToRemove.getAspectName(),
                           conditions,
                           hardDelete,
-                          deletePurpose);
+                          deletePurpose,
+                          null,
+                          rollbackSideEffects);
                   if (result != null) {
                     // Strict handling keeps the original lookup, which logs and skips an unknown
                     // aspect below instead of throwing.
@@ -4388,7 +4502,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
         });
 
     return new RollbackRunResult(
-        removedAspects, rowsDeletedFromEntityDeletion.get(), removedAspectResults);
+            removedAspects, rowsDeletedFromEntityDeletion.get(), removedAspectResults)
+        .withDroppedSideEffects(
+            rollbackSideEffects == null ? List.of() : List.copyOf(rollbackSideEffects.dropped()));
   }
 
   /** False, counted and logged, for a urn of an entity type the registry doesn't know. */
@@ -4806,6 +4922,24 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       boolean hardDelete,
       DeletePurpose deletePurpose,
       @Nullable DeleteCeiling ceiling) {
+    return deleteAspectWithoutMCL(
+        opContext, urn, aspectName, conditions, hardDelete, deletePurpose, ceiling, null);
+  }
+
+  /**
+   * @param rollbackSideEffects set by a hard run rollback: when the row is deleted with no
+   *     surviving version, side effect writes to aspects the run wrote all of are held back in it
+   */
+  @Nullable
+  private RollbackResult deleteAspectWithoutMCL(
+      @Nonnull OperationContext opContext,
+      String urn,
+      String aspectName,
+      @Nonnull Map<String, String> conditions,
+      boolean hardDelete,
+      DeletePurpose deletePurpose,
+      @Nullable DeleteCeiling ceiling,
+      @Nullable RollbackSideEffects rollbackSideEffects) {
     // The caller's stamp, as on the delete changelog: the soft-delete status and the side-effect
     // changelogs name who removed it, and the system only when the system runs it.
     final AuditStamp auditStamp = opContext.getAuditStamp();
@@ -5254,17 +5388,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       mclsForSideEffects.add(result.toMCL(auditStamp));
       // Only a hard run rollback that deletes the row filters its side effects. One that restores
       // an earlier version runs them as any other write does: the restored value can still
-      // reference what the cleanup removes. A soft rollback lists only rows of entities that are
-      // not soft-deleted, so it may never reach a target the filter would count on it removing.
-      // The filter checks the run id alone, so a rollback with other conditions is not filtered.
-      final boolean filterSideEffects =
-          deletePurpose == DeletePurpose.ROLLBACK
-              && hardDelete
-              && result.getChangeType() == ChangeType.DELETE
-              && conditions.size() == 1
-              && conditions.get("runId") != null;
+      // reference what the cleanup removes.
       processPostCommitMCLSideEffects(
-          opContext, mclsForSideEffects, filterSideEffects ? conditions.get("runId") : null);
+          opContext,
+          mclsForSideEffects,
+          result.getChangeType() == ChangeType.DELETE ? rollbackSideEffects : null);
       if (result.getChangeType() == ChangeType.DELETE) {
         // Key-aspect / hard delete → entity-wide invalidation (aspectName null in batch).
         // Intentionally not gated on UI source / sync-index header (unlike ingest/MCL paths):
