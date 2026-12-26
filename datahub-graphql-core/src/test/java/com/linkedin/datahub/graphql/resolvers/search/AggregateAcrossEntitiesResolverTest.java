@@ -287,7 +287,9 @@ public class AggregateAcrossEntitiesResolverTest {
 
     List<String> searchEntityTypes = parseCsv(DEFAULT_SEARCH_ENTITY_TYPES);
 
-    Filter expectedDocumentFilter = buildDocumentDefaultFilter();
+    Filter expectedDocumentFilter =
+        DefaultEntityFiltersUtilTest.mixedSearchFilter(
+            searchEntityTypes, buildDocumentDefaultFilter());
 
     EntityClient mockClient =
         initMockEntityClient(
