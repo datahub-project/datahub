@@ -1,9 +1,12 @@
 import functools
 import logging
 import math
+import signal
+import threading
 import time
 from concurrent.futures import Future
 from datetime import timedelta
+from typing import Union
 
 import pytest
 
@@ -224,6 +227,53 @@ def test_batch_partition_executor_flush():
             assert sorted(done) == names
             done.clear()
             executor.flush()  # Everything was processed already.
+
+
+@pytest.mark.timeout(20)
+@pytest.mark.parametrize("batch", [False, True])
+def test_interrupted_flush_leaves_the_executor_usable(batch: bool) -> None:
+    # As on Ctrl-C: the pipeline then sends its result through the executor and closes it.
+    answered = threading.Event()
+    done = []
+
+    def work(_: object) -> None:
+        answered.wait(timeout=10)
+
+    def submit(name: str) -> None:
+        def on_done(_: Future) -> None:
+            done.append(name)
+
+        if isinstance(executor, BatchPartitionExecutor):
+            executor.submit("key", name, done_callback=on_done)
+        else:
+            executor.submit("key", work, name, done_callback=on_done)
+
+    executor: Union[BatchPartitionExecutor, PartitionExecutor] = (
+        BatchPartitionExecutor(
+            max_workers=2, max_pending=10, max_per_batch=2, process_batch=work
+        )
+        if batch
+        else PartitionExecutor(max_workers=2, max_pending=10)
+    )
+    names = ["1", "2", "3"]
+    for name in names:
+        submit(name)
+    main_thread = threading.get_ident()
+    interrupt = threading.Timer(
+        0.3, lambda: signal.pthread_kill(main_thread, signal.SIGINT)
+    )
+    # Python sets no such handler when it is started with SIGINT ignored.
+    old_handler = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        interrupt.start()
+        with pytest.raises(KeyboardInterrupt):
+            executor.flush()
+    finally:
+        signal.signal(signal.SIGINT, old_handler)
+    submit("result")
+    answered.set()
+    executor.shutdown()
+    assert done == [*names, "result"]
 
 
 def test_empty_batch_partition_executor():
