@@ -457,6 +457,51 @@ def test_a_jdbc_host_matches_a_recipe_key_as_written_or_lowercased(
     assert [u.dataset for u in initial_sql.upstreams] == [expected]
 
 
+@pytest.mark.parametrize("port_key", ["DB.Example.com:5440", "db.example.com:5440"])
+@pytest.mark.parametrize("bare_key", ["DB.Example.com", "db.example.com"])
+@pytest.mark.parametrize(
+    "server, port",
+    [
+        ("jdbc:postgresql://DB.Example.com:5440/catalog", None),
+        ("jdbc:postgresql://DB.Example.com/catalog", 5440),
+        ("jdbc:oracle:thin:@DB.Example.com:5440/catalog", None),
+        ("jdbc:oracle:thin:@DB.Example.com/catalog", 5440),
+    ],
+)
+def test_a_key_with_the_port_wins_over_a_bare_host_key_in_any_case(
+    site_source: Any, server: str, port: Optional[int], bare_key: str, port_key: str
+) -> None:
+    source = _source_mapping_the_host(site_source, host=port_key)
+    mapping = source.config.database_hostname_to_platform_instance_map
+    assert mapping is not None
+    mapping[bare_key] = "pg_other_port"
+
+    def servers(**kwargs: Any) -> Iterator[Dict[str, Any]]:
+        yield {"id": "pg-reporting", "hostName": server, "port": port}
+
+    with mock.patch.object(source, "get_connection_objects", side_effect=servers):
+        source._populate_database_server_hostname_map()
+    table_upstreams, _ = source.get_upstream_tables(
+        [_POSTGRES_TABLE], "ds", None, False
+    )
+    # The .tds always carries the port in its own attribute, 5440.
+    initial_sql = source._initial_sql_result_from_connections(
+        extract_initial_sql_connections(
+            _TDS_WITH_INITIAL_SQL_ON_A_PORT.replace(
+                b"server='db.example.com'", f"server='{server}'".encode()
+            )
+        ),
+        "urn:li:dataset:(urn:li:dataPlatform:tableau,ds,PROD)",
+    )
+
+    expected = (
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,"
+        "pg_recipe.catalog.public.orders,PROD)"
+    )
+    assert [u.dataset for u in table_upstreams] == [expected]
+    assert [u.dataset for u in initial_sql.upstreams] == [expected]
+
+
 def test_a_named_instance_matches_a_host_name_key_on_both_lineage_paths(
     site_source: Any,
 ) -> None:
