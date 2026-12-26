@@ -1444,12 +1444,15 @@ class GlueSource(StatefulIngestionSourceBase):
 
             return None
 
-    def get_s3_uri(self, node_args):
-        s3_uri = node_args.get("connection_options", {}).get("path")
+    def get_s3_uri(self, node_args: Dict[str, Any]) -> Optional[str]:
+        connection_options = node_args.get("connection_options") or {}
+        s3_uri = connection_options.get("path")
 
         # sometimes the path is a single element in a list rather than a single one
         if s3_uri is None:
-            s3_uri = node_args.get("connection_options", {}).get("paths")[0]
+            paths = connection_options.get("paths")
+            if paths:
+                s3_uri = paths[0]
 
         return s3_uri
 
@@ -3633,9 +3636,10 @@ class GlueSource(StatefulIngestionSourceBase):
         ):
             return None
 
-        # Check if table has a location (VIRTUAL_VIEW tables may not)
+        # Check if table has a location (VIRTUAL_VIEW tables may not); tables stored
+        # outside S3 (e.g. HDFS) have no bucket or object to read tags from.
         location = table.get("StorageDescriptor", {}).get("Location")
-        if not location:
+        if not location or not s3_util.is_s3_uri(location):
             return None
 
         bucket_name = s3_util.get_bucket_name(location)
@@ -3652,9 +3656,9 @@ class GlueSource(StatefulIngestionSourceBase):
             except self.s3_client.exceptions.ClientError:
                 logger.warning(f"No tags found for bucket={bucket_name}")
 
-        # Get object tags
-        if self.source_config.use_s3_object_tags:
-            key_prefix = s3_util.get_key_prefix(location)
+        # Get object tags; a table at the bucket root has no object key to tag
+        key_prefix = s3_util.get_bucket_relative_path(location)
+        if self.source_config.use_s3_object_tags and key_prefix:
             try:
                 object_tagging = self.s3_client.get_object_tagging(
                     Bucket=bucket_name, Key=key_prefix

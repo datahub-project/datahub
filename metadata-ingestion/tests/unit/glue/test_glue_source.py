@@ -5040,3 +5040,173 @@ def test_glue_external_table_remains_table_without_view_properties() -> None:
 
     assert sub_types == [DatasetSubTypes.TABLE]
     assert view_props is None
+
+
+_JOB_SCRIPTS_BUCKET = "aws-glue-assets-123412341234-us-west-2"
+_MY_DB_DATABASES_RESPONSE = {
+    "DatabaseList": [{"Name": "my_db", "CatalogId": "123412341234"}]
+}
+
+
+def _aspects_of_type(
+    wus: Iterable[MetadataWorkUnit], urn: str, aspect_type: Type[Any]
+) -> List[Any]:
+    return [
+        wu.metadata.aspect
+        for wu in wus
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and wu.metadata.entityUrn == urn
+        and isinstance(wu.metadata.aspect, aspect_type)
+    ]
+
+
+def _external_table(name: str, location: str) -> Dict[str, Any]:
+    return {
+        "Name": name,
+        "DatabaseName": "my_db",
+        "CatalogId": "123412341234",
+        "TableType": "EXTERNAL_TABLE",
+        "StorageDescriptor": {
+            "Columns": [{"Name": "col_a", "Type": "string"}],
+            "Location": location,
+        },
+    }
+
+
+def _glue_urn(name: str) -> str:
+    return f"urn:li:dataset:(urn:li:dataPlatform:glue,my_db.{name},PROD)"
+
+
+def test_s3_job_node_without_path_is_skipped_and_rest_of_job_ingested() -> None:
+    source = glue_source(use_s3_bucket_tags=False, use_s3_object_tags=False)
+    dag = {
+        "DagNodes": [
+            {
+                "Id": "DataSource0",
+                "NodeType": "DataSource",
+                "Args": [
+                    {"Name": "connection_type", "Value": '"s3"', "Param": False},
+                    {
+                        "Name": "connection_options",
+                        "Value": '{"recurse": true}',
+                        "Param": False,
+                    },
+                ],
+                "LineNumber": 1,
+            },
+            {
+                "Id": "Transform0",
+                "NodeType": "Filter",
+                "Args": [{"Name": "f", "Value": "lambda row : ()", "Param": False}],
+                "LineNumber": 2,
+            },
+            {
+                "Id": "DataSink0",
+                "NodeType": "DataSink",
+                "Args": [
+                    {"Name": "database", "Value": '"my_db"', "Param": False},
+                    {"Name": "table_name", "Value": '"events"', "Param": False},
+                ],
+                "LineNumber": 3,
+            },
+        ],
+        "DagEdges": [
+            {
+                "Source": "DataSource0",
+                "Target": "Transform0",
+                "TargetParameter": "frame",
+            },
+            {"Source": "Transform0", "Target": "DataSink0", "TargetParameter": "frame"},
+        ],
+    }
+
+    with (
+        Stubber(source.glue_client) as glue_stubber,
+        Stubber(source.s3_client) as s3_stubber,
+    ):
+        glue_stubber.add_response("get_databases", {"DatabaseList": []}, {})
+        glue_stubber.add_response(
+            "get_jobs", {"Jobs": get_jobs_response["Jobs"][:1]}, {}
+        )
+        s3_stubber.add_response(
+            "get_object",
+            get_object_response_1(),
+            {"Bucket": _JOB_SCRIPTS_BUCKET, "Key": "scripts/job-1.py"},
+        )
+        glue_stubber.add_response(
+            "get_dataflow_graph", dag, {"PythonScript": get_object_body_1}
+        )
+
+        wus = list(source.get_workunits())
+        glue_stubber.assert_no_pending_responses()
+        s3_stubber.assert_no_pending_responses()
+
+    transform_urn = (
+        "urn:li:dataJob:(urn:li:dataFlow:(glue,test-job-1,PROD),Filter-Transform0)"
+    )
+    io = _aspects_of_type(wus, transform_urn, models.DataJobInputOutputClass)
+    assert io
+    assert io[0].outputDatasets == [_glue_urn("events")]
+    assert io[0].inputDatasets == []
+    assert "Could not find S3 path for job node" in [
+        w.message for w in source.report.warnings
+    ]
+    assert not source.report.failures
+
+
+@pytest.mark.parametrize(
+    "location, expected_tags",
+    [
+        ("s3://my-bucket", ["urn:li:tag:foo:bar"]),
+        ("hdfs://namenode/warehouse/events", None),
+    ],
+)
+def test_s3_tags_skip_object_tags_for_locations_without_an_s3_key(
+    location: str, expected_tags: Optional[List[str]]
+) -> None:
+    source = glue_source(extract_transforms=False)
+
+    with (
+        Stubber(source.glue_client) as glue_stubber,
+        Stubber(source.s3_client) as s3_stubber,
+    ):
+        glue_stubber.add_response("get_databases", _MY_DB_DATABASES_RESPONSE, {})
+        glue_stubber.add_response(
+            "get_tables",
+            {
+                "TableList": [
+                    _external_table("odd_location", location),
+                    _external_table("events", "s3://my-bucket/events"),
+                ]
+            },
+            {"DatabaseName": "my_db"},
+        )
+        if expected_tags:
+            s3_stubber.add_response(
+                "get_bucket_tagging", get_bucket_tagging(), {"Bucket": "my-bucket"}
+            )
+        s3_stubber.add_response(
+            "get_bucket_tagging", get_bucket_tagging(), {"Bucket": "my-bucket"}
+        )
+        s3_stubber.add_response(
+            "get_object_tagging",
+            get_object_tagging(),
+            {"Bucket": "my-bucket", "Key": "events"},
+        )
+
+        wus = list(source.get_workunits())
+        glue_stubber.assert_no_pending_responses()
+        s3_stubber.assert_no_pending_responses()
+
+    odd_tags = _aspects_of_type(wus, _glue_urn("odd_location"), models.GlobalTagsClass)
+    if expected_tags:
+        assert [t.tag for t in odd_tags[0].tags] == expected_tags
+    else:
+        assert not odd_tags
+    assert _aspects_of_type(wus, _glue_urn("odd_location"), models.SchemaMetadataClass)
+    events_tags = _aspects_of_type(wus, _glue_urn("events"), models.GlobalTagsClass)
+    assert [t.tag for t in events_tags[0].tags] == [
+        "urn:li:tag:baz:bob",
+        "urn:li:tag:foo:bar",
+    ]
+    assert not source.report.failures
