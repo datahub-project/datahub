@@ -61,6 +61,7 @@ class AssertionClient:
         parameters: Optional[Dict] = None,
         native_type: Optional[str] = None,
         native_parameters: Optional[List[Dict[str, str]]] = None,
+        default_severity: Optional[Literal["LOW", "MEDIUM", "HIGH"]] = None,
     ) -> Dict:
         """Create or update a CUSTOM assertion with optional structured fields.
 
@@ -81,6 +82,9 @@ class AssertionClient:
             parameters: Optional AssertionStdParametersInput-shaped dict.
             native_type: Platform-specific assertion type string.
             native_parameters: Optional list of {key, value} maps.
+            default_severity: Optional severity for failures reported without one
+                (DataHub Cloud only). Like every optional field, it is removed when
+                a later call leaves it out.
 
         Returns:
             GraphQL response containing the assertion urn.
@@ -102,6 +106,7 @@ class AssertionClient:
             parameters=parameters,
             native_type=native_type,
             native_parameters=native_parameters,
+            default_severity=default_severity,
         )
 
     def report_assertion_result(
