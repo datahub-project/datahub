@@ -156,6 +156,37 @@ public class AuthorizationContextTest {
   }
 
   @Test
+  public void putSessionResourceFieldOverrideMergesFields() {
+    EntitySpec resource = new EntitySpec("container", "urn:li:container:test");
+    AuthorizationContext authorizationContext =
+        AuthorizationContext.builder().authorizer(Authorizer.EMPTY).build();
+
+    authorizationContext.putSessionResourceFieldOverride(
+        resource, EntityFieldType.DOMAIN, FieldResolver.getResolverFromValues(Set.of("d1")));
+    authorizationContext.putSessionResourceFieldOverride(
+        resource,
+        EntityFieldType.DATA_PLATFORM_INSTANCE,
+        FieldResolver.getResolverFromValues(Set.of("i1")));
+    authorizationContext.putSessionResourceFieldOverride(
+        resource, EntityFieldType.DOMAIN, FieldResolver.getResolverFromValues(Set.of("d2")));
+
+    Map<EntityFieldType, FieldResolver> overrides =
+        authorizationContext.getSessionResourceFieldOverrides().get(resource);
+    assertEquals(
+        overrides.keySet(), Set.of(EntityFieldType.DOMAIN, EntityFieldType.DATA_PLATFORM_INSTANCE));
+    assertEquals(
+        overrides.get(EntityFieldType.DOMAIN).getFieldValuesFuture().join().getValues(),
+        Set.of("d2"));
+    assertEquals(
+        overrides
+            .get(EntityFieldType.DATA_PLATFORM_INSTANCE)
+            .getFieldValuesFuture()
+            .join()
+            .getValues(),
+        Set.of("i1"));
+  }
+
+  @Test
   public void authorizeDoesNotCacheResultComputedUnderFieldOverride() {
     EntitySpec resource = new EntitySpec("dataset", "urn:li:dataset:test");
     AuthorizationContext authorizationContext = overrideSensitiveAuthorizationContext();
