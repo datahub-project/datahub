@@ -252,6 +252,34 @@ class TestAssertionResultFragmentIncludesSeverity:
             assert "severity" in query
 
 
+class TestUpsertCustomAssertion:
+    """Tests for the upsert_custom_assertion method."""
+
+    @pytest.mark.parametrize("severity", [None, "HIGH"])
+    def test_upsert_custom_assertion_default_severity(self, mock_graph, severity):
+        with patch.object(mock_graph, "execute_graphql") as mock_execute:
+            mock_graph.upsert_custom_assertion(
+                urn="urn:li:assertion:test123",
+                entity_urn="urn:li:dataset:(urn:li:dataPlatform:hive,my_table,PROD)",
+                type="My Check",
+                description="col_a must not be null",
+                default_severity=severity,
+            )
+
+        query = mock_execute.call_args.kwargs["query"]
+        variables = mock_execute.call_args.kwargs["variables"]
+        if severity is None:
+            # Servers without the field reject any mention of it.
+            assert "failureSeverityConfig" not in query
+            assert "failureSeverityConfig" not in variables
+        else:
+            assert (
+                "$failureSeverityConfig: AssertionFailureSeverityConfigInput" in query
+            )
+            assert "failureSeverityConfig: $failureSeverityConfig" in query
+            assert variables["failureSeverityConfig"] == {"defaultSeverity": "HIGH"}
+
+
 class TestReportAssertionResult:
     """Tests for the report_assertion_result method."""
 
