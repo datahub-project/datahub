@@ -510,6 +510,10 @@ _FEDERATION_CONFIG: Dict[str, Any] = {
             "platform": "mssql",
             "default_database": "ext_mssql",
         },
+        "my_project.us-east1.alloydb_conn": {
+            "platform": "alloydb",
+            "default_database": "ext_db",
+        },
     },
 }
 
@@ -537,6 +541,22 @@ def test_external_query_resolves_federated_and_native_tables() -> None:
     ]
     assert reporter.m_query_external_query_connections_resolved == 1
     assert reporter.m_query_external_query_failures == 0
+
+
+def test_external_query_alloydb_resolves_on_the_alloydb_platform() -> None:
+    """AlloyDB SQL is parsed as PostgreSQL, but the upstream must be on the
+    alloydb platform the AlloyDB source emits on, or the edge dangles."""
+    sql = (
+        'select e.account_id from EXTERNAL_QUERY(""my_project.us-east1.alloydb_conn"", '
+        '""SELECT account_id FROM ext_schema.usage_report"") e'
+    )
+    lineages, reporter = m_query_lineages(
+        _bq_native_query(sql), config_overrides=_FEDERATION_CONFIG
+    )
+    assert upstream_urns(lineages) == [
+        "urn:li:dataset:(urn:li:dataPlatform:alloydb,ext_db.ext_schema.usage_report,PROD)"
+    ]
+    assert reporter.m_query_external_query_connections_resolved == 1
 
 
 def test_external_query_duplicate_federations_are_deduplicated() -> None:
