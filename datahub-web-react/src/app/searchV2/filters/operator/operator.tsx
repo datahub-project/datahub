@@ -6,6 +6,7 @@ import { Prohibit } from '@phosphor-icons/react/dist/csr/Prohibit';
 import i18next from 'i18next';
 import React from 'react';
 
+import { STRUCTURED_PROPERTIES_FILTER_NAME } from '@app/search/utils/constants';
 import {
     FieldType,
     FilterOperatorInfo,
@@ -13,7 +14,7 @@ import {
     FilterPredicate,
     FrontendFilterOperator,
 } from '@app/searchV2/filters/types';
-import { getIsDateRangeFilter } from '@app/searchV2/filters/utils';
+import { getIsDateRangeFilter, getIsNumberFilter } from '@app/searchV2/filters/utils';
 import {
     CONTAINER_FILTER_NAME,
     DOMAINS_FILTER_NAME,
@@ -221,6 +222,15 @@ const TEXT_CONDITION_TYPES = [FilterOperatorType.CONTAINS, FilterOperatorType.NO
 
 const BUCKETED_TIMESTAMP_CONDITION_TYPES = [FilterOperatorType.GREATER_THAN, FilterOperatorType.LESS_THAN];
 
+const COMPARISON_CONDITION_TYPES = [
+    FilterOperatorType.GREATER_THAN,
+    FilterOperatorType.GREATER_THAN_OR_EQUALS,
+    FilterOperatorType.LESS_THAN,
+    FilterOperatorType.LESS_THAN_OR_EQUALS,
+];
+
+const NUMBER_CONDITION_TYPES = [...COMPARISON_CONDITION_TYPES, ...BASE_CONDITION_TYPES];
+
 const BROWSE_CONDITION_TYPES = [FilterOperatorType.EQUALS];
 
 const BOOLEAN_CONDITION_TYPES = [FilterOperatorType.EQUALS, FilterOperatorType.NOT_EQUALS];
@@ -248,6 +258,15 @@ export const getOperatorOptionsForPredicate = (predicate: FilterPredicate, isPlu
     if (isDateRangeFilter) {
         return BUCKETED_TIMESTAMP_CONDITION_TYPES.map((type) => SEARCH_FILTER_CONDITION_TYPE_TO_INFO.get(type)!);
     }
+    // Numeric structured properties are aggregated like enums, but also support range comparisons.
+    if (isNumberPredicate(predicate)) {
+        // A comparison needs a value: from "exists" (no values) it would send an empty range to the backend.
+        const conditionTypes = predicate.values.length ? NUMBER_CONDITION_TYPES : BASE_CONDITION_TYPES;
+        const numberOptions = conditionTypes
+            .map((type) => SEARCH_FILTER_CONDITION_TYPE_TO_INFO.get(type))
+            .filter((info): info is FilterOperatorInfo => !!info);
+        return applyFiltersToOperatorOptions(predicate.field.field, numberOptions, isPlural);
+    }
     let operatorOptions: FilterOperatorInfo[] = [];
     switch (predicate.field.type) {
         /* eslint-disable @typescript-eslint/no-non-null-assertion */
@@ -265,8 +284,6 @@ export const getOperatorOptionsForPredicate = (predicate: FilterPredicate, isPlu
                 (type) => SEARCH_FILTER_CONDITION_TYPE_TO_INFO.get(type)!,
             );
             break;
-        // case FieldType.NUMBER:
-        //     return NUMBER_CONDITION_TYPES.map((type) => SEARCH_FILTER_CONDITION_TYPE_TO_INFO.get(type)!);
         // case FieldType.DATE:
         //     return DATE_CONDITION_TYPES.map((type) => SEARCH_FILTER_CONDITION_TYPE_TO_INFO.get(type)!);
         default:
@@ -302,3 +319,23 @@ export const convertFrontendToBackendOperatorType = (
 export const operatorRequiresValues = (type: FilterOperatorType): boolean => {
     return type !== FilterOperatorType.EXISTS && type !== FilterOperatorType.NOT_EXISTS;
 };
+
+// Returns true if the operator compares against a single value (>, >=, <, <=).
+export const isComparisonOperator = (type: FilterOperatorType): boolean => COMPARISON_CONDITION_TYPES.includes(type);
+
+// Only numeric ranges use the inclusive comparisons; date ranges are written as strict > and <.
+const INCLUSIVE_COMPARISON_TYPES = [FilterOperatorType.GREATER_THAN_OR_EQUALS, FilterOperatorType.LESS_THAN_OR_EQUALS];
+
+/**
+ * Whether a predicate is on a numeric structured property. The property's definition comes from the
+ * response facets, which can be missing (for example when a range matches nothing). Without it, an
+ * inclusive comparison on a structured property is taken as numeric: a date property never has one.
+ */
+export function isNumberPredicate(predicate: Pick<FilterPredicate, 'field' | 'operator'>): boolean {
+    if (getIsNumberFilter(predicate.field)) return true;
+    return (
+        INCLUSIVE_COMPARISON_TYPES.includes(predicate.operator) &&
+        !predicate.field.entity &&
+        predicate.field.field.startsWith(STRUCTURED_PROPERTIES_FILTER_NAME)
+    );
+}
