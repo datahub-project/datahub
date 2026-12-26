@@ -5,6 +5,7 @@ source:
     api_key: REDASH_API_KEY
 
     # Optionals
+    # platform_instance: my_instance # set a distinct value per Redash instance when ingesting several
     # api_page_limit: 1 #default: None, no limit on ingested dashboards and charts API pagination
     # skip_draft: true  #default: true, only ingest published dashboards and charts
     # dashboard_patterns:
