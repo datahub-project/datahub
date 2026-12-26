@@ -174,9 +174,7 @@ class TestSubProcessIngestionTaskDirectorySetup:
 
             expected_exec_out_dir = f"/tmp/test/{exec_id}"
             expected_artifact_output_dir = f"/tmp/test/logs/{exec_id}"
-            expected_report_out_file = (
-                f"{expected_artifact_output_dir}/artifacts/ingestion_report.json"
-            )
+            expected_report_out_file = f"{expected_exec_out_dir}/ingestion_report.json"
 
             assert exec_out_dir == expected_exec_out_dir
             assert artifact_output_dir == expected_artifact_output_dir

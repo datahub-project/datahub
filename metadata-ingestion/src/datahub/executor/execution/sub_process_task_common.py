@@ -660,8 +660,15 @@ class SubProcessTaskUtil:
         ctx: ExecutionContext,
         *,
         masking_filter: Optional[SecretMaskingFilter] = None,
+        masked_report_path: Optional[str] = None,
     ) -> None:
         """Attach the structured report and logs, then clean up.
+
+        `masked_report_path`, when given, receives the same masked report that
+        is attached. The raw report must sit in `exec_out_dir`, which is
+        removed here: a CLI that predates the secrets envelope does not know
+        which values are secrets and writes them out unmasked, so only the
+        masked copy may reach a directory that outlives the run.
 
         Every step is guarded, including building the masking filter, so this is
         safe to call from a `finally` block: nothing here can replace the
@@ -737,9 +744,13 @@ class SubProcessTaskUtil:
                 # and the fastest way to teach them to ignore the message when
                 # it is true.
                 masked_report = _masked(report_content)
-                ctx.get_report().set_structured_report(
+                shipped_report = (
                     MASKING_FAILED_REPORT if masked_report is None else masked_report
                 )
+                ctx.get_report().set_structured_report(shipped_report)
+                if masked_report_path:
+                    with open(masked_report_path, "w") as fp:
+                        fp.write(shipped_report)
             except Exception:
                 logger.exception(
                     "Failed to process structured report from %s", report_file
