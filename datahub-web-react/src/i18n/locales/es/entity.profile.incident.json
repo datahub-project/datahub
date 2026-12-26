@@ -33,6 +33,7 @@
     "list.created": "Creada {{time}}",
     "list.createdBy": "Creada {{time}} por <actor></actor>",
     "list.empty": "Aún no hay incidencias",
+    "list.emptyDescription": "Cree una incidencia para señalar y hacer seguimiento de un problema de datos en este activo.",
     "list.noAdditionalDetails": "No hay detalles adicionales",
     "list.reopen": "Reabrir incidencia",
     "list.resolved": "Resuelta {{time}}",
