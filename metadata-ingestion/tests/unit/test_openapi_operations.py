@@ -5,6 +5,7 @@ from typing import Any, Dict, List, Optional, Type, TypeVar
 from unittest.mock import patch
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -246,6 +247,40 @@ def test_schema_definition_keeps_swagger_v2_shared_responses_apart() -> None:
         "operation": {"responses": responses},
         "responses": {"NotFound": {"description": "Not found"}},
     }
+
+
+@pytest.mark.parametrize(
+    "example",
+    [
+        pytest.param("&a {self: *a}", id="cycle"),
+        pytest.param(
+            "{a0: &a0 [x, x, x, x, x, x, x, x, x, x], "
+            + ", ".join(
+                f"a{i}: &a{i} [{', '.join([f'*a{i - 1}'] * 10)}]" for i in range(1, 12)
+            )
+            + "}",
+            id="exponential aliases",
+        ),
+    ],
+)
+def test_yaml_aliases_do_not_hang_schema_definition(example: str) -> None:
+    spec = yaml.safe_load(
+        f"""
+openapi: 3.0.0
+paths:
+  /orders:
+    post:
+      responses:
+        "400": {{description: bad, content: {{application/json: {{example: {example}}}}}}}
+    get:
+      responses:
+        "200": {{description: ok}}
+"""
+    )
+    signatures = _aspects(_run(_source(), spec), ApiSignatureClass)
+
+    assert signatures[CREATE].schemaDefinition is None
+    assert signatures["urn:li:api:order_service/GET/orders"].schemaDefinition
 
 
 def test_path_parameter_wins_over_body_property_of_the_same_name() -> None:

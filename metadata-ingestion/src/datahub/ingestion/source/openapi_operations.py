@@ -17,6 +17,9 @@ from datahub.ingestion.source.openapi_parser import (
 
 logger = logging.getLogger(__name__)
 
+# Generous for a real contract, and well below the size of an aspect GMS accepts.
+MAX_SCHEMA_DEFINITION_CHARS = 1_000_000
+
 HTTP_METHODS = ("get", "post", "put", "patch", "delete", "head", "options", "trace")
 
 
@@ -110,11 +113,17 @@ def _declared_parameters(path_item: Dict, operation: Dict, sw_dict: Dict) -> Lis
     return list(declared.values())
 
 
-def _copy_ref_targets(value: Any, sw_dict: Dict, into: Dict, seen: Set[str]) -> None:
+def _copy_ref_targets(value: Any, sw_dict: Dict, into: Dict) -> None:
     """Copy everything `value` references into `into`, at the same JSON pointer."""
+    # YAML aliases can make the spec cyclic or share a node many times over, so
+    # nodes are tracked by identity; sw_dict keeps them alive, so ids are stable.
+    visited: Set[int] = set()
     pending = [value]
     while pending:
         node = pending.pop()
+        if id(node) in visited:
+            continue
+        visited.add(id(node))
         if isinstance(node, list):
             pending.extend(node)
             continue
@@ -122,9 +131,8 @@ def _copy_ref_targets(value: Any, sw_dict: Dict, into: Dict, seen: Set[str]) -> 
             continue
         pending.extend(node.values())
         ref = node.get("$ref")
-        if not isinstance(ref, str) or not ref.startswith("#/") or ref in seen:
+        if not isinstance(ref, str) or not ref.startswith("#/"):
             continue
-        seen.add(ref)
         *parents, name = [_decode_json_pointer_token(t) for t in ref[2:].split("/")]
         source: Any = sw_dict
         for token in (*parents, name):
@@ -139,12 +147,17 @@ def _copy_ref_targets(value: Any, sw_dict: Dict, into: Dict, seen: Set[str]) -> 
 
 
 def _schema_definition(
-    parameters: List[Dict], operation: Dict, responses: Dict, sw_dict: Dict
+    parameters: List[Dict],
+    operation: Dict,
+    responses: Dict,
+    sw_dict: Dict,
+    context: str,
 ) -> Optional[str]:
     """The operation's contract as a self-contained OpenAPI fragment.
 
     `$ref`s are kept and their targets included, rather than expanded: that stays
-    lossless, and finite for recursive schemas.
+    lossless, and finite for recursive schemas. None if there is nothing to store,
+    or if it cannot be serialized within MAX_SCHEMA_DEFINITION_CHARS.
     """
     contract = {
         "parameters": parameters,
@@ -155,12 +168,24 @@ def _schema_definition(
     if not contract:
         return None
     components: Dict[str, Any] = {}
-    _copy_ref_targets(contract, sw_dict, components, set())
+    _copy_ref_targets(contract, sw_dict, components)
     # Nested under "operation" because Swagger v2 keeps shared `parameters` and
     # `responses` at the document root. YAML specs can hold dates, hence `default`.
-    return json.dumps(
-        {"operation": contract, **components}, ensure_ascii=False, default=str
-    )
+    encoder = json.JSONEncoder(ensure_ascii=False, default=str)
+    chunks: List[str] = []
+    size = 0
+    try:
+        # Encoded incrementally so that nested YAML aliases, which JSON has to
+        # expand, stop at the limit instead of exhausting memory.
+        for chunk in encoder.iterencode({"operation": contract, **components}):
+            size += len(chunk)
+            if size > MAX_SCHEMA_DEFINITION_CHARS:
+                raise ValueError(f"over {MAX_SCHEMA_DEFINITION_CHARS} characters")
+            chunks.append(chunk)
+    except (ValueError, TypeError, RecursionError) as e:
+        logger.warning("Not storing schemaDefinition of %r: %s", context, e)
+        return None
+    return "".join(chunks)
 
 
 def _input_params(
@@ -251,7 +276,7 @@ def get_api_operations(
                     max_depth,
                 ),
                 schema_definition=_schema_definition(
-                    parameters, operation, responses, sw_dict
+                    parameters, operation, responses, sw_dict, context
                 ),
                 platform=platform,
                 method=method,
