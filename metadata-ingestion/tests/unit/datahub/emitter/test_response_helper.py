@@ -5,6 +5,7 @@ from unittest.mock import Mock
 
 import pytest
 from requests import Response
+from requests.exceptions import JSONDecodeError as RequestsJSONDecodeError
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.response_helper import (
@@ -77,6 +78,35 @@ def test_json_decode_error():
 
     result = extract_trace_data(response)
     assert result is None
+
+
+def test_requests_json_decode_error_empty_body():
+    """Empty-body response (e.g. a key-aspect DELETE) raising requests' own
+    JSONDecodeError returns None instead of aborting the batch.
+
+    With simplejson installed, requests' JSONDecodeError is not a subclass
+    of the stdlib json.JSONDecodeError, so catching only the stdlib class
+    let it propagate after the delete had already been sent.
+    """
+
+    class SimplejsonStyleDecodeError(ValueError):
+        """Shape of requests' JSONDecodeError when simplejson backs it:
+        a ValueError, but not a subclass of the stdlib json.JSONDecodeError.
+        Raised directly so this test fails on the old code even in an
+        environment without simplejson installed.
+        """
+
+    for side_effect in (
+        RequestsJSONDecodeError("Expecting value: line 1 column 1 (char 0)", "", 0),
+        SimplejsonStyleDecodeError("Expecting value: line 1 column 1 (char 0)"),
+    ):
+        response = Mock(spec=Response)
+        response.status_code = 200
+        response.headers = {"traceparent": "test-trace-id"}
+        response.json.side_effect = side_effect
+
+        result = extract_trace_data(response)
+        assert result is None
 
 
 def test_successful_extraction_all_aspects():

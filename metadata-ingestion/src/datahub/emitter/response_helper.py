@@ -157,7 +157,7 @@ def extract_trace_data(
 ) -> Optional[TraceData]:
     """Extract trace data from a response object.
 
-    If we run into a JSONDecodeError, we'll log an error and return None.
+    If the body cannot be decoded as JSON, we'll log an error and return None.
 
     Args:
         response: HTTP response object
@@ -198,7 +198,11 @@ def extract_trace_data(
 
         return TraceData(trace_id=trace_id, data=data)
 
-    except json.JSONDecodeError as e:
+    except ValueError as e:
+        # ValueError, not json.JSONDecodeError: when simplejson is installed,
+        # requests raises its JSONDecodeError, which is not a subclass of the
+        # stdlib one (both subclass ValueError). An empty-body DELETE response
+        # with a trace header would otherwise abort the rest of the batch.
         logger.error(f"Failed to decode JSON response: {e}")
         return None
 
