@@ -340,10 +340,9 @@ class SnowflakeLineageExtractor(SnowflakeCommonMixin, Closeable):
 
         try:
             for db_row in self.connection.query(query):
-                known_lineage_mapping = self._process_external_lineage_result_row(
+                for known_lineage_mapping in self._process_external_lineage_result_row(
                     db_row, discovered_tables, identifiers=self.identifiers
-                )
-                if known_lineage_mapping:
+                ):
                     self.report.num_external_table_edges_scanned += 1
                     yield known_lineage_mapping
         except Exception as e:
@@ -363,28 +362,34 @@ class SnowflakeLineageExtractor(SnowflakeCommonMixin, Closeable):
         db_row: dict,
         discovered_tables: Optional[Collection[str]],
         identifiers: SnowflakeIdentifierBuilder,
-    ) -> Optional[KnownLineageMapping]:
+    ) -> List[KnownLineageMapping]:
         # key is the down-stream table name
         key: str = identifiers.get_dataset_identifier_from_qualified_name(
             db_row["DOWNSTREAM_TABLE_NAME"]
         )
         if discovered_tables is not None and key not in discovered_tables:
-            return None
+            return []
 
-        if db_row["UPSTREAM_LOCATIONS"] is not None:
-            external_locations = json.loads(db_row["UPSTREAM_LOCATIONS"])
+        if db_row["UPSTREAM_LOCATIONS"] is None:
+            return []
 
-            loc: str
-            for loc in external_locations:
-                if loc.startswith("s3://"):
-                    return KnownLineageMapping(
-                        upstream_urn=make_s3_urn_for_lineage(
-                            loc, identifiers.identifier_config.env
-                        ),
-                        downstream_urn=identifiers.gen_dataset_urn(key),
-                    )
+        external_locations: List[str] = json.loads(db_row["UPSTREAM_LOCATIONS"])
+        s3_locations = dict.fromkeys(
+            loc for loc in external_locations if loc.startswith("s3://")
+        )
+        if not s3_locations:
+            return []
 
-        return None
+        downstream_urn = identifiers.gen_dataset_urn(key)
+        return [
+            KnownLineageMapping(
+                upstream_urn=make_s3_urn_for_lineage(
+                    loc, identifiers.identifier_config.env
+                ),
+                downstream_urn=downstream_urn,
+            )
+            for loc in s3_locations
+        ]
 
     def _fetch_upstream_lineages_for_tables(self) -> Iterable[UpstreamLineageEdge]:
         query: str = SnowflakeQuery.table_to_table_lineage_history_v2(

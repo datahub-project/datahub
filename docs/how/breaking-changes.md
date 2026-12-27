@@ -15,6 +15,10 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Snowflake COPY history: all S3 upstreams
+
+Snowflake ingestion now emits lineage for every distinct S3 location in a table's COPY history, rather than only the first. Re-run Snowflake ingestion with a lineage window that includes the relevant loads to populate the additional upstream edges. Existing URNs are unchanged.
+
 ### Search V3: split column names (`qualifiedName_1` / `name_1`) and opt-in column search ([#22469](https://github.com/datahub-project/datahub/pull/22469))
 
 **Affected:** deployments running Search V3 that filter, facet, or search on `fieldPaths`, or have wide schemas. Search V2/V2.5 mappings, documents, queries, and graph edges are unchanged.

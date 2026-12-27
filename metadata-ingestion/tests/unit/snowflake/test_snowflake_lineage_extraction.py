@@ -261,6 +261,54 @@ def test_copy_history_adds_s3_upstreams_for_discovered_tables() -> None:
     assert extractor.report.num_external_table_edges_scanned == 1
 
 
+def test_copy_history_emits_all_s3_locations_for_one_table() -> None:
+    rows = [
+        {
+            "DOWNSTREAM_TABLE_NAME": "DB.S.TARGET",
+            "UPSTREAM_LOCATIONS": json.dumps(
+                ["s3://test-bucket/one/", "s3://test-bucket/two/"]
+            ),
+        },
+    ]
+    extractor = make_lineage_extractor(_dispatch(copy_history=rows))
+
+    mappings = list(extractor._get_copy_history_lineage(["db.s.target"]))
+
+    assert [mapping.upstream_urn for mapping in mappings] == [
+        "urn:li:dataset:(urn:li:dataPlatform:s3,test-bucket/one,PROD)",
+        "urn:li:dataset:(urn:li:dataPlatform:s3,test-bucket/two,PROD)",
+    ]
+    assert {mapping.downstream_urn for mapping in mappings} == {
+        extractor.identifiers.gen_dataset_urn("db.s.target")
+    }
+    assert extractor.report.num_external_table_edges_scanned == 2
+
+
+def test_copy_history_ignores_non_s3_and_duplicate_locations() -> None:
+    rows = [
+        {
+            "DOWNSTREAM_TABLE_NAME": "DB.S.TARGET",
+            "UPSTREAM_LOCATIONS": json.dumps(
+                [
+                    "azure://container/path",
+                    "s3://test-bucket/two/",
+                    "s3://test-bucket/one/",
+                    "s3://test-bucket/two/",
+                ]
+            ),
+        },
+    ]
+    extractor = make_lineage_extractor(_dispatch(copy_history=rows))
+
+    mappings = list(extractor._get_copy_history_lineage(["db.s.target"]))
+
+    assert [mapping.upstream_urn for mapping in mappings] == [
+        "urn:li:dataset:(urn:li:dataPlatform:s3,test-bucket/two,PROD)",
+        "urn:li:dataset:(urn:li:dataPlatform:s3,test-bucket/one,PROD)",
+    ]
+    assert extractor.report.num_external_table_edges_scanned == 2
+
+
 def test_permission_error_fails_run_but_other_errors_only_warn() -> None:
     denied = make_lineage_extractor(
         _dispatch(table_lineage=SnowflakePermissionError("not authorized"))
