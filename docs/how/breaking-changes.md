@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Snowflake COPY history: all S3 upstreams
+### Snowflake COPY history: all S3 upstreams ([#22556](https://github.com/datahub-project/datahub/pull/22556))
 
 Snowflake ingestion now emits lineage for every distinct S3 location in a table's COPY history, rather than only the first. Re-run Snowflake ingestion with a lineage window that includes the relevant loads to populate the additional upstream edges. Existing URNs are unchanged.
 
