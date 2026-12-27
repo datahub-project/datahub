@@ -288,6 +288,12 @@ to the project's semantic model.
 **Action:** to keep ingesting metrics and exposures with such a pattern, add them to `allow`, for
 example `metric\\..*` and `exposure\\..*`.
 
+### dbt: a test's `meta` is now on its assertion ([#22549](https://github.com/datahub-project/datahub/pull/22549))
+
+Each key of a dbt test's `meta` becomes a custom property of its assertion, as on datasets. Everyone who can see the assertion can read and search it, and there is no setting to turn this off.
+
+**Action:** none. If a test's `meta` holds something not everyone should see, remove it in dbt before the next run.
+
 ### Request-per-minute limits hold with parallel requests ([#22163](https://github.com/datahub-project/datahub/pull/22163))
 
 **Affected config:** Mode recipes with `max_threads` above 1, Vertex AI recipes with `rate_limit: true`, and Slack recipes.
