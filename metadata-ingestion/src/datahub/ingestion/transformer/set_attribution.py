@@ -1,3 +1,4 @@
+import copy
 import json
 import logging
 from typing import Any, Dict, Iterable, List, Literal, Optional, Tuple, Union, cast
@@ -606,6 +607,32 @@ class SetAttributionTransformer(BaseTransformer):
             yield envelope
             return
 
+        # Aspects this transformer does not handle must pass through, the
+        # same as unsupported MCP/MCPW records. Yield them first, as a
+        # residual MCE, so key/status aspects land before the patches.
+        supported_types = tuple(
+            aspect_type
+            for aspect_name, _ in mce_aspects
+            if (aspect_type := ASPECT_MAP.get(aspect_name)) is not None
+        )
+        if any(not isinstance(aspect, supported_types) for aspect in snapshot.aspects):
+            residual_mce = copy.deepcopy(mce)
+            assert residual_mce.proposedSnapshot is not None
+            residual_mce.proposedSnapshot.aspects = [
+                aspect
+                for aspect in residual_mce.proposedSnapshot.aspects
+                if not isinstance(aspect, supported_types)
+            ]
+            residual_aspects = residual_mce.proposedSnapshot.aspects
+            logger.debug(
+                f"Passing through {len(residual_aspects)} unsupported aspect(s) "
+                f"from MCE for entity {entity_urn}"
+            )
+            yield RecordEnvelope(
+                record=residual_mce,
+                metadata=dict(envelope.metadata),
+            )
+
         system_metadata = mce.systemMetadata
         audit_header = None
         for aspect_name, aspect in mce_aspects:
@@ -649,7 +676,8 @@ class SetAttributionTransformer(BaseTransformer):
         existing patch operations via _add_attribution_to_patch_mcp. UPSERT inputs
         are converted to a single PATCH MCP with attribution via _convert_aspect_to_patch_mcp.
         MCEs are handled by _process_mce_envelope, which may emit one or more PATCH
-        MCPs per snapshot (one per supported aspect). If patch parsing fails or
+        MCPs per snapshot (one per supported aspect), preceded by a residual
+        MCE carrying any unsupported aspects from the snapshot. If patch parsing fails or
         required fields are missing, the original envelope is yielded unchanged.
         """
         for envelope in record_envelopes:
