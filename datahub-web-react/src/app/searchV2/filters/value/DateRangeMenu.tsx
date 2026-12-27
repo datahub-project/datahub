@@ -34,6 +34,9 @@ export default function DateRangeMenu({ field, manuallyUpdateFilters }: Props) {
     const [endDate, setEndDate] = useState<Datetime>(null);
     const [isOpen, setIsOpen] = useState<boolean>(false);
     const ref = useRef<any>(null);
+    // The picker can close in the same event that changes the dates, before the new state is rendered.
+    const latestDatesRef = useRef<[Datetime, Datetime]>([startDate, endDate]);
+    latestDatesRef.current = [startDate, endDate];
 
     useDateRangeFilterValues({ filterField: field.field, setStartDate, setEndDate });
 
@@ -42,31 +45,39 @@ export default function DateRangeMenu({ field, manuallyUpdateFilters }: Props) {
             setIsOpen(open);
             if (!open) {
                 ref.current?.blur();
-                if (startDate && endDate) {
+                const [start, end] = latestDatesRef.current;
+                if (start && end) {
                     manuallyUpdateFilters([
                         {
                             field: field.field,
-                            values: [startDate.valueOf().toString()],
+                            values: [start.valueOf().toString()],
                             condition: FilterOperator.GreaterThan,
                         },
                         {
                             field: field.field,
-                            values: [endDate.valueOf().toString()],
+                            values: [end.valueOf().toString()],
                             condition: FilterOperator.LessThan,
                         },
                     ]);
                 }
             }
         },
-        [startDate, endDate, field.field, manuallyUpdateFilters],
+        [field.field, manuallyUpdateFilters],
     );
 
-    const handleRangeChange = useCallback((dates: [Datetime, Datetime] | null) => {
-        const [start, end] = dates || [null, null];
+    const handleRangeChange = useCallback(
+        (dates: [Datetime, Datetime] | null) => {
+            const start = dates?.[0]?.startOf('day') ?? null;
+            const end = dates?.[1]?.endOf('day') ?? null;
 
-        setStartDate(start?.startOf('day') ?? null);
-        setEndDate(end?.endOf('day') ?? null);
-    }, []);
+            latestDatesRef.current = [start, end];
+            setStartDate(start);
+            setEndDate(end);
+
+            if (!start && !end) manuallyUpdateFilters([{ field: field.field, values: [] }]);
+        },
+        [field.field, manuallyUpdateFilters],
+    );
 
     return (
         <Container>

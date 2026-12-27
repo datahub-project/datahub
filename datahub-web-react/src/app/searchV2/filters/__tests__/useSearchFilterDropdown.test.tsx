@@ -75,6 +75,36 @@ describe('useSearchFilterDropdown - updateFilters', () => {
     });
 });
 
+describe('useSearchFilterDropdown - manuallyUpdateFilters', () => {
+    const dateFacet = { field: 'structuredProperties.dueDate', aggregations: [] } as unknown as FacetMetadata;
+    const platformFilter = { field: 'platform', values: ['urn:li:dataPlatform:hive'] };
+    const startFilter = { field: dateFacet.field, values: ['1'], condition: FilterOperator.GreaterThan };
+    const endFilter = { field: dateFacet.field, values: ['2'], condition: FilterOperator.LessThan };
+
+    const applyManually = (newFilters) => {
+        const onChangeFilters = vi.fn();
+        const { result } = renderHook(() =>
+            useSearchFilterDropdown({
+                filter: dateFacet,
+                activeFilters: [platformFilter, startFilter, endFilter],
+                onChangeFilters,
+            }),
+        );
+        act(() => result.current.manuallyUpdateFilters(newFilters));
+        return onChangeFilters;
+    };
+
+    it('replaces the filters of the field', () => {
+        const newStartFilter = { ...startFilter, values: ['3'] };
+
+        expect(applyManually([newStartFilter])).toHaveBeenCalledWith([platformFilter, newStartFilter]);
+    });
+
+    it('removes the filters of the field when the new filter has no values', () => {
+        expect(applyManually([{ field: dateFacet.field, values: [] }])).toHaveBeenCalledWith([platformFilter]);
+    });
+});
+
 describe('useSearchFilterDropdown - active facet counts', () => {
     const TEMPLATE = 'urn:li:searchTemplate:override';
     const platformFacet = { field: 'platform', aggregations: [] } as unknown as FacetMetadata;
