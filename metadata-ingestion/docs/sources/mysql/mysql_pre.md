@@ -51,8 +51,10 @@ controls view-definition lineage):
   counts are aggregated across users. The digest table keeps a running execution count per
   statement, so each run counts the executions since the previous run's snapshot, which is kept in
   stateful ingestion state. The table does not record when those executions happened, so they are
-  spread evenly over the time between the snapshot and the statement's last execution; when runs
-  are further apart than one usage bucket, per-bucket counts are an estimate. Keep stateful
+  spread evenly over the time between the snapshot and the statement's last execution. Executions
+  estimated to fall before the usage window go into its first bucket, so a schedule interval longer
+  than the window does not lose those executions. For more accurate per-bucket attribution, set
+  `usage.start_time` so the window covers the interval between scheduled runs. Keep stateful
   ingestion on: a digest first seen before the usage window with no earlier snapshot (the first
   run, or every run without stateful ingestion) contributes lineage and its last execution time but
   no usage count.
@@ -60,7 +62,7 @@ controls view-definition lineage):
     counted in one row without statement text, so they are missing from usage and lineage; the run
     reports a warning. Increase `performance_schema_digests_size` if that happens.
   - Statement text longer than `performance_schema_max_digest_length` (default 1024 bytes) is
-    truncated, and tables after the cut are not seen; the run reports a warning. Raise
+    truncated, and tables after the cut are not seen; the run reports this as information. Raise
     `max_digest_length` and `performance_schema_max_digest_length` for long statements.
 - **`general_log`**: reads literal statements with user and timestamp from `mysql.general_log`.
   Requires `general_log=ON`, `log_output=TABLE`, and

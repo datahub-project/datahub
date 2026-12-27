@@ -1,4 +1,5 @@
 import datetime
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List, Optional
@@ -11,12 +12,20 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.pool import NullPool
 
 from datahub.configuration.time_window_config import BucketDuration, get_time_bucket
+from datahub.ingestion.api.committable import CommitPolicy
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.sql.mysql import (
     MySQLConfig,
     MySQLSource,
     _parse_general_log_user,
+)
+from datahub.ingestion.source.sql.mysql_digest_usage import (
+    DigestRow,
+    _apportion,
+    _spread_over_buckets,
+    _UsageWindow,
+    attribute_digest_executions,
 )
 from datahub.metadata.schema_classes import (
     DatasetUsageStatisticsClass,
@@ -25,6 +34,7 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.metadata.urns import CorpUserUrn
 from datahub.sql_parsing.sql_parsing_aggregator import ObservedQuery
+from datahub.utilities.time import datetime_to_ts_millis
 
 UTC = datetime.timezone.utc
 DAY_1 = datetime.datetime(2023, 6, 1, tzinfo=UTC)
@@ -704,7 +714,10 @@ def _run_usage(
 
 
 def _stateful_source(
-    state_file: Path, start: datetime.datetime, end: Optional[datetime.datetime] = None
+    state_file: Path,
+    start: datetime.datetime,
+    end: Optional[datetime.datetime] = None,
+    **stateful_overrides: object,
 ) -> MySQLSource:
     config = MySQLConfig(
         include_usage_statistics=True,
@@ -714,6 +727,7 @@ def _stateful_source(
         stateful_ingestion={
             "enabled": True,
             "state_provider": {"type": "file", "config": {"filename": str(state_file)}},
+            **stateful_overrides,
         },
     )
     ctx = PipelineContext(
@@ -832,6 +846,32 @@ def test_performance_schema_usage_restarts_count_after_digest_table_reset(
     assert usage_2 == {DAY_2: 6}
 
 
+def test_performance_schema_preserves_baseline_for_idle_digest(tmp_path: Path) -> None:
+    state_file = tmp_path / "state.json"
+    dataset = "my_db.events"
+    last_seen = DAY_1 + datetime.timedelta(hours=12)
+    old_row = _row("my_db", EVENTS_DIGEST, 100, last_seen, first_seen=EVENTS_FIRST_SEEN)
+    initial = _stateful_source(state_file, DAY_1, DAY_2)
+    _run_usage(initial, [old_row], [dataset])
+    _commit_state(initial)
+
+    idle = _stateful_source(state_file, DAY_2, DAY_3)
+    assert not _usage_by_bucket(_run_usage(idle, [old_row], [dataset]), dataset)
+    _commit_state(idle)
+
+    later = _stateful_source(state_file, DAY_3, DAY_3 + datetime.timedelta(days=1))
+    resumed_row = _row(
+        "my_db",
+        EVENTS_DIGEST,
+        107,
+        DAY_3 + datetime.timedelta(hours=12),
+        first_seen=EVENTS_FIRST_SEEN,
+    )
+    assert _usage_by_bucket(_run_usage(later, [resumed_row], [dataset]), dataset) == {
+        DAY_3: 7
+    }
+
+
 def test_performance_schema_usage_keeps_bucket_counts_across_digest_table_reset(
     tmp_path: Path,
 ) -> None:
@@ -903,7 +943,7 @@ def test_performance_schema_usage_spreads_growth_since_previous_run(
 
     # No run on day 2. The 48 executions since the snapshot happened at some
     # point over the following 48 hours; the share before the window (the
-    # rest of day 1) is dropped.
+    # rest of day 1) is included in the first in-window bucket.
     run_2 = _stateful_source(state_file, DAY_2, DAY_3 + datetime.timedelta(days=1))
     rows_2 = [
         _row(
@@ -917,10 +957,10 @@ def test_performance_schema_usage_spreads_growth_since_previous_run(
     usage_2 = _usage_by_bucket(
         _run_usage(run_2, rows_2, ["my_db.events"]), "my_db.events"
     )
-    assert usage_2 == {DAY_2: 24, DAY_3: 12}
+    assert usage_2 == {DAY_2: 36, DAY_3: 12}
 
 
-def test_performance_schema_usage_ignores_single_execution_before_window(
+def test_performance_schema_usage_carries_single_execution_before_window(
     tmp_path: Path,
 ) -> None:
     state_file = tmp_path / "state.json"
@@ -948,7 +988,183 @@ def test_performance_schema_usage_ignores_single_execution_before_window(
     usage_2 = _usage_by_bucket(
         _run_usage(run_2, rows_2, ["my_db.my_table"]), "my_db.my_table"
     )
-    assert usage_2 == {}
+    assert usage_2 == {DAY_3: 1}
+
+
+def test_weekly_performance_schema_usage_preserves_growth_with_one_day_window(
+    tmp_path: Path,
+) -> None:
+    state_file = tmp_path / "state.json"
+    initial = _stateful_source(state_file, DAY_1, DAY_2)
+    last_seen = DAY_1 + datetime.timedelta(hours=12)
+    _run_usage(
+        initial,
+        [_row("my_db", EVENTS_DIGEST, 100, last_seen, first_seen=EVENTS_FIRST_SEEN)],
+        ["my_db.events"],
+    )
+    _commit_state(initial)
+
+    with time_machine.travel(DAY_2 + datetime.timedelta(weeks=1), tick=False):
+        weekly = _stateful_source(state_file, DAY_1 + datetime.timedelta(weeks=1))
+        workunits = _run_usage(
+            weekly,
+            [
+                _row(
+                    "my_db",
+                    EVENTS_DIGEST,
+                    800,
+                    last_seen + datetime.timedelta(weeks=1),
+                    first_seen=EVENTS_FIRST_SEEN,
+                )
+            ],
+            ["my_db.events"],
+        )
+    assert _usage_by_bucket(workunits, "my_db.events") == {
+        DAY_1 + datetime.timedelta(weeks=1): 700
+    }
+    provider = weekly.state_provider.ingestion_checkpointing_state_provider
+    assert provider is not None and provider.commit_policy == CommitPolicy.ON_NO_ERRORS
+
+
+def test_unreadable_performance_schema_snapshot_does_not_stop_usage(
+    tmp_path: Path,
+) -> None:
+    state_file = tmp_path / "state.json"
+    state_file.write_text("not a checkpoint")
+    source = _stateful_source(state_file, DAY_1, DAY_2)
+    rows = [_row("my_db", EVENTS_DIGEST, 4, DAY_1 + datetime.timedelta(hours=1))]
+    workunits = _run_usage(source, rows, ["my_db.events"])
+    assert _usage_by_bucket(workunits, "my_db.events") == {DAY_1: 4}
+    assert any(
+        warning.title == "previous digest snapshot unreadable, counting from scratch"
+        for warning in source.report.warnings
+    )
+
+
+@pytest.mark.parametrize(
+    ("count", "weights", "expected"),
+    [(3, [1, 1], [2, 1]), (4, [1, 2, 3], [1, 1, 2]), (0, [], [])],
+)
+def test_digest_apportion(
+    count: int, weights: List[float], expected: List[int]
+) -> None:
+    assert _apportion(count, weights) == expected
+
+
+def test_digest_spread_rounds_across_pre_window_and_cutoff() -> None:
+    hour = datetime.timedelta(hours=1)
+    cutoff = DAY_2 + hour * 1.5
+    window = _UsageWindow(
+        start_time=DAY_2,
+        start_bucket=DAY_2,
+        end_bucket=DAY_2 + hour,
+        cutoff=cutoff,
+        bucket_duration=BucketDuration.HOUR,
+    )
+    result = _spread_over_buckets(9, DAY_2 - hour / 2, DAY_2 + 2 * hour, window)
+    assert result.bucket_counts == {
+        datetime_to_ts_millis(DAY_2): 5,
+        datetime_to_ts_millis(DAY_2 + hour): 2,
+    }
+    assert result.pre_window_count == 2
+    assert result.after_window_count == 2
+    assert sum(result.bucket_counts.values()) + result.after_window_count == 9
+
+    at_cutoff = _spread_over_buckets(1, cutoff, cutoff, window)
+    assert not at_cutoff.bucket_counts
+    assert at_cutoff.pre_window_count == 0
+    assert at_cutoff.after_window_count == 1
+
+
+def test_digest_checkpoint_caps_and_hashes_ranked_snapshots() -> None:
+    rows = [
+        DigestRow(
+            digest=str(i),
+            digest_text=f"SELECT {i}",
+            count_star=count,
+            first_seen=first_seen,
+            last_seen=DAY_1 + datetime.timedelta(hours=1),
+        )
+        for i, (count, first_seen) in enumerate(
+            [(100, EVENTS_FIRST_SEEN), (1, DAY_1), (50, EVENTS_FIRST_SEEN)]
+        )
+    ]
+    with patch(
+        "datahub.ingestion.source.sql.mysql_digest_usage.MAX_CHECKPOINT_DIGESTS", 2
+    ):
+        attribution = attribute_digest_executions(
+            rows, None, DAY_1, DAY_2, BucketDuration.DAY
+        )
+    assert attribution.dropped_checkpoint_digests == 1
+    assert [snapshot.digest for snapshot in attribution.state.digests] == ["1", "0"]
+    counted, baseline_only = attribution.state.digests
+    assert counted.digest_text == rows[1].digest_text
+    assert baseline_only.digest_text is None
+    assert (
+        baseline_only.digest_text_hash
+        == sha256(rows[0].digest_text.encode()).hexdigest()
+    )
+
+
+def test_digest_attribution_rebaselines_after_failover_or_bucket_duration_change() -> (
+    None
+):
+    first_seen = DAY_1 + datetime.timedelta(hours=1)
+    row = DigestRow(
+        digest="digest",
+        digest_text=EVENTS_DIGEST,
+        count_star=3,
+        first_seen=first_seen,
+        last_seen=first_seen,
+    )
+    initial = attribute_digest_executions(
+        [row], None, DAY_1, DAY_2, BucketDuration.DAY, server_uuid="primary"
+    )
+    updated = row.model_copy(
+        update={
+            "count_star": 5,
+            "last_seen": first_seen + datetime.timedelta(minutes=30),
+        }
+    )
+    hourly = attribute_digest_executions(
+        [updated],
+        initial.state,
+        DAY_1,
+        DAY_2,
+        BucketDuration.HOUR,
+        server_uuid="primary",
+    )
+    assert hourly.bucket_duration_changed
+    assert hourly.usages[0].bucket_counts == {first_seen: 2}
+    failover = attribute_digest_executions(
+        [updated],
+        initial.state,
+        first_seen + datetime.timedelta(minutes=1),
+        DAY_2,
+        BucketDuration.DAY,
+        server_uuid="secondary",
+    )
+    assert failover.server_uuid_changed
+    assert failover.state.server_uuid == "secondary"
+    assert not failover.usages[0].has_baseline
+    assert not failover.usages[0].bucket_counts
+
+
+def test_digest_attribution_preserves_previous_state_on_backfill() -> None:
+    row = DigestRow(
+        digest="digest",
+        digest_text=EVENTS_DIGEST,
+        count_star=3,
+        first_seen=DAY_1 + datetime.timedelta(hours=1),
+        last_seen=DAY_1 + datetime.timedelta(hours=2),
+    )
+    initial = attribute_digest_executions([row], None, DAY_1, DAY_2, BucketDuration.DAY)
+    cutoff = DAY_1 + datetime.timedelta(hours=1, minutes=30)
+    backfill = attribute_digest_executions(
+        [row], initial.state, DAY_1, cutoff, BucketDuration.DAY, cutoff=cutoff
+    )
+    assert backfill.state is initial.state
+    assert backfill.usages[0].bucket_counts == {DAY_1: 3}
 
 
 def test_performance_schema_usage_respects_explicit_past_end_time(
@@ -984,18 +1200,18 @@ def test_performance_schema_usage_respects_explicit_past_end_time(
     ]
     historical = _stateful_source(state_file, jan_2, end)
     workunits = _run_usage(historical, rows, datasets)
-    assert _usage_by_bucket(workunits, "my_db.events") == {jan_2: 100}
+    assert _usage_by_bucket(workunits, "my_db.events") == {jan_2: 150}
     assert _usage_by_bucket(workunits, "my_db.my_table") == {}
     _commit_state(historical)
 
     with time_machine.travel(jan_6 + datetime.timedelta(days=1), tick=False):
         later = _stateful_source(state_file, jan_6)
-    assert later._digest_counts_state is not None
-    snapshot = later._digest_counts_state.get_last_state()
-    assert snapshot is not None
-    assert snapshot.snapshot_millis == int(end.timestamp() * 1000)
-    workunits = _run_usage(later, rows, datasets)
-    assert _usage_by_bucket(workunits, "my_db.events") == {jan_6: 50}
+        assert later._digest_counts_state is not None
+        snapshot = later._digest_counts_state.get_last_state()
+        assert snapshot is not None
+        assert snapshot.snapshot_millis == int(end.timestamp() * 1000)
+        workunits = _run_usage(later, rows, datasets)
+    assert _usage_by_bucket(workunits, "my_db.events") == {jan_6: 350}
     assert _usage_by_bucket(workunits, "my_db.my_table") == {jan_6: 1}
 
 
@@ -1075,9 +1291,10 @@ def test_performance_schema_usage_without_state_keeps_lineage_but_not_lifetime_c
     )
     assert any(
         w.title == "performance_schema usage counts need stateful ingestion"
-        for w in source.report.warnings
+        for w in source.report.infos
     )
     # The lineage-only digest still carries its last execution time.
+    assert not source.report.warnings
     query_times = [
         properties.lastModified.time
         for wu in workunits
@@ -1170,5 +1387,111 @@ def test_digest_table_overflow_and_truncation_are_reported() -> None:
 
     titles = {w.title for w in source.report.warnings}
     assert "performance_schema digest table is full" in titles
-    assert "Truncated performance_schema digests" in titles
+    assert "Truncated performance_schema digests" not in titles
+    assert any(
+        info.title == "Truncated performance_schema digests"
+        for info in source.report.infos
+    )
     assert source.report.num_performance_schema_digests_truncated == 1
+
+
+def test_performance_schema_skips_and_counts_invalid_rows() -> None:
+    last_seen = DAY_1 + datetime.timedelta(hours=12)
+    rows = [
+        _row("appdb", None, 3, last_seen),
+        _row("appdb", "SELECT 1", 3, last_seen),
+        _row("appdb", "SELECT 2", 3, None),
+        _row("appdb", "SELECT 3", 3, last_seen),
+        _row("appdb", None, 0, None),
+        _row("appdb", "SELECT 4", 2, last_seen),
+    ]
+    rows[1].FIRST_SEEN = None
+    rows[3].LAST_SEEN = "0000-00-00 00:00:00"
+    source = _source(usage=_day_window(DAY_1, DAY_2))
+    with patch(
+        "datahub.ingestion.source.sql.mysql.create_engine",
+        return_value=_patch_rows(rows),
+    ):
+        observed = list(source._fetch_performance_schema_queries())
+    assert [query.query for query in observed] == ["SELECT 4"]
+    assert source.report.num_performance_schema_digests_skipped == 4
+    assert [w.title for w in source.report.warnings] == [
+        "Invalid performance_schema digest rows"
+    ]
+
+
+def test_performance_schema_omits_introspection_from_queries_and_checkpoint(
+    tmp_path: Path,
+) -> None:
+    state_file = tmp_path / "state.json"
+    source = _stateful_source(state_file, DAY_1, DAY_2)
+    last_seen = DAY_1 + datetime.timedelta(hours=12)
+    rows = [
+        _row(None, "SELECT * FROM `INFORMATION_SCHEMA` . `TABLES`", 3, last_seen),
+        _row(None, "SELECT * FROM performance_schema.threads", 3, last_seen),
+        _row(
+            "appdb",
+            "SELECT * FROM performance_schema.events_statements_summary_by_digest",
+            3,
+            last_seen,
+        ),
+        _row("appdb", "SELECT @@GLOBAL . server_uuid", 3, last_seen),
+        _row("appdb", "SHOW VARIABLES LIKE ?", 3, last_seen),
+        _row(None, "SELECT * FROM appdb.orders", 2, last_seen),
+    ]
+    with patch(
+        "datahub.ingestion.source.sql.mysql.create_engine",
+        return_value=_digest_engine(rows),
+    ):
+        observed = list(source._fetch_performance_schema_queries())
+    assert [query.query for query in observed] == ["SELECT * FROM appdb.orders"]
+    assert source.report.num_performance_schema_digests_skipped == 0
+    _commit_state(source)
+    next_source = _stateful_source(state_file, DAY_2, DAY_3)
+    assert next_source._digest_counts_state is not None
+    state = next_source._digest_counts_state.get_last_state()
+    assert state is not None
+    assert [snapshot.digest for snapshot in state.digests] == [rows[-1].DIGEST]
+    assert source.report.performance_schema_checkpoint_size_bytes == len(
+        state.model_dump_json(exclude={"version", "serde"}).encode("utf-8")
+    )
+
+
+@pytest.mark.parametrize(
+    ("stateful_overrides", "run_mode", "expect_reusable"),
+    [
+        ({}, None, True),
+        ({"ignore_new_state": True}, None, False),
+        ({"ignore_old_state": True}, None, False),
+        ({"max_checkpoint_state_size": 1}, None, False),
+        ({}, "dry_run_mode", False),
+        ({}, "preview_mode", False),
+    ],
+)
+def test_performance_schema_baseline_message_reflects_checkpoint_availability(
+    tmp_path: Path,
+    stateful_overrides: Dict[str, object],
+    run_mode: Optional[str],
+    expect_reusable: bool,
+) -> None:
+    source = _stateful_source(
+        tmp_path / "state.json", DAY_1, DAY_2, **stateful_overrides
+    )
+    if run_mode is not None:
+        setattr(source.ctx, run_mode, True)
+    rows = [
+        _row(
+            "my_db",
+            EVENTS_DIGEST,
+            42,
+            DAY_1 + datetime.timedelta(hours=12),
+            first_seen=EVENTS_FIRST_SEEN,
+        )
+    ]
+    _run_usage(source, rows, ["my_db.events"])
+    titles = {entry.title for entry in source.report.infos}
+    assert ("performance_schema usage baseline prepared" in titles) == expect_reusable
+    assert (
+        "No reusable performance_schema usage baseline prepared" in titles
+    ) != expect_reusable
+    assert not source.report.warnings

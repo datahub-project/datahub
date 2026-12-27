@@ -4,7 +4,8 @@ import re
 import ssl
 from collections import OrderedDict
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from typing import (
     TYPE_CHECKING,
     Annotated,
@@ -53,6 +54,8 @@ from datahub.ingestion.source.aws.aws_common import (
 from datahub.ingestion.source.common.subtypes import SourceCapabilityModifier
 from datahub.ingestion.source.profiling.config import ProfilingConfig
 from datahub.ingestion.source.sql.mysql_digest_usage import (
+    DigestAttribution,
+    DigestCountsCheckpointState,
     DigestCountsStateHandler,
     DigestRow,
     DigestWindowUsage,
@@ -65,6 +68,7 @@ from datahub.ingestion.source.sql.sql_common import (
     register_custom_type,
 )
 from datahub.ingestion.source.sql.sql_config import ProbeEngineSettings
+from datahub.ingestion.source.sql.sql_report import SQLSourceReport
 from datahub.ingestion.source.sql.stored_procedures.models import (
     BaseProcedure,
 )
@@ -79,6 +83,7 @@ from datahub.sql_parsing.sql_parsing_aggregator import (
     ObservedQuery,
     SqlParsingAggregator,
 )
+from datahub.utilities.lossy_collections import LossyList
 from datahub.utilities.str_enum import StrEnum
 
 logger = logging.getLogger(__name__)
@@ -113,6 +118,17 @@ SELECT
     LAST_SEEN
 FROM performance_schema.events_statements_summary_by_digest
 """
+
+_CONNECTOR_DIGEST = re.compile(
+    r"\b`?events_statements_summary_by_digest`?\b|@@\s*(?:GLOBAL\s*\.\s*)?`?server_uuid\b"
+    r"|^\s*SHOW\s+VARIABLES\s+LIKE\s+\?\s*;?\s*$"
+    r"|^\s*SET\s+(?:SESSION\s+)?`?time_zone`?\s*=",
+    re.IGNORECASE,
+)
+_SCHEMALESS_INTROSPECTION = re.compile(
+    r"(?<![\w`])`?(?:performance_schema|information_schema)`?\s*\.",
+    re.IGNORECASE,
+)
 
 # performance_schema marks digest text cut at performance_schema_max_digest_length
 # with a trailing "..."; variadic argument lists are rendered as "(...)" instead.
@@ -372,6 +388,18 @@ class MySQLConfig(MySQLConnectionConfig, TwoTierSQLAlchemyConfig):
     )
 
 
+@dataclass
+class MySQLSourceReport(SQLSourceReport):
+    num_performance_schema_digests_without_baseline: int = 0
+    num_performance_schema_digests_truncated: int = 0
+    num_performance_schema_digests_skipped: int = 0
+    num_performance_schema_pre_window_executions_dropped: int = 0
+    performance_schema_checkpoint_size_bytes: Optional[int] = None
+    performance_schema_digests_truncated_sample: LossyList[str] = field(
+        default_factory=LossyList
+    )
+
+
 @platform_name("MySQL")
 @config_class(MySQLConfig)
 @support_status(SupportStatus.GA)
@@ -417,9 +445,17 @@ class MySQLSource(TwoTierSQLAlchemySource):
     """
 
     config: MySQLConfig
+    report: MySQLSourceReport
 
     def __init__(self, config: MySQLConfig, ctx: Any):
+        self._digest_usage_cutoff = (
+            config.usage.end_time
+            if config.usage.end_time < datetime.now(timezone.utc) - timedelta(minutes=1)
+            else None
+        )
         super().__init__(config, ctx, self.get_platform())
+        self.report = MySQLSourceReport(sql_aggregator=self.aggregator.report)
+        self.classification_handler.report = self.report
 
         self._discovered_lower_cache: Optional[Set[str]] = None
         # Guardrail cache populated by add_profile_metadata's information_schema sweep
@@ -951,8 +987,17 @@ class MySQLSource(TwoTierSQLAlchemySource):
             engine.dispose()
 
     def _fetch_performance_schema_queries(self) -> Iterable[ObservedQuery]:
+        state_handler = self._digest_counts_state
+        server_uuid: Optional[str] = None
         with self._usage_connection() as conn:
             rows = list(conn.execute(text(_PERFORMANCE_SCHEMA_DIGEST_QUERY)))
+            if state_handler is not None and state_handler.is_checkpointing_enabled():
+                # SHOW returns no rows on servers without this variable.
+                uuid_row = next(
+                    iter(conn.execute(text("SHOW VARIABLES LIKE 'server_uuid'"))), None
+                )
+                if uuid_row is not None:
+                    server_uuid = uuid_row[1]
 
         usage_config = self.config.usage
         digests: List[DigestRow] = []
@@ -963,12 +1008,7 @@ class MySQLSource(TwoTierSQLAlchemySource):
                 )
                 continue
             count = int(row.COUNT_STAR or 0)
-            if (
-                row.DIGEST_TEXT is None
-                or row.FIRST_SEEN is None
-                or row.LAST_SEEN is None
-                or count <= 0
-            ):
+            if count <= 0:
                 continue
             # A NULL schema is kept: fully-qualified references still resolve, and
             # _is_allowed_table filters the referenced databases instead.
@@ -977,37 +1017,103 @@ class MySQLSource(TwoTierSQLAlchemySource):
             ):
                 continue
             # Session is pinned to UTC, so naive timestamps are already UTC.
+            if (
+                row.DIGEST_TEXT is None
+                or not isinstance(row.FIRST_SEEN, datetime)
+                or not isinstance(row.LAST_SEEN, datetime)
+            ):
+                self.report.num_performance_schema_digests_skipped += 1
+                continue
+            if _CONNECTOR_DIGEST.search(row.DIGEST_TEXT) or (
+                row.SCHEMA_NAME is None
+                and _SCHEMALESS_INTROSPECTION.search(row.DIGEST_TEXT)
+            ):
+                continue
+            first_seen = to_utc(row.FIRST_SEEN)
+            last_seen = to_utc(row.LAST_SEEN)
+            if first_seen > last_seen:
+                self.report.num_performance_schema_digests_skipped += 1
+                continue
             digests.append(
                 DigestRow(
                     schema_name=row.SCHEMA_NAME,
                     digest=row.DIGEST,
                     digest_text=row.DIGEST_TEXT,
                     count_star=count,
-                    first_seen=to_utc(row.FIRST_SEEN),
-                    last_seen=to_utc(row.LAST_SEEN),
+                    first_seen=first_seen,
+                    last_seen=last_seen,
                 )
             )
+        if self.report.num_performance_schema_digests_skipped:
+            self.report.warning(
+                title="Invalid performance_schema digest rows",
+                message="Some digests had missing text or invalid timestamps and were skipped.",
+                context=f"{self.report.num_performance_schema_digests_skipped} digests skipped",
+            )
 
-        state_handler = self._digest_counts_state
-        new_state, usages = attribute_digest_executions(
+        previous = None
+        if state_handler is not None:
+            try:
+                previous = state_handler.get_last_state()
+            except Exception:
+                self.report.warning(
+                    title="previous digest snapshot unreadable, counting from scratch",
+                    message="Stored digest counters could not be used for this run.",
+                )
+        attribution = attribute_digest_executions(
             digests,
-            previous=state_handler.get_last_state() if state_handler else None,
+            previous=previous,
             start_time=usage_config.start_time,
             end_time=usage_config.end_time,
             bucket_duration=usage_config.bucket_duration,
-            fixed_end_time="end_time" in usage_config.model_fields_set,
+            cutoff=self._digest_usage_cutoff,
+            server_uuid=server_uuid,
         )
-        if state_handler:
-            state_handler.set_current_state(new_state)
 
         queries: List[ObservedQuery] = []
-        for usage in usages:
+        for usage in attribution.usages:
             queries.extend(self._digest_observed_queries(usage))
-        self._report_digest_usage_gaps(usages)
+        self._report_digest_attribution(attribution)
+        new_state = attribution.state if attribution.state is not previous else None
+        self._report_digest_usage_gaps(attribution.usages, new_state)
         # The aggregator expects increasing timestamps.
         earliest = datetime.min.replace(tzinfo=timezone.utc)
         queries.sort(key=lambda query: query.timestamp or earliest)
+        if state_handler is not None and new_state is not None:
+            state_handler.set_current_state(new_state)
         return queries
+
+    def _report_digest_attribution(self, attribution: DigestAttribution) -> None:
+        self.report.performance_schema_checkpoint_size_bytes = len(
+            attribution.state.model_dump_json(exclude={"version", "serde"}).encode(
+                "utf-8"
+            )
+        )
+        self.report.num_performance_schema_pre_window_executions_dropped += (
+            attribution.dropped_pre_window_executions
+        )
+        if attribution.dropped_pre_window_executions:
+            self.report.warning(
+                title="Pre-window performance_schema executions dropped",
+                message="Some executions before the usage window could not be attributed.",
+                context=str(attribution.dropped_pre_window_executions),
+            )
+        if attribution.dropped_checkpoint_digests:
+            self.report.warning(
+                title="performance_schema digest checkpoint limit reached",
+                message="Some digest counters could not be saved for the next run.",
+                context=f"{attribution.dropped_checkpoint_digests} digests dropped",
+            )
+        if attribution.server_uuid_changed:
+            self.report.info(
+                title="MySQL server UUID changed",
+                message="Digest counters from the previous server were discarded.",
+            )
+        if attribution.bucket_duration_changed:
+            self.report.info(
+                title="MySQL usage bucket duration changed",
+                message="Previously attributed digest buckets were discarded.",
+            )
 
     def _digest_observed_queries(
         self, usage: DigestWindowUsage
@@ -1038,7 +1144,10 @@ class MySQLSource(TwoTierSQLAlchemySource):
     def _report_digest_table_full(
         self, count_star: int, last_seen: Optional[datetime]
     ) -> None:
-        if last_seen is None or to_utc(last_seen) < self.config.usage.start_time:
+        if (
+            not isinstance(last_seen, datetime)
+            or to_utc(last_seen) < self.config.usage.start_time
+        ):
             return
         self.report.warning(
             title="performance_schema digest table is full",
@@ -1049,7 +1158,11 @@ class MySQLSource(TwoTierSQLAlchemySource):
             context=f"{count_star} statements in the overflow row",
         )
 
-    def _report_digest_usage_gaps(self, usages: List[DigestWindowUsage]) -> None:
+    def _report_digest_usage_gaps(
+        self,
+        usages: List[DigestWindowUsage],
+        new_state: Optional[DigestCountsCheckpointState],
+    ) -> None:
         for usage in usages:
             text_value = usage.row.digest_text.rstrip()
             if text_value.endswith(
@@ -1063,7 +1176,7 @@ class MySQLSource(TwoTierSQLAlchemySource):
                 self.report.num_performance_schema_digests_without_baseline += 1
 
         if self.report.num_performance_schema_digests_truncated:
-            self.report.warning(
+            self.report.info(
                 title="Truncated performance_schema digests",
                 message="Some statement digests were cut at "
                 "performance_schema_max_digest_length, so their tables may be missing "
@@ -1077,24 +1190,53 @@ class MySQLSource(TwoTierSQLAlchemySource):
         if not missing:
             return
         context = f"{missing} digests without usage counts"
-        if self._digest_counts_state is not None and (
+        if self._digest_counts_state is None or not (
             self._digest_counts_state.is_checkpointing_enabled()
         ):
             self.report.info(
-                title="performance_schema usage baseline recorded",
-                message="Some digests were first seen before the usage window and no "
-                "earlier snapshot exists, so they contribute lineage but no usage "
-                "count this run. Later runs count their new executions.",
+                title="performance_schema usage counts need stateful ingestion",
+                message="Some digests contribute lineage but no usage counts because "
+                "their counters are cumulative. Enable stateful_ingestion to use "
+                "snapshots to count new executions.",
+                context=context,
+            )
+        elif self._can_reuse_digest_checkpoint(new_state):
+            self.report.info(
+                title="performance_schema usage baseline prepared",
+                message="Some digests contribute lineage but no usage counts this run. "
+                "A successful checkpoint gives later runs a baseline to count new "
+                "executions for saved digests.",
                 context=context,
             )
         else:
-            self.report.warning(
-                title="performance_schema usage counts need stateful ingestion",
-                message="Digest counters are cumulative. Without stateful ingestion "
-                "only digests first seen inside the usage window get usage counts; "
-                "the rest contribute lineage only. Enable stateful_ingestion.",
+            self.report.info(
+                title="No reusable performance_schema usage baseline prepared",
+                message="Some digests contribute lineage but no usage counts this run. "
+                "No new digest snapshot will be available as a baseline under the "
+                "current run settings.",
                 context=context,
             )
+
+    def _can_reuse_digest_checkpoint(
+        self, new_state: Optional[DigestCountsCheckpointState]
+    ) -> bool:
+        config = self.state_provider.stateful_ingestion_config
+        if (
+            config is None
+            or config.ignore_new_state
+            or config.ignore_old_state
+            or self.ctx.dry_run_mode
+            or self.ctx.preview_mode
+            or self.report.failures
+            or new_state is None
+        ):
+            return False
+        try:
+            # The provider enforces its limit on the encoded payload, not raw JSON.
+            new_state.to_bytes(max_allowed_state_size=config.max_checkpoint_state_size)
+        except ValueError:
+            return False
+        return True
 
     def _fetch_general_log_queries(self) -> Iterable[ObservedQuery]:
         with self._usage_connection() as conn:

@@ -1025,6 +1025,60 @@ def test_basic_usage() -> None:
 
 
 @time_machine.travel(FROZEN_TIME, tick=False)
+@pytest.mark.parametrize("count_in_usage", [False, True])
+def test_count_in_usage_does_not_control_lineage_or_query_entity(
+    count_in_usage: bool,
+) -> None:
+    timestamp = parse_user_datetime(FROZEN_TIME)
+    start = get_time_bucket(timestamp, BucketDuration.DAY)
+    upstream_urn = DatasetUrn("redshift", "dev.public.src").urn()
+    downstream_urn = DatasetUrn("redshift", "dev.public.dst").urn()
+    with SqlParsingAggregator(
+        platform="redshift",
+        generate_lineage=True,
+        generate_queries=True,
+        generate_usage_statistics=True,
+        generate_query_usage_statistics=True,
+        generate_operations=False,
+        usage_config=BaseUsageConfig(start_time=start, end_time=timestamp),
+    ) as aggregator:
+        aggregator.add_observed_query(
+            ObservedQuery(
+                query="insert into dst (a) select a from src",
+                default_db="dev",
+                default_schema="public",
+                timestamp=timestamp,
+                usage_multiplier=7,
+                count_in_usage=count_in_usage,
+            )
+        )
+        mcps = list(aggregator.gen_metadata())
+
+    assert {
+        mcp.entityUrn: [upstream.dataset for upstream in mcp.aspect.upstreams]
+        for mcp in mcps
+        if isinstance(mcp.aspect, UpstreamLineageClass)
+    } == {downstream_urn: [upstream_urn]}
+    [(query_urn, last_modified)] = [
+        (mcp.entityUrn, mcp.aspect.lastModified.time)
+        for mcp in mcps
+        if isinstance(mcp.aspect, QueryPropertiesClass)
+    ]
+    assert query_urn is not None and query_urn.startswith("urn:li:query:")
+    assert last_modified == int(timestamp.timestamp() * 1000)
+    assert {
+        mcp.entityUrn: mcp.aspect.totalSqlQueries
+        for mcp in mcps
+        if isinstance(mcp.aspect, DatasetUsageStatisticsClass)
+    } == ({upstream_urn: 7} if count_in_usage else {})
+    assert {
+        mcp.entityUrn: mcp.aspect.queryCount
+        for mcp in mcps
+        if isinstance(mcp.aspect, QueryUsageStatisticsClass)
+    } == ({query_urn: 7} if count_in_usage else {})
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
 def test_preparsed_redacted_query_text_emits_usage_but_no_query_entity() -> None:
     # Sources like Databricks Unity Catalog can lose SQL text to masking
     # (statement_text = "<REDACTED>") while still knowing lineage from
