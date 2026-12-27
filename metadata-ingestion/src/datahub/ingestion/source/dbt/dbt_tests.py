@@ -567,7 +567,8 @@ def make_assertion_from_test(
     # are left out so the UI keeps building a structured title from customAssertion.
     assertion_info = AssertionInfoClass(
         type=AssertionTypeClass.CUSTOM,
-        customProperties=extra_custom_props,
+        # Our own properties come last, so a meta key with the same name can't replace them.
+        customProperties={**_string_map(node.meta), **extra_custom_props},
         description=(
             node.name
             if is_custom_test_name(node.name, node.test_info, upstream_unique_ids)
