@@ -1077,5 +1077,5 @@
       "queryFields" : [ ]
     }
   },
-  "templateFieldRoots" : [ "deprecated", "description", "email", "glossaryTerms", "hasDescription", "hasDomain", "hasGlossaryTerms", "hasOwners", "hasTags", "id", "name", "other", "qualifiedName", "structuredProperties._versioned.contract_id.00000000000001.string", "structuredProperties.certification_status", "structuredProperties.chart_only", "structuredProperties.hidden_label", "structuredProperties.owner_ref", "structuredProperties.owner_ref__urn_name", "structuredProperties.summary_notes", "tags", "text", "urn", "urn_name" ]
+  "templateFieldRoots" : [ "deprecated", "description", "description_1", "email", "glossaryTerms", "hasDescription", "hasDomain", "hasGlossaryTerms", "hasOwners", "hasTags", "id", "name", "name_1", "other", "qualifiedName", "qualifiedName_1", "structuredProperties._versioned.contract_id.00000000000001.string", "structuredProperties.certification_status", "structuredProperties.chart_only", "structuredProperties.hidden_label", "structuredProperties.owner_ref", "structuredProperties.owner_ref__urn_name", "structuredProperties.summary_notes", "tags", "text", "urn", "urn_name" ]
 }

@@ -104,6 +104,20 @@ def test_missing_fact_data_returns_structured_error():
     assert result.fields == []
 
 
+def test_dtd_document_returns_structured_error():
+    xml = _DES_METADATA.replace(
+        "<edmx:Edmx ",
+        "<!DOCTYPE x [<!ATTLIST edmx:Edmx a CDATA #IMPLIED>]>\n<edmx:Edmx ",
+        1,
+    )
+
+    result = parse_data_export_metadata(xml)
+
+    assert result.error is not None
+    assert "DTDForbidden" in result.error
+    assert result.fields == []
+
+
 def test_malformed_document_returns_structured_error():
     result = parse_data_export_metadata("<edmx:Edmx> not closed")
 

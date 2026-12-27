@@ -305,7 +305,7 @@ public class JavaEntityClientTest {
                         ChangeType.DELETE,
                         true,
                         0))));
-    when(_deleteEntityService.deleteReferencesTo(opContext, urn, false, List.of()))
+    when(_deleteEntityService.deleteReferencesTo(opContext, urn, List.of(), true))
         .thenThrow(new IllegalArgumentException("transient"))
         .thenReturn(null);
 
@@ -320,14 +320,14 @@ public class JavaEntityClientTest {
     inOrder.verify(_deleteEntityService).countGraphReferrers(opContext, urn);
     inOrder.verify(_deleteEntityService).deleteGraphReferences(opContext, urn);
     inOrder.verify(_entityService).deleteUrn(opContext, urn, ceiling);
-    verify(_deleteEntityService, never()).deleteReferencesTo(opContext, urn, false, List.of());
+    verify(_deleteEntityService, never()).deleteReferencesTo(opContext, urn, List.of(), true);
     assertEquals(references.choice(), EntityClient.ReferencesCleanup.Choice.REFERENCES_THEN_ENTITY);
 
     references.run();
 
     inOrder
         .verify(_deleteEntityService, times(2))
-        .deleteReferencesTo(opContext, urn, false, List.of());
+        .deleteReferencesTo(opContext, urn, List.of(), true);
     verify(_deleteEntityService, never()).deleteReferencesTo(opContext, urn, false);
   }
 
@@ -385,6 +385,7 @@ public class JavaEntityClientTest {
     verify(_entityService, never()).deleteUrn(any(), any(), any(DeleteCeiling.class));
     verify(_deleteEntityService, never()).deleteGraphReferences(any(), any());
     verify(_deleteEntityService, never()).deleteReferencesTo(any(), any(), anyBoolean(), anyList());
+    verify(_deleteEntityService, never()).deleteReferencesTo(any(), any(), any(), anyBoolean());
   }
 
   /**

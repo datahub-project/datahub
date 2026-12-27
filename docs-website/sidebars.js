@@ -330,6 +330,37 @@ module.exports = {
               ],
             },
             {
+              label: "Context as Code (ctx)",
+              type: "category",
+              link: {
+                type: "doc",
+                id: "docs/features/feature-guides/context/context-as-code",
+              },
+              items: [
+                {
+                  label: "Quickstart (open source)",
+                  type: "doc",
+                  id: "docs/features/feature-guides/context/context-as-code-quickstart",
+                },
+                {
+                  label: "Quickstart (DataHub Cloud)",
+                  type: "doc",
+                  id: "docs/features/feature-guides/context/context-as-code-quickstart-cloud",
+                  className: "saasOnly",
+                },
+                {
+                  label: "Testing Your Context",
+                  type: "doc",
+                  id: "docs/features/feature-guides/context/context-as-code-testing",
+                },
+                {
+                  label: "Publishing to DataHub",
+                  type: "doc",
+                  id: "docs/features/feature-guides/context/context-as-code-publishing",
+                },
+              ],
+            },
+            {
               label: "Context Evals",
               type: "doc",
               id: "docs/features/feature-guides/context/context-evals",

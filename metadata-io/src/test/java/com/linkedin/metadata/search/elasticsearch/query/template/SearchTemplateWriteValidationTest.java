@@ -1470,6 +1470,17 @@ public class SearchTemplateWriteValidationTest extends SearchTemplateFixture {
     assertEquals(context.get("nameKeyword"), SearchTemplateFields.keywordPath("name"));
     assertEquals(context.get("nameText"), SearchTemplateFields.textPath("name"));
     assertEquals(context.get("columnNameField"), SearchTemplateFields.keywordPath("name_1"));
+    assertEquals(
+        context.get("columnQualifiedNameField"),
+        SearchTemplateFields.keywordPath("qualifiedName_1"));
+    assertEquals(context.get("columnNameText"), SearchTemplateFields.textPath("name_1"));
+    assertEquals(context.get("columnNameStemmed"), "name_1.stemmed");
+    assertEquals(
+        context.get("columnQualifiedNameText"), SearchTemplateFields.textPath("qualifiedName_1"));
+    assertEquals(context.get("columnQualifiedNameStemmed"), "qualifiedName_1.stemmed");
+    assertEquals(
+        context.get("columnDescriptionText"), SearchTemplateFields.textPath("description_1"));
+    assertEquals(context.get("columnDescriptionStemmed"), "description_1.stemmed");
     assertEquals(context.get("entityNameField"), SearchTemplateFields.keywordPath("name"));
     assertEquals(context.get("descriptionField"), SearchTemplateFields.textPath("description"));
     assertEquals(context.get("urnExactField"), "urn");

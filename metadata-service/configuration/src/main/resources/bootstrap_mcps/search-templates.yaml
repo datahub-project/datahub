@@ -1695,3 +1695,124 @@
         urnParameter: raw
         excludeSelf: true
     routes: []
+- entityUrn: urn:li:searchTemplate:fulltext-columns
+  entityType: searchTemplate
+  aspectName: searchTemplateProperties
+  changeType: UPSERT
+  aspect:
+    name: Fulltext with columns
+    description: "Fulltext search that also matches column names and descriptions. An exact column leaf or qualified path ranks below an exact table name; multi-word queries match through columns only when every word appears in the table's column names, qualified paths, or descriptions."
+    dialect: ELASTICSEARCH
+    apiVersion: 1
+    editable: false
+    parent: urn:li:searchTemplate:fulltext
+    queryFragments:
+      extraDisMaxQueries: |
+        {{=<% %>=}}
+        {
+          "dis_max": {
+            "queries": [
+              {
+                "term": {
+                  "{{columnNameField}}": {
+                    "value": "{{unquoted}}",
+                    "case_insensitive": true,
+                    "boost": 50.0
+                  }
+                }
+              },
+              {
+                "term": {
+                  "{{columnQualifiedNameField}}": {
+                    "value": "{{unquoted}}",
+                    "case_insensitive": true,
+                    "boost": 50.0
+                  }
+                }
+              }
+            ],
+            "_name": "exactColumn"
+          }
+        },
+        {
+          "simple_query_string": {
+            "query": "{{normalized}}",
+            "default_operator": "AND",
+            "fields": [
+              "{{columnNameText}}^2.0",
+              "{{columnNameStemmed}}^1.0",
+              "{{columnQualifiedNameText}}^2.0",
+              "{{columnQualifiedNameStemmed}}^1.0",
+              "{{columnDescriptionText}}^0.5",
+              "{{columnDescriptionStemmed}}^0.25"
+            ]
+          }
+        }
+        <%={{ }}=%>
+- entityUrn: urn:li:searchTemplate:exact-columns
+  entityType: searchTemplate
+  aspectName: searchTemplateProperties
+  changeType: UPSERT
+  aspect:
+    name: Exact with columns
+    description: "Quoted text query that also matches an exact column leaf or qualified path."
+    dialect: ELASTICSEARCH
+    apiVersion: 1
+    editable: false
+    parent: urn:li:searchTemplate:exact
+    clauses: |
+      {{=<% %>=}}
+      {
+        "should": [
+          {
+            "dis_max": {
+              "queries": [
+                {
+                  "term": {
+                    "{{columnNameField}}": {
+                      "value": "{{unquoted}}",
+                      "case_insensitive": true,
+                      "boost": 8.0
+                    }
+                  }
+                },
+                {
+                  "term": {
+                    "{{columnQualifiedNameField}}": {
+                      "value": "{{unquoted}}",
+                      "case_insensitive": true,
+                      "boost": 8.0
+                    }
+                  }
+                }
+              ],
+              "_name": "exactColumn"
+            }
+          }
+        ]
+      }
+      <%={{ }}=%>
+- entityUrn: urn:li:searchTemplate:searchColumns
+  entityType: searchTemplate
+  aspectName: searchTemplateProperties
+  changeType: UPSERT
+  aspect:
+    name: Search with columns
+    description: "Opt-in interactive-search router that includes column names and descriptions. Skips light and fulltext-plain so column matches are never hidden by an early name hit."
+    dialect: ELASTICSEARCH
+    apiVersion: 1
+    editable: false
+    parent: urn:li:searchTemplate:searchLight
+    routes:
+      - queryRegex: "(?i)^(?:urn:li:[a-z][a-z0-9]*[:()].*|(?:s3|gs|hdfs):\\\\?/\\\\?/.*)"
+        template: urn:li:searchTemplate:identity
+      - queryRegex: "^\\*?$"
+        template: urn:li:searchTemplate:list
+      - queryRegex: "^\\\\/q [\"'].+[\"']$"
+        template: urn:li:searchTemplate:structuredExact
+      - queryRegex: "^\\\\/q .*"
+        template: urn:li:searchTemplate:structured
+      - queryRegex: "^[\"'].+[\"']$"
+        template: urn:li:searchTemplate:exact-columns
+    defaultRoute:
+      template: urn:li:searchTemplate:fulltext-columns

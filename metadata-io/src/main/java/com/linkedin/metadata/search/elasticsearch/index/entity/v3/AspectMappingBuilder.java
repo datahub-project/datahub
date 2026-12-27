@@ -78,6 +78,7 @@ public class AspectMappingBuilder {
               }
 
               addParsedUrnFields(aspectSpec, aspectFields, indexGroup);
+              addFieldPathLeafFields(aspectSpec, aspectFields);
 
               if (!rootOnly && hasSearchables(aspectSpec)) {
                 // System metadata copies into the root _system fields. An aspect with nothing
@@ -145,6 +146,28 @@ public class AspectMappingBuilder {
           V3SearchFields.parsedUrnKeywordMapping(
               destinations,
               destinations.isEmpty() && V3SearchFields.contributesFullTextUrn(fieldSpec)));
+    }
+  }
+
+  /**
+   * Leaf-name keyword sibling for each {@code v3.leafSearchLabel} field. Stored under {@code
+   * _aspects} so updates and deletes clear stale leaves, and {@code copy_to}d into {@code
+   * <leafSearchLabel>_<degree>}.
+   */
+  private static void addFieldPathLeafFields(
+      @Nonnull com.linkedin.metadata.models.AspectSpec aspectSpec,
+      @Nonnull Map<String, Object> aspectFields) {
+    for (SearchableFieldSpec fieldSpec : aspectSpec.getSearchableFieldSpecs()) {
+      if (!V3SearchFields.isFieldPathLeafSource(fieldSpec)) {
+        continue;
+      }
+      SearchableAnnotation resolved = fieldSpec.getSearchableAnnotation().resolvedForV3();
+      V3SearchFields.fieldPathLeafDestination(resolved)
+          .ifPresent(
+              destination ->
+                  aspectFields.put(
+                      V3SearchFields.fieldPathLeafField(resolved.getFieldName()),
+                      V3SearchFields.fieldPathLeafMapping(destination)));
     }
   }
 

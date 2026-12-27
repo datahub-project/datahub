@@ -1,12 +1,17 @@
+from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
+from datahub.executor.context.execution_context import ExecutionContext
 from datahub.executor.execution.default_executor import (
     DefaultExecutor,
     DefaultExecutorConfig,
 )
 from datahub.executor.execution.task import TaskConfig
+from datahub.executor.request.execution_request import ExecutionRequest
+from datahub.executor.result.execution_result import Type
 from datahub.secret.environment_secret_store import EnvironmentSecretStore
 from datahub.secret.secret_store import SecretStore, SecretStoreConfig
 
@@ -75,3 +80,34 @@ class TestSecretStoreResolution:
             _build_store(
                 "tests.unit.executor.test_default_executor.TestSecretStoreResolution"
             )
+
+
+class TestRunningContexts:
+    def test_a_run_context_is_reachable_by_exec_id_only_while_it_runs(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        executor = DefaultExecutor(DefaultExecutorConfig(id="test", task_configs=[]))
+        found_while_running: List[bool] = []
+
+        def run(_args: dict, ctx: ExecutionContext) -> None:
+            found_while_running.append(
+                executor.task_contexts.get(ctx.get_execution_id()) is ctx
+            )
+
+        task = Mock()
+        task.execute = AsyncMock(side_effect=run)
+        # task_instances is shared by every executor, so put it back afterwards.
+        monkeypatch.setitem(executor.task_instances, "PROBE", task)
+
+        # Run it on its own thread, as the dispatcher does. execute() sets a new
+        # event loop on the calling thread and closes it, so on pytest's thread it
+        # would leave a closed loop behind for every test that runs after this one.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(
+                executor.execute,
+                ExecutionRequest(exec_id="exec-1", name="PROBE", args={}),
+            ).result()
+
+        assert result.type == Type.SUCCESS
+        assert found_while_running == [True]
+        assert "exec-1" not in executor.task_contexts
