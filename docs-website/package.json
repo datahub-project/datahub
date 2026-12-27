@@ -5,7 +5,7 @@
   "scripts": {
     "docusaurus": "docusaurus",
     "start": "docusaurus start --port 3001",
-    "build": "DOCUSAURUS_SSR_CONCURRENCY=5 docusaurus build && node scripts/add-sitemap-lastmod.js",
+    "build": "DOCUSAURUS_SSR_CONCURRENCY=5 docusaurus build",
     "swizzle": "docusaurus swizzle",
     "deploy": "docusaurus deploy",
     "serve": "docusaurus serve",
@@ -26,6 +26,7 @@
     "@ant-design/icons": "^4.7.0",
     "@docusaurus/core": "^2.4.1",
     "@docusaurus/plugin-client-redirects": "2.4.3",
+    "@docusaurus/plugin-sitemap": "2.4.3",
     "@docusaurus/plugin-content-docs": "2.4.1",
     "@docusaurus/plugin-ideal-image": "^2.4.1",
     "@docusaurus/preset-classic": "^2.4.1",
