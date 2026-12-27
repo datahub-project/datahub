@@ -1,3 +1,4 @@
+import asyncio
 import atexit
 import fnmatch
 import json
@@ -9,7 +10,16 @@ import statistics
 import threading
 from collections import defaultdict
 from dataclasses import dataclass
-from typing import Dict, Iterable, List, Optional, Protocol, Sequence, Tuple
+from typing import (
+    Dict,
+    Iterable,
+    Iterator,
+    List,
+    Optional,
+    Protocol,
+    Sequence,
+    Tuple,
+)
 
 import pytest
 import time_machine
@@ -626,3 +636,37 @@ def pytest_collection_modifyitems(
         if target_batch is None or batch_index == target_batch:
             kept.append(item)
     items[:] = kept
+
+
+def _event_loop_set_on_this_thread() -> Optional[asyncio.AbstractEventLoop]:
+    # asyncio.get_event_loop() would create a loop when none is set, so read the
+    # policy's thread-local slot instead. Python 3.14 deprecates the public policy
+    # getter, so use its private replacement when there is one.
+    get_policy = getattr(
+        asyncio.events, "_get_event_loop_policy", asyncio.get_event_loop_policy
+    )
+    local = getattr(get_policy(), "_local", None)
+    return getattr(local, "_loop", None)
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_teardown(
+    item: pytest.Item, nextitem: Optional[pytest.Item]
+) -> Iterator[None]:
+    """Fail a test that leaves a closed event loop as the thread's current loop.
+
+    Otherwise the test passes and the tests that run after it, in whatever order
+    --random-order picks, fail with "RuntimeError: Event loop is closed".
+    """
+    yield
+    loop = _event_loop_set_on_this_thread()
+    if loop is not None and loop.is_closed():
+        # Clear it so the tests that run next are not blamed for this one.
+        asyncio.set_event_loop(None)
+        pytest.fail(
+            f"{item.nodeid} left a closed event loop as this thread's current "
+            "loop, which breaks the tests that run after it. Run the code that "
+            "sets the loop on its own thread, or call asyncio.set_event_loop(None) "
+            "after closing it.",
+            pytrace=False,
+        )
