@@ -3,6 +3,7 @@ import logging
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from functools import lru_cache
 from typing import (
     Any,
     Callable,
@@ -117,6 +118,35 @@ def _is_plain_identifier(value: str) -> bool:
 # doubled-quote escapes, string literals and nested parens - which a regex gets wrong.
 _SEMANTIC_VIEW_TABLES_KEYWORD = "TABLES"
 _SNOWFLAKE_DIALECT = sqlglot.Dialect.get_or_raise("snowflake")
+
+
+@lru_cache(maxsize=4096)
+def _parse_simple_column_reference(
+    expression: str,
+) -> Optional[Tuple[Optional[str], str]]:
+    try:
+        expressions = _SNOWFLAKE_DIALECT.parse(expression)
+    except sqlglot.errors.SqlglotError:
+        return None
+    if len(expressions) != 1:
+        return None
+    column = expressions[0]
+    if (
+        not isinstance(column, sqlglot.exp.Column)
+        or not isinstance(column.this, sqlglot.exp.Identifier)
+        or column.db
+        or column.catalog
+    ):
+        return None
+    qualifier = column.args.get("table")
+    if qualifier is not None and not isinstance(qualifier, sqlglot.exp.Identifier):
+        return None
+    return (
+        _SNOWFLAKE_DIALECT.normalize_identifier(qualifier).name
+        if qualifier is not None
+        else None,
+        _SNOWFLAKE_DIALECT.normalize_identifier(column.this).name,
+    )
 
 
 @dataclass
@@ -408,8 +438,9 @@ class SnowflakeSemanticView(BaseView):
         named after the dimension over it. Snowflake reports the two with
         different casing -- `DIMENSIONS(chi."fkcol" AS "FkCol")` gives dimension
         `fkcol` and foreign_keys `["FkCol"]` -- so the key as-is can anchor on a
-        path the dataset never declares. A dimension renamed outright is not
-        resolvable this way and falls through unchanged.
+        path the dataset never declares. If no name matches, a unique dimension
+        that directly references the base column on the same logical table
+        supplies the field name.
         """
         for occurrence in self.occurrences_for(join_key):
             if logical_table is not None and (
@@ -417,7 +448,24 @@ class SnowflakeSemanticView(BaseView):
             ):
                 continue
             return occurrence.name
-        return join_key
+        if not logical_table:
+            return join_key
+
+        match: Optional[str] = None
+        for occurrences in self.column_occurrences.values():
+            for occurrence in occurrences:
+                if (
+                    occurrence.table_name != logical_table
+                    or occurrence.subtype != SemanticViewColumnSubtype.DIMENSION
+                    or not occurrence.expression
+                ):
+                    continue
+                reference = _parse_simple_column_reference(occurrence.expression)
+                if reference in ((None, join_key), (logical_table, join_key)):
+                    if match is not None:
+                        return join_key
+                    match = occurrence.name
+        return match if match is not None else join_key
 
     def occurrences_for(self, column_name: str) -> List["SemanticViewColumnMetadata"]:
         """Occurrences for a column reference, matched case-insensitively.

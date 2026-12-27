@@ -3,8 +3,147 @@ import json
 from typing import Any, Dict, List, Tuple
 from unittest.mock import MagicMock, patch
 
+import pytest
+
+from datahub.ingestion.source.snowflake import snowflake_schema
 from datahub.ingestion.source.snowflake.snowflake_report import SnowflakeV2Report
 from datahub.ingestion.source.snowflake.snowflake_schema import SnowflakeDataDictionary
+from tests.unit.snowflake.conftest import DB, SCHEMA, fake_connection, semantic_view
+
+
+def test_semantic_join_key_resolves_renamed_dimension() -> None:
+    row = {
+        "SEMANTIC_VIEW_SCHEMA": SCHEMA,
+        "SEMANTIC_VIEW_NAME": "REPORT_VIEW",
+        "NAME": "CUSTOMER_KEY",
+        "TABLE_NAME": "CHILD",
+        "EXPRESSION": '"FK_COL"',
+        "DATA_TYPE": "NUMBER",
+    }
+    dictionary = SnowflakeDataDictionary(
+        fake_connection(lambda sql: [row] if "semantic_dimensions" in sql else []),
+        SnowflakeV2Report(),
+        emit_semantic_model_entities=True,
+    )
+    view = semantic_view("REPORT_VIEW")
+    dictionary._populate_semantic_view_columns(DB, {SCHEMA: [view]})
+
+    assert [item.name for item in view.columns] == ["CUSTOMER_KEY"]
+    assert view.dimension_name_for_join_key("FK_COL", "CHILD") == "CUSTOMER_KEY"
+
+
+@pytest.mark.parametrize(
+    ("dimensions", "expected"),
+    [
+        pytest.param(
+            [("CUSTOMER_KEY", "CHILD", " fk_col ")], "CUSTOMER_KEY", id="unquoted"
+        ),
+        pytest.param(
+            [("CUSTOMER_KEY", "CHILD", '"fk_col"')],
+            "FK_COL",
+            id="different-quoted-column-case",
+        ),
+        pytest.param(
+            [("CUSTOMER_KEY", "CHILD", 'child."FK_COL"')],
+            "CUSTOMER_KEY",
+            id="qualified",
+        ),
+        pytest.param(
+            [("CUSTOMER_KEY", "CHILD", '"child"."FK_COL"')],
+            "FK_COL",
+            id="different-quoted-qualifier",
+        ),
+        pytest.param(
+            [
+                ("CUSTOMER_KEY", "CHILD", "FK_COL"),
+                ("OTHER_KEY", "PARENT", "FK_COL"),
+            ],
+            "CUSTOMER_KEY",
+            id="scoped-to-logical-table",
+        ),
+        pytest.param(
+            [("OTHER_KEY", "PARENT", "FK_COL")],
+            "FK_COL",
+            id="other-logical-table",
+        ),
+        pytest.param(
+            [("CUSTOMER_KEY", "CHILD", "FK_COL"), ("OTHER_KEY", "CHILD", '"FK_COL"')],
+            "FK_COL",
+            id="ambiguous",
+        ),
+        pytest.param(
+            [("CUSTOMER_KEY", "CHILD", "COALESCE(FK_COL, 0)")],
+            "FK_COL",
+            id="computed",
+        ),
+        pytest.param(
+            [("CUSTOMER_KEY", "CHILD", '"FK_COL')],
+            "FK_COL",
+            id="malformed",
+        ),
+        pytest.param([], "FK_COL", id="no-dimensions"),
+        pytest.param(
+            [("CUSTOMER_KEY", "CHILD", "FK_COL"), ("fk_col", "CHILD", "ANOTHER_COL")],
+            "fk_col",
+            id="direct-name-first",
+        ),
+    ],
+)
+def test_semantic_join_key_dimension_expression_fallback(
+    dimensions: List[Tuple[str, str, str]], expected: str
+) -> None:
+    rows = [
+        {
+            "SEMANTIC_VIEW_SCHEMA": SCHEMA,
+            "SEMANTIC_VIEW_NAME": "REPORT_VIEW",
+            "NAME": name,
+            "TABLE_NAME": table,
+            "EXPRESSION": expression,
+            "DATA_TYPE": "NUMBER",
+        }
+        for name, table, expression in dimensions
+    ]
+    dictionary = SnowflakeDataDictionary(
+        fake_connection(lambda sql: rows if "semantic_dimensions" in sql else []),
+        SnowflakeV2Report(),
+        emit_semantic_model_entities=True,
+    )
+    view = semantic_view("REPORT_VIEW")
+    dictionary._populate_semantic_view_columns(DB, {SCHEMA: [view]})
+
+    assert view.dimension_name_for_join_key("FK_COL", "CHILD") == expected
+
+
+def test_semantic_join_key_resolution_reuses_parsed_dimension_expression() -> None:
+    expression = 'child."fk_col_cache_test"'
+    row = {
+        "SEMANTIC_VIEW_SCHEMA": SCHEMA,
+        "SEMANTIC_VIEW_NAME": "REPORT_VIEW",
+        "NAME": "CUSTOMER_KEY",
+        "TABLE_NAME": "CHILD",
+        "EXPRESSION": expression,
+        "DATA_TYPE": "NUMBER",
+    }
+    dictionary = SnowflakeDataDictionary(
+        fake_connection(lambda sql: [row] if "semantic_dimensions" in sql else []),
+        SnowflakeV2Report(),
+        emit_semantic_model_entities=True,
+    )
+    view = semantic_view("REPORT_VIEW")
+    dictionary._populate_semantic_view_columns(DB, {SCHEMA: [view]})
+
+    dialect = snowflake_schema._SNOWFLAKE_DIALECT
+    with patch.object(dialect, "parse", wraps=dialect.parse) as parse:
+        assert (
+            view.dimension_name_for_join_key("FK_COL_CACHE_TEST", "CHILD")
+            == "FK_COL_CACHE_TEST"
+        )
+        assert (
+            view.dimension_name_for_join_key("fk_col_cache_test", "CHILD")
+            == "CUSTOMER_KEY"
+        )
+
+    parse.assert_called_once_with(expression)
 
 
 @patch("datahub.ingestion.source.snowflake.snowflake_schema.SnowflakeConnection")
