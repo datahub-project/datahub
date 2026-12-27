@@ -73,6 +73,7 @@
     "sources.okta.description": "Tuo käyttäjät ja ryhmät Oktasta.",
     "sources.omni.description": "Tuo koontinäytöt, kaaviot ja lineage Omnista.",
     "sources.openapi.description": "Tuo API-päätepisteet ja niiden skeemat OpenAPI (Swagger) -määrittelystä.",
+    "sources.openapiConsumers.description": "Tuo lineage sovelluksista niiden kutsumiin API-rajapintoihin etsimällä sovellusten lähdekoodista OpenAPI-määrittelyjen polkuja.",
     "sources.oracle.description": "Tuo tietokannat, skeemat, taulut, näkymät, tilastot ja lineage Oraclesta.",
     "sources.pinecone.description": "Tuo indeksit, nimiavaruudet ja pääteltyt metatietoskeemat Pineconesta.",
     "sources.postgres.description": "Tuo taulut, näkymät, tietokannat, skeemat ja tilastot Postgresista.",

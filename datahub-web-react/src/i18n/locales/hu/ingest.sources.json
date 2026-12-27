@@ -73,6 +73,7 @@
     "sources.okta.description": "Felhasználók és csoportok importálása az Okta-ból.",
     "sources.omni.description": "Irányítópultok, diagramok és Lineage importálása az Omni-ból.",
     "sources.openapi.description": "API-végpontok és sémáik importálása egy OpenAPI (Swagger) specifikációból.",
+    "sources.openapiConsumers.description": "Lineage importálása az alkalmazásoktól az általuk hívott API-kig, a forráskódjukban az OpenAPI-specifikációk útvonalait keresve.",
     "sources.oracle.description": "Adatbázisok, sémák, táblák, nézetek, statisztikák és Lineage importálása az Oracle-ből.",
     "sources.pinecone.description": "Indexek, Namespaces és kikövetkeztetett metaadat-sémák importálása a Pinecone-ból.",
     "sources.postgres.description": "Táblák, nézetek, adatbázisok, sémák és statisztikák importálása a Postgres-ből.",

@@ -73,6 +73,7 @@
     "sources.okta.description": "Import Users and Groups from Okta.",
     "sources.omni.description": "Import Dashboards, Charts, and lineage from Omni.",
     "sources.openapi.description": "Import API endpoints and their schemas from an OpenAPI (Swagger) specification.",
+    "sources.openapiConsumers.description": "Import lineage from Applications to the APIs they call by scanning their source code for the paths of OpenAPI specifications.",
     "sources.oracle.description": "Import Databases, Schemas, Tables, Views, statistics, and lineage from Oracle.",
     "sources.pinecone.description": "Import Indexes, Namespaces, and inferred metadata schemas from Pinecone.",
     "sources.postgres.description": "Import Tables, Views, Databases, Schemas, and statistics from Postgres.",

@@ -701,6 +701,16 @@
         "isPopular": false
     },
     {
+        "urn": "urn:li:dataPlatform:OpenApi",
+        "name": "openapi-consumers",
+        "displayName": "OpenAPI Consumers",
+        "description": "Import lineage from Applications to the APIs they call by scanning their source code for the paths of OpenAPI specifications.",
+        "docsUrl": "https://docs.datahub.com/docs/generated/ingestion/sources/openapi/#module-openapi-consumers",
+        "recipe": "source:\n    type: openapi-consumers\n    config:\n        # Application that the source code belongs to\n        application: # Id of the application in DataHub, e.g. shop-android\n\n        # Repository with the source code of the application\n        git_info:\n            repo: # Your repository, e.g. https://github.com/acme/shop-android\n            # SSH deploy key with read access\n            # Add secret in Secrets Tab with relevant names for each variable\n            deploy_key: \"${OPENAPI_CONSUMERS_DEPLOY_KEY}\"\n\n        # APIs to look for. List all of them: a run replaces the lineage of the application\n        apis:\n            - name: # Name of the API in DataHub, e.g. order_service\n              spec: # URL of its OpenAPI specification, e.g. https://api.example.com/openapi.json\n",
+        "category": "Miscellaneous",
+        "isPopular": false
+    },
+    {
         "urn": "urn:li:dataPlatform:excel",
         "name": "excel",
         "displayName": "Excel",
