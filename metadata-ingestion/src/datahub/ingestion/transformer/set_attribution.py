@@ -618,12 +618,14 @@ class SetAttributionTransformer(BaseTransformer):
         if any(not isinstance(aspect, supported_types) for aspect in snapshot.aspects):
             residual_mce = copy.deepcopy(mce)
             assert residual_mce.proposedSnapshot is not None
-            residual_mce.proposedSnapshot.aspects = [
+            # Loose type annotation, as in mce_builder._remove_aspect_if_available:
+            # the snapshot's aspects list is a union of per-entity list types.
+            residual_aspects: List[Any] = [
                 aspect
                 for aspect in residual_mce.proposedSnapshot.aspects
                 if not isinstance(aspect, supported_types)
             ]
-            residual_aspects = residual_mce.proposedSnapshot.aspects
+            residual_mce.proposedSnapshot.aspects = residual_aspects
             logger.debug(
                 f"Passing through {len(residual_aspects)} unsupported aspect(s) "
                 f"from MCE for entity {entity_urn}"
