@@ -42,7 +42,7 @@ the one you are on and the one you are moving to, not just the target.
 - **Post-commit side effects:** when the async write of a side effect (an aspect that another write causes) cannot be produced, the call still succeeds, because the write that caused it is already committed. Before, the call failed and the remaining side effects were skipped. The failure is logged at ERROR with the urn and aspect of every side effect in the failed batch, and counted per side effect in the `post_commit_side_effect_produce_failed` metric. A failed side-effect delete is counted in `post_commit_side_effect_delete_failed`.
 - **Action:** to remove a deleted form from the assets that kept it, run `datahub delete references --urn <form-urn>` once they accept the change. It finds those assets by search, so it works after the form itself is gone, including after a delete from the UI. Side effects that were not produced are not replayed: the ERROR log names each urn and aspect to check.
 
-### Snowflake: audit-log lineage and usage URNs preserve embedded quotes in identifiers
+### Snowflake: audit-log lineage and usage URNs preserve embedded quotes in identifiers ([#22560](https://github.com/datahub-project/datahub/pull/22560))
 
 **Affected:** Snowflake ingestion for accounts with databases, schemas or tables whose identifier contains a literal double quote (`"`).
 
