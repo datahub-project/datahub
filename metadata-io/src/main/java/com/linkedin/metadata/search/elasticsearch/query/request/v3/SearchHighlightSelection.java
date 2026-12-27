@@ -103,6 +103,8 @@ public final class SearchHighlightSelection {
       }
     }
     String degreeOneName = SearchableAnnotation.indexedFieldName(V3SearchFields.ENTITY_NAME, 1);
+    String degreeOneQualifiedName =
+        SearchableAnnotation.indexedFieldName(V3SearchFields.QUALIFIED_NAME, 1);
     List<String> labelKeys = new ArrayList<>();
     List<String> fallbackPaths = new ArrayList<>();
     Map<String, String> fallbackLabels = new LinkedHashMap<>();
@@ -114,7 +116,10 @@ public final class SearchHighlightSelection {
         }
         continue;
       }
-      if (degreeOneName.equals(name) || !queried.contains(name) || !searched.containsKey(name)) {
+      if (degreeOneName.equals(name)
+          || degreeOneQualifiedName.equals(name)
+          || !queried.contains(name)
+          || !searched.containsKey(name)) {
         continue;
       }
       List<String> sources = searched.get(name);
@@ -165,6 +170,11 @@ public final class SearchHighlightSelection {
   private static boolean isColumnArray(@Nonnull String path) {
     int separator = path.lastIndexOf('.');
     String fieldName = separator < 0 ? path : path.substring(separator + 1);
+    if (fieldName.endsWith(V3SearchFields.FIELD_PATH_LEAF_SUFFIX)) {
+      fieldName =
+          fieldName.substring(
+              0, fieldName.length() - V3SearchFields.FIELD_PATH_LEAF_SUFFIX.length());
+    }
     return V3SearchFields.COLUMN_ARRAY_FIELDS.contains(fieldName);
   }
 

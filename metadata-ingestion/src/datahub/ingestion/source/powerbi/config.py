@@ -64,6 +64,9 @@ from datahub.ingestion.source.powerbi.powerbi_selection import (
     ACTIVE_WORKSPACE_STATE,
     probe_workspace_verdict,
 )
+from datahub.ingestion.source.powerbi.sensitivity import (
+    PowerBiSensitivityLabelConfigMixin,
+)
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalSourceReport,
     StatefulStaleMetadataRemovalConfig,
@@ -381,6 +384,10 @@ class PowerBiDashboardSourceReport(StaleEntityRemovalSourceReport, MQueryLineage
 
     dashboards_scanned: int = 0
     charts_scanned: int = 0
+
+    # Distinct sensitivity label ids looked up in Microsoft Graph.
+    sensitivity_labels_resolved: int = 0
+    sensitivity_labels_failed: int = 0
     filtered_dashboards: LossyList[str] = dataclass_field(default_factory=LossyList)
     filtered_charts: LossyList[str] = dataclass_field(default_factory=LossyList)
 
@@ -673,7 +680,10 @@ class PowerBiMetadataApiMode(ConfigEnum):
 
 
 class PowerBiDashboardSourceConfig(
-    StatefulIngestionConfigBase, DatasetSourceConfigMixin, IncrementalLineageConfigMixin
+    StatefulIngestionConfigBase,
+    DatasetSourceConfigMixin,
+    IncrementalLineageConfigMixin,
+    PowerBiSensitivityLabelConfigMixin,
 ):
     platform_name: HiddenFromDocs[str] = pydantic.Field(default=Constant.PLATFORM_NAME)
 
@@ -1030,7 +1040,8 @@ class PowerBiDashboardSourceConfig(
         "semantic-model (TMDL) and report definitions through the Fabric item APIs and "
         "needs only the Contributor role on each ingested workspace plus the tenant "
         "setting 'Service principals can use Fabric APIs'. In `workspace_apis` mode "
-        "endorsements, apps, `modified_since` and per-report owners are unavailable "
+        "endorsements, sensitivity labels, apps, `modified_since` and per-report "
+        "owners are unavailable "
         "(ownership comes from workspace roles), and the `environment` must be COMMERCIAL.",
     )
     enrich_from_item_definitions: bool = pydantic.Field(
@@ -1282,6 +1293,10 @@ class PowerBiDashboardSourceConfig(
                 ("modified_since", self.modified_since is not None),
                 ("extract_app", self.extract_app),
                 ("extract_endorsements_to_tags", self.extract_endorsements_to_tags),
+                (
+                    "extract_sensitivity_label.enabled",
+                    self.extract_sensitivity_label.enabled,
+                ),
                 (
                     "filter_dataset_endorsements",
                     not self.filter_dataset_endorsements.is_allow_all(),

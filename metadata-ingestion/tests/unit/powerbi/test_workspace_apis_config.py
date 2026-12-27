@@ -49,6 +49,11 @@ def test_workspace_apis_mode_accepts_lowercase_and_enrichment_flags() -> None:
             "filter_dataset_endorsements",
             id="endorsement_filter",
         ),
+        pytest.param(
+            {"extract_sensitivity_label": {"enabled": True}},
+            "extract_sensitivity_label",
+            id="sensitivity_labels",
+        ),
         pytest.param({"environment": "GOVERNMENT"}, "COMMERCIAL", id="gcc"),
     ],
 )

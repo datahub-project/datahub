@@ -72,10 +72,11 @@ bootstrap:
     # runs without fuzzy matching there before the unchanged fulltext.
     # v21 re-writes the shipped templates unchanged, so each one is stored at schema version 6 with
     # referencedTemplates, and indexed with its searchable name and description.
-    # v22 requires two words, not one, of a three-word query with a letter and digit run in fulltext
+    # v22 adds opt-in column search templates: fulltext-columns, exact-columns, and searchColumns.
+    # v23 requires two words, not one, of a three-word query with a letter and digit run in fulltext
     # names, since the analyzers now keep two-character words.
     - name: search-templates
-      version: v22
+      version: v23
       blocking: true
       async: false
       mcps_location: "bootstrap_mcps/search-templates.yaml"

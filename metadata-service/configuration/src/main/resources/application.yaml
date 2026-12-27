@@ -1340,6 +1340,10 @@ elasticsearch:
       entities: ${ELASTICSEARCH_INDEX_REFRESH_INTERVAL_ENTITIES:#{null}}
       aspects: ${ELASTICSEARCH_INDEX_REFRESH_INTERVAL_ASPECTS:#{null}}
     maxArrayLength: ${SEARCH_DOCUMENT_MAX_ARRAY_LENGTH:1000}
+    # Distinct clean full column paths indexed per v3.fieldPath aspect (schemaMetadata,
+    # apiSignature, inputFields) on Search V3. fieldPaths holds up to maxColumns of them, copied
+    # into qualifiedName_1. Their leaf names go to fieldPaths__leaf_name, copied into name_1.
+    maxColumns: ${SEARCH_DOCUMENT_MAX_COLUMNS:${SEARCH_DOCUMENT_MAX_ARRAY_LENGTH:1000}}
     maxObjectKeys: ${SEARCH_DOCUMENT_MAX_OBJECT_KEYS:1000}
     maxValueLength: ${SEARCH_DOCUMENT_MAX_VALUE_LENGTH:4096} # i.e. customProperty values
     # A structuredProperties RESTATE with no previous value nulls mapped fields the aspect does not

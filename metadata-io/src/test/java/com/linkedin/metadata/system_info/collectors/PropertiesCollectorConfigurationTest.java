@@ -793,6 +793,7 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "elasticsearch.index.enableSettingsReindex",
           "elasticsearch.index.entitySettingsOverrides",
           "elasticsearch.index.maxArrayLength",
+          "elasticsearch.index.maxColumns",
           "elasticsearch.index.maxReindexHours",
           "elasticsearch.index.maxValueLength",
           "elasticsearch.index.minSearchFilterLength",

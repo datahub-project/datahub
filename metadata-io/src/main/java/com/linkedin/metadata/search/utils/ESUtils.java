@@ -17,6 +17,7 @@ import com.google.common.collect.ImmutableList;
 import com.linkedin.data.schema.DataSchema;
 import com.linkedin.data.schema.MapDataSchema;
 import com.linkedin.data.schema.PathSpec;
+import com.linkedin.data.template.StringArray;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.config.search.EntityIndexConfiguration;
 import com.linkedin.metadata.dao.throttle.APIThrottleException;
@@ -57,6 +58,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -744,12 +746,16 @@ public class ESUtils {
             || criterion.getCondition() == Condition.END_WITH) {
           path = lowercaseKeywordPath(v3FieldResolver, criterion.getField(), path);
         }
+        StringArray values = criterion.hasValues() ? criterion.getValues() : null;
+        if (values != null
+            && (criterion.getCondition() == Condition.EQUAL
+                || criterion.getCondition() == Condition.IEQUAL
+                || criterion.getCondition() == Condition.IN)
+            && v3FieldResolver.isFieldPathField(criterion.getField())) {
+          values = expandFieldPathFilterValues(values);
+        }
         effectiveCriterion =
-            buildCriterion(
-                path,
-                criterion.getCondition(),
-                criterion.isNegated(),
-                criterion.hasValues() ? criterion.getValues() : null);
+            buildCriterion(path, criterion.getCondition(), criterion.isNegated(), values);
       } else {
         List<String> hasValuesFields = v3FieldResolver.hasValuesFieldNames(criterion.getField());
         if ((criterion.getCondition() == Condition.EXISTS
@@ -837,6 +843,28 @@ public class ESUtils {
         criterion.getCondition(),
         criterion.getField());
     return null;
+  }
+
+  /**
+   * Matches both the value as given and its cleaned v2 form so saved equality filters with raw v2
+   * paths work against V3 documents indexed before and after paths were cleaned.
+   */
+  @Nonnull
+  static StringArray expandFieldPathFilterValues(@Nonnull StringArray values) {
+    LinkedHashSet<String> expanded = new LinkedHashSet<>(values.size() * 2);
+    for (String value : values) {
+      if (value == null) {
+        continue;
+      }
+      expanded.add(value);
+      String cleaned =
+          com.linkedin.metadata.search.elasticsearch.index.entity.v3.UrnSearchIdentity
+              .cleanSchemaFieldPath(value);
+      if (!cleaned.isEmpty()) {
+        expanded.add(cleaned);
+      }
+    }
+    return new StringArray(expanded);
   }
 
   /** Opted-in keyword. Contains, prefix, and suffix read the folded subfield. */

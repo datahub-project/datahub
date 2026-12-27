@@ -170,6 +170,7 @@ public class V3SearchDocumentProjector {
         V3SearchFields.searchableEntitySpecs(entityRegistry);
     final ParsedUrnNames parsedUrnNames =
         parsedUrnNames(entityRegistry, aspectSpec, projectedFields, searchableEntities);
+    final Map<String, ArrayNode> fieldPathLeaves = fieldPathLeafNames(aspectSpec, projectedFields);
 
     final ProjectedAspect projected =
         buildProjectedAspect(
@@ -180,6 +181,7 @@ public class V3SearchDocumentProjector {
             event.getEntitySpec(),
             sharedHasValues,
             parsedUrnNames,
+            fieldPathLeaves,
             event.getUrn(),
             opContext,
             diffEmbeddingProfiles ? previousSearchDocument.orElse(null) : null,
@@ -306,6 +308,7 @@ public class V3SearchDocumentProjector {
         V3SearchFields.indexGroupSpecs(entityRegistry, List.of(entitySpec));
     final ParsedUrnNames parsedUrnNames =
         parsedUrnNames(entityRegistry, aspectSpec, projectedFields, indexGroup);
+    final Map<String, ArrayNode> fieldPathLeaves = fieldPathLeafNames(aspectSpec, projectedFields);
     return buildProjectedAspect(
         aspectSpec,
         projectedFields,
@@ -314,6 +317,7 @@ public class V3SearchDocumentProjector {
         entitySpec,
         sharedHasValues,
         parsedUrnNames,
+        fieldPathLeaves,
         urn,
         opContext,
         null,
@@ -546,6 +550,48 @@ public class V3SearchDocumentProjector {
     return new ParsedUrnNames(names, rootFields);
   }
 
+  /**
+   * Deduplicated leaf segments for each {@code v3.leafSearchLabel} field on this aspect. Written
+   * only under {@code _aspects} so {@code copy_to} populates {@code <leafSearchLabel>_<degree>}
+   * without storing it at the root. An empty array clears stale leaf values on updates and deletes.
+   */
+  @Nonnull
+  private static Map<String, ArrayNode> fieldPathLeafNames(
+      @Nonnull final AspectSpec aspectSpec, @Nonnull final ObjectNode projectedFields) {
+    final Map<String, ArrayNode> leavesByField = new LinkedHashMap<>();
+    for (SearchableFieldSpec fieldSpec : aspectSpec.getSearchableFieldSpecs()) {
+      if (!V3SearchFields.isFieldPathLeafSource(fieldSpec)) {
+        continue;
+      }
+      final SearchableAnnotation resolved = fieldSpec.getSearchableAnnotation().resolvedForV3();
+      final Set<String> leaves = new LinkedHashSet<>();
+      collectFieldPathLeaves(projectedFields.get(resolved.getFieldName()), leaves);
+      leavesByField.put(
+          V3SearchFields.fieldPathLeafField(resolved.getFieldName()), arrayOf(leaves));
+    }
+    return leavesByField;
+  }
+
+  private static void collectFieldPathLeaves(
+      @Nullable final JsonNode value, @Nonnull final Set<String> leaves) {
+    if (value == null || value.isNull()) {
+      return;
+    }
+    if (value.isArray()) {
+      value.forEach(item -> collectFieldPathLeaves(item, leaves));
+      return;
+    }
+    if (value.isTextual()) {
+      final String cleanPath = value.asText();
+      if (!cleanPath.isEmpty()) {
+        final String leaf = V3SearchFields.extractFieldPathLeaf(cleanPath);
+        if (!leaf.isEmpty()) {
+          leaves.add(leaf);
+        }
+      }
+    }
+  }
+
   @Nonnull
   private static ArrayNode arrayOf(@Nonnull final Set<String> values) {
     final ArrayNode array = JsonNodeFactory.instance.arrayNode();
@@ -651,6 +697,7 @@ public class V3SearchDocumentProjector {
       @Nonnull final EntitySpec entitySpec,
       @Nonnull final Set<String> sharedHasValues,
       @Nonnull final ParsedUrnNames parsedUrns,
+      @Nonnull final Map<String, ArrayNode> fieldPathLeaves,
       @Nonnull final Urn urn,
       @Nonnull final OperationContext opContext,
       @Nullable final ObjectNode previousSearchDocument,
@@ -680,6 +727,7 @@ public class V3SearchDocumentProjector {
             (fieldName, values) -> {
               aspectFields.set(fieldName, values);
             });
+    fieldPathLeaves.forEach(aspectFields::set);
     // A URN label is an object filled by copy_to. Clear a previously stored string.
     for (String fieldName : parsedUrns.rootFields()) {
       rootFields.putNull(fieldName);
