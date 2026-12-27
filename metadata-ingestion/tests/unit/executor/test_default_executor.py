@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from typing import Dict, List, Optional
 from unittest.mock import AsyncMock, Mock
 
@@ -98,9 +99,14 @@ class TestRunningContexts:
         # task_instances is shared by every executor, so put it back afterwards.
         monkeypatch.setitem(executor.task_instances, "PROBE", task)
 
-        result = executor.execute(
-            ExecutionRequest(exec_id="exec-1", name="PROBE", args={})
-        )
+        # Run it on its own thread, as the dispatcher does. execute() sets a new
+        # event loop on the calling thread and closes it, so on pytest's thread it
+        # would leave a closed loop behind for every test that runs after this one.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            result = pool.submit(
+                executor.execute,
+                ExecutionRequest(exec_id="exec-1", name="PROBE", args={}),
+            ).result()
 
         assert result.type == Type.SUCCESS
         assert found_while_running == [True]
