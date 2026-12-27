@@ -153,6 +153,8 @@ Volume Assertions also have an off switch: they can be started or stopped at any
 
 2. (Recommended) **Data Platform Connection**: To evaluate a Volume Assertion by querying the source data platform directly, you'll need an **Ingestion Source** configured for Snowflake, BigQuery, Redshift, or Databricks under the **Integrations** tab. If you rely on the ingestion-driven `DataHub Dataset Profile` source, no warehouse connection is required — Dataset Profiles can be reported for any ingested platform.
 
+   The queries run as the user that this Ingestion Source connects with. We recommend a user with read access only: see [Warehouse permissions](./assertions.md#warehouse-permissions).
+
 Once these are in place, you're ready to create your Volume Assertions!
 
 You can also apply Volume Assertions with Anomaly Detection at scale using [Monitoring Rules](/docs/managed-datahub/observe/data-health-dashboard.md#monitoring-rules) on the Data Health page.

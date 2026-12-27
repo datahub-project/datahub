@@ -107,6 +107,8 @@ Custom SQL Assertions also have an off switch: they can be started or stopped at
 2. **Data Platform Connection**: In order to create a Custom SQL Assertion, you'll need to have an **Ingestion Source** configured to your
    Data Platform: Snowflake, BigQuery, Redshift, or Databricks under the **Integrations** tab.
 
+   Your query runs as the user that this Ingestion Source connects with. We recommend a user with read access only: see [Warehouse permissions](./assertions.md#warehouse-permissions).
+
 Once these are in place, you're ready to create your Custom SQL Assertions!
 
 ### Steps
