@@ -358,13 +358,17 @@ def _qualify_dataset_regex(regex: str) -> str:
     alternative stays behind the prefix. An entry with a `.` is taken to name
     the project already and is kept as written, including a dataset-name regex
     such as `staging_.*`: write `.*\.staging_.*` instead.
+    Leading global flags stay at the start of the expression.
     """
     if "." in regex:
         return regex
-    anchor, body = ("^", regex[1:]) if regex.startswith("^") else ("", regex)
+    flags_match = re.match(r"(?:\(\?[aiLmsux]+\))+", regex)
+    flags = flags_match.group() if flags_match else ""
+    body = regex[len(flags) :]
+    anchor, body = ("^", body[1:]) if body.startswith("^") else ("", body)
     if "|" in body:
         body = "(?:" + body + ")"
-    return anchor + r".*\." + body
+    return flags + anchor + r".*\." + body
 
 
 class BigQueryFilterConfig(SQLFilterConfig):
