@@ -6,13 +6,14 @@ from typing import Any, Dict, List, Optional, Union
 import requests
 from requests.auth import HTTPBasicAuth
 
+from datahub.configuration.common import OperationalError
 from datahub.emitter.aspect import JSON_CONTENT_TYPE, JSON_PATCH_CONTENT_TYPE
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.serialization_helper import pre_json_transform
 from datahub.metadata.com.linkedin.pegasus2avro.mxe import (
     MetadataChangeProposal,
 )
-from datahub.metadata.schema_classes import ChangeTypeClass
+from datahub.metadata.schema_classes import KEY_ASPECT_NAMES, ChangeTypeClass
 
 # The emit-mode marker is a per-MCP, string-valued system-metadata property that
 # pins a write to a stronger synchronicity than the caller's emit_mode. It is a
@@ -102,6 +103,19 @@ class OpenApiRequest:
         search_sync_flag: bool = False,
     ) -> Optional["OpenApiRequest"]:
         """Factory method to create an OpenApiRequest from a MetadataChangeProposal."""
+        if (
+            mcp.changeType == ChangeTypeClass.DELETE
+            and mcp.aspectName not in KEY_ASPECT_NAMES
+        ):
+            # The OpenAPI entity endpoint only supports deleting the whole
+            # entity, which is what a key-aspect DELETE means. Translating a
+            # non-key aspect DELETE into an entity delete would silently
+            # destroy the entity, so reject it like the RESTli path does.
+            raise OperationalError(
+                f"Delete not supported for non key aspect: {mcp.aspectName} for urn: "
+                f"{mcp.entityUrn}"
+            )
+
         if not mcp.aspectName or (
             mcp.changeType != ChangeTypeClass.DELETE and not mcp.aspect
         ):
