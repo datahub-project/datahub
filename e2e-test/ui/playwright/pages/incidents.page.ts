@@ -6,6 +6,9 @@ import { TIMEOUTS } from '../utils/constants';
 const KAFKA_INCIDENTS_DATASET_URL =
   '/dataset/urn:li:dataset:(urn:li:dataPlatform:kafka,incidents-sample-dataset-v2,PROD)/Incidents';
 
+const RESOLVED_ONLY_DATASET_URL =
+  '/dataset/urn:li:dataset:(urn:li:dataPlatform:kafka,incidents-resolved-only-v2,PROD)/Incidents';
+
 const BQ_INCIDENTS_DATASET_URL =
   '/dataset/urn:li:dataset:(urn:li:dataPlatform:bigquery,cypress_project.jaffle_shop.customers,PROD)/Incidents';
 
@@ -62,6 +65,7 @@ export class IncidentsPage extends BasePage {
   readonly formContainer: Locator;
   readonly saveButton: Locator;
   readonly editIncidentIcon: Locator;
+  readonly searchInput: Locator;
   readonly filterBase: Locator;
   readonly drawerHeaderTitle: Locator;
 
@@ -86,6 +90,7 @@ export class IncidentsPage extends BasePage {
     this.formContainer = page.getByTestId('incident-editor-form-container');
     this.saveButton = page.getByTestId('incident-create-button');
     this.editIncidentIcon = page.getByTestId('edit-incident-icon');
+    this.searchInput = page.getByPlaceholder('Search...', { exact: true });
     this.filterBase = page.getByTestId('filter-base');
     this.drawerHeaderTitle = page.getByTestId('drawer-header-title');
   }
@@ -95,6 +100,10 @@ export class IncidentsPage extends BasePage {
     // Multiple GraphQL queries run in parallel after navigating to the Incidents tab.
     // networkidle waits for them all to settle so assertions don't race the data load.
     await this.page.waitForLoadState('networkidle');
+  }
+
+  async navigateToResolvedOnlyDatasetIncidents(): Promise<void> {
+    await this.navigate(RESOLVED_ONLY_DATASET_URL);
   }
 
   /**
@@ -420,6 +429,10 @@ export class IncidentsPage extends BasePage {
   async expectIncidentRowCategory(incidentTitle: string, category: string): Promise<void> {
     const row = this.getIncidentRow(incidentTitle);
     await expect(row.getByTestId('incident-category')).toContainText(category);
+  }
+
+  async expectEmptyListText(text: string): Promise<void> {
+    await expect(this.page.getByText(text, { exact: true })).toBeVisible({ timeout: 30000 });
   }
 
   async expectResolveButtonContains(incidentTitle: string, text: string): Promise<void> {
