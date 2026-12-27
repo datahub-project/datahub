@@ -233,9 +233,10 @@ class RedshiftConfig(
             "Redshift error 1020 ('Insufficient memory to run query'). Permission, "
             "syntax and timeout errors are never retried, and classification sampling "
             "and profiling queries are not retried. Set to 1 to disable retries. Each "
-            "failing query gets its own attempts, so on a cluster that stays short of "
-            "resources every such query waits: 90 seconds with the defaults, and up to "
-            "45 minutes with 10 attempts and the longest backoff."
+            "failing query gets its own attempts and waits up to 90 seconds with the "
+            "defaults, or 45 minutes with 10 attempts and the longest backoff, until "
+            "query_retry_max_exhausted_queries queries have used every attempt; after "
+            "that the run stops retrying."
         ),
     )
     query_retry_initial_backoff_seconds: float = Field(
@@ -247,6 +248,17 @@ class RedshiftConfig(
             "of cluster resources. The wait doubles before each further retry, up to "
             f"{QUERY_RETRY_MAX_BACKOFF_SECONDS} seconds. With the defaults a query "
             "waits 30s and then 60s before it is given up on."
+        ),
+    )
+
+    query_retry_max_exhausted_queries: int = Field(
+        default=3,
+        ge=1,
+        description=(
+            "Once this many queries in one run have failed on every attempt for lack "
+            "of cluster resources, the run's remaining queries are run once each, "
+            "without retries, and the report says so once. This bounds how long a run "
+            "waits on a cluster that stays short of resources."
         ),
     )
 

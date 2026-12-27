@@ -62,6 +62,8 @@ def _framework_modules_loaded_by(
         "datahub.ingestion.source.sql.postgres.source",
         "datahub.ingestion.source.sql.mysql",
         "datahub.ingestion.source.snowflake.snowflake_config",
+        "datahub.ingestion.source.redshift.config",
+        "datahub.ingestion.source.redshift.redshift",
         "datahub.ingestion.source.iceberg.iceberg_common",
         "datahub.ingestion.source.iceberg.iceberg",
         "datahub.ingestion.source.dataplex.dataplex_config",

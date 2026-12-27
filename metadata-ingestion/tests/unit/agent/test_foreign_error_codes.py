@@ -266,6 +266,7 @@ def test_a_reader_that_fails_or_is_absent_leaves_the_generic_code(
         (coded.odbc, "SQLSTATE 42S02"),
         (coded.mysql, "errno 1146"),
         (coded.mysqldb, "errno 1146"),
+        (coded.redshift, "SQLSTATE 53200"),
         (coded.sqlalchemy_wrapping_mysql, "errno 1146"),
         # A wrapper raised without `from` hides the driver error from the
         # framework's cause walk, so the generic codes are read on it here.
@@ -290,6 +291,9 @@ def test_the_sqlalchemy_family_reads_its_drivers_codes(
         lambda: coded.mysql(errno=True),
         lambda: coded.mysql(errno="1146"),
         lambda: coded.mysql(errno=-1),
+        lambda: coded.redshift({"S": "ERROR", "C": SENTINEL}),
+        lambda: coded.redshift({"S": "ERROR", "M": "no code"}),
+        lambda: coded.redshift(f"53200 {SENTINEL}"),
         # args[0] is read only from the drivers that put a code there.
         _raise(ValueError("42S02")),
         _raise(KeyError(1146)),

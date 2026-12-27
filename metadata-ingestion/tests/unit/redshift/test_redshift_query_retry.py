@@ -9,6 +9,7 @@ from datahub.ingestion.source.redshift.exception import report_redshift_failure
 from datahub.ingestion.source.redshift.lineage import LineageCollectorType
 from datahub.ingestion.source.redshift.query_retry import (
     OUT_OF_RESOURCES_TITLE,
+    QUERY_RETRIES_SUSPENDED_TITLE,
     WLM_HINT,
     RedshiftQueryRetriesExhausted,
     RedshiftQueryRetry,
@@ -222,6 +223,37 @@ def test_source_retries_metadata_queries_and_reports_them() -> None:
     assert conn.cursor.return_value.execute.call_count == 3
     assert source.report.num_query_retries == 2
     assert source.report.num_query_retries_exhausted == 1
+
+
+def test_retries_stop_for_the_run_once_enough_queries_used_every_attempt() -> None:
+    source = make_source(
+        query_retry_max_attempts=2,
+        query_retry_initial_backoff_seconds=0,
+        query_retry_max_exhausted_queries=2,
+    )
+
+    def suspended_warnings() -> int:
+        return sum(
+            w.title == QUERY_RETRIES_SUSPENDED_TITLE for w in source.report.warnings
+        )
+
+    for exhausted in (1, 2):
+        conn = _connection(OUT_OF_MEMORY, OUT_OF_MEMORY)
+        with pytest.raises(RedshiftQueryRetriesExhausted):
+            source.data_dictionary.get_schemas(conn, "dev")
+        assert conn.cursor.return_value.execute.call_count == 2
+        assert source.report.num_query_retries_exhausted == exhausted
+    assert suspended_warnings() == 1
+
+    # From here each query runs once, and its own error comes through.
+    for _ in range(2):
+        conn = _connection(OUT_OF_MEMORY)
+        with pytest.raises(redshift_connector.ProgrammingError) as excinfo:
+            source.data_dictionary.get_schemas(conn, "dev")
+        assert excinfo.value is OUT_OF_MEMORY
+        assert conn.cursor.return_value.execute.call_count == 1
+    assert source.report.num_query_retries == 2
+    assert suspended_warnings() == 1
 
 
 def test_lineage_collector_recovers_after_out_of_memory(sleeps: List[float]) -> None:
