@@ -75,14 +75,34 @@ class TestNonJsonResponse:
         )
         with (
             requests.Session() as session,
-            pytest.raises(OperationalError, match="/api/gms") as exc_info,
+            pytest.raises(GraphError, match="/api/gms") as exc_info,
         ):
             read(_graph(session), self.URN)
 
-        info = exc_info.value.info
-        assert info["url"].startswith("http://localhost:8080/")
-        assert info["status"] == 200
-        assert info["content_type"] == "text/html"
+        # Handlers of OperationalError expect a request that failed.
+        assert not isinstance(exc_info.value, OperationalError)
+        message = str(exc_info.value)
+        assert "http://localhost:8080/" in message
+        assert "status 200" in message
+        assert "text/html" in message
+
+    def test_leaves_credentials_and_query_out_of_the_message(
+        self, requests_mock: Any
+    ) -> None:
+        requests_mock.get(requests_mock_lib.ANY, text="<html></html>")
+        with (
+            requests.Session() as session,
+            pytest.raises(GraphError) as exc_info,
+        ):
+            _graph(session)._get_generic(
+                "http://user:secret@localhost:8080/relationships",
+                params={"token": "hidden"},
+            )
+
+        message = str(exc_info.value)
+        assert "http://localhost:8080/relationships" in message
+        assert "secret" not in message
+        assert "hidden" not in message
 
 
 class TestPaginateOffset:
