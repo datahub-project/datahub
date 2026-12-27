@@ -3779,6 +3779,40 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
 
       // exact-columns still finds a table by its own name (proves merged exact clauses)
       assertTrue(datasetSearchUrns(columnsCtx, "\"colsearch_archive_a\"").contains(ordersOld));
+
+      // Structured /q under searchColumns routes to structured-columns / structuredExact-columns
+      String q = STRUCTURED_QUERY_PREFIX;
+      for (String query : List.of(q + "loan_id", q + "\"loan_id\"")) {
+        List<Urn> hits = datasetSearchUrns(columnsCtx, query);
+        assertTrue(hits.contains(plain), query + " -> " + hits);
+        assertTrue(hits.contains(nested), query + " -> " + hits);
+      }
+      for (String query : List.of(q + "customer.loan_id", q + "\"customer.loan_id\"")) {
+        assertTrue(datasetSearchUrns(columnsCtx, query).contains(nested), query);
+      }
+
+      // Exact table name still ranks above exact column under /q
+      List<Urn> qLoanIdRanked = datasetSearchUrns(columnsCtx, q + "loan_id");
+      assertTrue(qLoanIdRanked.contains(tableNamedLoanId), qLoanIdRanked.toString());
+      assertTrue(
+          qLoanIdRanked.indexOf(tableNamedLoanId) < qLoanIdRanked.indexOf(plain),
+          "Expected exact table name above exact column under /q: " + qLoanIdRanked);
+      assertTrue(
+          qLoanIdRanked.indexOf(tableNamedLoanId) < qLoanIdRanked.indexOf(nested),
+          "Expected exact table name above nested exact column under /q: " + qLoanIdRanked);
+
+      // Multi-word /q requires every word in one field
+      List<Urn> qMultiWord = datasetSearchUrns(columnsCtx, q + "customer email address");
+      assertTrue(qMultiWord.contains(allWords), qMultiWord.toString());
+      assertFalse(qMultiWord.contains(partialWords), qMultiWord.toString());
+
+      // Negation under /q excludes tables with a matching column
+      List<Urn> qNegated = datasetSearchUrns(columnsCtx, q + "loan_id AND NOT email");
+      assertTrue(qNegated.contains(nested), qNegated.toString());
+      assertFalse(qNegated.contains(plain), qNegated.toString());
+
+      // Default searchLight /q still does not match column-only terms
+      assertFalse(datasetSearchUrns(defaultLightCtx, q + "v2_account_token").contains(v2));
     } finally {
       Map<Urn, List<MCLItem>> deletions = new java.util.LinkedHashMap<>();
       for (Urn urn : seeded) {
