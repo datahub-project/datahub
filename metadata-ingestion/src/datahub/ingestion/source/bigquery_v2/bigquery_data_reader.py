@@ -43,21 +43,18 @@ class BigQueryDataReader(DataReader):
         column_values: Dict[str, list] = defaultdict(list)
         if sample_size_percent is None:
             return column_values
-        # Ideally we always know the actual row count.
-        # The alternative to perform limit query scans entire BQ table
-        # and is never a recommended option due to cost factor, unless
-        # additional filter clause (e.g. where condition on partition) is available.
 
         logger.debug(
             f"Collecting sample values for table {project}.{dataset}.{table_name}"
         )
         with PerfTimer() as timer:
-            sample_pc = sample_size_percent * 100
             # TODO: handle for sharded+compulsory partitioned tables
-            sql = (
-                f"SELECT * FROM `{project}.{dataset}.{table_name}` "
-                + f"TABLESAMPLE SYSTEM ({sample_pc:.8f} percent)"
-            )
+            sql = f"SELECT * FROM `{project}.{dataset}.{table_name}`"
+            if sample_size_percent >= 1.0:
+                sql += f" LIMIT {sample_size}"
+            else:
+                sample_pc = sample_size_percent * 100
+                sql += f" TABLESAMPLE SYSTEM ({sample_pc:.8f} percent)"
             # Ref: https://cloud.google.com/bigquery/docs/samples/bigquery-query-results-dataframe
             df = self.client.query_and_wait(sql).to_dataframe()
             time_taken = timer.elapsed_seconds()
