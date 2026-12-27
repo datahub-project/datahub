@@ -24,6 +24,21 @@ public interface SearchRetriever {
           .setIncludeRestricted(false);
 
   /**
+   * Same as {@link #RETRIEVER_SEARCH_FLAGS} but includes soft-deleted entities. A retriever search
+   * runs as the system, so it may also filter on a soft-deleted structured property. Latest
+   * versions only, so version snapshots stay hidden.
+   */
+  SearchFlags RETRIEVER_SEARCH_FLAGS_INCLUDE_SOFT_DELETED =
+      new SearchFlags()
+          .setFulltext(false)
+          .setMaxAggValues(20)
+          .setSkipCache(false)
+          .setSkipAggregates(true)
+          .setSkipHighlighting(true)
+          .setIncludeSoftDeleted(true)
+          .setIncludeRestricted(false);
+
+  /**
    * Uncached search over every version, not only the latest. It returns version snapshots too;
    * callers that must not see snapshots wrap their filter in {@code
    * FilterUtils.excludeVersionSnapshots}.
