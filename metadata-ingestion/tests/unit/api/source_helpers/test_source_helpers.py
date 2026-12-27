@@ -169,6 +169,8 @@ def test_auto_status_aspect_upsert_fallback():
 
 _DATASET_URN = "urn:li:dataset:(urn:li:dataPlatform:hive,db.t,PROD)"
 _CHART_URN = "urn:li:chart:(looker,c1)"
+_DOCUMENT_URN = "urn:li:document:doc1"
+_DATA_CONTRACT_URN = "urn:li:dataContract:contract1"
 
 
 def _run_status_processor(
@@ -186,10 +188,11 @@ def _status_workunit(urn: str, status: models.StatusClass) -> MetadataWorkUnit:
     return MetadataChangeProposalWrapper(entityUrn=urn, aspect=status).as_workunit()
 
 
-def test_auto_status_aspect_converts_dataset_removed_false_to_patch():
+@pytest.mark.parametrize("urn", [_DATASET_URN, _CHART_URN, _DOCUMENT_URN])
+def test_auto_status_aspect_converts_removed_false_to_patch(urn: str) -> None:
     """A connector's plain removed=false must not clear a user-set lifecycle stage."""
     result, processor = _run_status_processor(
-        [_status_workunit(_DATASET_URN, models.StatusClass(removed=False))],
+        [_status_workunit(urn, models.StatusClass(removed=False))],
         use_patch=True,
     )
 
@@ -198,7 +201,7 @@ def test_auto_status_aspect_converts_dataset_removed_false_to_patch():
     assert isinstance(mcp, models.MetadataChangeProposalClass)
     assert mcp.changeType == models.ChangeTypeClass.PATCH
     assert mcp.aspectName == "status"
-    assert mcp.entityUrn == _DATASET_URN
+    assert mcp.entityUrn == urn
     assert json.loads(mcp.aspect.value.decode()) == [  # type: ignore[union-attr]
         {"op": "add", "path": "/removed", "value": False}
     ]
@@ -235,8 +238,8 @@ def test_auto_status_aspect_keeps_create_status_as_is():
 def test_auto_status_aspect_keeps_upserts_that_must_stay_whole():
     result, processor = _run_status_processor(
         [
-            # Other entity types cannot hold a lifecycle stage.
-            _status_workunit(_CHART_URN, models.StatusClass(removed=False)),
+            # ODCS clears a contract's stage with a plain removed=false.
+            _status_workunit(_DATA_CONTRACT_URN, models.StatusClass(removed=False)),
             # The connector sets the stage itself.
             _status_workunit(
                 _DATASET_URN,

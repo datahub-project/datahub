@@ -15,6 +15,7 @@ from datahub.metadata.schema_classes import (
     MetadataChangeProposalClass,
     StatusClass,
 )
+from datahub.metadata.urns import DataContractUrn
 from datahub.specific.status import StatusPatchBuilder
 from datahub.utilities.server_config_util import RestServiceConfig, get_gms_config
 from datahub.utilities.urns.urn import guess_entity_type
@@ -44,41 +45,36 @@ def _gms_supports_status_patch() -> bool:
         return service_config.is_version_at_least(1, 7, 0)
 
 
-# Entity types whose lifecycle stage a user sets in DataHub. Data contracts and
-# documents are left out: their sources manage the stage themselves, and a plain
-# removed=False from them clears it on purpose.
-_USER_STAGED_ENTITY_TYPES = frozenset({"dataset", "dataProduct", "glossaryTerm"})
-
-
-def _clears_user_set_stage(wu: MetadataWorkUnit) -> bool:
-    """Whether the workunit writes a whole status aspect that only says removed=False,
-    which would drop a lifecycle stage a user set."""
+def _drops_lifecycle_stage(wu: MetadataWorkUnit) -> bool:
+    """Whether the workunit replaces the whole status aspect just to say removed=False,
+    which would drop a lifecycle stage set in DataHub."""
     mcp = wu.metadata
-    if not isinstance(mcp, MetadataChangeProposalWrapper):
+    if not isinstance(mcp, MetadataChangeProposalWrapper) or not isinstance(
+        mcp.aspect, StatusClass
+    ):
         return False
     is_upsert = mcp.changeType == ChangeTypeClass.UPSERT
     # Equal to the default aspect, so the source sets no lifecycle field itself.
-    is_plain_not_removed = isinstance(
-        mcp.aspect, StatusClass
-    ) and mcp.aspect == StatusClass(removed=False)
-    return (
-        is_upsert
-        and is_plain_not_removed
-        and guess_entity_type(wu.get_urn()) in _USER_STAGED_ENTITY_TYPES
-    )
+    is_plain_not_removed = mcp.aspect == StatusClass(removed=False)
+    # The ODCS source owns a contract's stage and clears it with this same write.
+    is_data_contract = guess_entity_type(wu.get_urn()) == DataContractUrn.ENTITY_TYPE
+    return is_upsert and is_plain_not_removed and not is_data_contract
 
 
-def _as_removed_patch(wu: MetadataWorkUnit) -> Iterable[MetadataWorkUnit]:
+def _as_removed_patch(wu: MetadataWorkUnit) -> MetadataWorkUnit:
     """The same write as a patch of ``/removed`` only."""
     assert isinstance(wu.metadata, MetadataChangeProposalWrapper)
-    patch_builder = StatusPatchBuilder(
-        wu.get_urn(),
-        system_metadata=wu.metadata.systemMetadata,
-        audit_header=wu.metadata.auditHeader,
-    ).set_removed(False)
-    for mcp in patch_builder.build():
-        mcp.headers = wu.metadata.headers
-        yield wu.as_workunit(mcp)
+    [mcp] = (
+        StatusPatchBuilder(
+            wu.get_urn(),
+            system_metadata=wu.metadata.systemMetadata,
+            audit_header=wu.metadata.auditHeader,
+        )
+        .set_removed(False)
+        .build()
+    )
+    mcp.headers = wu.metadata.headers
+    return wu.as_workunit(mcp)
 
 
 @dataclass
@@ -98,8 +94,7 @@ class AutoStatusAspectProcessor(WorkunitProcessor[AutoStatusAspectProcessorRepor
     Cloud v2.1.0+), emits a JSON Patch MCP that only sets ``/removed=false``
     without overwriting other fields like lifecycleStage. Falls back to a
     full UPSERT on older servers. A plain ``removed=False`` upsert that a source
-    emits itself is turned into the same patch for entity types whose stage a
-    user can set.
+    emits itself is turned into the same patch, except for data contracts.
     """
 
     def process(self, stream: Iterable[MetadataWorkUnit]) -> Iterable[MetadataWorkUnit]:
@@ -133,9 +128,9 @@ class AutoStatusAspectProcessor(WorkunitProcessor[AutoStatusAspectProcessorRepor
                 self.report.num_errors += 1
                 raise ValueError(f"Unexpected type {type(wu.metadata)}")
 
-            if use_patch and _clears_user_set_stage(wu):
+            if use_patch and _drops_lifecycle_stage(wu):
                 self.report.num_status_upserts_converted_to_patch += 1
-                yield from _as_removed_patch(wu)
+                yield _as_removed_patch(wu)
             else:
                 yield wu
 
