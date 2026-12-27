@@ -2089,6 +2089,22 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
 
   @Test(expectedExceptions = IllegalArgumentException.class)
   public void testInvalidStructuredProperty() {
+    filterOnRemovedStructuredProperty(false, false);
+  }
+
+  @Test(expectedExceptions = IllegalArgumentException.class)
+  public void testRemovedStructuredPropertyRejectedForCallerIncludingSoftDeleted() {
+    filterOnRemovedStructuredProperty(true, true);
+  }
+
+  @Test
+  public void testRemovedStructuredPropertyAllowedForSystemSearchIncludingSoftDeleted() {
+    BoolQueryBuilder query = filterOnRemovedStructuredProperty(false, true);
+    assertTrue(query.toString().contains("\"exists\""));
+  }
+
+  private BoolQueryBuilder filterOnRemovedStructuredProperty(
+      boolean asCaller, boolean includeSoftDeleted) {
     AspectRetriever aspectRetriever = mock(AspectRetriever.class);
     Map<Urn, Map<String, Aspect>> aspectResponse = new HashMap<>();
     DataMap statusData = new DataMap();
@@ -2125,17 +2141,18 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
     Filter filter = new Filter();
     filter.setOr(conjunctiveCriterionArray);
 
-    // As a caller: the server's own searches may filter on a removed property.
-    OperationContext callerContext =
-        mockRetrieverContext.asSession(
-            RequestContext.TEST, Authorizer.EMPTY, TestOperationContexts.TEST_USER_AUTH);
-    BoolQueryBuilder test =
-        SearchRequestHandler.getFilterQuery(
-            callerContext.withSearchFlags(flags -> flags.setFulltext(false)),
-            Collections.emptyList(),
-            filter,
-            new HashMap<>(),
-            QueryFilterRewriteChain.EMPTY);
+    OperationContext session =
+        asCaller
+            ? mockRetrieverContext.asSession(
+                RequestContext.TEST, Authorizer.EMPTY, TestOperationContexts.TEST_USER_AUTH)
+            : mockRetrieverContext;
+    return SearchRequestHandler.getFilterQuery(
+        session.withSearchFlags(
+            flags -> flags.setFulltext(false).setIncludeSoftDeleted(includeSoftDeleted)),
+        Collections.emptyList(),
+        filter,
+        new HashMap<>(),
+        QueryFilterRewriteChain.EMPTY);
   }
 
   @Test

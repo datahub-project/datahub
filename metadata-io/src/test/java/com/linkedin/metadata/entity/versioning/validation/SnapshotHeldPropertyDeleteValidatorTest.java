@@ -36,6 +36,7 @@ import com.linkedin.structured.StructuredPropertyDefinition;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ValidationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.util.Arrays;
 import java.util.List;
 import org.mockito.ArgumentCaptor;
 import org.testng.annotations.BeforeMethod;
@@ -47,8 +48,12 @@ public class SnapshotHeldPropertyDeleteValidatorTest {
   private static final Urn SNAPSHOT_URN =
       UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,my_db.my_schema.events__v1,PROD)");
 
+  private static final Urn COLUMN_COPY_URN =
+      UrnUtils.getUrn("urn:li:schemaField:(" + SNAPSHOT_URN + ",col_a)");
+
   private SnapshotHeldPropertyDeleteValidator validator;
   private SearchRetriever searchRetriever;
+  private AspectRetriever aspectRetriever;
   private RetrieverContext retrieverContext;
 
   @BeforeMethod
@@ -63,20 +68,13 @@ public class SnapshotHeldPropertyDeleteValidatorTest {
                     .supportedEntityAspectNames(List.of())
                     .build());
     searchRetriever = mock(SearchRetriever.class);
-    AspectRetriever aspectRetriever = mock(AspectRetriever.class);
+    aspectRetriever = mock(AspectRetriever.class);
     retrieverContext = mock(RetrieverContext.class);
     when(retrieverContext.getSearchRetriever()).thenReturn(searchRetriever);
     when(retrieverContext.getAspectRetriever()).thenReturn(aspectRetriever);
     when(aspectRetriever.getEntityRegistry())
         .thenReturn(TestOperationContexts.defaultEntityRegistry());
-    StructuredPropertyDefinition definition =
-        new StructuredPropertyDefinition()
-            .setQualifiedName("my.prop")
-            .setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.string"))
-            .setEntityTypes(new UrnArray(UrnUtils.getUrn("urn:li:entityType:datahub.dataset")));
-    when(aspectRetriever.getLatestAspectObject(
-            any(), eq(PROPERTY_URN), eq(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME)))
-        .thenReturn(new Aspect(definition.data()));
+    mockDefinitionFor(UrnUtils.getUrn("urn:li:entityType:datahub.dataset"));
   }
 
   @Test
@@ -105,6 +103,22 @@ public class SnapshotHeldPropertyDeleteValidatorTest {
     assertTrue(
         filter.getValue().getOr().get(0).getAnd().stream()
             .anyMatch(c -> IS_SNAPSHOT_FIELD_NAME.equals(c.getField()) && !c.isNegated()));
+  }
+
+  @Test
+  public void refusesHardDeleteWhileAColumnCopyHoldsValue() {
+    mockDefinitionFor(
+        UrnUtils.getUrn("urn:li:entityType:datahub.dataset"),
+        UrnUtils.getUrn("urn:li:entityType:datahub.schemaField"));
+    mockSnapshotHolders();
+    // Entity types come from the definition lowercased, as the reference cleanup searches them.
+    when(searchRetriever.scroll(
+            eq(List.of("schemafield")), any(), any(), anyInt(), anyList(), any()))
+        .thenReturn(
+            new ScrollResult()
+                .setEntities(new SearchEntityArray(new SearchEntity().setEntity(COLUMN_COPY_URN))));
+
+    assertEquals(validate(STRUCTURED_PROPERTY_KEY_ASPECT_NAME, ChangeType.DELETE).size(), 1);
   }
 
   @Test
@@ -145,6 +159,17 @@ public class SnapshotHeldPropertyDeleteValidatorTest {
     when(item.getChangeType()).thenReturn(changeType);
     when(item.getAspectName()).thenReturn(aspectName);
     return validator.validateProposedAspects(context, List.of(item), retrieverContext).toList();
+  }
+
+  private void mockDefinitionFor(Urn... entityTypes) {
+    StructuredPropertyDefinition definition =
+        new StructuredPropertyDefinition()
+            .setQualifiedName("my.prop")
+            .setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.string"))
+            .setEntityTypes(new UrnArray(Arrays.asList(entityTypes)));
+    when(aspectRetriever.getLatestAspectObject(
+            any(), eq(PROPERTY_URN), eq(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME)))
+        .thenReturn(new Aspect(definition.data()));
   }
 
   private void mockSnapshotHolders(Urn... holders) {

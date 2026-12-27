@@ -43,12 +43,18 @@ import lombok.experimental.Accessors;
 
 /**
  * Refuses a hard delete of a structured property definition while any version snapshot holds a
- * value for it. Snapshots are immutable, so the reference cleanup that follows a hard delete could
- * not remove the value from them. System callers are checked too. A soft delete leaves the values
- * in place and stays allowed.
+ * value for it. A snapshot's values must keep a readable definition (type, display name, allowed
+ * values), and a property recreated under the same URN must not take over the frozen values. The
+ * reference cleanup that follows a hard delete doesn't reach snapshots, so without this check they
+ * would keep values with no definition. System callers are checked too. A soft delete leaves the
+ * definition in place and stays allowed.
  *
  * <p>Not checked: an ingestion rollback, which must not stop halfway through its rows (and whose
  * soft form deletes the key aspect here as well), and the removal of an oversized aspect.
+ *
+ * <p>Holders are found through search, which lags behind commits by the index refresh interval plus
+ * any consumer lag. A snapshot that copied the value just before the property was soft-deleted can
+ * be missed by a hard delete that follows within that window.
  */
 @Setter
 @Getter

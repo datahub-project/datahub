@@ -523,9 +523,14 @@ public class ESUtils {
     BoolQueryBuilder finalQueryBuilder = QueryBuilders.boolQuery();
     // No early return on a null filter: unfiltered searches still need the latest-version clause.
     if (filter != null) {
-      // Only callers are kept from filtering on a removed property. The server itself must still
-      // find who holds its values, e.g. before a hard delete, which needs the property removed.
-      if (!opContext.isSystemAuth()) {
+      // Refusing a filter on a soft-deleted property guards callers from a retired property; it
+      // is not access control. A server search that asks for soft-deleted content may use one:
+      // the hard-delete check finds who still holds such a property's values this way.
+      final boolean isSystemSearch = opContext.isSystemAuth();
+      final boolean includesSoftDeleted =
+          Boolean.TRUE.equals(opContext.getSearchContext().getSearchFlags().isIncludeSoftDeleted());
+      final boolean mayFilterOnRemovedProperties = isSystemSearch && includesSoftDeleted;
+      if (!mayFilterOnRemovedProperties) {
         StructuredPropertyUtils.validateFilter(opContext, filter, opContext.getAspectRetriever());
       }
 
