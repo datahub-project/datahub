@@ -2925,7 +2925,8 @@ def odcs_to_data_contract_mcps(
     (None, []) when the entry produced no assertions worth pinning a contract to.
     `contract_urn` defaults to the urn keyed on `entity_urn`. `lifecycle_stage`
     is the stage the caller found the server accepts for the contract's status;
-    the `status` aspect is written whole, so None clears an earlier stage;
+    the `status` aspect is written whole, so None clears an earlier stage
+    (AutoStatusAspectProcessor leaves data contracts out for this);
     `write_status=False` leaves the `status` aspect out, keeping whatever stage
     it has.
     """

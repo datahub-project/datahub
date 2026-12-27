@@ -16,6 +16,11 @@ from datahub.metadata.schema_classes import (
     MetadataChangeEventClass,
     MetadataChangeProposalClass,
 )
+from datahub.specific.status import (
+    is_plain_status,
+    patch_to_plain_status,
+    plain_status_to_patch,
+)
 from datahub.utilities.deprecation import deprecation_message, warn_deprecated_once
 from datahub.utilities.urns.urn import Urn, guess_entity_type
 
@@ -633,6 +638,38 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
             )
 
     def transform(
+        self, record_envelopes: Iterable[RecordEnvelope]
+    ) -> Iterable[RecordEnvelope]:
+        for envelope in record_envelopes:
+            status = (
+                patch_to_plain_status(envelope.record)
+                if isinstance(envelope.record, MetadataChangeProposalClass)
+                else None
+            )
+            if status is None:
+                yield from self._transform_records([envelope])
+            else:
+                yield from self._transform_status_patch(envelope, status)
+
+    def _transform_status_patch(
+        self, envelope: RecordEnvelope, status: MetadataChangeProposalWrapper
+    ) -> Iterable[RecordEnvelope]:
+        """Transform a patch that only sets ``removed`` as the status it stands for.
+
+        AutoStatusAspectProcessor sends a plain status as a patch to keep the entity's
+        lifecycle stage. That is only how it is written, so transformers see the same
+        status aspect either way, and a status that is still plain goes out as a patch.
+        """
+        envelope.record = status
+        for transformed in self._transform_records([envelope]):
+            record = transformed.record
+            if isinstance(record, MetadataChangeProposalWrapper) and is_plain_status(
+                record.aspect
+            ):
+                transformed.record = plain_status_to_patch(record)
+            yield transformed
+
+    def _transform_records(
         self, record_envelopes: Iterable[RecordEnvelope]
     ) -> Iterable[RecordEnvelope]:
         for envelope in record_envelopes:
