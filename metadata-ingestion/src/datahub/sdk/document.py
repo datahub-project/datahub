@@ -474,11 +474,17 @@ class Document(
         # write_status=False.
         if write_status:
             lifecycle_stage = _state_to_lifecycle_stage(status, None)
+            # Stamp the stage only with the caller's modification time. Defaulting to
+            # now would make every re-emit of an unchanged document a new Status version.
             doc._set_aspect(
                 models.StatusClass(
                     removed=False,
                     lifecycleStage=lifecycle_stage,
-                    lifecycleLastUpdated=modified_audit if lifecycle_stage else None,
+                    lifecycleLastUpdated=(
+                        modified_audit
+                        if lifecycle_stage and last_modified_time
+                        else None
+                    ),
                 )
             )
 

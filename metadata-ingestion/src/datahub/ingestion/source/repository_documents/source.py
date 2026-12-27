@@ -5,6 +5,7 @@ import json
 import logging
 import os
 from abc import abstractmethod
+from dataclasses import dataclass
 from datetime import datetime
 from functools import cached_property, partial
 from pathlib import PurePosixPath
@@ -114,6 +115,13 @@ EXTRACTION_ALGO_VERSION = "2"
 # Version of the aspects emitted for each file. Bump it when that output changes,
 # so the next run re-imports unchanged files. 2: Status carries the lifecycle stage.
 OUTPUT_VERSION = "2"
+
+
+@dataclass(frozen=True)
+class _UnchangedFile:
+    document_info: DocumentInfoClass
+    # True when the file only matches the text DataHub last exported to it.
+    synced_back: bool
 
 
 def _imported_status() -> StatusClass:
@@ -644,16 +652,21 @@ class RepositoryDocumentsSourceBase(
         )
 
         frontmatter = self._okf_frontmatter(file_path, content, bundle)
-        if self._should_skip_unchanged_file(
+        unchanged = self._find_unchanged_file(
             document_urn,
             source_hash,
             compute_file_content_hash(content),
             is_okf_concept=is_okf_concept(frontmatter),
-        ):
+        )
+        if unchanged is not None:
             logger.info("Skipping unchanged file document: %s", file_path)
             self.report.files_skipped_unchanged += 1
             self._register_document_for_stale_removal(document_urn)
             yield from self._resurrect_unchanged_document(document_urn)
+            if unchanged.synced_back:
+                yield from self._backfill_lifecycle_stage(
+                    document_urn, unchanged.document_info
+                )
             if not is_okf_concept(frontmatter):
                 yield from clear_okf_metadata(
                     document_urn, ctx=self.ctx, report=self.report
@@ -865,16 +878,17 @@ class RepositoryDocumentsSourceBase(
             for directory in self._okf_unread_index_dirs
         )
 
-    def _should_skip_unchanged_file(
+    def _find_unchanged_file(
         self,
         document_urn: str,
         source_hash: str,
         file_text_hash: str,
         *,
         is_okf_concept: bool = False,
-    ) -> bool:
+    ) -> Optional[_UnchangedFile]:
+        """The stored document when the file does not need re-importing, else None."""
         if not self.ctx.graph:
-            return False
+            return None
 
         try:
             document_info = self.ctx.graph.get_aspect(document_urn, DocumentInfoClass)
@@ -884,19 +898,61 @@ class RepositoryDocumentsSourceBase(
                 document_urn,
                 exc,
             )
-            return False
+            return None
 
         if not document_info or not document_info.customProperties:
-            return False
+            return None
 
         props = document_info.customProperties
         stored_hash = props.get("source_content_hash")
         exported_hash = props.get(LAST_EXPORTED_CONTENT_HASH_KEY)
         if source_hash == stored_hash:
-            return True
+            return _UnchangedFile(document_info=document_info, synced_back=False)
         # A merged sync-back write must be re-imported so the file takes over
         # attribution of the values DataHub wrote into it.
-        return not is_okf_concept and file_text_hash == exported_hash
+        if not is_okf_concept and file_text_hash == exported_hash:
+            return _UnchangedFile(document_info=document_info, synced_back=True)
+        return None
+
+    def _backfill_lifecycle_stage(
+        self, document_urn: str, document_info: DocumentInfoClass
+    ) -> Iterable[MetadataWorkUnit]:
+        """Give a synced-back file the PUBLISHED stage if it has no stage yet.
+
+        Its text matches what DataHub exported, so it is not re-imported, and the
+        OUTPUT_VERSION bump that stamps the stage on other files never reaches it.
+        Re-importing it instead could overwrite DataHub edits not yet exported.
+        A stored stage, a removed document or an UNPUBLISHED one is left alone.
+        """
+        if not self.ctx.graph or document_urn in self._soft_deleted_urns():
+            # A soft-deleted document gets the stage when it is resurrected.
+            return
+        state = document_info.status.state if document_info.status else None
+        if state not in (None, DocumentStateClass.PUBLISHED):
+            return
+        try:
+            stored, version = self.ctx.graph.get_aspect_with_version(
+                document_urn, StatusClass
+            )
+        except Exception as exc:
+            self.report.warning(
+                title="Could not check document lifecycle stage",
+                message="The stored status of a synced-back document could not be "
+                "read, so its missing lifecycle stage was not set.",
+                context=document_urn,
+                exc=exc,
+            )
+            return
+        if stored is not None and (stored.lifecycleStage or stored.removed):
+            return
+        self.report.documents_lifecycle_stage_backfilled += 1
+        # Conditional on the version read, so a stage set or a deletion made in
+        # between makes the write fail instead of being overwritten.
+        yield MetadataChangeProposalWrapper(
+            entityUrn=document_urn,
+            aspect=_imported_status(),
+            headers={"If-Version-Match": version},
+        ).as_workunit()
 
     def _resolve_document_identity(
         self, source_id: str, owner_repo: str, path: str, *, is_directory: bool = False

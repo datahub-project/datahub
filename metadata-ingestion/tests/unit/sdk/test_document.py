@@ -9,6 +9,8 @@ and example scripts. They cover:
 - All property getters and setters
 """
 
+from datetime import datetime, timezone
+
 import pytest
 
 import datahub.metadata.schema_classes as models
@@ -253,6 +255,27 @@ class TestDocumentLifecycle:
         assert unpublished_status is not None
         assert unpublished_status.removed is False
         assert unpublished.lifecycle_stage is None
+
+    def test_create_stamps_stage_only_with_a_source_time(self):
+        """Without a source modification time, the stage stamp is left unset so the
+        same document re-emitted on a later run writes an identical Status."""
+        first = Document.create_document(id="stamp-doc", title="T", text="Content")
+        second = Document.create_document(id="stamp-doc", title="T", text="Content")
+        first_status = first._get_aspect(models.StatusClass)
+        second_status = second._get_aspect(models.StatusClass)
+        assert first_status is not None and second_status is not None
+        assert first_status.lifecycleLastUpdated is None
+        assert first_status.to_obj() == second_status.to_obj()
+
+        modified = datetime(2024, 5, 1, tzinfo=timezone.utc)
+        dated = Document.create_document(
+            id="stamp-doc", title="T", text="Content", last_modified_time=modified
+        )
+        dated_status = dated._get_aspect(models.StatusClass)
+        assert dated_status is not None and dated_status.lifecycleLastUpdated
+        assert dated_status.lifecycleLastUpdated.time == int(
+            modified.timestamp() * 1000
+        )
 
     def test_status_changes_keep_lifecycle_stage_in_sync(self):
         doc = Document.create_document(

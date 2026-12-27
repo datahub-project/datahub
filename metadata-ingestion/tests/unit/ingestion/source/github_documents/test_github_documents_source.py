@@ -47,8 +47,10 @@ from datahub.metadata.schema_classes import (
     BrowsePathsV2Class,
     ChangeTypeClass,
     DataPlatformInstanceClass,
+    DocumentContentsClass,
     DocumentInfoClass,
     DocumentSourceTypeClass,
+    DocumentStatusClass,
     ExecutionRequestInputClass,
     ExecutionRequestSourceClass,
     GlobalTagsClass,
@@ -3423,3 +3425,109 @@ def test_platform_instance_prefixes_ids_and_sets_the_instance(
     assert instances[urn] == (
         f"urn:li:dataPlatformInstance:(urn:li:dataPlatform:github,{instance})"
     )
+
+
+@pytest.mark.parametrize(
+    "stored_stage,state,expect_backfill",
+    [
+        pytest.param(None, "PUBLISHED", True, id="no_stage"),
+        pytest.param(DRAFT_STAGE_URN, "PUBLISHED", False, id="stored_stage"),
+        pytest.param(None, "UNPUBLISHED", False, id="unpublished_state"),
+    ],
+)
+def test_synced_back_unchanged_file_gets_missing_stage(
+    source: GitHubDocumentsSource,
+    stored_stage: Optional[str],
+    state: str,
+    expect_backfill: bool,
+) -> None:
+    """A file whose text matches the last sync-back export is skipped, but still gets
+    the PUBLISHED stage when it has none, without re-writing its content."""
+    content = "Plain document exported from DataHub"
+    info = DocumentInfoClass(
+        title="readme.md",
+        contents=DocumentContentsClass(text=content),
+        created=AuditStampClass(time=0, actor="urn:li:corpuser:datahub"),
+        lastModified=AuditStampClass(time=0, actor="urn:li:corpuser:datahub"),
+        status=DocumentStatusClass(state=state),
+        customProperties={
+            "source_content_hash": "hash-from-an-older-output-version",
+            "last_exported_content_hash": compute_file_content_hash(content),
+        },
+    )
+    graph = MagicMock()
+    graph.get_urns_by_filter.return_value = []
+    graph.get_aspect.side_effect = lambda urn, cls: (
+        info if cls is DocumentInfoClass else None
+    )
+    graph.get_aspect_with_version.return_value = (
+        StatusClass(removed=False, lifecycleStage=stored_stage),
+        "7",
+    )
+    source.ctx.graph = graph
+    _mock_github_client(
+        source,
+        files=[RepositoryFileInfo(path="docs/readme.md", size=100)],
+        file_content=content,
+    )
+
+    workunits = list(source.get_workunits_internal())
+
+    assert source.report.files_skipped_unchanged == 1
+    # The file's content is not re-written.
+    assert all(
+        written.contents.text != content
+        for wu in workunits
+        if (written := wu.get_aspect_of_type(DocumentInfoClass)) is not None
+    )
+    backfills = [
+        wu.metadata
+        for wu in workunits
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and wu.metadata.headers
+    ]
+    if expect_backfill:
+        assert len(backfills) == 1
+        status = backfills[0].aspect
+        assert isinstance(status, StatusClass)
+        assert status.removed is False
+        assert status.lifecycleStage == PUBLISHED_STAGE_URN
+        assert backfills[0].headers == {"If-Version-Match": "7"}
+        assert source.report.documents_lifecycle_stage_backfilled == 1
+    else:
+        assert backfills == []
+        assert source.report.documents_lifecycle_stage_backfilled == 0
+
+
+def test_synced_back_backfill_skips_a_removed_document(
+    source: GitHubDocumentsSource,
+) -> None:
+    """A document found removed when its status is read is not restored by the backfill."""
+    content = "Plain document exported from DataHub"
+    info = DocumentInfoClass(
+        title="readme.md",
+        contents=DocumentContentsClass(text=content),
+        created=AuditStampClass(time=0, actor="urn:li:corpuser:datahub"),
+        lastModified=AuditStampClass(time=0, actor="urn:li:corpuser:datahub"),
+        status=DocumentStatusClass(state="PUBLISHED"),
+        customProperties={
+            "last_exported_content_hash": compute_file_content_hash(content)
+        },
+    )
+    graph = MagicMock()
+    graph.get_urns_by_filter.return_value = []
+    graph.get_aspect.side_effect = lambda urn, cls: (
+        info if cls is DocumentInfoClass else None
+    )
+    graph.get_aspect_with_version.return_value = (StatusClass(removed=True), "3")
+    source.ctx.graph = graph
+    _mock_github_client(
+        source,
+        files=[RepositoryFileInfo(path="docs/readme.md", size=100)],
+        file_content=content,
+    )
+
+    list(source.get_workunits_internal())
+
+    assert source.report.files_skipped_unchanged == 1
+    assert source.report.documents_lifecycle_stage_backfilled == 0

@@ -13,6 +13,7 @@ class RepositoryDocumentsSourceReport(StaleEntityRemovalSourceReport):
     files_skipped: int = 0
     files_skipped_unchanged: int = 0
     documents_resurrected: int = 0
+    documents_lifecycle_stage_backfilled: int = 0
     identity_fast_path_errors: int = 0
     okf_files_processed: int = 0
     okf_parse_errors: int = 0

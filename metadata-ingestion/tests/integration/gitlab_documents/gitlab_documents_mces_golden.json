@@ -133,11 +133,7 @@
     "aspect": {
         "json": {
             "removed": false,
-            "lifecycleStage": "urn:li:lifecycleStageType:PUBLISHED",
-            "lifecycleLastUpdated": {
-                "time": 1767225600000,
-                "actor": "urn:li:corpuser:__ingestion"
-            }
+            "lifecycleStage": "urn:li:lifecycleStageType:PUBLISHED"
         }
     },
     "systemMetadata": {
@@ -246,11 +242,7 @@
     "aspect": {
         "json": {
             "removed": false,
-            "lifecycleStage": "urn:li:lifecycleStageType:PUBLISHED",
-            "lifecycleLastUpdated": {
-                "time": 1767225600000,
-                "actor": "urn:li:corpuser:__ingestion"
-            }
+            "lifecycleStage": "urn:li:lifecycleStageType:PUBLISHED"
         }
     },
     "systemMetadata": {
@@ -363,11 +355,7 @@
     "aspect": {
         "json": {
             "removed": false,
-            "lifecycleStage": "urn:li:lifecycleStageType:PUBLISHED",
-            "lifecycleLastUpdated": {
-                "time": 1767225600000,
-                "actor": "urn:li:corpuser:__ingestion"
-            }
+            "lifecycleStage": "urn:li:lifecycleStageType:PUBLISHED"
         }
     },
     "systemMetadata": {
@@ -702,11 +690,7 @@
     "aspect": {
         "json": {
             "removed": false,
-            "lifecycleStage": "urn:li:lifecycleStageType:PUBLISHED",
-            "lifecycleLastUpdated": {
-                "time": 1767225600000,
-                "actor": "urn:li:corpuser:__ingestion"
-            }
+            "lifecycleStage": "urn:li:lifecycleStageType:PUBLISHED"
         }
     },
     "systemMetadata": {
@@ -819,11 +803,7 @@
     "aspect": {
         "json": {
             "removed": false,
-            "lifecycleStage": "urn:li:lifecycleStageType:PUBLISHED",
-            "lifecycleLastUpdated": {
-                "time": 1767225600000,
-                "actor": "urn:li:corpuser:__ingestion"
-            }
+            "lifecycleStage": "urn:li:lifecycleStageType:PUBLISHED"
         }
     },
     "systemMetadata": {
@@ -936,11 +916,7 @@
     "aspect": {
         "json": {
             "removed": false,
-            "lifecycleStage": "urn:li:lifecycleStageType:PUBLISHED",
-            "lifecycleLastUpdated": {
-                "time": 1767225600000,
-                "actor": "urn:li:corpuser:__ingestion"
-            }
+            "lifecycleStage": "urn:li:lifecycleStageType:PUBLISHED"
         }
     },
     "systemMetadata": {
@@ -1049,11 +1025,7 @@
     "aspect": {
         "json": {
             "removed": false,
-            "lifecycleStage": "urn:li:lifecycleStageType:PUBLISHED",
-            "lifecycleLastUpdated": {
-                "time": 1767225600000,
-                "actor": "urn:li:corpuser:__ingestion"
-            }
+            "lifecycleStage": "urn:li:lifecycleStageType:PUBLISHED"
         }
     },
     "systemMetadata": {
@@ -1093,11 +1065,7 @@
     "aspect": {
         "json": {
             "removed": false,
-            "lifecycleStage": "urn:li:lifecycleStageType:PUBLISHED",
-            "lifecycleLastUpdated": {
-                "time": 1767225600000,
-                "actor": "urn:li:corpuser:__ingestion"
-            }
+            "lifecycleStage": "urn:li:lifecycleStageType:PUBLISHED"
         }
     },
     "systemMetadata": {
