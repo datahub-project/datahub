@@ -3,7 +3,7 @@ import itertools
 import json
 import re
 from datetime import datetime, timezone
-from typing import Any, Dict, Optional, Set
+from typing import Any, Dict, Iterator, Optional, Set
 from unittest.mock import Mock, patch
 
 import pytest
@@ -1266,7 +1266,9 @@ class TestMultiTableInsert:
     DOWNSTREAM_URN_1 = "urn:li:dataset:(urn:li:dataPlatform:snowflake,reporting.public.tmp_reservation_ids,PROD)"
     DOWNSTREAM_URN_2 = "urn:li:dataset:(urn:li:dataPlatform:snowflake,reporting.public.tmp_order_item_created,PROD)"
 
-    def _create_mock_extractor(self) -> SnowflakeQueriesExtractor:
+    def _create_mock_extractor(
+        self, structured_report: Optional[SourceReport] = None
+    ) -> SnowflakeQueriesExtractor:
         """Helper to create a SnowflakeQueriesExtractor with mocked dependencies."""
         mock_connection = Mock()
         mock_connection.query.return_value = []
@@ -1278,18 +1280,22 @@ class TestMultiTableInsert:
             ),
         )
 
-        mock_report = Mock(spec=SourceReport)
+        report = (
+            structured_report
+            if structured_report is not None
+            else Mock(spec=SourceReport)
+        )
         mock_filters = Mock(spec=SnowflakeFilter)
 
         identifiers = SnowflakeIdentifierBuilder(
             identifier_config=SnowflakeIdentifierConfig(),
-            structured_reporter=mock_report,
+            structured_reporter=report,
         )
 
         extractor = SnowflakeQueriesExtractor(
             connection=mock_connection,
             config=config,
-            structured_report=mock_report,
+            structured_report=report,
             filters=mock_filters,
             identifiers=identifiers,
             redundant_run_skip_handler=None,
@@ -1325,6 +1331,171 @@ class TestMultiTableInsert:
             "OBJECTS_MODIFIED": json.dumps(objects_modified),
             "DIRECT_OBJECTS_ACCESSED": json.dumps(direct_objects_accessed),
             "OBJECT_MODIFIED_BY_DDL": None,
+        }
+
+    @pytest.fixture
+    def audit_extractor(self) -> Iterator[SnowflakeQueriesExtractor]:
+        with contextlib.closing(
+            self._create_mock_extractor(SourceReport())
+        ) as extractor:
+            yield extractor
+
+    @pytest.mark.parametrize(
+        "column",
+        [
+            pytest.param({"columnName": "X", "directSources": None}, id="null"),
+            pytest.param({"columnName": "X"}, id="absent"),
+        ],
+    )
+    def test_missing_column_source_keeps_downstream_table_lineage(
+        self, audit_extractor: SnowflakeQueriesExtractor, column: dict
+    ) -> None:
+        extractor = audit_extractor
+        row = self._make_audit_log_row(
+            query_text=(
+                "insert all into DB.S.TARGET_A values (x) into DB.S.TARGET_B "
+                "values (x) select x from DB.S.SRC"
+            ),
+            direct_objects_accessed=[
+                {"objectName": "DB.S.SRC", "objectDomain": "Table", "columns": []}
+            ],
+            objects_modified=[
+                {
+                    "objectName": "DB.S.TARGET_A",
+                    "objectDomain": "Table",
+                    "columns": [column],
+                },
+                {"objectName": "DB.S.TARGET_B", "objectDomain": "Table", "columns": []},
+            ],
+        )
+
+        with patch.object(extractor.connection, "query", return_value=[row]):
+            queries = list(extractor.fetch_query_log({}))
+            targets = {
+                query.downstream
+                for query in queries
+                if isinstance(query, PreparsedQuery)
+            }
+
+        assert targets == {
+            extractor.identifiers.gen_dataset_urn("db.s.target_a"),
+            extractor.identifiers.gen_dataset_urn("db.s.target_b"),
+        }
+        for query in queries:
+            assert isinstance(query, PreparsedQuery)
+            assert query.upstreams == [
+                extractor.identifiers.gen_dataset_urn("db.s.src")
+            ]
+            assert query.column_lineage == []
+        assert not extractor.structured_reporter.warnings
+
+    def test_query_count_survives_empty_audit_column_name_sql_fallback(
+        self, audit_extractor: SnowflakeQueriesExtractor
+    ) -> None:
+        extractor = audit_extractor
+        row = self._make_audit_log_row(
+            query_text="select x from DB.S.SRC",
+            direct_objects_accessed=[
+                {
+                    "objectName": "DB.S.SRC",
+                    "objectDomain": "Table",
+                    "columns": [{"columnName": ""}],
+                }
+            ],
+            objects_modified=[],
+        )
+        row["QUERY_TYPE"] = "SELECT"
+        row["QUERY_COUNT"] = 12
+
+        with patch.object(extractor.connection, "query", return_value=[row]):
+            (query,) = extractor.fetch_query_log({})
+
+        assert isinstance(query, ObservedQuery)
+        assert query.usage_multiplier == 12
+
+    @pytest.mark.parametrize(
+        "bad_column",
+        [
+            pytest.param(None, id="not-an-object"),
+            pytest.param({}, id="missing-name"),
+            pytest.param({"columnName": "", "directSources": []}, id="empty-name"),
+            pytest.param(
+                {"columnName": "Y", "directSources": {}}, id="invalid-sources"
+            ),
+            pytest.param(
+                {
+                    "columnName": "Y",
+                    "directSources": [
+                        {
+                            "objectName": "DB.S.SRC",
+                            "objectDomain": "Stream",
+                            "columnName": 1,
+                        }
+                    ],
+                },
+                id="invalid-source-column",
+            ),
+        ],
+    )
+    def test_malformed_column_keeps_valid_columns_and_sibling_targets(
+        self, audit_extractor: SnowflakeQueriesExtractor, bad_column: Optional[dict]
+    ) -> None:
+        extractor = audit_extractor
+        row = self._make_audit_log_row(
+            query_text=(
+                "insert all into DB.S.TARGET_A values (x) into DB.S.TARGET_B "
+                "values (x) select x from DB.S.SRC"
+            ),
+            direct_objects_accessed=[
+                {"objectName": "DB.S.SRC", "objectDomain": "Stream", "columns": []}
+            ],
+            objects_modified=[
+                {
+                    "objectName": "DB.S.TARGET_A",
+                    "objectDomain": "Table",
+                    "columns": [
+                        bad_column,
+                        {
+                            "columnName": "X",
+                            "directSources": [
+                                {
+                                    "objectName": "DB.S.SRC",
+                                    "objectDomain": "Stream",
+                                    "columnName": "X",
+                                }
+                            ],
+                        },
+                    ],
+                },
+                {"objectName": "DB.S.TARGET_B", "objectDomain": "Table", "columns": {}},
+                {"objectDomain": "Table", "columns": []},
+            ],
+        )
+
+        with patch.object(extractor.connection, "query", return_value=[row]):
+            target_a, target_b = extractor.fetch_query_log({})
+
+        assert isinstance(target_a, PreparsedQuery)
+        assert target_a.downstream == extractor.identifiers.gen_dataset_urn(
+            "db.s.target_a"
+        )
+        assert target_a.column_lineage is not None
+        (lineage,) = target_a.column_lineage
+        assert lineage.downstream.column == "x"
+        (source,) = lineage.upstreams
+        assert source.table == extractor.identifiers.gen_dataset_urn("db.s.src")
+        assert source.column == "x"
+        assert isinstance(target_b, PreparsedQuery)
+        assert target_b.downstream == extractor.identifiers.gen_dataset_urn(
+            "db.s.target_b"
+        )
+        assert target_b.column_lineage == []
+        assert {
+            warning.message for warning in extractor.structured_reporter.warnings
+        } == {
+            "Failed to process downstream column",
+            "Failed to process downstream object",
+            "Invalid downstream columns in audit log",
         }
 
     def test_multi_table_insert_yields_entries_with_column_lineage(self):
