@@ -350,7 +350,8 @@ def is_snowflake_default_schema(schema_name: str) -> bool:
 
 def split_qualified_name(qualified_name: str) -> List[str]:
     """
-    Split a qualified name into its constituent parts.
+    Split a qualified name into its constituent parts, decoding Snowflake
+    double-quoted identifiers (including ``""`` escapes for literal quotes).
 
     >>> split_qualified_name("db.my_schema.my_table")
     ['db', 'my_schema', 'my_table']
@@ -360,32 +361,33 @@ def split_qualified_name(qualified_name: str) -> List[str]:
     ['TEST_DB', 'TEST_SCHEMA', 'TABLE.WITH.DOTS']
     >>> split_qualified_name('TEST_DB."SCHEMA.WITH.DOTS".MY_TABLE')
     ['TEST_DB', 'SCHEMA.WITH.DOTS', 'MY_TABLE']
+    >>> split_qualified_name('TEST_DB.TEST_SCHEMA."Source""Table"')
+    ['TEST_DB', 'TEST_SCHEMA', 'Source"Table']
     """
 
     # Fast path - no quotes.
     if '"' not in qualified_name:
         return qualified_name.split(".")
 
-    # First pass - split on dots that are not inside quotes.
     in_quote = False
     parts: List[List[str]] = [[]]
-    for char in qualified_name:
+    i = 0
+    n = len(qualified_name)
+    while i < n:
+        char = qualified_name[i]
         if char == '"':
+            if in_quote and i + 1 < n and qualified_name[i + 1] == '"':
+                parts[-1].append('"')
+                i += 2
+                continue
             in_quote = not in_quote
         elif char == "." and not in_quote:
             parts.append([])
         else:
             parts[-1].append(char)
+        i += 1
 
-    # Second pass - remove outer pairs of quotes.
-    result = []
-    for part in parts:
-        if len(part) > 2 and part[0] == '"' and part[-1] == '"':
-            part = part[1:-1]
-
-        result.append("".join(part))
-
-    return result
+    return ["".join(part) for part in parts]
 
 
 # Qualified Object names from snowflake audit logs have quotes for for snowflake quoted identifiers,

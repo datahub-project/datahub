@@ -1,3 +1,5 @@
+from typing import List
+
 import pytest
 
 from datahub.emitter.mcp_builder import DataProductKey
@@ -7,7 +9,38 @@ from datahub.ingestion.source.snowflake.snowflake_config import (
 from datahub.ingestion.source.snowflake.snowflake_report import SnowflakeV2Report
 from datahub.ingestion.source.snowflake.snowflake_utils import (
     SnowflakeIdentifierBuilder,
+    split_qualified_name,
 )
+
+
+@pytest.mark.parametrize(
+    ("qualified_name", "expected"),
+    [
+        ("db.my_schema.my_table", ["db", "my_schema", "my_table"]),
+        ('"db"."my_schema"."my_table"', ["db", "my_schema", "my_table"]),
+        (
+            'TEST_DB.TEST_SCHEMA."TABLE.WITH.DOTS"',
+            ["TEST_DB", "TEST_SCHEMA", "TABLE.WITH.DOTS"],
+        ),
+        (
+            'TEST_DB."SCHEMA.WITH.DOTS".MY_TABLE',
+            ["TEST_DB", "SCHEMA.WITH.DOTS", "MY_TABLE"],
+        ),
+        (
+            'TEST_DB.TEST_SCHEMA."Source""Table"',
+            ["TEST_DB", "TEST_SCHEMA", 'Source"Table'],
+        ),
+        ('DB.S."""weird"""', ["DB", "S", '"weird"']),
+        ('DB.S.""""', ["DB", "S", '"']),
+        (
+            'DB."Schema.One"."Table.""Two"".v1"',
+            ["DB", "Schema.One", 'Table."Two".v1'],
+        ),
+        ('DB."".T', ["DB", "", "T"]),
+    ],
+)
+def test_split_qualified_name(qualified_name: str, expected: List[str]) -> None:
+    assert split_qualified_name(qualified_name) == expected
 
 
 def test_get_quoted_identifier_for_role():

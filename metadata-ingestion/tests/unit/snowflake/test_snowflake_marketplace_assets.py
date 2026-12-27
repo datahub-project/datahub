@@ -248,3 +248,19 @@ def test_usage_rows_that_cannot_be_attributed_are_dropped() -> None:
     # A value that cannot be coerced is reported rather than aborting the stage.
     assert handler._build_marketplace_usage_workunit(row(TOTAL_QUERIES="many")) is None
     assert "Failed to parse marketplace usage row" in log_keys(handler.report.warnings)
+
+
+def test_marketplace_usage_keeps_table_with_dot_in_quoted_identifier() -> None:
+    handler = _make_handler(lambda _sql: [])
+    row = {
+        "OBJECT_DOMAIN": "Table",
+        "OBJECT_NAME": 'DB.S."Orders.Archived"',
+        "BUCKET_START_TIME": datetime(2024, 6, 1, tzinfo=timezone.utc),
+        "TOTAL_QUERIES": 3,
+        "UNIQUE_ACCOUNTS": 2,
+    }
+
+    workunit = handler._build_marketplace_usage_workunit(row)
+
+    assert workunit is not None
+    assert workunit.get_urn() == handler._create_table_urn("DB", "S", "Orders.Archived")

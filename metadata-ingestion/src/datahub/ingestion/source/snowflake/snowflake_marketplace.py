@@ -33,6 +33,7 @@ from datahub.ingestion.source.snowflake.snowflake_utils import (
     SnowflakeCommonMixin,
     SnowflakeIdentifierBuilder,
     SnowsightUrlBuilder,
+    split_qualified_name,
 )
 from datahub.ingestion.source.state.redundant_run_skip_handler import (
     RedundantUsageRunSkipHandler,
@@ -1271,7 +1272,7 @@ class SnowflakeMarketplaceHandler(SnowflakeCommonMixin):
             if not object_name:
                 return None
 
-            parts = [p.strip('"') for p in str(object_name).split(".")]
+            parts = split_qualified_name(str(object_name))
             if len(parts) != 3:
                 return None
             db_name, schema_name, table_name = parts
