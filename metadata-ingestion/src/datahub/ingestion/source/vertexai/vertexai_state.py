@@ -98,7 +98,7 @@ class VertexAIPairState(BaseModel):
     # None: not known, so there is no start to go back to.
     pipeline_window: Optional[SavedWindow] = None
     job_window: Optional[SavedWindow] = None
-    # Entries that left `rechecks`, in case DataHub refused what settled them.
+    # Entries that left `rechecks`, in case what settled them did not reach DataHub.
     settled_rechecks: Optional[Dict[str, List[str]]] = None
 
     @property
@@ -106,8 +106,8 @@ class VertexAIPairState(BaseModel):
         return self.pipeline_time_millis is None and self.first_window_start_millis == 0
 
     def settle_rechecks(self, rechecks: Dict[str, List[str]]) -> None:
-        """Replaces the list. An entry that comes back after a refusal is not kept a
-        second time, or the list would grow while DataHub refuses something every day."""
+        """Replaces the list. An entry that came back is not kept a second time,
+        or the list would grow while DataHub refuses something every day."""
         came_back = self.settled_rechecks or {}
         self.settled_rechecks = {
             urn: ids
@@ -474,7 +474,7 @@ class VertexAIStateHandler(
                 "pipeline runs": _go_back_for_runs(pair, last, first_start, now),
                 "custom training jobs": _go_back_for_jobs(pair, last, first_start, now),
             }
-            if last is LastRecords.REFUSED and pair.settled_rechecks:
+            if pair.settled_rechecks:
                 pair.rechecks = {**pair.settled_rechecks, **(pair.rechecks or {})}
             times = [_given_up_context(w, t) for w, t in given_up.items() if t]
             if times and self.skips_unchanged():

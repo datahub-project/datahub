@@ -765,12 +765,17 @@ def test_run_held_on_the_day_its_window_is_read_again_is_read_once_more(
 # --- The re-check list ----------------------------------------------------------------
 
 
-def test_version_settled_on_a_refused_day_is_checked_once_more(tmp_path: Path) -> None:
+@pytest.mark.parametrize("stores_result", [True, False])
+def test_version_settled_on_a_refused_day_is_checked_once_more(
+    stores_result: bool, tmp_path: Path
+) -> None:
     world = ReportedWorld(tmp_path, [S, T], Models())
     world.ingest(DAY[22])
     world.ingest(DAY[23])
     # S and T fit alike, so the version shows no step any more; DataHub refuses that.
-    settled = world.ingest(DAY[24], refuses=about(version_urn()))
+    settled = world.ingest(
+        DAY[24], refuses=about(version_urn()), stores_result=stores_result
+    )
     assert report(settled).model_producer_may_be_wrong == 0
     assert world.shown() != []
     result = world.ingest(DAY[25], refuses=about("newest-25"))
@@ -813,14 +818,11 @@ def test_open_entry_survives_a_refused_day_that_settles_another(
     assert (world.shown("1"), world.shown("2")) == ([], [])
 
 
-@pytest.mark.parametrize("stores_result", [True, False])
-def test_version_settled_without_a_refusal_is_not_checked_again(
-    stores_result: bool, tmp_path: Path
-) -> None:
+def test_version_settled_without_a_refusal_is_not_checked_again(tmp_path: Path) -> None:
     world = ReportedWorld(tmp_path, [S, T], Models())
     world.ingest(DAY[22])
     world.ingest(DAY[23])
-    world.ingest(DAY[24], stores_result=stores_result)
+    world.ingest(DAY[24])
     assert not reads(world.ingest(DAY[25]), "run-s")
 
 

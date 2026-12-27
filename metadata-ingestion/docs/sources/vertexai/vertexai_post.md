@@ -223,6 +223,7 @@ Limits such as `max_models` and `max_training_jobs_per_type` always apply, with 
 - After you add a project or region, to load its whole history.
 - After you change a setting, when older runs and jobs should follow it too (see below).
 - When `model_producer_may_be_wrong` in the report stays above zero for days, or `model_producer_timed_pick_not_confirmed` is above zero. Some model versions may then show the wrong pipeline step, or none.
+- After DataHub refused records in two or more ingestions in a row. A model version can otherwise keep showing an old pipeline step.
 
 **When you change a setting**
 
