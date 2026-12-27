@@ -659,6 +659,7 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
         AutoStatusAspectProcessor sends a plain status as a patch to keep the entity's
         lifecycle stage. That is only how it is written, so transformers see the same
         status aspect either way, and a status that is still plain goes out as a patch.
+        A transformer that overrides ``transform`` without calling super() gets the patch.
         """
         envelope.record = status
         for transformed in self._transform_records([envelope]):

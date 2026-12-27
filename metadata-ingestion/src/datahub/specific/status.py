@@ -1,7 +1,6 @@
-import json
 from typing import Optional
 
-from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.mcp import MetadataChangeProposalWrapper, removed_set_by_patch
 from datahub.emitter.mcp_patch_builder import MetadataPatchProposal
 from datahub.metadata.schema_classes import (
     ChangeTypeClass,
@@ -62,21 +61,28 @@ def plain_status_to_patch(
 def patch_to_plain_status(
     mcp: MetadataChangeProposalClass,
 ) -> Optional[MetadataChangeProposalWrapper]:
-    """The inverse of plain_status_to_patch, or None for any other proposal."""
+    """The inverse of plain_status_to_patch, or None for any other proposal.
+
+    A malformed proposal also gives None, so it is left for the sink to reject.
+    """
     is_status_patch = (
         mcp.changeType == ChangeTypeClass.PATCH
         and mcp.aspectName == StatusClass.ASPECT_NAME
     )
-    if not is_status_patch or mcp.aspect is None:
+    has_only_urn = (
+        mcp.entityUrn is not None
+        and mcp.entityUrn.startswith("urn:li:")
+        and mcp.entityKeyAspect is None
+    )
+    if not is_status_patch or not has_only_urn or mcp.aspect is None:
         return None
-    operations = json.loads(mcp.aspect.value)
-    for removed in (False, True):
-        if operations == [{"op": "add", "path": "/removed", "value": removed}]:
-            return MetadataChangeProposalWrapper(
-                entityUrn=mcp.entityUrn,
-                aspect=StatusClass(removed=removed),
-                systemMetadata=mcp.systemMetadata,
-                auditHeader=mcp.auditHeader,
-                headers=mcp.headers,
-            )
-    return None
+    removed = removed_set_by_patch(mcp.aspect)
+    if removed is None:
+        return None
+    return MetadataChangeProposalWrapper(
+        entityUrn=mcp.entityUrn,
+        aspect=StatusClass(removed=removed),
+        systemMetadata=mcp.systemMetadata,
+        auditHeader=mcp.auditHeader,
+        headers=mcp.headers,
+    )

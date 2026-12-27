@@ -9,7 +9,10 @@ import pytest
 
 import datahub.emitter.mce_builder as builder
 import datahub.metadata.schema_classes as models
-from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.mcp import (
+    MetadataChangeProposalWrapper,
+    validate_emitted_mcp,
+)
 from datahub.ingestion.api.common import EndOfStream, PipelineContext, RecordEnvelope
 from datahub.ingestion.transformer.add_dataset_ownership import (
     SimpleAddDatasetOwnership,
@@ -20,6 +23,8 @@ from datahub.ingestion.transformer.mark_dataset_status import MarkDatasetStatus
 from datahub.ingestion.workunit_processors.auto_status_aspect import (
     AutoStatusAspectProcessor,
 )
+from datahub.specific.status import StatusPatchBuilder
+from datahub.utilities.urns.error import InvalidUrnError
 
 _URN = builder.make_dataset_urn("hive", "db.t")
 _STAGE = "urn:li:lifecycleStageType:CUSTOM"
@@ -134,17 +139,33 @@ def test_custom_transformer_can_set_a_stage() -> None:
     assert status.aspect == models.StatusClass(removed=False, lifecycleStage=_STAGE)
 
 
-def test_other_status_patches_pass_through() -> None:
+@pytest.mark.parametrize(
+    "urn, payload",
+    [
+        pytest.param(
+            _URN,
+            json.dumps(
+                [{"op": "add", "path": "/lifecycleStage", "value": _STAGE}]
+            ).encode(),
+            id="sets_another_field",
+        ),
+        pytest.param(_URN, b"not json", id="malformed_payload"),
+        pytest.param(_URN, b"\xff", id="not_utf8"),
+        pytest.param(
+            "not-a-urn",
+            b'[{"op": "add", "path": "/removed", "value": false}]',
+            id="malformed_urn",
+        ),
+    ],
+)
+def test_other_status_patches_are_left_for_the_sink(urn: str, payload: bytes) -> None:
     patch = models.MetadataChangeProposalClass(
         entityType="dataset",
-        entityUrn=_URN,
+        entityUrn=urn,
         changeType=models.ChangeTypeClass.PATCH,
         aspectName="status",
         aspect=models.GenericAspectClass(
-            value=json.dumps(
-                [{"op": "add", "path": "/lifecycleStage", "value": _STAGE}]
-            ).encode(),
-            contentType="application/json-patch+json",
+            value=payload, contentType="application/json-patch+json"
         ),
     )
     transformer = MarkDatasetStatus.create({"removed": True}, _CTX)
@@ -152,3 +173,14 @@ def test_other_status_patches_pass_through() -> None:
     [envelope] = transformer.transform([RecordEnvelope(patch, {})])
 
     assert envelope.record is patch
+
+
+def test_soft_delete_patch_is_exempt_from_urn_validation() -> None:
+    """Like the whole aspect, so an unreadable urn can still be soft-deleted."""
+    unreadable_urn = "urn:li:dataset:(urn:li:dataPlatform:hive,db.t)"
+    [patch] = StatusPatchBuilder(unreadable_urn).set_removed(True).build()
+    validate_emitted_mcp(patch)
+
+    [restore] = StatusPatchBuilder(unreadable_urn).set_removed(False).build()
+    with pytest.raises(InvalidUrnError):
+        validate_emitted_mcp(restore)
