@@ -2946,9 +2946,9 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
   }
 
   /**
-   * A document body keeps short words, so a two-letter term finds it, and a phrase tells apart
-   * names that differ only in a short part, a synonym or one side of an underscore. A title keeps
-   * dropping short words.
+   * Text keeps two-character words, so {@code Q4} finds a document, and a phrase tells apart names
+   * that differ only in a short part, a synonym or one side of an underscore. Stop words such as
+   * {@code IT} and single characters are dropped.
    */
   @Test
   public void testDocumentBodiesKeepShortWords() throws Exception {
@@ -2973,8 +2973,19 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
       syncAfterWrite(getBulkProcessor());
 
       assertEquals(searchDocuments("Q4"), List.of(sales));
-      assertEquals(searchDocuments("IT"), List.of(sales));
+      assertEquals(searchDocuments("IT"), List.of());
       assertEquals(searchDocuments("q"), List.of());
+
+      assertEquals(
+          searchDocuments(STRUCTURED_QUERY_PREFIX + "\"db.sales.orders_daily\""), List.of(sales));
+      assertEquals(
+          searchDocuments(STRUCTURED_QUERY_PREFIX + "plan \"db.sales.orders_daily\""),
+          List.of(sales));
+      assertEquals(
+          searchDocuments(STRUCTURED_QUERY_PREFIX + "\"database.sales.orders_daily\""),
+          List.of(synonym));
+      assertEquals(
+          searchDocuments(STRUCTURED_QUERY_PREFIX + "\"db.sales.orders_hourly\""), List.of(hourly));
 
       for (String field : List.of("text.text", "text.stemmed")) {
         assertEquals(phraseMatches(field, "db.sales.orders_daily"), Set.of(sales), field);
@@ -2983,7 +2994,7 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
         assertEquals(phraseMatches(field, "db.sales.orders_hourly"), Set.of(hourly), field);
         assertEquals(phraseMatches(field, "db.salesData.raw_x"), Set.of(hourly), field);
       }
-      assertEquals(phraseMatches("name.text", "Z9"), Set.of());
+      assertEquals(phraseMatches("name.text", "Z9"), Set.of(otherPrefix));
     } finally {
       indexer.processBatch(
           opContext,
@@ -2994,9 +3005,8 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
   }
 
   /**
-   * Names drop short words and stop words while documentation keeps them. A {@code /q} query that
-   * requires one still finds a table by name, also when another word is only in its documentation.
-   * One that excludes a word still excludes a body, and does not match what only lacks that word.
+   * Every field drops the same words, so a {@code /q} query that requires or excludes a short word
+   * reads names and bodies alike, also when each word matches in a different field.
    */
   @Test
   public void testStructuredShortWordsMatchNamesAndExcludeBodies() throws Exception {
@@ -3029,21 +3039,25 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
       syncAfterWrite(getBulkProcessor());
 
       assertEquals(searchStructured("(zzsales OR zzrevenue)+q4"), Set.of(revenue));
-      assertEquals(searchStructured("(zzsales OR zzrevenue)+q4 -zzdraft"), Set.of(revenue));
+      assertEquals(searchStructured("(zzsales OR zzrevenue)+q4 AND NOT zzdraft"), Set.of(revenue));
       assertEquals(searchStructured("(zzcustomer OR zzaccount)+id"), Set.of(customer));
       assertEquals(searchStructured("zzcost AND of AND zzincome"), Set.of(cost));
-      assertEquals(searchStructured("zzmargin q4"), Set.of(split));
-      assertEquals(searchStructured("zzmargin q4 AND NOT zzdraft"), Set.of(split));
-      assertEquals(searchStructured("zzmargin AND NOT q4"), Set.of(split));
-      assertEquals(searchStructured("q4 AND NOT zzdraft"), Set.of(withShortWord));
+      assertEquals(searchStructured("zzmargin AND q4"), Set.of(split));
+      assertEquals(searchStructured("zzmargins AND q4"), Set.of(split));
+      assertEquals(searchStructured("zzmarg* AND q4"), Set.of(split));
+      assertEquals(searchStructured("zzmargin AND \"zzsplit_q4\""), Set.of(split));
+      assertEquals(searchStructured("zzsplit AND q9"), Set.of());
+      assertEquals(searchStructured("\"zzrevenue_q4\""), Set.of(revenue));
+      assertEquals(searchStructured("zzmargin AND q4 AND NOT zzdraft"), Set.of(split));
+      assertEquals(searchStructured("zzmargin AND NOT q4"), Set.of());
+      assertEquals(searchStructured("q4 AND NOT zzdraft"), Set.of(withShortWord, revenue, split));
 
       assertEquals(searchStructured("zzforecast"), Set.of(withShortWord, withoutShortWord));
       for (String query :
           List.of(
               "zzforecast AND NOT q4",
               "zzforecast AND NOT\"q4\"",
-              "(zzforecast)-q4",
-              "(zzforecast OR zzsales) -q4")) {
+              "(zzforecast OR zzsales) AND NOT q4")) {
         assertEquals(searchStructured(query), Set.of(withoutShortWord), query);
       }
     } finally {

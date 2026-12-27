@@ -26,6 +26,7 @@ import org.apache.commons.lang3.StringUtils;
 public class MultiEntitySettingsBuilder implements SettingsBuilder {
   static final String PRIMARY_SEARCH_GROUP = "primary";
   private static final String ANALYSIS_SETTING = "analysis";
+  private static final int MAX_MIN_TOKEN_LENGTH = 2;
 
   public final Map<String, Object> settings;
   private final Map<String, Object> analyzerConfiguration;
@@ -151,6 +152,14 @@ public class MultiEntitySettingsBuilder implements SettingsBuilder {
   }
 
   /**
+   * The shortest word the V3 analyzers keep, so {@code q4} and {@code db} are searchable. A lower
+   * {@code ELASTICSEARCH_MIN_SEARCH_FILTER_LENGTH} still applies; a higher one is for V2.
+   */
+  public static int minTokenLength(@Nonnull final IndexConfiguration indexConfiguration) {
+    return Math.min(indexConfiguration.getMinSearchFilterLength(), MAX_MIN_TOKEN_LENGTH);
+  }
+
+  /**
    * Builds base settings from explicit V3 analyzer configuration. The V3 analyzers reuse V2 filters
    * (synonyms, stop words, stem overrides), and legacy browse paths use V2's path analyzers; the V2
    * analysis is merged in getSettings where IndexConfiguration is available.
@@ -190,6 +199,14 @@ public class MultiEntitySettingsBuilder implements SettingsBuilder {
     Map<String, Object> legacyAnalysis =
         new V2LegacySettingsBuilder(indexConfiguration, indexConvention, false)
             .buildAnalysisSettings(indexConfiguration, false);
+    legacyAnalysis =
+        mergeAnalysisSections(
+            legacyAnalysis,
+            Map.of(
+                V2LegacySettingsBuilder.FILTER,
+                Map.of(
+                    V2LegacySettingsBuilder.MIN_LENGTH,
+                    Map.of("type", "length", "min", minTokenLength(indexConfiguration)))));
     if (analyzerConfiguration == null || analyzerConfiguration.isEmpty()) {
       return withRichTextAnalyzers(new HashMap<>(legacyAnalysis));
     }

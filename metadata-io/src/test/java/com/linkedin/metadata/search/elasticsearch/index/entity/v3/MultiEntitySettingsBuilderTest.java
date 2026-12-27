@@ -12,11 +12,11 @@ import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim.SearchEngineType;
 import java.io.IOException;
-import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 /** Tests for MultiEntitySettingsBuilder with EntityIndexConfiguration. */
@@ -564,8 +564,10 @@ public class MultiEntitySettingsBuilderTest {
         List.of(
             V3SearchFields.TEXT_ANALYZER,
             V3SearchFields.TEXT_SEARCH_ANALYZER,
+            V3SearchFields.TEXT_PHRASE_ANALYZER,
             V3SearchFields.STEMMED_ANALYZER,
-            V3SearchFields.STEMMED_SEARCH_ANALYZER)) {
+            V3SearchFields.STEMMED_SEARCH_ANALYZER,
+            V3SearchFields.STEMMED_PHRASE_ANALYZER)) {
       Map<String, Object> analyzer = (Map<String, Object>) analyzers.get(name);
       assertNotNull(analyzer, name);
       assertTrue(tokenizers.containsKey((String) analyzer.get("tokenizer")), name);
@@ -574,7 +576,32 @@ public class MultiEntitySettingsBuilderTest {
             builtInFilters.contains(filter) || filters.containsKey((String) filter),
             name + " uses undefined filter " + filter);
       }
+      assertTrue(((List<Object>) analyzer.get("filter")).contains("min_length"), name);
     }
+  }
+
+  @DataProvider
+  public Object[][] minTokenLengths() {
+    return new Object[][] {{1, 1}, {2, 2}, {3, 2}, {5, 2}};
+  }
+
+  @Test(dataProvider = "minTokenLengths")
+  @SuppressWarnings("unchecked")
+  public void testV3KeepsTwoCharacterWords(int configured, int expected) throws IOException {
+    when(v3Config.getAnalyzerConfig()).thenReturn("search_entity_analyzer_config.yaml");
+    IndexConvention indexConvention = mock(IndexConvention.class);
+    when(indexConvention.isV3EntityIndexType("datasetindex_v3")).thenReturn(true);
+
+    Map<String, Object> analysis =
+        (Map<String, Object>)
+            new MultiEntitySettingsBuilder(entityIndexConfiguration, indexConvention)
+                .getSettings(
+                    IndexConfiguration.builder().minSearchFilterLength(configured).build(),
+                    "datasetindex_v3")
+                .get("analysis");
+
+    Map<String, Object> filters = (Map<String, Object>) analysis.get("filter");
+    assertEquals(filters.get("min_length"), Map.of("type", "length", "min", expected));
   }
 
   @Test
@@ -701,56 +728,5 @@ public class MultiEntitySettingsBuilderTest {
     model.setVectorDimension(1024);
     config.setModels(Map.of("cohere_embed_v3", model));
     return config;
-  }
-
-  /** Rich-text analyzers drop stop words and use a 2-character minimum instead of min_length. */
-  @Test
-  @SuppressWarnings("unchecked")
-  public void testRichTextAnalyzersDropStopWordsAndSingleCharTokens() throws IOException {
-    when(v3Config.getAnalyzerConfig()).thenReturn("search_entity_analyzer_config.yaml");
-    IndexConvention indexConvention = mock(IndexConvention.class);
-    when(indexConvention.isV3EntityIndexType("test_index")).thenReturn(true);
-    Map<String, Object> analysis =
-        (Map<String, Object>)
-            new MultiEntitySettingsBuilder(entityIndexConfiguration, indexConvention)
-                .getSettings(
-                    IndexConfiguration.builder().minSearchFilterLength(3).build(), "test_index")
-                .get("analysis");
-    Map<String, Object> analyzers = (Map<String, Object>) analysis.get("analyzer");
-    Map<String, Object> definedFilters = (Map<String, Object>) analysis.get("filter");
-    assertEquals(definedFilters.get("v3_rich_text_min_length"), Map.of("type", "length", "min", 2));
-    Map.of(
-            "v3_text", "v3_rich_text",
-            "v3_text_search", "v3_rich_text_search",
-            "v3_stemmed", "v3_rich_text_stemmed",
-            "v3_stemmed_search", "v3_rich_text_stemmed_search")
-        .forEach(
-            (base, richText) -> {
-              List<Object> expected = new ArrayList<>(filters(analyzers, base));
-              assertTrue(expected.remove("datahub_stop_words"), base);
-              assertTrue(expected.remove("stop"), base);
-              assertTrue(expected.remove("min_length"), base);
-              expected.add("v3_rich_text_min_length");
-              assertEquals(filters(analyzers, richText), expected, richText);
-            });
-    for (String phrase : List.of("v3_rich_text_phrase", "v3_rich_text_stemmed_phrase")) {
-      List<Object> filters = filters(analyzers, phrase);
-      assertTrue(filters.contains("v3_rich_text_min_length"), phrase);
-      for (String absent :
-          List.of(
-              "min_length",
-              "datahub_stop_words",
-              "stop",
-              "default_syn_graph",
-              "v3_underscore_parts",
-              "v3_camel_parts")) {
-        assertFalse(filters.contains(absent), phrase + " " + absent);
-      }
-    }
-  }
-
-  @SuppressWarnings("unchecked")
-  private static List<Object> filters(Map<String, Object> analyzers, String name) {
-    return (List<Object>) ((Map<String, Object>) analyzers.get(name)).get("filter");
   }
 }

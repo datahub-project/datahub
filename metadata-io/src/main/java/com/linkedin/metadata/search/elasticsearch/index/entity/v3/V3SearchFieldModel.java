@@ -30,7 +30,6 @@ public final class V3SearchFieldModel {
   private final Map<String, String> storedParsedNameLabels;
   private final Map<String, List<String>> fullTextFields;
   private final Map<String, Set<String>> analyzerSubfields;
-  private final Set<String> richTextLabels;
   private final Map<String, List<SearchableFieldSpec>> rootSourceFieldSpecs;
   private final Set<SearchableFieldSpec> entityNameFallbacks;
   private final SearchFieldResolver resolver;
@@ -55,7 +54,6 @@ public final class V3SearchFieldModel {
         });
     storedParsedNameLabels = Collections.unmodifiableMap(labels);
     analyzerSubfields = immutableSets(V3SearchFields.analyzerSubfields(entitySpecs));
-    richTextLabels = Set.copyOf(V3SearchFields.richTextLabels(entitySpecs));
     rootSourceFieldSpecs = immutable(V3SearchFields.rootSourceFieldSpecs(entitySpecs));
     entityNameFallbacks = Set.copyOf(V3SearchFields.entityNameFallbacks(entitySpecs));
     resolver = new SearchFieldResolver(entitySpecs);
@@ -107,12 +105,6 @@ public final class V3SearchFieldModel {
   @Nonnull
   public Map<String, Set<String>> analyzerSubfields() {
     return analyzerSubfields;
-  }
-
-  /** {@link V3SearchFields#richTextLabels}. */
-  @Nonnull
-  public Set<String> richTextLabels() {
-    return richTextLabels;
   }
 
   @Nonnull

@@ -5,8 +5,6 @@ import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3Searc
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields.ENTITY_NAME;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields.OTHER;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields.QUALIFIED_NAME;
-import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields.RICH_TEXT_SEARCH_ANALYZER;
-import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields.RICH_TEXT_STEMMED_SEARCH_ANALYZER;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields.STEMMED;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields.STEMMED_SEARCH_ANALYZER;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchFields.STEMMED_SUFFIX;
@@ -113,6 +111,11 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
   private static final Pattern LETTER_DIGIT_BOUNDARY = Pattern.compile("(?<=[a-zA-Z])(?=\\d)");
   private static final Pattern DIGIT_LETTER_BOUNDARY = Pattern.compile("(?<=\\d)(?=[a-zA-Z])");
   private static final Pattern FUZZY_SPLIT_PATTERN = Pattern.compile("[\\s_\\-]+");
+  private static final Pattern SHORT_WORD_PATTERN =
+      Pattern.compile("(?<![\\p{L}\\p{N}\\p{M}])[\\p{IsLatin}\\d]{1,2}(?![\\p{L}\\p{N}\\p{M}])");
+  private static final Pattern ANALYZED_WORD_PATTERN = Pattern.compile("[\\p{L}\\p{N}\\p{M}_]+");
+  private static final Pattern EDGE_PUNCTUATION_PATTERN =
+      Pattern.compile("^[^\\p{L}\\p{N}]+|[^\\p{L}\\p{N}\\p{M}]+$");
 
   /** A query in quotes, the rule the quoted query configuration of search_config.yaml uses. */
   private static final Pattern FULLY_QUOTED_PATTERN = Pattern.compile("^[\"'].+[\"']$");
@@ -551,6 +554,10 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
    *   <li>Terms 7+ chars: ~2 (2 edits). Longer terms tolerate more edits safely.
    * </ul>
    *
+   * <p>A Latin word or number under 3 characters is left out when the query has a longer term.
+   * {@code minimum_should_match} would otherwise count it, so {@code orderz_aa} would need {@code
+   * aa} to match, and the repeated {@code db} of {@code db.a db.b db.c} could match alone.
+   *
    * @param query The sanitized search query
    * @return Query with fuzzy operators added to terms
    */
@@ -572,7 +579,7 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
       int mediumFuzzyEdits) {
     // Split on whitespace, underscores, and hyphens to add ~N fuzzy operator to each sub-term,
     // otherwise terms like "page_view" get ~2 on the whole string which performs poorly.
-    String[] terms = FUZZY_SPLIT_PATTERN.split(query);
+    String[] terms = withoutShortWords(FUZZY_SPLIT_PATTERN.split(query));
     StringBuilder fuzzyQuery = new StringBuilder();
 
     for (int i = 0; i < terms.length; i++) {
@@ -596,6 +603,54 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
     }
 
     return fuzzyQuery.toString();
+  }
+
+  /**
+   * Keeps the first occurrence of each word. A clause that needs a share of the words would count
+   * every {@code db} of {@code db.a db.b db.c}, so a text with only {@code db} would match.
+   */
+  @Nonnull
+  public static String withoutRepeatedWords(@Nonnull final String query) {
+    Set<String> seen = new HashSet<>();
+    return Arrays.stream(WHITESPACE_PATTERN.split(query))
+        .filter(
+            term ->
+                ANALYZED_WORD_PATTERN
+                    .matcher(term)
+                    .results()
+                    .map(word -> word.group().toLowerCase(Locale.ROOT))
+                    .anyMatch(word -> !seen.contains(word)))
+        .map(
+            term ->
+                ANALYZED_WORD_PATTERN
+                    .matcher(term)
+                    .replaceAll(
+                        word ->
+                            seen.add(word.group().toLowerCase(Locale.ROOT)) ? word.group() : ""))
+        .collect(Collectors.joining(" "));
+  }
+
+  /** The words {@link #makeFuzzyQuery} keeps, without fuzzy operators or splitting identifiers. */
+  @Nonnull
+  public static String withoutShortWords(@Nonnull final String query) {
+    return String.join(" ", withoutShortWords(WHITESPACE_PATTERN.split(query)));
+  }
+
+  @Nonnull
+  private static String[] withoutShortWords(@Nonnull String[] terms) {
+    String[] longer =
+        Arrays.stream(terms)
+            .map(
+                term ->
+                    SHORT_WORD_PATTERN.matcher(term).find()
+                        ? EDGE_PUNCTUATION_PATTERN
+                            .matcher(SHORT_WORD_PATTERN.matcher(term).replaceAll(""))
+                            .replaceAll("")
+                        : term)
+            .filter(term -> !term.isEmpty())
+            .toArray(String[]::new);
+    boolean quoted = Arrays.stream(terms).anyMatch(term -> term.contains("\""));
+    return quoted || longer.length == 0 ? terms : longer;
   }
 
   /**
@@ -1634,9 +1689,6 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
   // A stemmed match is a looser one, so it counts for less than the same word unstemmed
   private static final float STEMMED_FACTOR = 0.5f;
 
-  private static final Set<String> RICH_TEXT_SEARCH_ANALYZERS =
-      Set.of(RICH_TEXT_SEARCH_ANALYZER, RICH_TEXT_STEMMED_SEARCH_ANALYZER);
-
   // The Stage 1 field a shared field stands for, where its name differs
   private static final Map<String, String> STAGE_1_NAMES = Map.of(ENTITY_NAME, "name");
 
@@ -1895,19 +1947,16 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
                         .isQueryByDefault(false)
                         .build())
             .collect(Collectors.toCollection(HashSet::new));
-    final Set<String> richTextLabels = cachedRichTextLabels(opContext.getEntityRegistry());
     for (String name : fullTextFields.keySet()) {
       final Set<String> subfields = analyzerSubfields.getOrDefault(name, Set.of());
-      final boolean richText = richTextLabels.contains(name);
       final float boost = weight(entitySpecs, name) * partialConfiguration.getFactor();
       final String indexed = name;
       if (subfields.contains(TEXT)) {
-        fields.add(sharedField(indexed, name, TEXT, textSearchAnalyzer(richText), boost));
+        fields.add(sharedField(indexed, name, TEXT, TEXT_SEARCH_ANALYZER, boost));
       }
       if (subfields.contains(STEMMED)) {
         fields.add(
-            sharedField(
-                indexed, name, STEMMED, stemmedSearchAnalyzer(richText), boost * STEMMED_FACTOR));
+            sharedField(indexed, name, STEMMED, STEMMED_SEARCH_ANALYZER, boost * STEMMED_FACTOR));
       }
     }
     final float factor = partialConfiguration.getFactor();
@@ -1936,21 +1985,6 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
   @Nonnull
   private Map<String, Set<String>> cachedAnalyzerSubfields(@Nonnull EntityRegistry entityRegistry) {
     return V3SearchFieldModel.forSearchableEntities(entityRegistry).analyzerSubfields();
-  }
-
-  @Nonnull
-  private Set<String> cachedRichTextLabels(@Nonnull EntityRegistry entityRegistry) {
-    return V3SearchFieldModel.forSearchableEntities(entityRegistry).richTextLabels();
-  }
-
-  @Nonnull
-  private static String textSearchAnalyzer(final boolean richText) {
-    return richText ? RICH_TEXT_SEARCH_ANALYZER : TEXT_SEARCH_ANALYZER;
-  }
-
-  @Nonnull
-  private static String stemmedSearchAnalyzer(final boolean richText) {
-    return richText ? RICH_TEXT_STEMMED_SEARCH_ANALYZER : STEMMED_SEARCH_ANALYZER;
   }
 
   @Nonnull
@@ -2081,9 +2115,6 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
    * One simple query per analyzer and identity label. This prevents a hit matching the same input
    * in name, qualifiedName, and id from accumulating each field's score. A structured property may
    * be unmapped on some indices, so it stays on its own lenient clause.
-   *
-   * <p>A rich-text clause does not name its analyzer. An index built before those analyzers existed
-   * would reject the search; without a name, each index applies its own mapping's search analyzer.
    */
   private static void addSimpleQuery(
       @Nonnull DisMaxQueryBuilder disMax,
@@ -2105,9 +2136,7 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
     }
     for (Map.Entry<SimpleQueryGroup, List<SearchFieldConfig>> group : groups.entrySet()) {
       SimpleQueryStringBuilder builder = QueryBuilders.simpleQueryStringQuery(query);
-      if (!RICH_TEXT_SEARCH_ANALYZERS.contains(analyzer)) {
-        builder.analyzer(analyzer);
-      }
+      builder.analyzer(analyzer);
       builder.defaultOperator(Operator.OR);
       if (fuzzy) {
         builder.fuzzyPrefixLength(0);
@@ -2158,15 +2187,13 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
     Set<String> subfields =
         cachedAnalyzerSubfields(opContext.getEntityRegistry()).getOrDefault(label, Set.of());
     float textBoost = weight(searchable, label) * partialConfiguration.getFactor();
-    boolean richText = cachedRichTextLabels(opContext.getEntityRegistry()).contains(label);
     List<SearchFieldConfig> fields = new ArrayList<>();
     if (subfields.contains(TEXT)) {
-      fields.add(sharedField(label, label, TEXT, textSearchAnalyzer(richText), textBoost));
+      fields.add(sharedField(label, label, TEXT, TEXT_SEARCH_ANALYZER, textBoost));
     }
     if (subfields.contains(STEMMED)) {
       fields.add(
-          sharedField(
-              label, label, STEMMED, stemmedSearchAnalyzer(richText), textBoost * STEMMED_FACTOR));
+          sharedField(label, label, STEMMED, STEMMED_SEARCH_ANALYZER, textBoost * STEMMED_FACTOR));
     }
     fields.sort(Comparator.comparing(SearchFieldConfig::fieldName));
     return SearchTemplateFields.analyzedFields(fields);
