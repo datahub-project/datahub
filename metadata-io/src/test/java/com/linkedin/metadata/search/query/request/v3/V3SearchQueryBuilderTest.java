@@ -1685,6 +1685,10 @@ public class V3SearchQueryBuilderTest {
     assertEquals(
         V3SearchQueryBuilder.withoutShortWords("db.orders db.customer_map q4"),
         "orders customer_map");
+    // The analyzers keep an identifier whole at an underscore, but split it at a hyphen.
+    assertEquals(
+        V3SearchQueryBuilder.withoutShortWords("customer_id db_id loan-id revenue"),
+        "customer_id db_id loan revenue");
   }
 
   @Test

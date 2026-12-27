@@ -112,7 +112,7 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
   private static final Pattern DIGIT_LETTER_BOUNDARY = Pattern.compile("(?<=\\d)(?=[a-zA-Z])");
   private static final Pattern FUZZY_SPLIT_PATTERN = Pattern.compile("[\\s_\\-]+");
   private static final Pattern SHORT_WORD_PATTERN =
-      Pattern.compile("(?<![\\p{L}\\p{N}\\p{M}])[\\p{IsLatin}\\d]{1,2}(?![\\p{L}\\p{N}\\p{M}])");
+      Pattern.compile("(?<![\\p{L}\\p{N}\\p{M}_])[\\p{IsLatin}\\d]{1,2}(?![\\p{L}\\p{N}\\p{M}_])");
   private static final Pattern ANALYZED_WORD_PATTERN = Pattern.compile("[\\p{L}\\p{N}\\p{M}_]+");
   private static final Pattern EDGE_PUNCTUATION_PATTERN =
       Pattern.compile("^[^\\p{L}\\p{N}]+|[^\\p{L}\\p{N}\\p{M}]+$");
