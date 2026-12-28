@@ -668,17 +668,18 @@ public class HardDeleteService {
    * unbounded, {@code urn} goes in whatever state it is in, and its columns with it.
    *
    * @param versions what the delete of {@code urn} is bounded by, as captured for it
+   * @return how many columns were deleted
    */
-  public void deleteColumnsOf(
+  public int deleteColumnsOf(
       @Nonnull final OperationContext opContext,
       @Nonnull final Urn urn,
       @Nonnull final Optional<DeleteCeiling> versions) {
     if (!deleteEntityService.isDeleteColumnsEnabled()) {
-      return;
+      return 0;
     }
     final Set<Urn> columns = DatasetColumns.existing(entityService, opContext, urn);
     if (columns.isEmpty()) {
-      return;
+      return 0;
     }
     final Map<Urn, Optional<DeleteCeiling>> columnVersions = new LinkedHashMap<>();
     columns.forEach(
@@ -690,9 +691,10 @@ public class HardDeleteService {
                     : Optional.empty()));
     validateDelete(opContext, urn);
     if (reliableHardDelete.isEnabled() && !isStillTheEntity(opContext, urn, versions)) {
-      return;
+      return 0;
     }
     columnVersions.forEach((column, bound) -> deleteHere(opContext, column, bound));
+    return columnVersions.size();
   }
 
   /** False when {@code urn} is gone, or was created again, since {@code versions} was captured. */
