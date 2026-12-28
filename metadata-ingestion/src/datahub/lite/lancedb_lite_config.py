@@ -20,6 +20,12 @@ class LanceDBLiteConfig(ConfigModel):
         default=None,
         description="Model used for semantic search. Without it, free-text search is keyword only.",
     )
+    cache_size_mb: int = Field(
+        default=256,
+        gt=0,
+        description="Memory for the parts of the indexes and file metadata that searches have read. "
+        "A smaller cache only means reading them again.",
+    )
     search_limit: int = Field(
         default=50, gt=0, description="Maximum number of free-text search results."
     )

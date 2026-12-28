@@ -1,4 +1,5 @@
 import logging
+import threading
 from typing import Dict, List, Optional, Union
 
 from fastapi import Depends, FastAPI, HTTPException, Query
@@ -10,9 +11,12 @@ from datahub.lite.lite_local import (
     Searchable,
     SearchFlavor,
 )
+from datahub.lite.lite_registry import lite_registry
 
 app = FastAPI()
+app.state.lite = None
 logger = logging.getLogger(__name__)
+_open_lock = threading.Lock()
 
 
 @app.get("/")
@@ -27,10 +31,16 @@ def ping() -> dict:
 
 
 def lite() -> DataHubLiteLocal:
-    from datahub.cli.lite_cli import _get_datahub_lite
+    from datahub.cli.lite_cli import _get_datahub_lite, get_lite_config
 
-    lite = _get_datahub_lite()
-    return lite
+    with _open_lock:
+        if app.state.lite is not None:
+            return app.state.lite
+        lite_class = lite_registry.get_optional(get_lite_config().type)
+        if lite_class is None or not lite_class.thread_safe:
+            return _get_datahub_lite()
+        app.state.lite = _get_datahub_lite(read_only=True)
+        return app.state.lite
 
 
 @app.get("/entities")

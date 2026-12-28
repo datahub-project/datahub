@@ -22,6 +22,7 @@ import pathlib
 import random
 import re
 import sqlite3
+import threading
 import time
 from contextlib import contextmanager
 from datetime import timedelta
@@ -135,7 +136,6 @@ _BROWSE_ASPECTS = [
     )
 ]
 
-_HIT_COLUMNS = ["urn", "aspect_name", "name", "text"]
 _CHUNK_CHARS = 1600
 _URN_BATCH = 500
 # Smaller, because embedding is slow and an interrupted batch is lost.
@@ -144,6 +144,14 @@ _WRITE_ATTEMPTS = 10
 _COMPACT_ABOVE_FRAGMENTS = 20
 # Scanning every vector is exact, and fast enough, below this many rows.
 _VECTOR_INDEX_ABOVE_ROWS = 10_000
+# A search reads whole partitions, so small ones keep it from reading most of the
+# index. With 5 bits per dimension the index ranks well enough on its own; fewer
+# bits would need the full vectors to rank again, at one request for each.
+_ROWS_PER_VECTOR_PARTITION = 1000
+_VECTOR_PARTITIONS_READ = 20
+_VECTOR_INDEX_BITS = 5
+# Rows held in memory at a time when a query has to read every aspect.
+_SCAN_ROWS = 1000
 # Long enough that a reader which opened an older version can finish with it.
 _KEEP_VERSIONS_FOR = timedelta(days=1)
 
@@ -212,6 +220,7 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
     BIGINT_TYPE: ClassVar[str] = "INTEGER"
     # A commit is several object store round trips, and each one adds a file.
     write_batch_size: ClassVar[int] = 1000
+    thread_safe: ClassVar[bool] = True
 
     def __init__(self, config: LanceDBLiteConfig) -> None:
         self.config = config
@@ -228,9 +237,20 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
         self._embedder: Optional[EmbeddingProvider] = (
             create_embedding_provider(config.embedding) if config.embedding else None
         )
-        self._session = lance.Session()
+        # The stage holds the rows of one operation at a time.
+        self._lock = threading.RLock()
+        # Lance keeps up to 7 GB by default.
+        cache_bytes = config.cache_size_mb * 1024 * 1024
+        self._session = lance.Session(
+            index_cache_size_bytes=cache_bytes * 3 // 4,
+            metadata_cache_size_bytes=cache_bytes // 4,
+        )
         self._connect(pathlib.Path(config.file))
         self._init_db()
+        # _place looks edges up by destination, once or more for every entity.
+        self.sqlite_client.execute(
+            "CREATE INDEX IF NOT EXISTS edge_dst_idx ON metadata_edge_v2 (dst_id)"
+        )
 
     @classmethod
     def create(cls, config_dict: dict) -> "LanceDBLite":
@@ -344,15 +364,50 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
             for batch in self._aspects.to_batches(
                 columns=_ASPECT_COLUMNS, filter=where
             ):
-                self.sqlite_client.executemany(
-                    "INSERT OR IGNORE INTO metadata_aspect_v2 VALUES (?, ?, ?, ?, ?, ?)",
-                    zip(*(column.to_pylist() for column in batch.columns), strict=True),
-                )
+                self._insert_into_stage(batch)
+
+    def _insert_into_stage(self, batch: pa.RecordBatch) -> None:
+        self.sqlite_client.executemany(
+            "INSERT OR IGNORE INTO metadata_aspect_v2 VALUES (?, ?, ?, ?, ?, ?)",
+            zip(*(column.to_pylist() for column in batch.columns), strict=True),
+        )
+
+    def _scan_live(self, read: Callable[[], Iterable[_T]]) -> Iterator[_T]:
+        """Apply `read` to all live aspects, with only some in the stage at a time.
+
+        `read` must treat every row on its own.
+        """
+        with self._lock:
+            in_transaction = self._transaction_active
+            if in_transaction:
+                self._stage("version = 0")
+                results = list(read())
+        if in_transaction:
+            yield from results
+            return
+        for batch in self._latest_aspects().to_batches(
+            columns=_ASPECT_COLUMNS,
+            filter="version = 0",
+            batch_size=_SCAN_ROWS,
+            batch_readahead=2,
+        ):
+            with self._lock:
+                if self._transaction_active:
+                    raise LiteTransactionError(
+                        "Cannot continue a read that started before this transaction"
+                    )
+                self._clear_stage()
+                self._insert_into_stage(batch)
+                results = list(read())
+            yield from results
 
     def _reset_stage(self) -> None:
+        self._clear_stage()
+        self._aspects = self._latest_aspects()
+
+    def _clear_stage(self) -> None:
         self.sqlite_client.execute("DELETE FROM metadata_aspect_v2")
         self._staged_urns.clear()
-        self._aspects = self._latest_aspects()
 
     def _latest_aspects(self) -> lance.LanceDataset:
         aspects = self._open_table("aspects")
@@ -369,6 +424,11 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
         self._staged_urns.update(missing)
 
     # --- Transactions
+
+    @contextmanager
+    def transaction(self) -> Iterator[None]:
+        with self._lock, super().transaction():
+            yield
 
     def _begin(self) -> None:
         self._reset_stage()
@@ -433,13 +493,14 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
         if_version_match: Optional[int] = None,
     ) -> Dict[str, int]:
         write = super().write
-        if self._transaction_active:
-            # Only the caller can redo the rest of the transaction.
-            return write(record, if_version_match=if_version_match)
-        # Running the write again also rechecks if_version_match.
-        return self._retry_conflicts(
-            lambda: write(record, if_version_match=if_version_match)
-        )
+        with self._lock:
+            if self._transaction_active:
+                # Only the caller can redo the rest of the transaction.
+                return write(record, if_version_match=if_version_match)
+            # Running the write again also rechecks if_version_match.
+            return self._retry_conflicts(
+                lambda: write(record, if_version_match=if_version_match)
+            )
 
     @staticmethod
     def _retry_conflicts(write: Callable[[], _T]) -> _T:
@@ -456,7 +517,8 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
             Union[MetadataChangeEventClass, MetadataChangeProposalWrapper]
         ],
     ) -> None:
-        self._retry_conflicts(lambda: self._write_batch_once(records))
+        with self._lock:
+            self._retry_conflicts(lambda: self._write_batch_once(records))
 
     def _write_batch_once(
         self,
@@ -506,36 +568,46 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
         as_of: Optional[int] = None,
         details: Optional[bool] = False,
     ) -> Optional[Dict[str, Union[str, dict, _Aspect]]]:
-        self._stage(f"urn = {_quote(id)}" + ("" if as_of else " AND version = 0"))
-        return super().get(id, aspects, typed, as_of, details)
+        with self._lock:
+            self._stage(f"urn = {_quote(id)}" + ("" if as_of else " AND version = 0"))
+            return super().get(id, aspects, typed, as_of, details)
 
     def get_aspect(
         self, urn: str, aspect_name: str, version: Optional[int] = None
     ) -> Optional[AspectVersion]:
-        self._stage(f"urn = {_quote(urn)} AND aspect_name = {_quote(aspect_name)}")
-        return super().get_aspect(urn, aspect_name, version)
+        with self._lock:
+            self._stage(f"urn = {_quote(urn)} AND aspect_name = {_quote(aspect_name)}")
+            return super().get_aspect(urn, aspect_name, version)
 
     def list_versions(self, urn: str, aspect_name: str) -> List[AspectVersion]:
-        self._stage(f"urn = {_quote(urn)} AND aspect_name = {_quote(aspect_name)}")
-        return super().list_versions(urn, aspect_name)
+        with self._lock:
+            self._stage(f"urn = {_quote(urn)} AND aspect_name = {_quote(aspect_name)}")
+            return super().list_versions(urn, aspect_name)
 
     def list_ids(self) -> Iterable[str]:
-        if self._transaction_active:
-            self._stage("version = 0")
-            yield from super().list_ids()
-        else:
-            self._aspects = self._latest_aspects()
-            yield from self._live_urns()
+        with self._lock:
+            if self._transaction_active:
+                self._stage("version = 0")
+                urns = list(super().list_ids())
+            else:
+                self._aspects = self._latest_aspects()
+                urns = self._live_urns()
+        yield from urns
 
     def get_all_entities(
         self, typed: bool = False
     ) -> Iterable[Dict[str, Union[dict, _Aspect]]]:
-        self._stage("version = 0")
-        yield from super().get_all_entities(typed)
+        # Needs all aspects of an entity together, so this holds the whole store.
+        with self._lock:
+            self._stage("version = 0")
+            entities = super().get_all_entities(typed)
+            first = next(iter(entities), None)
+        if first is not None:
+            yield first
+            yield from entities
 
     def get_all_aspects(self) -> Iterable[MetadataChangeProposalWrapper]:
-        self._stage("version = 0")
-        yield from super().get_all_aspects()
+        yield from self._scan_live(super().get_all_aspects)
 
     def _live_urns(self, since: int = 0) -> List[str]:
         """Urns with an aspect written after the given version of the table."""
@@ -561,9 +633,10 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
     # --- Browse index
 
     def ls(self, path: str) -> List[Browseable]:
-        if not self._transaction_active:
-            self._sync_edges()
-        return super().ls(path)
+        with self._lock:
+            if not self._transaction_active:
+                self._sync_edges()
+            return super().ls(path)
 
     @contextmanager
     def _local_transaction(self) -> Iterator[None]:
@@ -667,29 +740,50 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
         aspects: Optional[List[str]] = None,
         snippet: bool = True,
     ) -> Iterable[Searchable]:
-        if flavor != SearchFlavor.FREE_TEXT or self._transaction_active:
+        with self._lock:
+            use_index = (
+                flavor == SearchFlavor.FREE_TEXT and not self._transaction_active
+            )
+            if use_index and not self.read_only:
+                self._sync_chunks()
+        if not use_index:
             # The search index has only committed data, so inside a transaction
             # fall back to matching names in the stage.
-            self._stage("version = 0")
-            yield from super().search(query, flavor, aspects, snippet)
+            def read() -> Iterable[Searchable]:
+                return super(LanceDBLite, self).search(query, flavor, aspects, snippet)
+
+            if re.search(r"\bselect\b", query, re.IGNORECASE):
+                # A subquery can look at any row.
+                with self._lock:
+                    self._stage("version = 0")
+                    results = list(read())
+                yield from results
+            else:
+                yield from self._scan_live(read)
             return
-        if not self.read_only:
-            self._sync_chunks()
         table = self._open_table("chunks")
         if table is None or not query.strip():
             return
-        seen: Set[str] = set()
+        best: Dict[str, int] = {}
         for hit in self._rank(table, query.strip()):
-            if hit["urn"] in seen:
-                continue
-            seen.add(hit["urn"])
+            best.setdefault(hit["urn"], hit["_rowid"])
+            if len(best) == self.config.search_limit:
+                break
+        if not best:
+            return
+        # Every row costs a request, so read the text only for the results.
+        rows = table.to_table(
+            columns=["aspect_name"] + ["text"] * snippet,
+            filter=f"_rowid IN ({','.join(map(str, best.values()))})",
+            with_row_id=True,
+        ).to_pylist()
+        details = {row["_rowid"]: row for row in rows}
+        for urn, row_id in best.items():
             yield Searchable(
-                id=hit["urn"],
-                aspect=hit["aspect_name"],
-                snippet=hit["text"] if snippet else None,
+                id=urn,
+                aspect=details[row_id]["aspect_name"],
+                snippet=details[row_id].get("text"),
             )
-            if len(seen) == self.config.search_limit:
-                return
 
     def _rank(self, table: lance.LanceDataset, query: str) -> Iterator[Dict[str, Any]]:
         if re.search(r"\s", query):
@@ -714,7 +808,10 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
         hits: List[Dict[str, Any]] = []
         for where in (exact, contains):
             matches = table.to_table(
-                columns=_HIT_COLUMNS, filter=where, limit=self._hit_limit
+                columns=["urn", "name"],
+                filter=where,
+                limit=self._hit_limit,
+                with_row_id=True,
             ).to_pylist()
             hits += sorted(matches, key=lambda hit: len(hit["name"]))
         return hits
@@ -723,9 +820,10 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
         self, table: lance.LanceDataset, query: str, operator: FullTextOperator
     ) -> List[Dict[str, Any]]:
         return table.to_table(
-            columns=[*_HIT_COLUMNS, "_score"],
+            columns=["urn", "_score"],
             full_text_query=MatchQuery(query, "text", operator=operator),
             limit=self._hit_limit,
+            with_row_id=True,
         ).to_pylist()
 
     def _vector_hits(
@@ -737,15 +835,15 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
         if vector is None:
             return []
         return table.to_table(
-            columns=[*_HIT_COLUMNS, "_distance"],
+            columns=["urn", "_distance"],
             nearest={
                 "column": "vector",
                 "q": vector[0],
                 "k": self._hit_limit,
                 "metric": "cosine",
-                "nprobes": 20,
-                "refine_factor": 2,
+                "nprobes": _VECTOR_PARTITIONS_READ,
             },
+            with_row_id=True,
         ).to_pylist()
 
     def _has_vectors(self, table: lance.LanceDataset) -> bool:
@@ -817,12 +915,13 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
             # With one, that also works for rows the index does not cover yet.
             table.create_scalar_index("text", index_type="INVERTED")
         version, commits = table.version, 0
+        is_empty = table.count_rows() == 0
         embed = self._embedder is not None
         missing = missing and not embed
         batch_size = _EMBEDDING_URN_BATCH if embed else _URN_BATCH
         for batch in _batched(sorted(urns), batch_size):
-            changed, complete = self._sync_chunk_batch(table, batch, embed)
-            commits += changed
+            made, complete = self._sync_chunk_batch(table, batch, embed, is_empty)
+            commits += made
             if not complete:
                 # Do not keep calling a model that fails or is out of quota.
                 missing, embed = True, False
@@ -870,21 +969,28 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
         return pa.schema(fields, metadata={_EMBEDDING_MODEL: model})
 
     def _sync_chunk_batch(
-        self, table: lance.LanceDataset, urns: Sequence[str], embed: bool
-    ) -> Tuple[bool, bool]:
+        self,
+        table: lance.LanceDataset,
+        urns: Sequence[str],
+        embed: bool,
+        all_new: bool,
+    ) -> Tuple[int, bool]:
         """Replace the chunks of the given entities.
 
-        Returns whether the table changed, and whether no chunk lacks a vector.
+        Returns the number of commits, and whether no chunk lacks a vector.
         """
         rows = [
             row
             for urn, aspects in self._live_aspects(urns).items()
             for row in self._chunk_entity(urn, aspects)
         ]
-        where = _in("urn", urns)
         has_vectors = "vector" in table.schema.names
         columns = ["id", "name", "text_hash"] + ["vector"] * has_vectors
-        existing = table.to_table(columns=columns, filter=where).to_pylist()
+        existing = (
+            []
+            if all_new
+            else table.to_table(columns=columns, filter=_in("urn", urns)).to_pylist()
+        )
         if has_vectors:
             # Embedding is by far the slowest part, so never repeat it.
             known = {r["text_hash"]: r["vector"] for r in existing if r["vector"]}
@@ -901,23 +1007,28 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
                 for row, vector in zip(part, vectors, strict=True):
                     row["vector"] = vector
 
-        def fingerprint(items: List[dict]) -> Set[Tuple]:
-            return {
-                (r["id"], r["name"], r["text_hash"], bool(r.get("vector")))
-                for r in items
-            }
+        def fingerprint(row: dict) -> Tuple:
+            return row["id"], row["name"], row["text_hash"], bool(row.get("vector"))
 
-        changed = fingerprint(rows) != fingerprint(existing)
+        unchanged = {fingerprint(row) for row in existing}
+        changed = [row for row in rows if fingerprint(row) not in unchanged]
+        obsolete = {row["id"] for row in existing} - {row["id"] for row in rows}
+        commits = 0
         if changed:
-            self._changed = True
             (
                 table.merge_insert("id")
                 .when_matched_update_all()
                 .when_not_matched_insert_all()
-                .when_not_matched_by_source_delete(where)
-                .execute(pa.Table.from_pylist(rows, schema=table.schema))
+                .execute(pa.Table.from_pylist(changed, schema=table.schema))
             )
-        return changed, all(row["vector"] is not None for row in pending)
+            commits += 1
+        if obsolete:
+            # when_not_matched_by_source_delete would do this in the same commit,
+            # but it loads the whole table, vectors included, for every batch.
+            table.delete(_in("id", sorted(obsolete)))
+            commits += 1
+        self._changed = self._changed or commits > 0
+        return commits, all(row["vector"] is not None for row in pending)
 
     def _chunk_entity(self, urn: str, aspects: Dict[str, dict]) -> List[Dict[str, Any]]:
         name = _display_name(aspects) or urn
@@ -974,17 +1085,19 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
 
     def reindex(self) -> None:
         self._require_no_transaction("reindex")
-        self._sync_edges(rebuild=True)
-        self._sync_chunks(rebuild=True)
+        with self._lock:
+            self._sync_edges(rebuild=True)
+            self._sync_chunks(rebuild=True)
 
     def close(self) -> None:
         self._require_no_transaction("close")
         try:
             if not self.read_only:
-                self._sync_edges()
-                self._sync_chunks()
-                if self._changed:
-                    self._optimize()
+                with self._lock:
+                    self._sync_edges()
+                    self._sync_chunks()
+                    if self._changed:
+                        self._optimize()
         finally:
             self._close_connection()
 
@@ -1000,30 +1113,38 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
             if table is None or table.count_rows() == 0:
                 continue
             try:
+                indexed = {f for i in table.describe_indices() for f in i.field_names}
+                if "vector" in table.schema.names and "vector" not in indexed:
+                    # Before compaction: reading vectors back from one large file
+                    # takes several times the memory.
+                    self._create_vector_index(table)
                 if len(table.get_fragments()) > _COMPACT_ABOVE_FRAGMENTS:
                     table.optimize.compact_files()
-                indexed = {f for i in table.describe_indices() for f in i.field_names}
                 if indexed:
                     table.optimize.optimize_indices()
                 for column, index_type in scalar_indexes.items():
                     if column not in indexed:
                         table.create_scalar_index(column, index_type=index_type)
-                if (
-                    "vector" in table.schema.names
-                    and "vector" not in indexed
-                    and table.count_rows("vector IS NOT NULL")
-                    > _VECTOR_INDEX_ABOVE_ROWS
-                ):
-                    table.create_index(
-                        "vector",
-                        index_type="IVF_RQ",
-                        metric="cosine",
-                        num_partitions=max(1, table.count_rows() // 4096),
-                    )
                 table.cleanup_old_versions(older_than=_KEEP_VERSIONS_FOR)
             except OSError as e:
                 # Most likely another writer got in the way. The next close retries.
                 logger.warning(f"Skipped optimizing the {name} table: {e}")
+
+    @staticmethod
+    def _create_vector_index(table: lance.LanceDataset) -> None:
+        rows = table.count_rows()
+        # The second count reads every vector, so do not start with it.
+        if (
+            rows > _VECTOR_INDEX_ABOVE_ROWS
+            and table.count_rows("vector IS NOT NULL") > _VECTOR_INDEX_ABOVE_ROWS
+        ):
+            table.create_index(
+                "vector",
+                index_type="IVF_RQ",
+                metric="cosine",
+                num_partitions=max(1, rows // _ROWS_PER_VECTOR_PARTITION),
+                num_bits=_VECTOR_INDEX_BITS,
+            )
 
     def destroy(self) -> None:
         self._require_no_transaction("destroy")

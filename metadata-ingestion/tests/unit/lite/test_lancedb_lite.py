@@ -27,7 +27,11 @@ from datahub.ingestion.source.unstructured.embedding_providers.base import (
 from datahub.lite import lancedb_lite
 from datahub.lite.lancedb_lite import LanceDBLite, LiteConcurrentWriteError
 from datahub.lite.lancedb_lite_config import LanceDBLiteConfig
-from datahub.lite.lite_local import LiteVersionConflict, SearchFlavor
+from datahub.lite.lite_local import (
+    LiteTransactionError,
+    LiteVersionConflict,
+    SearchFlavor,
+)
 from datahub.metadata.schema_classes import (
     ContainerClass,
     ContainerPropertiesClass,
@@ -609,6 +613,99 @@ def test_vector_index(store: Open, monkeypatch: pytest.MonkeyPatch) -> None:
     assert (
         reader._vector_hits(table, "money back for customers")[0]["urn"] == DOCUMENT_URN
     )
+
+
+# --- Reads that share an instance, or cover the whole store
+
+
+def test_threads_can_share_an_instance(store: Open) -> None:
+    lite = store()
+    urns = [_dataset(f"table_{i}") for i in range(40)]
+    lite.write_batch(
+        [
+            MetadataChangeProposalWrapper(
+                entityUrn=urn, aspect=DatasetPropertiesClass(name=urn)
+            )
+            for urn in urns
+        ]
+    )
+
+    def name_of(urn: str) -> object:
+        entity = lite.get(urn, None)
+        assert entity
+        return entity["datasetProperties"]["name"]  # type: ignore[call-overload,index]
+
+    with ThreadPoolExecutor(8) as pool:
+        assert list(pool.map(name_of, urns * 5)) == urns * 5
+
+
+def test_a_thread_does_not_join_the_transaction_of_another(store: Open) -> None:
+    lite = store()
+    with ThreadPoolExecutor(1) as pool:
+        with pytest.raises(RuntimeError, match="undo"), lite.transaction():
+            other = pool.submit(_write, lite, EVENTS_URN, StatusClass(removed=False))
+            _write(lite, DOCUMENT_URN, StatusClass(removed=False))
+            raise RuntimeError("undo")
+        other.result()
+    assert list(lite.list_ids()) == [EVENTS_URN]
+
+
+def test_exact_search_and_export_read_the_store_in_parts(
+    store: Open, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lancedb_lite, "_SCAN_ROWS", 3)
+    lite = store()
+    urns = [_dataset(f"table_{i}") for i in range(10)]
+    for urn in urns:
+        _write(lite, urn, DatasetPropertiesClass(name=urn), StatusClass(removed=False))
+    _write(lite, urns[0], StatusClass(removed=True))
+
+    def exact(query: str) -> List[str]:
+        return sorted(hit.id for hit in lite.search(query, SearchFlavor.EXACT))
+
+    assert exact("metadata ->> '$.name' IS NOT NULL") == urns
+    # The two aspects that this compares are in different parts of the store.
+    removed = "SELECT urn FROM metadata_aspect_v2 WHERE metadata ->> '$.removed'"
+    assert exact(f"aspect_name = 'datasetProperties' AND urn IN ({removed})") == [
+        urns[0]
+    ]
+
+    exported = [(mcp.entityUrn, mcp.aspectName) for mcp in lite.get_all_aspects()]
+    assert sorted(exported) == sorted(
+        (urn, name) for urn in urns for name in ("datasetProperties", "status")
+    )
+
+
+def test_other_calls_during_an_export(
+    store: Open, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lancedb_lite, "_SCAN_ROWS", 2)
+    lite = store()
+    urns = [_dataset(f"table_{i}") for i in range(6)]
+    for urn in urns:
+        _write(lite, urn, StatusClass(removed=False))
+    exported = []
+    for mcp in lite.get_all_aspects():
+        exported.append(mcp.entityUrn)
+        assert mcp.entityUrn and lite.get(mcp.entityUrn, None)
+        _write(lite, mcp.entityUrn, SubTypesClass(["Table"]))
+    # Neither skips anything nor picks up what was written in the meantime.
+    assert sorted(exported) == urns  # type: ignore[type-var]
+
+    export = iter(lite.get_all_aspects())
+    next(export)
+    with lite.transaction(), pytest.raises(LiteTransactionError):
+        list(export)
+
+
+def test_text_that_became_shorter_leaves_no_old_chunks(store: Open) -> None:
+    lite = store()
+    paragraph = "Invoices are archived every month. " * 40
+    _write(lite, DOCUMENT_URN, _document("Guide", f"{paragraph}\n\n{paragraph} zebra"))
+    assert _hits(lite, "zebra") == [DOCUMENT_URN]
+    _write(lite, DOCUMENT_URN, _document("Guide", "Short."))
+    assert _hits(lite, "zebra") == []
+    assert _table(lite, "chunks").count_rows() == 1
 
 
 # --- Files

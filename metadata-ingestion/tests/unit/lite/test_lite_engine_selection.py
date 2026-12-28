@@ -14,8 +14,10 @@ from datahub.configuration.common import ConfigurationError, DynamicTypedConfig
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.run.pipeline import Pipeline
 from datahub.ingestion.sink.file import write_metadata_file
+from datahub.lite import lite_server
 from datahub.lite.lite_registry import lite_registry
 from datahub.lite.lite_util import LiteLocalConfig, get_datahub_lite
+from datahub.lite.sql_backed_lite import SqlBackedLite
 from datahub.metadata.schema_classes import DatasetPropertiesClass
 
 DUCKDB_EXTRA = "duckdb"
@@ -91,6 +93,46 @@ def test_switching_engines_with_init(
         result = CliRunner().invoke(lite, args, input="y\n")
         assert result.exit_code == 0, (args, result.output, result.exception)
         assert expected in result.output
+
+
+def test_server_keeps_one_reader_open_if_threads_can_share_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    configured = {"type": "lancedb", "config": {"file": str(tmp_path / "store")}}
+    monkeypatch.setattr(
+        lite_cli, "get_lite_config", lambda: LiteLocalConfig.model_validate(configured)
+    )
+    monkeypatch.setattr(lite_server.app.state, "lite", None)
+    writer = get_datahub_lite(configured)
+    urns = [
+        f"urn:li:dataset:(urn:li:dataPlatform:mysql,my_db.{name},PROD)"
+        for name in ("events", "orders")
+    ]
+    for urn in urns:
+        writer.write(
+            MetadataChangeProposalWrapper(
+                entityUrn=urn, aspect=DatasetPropertiesClass(name=urn)
+            )
+        )
+        reader = lite_server.lite()
+        # The open reader also sees what was written after it was opened.
+        assert lite_server.entities_get(urn, None, reader)
+    assert lite_server.lite() is reader
+    assert isinstance(reader, SqlBackedLite) and reader.read_only
+    writer.close()
+    reader.close()
+
+
+def test_server_opens_other_engines_for_every_request(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    monkeypatch.setattr(
+        lite_cli,
+        "get_lite_config",
+        lambda: LiteLocalConfig(type="sqlite", config={"file": str(tmp_path / "db")}),
+    )
+    monkeypatch.setattr(lite_server.app.state, "lite", None)
+    assert lite_server.lite() is not lite_server.lite()
 
 
 def test_import_writes_to_the_configured_instance(

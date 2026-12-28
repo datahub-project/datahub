@@ -733,6 +733,11 @@ Good to know:
   the last writer indexed.
 - If two processes change the same aspect at the same time, neither change is lost: the second one is applied on top
   of the first. A `transaction()` fails with a `LiteTransactionError` instead, and can be run again.
+- Reads fetch only the parts of the indexes and rows that they need, and keep what they read in a cache of up to
+  `cache_size_mb` (256 by default). Exact-flavor search and exports read every current aspect, a part at a time.
+- The first search in a process takes several times longer than the next ones, because it has to load parts of the
+  indexes. For fast searches keep one process running, such as `datahub lite serve`, which holds one read-only instance
+  open.
 - Every write is a commit of several object store requests, so prefer `write_batch` or an ingestion recipe for many
   records.
 

@@ -88,11 +88,18 @@ class LiteTransactionError(RuntimeError):
 
 
 class DataHubLiteLocal(Generic[LiteConfig], Closeable, metaclass=ABCMeta):
-    """Embedded DataHub Lite. Instances are single-threaded, including transactions."""
+    """Embedded DataHub Lite.
+
+    Instances are single-threaded, including transactions, unless `thread_safe` is set.
+    """
 
     # How many records bulk writers should pass to write_batch at once. Engines
     # where every commit is expensive raise this.
     write_batch_size: ClassVar[int] = 1
+
+    # Whether threads can share an instance. `lite serve` then keeps one open, which
+    # matters for engines where opening a store is slow.
+    thread_safe: ClassVar[bool] = False
 
     def __init__(self, config: LiteConfig):
         pass
