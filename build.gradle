@@ -1247,7 +1247,6 @@ tasks.register('agentDocsLint', Exec) {
 }
 
 tasks.register('lintCheck') {
-  dependsOn(':datahub-upgrade:checkTestDuplicates')
   group = 'verification'
   description = 'Run all lint checks (Python, JS, GraphQL, markdown, Java)'
   dependsOn(':metadata-ingestion:lint')
@@ -1268,6 +1267,7 @@ tasks.register('lintCheck') {
   dependsOn(':datahub-web-react:docusaurusMarkdownLint')
   dependsOn('agentDocsLint')
   dependsOn(':docs-website:yarnLint')
+  dependsOn(':datahub-upgrade:checkTestDuplicates')
   dependsOn { spotlessTaskPaths('spotlessCheck') }
 }
 

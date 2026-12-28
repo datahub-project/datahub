@@ -886,7 +886,6 @@ def _mock_report_history(monkeypatch):
     monkeypatch.setattr(rac, "discover_mutator_hierarchy", lambda: set())
 
 
-
 def _real_change():
     return {
         "sha": "aaa1111111",

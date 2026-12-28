@@ -184,7 +184,8 @@ def _classify_mutators(mock_mutators, mutator_java):
 
 
 def _classify_test_pdl(files):
-    with patch.object(rac, "file_at", _mock_file_at(files)), patch.object(rac, "pr_numbers_for_file", return_value=[]), \
+    with patch.object(rac, "file_at", _mock_file_at(files)), \
+         patch.object(rac, "pr_numbers_for_file", return_value=[]), \
          patch.object(rac, "last_author_for_file", return_value=None):
         return pdl_rules.classify_pdl_for_rollback("test.pdl", "N", "N-1")
 

@@ -13,8 +13,8 @@ from pathlib import Path
 from typing import Any
 
 from utils.datetime_utils import duration_seconds, parse_dt
-from utils.github.workflow_args import add_run_arguments
 from utils.github.gh_client import GitHubAPIClient
+from utils.github.workflow_args import add_run_arguments
 
 _FAILED_CONCLUSIONS = {"failure", "timed_out"}
 

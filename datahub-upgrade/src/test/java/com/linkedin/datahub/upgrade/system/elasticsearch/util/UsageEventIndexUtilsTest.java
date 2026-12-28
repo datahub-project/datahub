@@ -106,22 +106,7 @@ public class UsageEventIndexUtilsTest {
   }
 
   private static StatusLine http11StatusLine(int code, String reason) {
-    return new StatusLine() {
-      @Override
-      public int getStatusCode() {
-        return code;
-      }
-
-      @Override
-      public String getReasonPhrase() {
-        return reason;
-      }
-
-      @Override
-      public ProtocolVersion getProtocolVersion() {
-        return new ProtocolVersion("HTTP", 1, 1);
-      }
-    };
+    return new BasicStatusLine(HttpVersion.HTTP_1_1, code, reason);
   }
 
   private OngoingStubbing<RawResponse> whenRequest() throws IOException {

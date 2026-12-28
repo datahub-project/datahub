@@ -58,11 +58,18 @@ if [[ ! -s $report ]]; then
   exit 1
 fi
 
-python3 - "$report" <<'PY'
+# jscpd reports names relative to the scanned roots' common parent.
+case "$scope" in
+  upgrade) prefix=datahub-upgrade/src ;;
+  scripts) prefix=.github/scripts ;;
+esac
+python3 - "$report" "$prefix" "$scope" "$BASE" <<'PY'
 import json
+import os
 import sys
 
-with open(sys.argv[1]) as report:
+report_path, prefix, scope, base = sys.argv[1:]
+with open(report_path) as report:
     data = json.load(report)
 pairs = data["duplicates"]
 if not isinstance(pairs, list) or len(pairs) != data["statistics"]["total"]["clones"]:
@@ -70,13 +77,19 @@ if not isinstance(pairs, list) or len(pairs) != data["statistics"]["total"]["clo
 
 
 def location(file):
-    return f'{file["name"]}:{file["start"]}-{file["end"]}'
+    return f'{prefix}/{file["name"]}:{file["start"]}-{file["end"]}'
 
 
+found = False
 for pair in pairs:
     if not isinstance(pair["isNew"], bool):
         sys.exit("Invalid jscpd baseline flag")
     if pair["isNew"]:
+        found = True
         print("New duplicate:", location(pair["firstFile"]), location(pair["secondFile"]))
+if found:
+    error = "::error::" if os.getenv("GITHUB_ACTIONS") == "true" else ""
+    print(f"{error}New duplicate code. Extract the shared code, then rerun the comparison.")
+    print(f"BASE={base} bash .github/scripts/check_duplicates.sh {scope}")
 PY
 exit "$status"

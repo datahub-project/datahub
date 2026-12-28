@@ -48,8 +48,9 @@ write_class Copy distinct > "$boot/Copy.java"
 git add "$boot/Copy.java"
 git -c user.name=Test -c user.email=test@example.org commit -qm copy
 expect_failure "new cross-suite clone" "$upgrade"
-grep -F 'Copy.java:' log
-grep -F 'Original.java:' log
+grep -F "$boot/Copy.java:" log
+grep -F "$main/Original.java:" log
+grep -Fx "BASE=$BASE bash .github/scripts/check_duplicates.sh upgrade" log
 rm "$boot/Copy.java" "$main/Second.java"
 bash "$upgrade"
 
@@ -69,13 +70,13 @@ expect_failure "empty input" "$upgrade"
 
 cp .github/scripts/source.py .github/scripts/copy.py
 expect_failure "new script clone" .github/scripts/check_duplicates.sh scripts
-grep -F 'copy.py:' log
+grep -F '.github/scripts/copy.py:' log
 rm .github/scripts/copy.py
 bash .github/scripts/check_duplicates.sh scripts
 
 for i in {1..20}; do echo "echo item$i | grep item$i"; done > .github/scripts/source.sh
 cp .github/scripts/source.sh .github/scripts/copy.sh
 expect_failure "new shell clone" .github/scripts/check_duplicates.sh scripts
-grep -F 'copy.sh:' log
+grep -F '.github/scripts/copy.sh:' log
 rm .github/scripts/copy.sh
 bash .github/scripts/check_duplicates.sh scripts
