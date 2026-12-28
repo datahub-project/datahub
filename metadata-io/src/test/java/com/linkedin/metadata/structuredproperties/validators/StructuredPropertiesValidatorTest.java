@@ -17,6 +17,7 @@ import com.linkedin.data.DataMap;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.RetrieverContext;
+import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.builder.StructuredPropertiesPatchBuilder;
 import com.linkedin.metadata.aspect.patch.template.common.GenericPatchTemplate;
@@ -536,6 +537,85 @@ public class StructuredPropertiesValidatorTest {
     Assert.assertEquals(exceptions.get(0).getAspectGroup().getKey(), TEST_DATASET_URN);
     Assert.assertTrue(
         exceptions.get(0).getMessage().contains("Cannot delete an immutable property"));
+  }
+
+  @Test
+  public void testValidateImmutableDeleteWithoutNewAspect() throws URISyntaxException {
+    Urn mutablePropertyUrn =
+        Urn.createFromString("urn:li:structuredProperty:io.acryl.mutableProperty");
+    StructuredPropertyDefinition mutablePropertyDef =
+        new StructuredPropertyDefinition()
+            .setImmutable(false)
+            .setValueType(Urn.createFromString("urn:li:type:datahub.number"));
+    StructuredProperties mutablePayload =
+        new StructuredProperties()
+            .setProperties(
+                new StructuredPropertyValueAssignmentArray(
+                    new StructuredPropertyValueAssignment()
+                        .setPropertyUrn(mutablePropertyUrn)
+                        .setValues(
+                            new PrimitivePropertyValueArray(PrimitivePropertyValue.create(30.0)))));
+
+    Urn immutablePropertyUrn =
+        Urn.createFromString("urn:li:structuredProperty:io.acryl.immutableProperty");
+    StructuredPropertyDefinition immutablePropertyDef =
+        new StructuredPropertyDefinition()
+            .setImmutable(true)
+            .setValueType(Urn.createFromString("urn:li:type:datahub.number"));
+    StructuredProperties immutablePayload =
+        new StructuredProperties()
+            .setProperties(
+                new StructuredPropertyValueAssignmentArray(
+                    new StructuredPropertyValueAssignment()
+                        .setPropertyUrn(immutablePropertyUrn)
+                        .setValues(
+                            new PrimitivePropertyValueArray(PrimitivePropertyValue.create(30.0)))));
+
+    MockAspectRetriever retriever =
+        new MockAspectRetriever(
+            Map.of(
+                mutablePropertyUrn,
+                List.of(mutablePropertyDef),
+                immutablePropertyUrn,
+                List.of(immutablePropertyDef)));
+
+    // DeleteItemImpl carries no record template; rollback paths load no previous aspect
+    List<AspectValidationException> noPrevious =
+        StructuredPropertiesValidator.validateImmutable(
+                OperationFingerprint.EMPTY,
+                TestMCP.ofOneMCP(TEST_DATASET_URN, immutablePayload, TEST_REGISTRY).stream()
+                    .map(StructuredPropertiesValidatorTest::asDeleteItem)
+                    .collect(Collectors.toSet()),
+                retriever)
+            .collect(Collectors.toList());
+    Assert.assertTrue(noPrevious.isEmpty(), "Delete without previous aspect must not fail");
+
+    List<AspectValidationException> withPrevious =
+        StructuredPropertiesValidator.validateImmutable(
+                OperationFingerprint.EMPTY,
+                Stream.concat(
+                        TestMCP.ofOneMCP(
+                            UrnUtils.getUrn(
+                                "urn:li:dataset:(urn:li:dataPlatform:hive,mutable,PROD)"),
+                            mutablePayload,
+                            mutablePayload,
+                            TEST_REGISTRY)
+                            .stream(),
+                        TestMCP.ofOneMCP(
+                            TEST_DATASET_URN, immutablePayload, immutablePayload, TEST_REGISTRY)
+                            .stream())
+                    .map(StructuredPropertiesValidatorTest::asDeleteItem)
+                    .collect(Collectors.toSet()),
+                retriever)
+            .collect(Collectors.toList());
+    // Deletes that do load the previous aspect must behave like other delete paths
+    Assert.assertTrue(
+        withPrevious.isEmpty(), "Aspect delete with previous aspect must not be rejected");
+  }
+
+  private static ChangeMCP asDeleteItem(ChangeMCP item) {
+    return ((TestMCP) item)
+        .toBuilder().changeType(ChangeType.DELETE).recordTemplate(null).systemAspect(null).build();
   }
 
   @Test
