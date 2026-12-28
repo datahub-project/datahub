@@ -630,7 +630,7 @@ public class BuildIndicesIncrementalStepTest {
     // A row that needs no reindex is skipped whatever its hashes say, as before they existed.
     buildIndicesConfig.setReconcileInPlaceMappingUpdates(true);
     step = createStep();
-    ReindexConfig inPlaceConfig = stubInPlaceMappingUpdate();
+    stubInPlaceMappingUpdate();
     stubPreviousState(completedRow("previous-target-hash", "previous-live-hash"));
 
     runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
@@ -1024,11 +1024,11 @@ public class BuildIndicesIncrementalStepTest {
 
   @Test
   public void testRecreatedIndexWithoutCatchUpResultWritesNone() throws Throwable {
-    ReindexConfig v3Config = stubMissingIndex(V3_INDEX_NAME);
+    stubMissingIndex(V3_INDEX_NAME);
 
     stubUpgradeResults(completedV3Row(), null);
 
-    UpgradeStepResult result = runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
+    runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
     assertTrue(resultsFor(catchUpUrn()).isEmpty(), "no catch-up result is created");
   }
 
@@ -1218,7 +1218,7 @@ public class BuildIndicesIncrementalStepTest {
 
   @Test
   public void testFillIsRefusedBeforeAnyWorkWhenNothingCouldRunIt() throws Throwable {
-    ReindexConfig v3Config = stubMissingIndex(V3_INDEX_NAME);
+    stubMissingIndex(V3_INDEX_NAME);
     step =
         new BuildIndicesIncrementalStep(
             opContext,
@@ -1491,7 +1491,7 @@ public class BuildIndicesIncrementalStepTest {
   @Test
   public void testUnmarkedPopulatedIndexOwnedByThisDeployIsNotRebuiltAgain() throws Throwable {
     PairedIndices paired = firstPairedIndices();
-    ReindexConfig v3Config = stubFilledV3BesidePlannedV2(paired, 42L);
+    stubFilledV3BesidePlannedV2(paired, 42L);
     Map<String, String> previous =
         IncrementalReindexState.setPhase1State(
             null,

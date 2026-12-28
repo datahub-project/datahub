@@ -11,6 +11,7 @@ import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 import static org.testng.Assert.fail;
 
+import com.linkedin.container.Container;
 import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeReport;
 import com.linkedin.datahub.upgrade.UpgradeStepResult;
@@ -109,8 +110,7 @@ public class LoadIndicesStepTest {
     when(mockEntityRegistry.findAspectSpec(any(), any())).thenCallRealMethod();
     when(defaultEntitySpec.getAspectSpec("container")).thenReturn(containerAspectSpec);
     when(defaultEntitySpec.getAspectSpec("ownership")).thenReturn(ownershipAspectSpec);
-    when(containerAspectSpec.getDataTemplateClass())
-        .thenReturn((Class) com.linkedin.container.Container.class);
+    when(containerAspectSpec.getDataTemplateClass()).thenReturn((Class) Container.class);
     when(ownershipAspectSpec.getDataTemplateClass())
         .thenReturn((Class) com.linkedin.common.Ownership.class);
 
@@ -299,8 +299,7 @@ public class LoadIndicesStepTest {
     EntitySpec entitySpec = mock(EntitySpec.class);
     AspectSpec aspectSpec = mock(AspectSpec.class);
     when(entitySpec.getAspectSpec("container")).thenReturn(aspectSpec);
-    when(aspectSpec.getDataTemplateClass())
-        .thenReturn((Class) com.linkedin.container.Container.class);
+    when(aspectSpec.getDataTemplateClass()).thenReturn((Class) Container.class);
     when(mockEntityRegistry.getEntitySpec("dataset")).thenReturn(entitySpec);
   }
 
@@ -519,8 +518,6 @@ public class LoadIndicesStepTest {
 
     // Create test args
     LoadIndicesArgs args = loadArgs(100, 10, "container", "ownership");
-
-    // Call the method via reflection since it's private - it takes 3 parameters
 
     // This should complete successfully with our test data
     load(args);

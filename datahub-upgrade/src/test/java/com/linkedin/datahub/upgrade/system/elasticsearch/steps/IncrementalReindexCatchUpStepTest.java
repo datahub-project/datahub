@@ -28,6 +28,7 @@ import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.upgrade.Upgrade;
 import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeStepResult;
+import com.linkedin.entity.Aspect;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.SystemAspect;
@@ -1358,7 +1359,7 @@ public class IncrementalReindexCatchUpStepTest {
                         .setState(DataHubUpgradeState.SUCCEEDED)
                         .setResult(new StringMap(persistedPhase1State));
                 EnvelopedAspect env = new EnvelopedAspect();
-                env.setValue(new com.linkedin.entity.Aspect(current.data()));
+                env.setValue(new Aspect(current.data()));
                 return env;
               }
               return null;
@@ -1366,10 +1367,10 @@ public class IncrementalReindexCatchUpStepTest {
     when(entityService.ingestProposal(any(), any(), any(), anyBoolean()))
         .thenAnswer(
             invocation -> {
-              com.linkedin.mxe.MetadataChangeProposal mcp = invocation.getArgument(1);
+              MetadataChangeProposal mcp = invocation.getArgument(1);
               if (mcp.getEntityUrn().toString().contains("BuildIndicesIncremental")) {
                 DataHubUpgradeResult written =
-                    com.linkedin.metadata.utils.GenericRecordUtils.deserializeAspect(
+                    GenericRecordUtils.deserializeAspect(
                         mcp.getAspect().getValue(),
                         mcp.getAspect().getContentType(),
                         DataHubUpgradeResult.class);
