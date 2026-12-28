@@ -1,7 +1,10 @@
 import json
 
+import pytest
+
 from datahub.metadata.schema_classes import (
     ArrayTypeClass,
+    MapTypeClass,
     NullTypeClass,
     NumberTypeClass,
     RecordTypeClass,
@@ -49,6 +52,27 @@ def test_get_avro_schema_for_null_type_hive_column():
     )
     assert schema_fields[0].type.type == NullTypeClass()
     assert len(schema_fields) == 1
+
+
+@pytest.mark.parametrize(
+    "hive_type, expected_key_type, expected_value_type",
+    [
+        ("map<int,string>", "int", "string"),
+        ("map<string,int>", "string", "int"),
+        ("map<bigint,string>", "long", "string"),
+        # Logical types win over the underlying Avro type, as for valueType.
+        ("map<decimal(10,2),string>", "decimal", "string"),
+        ("map<date,string>", "date", "string"),
+    ],
+)
+def test_map_key_type_is_preserved(hive_type, expected_key_type, expected_value_type):
+    schema_fields = get_schema_fields_for_hive_column("test", hive_type)
+    assert schema_fields[0].type.type == MapTypeClass(
+        keyType=expected_key_type, valueType=expected_value_type
+    )
+    assert schema_fields[0].nativeDataType == hive_type
+    # The internal key_type props must not leak into jsonProps.
+    assert schema_fields[0].jsonProps is None
 
 
 def test_list_type_treated_as_array():

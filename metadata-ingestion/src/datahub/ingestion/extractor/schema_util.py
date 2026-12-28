@@ -200,6 +200,24 @@ class AvroToMceSchemaConverter:
         )
 
     @staticmethod
+    def _get_map_key_type(avro_schema: avro.schema.MapSchema) -> str:
+        # Plain Avro maps always have string keys. Hive, Trino and the
+        # SQLAlchemy converter allow other key types, so they stash the key
+        # type they parsed in the map's extra props as "key_type".
+        # https://avro.apache.org/docs/current/spec.html#Maps
+        key_type = avro_schema.other_props.get("key_type")
+        if isinstance(key_type, dict):
+            logical_type = key_type.get("logicalType")
+            if isinstance(logical_type, str) and logical_type:
+                return logical_type
+            type_name = key_type.get("type")
+            if isinstance(type_name, str) and type_name and type_name != "null":
+                return type_name
+        elif isinstance(key_type, str) and key_type:
+            return key_type
+        return "string"
+
+    @staticmethod
     def _get_column_type(
         avro_schema: SchemaOrField, logical_type: Optional[str]
     ) -> SchemaFieldDataType:
@@ -225,8 +243,7 @@ class AvroToMceSchemaConverter:
         elif isinstance(dt.type, MapTypeClass) and isinstance(
             avro_schema, avro.schema.MapSchema
         ):
-            # Avro map's key is always a string. See: https://avro.apache.org/docs/current/spec.html#Maps
-            dt.type.keyType = "string"
+            dt.type.keyType = AvroToMceSchemaConverter._get_map_key_type(avro_schema)
             dt.type.valueType = AvroToMceSchemaConverter._get_type_name(
                 avro_schema.values, logical_if_present=True
             )
@@ -441,11 +458,16 @@ class AvroToMceSchemaConverter:
                     or self._actual_schema.props.get("logicalType"),
                 )
 
+                json_props_to_skip = set(self.json_props_to_skip)
+                if isinstance(actual_schema, avro.schema.MapSchema):
+                    # Internal props the Hive/Trino/SQLAlchemy converters use
+                    # to carry the map key type; keyType now holds it.
+                    json_props_to_skip.update({"key_type", "key_native_data_type"})
                 json_props: Optional[Dict[str, Any]] = (
                     {
                         k: v
                         for k, v in merged_props.items()
-                        if k not in self.json_props_to_skip
+                        if k not in json_props_to_skip
                     }
                     if merged_props
                     else None

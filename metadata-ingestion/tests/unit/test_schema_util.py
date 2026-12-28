@@ -16,6 +16,7 @@ from datahub.emitter.mce_builder import (
 from datahub.ingestion.extractor.schema_util import avro_schema_to_mce_fields
 from datahub.metadata.com.linkedin.pegasus2avro.schema import (
     DateTypeClass,
+    MapTypeClass,
     NumberTypeClass,
     SchemaField,
     StringTypeClass,
@@ -156,6 +157,9 @@ def test_avro_schema_to_mce_fields_sample_events_with_different_field_types():
         "[version=2.0].[type=R].[type=map].[type=long].a_map_of_longs_field",
     ]
     assert_field_paths_match(fields, expected_field_paths)
+    # Plain Avro maps always have string keys.
+    assert fields[0].type.type == MapTypeClass(keyType="string", valueType="long")
+    assert fields[0].jsonProps is None
 
 
 def test_avro_schema_to_mce_fields_record_with_two_fields():

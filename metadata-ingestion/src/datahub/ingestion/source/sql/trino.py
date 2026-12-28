@@ -632,7 +632,7 @@ def _parse_datatype(s):
     elif isinstance(s, datatype.MAP):
         kt = _parse_datatype(s.key_type)
         vt = _parse_datatype(s.value_type)
-        # keys are assumed to be strings in avro map
+        # Avro map keys are strings, so carry the real key type in props
         return {
             "type": "map",
             "values": vt,
