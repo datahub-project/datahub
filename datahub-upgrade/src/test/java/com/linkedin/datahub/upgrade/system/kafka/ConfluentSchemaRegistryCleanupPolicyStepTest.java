@@ -1,5 +1,6 @@
 package com.linkedin.datahub.upgrade.system.kafka;
 
+import static com.linkedin.datahub.upgrade.UpgradeStepAssertions.runStep;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
@@ -11,14 +12,11 @@ import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
 
 import com.linkedin.datahub.upgrade.UpgradeContext;
-import com.linkedin.datahub.upgrade.UpgradeStepResult;
 import com.linkedin.metadata.config.kafka.KafkaConfiguration;
 import com.linkedin.metadata.config.kafka.ProducerConfiguration;
-import com.linkedin.metadata.config.kafka.SetupConfiguration;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import io.datahubproject.metadata.context.OperationContext;
 import java.time.Duration;
-import java.util.Arrays;
 import org.apache.kafka.clients.admin.AdminClient;
 import org.apache.kafka.clients.admin.AlterConfigsResult;
 import org.apache.kafka.common.KafkaFuture;
@@ -37,26 +35,26 @@ public class ConfluentSchemaRegistryCleanupPolicyStepTest {
   public void setUp() {
     mockOpContext = mock(OperationContext.class);
 
-    // Create real KafkaConfiguration with test data
-    kafkaConfiguration = new KafkaConfiguration();
+    kafkaConfiguration = KafkaStepTestFixtures.kafkaConfiguration();
     kafkaConfiguration.setProducer(new ProducerConfiguration());
-    kafkaConfiguration.setBootstrapServers("localhost:9092");
 
-    SetupConfiguration setupConfig = new SetupConfiguration();
-    setupConfig.setPreCreateTopics(true);
-    setupConfig.setUseConfluentSchemaRegistry(true);
-    kafkaConfiguration.setSetup(setupConfig);
-
-    // Create real KafkaProperties with test data
-    kafkaProperties = new KafkaProperties();
-    kafkaProperties.setBootstrapServers(Arrays.asList("localhost:9092"));
-    // This step builds a real AdminClient; short timeouts stop its network thread from retrying
-    // the absent broker (see KafkaTestTimeouts).
-    KafkaTestTimeouts.applyShort(kafkaProperties);
+    kafkaProperties = KafkaStepTestFixtures.kafkaProperties();
 
     step =
         new ConfluentSchemaRegistryCleanupPolicyStep(
             mockOpContext, kafkaConfiguration, kafkaProperties);
+  }
+
+  private ConfluentSchemaRegistryCleanupPolicyStep stepUsing(AdminClient adminClient) {
+    ConfluentSchemaRegistryCleanupPolicyStep spyStep = spy(step);
+    doReturn(adminClient).when(spyStep).createAdminClient();
+    return spyStep;
+  }
+
+  private static void stubAlterConfigs(AdminClient adminClient, KafkaFuture<Void> outcome) {
+    AlterConfigsResult alterConfigsResult = mock(AlterConfigsResult.class);
+    when(alterConfigsResult.all()).thenReturn(outcome);
+    when(adminClient.incrementalAlterConfigs(any())).thenReturn(alterConfigsResult);
   }
 
   @Test
@@ -69,11 +67,7 @@ public class ConfluentSchemaRegistryCleanupPolicyStepTest {
     // Set schema registry to disabled
     kafkaConfiguration.getSetup().setUseConfluentSchemaRegistry(false);
 
-    UpgradeContext mockContext = mock(UpgradeContext.class);
-    UpgradeStepResult result = step.executable().apply(mockContext);
-
-    assertNotNull(result);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(step, mock(UpgradeContext.class), DataHubUpgradeState.SUCCEEDED);
   }
 
   @Test
@@ -81,11 +75,7 @@ public class ConfluentSchemaRegistryCleanupPolicyStepTest {
     // Set setup configuration as null
     kafkaConfiguration.setSetup(null);
 
-    UpgradeContext mockContext = mock(UpgradeContext.class);
-    UpgradeStepResult result = step.executable().apply(mockContext);
-
-    assertNotNull(result);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(step, mock(UpgradeContext.class), DataHubUpgradeState.SUCCEEDED);
   }
 
   @Test
@@ -93,36 +83,20 @@ public class ConfluentSchemaRegistryCleanupPolicyStepTest {
     // Set preCreateTopics to false
     kafkaConfiguration.getSetup().setPreCreateTopics(false);
 
-    UpgradeContext mockContext = mock(UpgradeContext.class);
-    UpgradeStepResult result = step.executable().apply(mockContext);
-
-    assertNotNull(result);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(step, mock(UpgradeContext.class), DataHubUpgradeState.SUCCEEDED);
   }
 
   @Test
   public void testSuccessfulCleanupPolicyConfiguration() throws Exception {
-    // Create spy to mock the createAdminClient method
-    ConfluentSchemaRegistryCleanupPolicyStep spyStep = spy(step);
-
     // Mock AdminClient and its dependencies
     AdminClient mockAdminClient = mock(AdminClient.class);
-    AlterConfigsResult mockAlterConfigsResult = mock(AlterConfigsResult.class);
 
     // Mock successful alter configs result
-    KafkaFuture<Void> alterConfigsFuture = mock(KafkaFuture.class);
-    when(alterConfigsFuture.get()).thenReturn(null); // Success
-    when(mockAlterConfigsResult.all()).thenReturn(alterConfigsFuture);
-    when(mockAdminClient.incrementalAlterConfigs(any())).thenReturn(mockAlterConfigsResult);
+    stubAlterConfigs(mockAdminClient, KafkaStepTestFixtures.futureOf(null));
 
-    // Mock the createAdminClient method to return our mock AdminClient
-    doReturn(mockAdminClient).when(spyStep).createAdminClient();
+    ConfluentSchemaRegistryCleanupPolicyStep spyStep = stepUsing(mockAdminClient);
 
-    UpgradeContext mockContext = mock(UpgradeContext.class);
-    UpgradeStepResult result = spyStep.executable().apply(mockContext);
-
-    assertNotNull(result);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(spyStep, mock(UpgradeContext.class), DataHubUpgradeState.SUCCEEDED);
 
     // Verify that incrementalAlterConfigs was called
     verify(mockAdminClient, times(1)).incrementalAlterConfigs(any());
@@ -130,47 +104,29 @@ public class ConfluentSchemaRegistryCleanupPolicyStepTest {
 
   @Test
   public void testAlterConfigsFailure() throws Exception {
-    // Create spy to mock the createAdminClient method
-    ConfluentSchemaRegistryCleanupPolicyStep spyStep = spy(step);
-
     // Mock AdminClient to throw exception when altering configs
     AdminClient mockAdminClient = mock(AdminClient.class);
     when(mockAdminClient.incrementalAlterConfigs(any()))
         .thenThrow(new RuntimeException("Failed to alter configs"));
 
-    // Mock the createAdminClient method to return our mock AdminClient
-    doReturn(mockAdminClient).when(spyStep).createAdminClient();
+    ConfluentSchemaRegistryCleanupPolicyStep spyStep = stepUsing(mockAdminClient);
 
-    UpgradeContext mockContext = mock(UpgradeContext.class);
-    UpgradeStepResult result = spyStep.executable().apply(mockContext);
-
-    assertNotNull(result);
-    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    runStep(spyStep, mock(UpgradeContext.class), DataHubUpgradeState.FAILED);
   }
 
   @Test
   public void testAdminClientException() throws Exception {
-    // Create spy to mock the createAdminClient method
-    ConfluentSchemaRegistryCleanupPolicyStep spyStep = spy(step);
-
     // Mock AdminClient to throw exception when calling incrementalAlterConfigs
     AdminClient mockAdminClient = mock(AdminClient.class);
-    AlterConfigsResult mockAlterConfigsResult = mock(AlterConfigsResult.class);
 
     // Mock alter configs result that throws exception
     KafkaFuture<Void> alterConfigsFuture = mock(KafkaFuture.class);
     when(alterConfigsFuture.get()).thenThrow(new RuntimeException("AdminClient operation failed"));
-    when(mockAlterConfigsResult.all()).thenReturn(alterConfigsFuture);
-    when(mockAdminClient.incrementalAlterConfigs(any())).thenReturn(mockAlterConfigsResult);
+    stubAlterConfigs(mockAdminClient, alterConfigsFuture);
 
-    // Mock the createAdminClient method to return our mock AdminClient
-    doReturn(mockAdminClient).when(spyStep).createAdminClient();
+    ConfluentSchemaRegistryCleanupPolicyStep spyStep = stepUsing(mockAdminClient);
 
-    UpgradeContext mockContext = mock(UpgradeContext.class);
-    UpgradeStepResult result = spyStep.executable().apply(mockContext);
-
-    assertNotNull(result);
-    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    runStep(spyStep, mock(UpgradeContext.class), DataHubUpgradeState.FAILED);
   }
 
   @Test
