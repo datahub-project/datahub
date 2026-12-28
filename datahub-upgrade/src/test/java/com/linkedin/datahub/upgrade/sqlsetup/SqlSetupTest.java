@@ -1,5 +1,6 @@
 package com.linkedin.datahub.upgrade.sqlsetup;
 
+import static com.linkedin.datahub.upgrade.sqlsetup.SqlSetupArgsFixture.mysqlArgs;
 import static org.mockito.Mockito.*;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
@@ -32,25 +33,7 @@ public class SqlSetupTest {
 
   @Test
   public void testSqlSetupInit() {
-    SqlSetupArgs setupArgs =
-        new SqlSetupArgs(
-            true, // createTables
-            true, // createDatabase
-            true, // createSchema
-            false, // createUser
-            false, // iamAuthEnabled
-            DatabaseType.MYSQL, // dbType
-            false, // cdcEnabled
-            "datahub_cdc", // cdcUser
-            "datahub_cdc", // cdcPassword
-            null, // createUserUsername
-            null, // createUserPassword
-            "localhost", // host
-            3306, // port
-            "datahub", // databaseName
-            null, // postgresMetadataSchema
-            false, // createSchemaVersionIndex
-            null);
+    SqlSetupArgs setupArgs = mysqlArgs().databaseName("datahub").build();
     sqlSetup = new SqlSetup(mockDatabase, setupArgs);
 
     assertNotNull(sqlSetup);
@@ -61,25 +44,7 @@ public class SqlSetupTest {
 
   @Test
   public void testSqlSetupWithNullDatabase() {
-    SqlSetupArgs setupArgs =
-        new SqlSetupArgs(
-            true, // createTables
-            true, // createDatabase
-            true, // createSchema
-            false, // createUser
-            false, // iamAuthEnabled
-            DatabaseType.MYSQL, // dbType
-            false, // cdcEnabled
-            "datahub_cdc", // cdcUser
-            "datahub_cdc", // cdcPassword
-            null, // createUserUsername
-            null, // createUserPassword
-            "localhost", // host
-            3306, // port
-            "datahub", // databaseName
-            null, // postgresMetadataSchema
-            false, // createSchemaVersionIndex
-            null);
+    SqlSetupArgs setupArgs = mysqlArgs().databaseName("datahub").build();
     sqlSetup = new SqlSetup(null, setupArgs);
 
     assertNotNull(sqlSetup);
@@ -110,25 +75,7 @@ public class SqlSetupTest {
 
   @Test
   public void testBuildStepsWithCreateTablesOnly() {
-    SqlSetupArgs setupArgs =
-        new SqlSetupArgs(
-            true, // createTables
-            true, // createDatabase
-            true, // createSchema
-            false, // createUser
-            false, // iamAuthEnabled
-            DatabaseType.MYSQL, // dbType
-            false, // cdcEnabled
-            "datahub_cdc", // cdcUser
-            "datahub_cdc", // cdcPassword
-            null, // createUserUsername
-            null, // createUserPassword
-            "localhost", // host
-            3306, // port
-            "datahub", // databaseName
-            null, // postgresMetadataSchema
-            false, // createSchemaVersionIndex
-            null);
+    SqlSetupArgs setupArgs = mysqlArgs().databaseName("datahub").build();
 
     sqlSetup = new SqlSetup(mockDatabase, setupArgs);
 
@@ -140,24 +87,12 @@ public class SqlSetupTest {
   @Test
   public void testBuildStepsWithCreateTablesAndUsers() {
     SqlSetupArgs setupArgs =
-        new SqlSetupArgs(
-            true, // createTables
-            true, // createDatabase
-            true, // createSchema
-            true, // createUser
-            false, // iamAuthEnabled
-            DatabaseType.MYSQL, // dbType
-            false, // cdcEnabled
-            "datahub_cdc", // cdcUser
-            "datahub_cdc", // cdcPassword
-            "testuser", // createUserUsername
-            "testpass", // createUserPassword
-            "localhost", // host
-            3306, // port
-            "datahub", // databaseName
-            null, // postgresMetadataSchema
-            false, // createSchemaVersionIndex
-            null);
+        mysqlArgs()
+            .createUser(true)
+            .createUserUsername("testuser")
+            .createUserPassword("testpass")
+            .databaseName("datahub")
+            .build();
 
     sqlSetup = new SqlSetup(mockDatabase, setupArgs);
 
@@ -169,25 +104,7 @@ public class SqlSetupTest {
 
   @Test
   public void testBuildStepsWithCreateTablesAndCdc() {
-    SqlSetupArgs setupArgs =
-        new SqlSetupArgs(
-            true, // createTables
-            true, // createDatabase
-            true, // createSchema
-            false, // createUser
-            false, // iamAuthEnabled
-            DatabaseType.MYSQL, // dbType
-            true, // cdcEnabled
-            "datahub_cdc", // cdcUser
-            "datahub_cdc", // cdcPassword
-            null, // createUserUsername
-            null, // createUserPassword
-            "localhost", // host
-            3306, // port
-            "datahub", // databaseName
-            null, // postgresMetadataSchema
-            false, // createSchemaVersionIndex
-            null);
+    SqlSetupArgs setupArgs = mysqlArgs().cdcEnabled(true).databaseName("datahub").build();
 
     sqlSetup = new SqlSetup(mockDatabase, setupArgs);
 
@@ -200,24 +117,13 @@ public class SqlSetupTest {
   @Test
   public void testBuildStepsWithAllEnabled() {
     SqlSetupArgs setupArgs =
-        new SqlSetupArgs(
-            true, // createTables
-            true, // createDatabase
-            true, // createSchema
-            true, // createUser
-            false, // iamAuthEnabled
-            DatabaseType.MYSQL, // dbType
-            true, // cdcEnabled
-            "datahub_cdc", // cdcUser
-            "datahub_cdc", // cdcPassword
-            "testuser", // createUserUsername
-            "testpass", // createUserPassword
-            "localhost", // host
-            3306, // port
-            "datahub", // databaseName
-            null, // postgresMetadataSchema
-            false, // createSchemaVersionIndex
-            null);
+        mysqlArgs()
+            .createUser(true)
+            .cdcEnabled(true)
+            .createUserUsername("testuser")
+            .createUserPassword("testpass")
+            .databaseName("datahub")
+            .build();
 
     sqlSetup = new SqlSetup(mockDatabase, setupArgs);
 

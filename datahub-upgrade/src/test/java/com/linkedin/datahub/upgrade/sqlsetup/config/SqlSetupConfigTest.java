@@ -1,5 +1,6 @@
 package com.linkedin.datahub.upgrade.sqlsetup.config;
 
+import static com.linkedin.datahub.upgrade.sqlsetup.SqlSetupArgsFixture.mysqlArgs;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
@@ -77,11 +78,7 @@ public class SqlSetupConfigTest {
 
     SqlSetupArgs args = sqlSetupConfig.createSetupArgs();
 
-    assertNotNull(args);
-    assertEquals(args.getDbType(), DatabaseType.MYSQL);
-    assertEquals(args.getHost(), "localhost");
-    assertEquals(args.getPort(), 3306);
-    assertEquals(args.getDatabaseName(), "testdb");
+    assertConnection(args, DatabaseType.MYSQL, "localhost", 3306, "testdb");
     assertEquals(args.getCreateUserUsername(), "mysqluser");
     assertEquals(args.getCreateUserPassword(), "mysqlpass");
     assertEquals(args.isIamAuthEnabled(), false);
@@ -100,11 +97,7 @@ public class SqlSetupConfigTest {
 
     SqlSetupArgs args = sqlSetupConfig.createSetupArgs();
 
-    assertNotNull(args);
-    assertEquals(args.getDbType(), DatabaseType.POSTGRES);
-    assertEquals(args.getHost(), "postgreshost");
-    assertEquals(args.getPort(), 5432);
-    assertEquals(args.getDatabaseName(), "postgresdb");
+    assertConnection(args, DatabaseType.POSTGRES, "postgreshost", 5432, "postgresdb");
     assertEquals(args.getCreateUserUsername(), "postgresuser");
     assertEquals(args.getCreateUserPassword(), "postgrespass");
     assertEquals(args.isIamAuthEnabled(), false);
@@ -231,24 +224,14 @@ public class SqlSetupConfigTest {
     // Test that IAM auth without password (no role parameter) is valid
     // IAM role parameter is no longer required
     SqlSetupArgs args =
-        new SqlSetupArgs(
-            true, // createTables
-            true, // createDatabase
-            true, // createSchema
-            true, // createUser
-            true, // iamAuthEnabled
-            DatabaseType.MYSQL, // dbType
-            false, // cdcEnabled
-            "datahub_cdc", // cdcUser
-            "datahub_cdc", // cdcPassword
-            "testuser", // createUserUsername
-            null, // createUserPassword - no password means IAM auth
-            "localhost", // host
-            0, // port
-            "datahub", // databaseName
-            null, // postgresMetadataSchema
-            false, // createSchemaVersionIndex
-            null);
+        mysqlArgs()
+            .createUser(true)
+            .iamAuthEnabled(true)
+            .createUserUsername("testuser")
+            .createUserPassword(null)
+            .port(0)
+            .databaseName("datahub")
+            .build();
 
     // Should not throw exception - IAM auth is valid without role
     sqlSetupConfig.validateAuthenticationConfig(args);
@@ -257,24 +240,13 @@ public class SqlSetupConfigTest {
   @Test(expectedExceptions = IllegalStateException.class)
   public void testValidateAuthenticationConfigWithIamButNoUsername() {
     SqlSetupArgs args =
-        new SqlSetupArgs(
-            true, // createTables
-            true, // createDatabase
-            true, // createSchema
-            true, // createUser
-            true, // iamAuthEnabled
-            DatabaseType.MYSQL, // dbType
-            false, // cdcEnabled
-            "datahub_cdc", // cdcUser
-            "datahub_cdc", // cdcPassword
-            null, // createUserUsername - Missing createUserUsername
-            null, // createUserPassword
-            "localhost", // host
-            0, // port
-            "datahub", // databaseName
-            null, // postgresMetadataSchema
-            false, // createSchemaVersionIndex
-            null);
+        mysqlArgs()
+            .createUser(true)
+            .iamAuthEnabled(true)
+            .createUserUsername(null)
+            .port(0)
+            .databaseName("datahub")
+            .build();
 
     sqlSetupConfig.validateAuthenticationConfig(args);
   }
@@ -282,24 +254,13 @@ public class SqlSetupConfigTest {
   @Test(expectedExceptions = IllegalStateException.class)
   public void testValidateAuthenticationConfigWithTraditionalButNoUsername() {
     SqlSetupArgs args =
-        new SqlSetupArgs(
-            true, // createTables
-            true, // createDatabase
-            true, // createSchema
-            true, // createUser
-            false, // iamAuthEnabled
-            DatabaseType.MYSQL, // dbType
-            false, // cdcEnabled
-            "datahub_cdc", // cdcUser
-            "datahub_cdc", // cdcPassword
-            null, // createUserUsername - Missing createUserUsername
-            "testpass", // createUserPassword
-            "localhost", // host
-            0, // port
-            "datahub", // databaseName
-            null, // postgresMetadataSchema
-            false, // createSchemaVersionIndex
-            null);
+        mysqlArgs()
+            .createUser(true)
+            .createUserUsername(null)
+            .createUserPassword("testpass")
+            .port(0)
+            .databaseName("datahub")
+            .build();
 
     try {
       sqlSetupConfig.validateAuthenticationConfig(args);
@@ -312,24 +273,13 @@ public class SqlSetupConfigTest {
   @Test(expectedExceptions = IllegalStateException.class)
   public void testValidateAuthenticationConfigWithTraditionalButNoPassword() {
     SqlSetupArgs args =
-        new SqlSetupArgs(
-            true, // createTables
-            true, // createDatabase
-            true, // createSchema
-            true, // createUser
-            false, // iamAuthEnabled
-            DatabaseType.MYSQL, // dbType
-            false, // cdcEnabled
-            "datahub_cdc", // cdcUser
-            "datahub_cdc", // cdcPassword
-            "testuser", // createUserUsername
-            null, // createUserPassword - Missing createUserPassword
-            "localhost", // host
-            0, // port
-            "datahub", // databaseName
-            null, // postgresMetadataSchema
-            false, // createSchemaVersionIndex
-            null);
+        mysqlArgs()
+            .createUser(true)
+            .createUserUsername("testuser")
+            .createUserPassword(null)
+            .port(0)
+            .databaseName("datahub")
+            .build();
 
     try {
       sqlSetupConfig.validateAuthenticationConfig(args);
@@ -342,24 +292,13 @@ public class SqlSetupConfigTest {
   @Test
   public void testValidateAuthenticationConfigWithValidIam() {
     SqlSetupArgs args =
-        new SqlSetupArgs(
-            true, // createTables
-            true, // createDatabase
-            true, // createSchema
-            true, // createUser
-            true, // iamAuthEnabled
-            DatabaseType.MYSQL, // dbType
-            false, // cdcEnabled
-            "datahub_cdc", // cdcUser
-            "datahub_cdc", // cdcPassword
-            "testuser", // createUserUsername
-            null, // createUserPassword
-            "localhost", // host
-            0, // port
-            "datahub", // databaseName
-            null, // postgresMetadataSchema
-            false, // createSchemaVersionIndex
-            null);
+        mysqlArgs()
+            .createUser(true)
+            .iamAuthEnabled(true)
+            .createUserUsername("testuser")
+            .port(0)
+            .databaseName("datahub")
+            .build();
 
     // Should not throw exception
     sqlSetupConfig.validateAuthenticationConfig(args);
@@ -368,24 +307,13 @@ public class SqlSetupConfigTest {
   @Test
   public void testValidateAuthenticationConfigWithValidTraditional() {
     SqlSetupArgs args =
-        new SqlSetupArgs(
-            true, // createTables
-            true, // createDatabase
-            true, // createSchema
-            true, // createUser
-            false, // iamAuthEnabled
-            DatabaseType.MYSQL, // dbType
-            false, // cdcEnabled
-            "datahub_cdc", // cdcUser
-            "datahub_cdc", // cdcPassword
-            "testuser", // createUserUsername
-            "testpass", // createUserPassword
-            "localhost", // host
-            0, // port
-            "datahub", // databaseName
-            null, // postgresMetadataSchema
-            false, // createSchemaVersionIndex
-            null);
+        mysqlArgs()
+            .createUser(true)
+            .createUserUsername("testuser")
+            .createUserPassword("testpass")
+            .port(0)
+            .databaseName("datahub")
+            .build();
 
     // Should not throw exception
     sqlSetupConfig.validateAuthenticationConfig(args);
@@ -464,72 +392,39 @@ public class SqlSetupConfigTest {
   public void testValidateAuthenticationConfigEdgeCases() throws Exception {
     // Test IAM auth with empty role
     SqlSetupArgs args1 =
-        new SqlSetupArgs(
-            true, // createTables
-            true, // createDatabase
-            true, // createSchema
-            true, // createUser
-            true, // iamAuthEnabled
-            DatabaseType.MYSQL, // dbType
-            false, // cdcEnabled
-            "datahub_cdc", // cdcUser
-            "datahub_cdc", // cdcPassword
-            "testuser", // createUserUsername
-            null, // createUserPassword
-            "localhost", // host
-            0, // port
-            "datahub", // databaseName
-            null, // postgresMetadataSchema
-            false, // createSchemaVersionIndex
-            null);
+        mysqlArgs()
+            .createUser(true)
+            .iamAuthEnabled(true)
+            .createUserUsername("testuser")
+            .port(0)
+            .databaseName("datahub")
+            .build();
 
     // Test IAM auth without password is valid (no exception expected)
     sqlSetupConfig.validateAuthenticationConfig(args1);
 
     // Test IAM auth with whitespace-only role
     SqlSetupArgs args2 =
-        new SqlSetupArgs(
-            true, // createTables
-            true, // createDatabase
-            true, // createSchema
-            true, // createUser
-            true, // iamAuthEnabled
-            DatabaseType.MYSQL, // dbType
-            false, // cdcEnabled
-            "datahub_cdc", // cdcUser
-            "datahub_cdc", // cdcPassword
-            "testuser", // createUserUsername
-            null, // createUserPassword
-            "localhost", // host
-            0, // port
-            "datahub", // databaseName
-            null, // postgresMetadataSchema
-            false, // createSchemaVersionIndex
-            null);
+        mysqlArgs()
+            .createUser(true)
+            .iamAuthEnabled(true)
+            .createUserUsername("testuser")
+            .port(0)
+            .databaseName("datahub")
+            .build();
 
     // Test IAM auth without password is valid (no exception expected)
     sqlSetupConfig.validateAuthenticationConfig(args2);
 
     // Test traditional auth with empty createUserUsername
     SqlSetupArgs args3 =
-        new SqlSetupArgs(
-            true, // createTables
-            true, // createDatabase
-            true, // createSchema
-            true, // createUser
-            false, // iamAuthEnabled
-            DatabaseType.MYSQL, // dbType
-            false, // cdcEnabled
-            "datahub_cdc", // cdcUser
-            "datahub_cdc", // cdcPassword
-            "", // createUserUsername - Empty createUserUsername
-            "testpass", // createUserPassword
-            "localhost", // host
-            0, // port
-            "datahub", // databaseName
-            null, // postgresMetadataSchema
-            false, // createSchemaVersionIndex
-            null);
+        mysqlArgs()
+            .createUser(true)
+            .createUserUsername("")
+            .createUserPassword("testpass")
+            .port(0)
+            .databaseName("datahub")
+            .build();
 
     try {
       sqlSetupConfig.validateAuthenticationConfig(args3);
@@ -540,24 +435,13 @@ public class SqlSetupConfigTest {
 
     // Test traditional auth with whitespace-only createUserPassword
     SqlSetupArgs args4 =
-        new SqlSetupArgs(
-            true, // createTables
-            true, // createDatabase
-            true, // createSchema
-            true, // createUser
-            false, // iamAuthEnabled
-            DatabaseType.MYSQL, // dbType
-            false, // cdcEnabled
-            "datahub_cdc", // cdcUser
-            "datahub_cdc", // cdcPassword
-            "testuser", // createUserUsername
-            "   ", // createUserPassword - Whitespace-only createUserPassword
-            "localhost", // host
-            0, // port
-            "datahub", // databaseName
-            null, // postgresMetadataSchema
-            false, // createSchemaVersionIndex
-            null);
+        mysqlArgs()
+            .createUser(true)
+            .createUserUsername("testuser")
+            .createUserPassword("   ")
+            .port(0)
+            .databaseName("datahub")
+            .build();
 
     try {
       sqlSetupConfig.validateAuthenticationConfig(args4);
@@ -578,11 +462,7 @@ public class SqlSetupConfigTest {
 
     SqlSetupArgs args = sqlSetupConfig.createSetupArgs();
 
-    assertNotNull(args);
-    assertEquals(args.getDbType(), DatabaseType.POSTGRES);
-    assertEquals(args.getHost(), "postgreshost");
-    assertEquals(args.getPort(), 5432);
-    assertEquals(args.getDatabaseName(), "complexdb");
+    assertConnection(args, DatabaseType.POSTGRES, "postgreshost", 5432, "complexdb");
     assertEquals(args.getCreateUserUsername(), "pguser");
     assertEquals(args.getCreateUserPassword(), null); // No password - IAM auth enabled
     assertEquals(args.isIamAuthEnabled(), true);
@@ -595,11 +475,7 @@ public class SqlSetupConfigTest {
 
     SqlSetupArgs args = sqlSetupConfig.createSetupArgs();
 
-    assertNotNull(args);
-    assertEquals(args.getDbType(), DatabaseType.MYSQL); // Default
-    assertEquals(args.getHost(), "localhost"); // Default
-    assertEquals(args.getPort(), 3306); // Default for MySQL
-    assertEquals(args.getDatabaseName(), "datahub"); // Default
+    assertConnection(args, DatabaseType.MYSQL, "localhost", 3306, "datahub");
     assertNull(args.getCreateUserUsername()); // Empty default
     assertNull(args.getCreateUserPassword()); // Empty default
     assertFalse(args.isIamAuthEnabled()); // Default
@@ -614,12 +490,7 @@ public class SqlSetupConfigTest {
 
     SqlSetupArgs args = sqlSetupConfig.createSetupArgs();
 
-    assertNotNull(args);
-    assertEquals(args.getDbType(), DatabaseType.POSTGRES);
-    assertEquals(args.getHost(), "localhost");
-    assertEquals(args.getPort(), 5432);
-    assertEquals(args.getDatabaseName(), "testdb");
-    assertEquals(args.getPort(), 5432); // Should be 5432 for PostgreSQL when no explicit port
+    assertConnection(args, DatabaseType.POSTGRES, "localhost", 5432, "testdb");
   }
 
   private static void setPrivateField(Object target, String fieldName, Object value)
@@ -629,23 +500,34 @@ public class SqlSetupConfigTest {
     f.set(target, value);
   }
 
+  private static PostgresSqlSetupProperties enabledPgQueue(
+      String metadataSchema,
+      String queueSchema,
+      String tablePrefix,
+      int visibilityTimeoutSeconds,
+      int retentionMaxAgeSeconds) {
+    PostgresSqlSetupProperties pg = new PostgresSqlSetupProperties();
+    pg.setSchema(metadataSchema);
+    PostgresSqlSetupProperties.PgQueue queue = pg.getPgQueue();
+    queue.setEnabled(true);
+    queue.setSchema(queueSchema);
+    queue.setTablePrefix(tablePrefix);
+    queue.setPayloadCompression("SNAPPY");
+    queue.getTopicDefaults().setPartitionCount(2);
+    queue.getTopicDefaults().setVisibilityTimeoutSeconds(visibilityTimeoutSeconds);
+    queue.getTopicDefaults().setPriorityBands(BANDS_JSON);
+    queue.getTopicDefaults().setRetentionMaxAgeSeconds(retentionMaxAgeSeconds);
+    queue.getTopicDefaults().setMaxRowsPerTopic(0L);
+    queue.getTopicDefaults().setMaxTotalPayloadBytesPerTopic(0L);
+    queue.getRetention().setPartmanPremake(4);
+    queue.getMaintenance().setBatchDeleteLimit(5000);
+    return pg;
+  }
+
   @Test(expectedExceptions = IllegalStateException.class)
   public void testPgQueueUsePartmanInvalidIntervalThrows() throws Exception {
-    PostgresSqlSetupProperties pg = new PostgresSqlSetupProperties();
-    pg.setSchema("q");
-    pg.getPgQueue().setEnabled(true);
-    pg.getPgQueue().setSchema("queue");
-    pg.getPgQueue().setTablePrefix("q");
-    pg.getPgQueue().getTopicDefaults().setPartitionCount(2);
-    pg.getPgQueue().getTopicDefaults().setVisibilityTimeoutSeconds(60);
-    pg.getPgQueue().getTopicDefaults().setPriorityBands(BANDS_JSON);
-    pg.getPgQueue().getTopicDefaults().setRetentionMaxAgeSeconds(0);
-    pg.getPgQueue().getTopicDefaults().setMaxRowsPerTopic(0L);
-    pg.getPgQueue().getTopicDefaults().setMaxTotalPayloadBytesPerTopic(0L);
+    PostgresSqlSetupProperties pg = enabledPgQueue("q", "queue", "q", 60, 0);
     pg.getPgQueue().getRetention().setPartmanPartitionInterval("1 fortnight");
-    pg.getPgQueue().getRetention().setPartmanPremake(4);
-    pg.getPgQueue().getMaintenance().setBatchDeleteLimit(5000);
-    pg.getPgQueue().setPayloadCompression("SNAPPY");
     pg.validateForUse(DatabaseType.POSTGRES);
   }
 
@@ -685,23 +567,11 @@ public class SqlSetupConfigTest {
 
   @Test
   public void testPgQueueEnabledOnPostgres() throws Exception {
-    PostgresSqlSetupProperties pg = new PostgresSqlSetupProperties();
-    pg.getPgQueue().setEnabled(true);
-    pg.getPgQueue().setSchema("DataHub_PGQueue");
-    pg.getPgQueue().setTablePrefix("metadata_queue");
-    pg.getPgQueue().getTopicDefaults().setPartitionCount(2);
-    pg.getPgQueue().getTopicDefaults().setVisibilityTimeoutSeconds(600);
-    pg.getPgQueue().getTopicDefaults().setPriorityBands(BANDS_JSON);
-    pg.getPgQueue().getTopicDefaults().setRetentionMaxAgeSeconds(604800);
-    pg.getPgQueue().getTopicDefaults().setMaxRowsPerTopic(0L);
-    pg.getPgQueue().getTopicDefaults().setMaxTotalPayloadBytesPerTopic(0L);
+    PostgresSqlSetupProperties pg =
+        enabledPgQueue("public", "DataHub_PGQueue", "metadata_queue", 600, 604800);
     pg.getPgQueue().getRetention().setPartmanPartitionInterval("1 day");
-    pg.getPgQueue().getRetention().setPartmanPremake(4);
     pg.getPgQueue().getMaintenance().setCronEnabled(false);
     pg.getPgQueue().getMaintenance().setIntervalSeconds(3600);
-    pg.getPgQueue().getMaintenance().setBatchDeleteLimit(5000);
-    pg.getPgQueue().setPayloadCompression("SNAPPY");
-    pg.setSchema("public");
     pg.validateForUse(DatabaseType.POSTGRES);
     PgQueueSetupOptions q = pg.buildPgQueueOptions();
     assertNotNull(q);
@@ -736,70 +606,40 @@ public class SqlSetupConfigTest {
 
   @Test
   public void testPgCronAdminJdbcConfiguredWithCronEnabled() {
-    PostgresSqlSetupProperties pg = new PostgresSqlSetupProperties();
-    pg.setSchema("q");
-    pg.getPgQueue().setEnabled(true);
-    pg.getPgQueue().setSchema("queue");
-    pg.getPgQueue().setTablePrefix("metadata_queue");
-    pg.getPgQueue().getTopicDefaults().setPartitionCount(2);
-    pg.getPgQueue().getTopicDefaults().setVisibilityTimeoutSeconds(600);
-    pg.getPgQueue().getTopicDefaults().setPriorityBands(BANDS_JSON);
-    pg.getPgQueue().getTopicDefaults().setRetentionMaxAgeSeconds(604800);
-    pg.getPgQueue().getTopicDefaults().setMaxRowsPerTopic(0L);
-    pg.getPgQueue().getTopicDefaults().setMaxTotalPayloadBytesPerTopic(0L);
+    PostgresSqlSetupProperties pg = enabledPgQueue("q", "queue", "metadata_queue", 600, 604800);
     pg.getPgQueue().getRetention().setPartmanPartitionInterval("1 day");
-    pg.getPgQueue().getRetention().setPartmanPremake(4);
     pg.getPgQueue().getMaintenance().setCronEnabled(true);
     pg.getPgQueue().getMaintenance().setIntervalSeconds(3600);
-    pg.getPgQueue().getMaintenance().setBatchDeleteLimit(5000);
     pg.getPgCron().getAdmin().setJdbcUrl("jdbc:postgresql://localhost:5432/postgres");
     pg.getPgCron().getAdmin().setUsername("u");
     pg.getPgCron().getAdmin().setPassword("p");
-    pg.getPgQueue().setPayloadCompression("SNAPPY");
     pg.validateForUse(DatabaseType.POSTGRES);
   }
 
   @Test(expectedExceptions = IllegalStateException.class)
   public void testPgQueueCronEnabledWithoutAdminJdbcUrlThrows() {
-    PostgresSqlSetupProperties pg = new PostgresSqlSetupProperties();
-    pg.setSchema("q");
-    pg.getPgQueue().setEnabled(true);
-    pg.getPgQueue().setSchema("queue");
-    pg.getPgQueue().setTablePrefix("metadata_queue");
-    pg.getPgQueue().getTopicDefaults().setPartitionCount(2);
-    pg.getPgQueue().getTopicDefaults().setVisibilityTimeoutSeconds(600);
-    pg.getPgQueue().getTopicDefaults().setPriorityBands(BANDS_JSON);
-    pg.getPgQueue().getTopicDefaults().setRetentionMaxAgeSeconds(604800);
-    pg.getPgQueue().getTopicDefaults().setMaxRowsPerTopic(0L);
-    pg.getPgQueue().getTopicDefaults().setMaxTotalPayloadBytesPerTopic(0L);
+    PostgresSqlSetupProperties pg = enabledPgQueue("q", "queue", "metadata_queue", 600, 604800);
     pg.getPgQueue().getRetention().setPartmanPartitionInterval("1 day");
-    pg.getPgQueue().getRetention().setPartmanPremake(4);
     pg.getPgQueue().getMaintenance().setCronEnabled(true);
     pg.getPgQueue().getMaintenance().setIntervalSeconds(3600);
-    pg.getPgQueue().getMaintenance().setBatchDeleteLimit(5000);
-    pg.getPgQueue().setPayloadCompression("SNAPPY");
     pg.validateForUse(DatabaseType.POSTGRES);
   }
 
   @Test(expectedExceptions = IllegalStateException.class)
   public void testPgQueueInvalidSchemaThrows() {
-    PostgresSqlSetupProperties pg = new PostgresSqlSetupProperties();
-    pg.setSchema("public");
-    pg.getPgQueue().setEnabled(true);
-    pg.getPgQueue().setSchema("9invalid");
-    pg.getPgQueue().setTablePrefix("metadata_queue");
-    pg.getPgQueue().getTopicDefaults().setPartitionCount(2);
-    pg.getPgQueue().getTopicDefaults().setVisibilityTimeoutSeconds(600);
-    pg.getPgQueue().getTopicDefaults().setPriorityBands(BANDS_JSON);
-    pg.getPgQueue().getTopicDefaults().setRetentionMaxAgeSeconds(0);
-    pg.getPgQueue().getTopicDefaults().setMaxRowsPerTopic(0L);
-    pg.getPgQueue().getTopicDefaults().setMaxTotalPayloadBytesPerTopic(0L);
+    PostgresSqlSetupProperties pg = enabledPgQueue("public", "9invalid", "metadata_queue", 600, 0);
     pg.getPgQueue().getRetention().setPartmanPartitionInterval("1 day");
-    pg.getPgQueue().getRetention().setPartmanPremake(4);
     pg.getPgQueue().getMaintenance().setCronEnabled(false);
     pg.getPgQueue().getMaintenance().setIntervalSeconds(3600);
-    pg.getPgQueue().getMaintenance().setBatchDeleteLimit(5000);
-    pg.getPgQueue().setPayloadCompression("SNAPPY");
     pg.validateForUse(DatabaseType.POSTGRES);
+  }
+
+  private static void assertConnection(
+      SqlSetupArgs args, DatabaseType dbType, String host, int port, String databaseName) {
+    assertNotNull(args);
+    assertEquals(args.getDbType(), dbType);
+    assertEquals(args.getHost(), host);
+    assertEquals(args.getPort(), port);
+    assertEquals(args.getDatabaseName(), databaseName);
   }
 }

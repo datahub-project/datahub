@@ -1,14 +1,17 @@
 package com.linkedin.datahub.upgrade.sqlsetup;
 
+import static com.linkedin.datahub.upgrade.UpgradeStepAssertions.runStep;
+import static com.linkedin.datahub.upgrade.sqlsetup.SqlSetupArgsFixture.mysqlArgs;
+import static com.linkedin.datahub.upgrade.sqlsetup.SqlSetupArgsFixture.postgresArgs;
+import static com.linkedin.datahub.upgrade.sqlsetup.SqlSetupStepTestSupport.assertContainsKeyRejectsNullKey;
+import static com.linkedin.datahub.upgrade.sqlsetup.SqlSetupStepTestSupport.assertContainsKeyRequiresValue;
+import static com.linkedin.datahub.upgrade.sqlsetup.SqlSetupStepTestSupport.stubJdbc;
 import static org.mockito.Mockito.*;
 import static org.testng.Assert.assertEquals;
-import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertTrue;
 
 import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeReport;
-import com.linkedin.datahub.upgrade.UpgradeStepResult;
-import com.linkedin.metadata.config.postgres.DatabaseType;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import io.ebean.Database;
 import io.ebean.SqlUpdate;
@@ -17,7 +20,6 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
-import java.util.function.Function;
 import javax.sql.DataSource;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
@@ -51,43 +53,20 @@ public class CreateTablesStepTest {
         mockSqlUpdate,
         mockUpgradeContext,
         mockUpgradeReport);
-    SqlSetupArgs defaultSetupArgs =
-        new SqlSetupArgs(
-            true, // createTables
-            true, // createDatabase
-            true, // createSchema
-            false, // createUser
-            false, // iamAuthEnabled
-            DatabaseType.MYSQL, // dbType
-            false, // cdcEnabled
-            "datahub_cdc", // cdcUser
-            "datahub_cdc", // cdcPassword
-            null, // createUserUsername
-            null, // createUserPassword
-            "localhost", // host
-            3306, // port
-            "testdb", // databaseName
-            null, // postgresMetadataSchema
-            false, // createSchemaVersionIndex
-            null);
+    SqlSetupArgs defaultSetupArgs = mysqlArgs().build();
     createTablesStep = new CreateTablesStep(mockDatabase, defaultSetupArgs);
     when(mockUpgradeContext.report()).thenReturn(mockUpgradeReport);
 
-    // Setup mock DataSource chain for PreparedStatement approach
-    when(mockDatabase.dataSource()).thenReturn(mockDataSource);
-    when(mockDataSource.getConnection()).thenReturn(mockConnection);
-    when(mockConnection.prepareStatement(anyString())).thenReturn(mockPreparedStatement);
-    when(mockPreparedStatement.executeQuery()).thenReturn(mockResultSet);
-    when(mockPreparedStatement.executeUpdate()).thenReturn(1);
-    when(mockResultSet.next()).thenReturn(false); // Default: database doesn't exist
+    stubJdbc(
+        mockDatabase,
+        mockDataSource,
+        mockConnection,
+        mockPreparedStatement,
+        mockResultSet,
+        mockSqlUpdate);
     when(mockConnection.getAutoCommit()).thenReturn(true);
-
     when(mockConnection.createStatement()).thenReturn(mockStatement);
     when(mockStatement.execute(anyString())).thenReturn(false);
-
-    // Setup mock to return SqlUpdate mock when sqlUpdate is called (for table creation)
-    when(mockDatabase.sqlUpdate(anyString())).thenReturn(mockSqlUpdate);
-    when(mockSqlUpdate.execute()).thenReturn(1); // Return 1 for successful execution
   }
 
   /**
@@ -134,14 +113,8 @@ public class CreateTablesStepTest {
   public void testExecutableSuccessWithMysql() throws SQLException {
     when(mockDatabase.dataSource()).thenReturn(mockDataSource);
 
-    Function<UpgradeContext, UpgradeStepResult> executable = createTablesStep.executable();
-    assertNotNull(executable);
-
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.stepId(), "CreateTablesStep");
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(
+        createTablesStep, mockUpgradeContext, "CreateTablesStep", DataHubUpgradeState.SUCCEEDED);
 
     verify(mockUpgradeReport).addLine("Creating database tables...");
     verify(mockUpgradeReport).addLine(contains("Tables created:"));
@@ -151,36 +124,11 @@ public class CreateTablesStepTest {
   @Test
   public void testExecutableSuccessWithPostgres() throws SQLException {
     // Create a new CreateTablesStep with PostgreSQL configuration
-    SqlSetupArgs postgresSetupArgs =
-        new SqlSetupArgs(
-            true, // createTables
-            true, // createDatabase
-            true, // createSchema
-            false, // createUser
-            false, // iamAuthEnabled
-            DatabaseType.POSTGRES, // dbType
-            false, // cdcEnabled
-            "datahub_cdc", // cdcUser
-            "datahub_cdc", // cdcPassword
-            null, // createUserUsername
-            null, // createUserPassword
-            "localhost", // host
-            5432, // port
-            "testdb", // databaseName
-            "public", // postgresMetadataSchema
-            false, // createSchemaVersionIndex
-            null);
+    SqlSetupArgs postgresSetupArgs = postgresArgs().postgresMetadataSchema("public").build();
     CreateTablesStep postgresStep = new CreateTablesStep(mockDatabase, postgresSetupArgs);
     stubPostgresPreparedStatements(mockConnection, "public", true);
 
-    Function<UpgradeContext, UpgradeStepResult> executable = postgresStep.executable();
-    assertNotNull(executable);
-
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.stepId(), "CreateTablesStep");
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(postgresStep, mockUpgradeContext, "CreateTablesStep", DataHubUpgradeState.SUCCEEDED);
 
     verify(mockUpgradeReport).addLine("Creating database tables...");
     verify(mockUpgradeReport).addLine(contains("Tables created:"));
@@ -190,14 +138,8 @@ public class CreateTablesStepTest {
   @Test
   public void testExecutableWithCreateDatabaseDisabled() throws SQLException {
 
-    Function<UpgradeContext, UpgradeStepResult> executable = createTablesStep.executable();
-    assertNotNull(executable);
-
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.stepId(), "CreateTablesStep");
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(
+        createTablesStep, mockUpgradeContext, "CreateTablesStep", DataHubUpgradeState.SUCCEEDED);
 
     verify(mockUpgradeReport).addLine("Creating database tables...");
     verify(mockUpgradeReport).addLine(contains("Tables created:"));
@@ -209,14 +151,7 @@ public class CreateTablesStepTest {
     // Mock RuntimeException to be thrown
     doThrow(new RuntimeException("Database connection failed")).when(mockSqlUpdate).execute();
 
-    Function<UpgradeContext, UpgradeStepResult> executable = createTablesStep.executable();
-    assertNotNull(executable);
-
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.stepId(), "CreateTablesStep");
-    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    runStep(createTablesStep, mockUpgradeContext, "CreateTablesStep", DataHubUpgradeState.FAILED);
 
     verify(mockUpgradeReport).addLine("Creating database tables...");
     verify(mockUpgradeReport).addLine(contains("Error during execution:"));
@@ -224,22 +159,7 @@ public class CreateTablesStepTest {
 
   @Test
   public void testContainsKey() {
-    java.util.Map<String, java.util.Optional<String>> testMap = new java.util.HashMap<>();
-    testMap.put("key1", java.util.Optional.of("value1"));
-    testMap.put("key2", java.util.Optional.of("value2"));
-    testMap.put("key3", java.util.Optional.empty());
-
-    // Test with existing key that has a value
-    boolean result1 = createTablesStep.containsKey(testMap, "key1");
-    assertTrue(result1);
-
-    // Test with existing key that has empty optional
-    boolean result2 = createTablesStep.containsKey(testMap, "key3");
-    assertTrue(!result2);
-
-    // Test with non-existing key
-    boolean result3 = createTablesStep.containsKey(testMap, "key4");
-    assertTrue(!result3);
+    assertContainsKeyRequiresValue(createTablesStep::containsKey);
   }
 
   @Test(expectedExceptions = NullPointerException.class)
@@ -249,23 +169,13 @@ public class CreateTablesStepTest {
 
   @Test
   public void testContainsKeyWithNullKey() {
-    java.util.Map<String, java.util.Optional<String>> testMap = new java.util.HashMap<>();
-    testMap.put("key1", java.util.Optional.of("value1"));
-
-    boolean result = createTablesStep.containsKey(testMap, null);
-    assertTrue(!result);
+    assertContainsKeyRejectsNullKey(createTablesStep::containsKey);
   }
 
   @Test
   public void testCreateDatabaseIfNotExistsMysql() throws SQLException {
 
-    Function<UpgradeContext, UpgradeStepResult> executable = createTablesStep.executable();
-    assertNotNull(executable);
-
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(createTablesStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
 
     // Verify that PreparedStatement calls were made for database creation
     verify(mockConnection)
@@ -288,13 +198,7 @@ public class CreateTablesStepTest {
     when(mockPreparedStatement.executeUpdate()).thenReturn(1);
     when(mockResultSet.next()).thenReturn(false); // Database doesn't exist
 
-    Function<UpgradeContext, UpgradeStepResult> executable = createTablesStep.executable();
-    assertNotNull(executable);
-
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(createTablesStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
 
     // Verify that table creation SQL was executed
     verify(mockDatabase, atLeastOnce()).sqlUpdate(contains("CREATE TABLE IF NOT EXISTS"));
@@ -304,69 +208,41 @@ public class CreateTablesStepTest {
   public void testGetCreateTableSqlPostgres() throws Exception {
     // This test is now covered by DatabaseOperationsTest
     // Testing the step execution instead
-    Function<UpgradeContext, UpgradeStepResult> executable = createTablesStep.executable();
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(createTablesStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
   }
 
   @Test
   public void testGetCreateTableSqlMysql() throws Exception {
     // This test is now covered by DatabaseOperationsTest
     // Testing the step execution instead
-    Function<UpgradeContext, UpgradeStepResult> executable = createTablesStep.executable();
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(createTablesStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
   }
 
   @Test
   public void testSelectDatabase() throws SQLException {
     // This test is now covered by DatabaseOperationsTest
     // Testing the step execution instead
-    Function<UpgradeContext, UpgradeStepResult> executable = createTablesStep.executable();
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(createTablesStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
   }
 
   @Test
   public void testCreatePostgresDatabaseDirectly() throws SQLException {
     // This test is now covered by DatabaseOperationsTest
     // Testing the step execution instead
-    Function<UpgradeContext, UpgradeStepResult> executable = createTablesStep.executable();
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(createTablesStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
   }
 
   @Test
   public void testCreatePostgresDatabaseDirectlyDatabaseExists() throws SQLException {
     // This test is now covered by DatabaseOperationsTest
     // Testing the step execution instead
-    Function<UpgradeContext, UpgradeStepResult> executable = createTablesStep.executable();
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(createTablesStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
   }
 
   @Test
   public void testCreateDatabaseIfNotExistsPostgresDatabaseExists() throws SQLException {
     // Create a CreateTablesStep with PostgreSQL database
-    SqlSetupArgs postgresArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.POSTGRES,
-            false,
-            "datahub_cdc",
-            "datahub_cdc",
-            null,
-            null,
-            "localhost",
-            5432,
-            "testdb",
-            "testdb",
-            false,
-            null);
+    SqlSetupArgs postgresArgs = postgresArgs().build();
     CreateTablesStep postgresStep = new CreateTablesStep(mockDatabase, postgresArgs);
     // Override pg_database existence to true (schema verify still returns testdb)
     when(mockConnection.prepareStatement(anyString()))
@@ -390,10 +266,7 @@ public class CreateTablesStepTest {
               return ps;
             });
 
-    Function<UpgradeContext, UpgradeStepResult> executable = postgresStep.executable();
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(postgresStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
     verify(mockConnection).prepareStatement(contains("SELECT 1 FROM pg_database"));
   }
 
@@ -406,10 +279,7 @@ public class CreateTablesStepTest {
     // final 0 = key columns already utf8mb4_bin (no collation conversion needed)
     when(mockResultSet.getInt(1)).thenReturn(0, 0, 0, 1, 1, 0);
 
-    Function<UpgradeContext, UpgradeStepResult> executable = createTablesStep.executable();
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(createTablesStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
     verify(mockConnection)
         .prepareStatement(contains("SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA"));
     verify(mockPreparedStatement).setString(1, "testdb");
@@ -420,25 +290,7 @@ public class CreateTablesStepTest {
   @Test
   public void testCreateDatabaseIfNotExistsPostgresDatabaseCheckFails() throws SQLException {
     // Create a CreateTablesStep with PostgreSQL database
-    SqlSetupArgs postgresArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.POSTGRES,
-            false,
-            "datahub_cdc",
-            "datahub_cdc",
-            null,
-            null,
-            "localhost",
-            5432,
-            "testdb",
-            "testdb",
-            false,
-            null);
+    SqlSetupArgs postgresArgs = postgresArgs().build();
     CreateTablesStep postgresStep = new CreateTablesStep(mockDatabase, postgresArgs);
     when(mockConnection.prepareStatement(anyString()))
         .thenAnswer(
@@ -464,10 +316,7 @@ public class CreateTablesStepTest {
               return ps;
             });
 
-    Function<UpgradeContext, UpgradeStepResult> executable = postgresStep.executable();
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(postgresStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
     verify(mockConnection).prepareStatement(contains("SELECT 1 FROM pg_database"));
   }
 
@@ -486,10 +335,7 @@ public class CreateTablesStepTest {
         .thenReturn(mockResultSet);
     when(mockResultSet.next()).thenReturn(false);
 
-    Function<UpgradeContext, UpgradeStepResult> executable = createTablesStep.executable();
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(createTablesStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
     verify(mockConnection)
         .prepareStatement(contains("SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA"));
     verify(mockPreparedStatement).setString(1, "testdb");
@@ -499,25 +345,7 @@ public class CreateTablesStepTest {
   @Test
   public void testCreateTablesMysqlAcquiresFiveConnectionsWhenCreateDatabaseEnabled()
       throws SQLException {
-    SqlSetupArgs args =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.MYSQL,
-            false,
-            "datahub_cdc",
-            "datahub_cdc",
-            null,
-            null,
-            "localhost",
-            3306,
-            "testdb",
-            null,
-            false,
-            null);
+    SqlSetupArgs args = mysqlArgs().build();
     CreateTablesStep step = new CreateTablesStep(mockDatabase, args);
 
     SqlSetupResult result = step.createTables(args);
@@ -531,25 +359,7 @@ public class CreateTablesStepTest {
   @Test
   public void testCreateTablesMysqlAcquiresFourConnectionsWhenCreateDatabaseDisabled()
       throws SQLException {
-    SqlSetupArgs args =
-        new SqlSetupArgs(
-            true,
-            false,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.MYSQL,
-            false,
-            "datahub_cdc",
-            "datahub_cdc",
-            null,
-            null,
-            "localhost",
-            3306,
-            "testdb",
-            null,
-            false,
-            null);
+    SqlSetupArgs args = mysqlArgs().createDatabase(false).build();
     CreateTablesStep step = new CreateTablesStep(mockDatabase, args);
 
     step.createTables(args);
@@ -561,25 +371,7 @@ public class CreateTablesStepTest {
   @Test
   public void testCreateTablesPostgresRunsConcurrentDropAndEnsureIndexStatements()
       throws SQLException {
-    SqlSetupArgs args =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.POSTGRES,
-            false,
-            "datahub_cdc",
-            "datahub_cdc",
-            null,
-            null,
-            "localhost",
-            5432,
-            "testdb",
-            "testdb",
-            false,
-            null);
+    SqlSetupArgs args = postgresArgs().build();
 
     Connection createDbConn = mock(Connection.class);
     Connection selectConn = mock(Connection.class);
@@ -648,25 +440,7 @@ public class CreateTablesStepTest {
 
   @Test
   public void testCreateTablesPostgresSkipsCreateSchemaWhenDisabled() throws SQLException {
-    SqlSetupArgs args =
-        new SqlSetupArgs(
-            true,
-            true,
-            false, // createSchema — pre-provisioned
-            false,
-            false,
-            DatabaseType.POSTGRES,
-            false,
-            "datahub_cdc",
-            "datahub_cdc",
-            null,
-            null,
-            "localhost",
-            5432,
-            "testdb",
-            "dhub",
-            false,
-            null);
+    SqlSetupArgs args = postgresArgs().createSchema(false).postgresMetadataSchema("dhub").build();
     stubPostgresPreparedStatements(mockConnection, "dhub", true);
     CreateTablesStep step = new CreateTablesStep(mockDatabase, args);
 
@@ -680,24 +454,11 @@ public class CreateTablesStepTest {
   @Test
   public void testCreateTablesPostgresFailsWhenPreProvisionedSchemaMissing() throws SQLException {
     SqlSetupArgs args =
-        new SqlSetupArgs(
-            true,
-            false,
-            false, // createSchema — pre-provisioned but missing
-            false,
-            false,
-            DatabaseType.POSTGRES,
-            false,
-            "datahub_cdc",
-            "datahub_cdc",
-            null,
-            null,
-            "localhost",
-            5432,
-            "testdb",
-            "dhub",
-            false,
-            null);
+        postgresArgs()
+            .createDatabase(false)
+            .createSchema(false)
+            .postgresMetadataSchema("dhub")
+            .build();
     stubPostgresPreparedStatements(mockConnection, "dhub", false);
     CreateTablesStep step = new CreateTablesStep(mockDatabase, args);
 
@@ -713,25 +474,7 @@ public class CreateTablesStepTest {
   @Test
   public void testCreateTablesPostgresWithSchemaVersionAcquiresSeventhConnectionAndRunsPostSetup()
       throws SQLException {
-    SqlSetupArgs args =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.POSTGRES,
-            false,
-            "datahub_cdc",
-            "datahub_cdc",
-            null,
-            null,
-            "localhost",
-            5432,
-            "testdb",
-            "testdb",
-            true,
-            null);
+    SqlSetupArgs args = postgresArgs().createSchemaVersionIndex(true).build();
     stubPostgresPreparedStatements(mockConnection, "testdb", true);
     CreateTablesStep step = new CreateTablesStep(mockDatabase, args);
 
