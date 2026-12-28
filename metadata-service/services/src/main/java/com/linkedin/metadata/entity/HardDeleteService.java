@@ -668,7 +668,7 @@ public class HardDeleteService {
    * unbounded, {@code urn} goes in whatever state it is in, and its columns with it.
    *
    * @param versions what the delete of {@code urn} is bounded by, as captured for it
-   * @return how many columns were deleted
+   * @return how many columns were deleted, counting any that were already gone
    */
   public int deleteColumnsOf(
       @Nonnull final OperationContext opContext,
@@ -681,6 +681,7 @@ public class HardDeleteService {
     if (columns.isEmpty()) {
       return 0;
     }
+    validateDelete(opContext, urn);
     final Map<Urn, Optional<DeleteCeiling>> columnVersions = new LinkedHashMap<>();
     columns.forEach(
         column ->
@@ -689,7 +690,6 @@ public class HardDeleteService {
                 reliableHardDelete.isEnabled()
                     ? reliableHardDelete.capture(opContext, column)
                     : Optional.empty()));
-    validateDelete(opContext, urn);
     if (reliableHardDelete.isEnabled() && !isStillTheEntity(opContext, urn, versions)) {
       return 0;
     }
