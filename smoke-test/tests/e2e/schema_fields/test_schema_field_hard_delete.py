@@ -1,3 +1,6 @@
+"""Hard-deleting a dataset deletes its schemaField entities. Needs
+DATAHUB_HARD_DELETE_DELETE_COLUMNS_ENABLED on (smoke-test/env/gms.env sets it; off by default)."""
+
 import logging
 from typing import List
 

@@ -1145,6 +1145,7 @@ public class HardDeleteServiceTest {
   /** The dataset names one column that has an entity. */
   private void storeColumn(final int limit) {
     when(deleteEntityService.isDeleteDependentsEnabled()).thenReturn(true);
+    when(deleteEntityService.isDeleteColumnsEnabled()).thenReturn(true);
     when(deleteEntityService.getDependentDeleteLimit()).thenReturn(limit);
     final SchemaMetadata schema =
         new SchemaMetadata().setFields(new SchemaFieldArray(new SchemaField().setFieldPath("id")));
@@ -1256,13 +1257,24 @@ public class HardDeleteServiceTest {
   }
 
   @Test
-  public void columnsStayWhenDependentDeletesAreOff() {
+  public void columnsStayWhenColumnDeletesAreOff() {
+    storeColumn(LIMIT);
+    when(deleteEntityService.isDeleteColumnsEnabled()).thenReturn(false);
+
+    service(true, null).deleteEntity(opContext, URN);
+
+    verify(entityService, never()).deleteUrn(any(), eq(COLUMN), any(DeleteCeiling.class));
+    verify(entityService).deleteUrn(any(), eq(URN), eq(CAPTURED));
+  }
+
+  @Test
+  public void columnsDoNotDependOnTheDependentsSwitch() {
     storeColumn(LIMIT);
     when(deleteEntityService.isDeleteDependentsEnabled()).thenReturn(false);
 
     service(true, null).deleteEntity(opContext, URN);
 
-    verify(entityService, never()).deleteUrn(any(), eq(COLUMN), any(DeleteCeiling.class));
+    verify(entityService).deleteUrn(any(), eq(COLUMN), eq(COLUMN_CAPTURED));
   }
 
   @Test
