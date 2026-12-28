@@ -32,8 +32,6 @@ Snapshots are off by default. To enable them:
 Keep both variables on once you have taken snapshots. If you turn them off, or roll back to a version of DataHub without snapshots, existing snapshots can be edited, and access to them is decided by the owners, domain and tags they were created with instead of HEAD's.
 :::
 
-Snapshots require MySQL or PostgreSQL as the primary storage. Cassandra is not supported.
-
 ### Limits
 
 Each snapshot is written in a single transaction. The following environment variables on `datahub-gms` limit its size:
