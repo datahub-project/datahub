@@ -442,6 +442,7 @@ export const PLATFORM_URN_TO_LOGO = {
 const POWER_BI_REPORT_SERVER = 'powerbi-report-server';
 const HIVE_METASTORE = 'hive-metastore';
 const OPENAPI_SOURCE = 'openapi';
+const OPENAPI_CONSUMERS = 'openapi-consumers';
 const GOOGLE_DRIVE_SOURCE = 'google-drive';
 
 export const SOURCE_TO_PLATFORM_URN = {
@@ -462,5 +463,6 @@ export const SOURCE_TO_PLATFORM_URN = {
     [POWER_BI_REPORT_SERVER]: POWER_BI_URN,
     [HIVE_METASTORE]: HIVE_URN,
     [OPENAPI_SOURCE]: OPENAPI_URN,
+    [OPENAPI_CONSUMERS]: OPENAPI_URN,
     [GOOGLE_DRIVE_SOURCE]: GOOGLE_DRIVE_URN,
 };

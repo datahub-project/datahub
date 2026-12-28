@@ -73,6 +73,7 @@
     "sources.okta.description": "从 Okta 导入用户和用户组。",
     "sources.omni.description": "从 Omni 导入仪表板、图表以及数据血缘。",
     "sources.openapi.description": "从 OpenAPI（Swagger）规范导入 API 端点及其架构。",
+    "sources.openapiConsumers.description": "通过在应用源代码中查找 OpenAPI 规范的路径，导入从应用到其调用的 API 的数据血缘。",
     "sources.oracle.description": "从 Oracle 导入数据库、架构、表、视图、统计信息以及数据血缘。",
     "sources.pinecone.description": "从 Pinecone 导入索引、命名空间和推断出的元数据架构。",
     "sources.postgres.description": "从 Postgres 导入表、视图、数据库、架构和统计信息。",

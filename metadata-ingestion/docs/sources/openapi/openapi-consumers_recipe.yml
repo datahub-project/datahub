@@ -1,0 +1,20 @@
+source:
+  type: openapi-consumers
+  config:
+    application: shop-android
+
+    # Scan a repository. An SSH deploy key with read access is enough.
+    git_info:
+      repo: acme/shop-android
+      deploy_key: "${DEPLOY_KEY}"
+    # Or scan a local checkout:
+    # path: /checkouts/shop-android
+
+    apis:
+      - name: order_service # `name` of the API entities
+        spec: https://api.example.com/openapi.json
+
+sink:
+  type: datahub-rest
+  config:
+    server: "http://localhost:8080"

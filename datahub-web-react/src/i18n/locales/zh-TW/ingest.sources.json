@@ -73,6 +73,7 @@
     "sources.okta.description": "從 Okta 匯入使用者與群組。",
     "sources.omni.description": "從 Omni 匯入儀表板、圖表與資料血緣。",
     "sources.openapi.description": "從 OpenAPI（Swagger）規格匯入 API 端點及其結構描述。",
+    "sources.openapiConsumers.description": "透過在應用程式原始碼中尋找 OpenAPI 規格的路徑，匯入從應用程式到其呼叫之 API 的資料血緣。",
     "sources.oracle.description": "從 Oracle 匯入資料庫、結構描述、資料表、檢視表、統計資料與資料血緣。",
     "sources.pinecone.description": "從 Pinecone 匯入索引、命名空間與推斷出的中繼資料結構描述。",
     "sources.postgres.description": "從 Postgres 匯入資料表、檢視表、資料庫、結構描述與統計資料。",

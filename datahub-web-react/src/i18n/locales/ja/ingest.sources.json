@@ -73,6 +73,7 @@
     "sources.okta.description": "Oktaからユーザーとグループをインポートします。",
     "sources.omni.description": "OmniからDashboard、Chart、Lineageをインポートします。",
     "sources.openapi.description": "OpenAPI（Swagger）仕様からAPIエンドポイントとそのSchemaをインポートします。",
+    "sources.openapiConsumers.description": "ソースコード内でOpenAPI仕様のパスを検索し、Applicationから呼び出し先のAPIへのLineageをインポートします。",
     "sources.oracle.description": "Oracleからデータベース、Schema、テーブル、ビュー、統計情報、Lineageをインポートします。",
     "sources.pinecone.description": "Pineconeからインデックス、ネームスペース、推測されたメタデータSchemaをインポートします。",
     "sources.postgres.description": "Postgresからテーブル、ビュー、データベース、Schema、統計情報をインポートします。",

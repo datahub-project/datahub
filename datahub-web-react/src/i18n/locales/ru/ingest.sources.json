@@ -73,6 +73,7 @@
     "sources.okta.description": "Импорт пользователей и групп из Okta.",
     "sources.omni.description": "Импорт дашбордов, графиков и lineage из Omni.",
     "sources.openapi.description": "Импорт конечных точек API и их схем из спецификации OpenAPI (Swagger).",
+    "sources.openapiConsumers.description": "Импорт lineage от приложений к вызываемым ими API путём поиска в исходном коде путей из спецификаций OpenAPI.",
     "sources.oracle.description": "Импорт баз данных, схем, таблиц, представлений, статистики и lineage из Oracle.",
     "sources.pinecone.description": "Импорт индексов, пространств имён и предполагаемых схем метаданных из Pinecone.",
     "sources.postgres.description": "Импорт таблиц, представлений, баз данных, схем и статистики из Postgres.",

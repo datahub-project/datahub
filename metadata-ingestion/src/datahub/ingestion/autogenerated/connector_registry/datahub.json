@@ -3726,6 +3726,20 @@
       "platform_name": "OpenAPI",
       "support_status": "BETA"
     },
+    "openapi-consumers": {
+      "capabilities": [
+        {
+          "capability": "LINEAGE_COARSE",
+          "description": "Application to API lineage, from API paths found in the source code",
+          "subtype_modifier": null,
+          "supported": true
+        }
+      ],
+      "classname": "datahub.ingestion.source.openapi_consumers.OpenApiConsumersSource",
+      "platform_id": "openapi",
+      "platform_name": "OpenAPI",
+      "support_status": "ALPHA"
+    },
     "oracle": {
       "capabilities": [
         {
