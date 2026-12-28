@@ -44,6 +44,7 @@ import com.linkedin.common.Owner;
 import com.linkedin.common.OwnerArray;
 import com.linkedin.common.Ownership;
 import com.linkedin.common.OwnershipType;
+import com.linkedin.common.SemanticText;
 import com.linkedin.common.Status;
 import com.linkedin.common.SubTypes;
 import com.linkedin.common.TagAssociation;
@@ -2954,8 +2955,8 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
 
   /**
    * Text keeps two-character words, so {@code Q4} finds a document, and a phrase tells apart names
-   * that differ only in a short part, a synonym or one side of an underscore. Stop words such as
-   * {@code IT} and single characters are dropped.
+   * that differ only in a short part, a synonym or one side of an underscore. The curated text
+   * shares the label. Stop words such as {@code IT} and single characters are dropped.
    */
   @Test
   public void testDocumentBodiesKeepShortWords() throws Exception {
@@ -2963,6 +2964,7 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
     Urn otherPrefix = UrnUtils.getUrn("urn:li:document:short_words_prefix");
     Urn synonym = UrnUtils.getUrn("urn:li:document:short_words_synonym");
     Urn hourly = UrnUtils.getUrn("urn:li:document:short_words_hourly");
+    Urn curated = UrnUtils.getUrn("urn:li:document:short_words_curated");
     Map<Urn, List<MCLItem>> documents =
         Map.of(
             sales,
@@ -2973,7 +2975,10 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
             synonym,
             events(synonym, body("synonym", "Reads database.sales.orders_daily each night")),
             hourly,
-            events(hourly, body("hourly", "Reads db.sales.orders_hourly and db.salesData.raw_x")));
+            events(hourly, body("hourly", "Reads db.sales.orders_hourly and db.salesData.raw_x")),
+            curated,
+            events(
+                curated, body("curated", "nothing here"), new SemanticText().setText("about K7")));
     UpdateIndicesV3Strategy indexer = longQueryIndexer();
     try {
       indexer.processBatch(opContext, documents, false);
@@ -2982,6 +2987,7 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
       assertEquals(searchDocuments("Q4"), List.of(sales));
       assertEquals(searchDocuments("IT"), List.of());
       assertEquals(searchDocuments("q"), List.of());
+      assertEquals(searchDocuments("K7"), List.of(curated));
 
       assertEquals(
           searchDocuments(STRUCTURED_QUERY_PREFIX + "\"db.sales.orders_daily\""), List.of(sales));

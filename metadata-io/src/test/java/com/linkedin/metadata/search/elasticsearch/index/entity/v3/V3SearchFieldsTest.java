@@ -162,12 +162,18 @@ public class V3SearchFieldsTest {
 
     Map<String, List<String>> documentFields =
         V3SearchFields.fullTextFields(List.of(REGISTRY.getEntitySpec("document")));
-    assertTrue(documentFields.containsKey("text"), documentFields.toString());
+    // Document body is rich text (never fetched), while curated semanticText is TEXT
+    assertEquals(
+        documentFields.get("text"),
+        List.of("_aspects.semanticText.semanticText"),
+        documentFields.toString());
     assertEquals(
         documentFields.get(DESCRIPTION), List.of("description"), documentFields.toString());
     assertFalse(documentFields.get(OTHER).contains("text"), documentFields.toString());
-    List<String> freeText =
-        List.of("_aspects.semanticText.semanticText", "_aspects.documentInfo.customProperties");
+    assertFalse(
+        documentFields.get(OTHER).contains("_aspects.semanticText.semanticText"),
+        documentFields.toString());
+    List<String> freeText = List.of("_aspects.documentInfo.customProperties");
     assertTrue(documentFields.get(OTHER).containsAll(freeText), documentFields.toString());
     List<String> documentSources = V3SearchFields.matchedFieldSources(documentFields);
     assertTrue(documentSources.contains("_aspects.documentInfo.title"), documentSources.toString());
