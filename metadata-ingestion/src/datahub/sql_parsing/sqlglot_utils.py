@@ -14,6 +14,7 @@ from datahub.configuration.env_vars import (
     get_sql_parse_cache_size,
     get_sql_parse_max_nesting_depth,
 )
+from datahub.sql_parsing._nesting_guard import check_nesting_depth
 from datahub.sql_parsing.fingerprint_utils import generate_hash
 from datahub.sql_parsing.sql_parsing_common import get_dialect_str as _get_dialect_str
 
@@ -117,81 +118,43 @@ def is_dialect_instance(
     return False
 
 
-_CLOSER_BY_OPENER = {
-    TokenType.L_PAREN: TokenType.R_PAREN,
-    TokenType.L_BRACKET: TokenType.R_BRACKET,
-    TokenType.L_BRACE: TokenType.R_BRACE,
-    TokenType.CASE: TokenType.END,
-}
-_CLOSERS = frozenset(_CLOSER_BY_OPENER.values())
+def _parse_all(
+    sql: str,
+    dialect: sqlglot.Dialect,
+    error_level: Optional[sqlglot.ErrorLevel] = None,
+) -> List[Optional[sqlglot.exp.Expr]]:
+    """Same as sqlglot.parse, but rejects SQL nested deep enough to crash the process."""
+    tokens = dialect.tokenize(sql)
+    check_nesting_depth(tokens, limit=SQL_PARSE_MAX_NESTING_DEPTH)
+    return dialect.parser(error_level=error_level).parse(tokens, sql)
 
 
-class SqlNestingTooDeepError(sqlglot.errors.ParseError):
-    """The query is nested too deeply to parse without risking a stack overflow."""
+def _parse_one(
+    sql: sqlglot.exp.ExpOrStr,
+    dialect: sqlglot.Dialect,
+    error_level: Optional[sqlglot.ErrorLevel] = None,
+) -> sqlglot.exp.Expr:
+    """Same as sqlglot.maybe_parse, but goes through _parse_all."""
+    if isinstance(sql, sqlglot.exp.Expr):
+        return sql
+    if sql is None:
+        raise sqlglot.errors.ParseError("SQL cannot be None")
 
-
-def _max_nesting_depth(sql: str, dialect: sqlglot.Dialect) -> int:
-    # The tokenizer is iterative, so it is safe on any depth, and it knows the
-    # dialect's rules for strings, comments and quoted identifiers.
-    open_closers: List[TokenType] = []
-    max_depth = 0
-    previous: Optional[TokenType] = None
-    for token in dialect.tokenize(sql):
-        token_type = token.token_type
-        closer = _CLOSER_BY_OPENER.get(token_type)
-        if closer is not None:
-            # The CASE in a procedural `END CASE` closes a block.
-            if not (token_type == TokenType.CASE and previous == TokenType.END):
-                open_closers.append(closer)
-                max_depth = max(max_depth, len(open_closers))
-        elif token_type in _CLOSERS:
-            # A bracket also closes any CASE left open inside it, e.g. by a column
-            # named "case". END closes only a CASE, since it ends other blocks too.
-            if token_type != TokenType.END:
-                while open_closers and open_closers[-1] == TokenType.END:
-                    open_closers.pop()
-            if open_closers and open_closers[-1] == token_type:
-                open_closers.pop()
-        previous = token_type
-    return max_depth
-
-
-def _check_nesting_depth(sql: sqlglot.exp.ExpOrStr, dialect: sqlglot.Dialect) -> None:
-    """Raise SqlNestingTooDeepError if parsing `sql` could overflow the C stack.
-
-    sqlglot is a recursive descent parser. Its mypyc-compiled build does not reliably
-    hit Python's recursion limit, so deep nesting segfaults the whole process.
-    """
-    limit = SQL_PARSE_MAX_NESTING_DEPTH
-    if not limit or not isinstance(sql, str):
-        return
-
-    # The depth can't exceed the number of openers, which is much cheaper to get.
-    # Nearly every query stops here.
-    openers = sql.count("(") + sql.count("[") + sql.count("{")
-    if openers + sql.upper().count("CASE") <= limit:
-        return
-
-    depth = _max_nesting_depth(sql, dialect)
-    if depth > limit:
-        raise SqlNestingTooDeepError(
-            f"Query is nested {depth} levels deep, over the limit of {limit}. "
-            "Set DATAHUB_SQL_PARSE_MAX_NESTING_DEPTH to change the limit."
-        )
+    statements = _parse_all(str(sql), dialect, error_level=error_level)
+    if not statements or statements[0] is None:
+        raise sqlglot.errors.ParseError(f"No expression was parsed from '{sql}'")
+    if len(statements) > 1:
+        return sqlglot.exp.Block(expressions=statements)
+    return statements[0]
 
 
 @functools.lru_cache(maxsize=SQL_PARSE_CACHE_SIZE)
 def _parse_statement(
     sql: sqlglot.exp.ExpOrStr, dialect: sqlglot.Dialect
 ) -> sqlglot.exp.Expression:
-    _check_nesting_depth(sql, dialect)
-    statement = sqlglot.maybe_parse(
-        sql, dialect=dialect, error_level=sqlglot.ErrorLevel.IMMEDIATE
-    )
+    statement = _parse_one(sql, dialect, error_level=sqlglot.ErrorLevel.IMMEDIATE)
     if not isinstance(statement, sqlglot.exp.Expression):
-        raise TypeError(
-            f"Expected Expression from maybe_parse(), got {type(statement)}"
-        )
+        raise TypeError(f"Expected Expression from _parse_one(), got {type(statement)}")
 
     # Handle Block statements from sqlglot v29+
     # Sqlglot wraps multi-expression results as Block([stmt, ...]). Several
@@ -257,14 +220,13 @@ def parse_statements_and_pick(sql: str, platform: DialectOrStr) -> sqlglot.exp.E
     logger.debug("Parsing SQL query: %s", sql)
 
     dialect = get_dialect(platform)
-    _check_nesting_depth(sql, dialect)
     # Filter no-op delimiter nodes (Semicolon, EndStatement) that sqlglot
     # produces for trailing semicolons with attached comments or T-SQL
     # BEGIN/END wrappers. Without this, a stray Semicolon could be silently
     # picked as the "main query" via statements[-1].
     statements = [
         expression
-        for expression in sqlglot.parse(sql, dialect=dialect)
+        for expression in _parse_all(sql, dialect)
         if expression and not isinstance(expression, _NOOP_EXPRESSION_TYPES)
     ]
     if not statements:
@@ -404,8 +366,7 @@ def generalize_query(expression: sqlglot.exp.ExpOrStr, dialect: DialectOrStr) ->
     # which is used to determine if queries are functionally equivalent.
 
     dialect = get_dialect(dialect)
-    _check_nesting_depth(expression, dialect)
-    expression = sqlglot.maybe_parse(expression, dialect=dialect)
+    expression = _parse_one(expression, dialect)
 
     def _simplify_node_expressions(node: sqlglot.exp.Expression) -> None:
         # Replace all literals in the expressions with a single placeholder.

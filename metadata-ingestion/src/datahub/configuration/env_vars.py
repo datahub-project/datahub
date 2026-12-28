@@ -561,7 +561,7 @@ def get_sql_parse_cache_size() -> int:
 
 
 def get_sql_parse_max_nesting_depth() -> int:
-    """Deepest nesting of brackets and CASE expressions we hand to the SQL parser.
+    """Deepest nesting (brackets, CASE, chained NOTs, ...) we hand to the SQL parser.
 
     Queries nested deeper fail to parse with a normal, handled error. Compiled sqlglot
     has no recursion limit of its own, so without this they can overflow the C stack
