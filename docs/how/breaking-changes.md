@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Vertex AI: custom training pipelines show their real job type ([#PR_NUMBER](https://github.com/datahub-project/datahub/pull/PR_NUMBER))
+### Vertex AI: custom training pipelines show their real job type ([#22579](https://github.com/datahub-project/datahub/pull/22579))
 
 **Affected:** Vertex AI recipes with `include_training_jobs: true` (the default) that read custom training pipelines.
 
