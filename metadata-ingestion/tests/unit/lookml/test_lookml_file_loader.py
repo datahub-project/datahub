@@ -2,6 +2,7 @@
 temporary project (base project plus one dependency project)."""
 
 import pathlib
+from unittest import mock
 
 from datahub.ingestion.source.looker.looker_common import ViewFieldValue
 from datahub.ingestion.source.looker.looker_config import LookerConnectionDefinition
@@ -257,6 +258,191 @@ class TestLookerModelFromDict:
         assert explicit_resolved == [
             ProjectInclude(project="foreign", include=imported_refine)
         ]
+
+    def test_wildcard_resolves_project_roots_once_per_include(
+        self, lookml_project: LookMLProject
+    ) -> None:
+        for dep_idx in range(3):
+            dep_dir = (
+                lookml_project.base_folder / "imported_projects" / f"dep_{dep_idx}"
+            )
+            dep_dir.mkdir(parents=True, exist_ok=True)
+            lookml_project.projects[f"dep_{dep_idx}"] = dep_dir
+        lookml_project.write(
+            "imported_projects/dep_0/views/f.view.lkml",
+            "view: +v0 { sql_table_name: db.clean.v0 ;; }\n",
+        )
+        model_path = lookml_project.write("models/data.model.lkml")
+        for i in range(2):
+            lookml_project.write(
+                f"views/v{i}.view.lkml",
+                f"view: v{i} {{ sql_table_name: db.raw.v{i} ;; }}\n",
+            )
+
+        orig_resolve = pathlib.Path.resolve
+        resolve_calls = 0
+
+        def counting_resolve(self: pathlib.Path, strict: bool = False) -> pathlib.Path:
+            nonlocal resolve_calls
+            resolve_calls += 1
+            return orig_resolve(self, strict=strict)
+
+        with mock.patch.object(pathlib.Path, "resolve", counting_resolve):
+            first = lookml_project.resolve_includes(["/**/*.view"], model_path)
+            calls_for_2_files = resolve_calls
+
+        for i in range(2, 6):
+            lookml_project.write(
+                f"views/v{i}.view.lkml",
+                f"view: v{i} {{ sql_table_name: db.raw.v{i} ;; }}\n",
+            )
+
+        resolve_calls = 0
+        with mock.patch.object(pathlib.Path, "resolve", counting_resolve):
+            second = lookml_project.resolve_includes(["/**/*.view"], model_path)
+            calls_for_6_files = resolve_calls
+
+        assert len(first) == 2
+        assert len(second) == 6
+        # Adding 4 local files adds exactly 4 Path.resolve calls (one per file),
+        # proving project roots are resolved once per include rather than per file.
+        assert calls_for_6_files - calls_for_2_files == 4
+
+    def test_local_wildcard_excludes_nested_dependency_outside_imported_projects(
+        self, lookml_project: LookMLProject
+    ) -> None:
+        local_view = lookml_project.write(
+            "views/events.view.lkml",
+            "view: events { sql_table_name: db.raw.events ;; }\n",
+        )
+        nested_dep_refine = lookml_project.write(
+            "deps/foreign/views/events_refine.view.lkml",
+            "view: +events { sql_table_name: db.clean.events ;; }\n",
+        )
+        lookml_project.projects["foreign"] = (
+            lookml_project.base_folder / "deps" / "foreign"
+        )
+        model_path = lookml_project.write("models/data.model.lkml")
+
+        local_resolved = lookml_project.resolve_includes(["/**/*.view"], model_path)
+        assert [r.include for r in local_resolved] == [local_view]
+
+        explicit_resolved = lookml_project.resolve_includes(
+            ["//foreign/views/*.view"], model_path
+        )
+        assert explicit_resolved == [
+            ProjectInclude(project="foreign", include=nested_dep_refine)
+        ]
+
+    def test_local_wildcard_excludes_symlinked_imported_project(
+        self, lookml_project: LookMLProject, tmp_path: pathlib.Path
+    ) -> None:
+        local_view = lookml_project.write(
+            "views/events.view.lkml",
+            "view: events { sql_table_name: db.raw.events ;; }\n",
+        )
+        external_dep = tmp_path / "external_foreign"
+        (external_dep / "views").mkdir(parents=True)
+        (external_dep / "views" / "events_refine.view.lkml").write_text(
+            "view: +events { sql_table_name: db.clean.events ;; }\n"
+        )
+        imported_dir = lookml_project.base_folder / "imported_projects"
+        imported_dir.mkdir(parents=True, exist_ok=True)
+        (imported_dir / "foreign").symlink_to(external_dep)
+        model_path = lookml_project.write("models/data.model.lkml")
+
+        local_resolved = lookml_project.resolve_includes(["/**/*.view"], model_path)
+        assert [r.include for r in local_resolved] == [local_view]
+
+    def test_wildcard_deduplicates_transitively_included_files_in_topological_order(
+        self, lookml_project: LookMLProject
+    ) -> None:
+        base_view = lookml_project.write(
+            "views/orders.view.lkml",
+            "view: orders { sql_table_name: raw.orders ;; }\n",
+        )
+        base_layer = lookml_project.write(
+            "refinements/base.layer.lkml",
+            'include: "/views/orders.view"\n'
+            "view: +orders { sql_table_name: base.orders ;; }\n",
+        )
+        # Sorts alphabetically before base.layer.lkml, yet depends on it via include:
+        analytics_layer = lookml_project.write(
+            "refinements/analytics.layer.lkml",
+            'include: "/refinements/base.layer.lkml"\n'
+            "view: +orders { sql_table_name: analytics.orders ;; }\n",
+        )
+        model_path = lookml_project.write("models/data.model.lkml")
+
+        resolved = lookml_project.resolve_includes(
+            ["/refinements/*.layer.lkml"], model_path
+        )
+        assert [r.include for r in resolved] == [base_view, base_layer, analytics_layer]
+
+    def test_wildcard_skips_self_model_and_manifests(
+        self, lookml_project: LookMLProject
+    ) -> None:
+        local_view = lookml_project.write(
+            "views/orders.view.lkml",
+            "view: orders { sql_table_name: raw.orders ;; }\n",
+        )
+        lookml_project.write("manifest.lkml", 'project_name: "test_project"\n')
+        sales_model_path = lookml_project.write(
+            "models/sales.model.lkml",
+            'connection: "my_connection"\ninclude: "/**/*.lkml"\n',
+        )
+
+        model = LookerModel.from_looker_dict(
+            looker_model_dict={
+                "connection": "my_connection",
+                "includes": ["/**/*.lkml"],
+                "explores": [],
+            },
+            base_project_name=BASE_PROJECT_NAME,
+            root_project_name="test_project",
+            base_projects_folders=lookml_project.projects,
+            path=sales_model_path,
+            source_config=lookml_project.config,
+            reporter=lookml_project.reporter,
+        )
+
+        assert [r.include for r in model.resolved_includes] == [local_view]
+
+    def test_loading_viewfile_resolves_includes_lazily(
+        self, lookml_project: LookMLProject
+    ) -> None:
+        base_view = lookml_project.write(
+            "views/orders.view.lkml", "view: orders { sql_table_name: raw.orders ;; }\n"
+        )
+        layer_path = lookml_project.write(
+            "refinements/orders.layer.lkml",
+            'include: "/views/orders.view"\n'
+            "view: +orders { sql_table_name: clean.orders ;; }\n",
+        )
+
+        with mock.patch.object(
+            LookerModel,
+            "resolve_includes",
+            wraps=LookerModel.resolve_includes,
+        ) as spy:
+            viewfile = lookml_project.loader.load_viewfile(
+                layer_path,
+                BASE_PROJECT_NAME,
+                lookml_project.connection,
+                lookml_project.reporter,
+                allow_any_lkml_file=True,
+            )
+            assert viewfile is not None
+            assert [v["name"] for v in viewfile.views] == ["+orders"]
+            assert spy.call_count == 0
+
+            # Only resolves when explicitly requested (e.g., for cross-file extends),
+            # and caches across subsequent calls.
+            resolved = viewfile.get_resolved_includes()
+            assert [r.include for r in resolved] == [base_view]
+            assert spy.call_count == 1
+            assert viewfile.get_resolved_includes() == resolved
+            assert spy.call_count == 1
 
 
 class TestDetermineViewFilePath:

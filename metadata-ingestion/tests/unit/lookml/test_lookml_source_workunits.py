@@ -888,15 +888,20 @@ class TestLookMLRefinementsEndToEnd:
         assert self._upstreams_for(
             run_default, dataset_urn("my_project.view.events")
         ) == ["urn:li:dataset:(urn:li:dataPlatform:postgres,warehouse.raw.events,PROD)"]
-        warning_texts = [
-            f"{w.title}: {w.message}" for w in run_default.source.reporter.warnings
+        conflict_warnings = [
+            w
+            for w in run_default.source.reporter.warnings
+            if w.title == "Conflicting LookML View Refinements Across Models"
         ]
+        assert len(conflict_warnings) == 1
+        assert "{model}" in conflict_warnings[0].message
+        assert "view_naming_pattern" in conflict_warnings[0].message
+        assert "events" not in conflict_warnings[0].message
+        assert any("view=events" in ctx for ctx in conflict_warnings[0].context)
         assert any(
-            "Conflicting LookML View Refinements Across Models" in w
-            and "{model}" in w
-            and "view_naming_pattern" in w
-            for w in warning_texts
-        ), warning_texts
+            "first_model=a_raw" in ctx and "other_model=b_clean" in ctx
+            for ctx in conflict_warnings[0].context
+        )
 
         # Model-scoped view_naming_pattern: both models emit their own version with no conflict warning
         run_scoped = run_source(
@@ -915,3 +920,342 @@ class TestLookMLRefinementsEndToEnd:
             "urn:li:dataset:(urn:li:dataPlatform:postgres,warehouse.clean.events,PROD)"
         ]
         assert run_scoped.source.reporter.warnings.total_elements == 0
+
+    def test_multiple_conflicting_views_group_into_single_warning_entry(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        root = tmp_path / "repo"
+        write_lkml(root / "manifest.lkml", MANIFEST)
+        write_lkml(
+            root / "views" / "events.view.lkml",
+            "view: events {\n"
+            "  sql_table_name: raw.events ;;\n"
+            "  dimension: id { type: number sql: ${TABLE}.id ;; }\n"
+            "}\n",
+        )
+        write_lkml(
+            root / "views" / "orders.view.lkml",
+            "view: orders {\n"
+            "  sql_table_name: raw.orders ;;\n"
+            "  dimension: id { type: number sql: ${TABLE}.id ;; }\n"
+            "}\n",
+        )
+        write_lkml(
+            root / "models" / "a_raw.model.lkml",
+            'connection: "my_connection"\n'
+            'include: "/views/*.view"\n'
+            "explore: events {}\n"
+            "explore: orders {}\n",
+        )
+        write_lkml(
+            root / "models" / "b_clean.model.lkml",
+            'connection: "my_connection"\n'
+            'include: "/views/*.view"\n'
+            "view: +events { sql_table_name: clean.events ;; }\n"
+            "view: +orders { sql_table_name: clean.orders ;; }\n"
+            "explore: events {}\n"
+            "explore: orders {}\n",
+        )
+
+        run = run_source(base_config(root, process_refinements=True))
+        conflict_warnings = [
+            w
+            for w in run.source.reporter.warnings
+            if w.title == "Conflicting LookML View Refinements Across Models"
+        ]
+        assert len(conflict_warnings) == 1
+        assert len(conflict_warnings[0].context) == 2
+        assert "events" not in conflict_warnings[0].message
+        assert "orders" not in conflict_warnings[0].message
+        assert any("view=events" in ctx for ctx in conflict_warnings[0].context)
+        assert any("view=orders" in ctx for ctx in conflict_warnings[0].context)
+
+    def test_identical_models_with_extends_do_not_warn_on_refinement_conflict(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        root = tmp_path / "repo"
+        write_lkml(root / "manifest.lkml", MANIFEST)
+        write_lkml(
+            root / "views" / "parent.view.lkml",
+            "view: parent {\n"
+            "  sql_table_name: analytics.parent ;;\n"
+            "  dimension: id { type: number sql: ${TABLE}.id ;; }\n"
+            "}\n",
+        )
+        write_lkml(
+            root / "views" / "child.view.lkml",
+            'include: "/views/parent.view"\n'
+            "view: child {\n"
+            "  extends: [parent]\n"
+            "  dimension: extra { type: string sql: ${TABLE}.extra ;; }\n"
+            "}\n",
+        )
+        model_lkml = (
+            'connection: "my_connection"\ninclude: "/views/*.view"\nexplore: child {}\n'
+        )
+        write_lkml(root / "models" / "model_a.model.lkml", model_lkml)
+        write_lkml(root / "models" / "model_b.model.lkml", model_lkml)
+
+        run = run_source(base_config(root, process_refinements=True))
+        assert dataset_urn("my_project.view.child") in run.urns_with(
+            ViewPropertiesClass
+        )
+        assert run.source.reporter.warnings.total_elements == 0
+
+    def test_same_view_name_in_different_files_does_not_warn_on_refinement_conflict(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        root = tmp_path / "repo"
+        write_lkml(root / "manifest.lkml", MANIFEST)
+        write_lkml(
+            root / "views_a" / "events.view.lkml",
+            "view: events {\n"
+            "  sql_table_name: schema_a.events ;;\n"
+            "  dimension: id { type: number sql: ${TABLE}.id ;; }\n"
+            "}\n",
+        )
+        write_lkml(
+            root / "views_b" / "events.view.lkml",
+            "view: events {\n"
+            "  sql_table_name: schema_b.events ;;\n"
+            "  dimension: id { type: number sql: ${TABLE}.id ;; }\n"
+            "}\n",
+        )
+        write_lkml(
+            root / "models" / "model_a.model.lkml",
+            'connection: "my_connection"\n'
+            'include: "/views_a/events.view"\n'
+            "explore: events {}\n",
+        )
+        write_lkml(
+            root / "models" / "model_b.model.lkml",
+            'connection: "my_connection"\n'
+            'include: "/views_b/events.view"\n'
+            "explore: events {}\n",
+        )
+
+        run = run_source(base_config(root, process_refinements=True))
+        assert self._upstreams_for(run, dataset_urn("my_project.view.events")) == [
+            "urn:li:dataset:(urn:li:dataPlatform:postgres,warehouse.schema_a.events,PROD)"
+        ]
+        conflict_warnings = [
+            w
+            for w in run.source.reporter.warnings
+            if w.title == "Conflicting LookML View Refinements Across Models"
+        ]
+        assert conflict_warnings == []
+
+    def test_malformed_layer_file_warns_once_and_ingests_base_view(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        root = tmp_path / "repo"
+        write_lkml(root / "manifest.lkml", MANIFEST)
+        write_lkml(
+            root / "views" / "orders.view.lkml",
+            "view: orders {\n"
+            "  sql_table_name: analytics.orders ;;\n"
+            "  dimension: id { type: number sql: ${TABLE}.id ;; }\n"
+            "}\n",
+        )
+        write_lkml(
+            root / "refinements" / "broken.layer.lkml",
+            "view: +orders {\n  sql_table_name: analytics.broken ;;\n",
+        )
+        write_lkml(
+            root / "models" / "sales.model.lkml",
+            'connection: "my_connection"\n'
+            'include: "/views/orders.view.lkml"\n'
+            'include: "/refinements/broken.layer.lkml"\n'
+            "explore: orders {}\n",
+        )
+
+        run = run_source(base_config(root, process_refinements=True))
+        assert self._upstreams_for(run, dataset_urn("my_project.view.orders")) == [
+            "urn:li:dataset:(urn:li:dataPlatform:postgres,warehouse.analytics.orders,PROD)"
+        ]
+        broken_warnings = [
+            w
+            for w in run.source.reporter.warnings
+            if any("broken.layer.lkml" in ctx for ctx in w.context)
+        ]
+        assert len(broken_warnings) == 1
+
+    def test_refinement_switching_derived_table_and_sql_table_name_updates_lineage(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        root = tmp_path / "repo"
+        write_lkml(root / "manifest.lkml", MANIFEST)
+        write_lkml(
+            root / "views" / "base_orders.view.lkml",
+            "view: base_orders {\n"
+            "  sql_table_name: raw.base_orders ;;\n"
+            "  dimension: id { type: number sql: ${TABLE}.id ;; }\n"
+            "}\n",
+        )
+        write_lkml(
+            root / "views" / "graduated.view.lkml",
+            "view: graduated {\n"
+            "  derived_table: { sql: SELECT id FROM raw.old_pdt ;; }\n"
+            "  dimension: id { type: number sql: ${TABLE}.id ;; }\n"
+            "}\n",
+        )
+        write_lkml(
+            root / "views" / "from_dot_ref.view.lkml",
+            "view: from_dot_ref {\n"
+            "  sql_table_name: ${base_orders.SQL_TABLE_NAME} ;;\n"
+            "  dimension: id { type: number sql: ${TABLE}.id ;; }\n"
+            "}\n",
+        )
+        write_lkml(
+            root / "views" / "sql_to_ndt.view.lkml",
+            "view: sql_to_ndt {\n"
+            "  derived_table: { sql: SELECT id FROM raw.legacy_sql ;; }\n"
+            "  dimension: id { type: number sql: ${TABLE}.id ;; }\n"
+            "}\n",
+        )
+        write_lkml(
+            root / "models" / "sales.model.lkml",
+            'connection: "my_connection"\n'
+            'include: "/views/*.view"\n'
+            "view: +graduated { sql_table_name: analytics.graduated_dbt ;; }\n"
+            "view: +from_dot_ref { derived_table: { sql: SELECT id FROM analytics.derived_src ;; } }\n"
+            "view: +sql_to_ndt {\n"
+            "  derived_table: {\n"
+            "    explore_source: base_orders {\n"
+            "      column: id {}\n"
+            "    }\n"
+            "  }\n"
+            "}\n"
+            "explore: base_orders {}\n"
+            "explore: graduated {}\n"
+            "explore: from_dot_ref {}\n"
+            "explore: sql_to_ndt {}\n",
+        )
+
+        run = run_source(base_config(root, process_refinements=True))
+        assert self._upstreams_for(run, dataset_urn("my_project.view.graduated")) == [
+            "urn:li:dataset:(urn:li:dataPlatform:postgres,warehouse.analytics.graduated_dbt,PROD)"
+        ]
+        assert self._upstreams_for(
+            run, dataset_urn("my_project.view.from_dot_ref")
+        ) == [
+            "urn:li:dataset:(urn:li:dataPlatform:postgres,warehouse.analytics.derived_src,PROD)"
+        ]
+        assert self._upstreams_for(run, dataset_urn("my_project.view.sql_to_ndt")) == [
+            dataset_urn("sales.explore.base_orders")
+        ]
+
+    def test_extends_only_and_equivalent_refinements_across_models_do_not_warn(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        root = tmp_path / "repo"
+        write_lkml(root / "manifest.lkml", MANIFEST)
+        write_lkml(
+            root / "views" / "events.view.lkml",
+            "view: events {\n"
+            "  sql_table_name: raw.events ;;\n"
+            "  dimension: id { type: number sql: ${TABLE}.id ;; }\n"
+            "}\n",
+        )
+        write_lkml(
+            root / "views" / "orders.view.lkml",
+            "view: orders {\n"
+            "  sql_table_name: raw.orders ;;\n"
+            "  dimension: id { type: number sql: ${TABLE}.id ;; }\n"
+            "}\n",
+        )
+        write_lkml(
+            root / "models" / "model_a.model.lkml",
+            'connection: "my_connection"\n'
+            'include: "/views/*.view"\n'
+            "view: +orders { sql_table_name: staging.orders ;; }\n"
+            "view: +orders { sql_table_name: prod.orders ;; }\n"
+            "explore: events {}\n"
+            "explore: orders {}\n",
+        )
+        write_lkml(
+            root / "models" / "model_b.model.lkml",
+            'connection: "my_connection"\n'
+            'include: "/views/*.view"\n'
+            "view: +events { extends: [audit_mixin] }\n"
+            "view: +orders { sql_table_name: prod.orders ;; }\n"
+            "explore: events {}\n"
+            "explore: orders {}\n",
+        )
+
+        run = run_source(base_config(root, process_refinements=True))
+        assert run.source.reporter.warnings.total_elements == 0
+
+    def test_malformed_refinement_field_without_name_does_not_crash_in_either_model(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        root = tmp_path / "repo"
+        write_lkml(root / "manifest.lkml", MANIFEST)
+        write_lkml(
+            root / "views" / "events.view.lkml",
+            "view: events {\n"
+            "  sql_table_name: raw.events ;;\n"
+            "  dimension: id { type: number sql: ${TABLE}.id ;; }\n"
+            "}\n",
+        )
+        write_lkml(
+            root / "models" / "a_first.model.lkml",
+            'connection: "my_connection"\n'
+            'include: "/views/events.view"\n'
+            "view: +events {\n"
+            "  dimension: { type: string }\n"
+            "}\n"
+            "explore: events {}\n",
+        )
+        write_lkml(
+            root / "models" / "b_second.model.lkml",
+            'connection: "my_connection"\n'
+            'include: "/views/events.view"\n'
+            "view: +events {\n"
+            "  sql_table_name: clean.events ;;\n"
+            "  dimension: { type: string }\n"
+            "}\n"
+            "explore: events {}\n",
+        )
+
+        run = run_source(base_config(root, process_refinements=True))
+        assert self._upstreams_for(run, dataset_urn("my_project.view.events")) == [
+            "urn:li:dataset:(urn:li:dataPlatform:postgres,warehouse.raw.events,PROD)"
+        ]
+        conflict_warnings = [
+            w
+            for w in run.source.reporter.warnings
+            if w.title == "Conflicting LookML View Refinements Across Models"
+        ]
+        assert len(conflict_warnings) == 1
+
+    def test_identical_refinements_across_models_do_not_warn(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        root = tmp_path / "repo"
+        write_lkml(root / "manifest.lkml", MANIFEST)
+        write_lkml(
+            root / "views" / "events.view.lkml",
+            "view: events {\n"
+            "  sql_table_name: raw.events ;;\n"
+            "  dimension: id { type: number sql: ${TABLE}.id ;; }\n"
+            "}\n",
+        )
+        write_lkml(
+            root / "refinements" / "events.layer.lkml",
+            "view: +events { sql_table_name: clean.events ;; }\n",
+        )
+        model_lkml = (
+            'connection: "my_connection"\n'
+            'include: "/views/events.view"\n'
+            'include: "/refinements/events.layer.lkml"\n'
+            "explore: events {}\n"
+        )
+        write_lkml(root / "models" / "model_a.model.lkml", model_lkml)
+        write_lkml(root / "models" / "model_b.model.lkml", model_lkml)
+
+        run = run_source(base_config(root, process_refinements=True))
+        assert self._upstreams_for(run, dataset_urn("my_project.view.events")) == [
+            "urn:li:dataset:(urn:li:dataPlatform:postgres,warehouse.clean.events,PROD)"
+        ]
+        assert run.source.reporter.warnings.total_elements == 0

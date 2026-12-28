@@ -4,6 +4,7 @@ import copy
 import itertools
 import pathlib
 from typing import Callable, Dict, List, Optional
+from unittest import mock
 
 import pytest
 
@@ -143,6 +144,38 @@ class TestApplyViewRefinement:
         refined = project.refinement_resolver.apply_view_refinement(raw_view)
 
         assert refined == raw_view
+
+    def test_included_files_are_scanned_once_per_model_across_views(
+        self, project: LookMLProject
+    ) -> None:
+        project.write("a.view.lkml", "view: a { sql_table_name: raw.a ;; }\n")
+        project.write("b.view.lkml", "view: b { sql_table_name: raw.b ;; }\n")
+        project.write("c.view.lkml", "view: c { sql_table_name: raw.c ;; }\n")
+        project.write(
+            "refinements.layer.lkml",
+            "view: +a { sql_table_name: clean.a ;; }\n"
+            "view: +b { sql_table_name: clean.b ;; }\n",
+        )
+
+        with mock.patch.object(
+            project.loader,
+            "load_viewfile",
+            wraps=project.loader.load_viewfile,
+        ) as spy:
+            refined_a = project.refinement_resolver.apply_view_refinement(
+                {"name": "a", "sql_table_name": "raw.a"}
+            )
+            refined_b = project.refinement_resolver.apply_view_refinement(
+                {"name": "b", "sql_table_name": "raw.b"}
+            )
+            refined_c = project.refinement_resolver.apply_view_refinement(
+                {"name": "c", "sql_table_name": "raw.c"}
+            )
+
+        assert refined_a["sql_table_name"] == "clean.a"
+        assert refined_b["sql_table_name"] == "clean.b"
+        assert refined_c["sql_table_name"] == "raw.c"
+        assert spy.call_count == 4
 
 
 class TestApplyExploreRefinement:
@@ -293,12 +326,124 @@ def test_merge_refinements_does_not_mutate_inputs() -> None:
     assert first == second
 
 
+def test_refinement_sql_table_name_clears_base_derived_table() -> None:
+    raw_view: dict = {
+        "name": "orders",
+        "derived_table": {
+            "sql": "SELECT id FROM raw.orders",
+            "datahub_transformed_sql": "SELECT id FROM raw.orders",
+        },
+        "datahub_transformed_sql_table_name": "stale.orders",
+    }
+    refinement_views: List[dict] = [
+        {"name": "+orders", "sql_table_name": "analytics.orders_dbt"}
+    ]
+
+    merged_view = LookerRefinementResolver.merge_refinements(raw_view, refinement_views)
+
+    assert merged_view == {"name": "orders", "sql_table_name": "analytics.orders_dbt"}
+
+
+def test_refinement_derived_table_clears_base_sql_table_name() -> None:
+    raw_view: dict = {
+        "name": "orders",
+        "sql_table_name": "${base_orders.SQL_TABLE_NAME}",
+        "datahub_transformed_sql_table_name": "base_orders.SQL_TABLE_NAME",
+    }
+    refinement_views: List[dict] = [
+        {
+            "name": "+orders",
+            "derived_table": {
+                "sql": "SELECT id FROM clean.orders",
+                "datahub_transformed_sql": "SELECT id FROM clean.orders",
+            },
+        }
+    ]
+
+    merged_view = LookerRefinementResolver.merge_refinements(raw_view, refinement_views)
+
+    assert "sql_table_name" not in merged_view
+    assert "datahub_transformed_sql_table_name" not in merged_view
+    assert merged_view["derived_table"] == {
+        "sql": "SELECT id FROM clean.orders",
+        "datahub_transformed_sql": "SELECT id FROM clean.orders",
+    }
+
+
+def test_refinement_switches_between_sql_and_explore_source_derived_table() -> None:
+    sql_base: dict = {
+        "name": "order_summary",
+        "derived_table": {
+            "sql": "SELECT id FROM raw.orders",
+            "datahub_transformed_sql": "SELECT id FROM raw.orders",
+            "persist_for": "24 hours",
+        },
+    }
+    ndt_refinement: List[dict] = [
+        {
+            "name": "+order_summary",
+            "derived_table": {"explore_source": {"name": "orders", "columns": []}},
+        }
+    ]
+
+    switched_to_ndt = LookerRefinementResolver.merge_refinements(
+        sql_base, ndt_refinement
+    )
+    assert "sql" not in switched_to_ndt["derived_table"]
+    assert "datahub_transformed_sql" not in switched_to_ndt["derived_table"]
+    assert switched_to_ndt["derived_table"]["explore_source"] == {
+        "name": "orders",
+        "columns": [],
+    }
+    assert switched_to_ndt["derived_table"]["persist_for"] == "24 hours"
+
+    switched_back_to_sql = LookerRefinementResolver.merge_refinements(
+        switched_to_ndt,
+        [
+            {
+                "name": "+order_summary",
+                "derived_table": {"sql": "SELECT id FROM clean.orders"},
+            }
+        ],
+    )
+    assert "explore_source" not in switched_back_to_sql["derived_table"]
+    assert switched_back_to_sql["derived_table"]["sql"] == "SELECT id FROM clean.orders"
+
+
+def test_merge_refinements_handles_malformed_derived_table_and_nameless_fields() -> (
+    None
+):
+    raw_view: dict = {
+        "name": "orders",
+        "derived_table": {"sql": "SELECT id FROM raw.orders"},
+        "dimensions": [{"name": "id", "type": "number"}],
+    }
+    refinement_views: List[dict] = [
+        {
+            "name": "+orders",
+            "derived_table": "not_a_dict",
+            "dimensions": [
+                {"type": "string"},
+                {"name": "status", "type": "string"},
+            ],
+            "measures": "not_a_list",
+        }
+    ]
+
+    merged_view = LookerRefinementResolver.merge_refinements(raw_view, refinement_views)
+
+    assert merged_view["derived_table"] == {"sql": "SELECT id FROM raw.orders"}
+    assert [d["name"] for d in merged_view["dimensions"]] == ["id", "status"]
+    assert "measures" not in merged_view
+
+
 def test_viewfile_loader_any_lkml_file(tmp_path: pathlib.Path) -> None:
     for file_name in [
         "flights.view.lkml",
         "flights.layer.lkml",
         "flights.model.lkml",
         "flights.dashboard.lkml",
+        "manifest.lkml",
     ]:
         (tmp_path / file_name).write_text('view: +flights { label: "Flights" }')
 
@@ -334,69 +479,8 @@ def test_viewfile_loader_any_lkml_file(tmp_path: pathlib.Path) -> None:
     assert loaded_views("flights.view.lkml", allow_any_lkml_file=False)
     assert loaded_views("flights.layer.lkml", allow_any_lkml_file=False) is None
     assert loaded_views("flights.layer.lkml", allow_any_lkml_file=True)
-    # Model and dashboard files hold no views
+    # Model, dashboard, and manifest files are never loaded via includes
     assert loaded_views("flights.model.lkml", allow_any_lkml_file=True) is None
     assert loaded_views("flights.dashboard.lkml", allow_any_lkml_file=True) is None
+    assert loaded_views("manifest.lkml", allow_any_lkml_file=True) is None
     assert reporter.warnings.total_elements == 0
-
-
-def test_malformed_layer_file_warns_and_ingests_base_view(
-    tmp_path: pathlib.Path,
-) -> None:
-    from datahub.ingestion.api.common import PipelineContext
-    from datahub.ingestion.api.workunit import MetadataWorkUnit
-    from datahub.ingestion.source.looker.lookml_source import LookMLSource
-    from datahub.metadata.schema_classes import UpstreamLineageClass
-
-    (tmp_path / "views").mkdir()
-    (tmp_path / "refinements").mkdir()
-    (tmp_path / "models").mkdir()
-    (tmp_path / "views" / "orders.view.lkml").write_text(
-        "view: orders {\n"
-        "  sql_table_name: analytics.orders ;;\n"
-        "  dimension: id { type: number sql: ${TABLE}.id ;; }\n"
-        "}\n"
-    )
-    (tmp_path / "refinements" / "broken.layer.lkml").write_text(
-        "view: +orders {\n  sql_table_name: analytics.broken ;;\n"
-    )
-    (tmp_path / "models" / "sales.model.lkml").write_text(
-        'connection: "my_connection"\n'
-        'include: "/views/orders.view.lkml"\n'
-        'include: "/refinements/broken.layer.lkml"\n'
-        "explore: orders {}\n"
-    )
-
-    source = LookMLSource(
-        LookMLSourceConfig.model_validate(
-            {
-                "base_folder": str(tmp_path),
-                "project_name": "my_project",
-                "process_refinements": True,
-                "connection_to_platform_map": {
-                    "my_connection": {
-                        "platform": "postgres",
-                        "default_db": "db",
-                        "default_schema": "public",
-                    }
-                },
-            }
-        ),
-        PipelineContext(run_id="malformed-layer-test"),
-    )
-    workunits = list(source.get_workunits())
-    orders_urn = (
-        "urn:li:dataset:(urn:li:dataPlatform:looker,my_project.view.orders,PROD)"
-    )
-    upstreams = {
-        wu.get_urn(): [u.dataset for u in aspect.upstreams]
-        for wu in workunits
-        if isinstance(wu, MetadataWorkUnit)
-        and (aspect := wu.get_aspect_of_type(UpstreamLineageClass)) is not None
-    }
-
-    assert upstreams[orders_urn] == [
-        "urn:li:dataset:(urn:li:dataPlatform:postgres,db.analytics.orders,PROD)"
-    ]
-    warnings = [f"{w.title} {w.message} {w.context}" for w in source.reporter.warnings]
-    assert any("broken.layer.lkml" in w for w in warnings), warnings

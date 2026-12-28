@@ -48,7 +48,7 @@ The `lookml` source accepts the same option for imported projects that another `
 
 #### Matching `view_naming_pattern` for Per-Model Refinements
 
-If your `lookml` recipe enables `process_refinements: true` and multiple models refine the same view differently, include `{model}` in `view_naming_pattern` (for example, `"{project}.{model}.view.{name}"`) in **both** your `lookml` and `looker` recipes so that explores emitted by the `looker` source link to each model's refined view URN.
+If your `lookml` recipe enables `process_refinements: true` and multiple models refine the same view differently, include `{model}` in `view_naming_pattern` (for example, `"{project}.{model}.view.{name}"`) in **both** your `lookml` and `looker` recipes so that explores emitted by the `looker` source link to each model's refined view URN (note that adding `{model}` to `view_naming_pattern` changes the URN of every view, not only refined ones).
 
 #### Probe support
 

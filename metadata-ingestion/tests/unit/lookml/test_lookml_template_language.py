@@ -173,6 +173,21 @@ class TestIncompleteSqlTransformer:
             == "SELECT col_a, col_b FROM orders"
         )
 
+    def test_strips_refinement_prefix_when_adding_from_clause(
+        self, prod_config: LookMLSourceConfig
+    ) -> None:
+        transformer = IncompleteSqlTransformer(
+            source_config=prod_config, reporter=LookMLSourceReport()
+        )
+        view = {"name": "+orders", "derived_table": {"sql": "col_a, col_b"}}
+
+        result = transformer.transform(view)
+
+        assert (
+            result["derived_table"]["datahub_transformed_sql"]
+            == "SELECT col_a, col_b FROM orders"
+        )
+
     def test_complete_sql_is_left_alone(self, prod_config: LookMLSourceConfig) -> None:
         transformer = IncompleteSqlTransformer(
             source_config=prod_config, reporter=LookMLSourceReport()

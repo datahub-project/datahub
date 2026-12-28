@@ -7,15 +7,14 @@ from datahub.ingestion.source.looker.looker_config import LookerConnectionDefini
 from datahub.ingestion.source.looker.looker_dataclasses import (
     LookerConstant,
     LookerViewFile,
+    is_non_view_lkml_file,
 )
 from datahub.ingestion.source.looker.looker_template_language import (
     load_and_preprocess_file,
 )
 from datahub.ingestion.source.looker.lookml_config import (
-    DASHBOARD_FILE_EXTENSION,
     EXPLORE_FILE_EXTENSION,
     LKML_FILE_EXTENSION,
-    MODEL_FILE_EXTENSION,
     VIEW_FILE_EXTENSION,
     LookMLSourceConfig,
     LookMLSourceReport,
@@ -60,10 +59,10 @@ class LookerViewFileLoader:
         matched_any_extension = [
             match for match in [path.endswith(x) for x in allowed_extensions] if match
         ]
-        # Wildcard includes can match model and dashboard files, which hold no views
-        if not matched_any_extension or path.endswith(
-            (MODEL_FILE_EXTENSION, DASHBOARD_FILE_EXTENSION)
-        ):
+        # Wildcard includes can match models, dashboards, or manifests, which are
+        # never valid include targets (inline views of the active model are read via
+        # LookerModel.refinement_sources instead).
+        if not matched_any_extension or is_non_view_lkml_file(path):
             # not a view file
             logger.debug(
                 f"Skipping file {path} because it doesn't appear to be a view file. Matched extensions {allowed_extensions}"

@@ -567,6 +567,15 @@ def check_remote_dependency_url(
     return RemoteDependencyUrlCheck(allowed=True, hostname=hostname)
 
 
+@dataclass(frozen=True)
+class _EmittedViewState:
+    view_urn: str
+    model_name: str
+    raw_view: dict
+    refinements: List[dict]
+    refined_view: dict
+
+
 @platform_name("Looker")
 @config_class(LookMLSourceConfig)
 @support_status(SupportStatus.GA)
@@ -1066,12 +1075,11 @@ class LookMLSource(StatefulIngestionSourceBase):
         # Value: Tuple(model file name, connection name)
         view_connection_map: Dict[str, Tuple[str, str]] = {}
 
-        # Tracks refined raw views emitted per (connection, view file) and per URN so we can
-        # warn when a later model on the same connection refines a shared view differently.
-        emitted_views_by_file: Dict[
-            Tuple[str, str], Dict[str, Tuple[str, str, dict]]
-        ] = defaultdict(dict)
-        emitted_view_by_urn: Dict[str, Tuple[str, dict]] = {}
+        # Tracks emitted views per (connection, view file) so we can warn when a later
+        # model on the same connection refines a shared view differently.
+        emitted_views_by_file: Dict[Tuple[str, str], Dict[str, _EmittedViewState]] = (
+            defaultdict(dict)
+        )
 
         # Map of view name to all possible explores for API-based view lineage
         # A view can be referenced by multiple explores, we'll optimize the assignment
@@ -1220,17 +1228,13 @@ class LookMLSource(StatefulIngestionSourceBase):
                         self.source_config.process_refinements
                         and not self._is_model_scoped_view_naming
                     ):
-                        self._warn_on_conflicting_refinements(
-                            include_path=include.include,
-                            include_project=include.project,
+                        self._check_conflicting_refinements(
+                            emitted_views=emitted_views_by_file.get(
+                                (model.connection, include.include)
+                            ),
                             model_name=model_name,
-                            connection_definition=connection_definition,
-                            viewfile_loader=viewfile_loader,
                             looker_refinement_resolver=looker_refinement_resolver,
                             explore_reachable_views=explore_reachable_views,
-                            emitted_views=emitted_views_by_file.get(
-                                (model.connection, include.include), {}
-                            ),
                         )
                     logger.debug(f"view '{include}' already processed, skipping it")
                     continue
@@ -1259,6 +1263,7 @@ class LookMLSource(StatefulIngestionSourceBase):
                             continue
 
                         self.reporter.report_views_scanned()
+                        base_raw_view = raw_view
                         try:
                             raw_view = looker_refinement_resolver.apply_view_refinement(
                                 raw_view=raw_view,
@@ -1344,14 +1349,14 @@ class LookMLSource(StatefulIngestionSourceBase):
                                     ):
                                         emitted_views_by_file[
                                             (model.connection, include.include)
-                                        ][raw_view_name] = (
-                                            view_urn,
-                                            model_name,
-                                            raw_view,
-                                        )
-                                        emitted_view_by_urn[view_urn] = (
-                                            model_name,
-                                            raw_view,
+                                        ][raw_view_name] = _EmittedViewState(
+                                            view_urn=view_urn,
+                                            model_name=model_name,
+                                            raw_view=base_raw_view,
+                                            refinements=looker_refinement_resolver.get_refinement_from_model_includes(
+                                                raw_view_name
+                                            ),
+                                            refined_view=raw_view,
                                         )
                                     # first time we are discovering this view
                                     logger.debug(
@@ -1390,19 +1395,6 @@ class LookMLSource(StatefulIngestionSourceBase):
                                             logger.warning(
                                                 "Consider enabling the `emit_reachable_views_only` flag to handle this case."
                                             )
-                                    elif (
-                                        self.source_config.process_refinements
-                                        and not self._is_model_scoped_view_naming
-                                        and view_urn in emitted_view_by_urn
-                                    ):
-                                        _, prev_raw_view = emitted_view_by_urn[view_urn]
-                                        if prev_raw_view != raw_view:
-                                            self._report_conflicting_refinement(
-                                                view_name=maybe_looker_view.id.view_name,
-                                                view_urn=view_urn,
-                                                first_model=prev_model_name,
-                                                other_model=model_name,
-                                            )
                             else:
                                 self.reporter.report_views_dropped(
                                     str(maybe_looker_view.id)
@@ -1418,48 +1410,48 @@ class LookMLSource(StatefulIngestionSourceBase):
             # Emit tag definitions for measures and dimensions if we produced any metadata:
             yield from LookerUtil.gen_tag_workunits()
 
-    def _warn_on_conflicting_refinements(
+    def _check_conflicting_refinements(
         self,
-        include_path: str,
-        include_project: str,
+        emitted_views: Optional[Dict[str, _EmittedViewState]],
         model_name: str,
-        connection_definition: LookerConnectionDefinition,
-        viewfile_loader: LookerViewFileLoader,
         looker_refinement_resolver: LookerRefinementResolver,
         explore_reachable_views: Set[str],
-        emitted_views: Dict[str, Tuple[str, str, dict]],
     ) -> None:
         if not emitted_views:
             return
-        looker_viewfile = viewfile_loader.load_viewfile(
-            path=include_path,
-            project_name=include_project,
-            connection=connection_definition,
-            reporter=self.reporter,
-        )
-        if looker_viewfile is None:
-            return
-        for raw_view in looker_viewfile.views:
-            raw_view_name = raw_view["name"]
-            if LookerRefinementResolver.is_refinement(raw_view_name):
-                continue
+        for raw_view_name, state in emitted_views.items():
             if (
                 self.source_config.emit_reachable_views_only
                 and raw_view_name not in explore_reachable_views
             ):
                 continue
-            prev = emitted_views.get(raw_view_name)
-            if prev is None:
-                continue
-            prev_view_urn, prev_model_name, prev_raw_view = prev
-            refined_view = looker_refinement_resolver.apply_view_refinement(
-                raw_view=raw_view
+            other_refinements = (
+                looker_refinement_resolver.get_refinement_from_model_includes(
+                    raw_view_name
+                )
             )
-            if refined_view != prev_raw_view:
+            # Fast path: identical refinement chain guarantees identical merged view.
+            if other_refinements == state.refinements:
+                continue
+            try:
+                other_refined_view = looker_refinement_resolver.apply_view_refinement(
+                    raw_view=state.raw_view
+                )
+            except Exception as e:
+                self.reporter.warning(
+                    title="Error Loading View",
+                    message="Unable to load Looker View.",
+                    context=f"View Details: {state.raw_view}",
+                    exc=e,
+                    log=False,
+                )
+                logger.debug(e, exc_info=e)
+                continue
+            if other_refined_view != state.refined_view:
                 self._report_conflicting_refinement(
                     view_name=raw_view_name,
-                    view_urn=prev_view_urn,
-                    first_model=prev_model_name,
+                    view_urn=state.view_urn,
+                    first_model=state.model_name,
                     other_model=model_name,
                 )
 
@@ -1473,11 +1465,11 @@ class LookMLSource(StatefulIngestionSourceBase):
         self.reporter.warning(
             title="Conflicting LookML View Refinements Across Models",
             message=(
-                f"View '{view_name}' is refined differently in model '{other_model}' "
-                f"than in model '{first_model}', which already emitted {view_urn}. "
+                "A view is refined differently across models on the same connection. "
                 "Keeping the first model's version. Include `{model}` in "
                 "`view_naming_pattern` in both your LookML and Looker recipes to emit "
-                "distinct views per model."
+                "distinct views per model (changing `view_naming_pattern` changes the "
+                "URN of every view)."
             ),
             context=(
                 f"view={view_name}, urn={view_urn}, "

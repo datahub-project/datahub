@@ -18,6 +18,7 @@ from datahub.ingestion.source.looker.looker_constant import (
     DERIVED_DOT_SQL,
     DERIVED_TABLE,
     NAME,
+    REFINEMENT_PREFIX,
     SQL,
     SQL_TABLE_NAME,
     dev,
@@ -300,8 +301,9 @@ class IncompleteSqlTransformer(LookMLViewTransformer):
             sql_query = f"SELECT {sql_query}"
 
         if not re.search(r"FROM\s", sql_query, flags=re.I):
-            # add a FROM clause at the end
-            sql_query = f"{sql_query} FROM {view[NAME]}"
+            # add a FROM clause at the end; strip refinement prefix (+) if present
+            view_name = view[NAME].lstrip(REFINEMENT_PREFIX)
+            sql_query = f"{sql_query} FROM {view_name}"
 
         return sql_query
 
@@ -514,9 +516,7 @@ def load_and_preprocess_file(
     manifest_constants: Optional[Dict[str, "LookerConstant"]] = None,
     resolve_constants: bool = False,
 ) -> dict:
-    manifest_constants = manifest_constants or {}
     parsed = load_lkml(path)
-
     process_lookml_template_language(
         view_lkml_file_dict=parsed,
         reporter=reporter,
@@ -524,7 +524,6 @@ def load_and_preprocess_file(
         manifest_constants=manifest_constants,
         resolve_constants=resolve_constants,
     )
-
     return parsed
 
 
@@ -535,9 +534,7 @@ def load_and_preprocess_file_with_order(
     manifest_constants: Optional[Dict[str, "LookerConstant"]] = None,
     resolve_constants: bool = False,
 ) -> Tuple[dict, List[Tuple[str, int]]]:
-    manifest_constants = manifest_constants or {}
     parsed, declaration_order = load_lkml_with_declaration_order(path)
-
     process_lookml_template_language(
         view_lkml_file_dict=parsed,
         reporter=reporter,
@@ -545,5 +542,4 @@ def load_and_preprocess_file_with_order(
         manifest_constants=manifest_constants,
         resolve_constants=resolve_constants,
     )
-
     return parsed, declaration_order

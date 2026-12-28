@@ -1,10 +1,20 @@
 import copy
 import itertools
 import logging
-from typing import ClassVar, Dict, List, Sequence, Set, Union
+from collections import defaultdict
+from typing import ClassVar, Dict, List, Optional, Sequence, Set, Union
 
 from datahub.ingestion.source.looker.looker_config import LookerConnectionDefinition
-from datahub.ingestion.source.looker.looker_constant import DERIVED_TABLE, NAME
+from datahub.ingestion.source.looker.looker_constant import (
+    DATAHUB_TRANSFORMED_SQL,
+    DATAHUB_TRANSFORMED_SQL_TABLE_NAME,
+    DERIVED_TABLE,
+    EXPLORE_SOURCE,
+    NAME,
+    REFINEMENT_PREFIX,
+    SQL,
+    SQL_TABLE_NAME,
+)
 from datahub.ingestion.source.looker.looker_dataclasses import (
     LookerModel,
     ProjectInclude,
@@ -28,7 +38,7 @@ class LookerRefinementResolver:
     https://cloud.google.com/looker/docs/lookml-refinements#refinements_are_applied_in_order
     """
 
-    REFINEMENT_PREFIX: ClassVar[str] = "+"
+    REFINEMENT_PREFIX: ClassVar[str] = REFINEMENT_PREFIX
     DIMENSIONS: ClassVar[str] = "dimensions"
     MEASURES: ClassVar[str] = "measures"
     DIMENSION_GROUPS: ClassVar[str] = "dimension_groups"
@@ -46,6 +56,7 @@ class LookerRefinementResolver:
     explore_refinement_cache: Dict[
         str, dict
     ]  # Map of explore-name as key, and it is raw view dictionary after applying refinement process
+    _refinements_by_view: Optional[Dict[str, List[dict]]]
 
     def __init__(
         self,
@@ -62,6 +73,7 @@ class LookerRefinementResolver:
         self.reporter = reporter
         self.view_refinement_cache = {}
         self.explore_refinement_cache = {}
+        self._refinements_by_view = None
 
     @staticmethod
     def is_refinement(view_name: str) -> bool:
@@ -76,11 +88,22 @@ class LookerRefinementResolver:
         This follows the process documented at https://help.looker.com/hc/en-us/articles/4419773929107-LookML-refinements
         """
         merge_column: List[dict] = []
-        original_value: List[dict] = original_dict.get(key, [])
-        refine_value: List[dict] = refinement_dict.get(key, [])
-        # name is required field, not going to be None
-        original_column_map = {column[NAME]: column for column in original_value}
-        refine_column_map = {column[NAME]: column for column in refine_value}
+        original_value = original_dict.get(key, [])
+        refine_value = refinement_dict.get(key, [])
+        if not isinstance(original_value, list):
+            original_value = []
+        if not isinstance(refine_value, list):
+            refine_value = []
+        original_column_map = {
+            column[NAME]: column
+            for column in original_value
+            if isinstance(column, dict) and NAME in column
+        }
+        refine_column_map = {
+            column[NAME]: column
+            for column in refine_value
+            if isinstance(column, dict) and NAME in column
+        }
         for existing_column_name in original_column_map:
             existing_column = original_column_map[existing_column_name]
             refine_column = refine_column_map.get(existing_column_name)
@@ -105,6 +128,24 @@ class LookerRefinementResolver:
         )
         if merged_column:
             new_raw_view[key] = merged_column
+
+    @staticmethod
+    def _merge_derived_table(
+        base_derived_table: dict, refinement_derived_table: dict
+    ) -> dict:
+        # derived_table is refined sub-parameter by sub-parameter so refining
+        # persistence keeps sql/explore_source, while switching between sql and
+        # explore_source clears the mutually exclusive query source and any
+        # stale preprocessed SQL.
+        merged = {**base_derived_table, **refinement_derived_table}
+        if SQL in refinement_derived_table:
+            merged.pop(EXPLORE_SOURCE, None)
+            if DATAHUB_TRANSFORMED_SQL not in refinement_derived_table:
+                merged.pop(DATAHUB_TRANSFORMED_SQL, None)
+        elif EXPLORE_SOURCE in refinement_derived_table:
+            merged.pop(SQL, None)
+            merged.pop(DATAHUB_TRANSFORMED_SQL, None)
+        return merged
 
     @staticmethod
     def merge_refinements(raw_view: dict, refinement_views: List[dict]) -> dict:
@@ -136,20 +177,31 @@ class LookerRefinementResolver:
                     LookerRefinementResolver.MEASURES,
                     LookerRefinementResolver.DIMENSION_GROUPS,
                 ):
-                    LookerRefinementResolver.merge_and_set_column(
-                        new_raw_view, refinement, key
-                    )
-                elif key == DERIVED_TABLE and isinstance(
-                    new_raw_view.get(DERIVED_TABLE), dict
-                ):
-                    # derived_table is refined sub-parameter by sub-parameter, so that
-                    # e.g. refining its persistence keeps the sql of the view
-                    new_raw_view[DERIVED_TABLE] = {
-                        **new_raw_view[DERIVED_TABLE],
-                        **value,
-                    }
+                    if isinstance(value, list):
+                        LookerRefinementResolver.merge_and_set_column(
+                            new_raw_view, refinement, key
+                        )
+                elif key == DERIVED_TABLE:
+                    if not isinstance(value, dict):
+                        continue
+                    # sql_table_name and derived_table are mutually exclusive in LookML
+                    new_raw_view.pop(SQL_TABLE_NAME, None)
+                    new_raw_view.pop(DATAHUB_TRANSFORMED_SQL_TABLE_NAME, None)
+                    if isinstance(new_raw_view.get(DERIVED_TABLE), dict):
+                        new_raw_view[DERIVED_TABLE] = (
+                            LookerRefinementResolver._merge_derived_table(
+                                new_raw_view[DERIVED_TABLE], value
+                            )
+                        )
+                    else:
+                        new_raw_view[DERIVED_TABLE] = value
+                elif key == SQL_TABLE_NAME:
+                    new_raw_view[SQL_TABLE_NAME] = value
+                    new_raw_view.pop(DERIVED_TABLE, None)
+                    if DATAHUB_TRANSFORMED_SQL_TABLE_NAME not in refinement:
+                        new_raw_view.pop(DATAHUB_TRANSFORMED_SQL_TABLE_NAME, None)
                 else:
-                    # Any other parameter (e.g. sql_table_name) is overridden
+                    # Any other parameter is overridden
                     new_raw_view[key] = value
 
         return new_raw_view
@@ -163,23 +215,22 @@ class LookerRefinementResolver:
         refined_views: List[dict] = []
 
         for raw_view in views:
-            if view_refinement_name == raw_view[NAME]:
+            if view_refinement_name == raw_view.get(NAME):
                 refined_views.append(raw_view)
 
         return refined_views
 
-    def get_refinement_from_model_includes(self, view_name: str) -> List[dict]:
-        """
-        A refinement can be defined in any LookML file of the project, including the model file.
-        Refinements from included files and from the model file itself are returned in the
-        model file's top-to-bottom declaration order.
-        """
-        refined_views: List[dict] = []
+    def _get_refinements_by_view(self) -> Dict[str, List[dict]]:
+        if self._refinements_by_view is not None:
+            return self._refinements_by_view
+
+        refinements_by_view: Dict[str, List[dict]] = defaultdict(list)
         sources: Sequence[Union[ProjectInclude, dict]] = (
             self.looker_model.refinement_sources
             if self.looker_model.refinement_sources
             else [*self.looker_model.resolved_includes, *self.looker_model.views]
         )
+        prefix_len = len(self.REFINEMENT_PREFIX)
 
         for source in sources:
             if isinstance(source, ProjectInclude):
@@ -190,17 +241,27 @@ class LookerRefinementResolver:
                     self.reporter,
                     allow_any_lkml_file=True,
                 )
-
                 if not included_looker_viewfile:
                     continue
-
-                refined_views.extend(
-                    self.get_refinements(included_looker_viewfile.views, view_name)
-                )
+                views = included_looker_viewfile.views
             else:
-                refined_views.extend(self.get_refinements([source], view_name))
+                views = [source]
 
-        return refined_views
+            for raw_view in views:
+                raw_name = raw_view.get(NAME)
+                if raw_name and self.is_refinement(raw_name):
+                    refinements_by_view[raw_name[prefix_len:]].append(raw_view)
+
+        self._refinements_by_view = dict(refinements_by_view)
+        return self._refinements_by_view
+
+    def get_refinement_from_model_includes(self, view_name: str) -> List[dict]:
+        """
+        A refinement can be defined in any LookML file of the project, including the model file.
+        Refinements from included files and from the model file itself are returned in the
+        model file's top-to-bottom declaration order.
+        """
+        return list(self._get_refinements_by_view().get(view_name, ()))
 
     def should_skip_processing(self, raw_view_name: str) -> bool:
         if LookerRefinementResolver.is_refinement(raw_view_name):

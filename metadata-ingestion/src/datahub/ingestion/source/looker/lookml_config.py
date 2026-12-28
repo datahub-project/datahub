@@ -39,7 +39,6 @@ BASE_PROJECT_NAME = "__BASE"
 EXPLORE_FILE_EXTENSION = ".explore.lkml"
 VIEW_FILE_EXTENSION = ".view.lkml"
 MODEL_FILE_EXTENSION = ".model.lkml"
-DASHBOARD_FILE_EXTENSION = ".dashboard.lkml"
 LKML_FILE_EXTENSION = ".lkml"
 
 DERIVED_VIEW_SUFFIX = r".sql_table_name"
@@ -215,9 +214,9 @@ class LookMLSourceConfig(
         "Refinements are read from the model file and from any included LookML file in the model's "
         "declaration order. A refinement's fields are merged into the view and its view parameters, "
         "such as `sql_table_name` and `derived_table`, override the view's. If multiple models on "
-        "the same connection refine a view differently under the default `view_naming_pattern`, "
+        "the same connection refine a view differently and `view_naming_pattern` omits `{model}`, "
         "the first model wins; include `{model}` in `view_naming_pattern` in both the LookML and "
-        "Looker recipes to emit distinct views per model.",
+        "Looker recipes to emit distinct views per model (note: this changes the URN of every view).",
     )
 
     liquid_variables: Dict[Any, Any] = Field(
