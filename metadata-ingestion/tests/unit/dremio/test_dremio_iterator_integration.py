@@ -100,8 +100,9 @@ class TestDremioIteratorIntegration:
         ]
         assert datasets[0].sql_definition == "SELECT 1"
         assert report.num_view_parent_lookups_failed == 1
-        assert [f.title for f in report.failures] == ["Dremio view parents unavailable"]
-        assert "broken" in report.failures[0].context[0]
+        assert not report.failures
+        assert [w.title for w in report.warnings] == ["Dremio view parents unavailable"]
+        assert "broken" in report.warnings[0].context[0]
         assert not report.dataset_fetch_incomplete
 
     def test_iterator_handles_exceptions_gracefully(self, mock_dremio_source):

@@ -1224,7 +1224,7 @@ class DremioAPIOperations:
             # Raising here closes the catalog iterator before the view or any
             # subsequent datasets reach the source. Keep SQL lineage available.
             self.report.num_view_parent_lookups_failed += 1
-            self.report.failure(
+            self.report.warning(
                 title="Dremio view parents unavailable",
                 message="Could not read the view's parent graph. Lineage from its SQL definition may be incomplete.",
                 context=f"{dataset_id} ({type(exc).__name__})",
