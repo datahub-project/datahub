@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Redshift: profiles, usage and operations move to the dataset's own URN for mixed-case names
+### Redshift: profiles, usage and operations move to the dataset's own URN for mixed-case names ([#22590](https://github.com/datahub-project/datahub/pull/22590))
 
 - **Affected:** Redshift recipes whose `database` value, or whose schema or table names, contain upper-case letters (for example on a cluster with `enable_case_sensitive_identifier` on), with profiling, usage statistics or operational stats enabled. Names that are already all lower case, recipes that set `convert_urns_to_lowercase: true`, and deployments that set `DATAHUB_DATASET_URN_TO_LOWER=true`, are not affected.
 - **Before:** profiles (`datasetProfile`), usage statistics (`datasetUsageStatistics`) and operations (`operation`) were written to a URN built from the lower-cased `database.schema.table`, while the dataset itself (schema, properties, lineage) uses the name as written in the recipe and catalog. The dataset's Stats and Usage tabs stayed empty, and a second, otherwise empty dataset held the numbers. With `include_tables: false`, the profiler also wrote `container` and `dataPlatformInstance` to that lower-cased URN.
