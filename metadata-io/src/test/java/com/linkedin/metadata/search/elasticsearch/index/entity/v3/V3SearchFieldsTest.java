@@ -276,9 +276,25 @@ public class V3SearchFieldsTest {
   @Test
   public void testMappingShapes() {
     Map<String, Object> text =
-        Map.of("type", "text", "analyzer", "v3_text", "search_analyzer", "v3_text_search");
+        Map.of(
+            "type",
+            "text",
+            "analyzer",
+            "v3_text",
+            "search_analyzer",
+            "v3_text_search",
+            "search_quote_analyzer",
+            "v3_text_phrase");
     Map<String, Object> stemmed =
-        Map.of("type", "text", "analyzer", "v3_stemmed", "search_analyzer", "v3_stemmed_search");
+        Map.of(
+            "type",
+            "text",
+            "analyzer",
+            "v3_stemmed",
+            "search_analyzer",
+            "v3_stemmed_search",
+            "search_quote_analyzer",
+            "v3_stemmed_phrase");
 
     Map<String, Object> indexedFullText =
         Map.of(

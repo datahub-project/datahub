@@ -111,6 +111,11 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
   private static final Pattern LETTER_DIGIT_BOUNDARY = Pattern.compile("(?<=[a-zA-Z])(?=\\d)");
   private static final Pattern DIGIT_LETTER_BOUNDARY = Pattern.compile("(?<=\\d)(?=[a-zA-Z])");
   private static final Pattern FUZZY_SPLIT_PATTERN = Pattern.compile("[\\s_\\-]+");
+  private static final Pattern SHORT_WORD_PATTERN =
+      Pattern.compile("(?<![\\p{L}\\p{N}\\p{M}_])[\\p{IsLatin}\\d]{1,2}(?![\\p{L}\\p{N}\\p{M}_])");
+  private static final Pattern ANALYZED_WORD_PATTERN = Pattern.compile("[\\p{L}\\p{N}\\p{M}_]+");
+  private static final Pattern EDGE_PUNCTUATION_PATTERN =
+      Pattern.compile("^[^\\p{L}\\p{N}]+|[^\\p{L}\\p{N}\\p{M}]+$");
 
   /** A query in quotes, the rule the quoted query configuration of search_config.yaml uses. */
   private static final Pattern FULLY_QUOTED_PATTERN = Pattern.compile("^[\"'].+[\"']$");
@@ -549,6 +554,10 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
    *   <li>Terms 7+ chars: ~2 (2 edits). Longer terms tolerate more edits safely.
    * </ul>
    *
+   * <p>A Latin word or number under 3 characters is left out when the query has a longer term.
+   * {@code minimum_should_match} would otherwise count it, so {@code orderz_aa} would need {@code
+   * aa} to match, and the repeated {@code db} of {@code db.a db.b db.c} could match alone.
+   *
    * @param query The sanitized search query
    * @return Query with fuzzy operators added to terms
    */
@@ -570,7 +579,7 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
       int mediumFuzzyEdits) {
     // Split on whitespace, underscores, and hyphens to add ~N fuzzy operator to each sub-term,
     // otherwise terms like "page_view" get ~2 on the whole string which performs poorly.
-    String[] terms = FUZZY_SPLIT_PATTERN.split(query);
+    String[] terms = withoutShortWords(FUZZY_SPLIT_PATTERN.split(query));
     StringBuilder fuzzyQuery = new StringBuilder();
 
     for (int i = 0; i < terms.length; i++) {
@@ -594,6 +603,54 @@ public class V3SearchQueryBuilder extends SearchQueryBuilder {
     }
 
     return fuzzyQuery.toString();
+  }
+
+  /**
+   * Keeps the first occurrence of each word. A clause that needs a share of the words would count
+   * every {@code db} of {@code db.a db.b db.c}, so a text with only {@code db} would match.
+   */
+  @Nonnull
+  public static String withoutRepeatedWords(@Nonnull final String query) {
+    Set<String> seen = new HashSet<>();
+    return Arrays.stream(WHITESPACE_PATTERN.split(query))
+        .filter(
+            term ->
+                ANALYZED_WORD_PATTERN
+                    .matcher(term)
+                    .results()
+                    .map(word -> word.group().toLowerCase(Locale.ROOT))
+                    .anyMatch(word -> !seen.contains(word)))
+        .map(
+            term ->
+                ANALYZED_WORD_PATTERN
+                    .matcher(term)
+                    .replaceAll(
+                        word ->
+                            seen.add(word.group().toLowerCase(Locale.ROOT)) ? word.group() : ""))
+        .collect(Collectors.joining(" "));
+  }
+
+  /** The words {@link #makeFuzzyQuery} keeps, without fuzzy operators or splitting identifiers. */
+  @Nonnull
+  public static String withoutShortWords(@Nonnull final String query) {
+    return String.join(" ", withoutShortWords(WHITESPACE_PATTERN.split(query)));
+  }
+
+  @Nonnull
+  private static String[] withoutShortWords(@Nonnull String[] terms) {
+    String[] longer =
+        Arrays.stream(terms)
+            .map(
+                term ->
+                    SHORT_WORD_PATTERN.matcher(term).find()
+                        ? EDGE_PUNCTUATION_PATTERN
+                            .matcher(SHORT_WORD_PATTERN.matcher(term).replaceAll(""))
+                            .replaceAll("")
+                        : term)
+            .filter(term -> !term.isEmpty())
+            .toArray(String[]::new);
+    boolean quoted = Arrays.stream(terms).anyMatch(term -> term.contains("\""));
+    return quoted || longer.length == 0 ? terms : longer;
   }
 
   /**

@@ -28,11 +28,12 @@ from typing import (
     Type,
     Union,
 )
+from urllib.parse import urlsplit
 
 import progressbar
 from avro.schema import RecordSchema
 from pydantic import BaseModel
-from requests.models import HTTPError
+from requests.models import HTTPError, Response
 from typing_extensions import deprecated
 
 from datahub.cli import config_utils
@@ -440,11 +441,28 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             graph._session.headers.pop("Authorization", None)
         return graph
 
+    @staticmethod
+    def _parse_json(response: Response) -> Dict:
+        try:
+            return response.json()
+        except ValueError as e:
+            # The frontend answers paths it does not know with its HTML page and a 200.
+            # Not an OperationalError: some callers retry those, one with a forced delete.
+            parts = urlsplit(response.url)
+            host = parts.netloc.rpartition("@")[2]
+            raise GraphError(
+                "DataHub returned a response that is not JSON from "
+                f"{parts.scheme}://{host}{parts.path} (status {response.status_code}, "
+                f"content type {response.headers.get('Content-Type')}). Please check that "
+                "the server URL points to DataHub GMS (usually <datahub-gms-host>:8080) or "
+                "the Frontend GMS API (usually <frontend>:9002/api/gms)."
+            ) from e
+
     def _send_restli_request(self, method: str, url: str, **kwargs: Any) -> Dict:
         try:
             response = self._session.request(method, url, **kwargs)
             response.raise_for_status()
-            return response.json()
+            return self._parse_json(response)
         except HTTPError as e:
             try:
                 info = response.json()
@@ -565,7 +583,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             # not found
             return None
         response.raise_for_status()
-        response_json = response.json()
+        response_json = self._parse_json(response)
 
         # Figure out what field to look in.
         record_schema: RecordSchema = aspect_type.RECORD_SCHEMA
@@ -824,7 +842,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
 
         response = self._session.get(endpoint)
         response.raise_for_status()
-        return response.json()
+        return self._parse_json(response)
 
     @deprecated(
         "Use get_aspect for a single aspect or get_entity_semityped for a full entity."

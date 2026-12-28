@@ -2013,7 +2013,7 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
             QueryFilterRewriteChain.EMPTY,
             TEST_SEARCH_SERVICE_CONFIG);
     Set<String> keywordRoots =
-        RenderedQueryFields.keywordRoots(handler.getQuery(operationContext, "id", true));
+        RenderedQueryFields.keywordRoots(handler.getQuery(operationContext, "x", true));
     assertTrue(keywordRoots.contains("name"), keywordRoots.toString());
     assertFalse(keywordRoots.contains("description"), keywordRoots.toString());
     SearchResponse response = mock(SearchResponse.class);
@@ -2025,11 +2025,11 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
         .thenReturn(
             Map.of(
                 "urn",
-                "urn:li:dataset:(urn:li:dataPlatform:hive,db.id,PROD)",
+                "urn:li:dataset:(urn:li:dataPlatform:hive,db.x,PROD)",
                 "name",
-                "id",
+                "x",
                 "description",
-                "id"));
+                "x"));
     when(hits.getHits()).thenReturn(new SearchHit[] {hit});
     OperationContext highlighting =
         operationContext.withSearchFlags(
@@ -2041,7 +2041,7 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
 
     MatchedFieldArray matched =
         handler
-            .extractResult(highlighting, response, null, 0, 10, "id")
+            .extractResult(highlighting, response, null, 0, 10, "x")
             .getEntities()
             .get(0)
             .getMatchedFields();
@@ -2055,7 +2055,7 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
     SearchTemplateCoordinator shadowing = mock(SearchTemplateCoordinator.class);
     when(shadowing.effect(any())).thenReturn(SearchTemplateRollout.Effect.SHADOW);
     handler.extractResult(
-        highlighting.withSearchTemplateRuntime(shadowing), response, null, 0, 10, "id");
+        highlighting.withSearchTemplateRuntime(shadowing), response, null, 0, 10, "x");
     verify(shadowing, never())
         .shadow(any(), any(), any(), anyBoolean(), anyBoolean(), anyBoolean());
   }
