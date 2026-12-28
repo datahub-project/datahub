@@ -12,6 +12,7 @@ import io.ebean.datasource.DataSourceConfig;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.MockitoAnnotations;
+import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -29,6 +30,11 @@ public class SqlSetupEbeanFactoryTest {
 
     // Set up environment variables for testing
     System.setProperty("CREATE_DB", "true");
+  }
+
+  @AfterMethod
+  public void tearDown() {
+    System.clearProperty("CREATE_DB");
   }
 
   @Test
