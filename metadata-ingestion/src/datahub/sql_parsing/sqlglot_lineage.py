@@ -2063,9 +2063,15 @@ def _drop_unnamed_tables(tables: Iterable[_TableName]) -> OrderedSet[_TableName]
     return OrderedSet(t for t in tables if not _is_unnamed_table(t))
 
 
+# Physical tables reachable from each scope. Only valid while the scope tree is unchanged,
+# so it must not outlive a single _list_joins call.
+_ScopeTablesCache = Dict[sqlglot.optimizer.Scope, OrderedSet[_TableName]]
+
+
 def _collect_tables_from_scope(
     scope: sqlglot.optimizer.Scope,
     dialect: sqlglot.Dialect,
+    cache: _ScopeTablesCache,
 ) -> OrderedSet[_TableName]:
     """Collect physical tables from a scope by walking scope.sources.
 
@@ -2074,7 +2080,14 @@ def _collect_tables_from_scope(
     those that are actually referenced in the scope's FROM/JOIN clauses — not
     sibling CTEs that are merely visible from the same WITH clause. Skips
     UDTF scopes (LATERAL/UNNEST) since those include correlated references.
+
+    A CTE referenced several times is the same scope object each time, so results are
+    cached per scope. Otherwise, chained self-joined CTEs take time exponential in the
+    length of the chain. Callers must not mutate the returned set.
     """
+    if (cached := cache.get(scope)) is not None:
+        return cached
+
     tables: OrderedSet[_TableName] = OrderedSet()
 
     # Determine which source names are actually used as FROM/JOIN targets
@@ -2096,7 +2109,9 @@ def _collect_tables_from_scope(
                     }
                 if name not in referenced_names:
                     continue
-            tables.update(_collect_tables_from_scope(source, dialect))
+            tables.update(_collect_tables_from_scope(source, dialect, cache))
+
+    cache[scope] = tables
     return tables
 
 
@@ -2104,6 +2119,7 @@ def _get_join_side_tables(
     target: sqlglot.exp.Expression,
     dialect: sqlglot.Dialect,
     scope: sqlglot.optimizer.Scope,
+    cache: _ScopeTablesCache,
 ) -> OrderedSet[_TableName]:
     target_alias_or_name = target.alias_or_name
     source = scope.sources.get(target_alias_or_name)
@@ -2115,7 +2131,7 @@ def _get_join_side_tables(
             # direct Table sources, which would pollute results. These are
             # handled by the dedicated LATERAL section in _list_joins.
             return OrderedSet()
-        return _collect_tables_from_scope(source, dialect)
+        return _collect_tables_from_scope(source, dialect, cache)
     return OrderedSet()
 
 
@@ -2164,6 +2180,7 @@ def _list_joins(
     resolve_join_column_case = is_dialect_instance(dialect, "databricks")
 
     joins: List[_JoinInfo] = []
+    scope_tables_cache: _ScopeTablesCache = {}
 
     scope: sqlglot.optimizer.Scope
     for scope in root_scope.traverse():
@@ -2179,6 +2196,7 @@ def _list_joins(
                     target=from_clause.this,
                     dialect=dialect,
                     scope=scope,
+                    cache=scope_tables_cache,
                 )
             )
 
@@ -2192,6 +2210,7 @@ def _list_joins(
                     target=join_target,
                     dialect=dialect,
                     scope=scope,
+                    cache=scope_tables_cache,
                 )
 
             # We don't need to check for `using` here because it's normalized to `on`
@@ -2218,8 +2237,17 @@ def _list_joins(
                 #   SELECT * FROM users
                 #   JOIN cte_alias ON users.id = cte_alias.user_id
                 # would incorrectly include t2 as part of the left side tables.
-                left_side_tables = OrderedSet(left_side_tables & unique_tables)
-                right_side_tables = OrderedSet(right_side_tables & unique_tables)
+                #
+                # Keep the order in which the tables appear in the query. unique_tables is
+                # only good for membership checks: sqlglot collects the columns of the join
+                # condition in a plain set, so its order changes with the hash seed. Note
+                # that `left_side_tables & unique_tables` would take on that order.
+                left_side_tables = OrderedSet(
+                    t for t in left_side_tables if t in unique_tables
+                )
+                right_side_tables = OrderedSet(
+                    t for t in right_side_tables if t in unique_tables
+                )
             else:
                 # Some joins (cross join, lateral join, etc.) don't have an ON clause.
                 # In those cases, we have some best-effort logic at least extract the
@@ -2286,7 +2314,9 @@ def _list_joins(
             for from_clause in scope.find_all(sqlglot.exp.From):
                 if not isinstance(from_clause.this, sqlglot.exp.Lateral):
                     qualified_left.update(
-                        _get_join_side_tables(from_clause.this, dialect, scope)
+                        _get_join_side_tables(
+                            from_clause.this, dialect, scope, scope_tables_cache
+                        )
                     )
 
             # Get tables from lateral subquery
