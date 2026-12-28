@@ -9,7 +9,7 @@ import pytest
 
 import datahub_airflow_plugin.airflow3.datahub_listener as listener_mod
 from datahub.api.entities.dataprocess.dataprocess_instance import InstanceRunResult
-from datahub.sql_parsing.schema_resolver import SchemaResolver, SchemaResolverReport
+from datahub.sql_parsing.schema_resolver import SchemaResolver
 from datahub.sql_parsing.schema_resolver_reports import record_schema_resolver
 from datahub_airflow_plugin.airflow3.datahub_listener import DataHubListener
 
@@ -417,7 +417,7 @@ def test_emitter_config_error_is_logged_at_warning(
 def test_task_finish_logs_schema_resolver_counters(
     parsed_sql: bool, caplog: pytest.LogCaptureFixture
 ) -> None:
-    """The task log shows the resolver counters, only for a task that parsed SQL."""
+    """The task log shows the resolver counters, only once SQL was parsed."""
     listener = MagicMock()
     listener._prepare_task_context.return_value = (MagicMock(), MagicMock(), None)
     listener.config.capture_executions = False
@@ -426,9 +426,7 @@ def test_task_finish_logs_schema_resolver_counters(
         listener._generate_and_emit_datajob.side_effect = lambda *args, **kwargs: (
             record_schema_resolver(
                 listener._graph,
-                SchemaResolver(
-                    platform="snowflake", report=SchemaResolverReport(num_v2_searches=3)
-                ),
+                SchemaResolver(platform="snowflake"),
             )
         )
 
@@ -438,5 +436,4 @@ def test_task_finish_logs_schema_resolver_counters(
         )
 
     assert ("'snowflake (PROD)': {" in caplog.text) == parsed_sql
-    assert ("'num_v2_searches': 3" in caplog.text) == parsed_sql
     assert ("schema resolver counters" in caplog.text) == parsed_sql

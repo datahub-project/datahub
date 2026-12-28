@@ -6,9 +6,6 @@ if TYPE_CHECKING:
     from datahub.ingestion.graph.client import DataHubGraph
     from datahub.sql_parsing.schema_resolver import SchemaResolver, SchemaResolverReport
 
-# This module must not import sqlglot at runtime, and so not schema_resolver: every
-# pipeline imports it, and a base install has no SQL parser.
-
 _MAX_PRINTED_RESOLVERS = 10
 
 # For each graph, by id: a report and the names of the resolvers that count into it.
@@ -33,6 +30,7 @@ def collect_schema_resolver_reports(
         return {}
     reports: Dict[str, "SchemaResolverReport"] = {}
     seen: Counter[str] = Counter()
+    # A copy: a parse still running in another thread can record a resolver.
     for report, names in list(_reports_by_graph.get(graph, {}).values()):
         name = " + ".join(names)
         seen[name] += 1

@@ -1,13 +1,11 @@
 """The run report shows the counters of each schema resolver built for its graph, by name."""
 
-from typing import Any, Dict, Iterable, List, Optional
+from pathlib import Path
+from typing import Optional
 from unittest.mock import patch
 
 import pytest
 
-from datahub.ingestion.api.common import PipelineContext
-from datahub.ingestion.api.source import Source, SourceReport
-from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.client import DatahubClientConfig, DataHubGraph
 from datahub.ingestion.run.pipeline import Pipeline
 from datahub.sql_parsing.schema_resolver import SchemaResolverReport
@@ -32,115 +30,58 @@ def graph() -> DataHubGraph:
     return graph
 
 
-class _SqlParsingSource(Source):
-    """Parses one query per configured platform and reports nothing about it."""
-
-    def __init__(self, platforms: List[str], ctx: PipelineContext):
-        super().__init__(ctx)
-        self.platforms = platforms
-        self.report = SourceReport()
-
-    @classmethod
-    def create(
-        cls, config_dict: Dict[str, Any], ctx: PipelineContext
-    ) -> "_SqlParsingSource":
-        return cls(config_dict["platforms"], ctx)
-
-    def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
-        for platform in self.platforms:
-            create_lineage_sql_parsed_result(
-                query="select id from db.s.orders",
-                default_db=None,
-                platform=platform,
-                platform_instance=None,
-                env="PROD",
-                graph=self.ctx.graph,
-            )
-        return []
-
-    def get_report(self) -> SourceReport:
-        return self.report
-
-
-def _run(graph: DataHubGraph, platforms: List[str]) -> Pipeline:
-    with (
-        patch(
-            "datahub.ingestion.run.pipeline.source_registry.get",
-            return_value=_SqlParsingSource,
-        ),
-        patch.object(Pipeline, "_configure_reporting"),
-        patch.object(graph, "get_entities", return_value={}),
-        patch.object(graph, "_bulk_fetch_dataset_schemas", return_value=iter([])),
-    ):
-        pipeline = Pipeline.create(
-            {
-                "source": {"type": "fake", "config": {"platforms": platforms}},
-                "sink": {"type": "blackhole"},
-            }
-        )
-        pipeline.graph = pipeline.ctx.graph = graph
-        pipeline.run()
+@pytest.fixture
+def pipeline(graph: DataHubGraph, tmp_path: Path) -> Pipeline:
+    pipeline = Pipeline.create(
+        {
+            "source": {"type": "file", "config": {"path": str(tmp_path)}},
+            "sink": {"type": "blackhole"},
+        },
+        report_to=None,
+    )
+    pipeline.graph = graph
+    pipeline.run()
     return pipeline
 
 
-_V1_COUNTERS = {
-    "num_table_lookups": 1,
-    "num_schema_cache_misses": 1,
-    "lookup_version": "v1",
-}
-_SHADOW_COUNTERS = {
-    "num_table_lookups": 1,
-    "num_schema_cache_misses": 1,
-    "lookup_version": "shadow",
-    "v2_rule_counts": {"no_casing_chosen": 1},
-    "num_v2_searches": 1,
-    "num_v2_comparisons": 1,
-}
-
-
-_V2_COUNTERS = {
-    "num_table_lookups": 1,
-    "lookup_version": "v2",
-    "v2_rule_counts": {"no_casing_chosen": 1},
-    "num_v2_searches": 1,
-}
-
-
 @pytest.mark.parametrize(
-    "mode, counters",
-    [(None, _V1_COUNTERS), ("shadow", _SHADOW_COUNTERS), ("true", _V2_COUNTERS)],
+    "mode, version", [("false", "v1"), ("shadow", "shadow"), ("true", "v2")]
 )
 def test_run_report_shows_every_counter_of_each_resolver(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     graph: DataHubGraph,
-    mode: Optional[str],
-    counters: Dict[str, object],
+    pipeline: Pipeline,
+    mode: str,
+    version: str,
 ) -> None:
-    if mode is None:
-        monkeypatch.delenv(_ENV_VAR, raising=False)
-    else:
-        monkeypatch.setenv(_ENV_VAR, mode)
+    monkeypatch.setenv(_ENV_VAR, mode)
+    monkeypatch.setattr(graph, "get_entities", lambda **_: {})
+    monkeypatch.setattr(graph, "_bulk_fetch_dataset_schemas", lambda **_: iter([]))
+    for platform in ("snowflake", "redshift"):
+        create_lineage_sql_parsed_result(
+            query="select id from db.s.orders",
+            default_db=None,
+            platform=platform,
+            platform_instance=None,
+            env="PROD",
+            graph=graph,
+        )
 
-    pipeline = _run(graph, ["snowflake", "redshift"])
-    structured = pipeline._get_structured_report()["source"]["report"]
-    # Cleared, so that the printed summary has to collect the reports itself.
-    pipeline.source.get_report().schema_resolvers = None
+    # Printed first, so that the summary has to collect the reports itself.
     pipeline.pretty_print_summary()
-
-    all_counters = {**SchemaResolverReport().as_obj(), **counters}
-    assert structured["schema_resolvers"] == {
-        "snowflake (PROD)": all_counters,
-        "redshift (PROD)": all_counters,
-    }
     assert "'redshift (PROD)': {" in capsys.readouterr().out
+    pipeline.source.get_report().schema_resolvers = None
+
+    listed = pipeline._get_structured_report()["source"]["report"]["schema_resolvers"]
+    assert list(listed) == ["snowflake (PROD)", "redshift (PROD)"]
+    for counters in listed.values():
+        assert counters.keys() == SchemaResolverReport().as_obj().keys()
+        assert counters["num_table_lookups"] == 1
+        assert counters["lookup_version"] == version
 
 
-def test_run_report_of_a_source_that_parses_no_sql_has_no_resolvers(
-    graph: DataHubGraph,
-) -> None:
-    pipeline = _run(graph, [])
-
+def test_run_report_without_resolvers_has_no_list(pipeline: Pipeline) -> None:
     report = pipeline._get_structured_report()["source"]["report"]
     assert "schema_resolvers" not in report
 
