@@ -27,6 +27,7 @@ import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -459,6 +460,60 @@ public class PlatformInstanceClaimService {
   }
 
   /**
+   * Takes {@code pipeline} off claims for good, as its own run would when it stops presenting them:
+   * for a recipe that was deleted without a last run, which would otherwise hold its claims, or
+   * keep a dispute open, forever. A claim it alone held goes to the recipes that disagreed with it,
+   * when they agree among themselves.
+   *
+   * @param connections the claims to take it off; null takes it off every claim that lists it
+   * @param dryRun plan each release and report it without writing anything
+   * @throws InvalidClaimRequest when the pipeline has no name or too many claims are named
+   */
+  @Nonnull
+  public RunResult releasePipeline(
+      @Nonnull OperationContext caller,
+      @Nonnull ClaimAuthorizer authorizer,
+      @Nonnull String pipeline,
+      @Nullable List<Urn> connections,
+      boolean dryRun) {
+    ClaimLimits.required("pipeline name", pipeline);
+    ClaimLimits.atMost(ClaimLimits.MAX_CLAIMS, "connections", connections);
+    Releases releases = new Releases();
+    List<Urn> targets =
+        connections != null
+            ? connections
+            : claimStore.load().stream()
+                .filter(claim -> claim.isListing(pipeline))
+                .map(ConnectionClaim::getUrn)
+                .toList();
+    List<Urn> distinct = List.copyOf(new LinkedHashSet<>(targets));
+    Prefetched reads = prefetch(distinct);
+    for (Urn urn : distinct) {
+      if (!authorizer.mayUpdate(caller, urn, true)) {
+        releases.unauthorized().add(new ClaimRelease(urn.toString(), null, null));
+        continue;
+      }
+      release(
+          caller,
+          authorizer,
+          urn,
+          pipeline,
+          existing -> ClaimPlanner.planOperatorRelease(existing, pipeline),
+          releases,
+          reads,
+          dryRun);
+    }
+    Releases visible = releases.readableBy(caller, authorizer);
+    return new RunResult(
+        List.of(),
+        visible.released(),
+        visible.retired(),
+        visible.failed(),
+        visible.unauthorized(),
+        null);
+  }
+
+  /**
    * Every claim, read from storage: the registry cache may not hold one yet that this pipeline's
    * previous run made, and if no later run follows, a claim missed here is never released. Null
    * when they cannot be read; the run's own claims are written by then and must still be reported.
@@ -507,7 +562,15 @@ public class PlatformInstanceClaimService {
         releases.unauthorized().add(new ClaimRelease(urn.toString(), null, null));
         continue;
       }
-      release(caller, authorizer, urn, pipeline, platforms, releases, reads);
+      release(
+          caller,
+          authorizer,
+          urn,
+          pipeline,
+          existing -> ClaimPlanner.planRelease(existing, pipeline, platforms),
+          releases,
+          reads,
+          false);
     }
   }
 
@@ -516,17 +579,16 @@ public class PlatformInstanceClaimService {
       @Nonnull ClaimAuthorizer authorizer,
       @Nonnull Urn urn,
       @Nonnull String pipeline,
-      @Nullable Set<Urn> platforms,
+      @Nonnull Function<DataPlatformConnectionInfo, ClaimPlan> decide,
       @Nonnull Releases releases,
-      @Nonnull Prefetched reads) {
+      @Nonnull Prefetched reads,
+      boolean dryRun) {
     try {
+      Permission permission = existing -> requireMayActFor(caller, authorizer, existing, pipeline);
       Written written =
-          write(
-              caller,
-              reads,
-              urn,
-              existing -> requireMayActFor(caller, authorizer, existing, pipeline),
-              existing -> ClaimPlanner.planRelease(existing, pipeline, platforms));
+          dryRun
+              ? plan(reads, urn, permission, decide)
+              : write(caller, reads, urn, permission, decide);
       if (!written.written()) {
         return;
       }
@@ -541,6 +603,21 @@ public class PlatformInstanceClaimService {
       log.warn("Failed to release {} from {}", pipeline, urn, e);
       releases.failed().add(new ClaimRelease(urn.toString(), null, NOT_RELEASED));
     }
+  }
+
+  /** What {@link #write} would do with the claim as it reads now, without writing it. */
+  @Nonnull
+  private static Written plan(
+      @Nonnull Prefetched reads,
+      @Nonnull Urn urn,
+      @Nonnull Permission permission,
+      @Nonnull Function<DataPlatformConnectionInfo, ClaimPlan> decide)
+      throws Exception {
+    DataPlatformConnectionInfo existing = claimOf(reads.take(urn));
+    permission.check(existing);
+    ClaimPlan plan = decide.apply(existing);
+    boolean writes = plan.write() != null;
+    return new Written(plan, writes, writes ? plan.write() : existing);
   }
 
   /**
