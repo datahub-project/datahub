@@ -20,6 +20,9 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayDeque;
+import java.util.Deque;
+import java.util.List;
 import javax.sql.DataSource;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
@@ -72,9 +75,14 @@ public class CreateTablesStepTest {
   /**
    * Stubs JDBC prepareStatement responses for Postgres SqlSetup: database existence, optional
    * schema existence, current_schema() verification, and postSetup invalid-index checks.
+   *
+   * @param databaseExists answers for successive pg_database lookups on this connection; the last
+   *     one repeats, and no answers means the database never exists
    */
   private static void stubPostgresPreparedStatements(
-      Connection connection, String metadataSchema, boolean schemaExists) throws SQLException {
+      Connection connection, String metadataSchema, boolean schemaExists, Boolean... databaseExists)
+      throws SQLException {
+    Deque<Boolean> databaseAnswers = new ArrayDeque<>(List.of(databaseExists));
     when(connection.getAutoCommit()).thenReturn(true);
     when(connection.prepareStatement(anyString()))
         .thenAnswer(
@@ -90,7 +98,11 @@ public class CreateTablesStepTest {
               } else if (sql.contains("pg_namespace")) {
                 when(rs.next()).thenReturn(schemaExists);
               } else if (sql.contains("pg_database")) {
-                when(rs.next()).thenReturn(false);
+                boolean exists =
+                    databaseAnswers.size() > 1
+                        ? databaseAnswers.poll()
+                        : Boolean.TRUE.equals(databaseAnswers.peek());
+                when(rs.next()).thenReturn(exists);
               } else {
                 // postSetup invalid-index probe, etc.
                 when(rs.next()).thenReturn(false);
@@ -137,12 +149,15 @@ public class CreateTablesStepTest {
 
   @Test
   public void testExecutableWithCreateDatabaseDisabled() throws SQLException {
-
-    runStep(
-        createTablesStep, mockUpgradeContext, "CreateTablesStep", DataHubUpgradeState.SUCCEEDED);
+    CreateTablesStep step =
+        new CreateTablesStep(mockDatabase, mysqlArgs().createDatabase(false).build());
+    runStep(step, mockUpgradeContext, "CreateTablesStep", DataHubUpgradeState.SUCCEEDED);
 
     verify(mockUpgradeReport).addLine("Creating database tables...");
     verify(mockUpgradeReport).addLine(contains("Tables created:"));
+    verify(mockConnection, never()).prepareStatement(contains("INFORMATION_SCHEMA.SCHEMATA"));
+    verify(mockConnection, never()).prepareStatement(contains("CREATE DATABASE"));
+    verify(mockDatabase, atLeastOnce()).sqlUpdate(contains("CREATE TABLE IF NOT EXISTS"));
   }
 
   @Test
@@ -189,26 +204,32 @@ public class CreateTablesStepTest {
         .executeUpdate(); // Once for CREATE DATABASE, once for USE
   }
 
+  private void assertPostgresDatabaseCreations(CreateTablesStep step, int expectedCreations)
+      throws SQLException {
+    runStep(step, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
+
+    // The step also succeeds when a lookup throws, so the counts are what prove the path taken.
+    verify(mockConnection, times(2)).prepareStatement(contains("SELECT 1 FROM pg_database"));
+    verify(mockConnection, times(expectedCreations)).prepareStatement(contains("CREATE DATABASE"));
+    verify(mockConnection, times(expectedCreations)).prepareStatement("CREATE DATABASE \"testdb\"");
+    verify(mockStatement).execute(contains("CREATE TABLE IF NOT EXISTS"));
+    verify(mockDatabase, never()).sqlUpdate(anyString());
+  }
+
   @Test
   public void testCreateDatabaseIfNotExistsPostgres() throws SQLException {
-    when(mockDatabase.dataSource()).thenReturn(mockDataSource);
-    when(mockDataSource.getConnection()).thenReturn(mockConnection);
-    when(mockConnection.prepareStatement(anyString())).thenReturn(mockPreparedStatement);
-    when(mockPreparedStatement.executeQuery()).thenReturn(mockResultSet);
-    when(mockPreparedStatement.executeUpdate()).thenReturn(1);
-    when(mockResultSet.next()).thenReturn(false); // Database doesn't exist
+    CreateTablesStep step = new CreateTablesStep(mockDatabase, postgresArgs().build());
+    stubPostgresPreparedStatements(mockConnection, "testdb", true, false, false);
 
-    runStep(createTablesStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
-
-    // Verify that table creation SQL was executed
-    verify(mockDatabase, atLeastOnce()).sqlUpdate(contains("CREATE TABLE IF NOT EXISTS"));
+    assertPostgresDatabaseCreations(step, 1);
   }
 
   @Test
   public void testGetCreateTableSqlPostgres() throws Exception {
-    // This test is now covered by DatabaseOperationsTest
-    // Testing the step execution instead
-    runStep(createTablesStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
+    CreateTablesStep step = new CreateTablesStep(mockDatabase, postgresArgs().build());
+    stubPostgresPreparedStatements(mockConnection, "testdb", true, false, false);
+
+    assertPostgresDatabaseCreations(step, 1);
   }
 
   @Test
@@ -227,16 +248,18 @@ public class CreateTablesStepTest {
 
   @Test
   public void testCreatePostgresDatabaseDirectly() throws SQLException {
-    // This test is now covered by DatabaseOperationsTest
-    // Testing the step execution instead
-    runStep(createTablesStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
+    CreateTablesStep step = new CreateTablesStep(mockDatabase, postgresArgs().build());
+    stubPostgresPreparedStatements(mockConnection, "testdb", true, false, false);
+
+    assertPostgresDatabaseCreations(step, 1);
   }
 
   @Test
   public void testCreatePostgresDatabaseDirectlyDatabaseExists() throws SQLException {
-    // This test is now covered by DatabaseOperationsTest
-    // Testing the step execution instead
-    runStep(createTablesStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
+    CreateTablesStep step = new CreateTablesStep(mockDatabase, postgresArgs().build());
+    stubPostgresPreparedStatements(mockConnection, "testdb", true, false, true);
+
+    assertPostgresDatabaseCreations(step, 0);
   }
 
   @Test
