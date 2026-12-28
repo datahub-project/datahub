@@ -3929,11 +3929,10 @@ public abstract class EntityServiceTest<T_AD extends AspectDao, T_RS extends Ret
     return datasetUrn;
   }
 
-  /** Hard deletes as the APIs run them, against this test's storage. */
+  /** Hard deletes as the APIs run them with column deletes on, against this test's storage. */
   private static HardDeleteService hardDeletes(EntityService<?> entityService, boolean reliable) {
     DeleteEntityService deleteEntityService = mock(DeleteEntityService.class);
-    when(deleteEntityService.isDeleteDependentsEnabled()).thenReturn(true);
-    when(deleteEntityService.getDependentDeleteLimit()).thenReturn(100);
+    when(deleteEntityService.isDeleteColumnsEnabled()).thenReturn(true);
     return new HardDeleteService(
         entityService,
         deleteEntityService,
