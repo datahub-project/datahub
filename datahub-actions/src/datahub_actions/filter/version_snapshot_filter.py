@@ -12,16 +12,25 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from datahub.ingestion.graph.entity_versioning import is_version_snapshot_marker
 from datahub.metadata.schema_classes import MetadataChangeLogClass, SystemMetadataClass
 from datahub_actions.event.event_envelope import EventEnvelope
 from datahub_actions.filter.filter import Filter
 from datahub_actions.pipeline.pipeline_context import PipelineContext
 
+# systemMetadata.properties key that the server sets to a version snapshot's own urn.
+_VERSION_SNAPSHOT_MARKER = "versionSnapshot"
+
 
 def _marks(system_metadata: SystemMetadataClass | None, urn: str | None) -> bool:
+    """True when `system_metadata` marks `urn` itself as a version snapshot.
+
+    Side effects copy a snapshot's system metadata onto writes to other entities, so
+    only a marker naming the entity's own urn counts.
+    """
     properties = system_metadata.properties if system_metadata else None
-    return is_version_snapshot_marker(properties, urn)
+    if urn is None or not properties:
+        return False
+    return properties.get(_VERSION_SNAPSHOT_MARKER) == urn
 
 
 def _is_version_snapshot_mcl(mcl: MetadataChangeLogClass) -> bool:
