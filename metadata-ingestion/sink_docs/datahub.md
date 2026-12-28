@@ -330,7 +330,7 @@ sink:
   type: "datahub-lite"
 ```
 
-By default, `datahub-lite` uses a **SQLite** database and will write to a database file located under **~/.datahub/lite/**. A **DuckDB** engine is also available. See [Choosing a storage engine](../../docs/datahub_lite.md#choosing-a-storage-engine).
+By default, `datahub-lite` uses a **SQLite** database and will write to a database file located under **~/.datahub/lite/**. **DuckDB** and **LanceDB** engines are also available. See [Choosing a storage engine](../../docs/datahub_lite.md#choosing-a-storage-engine).
 
 To configure the location, you can specify it directly in the config:
 
@@ -355,14 +355,16 @@ DataHub Lite currently doesn't support stateful ingestion, so you'll have to tur
 
 Note that a `.` is used to denote nested fields in the YAML recipe.
 
-| Field    | Required | Default                                  | Description                                                                                   |
-| -------- | -------- | ---------------------------------------- | --------------------------------------------------------------------------------------------- |
-| `type`   |          | sqlite                                   | Storage engine to use: `sqlite` or `duckdb`                                                   |
-| `config` |          | `{"file": "~/.datahub/lite/datahub.db"}` | Config dictionary to pass through to the storage engine. Both engines accept the fields below |
+| Field    | Required | Default                                  | Description                                                                   |
+| -------- | -------- | ---------------------------------------- | ----------------------------------------------------------------------------- |
+| `type`   |          | sqlite                                   | Storage engine to use: `sqlite`, `duckdb` or `lancedb`                        |
+| `config` |          | `{"file": "~/.datahub/lite/datahub.db"}` | Config dictionary to pass through to the storage engine. See the fields below |
 
 #### Storage Engine Config Details
 
-| Field     | Required | Default                        | Description                                                                                                                                                                                                        |
-| --------- | -------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `file`    |          | `"~/.datahub/lite/datahub.db"` | Database file                                                                                                                                                                                                      |
-| `options` |          | `{}`                           | Passed through to the engine. SQLite applies each entry as a `PRAGMA` ([spec](https://www.sqlite.org/pragma.html)); DuckDB as a connection config setting ([spec](https://duckdb.org/docs/sql/configuration.html)) |
+| Field     | Required | Default                        | Description                                                                                                                                                                                                                                |
+| --------- | -------- | ------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `file`    |          | `"~/.datahub/lite/datahub.db"` | Database file                                                                                                                                                                                                                              |
+| `options` |          | `{}`                           | SQLite and DuckDB only. Passed through to the engine. SQLite applies each entry as a `PRAGMA` ([spec](https://www.sqlite.org/pragma.html)); DuckDB as a connection config setting ([spec](https://duckdb.org/docs/sql/configuration.html)) |
+
+The `lancedb` engine has no `options`. It accepts `storage_options` and `embedding` instead, and its `file` is a directory or an object store URI. See [LanceDB](../../docs/datahub_lite.md#lancedb).

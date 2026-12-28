@@ -8,3 +8,4 @@ lite_registry = PluginRegistry[DataHubLiteLocal]()
 # import fails.
 lite_registry.register_lazy("sqlite", "datahub.lite.sqlite_lite:SqliteLite")
 lite_registry.register_lazy("duckdb", "datahub.lite.duckdb_lite:DuckDBLite")
+lite_registry.register_lazy("lancedb", "datahub.lite.lancedb_lite:LanceDBLite")

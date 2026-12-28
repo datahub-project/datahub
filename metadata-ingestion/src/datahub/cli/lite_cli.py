@@ -391,7 +391,7 @@ def write_lite_config(lite_config: LiteLocalConfig) -> None:
     "--type",
     required=False,
     default=DEFAULT_LITE_IMPL,
-    help="Storage engine to use. Built-in values are 'sqlite' (no extra dependencies) and 'duckdb'.",
+    help="Storage engine to use. Built-in values are 'sqlite' (no extra dependencies), 'duckdb' and 'lancedb'.",
 )
 @click.option("--file", required=False)
 @click.pass_context
@@ -406,6 +406,13 @@ def init(ctx: click.Context, type: Optional[str], file: Optional[str]) -> None:
     new_lite_config_dict = lite_config.model_dump()
     # Update the type and config sections only
     new_lite_config_dict["type"] = type
+    lite_class = lite_registry.get_optional(type)
+    if lite_class and type != lite_config.type:
+        # Engines reject settings that they do not know.
+        known = lite_class.get_config_class().model_fields
+        new_lite_config_dict["config"] = {
+            k: v for k, v in lite_config.config.items() if k in known
+        }
     if file:
         new_lite_config_dict["config"]["file"] = file
     new_lite_config = LiteLocalConfig.model_validate(new_lite_config_dict)

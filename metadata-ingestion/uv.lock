@@ -597,6 +597,7 @@ dev = [
     { name = "pydantic" },
     { name = "pydruid" },
     { name = "pyiceberg", extra = ["adlfs", "dynamodb", "glue", "hive", "pyarrow", "s3fs", "snappy"] },
+    { name = "pylance" },
     { name = "pymetastore" },
     { name = "pymongo", extra = ["aws"] },
     { name = "pymysql", extra = ["rsa"] },
@@ -797,6 +798,7 @@ docs = [
     { name = "pydantic" },
     { name = "pydruid" },
     { name = "pyiceberg", extra = ["adlfs", "dynamodb", "glue", "hive", "pyarrow", "s3fs", "snappy"] },
+    { name = "pylance" },
     { name = "pymetastore" },
     { name = "pymongo", extra = ["aws"] },
     { name = "pymysql", extra = ["rsa"] },
@@ -1206,6 +1208,9 @@ kinesis = [
     { name = "grpcio" },
     { name = "grpcio-tools" },
     { name = "networkx" },
+]
+lancedb = [
+    { name = "pylance" },
 ]
 langfuse = [
     { name = "requests" },
@@ -2478,6 +2483,9 @@ requires-dist = [
     { name = "pyiceberg", extras = ["adlfs", "dynamodb", "glue", "hive", "pyarrow", "s3fs", "snappy"], marker = "extra == 'docs'", specifier = ">=0.11.0,<0.12.0" },
     { name = "pyiceberg", extras = ["adlfs", "dynamodb", "glue", "hive", "pyarrow", "s3fs", "snappy"], marker = "extra == 'iceberg'", specifier = ">=0.11.0,<0.12.0" },
     { name = "pyiceberg", extras = ["adlfs", "dynamodb", "glue", "hive", "pyarrow", "s3fs", "snappy"], marker = "extra == 'integration-tests'", specifier = ">=0.11.0,<0.12.0" },
+    { name = "pylance", marker = "extra == 'dev'", specifier = ">=15.0.0,<16.0.0" },
+    { name = "pylance", marker = "extra == 'docs'", specifier = ">=15.0.0,<16.0.0" },
+    { name = "pylance", marker = "extra == 'lancedb'", specifier = ">=15.0.0,<16.0.0" },
     { name = "pymetastore", marker = "extra == 'all'", specifier = ">=0.4.2,<1.0.0" },
     { name = "pymetastore", marker = "extra == 'dev'", specifier = ">=0.4.2,<1.0.0" },
     { name = "pymetastore", marker = "extra == 'docs'", specifier = ">=0.4.2,<1.0.0" },
@@ -3074,7 +3082,7 @@ requires-dist = [
     { name = "zstd", marker = "extra == 'docs'", specifier = "<1.5.6.8" },
     { name = "zstd", marker = "extra == 'integration-tests'", specifier = "<1.5.6.8" },
 ]
-provides-extras = ["base", "abs", "abs-slim", "aerospike", "airbyte", "athena", "aws-secret-manager", "azure-ad", "azure-analysis-services", "azure-auth", "azure-data-factory", "bigid", "bigquery", "bigquery-queries", "bigquery-slim", "cassandra", "circuit-breaker", "clickhouse", "clickhouse-usage", "cockroachdb", "confluence", "csv-enricher", "cube", "databricks", "datahub", "datahub-business-glossary", "datahub-debug", "datahub-documents", "datahub-gc", "datahub-kafka", "datahub-lineage-file", "datahub-lite", "datahub-pg-queue", "datahub-rest", "dataplex", "db2", "dbt", "dbt-cloud", "debug-recording", "delta-lake", "dlt", "doris", "dremio", "druid", "duckdb", "dynamodb", "elasticsearch", "excel", "fabric-data-factory", "fabric-onelake", "feast", "fivetran", "flink", "gcp-secret-manager", "gcs", "gcs-slim", "github-documents", "gitlab-documents", "glue", "google-drive", "grafana", "hana", "hex", "hightouch", "hive", "hive-metastore", "iceberg", "iceberg-catalog", "informatica", "informix", "json-schema", "kafka", "kafka-connect", "kinesis", "langfuse", "ldap", "looker", "lookml", "mariadb", "matillion-dpc", "metabase", "microstrategy", "mlflow", "mode", "mongodb", "montecarlo", "mssql", "mssql-odbc", "mysql", "neo4j", "nifi", "notion", "odcs", "okta", "omni", "onnx-embeddings", "openapi", "oracle", "pinecone", "postgres", "powerbi", "powerbi-report-server", "preset", "presto", "presto-on-hive", "pulsar", "qlik-sense", "quicksight", "rdf", "redash", "redshift", "redshift-slim", "s3", "s3-slim", "sac", "sagemaker", "salesforce", "sap-datasphere", "sigma", "slack", "snaplogic", "snowflake", "snowflake-queries", "snowflake-slim", "snowflake-summary", "snowplow", "sns", "sql-parser", "sql-queries", "sqlalchemy", "sqs", "starburst-trino-usage", "starrocks", "superset", "sync-file-emitter", "tableau", "teradata", "thoughtspot", "tidb", "timescaledb", "trino", "unity-catalog", "unstructured", "vertexai", "vertica", "all", "dev", "docs", "lint", "testing-utils", "integration-tests", "debug"]
+provides-extras = ["base", "abs", "abs-slim", "aerospike", "airbyte", "athena", "aws-secret-manager", "azure-ad", "azure-analysis-services", "azure-auth", "azure-data-factory", "bigid", "bigquery", "bigquery-queries", "bigquery-slim", "cassandra", "circuit-breaker", "clickhouse", "clickhouse-usage", "cockroachdb", "confluence", "csv-enricher", "cube", "databricks", "datahub", "datahub-business-glossary", "datahub-debug", "datahub-documents", "datahub-gc", "datahub-kafka", "datahub-lineage-file", "datahub-lite", "datahub-pg-queue", "datahub-rest", "dataplex", "db2", "dbt", "dbt-cloud", "debug-recording", "delta-lake", "dlt", "doris", "dremio", "druid", "duckdb", "dynamodb", "elasticsearch", "excel", "fabric-data-factory", "fabric-onelake", "feast", "fivetran", "flink", "gcp-secret-manager", "gcs", "gcs-slim", "github-documents", "gitlab-documents", "glue", "google-drive", "grafana", "hana", "hex", "hightouch", "hive", "hive-metastore", "iceberg", "iceberg-catalog", "informatica", "informix", "json-schema", "kafka", "kafka-connect", "kinesis", "lancedb", "langfuse", "ldap", "looker", "lookml", "mariadb", "matillion-dpc", "metabase", "microstrategy", "mlflow", "mode", "mongodb", "montecarlo", "mssql", "mssql-odbc", "mysql", "neo4j", "nifi", "notion", "odcs", "okta", "omni", "onnx-embeddings", "openapi", "oracle", "pinecone", "postgres", "powerbi", "powerbi-report-server", "preset", "presto", "presto-on-hive", "pulsar", "qlik-sense", "quicksight", "rdf", "redash", "redshift", "redshift-slim", "s3", "s3-slim", "sac", "sagemaker", "salesforce", "sap-datasphere", "sigma", "slack", "snaplogic", "snowflake", "snowflake-queries", "snowflake-slim", "snowflake-summary", "snowplow", "sns", "sql-parser", "sql-queries", "sqlalchemy", "sqs", "starburst-trino-usage", "starrocks", "superset", "sync-file-emitter", "tableau", "teradata", "thoughtspot", "tidb", "timescaledb", "trino", "unity-catalog", "unstructured", "vertexai", "vertica", "all", "dev", "docs", "lint", "testing-utils", "integration-tests", "debug"]
 
 [[package]]
 name = "adlfs"
@@ -7064,6 +7072,33 @@ wheels = [
 ]
 
 [[package]]
+name = "lance-namespace"
+version = "0.13.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "lance-namespace-urllib3-client" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/c0/e7/d5d46594678ee479c0eda830c47b2f5c46133bd100e84e9aa6e01306eca7/lance_namespace-0.13.0.tar.gz", hash = "sha256:24554a0997bdb39595c6e4cb3ac6722069f6cd3bd1a74e7acbba7bfaf774a40d", size = 11636, upload-time = "2026-09-14T02:47:03.871Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e7/47/cfa33cca1ba7c749fd2918cfc5c8ded788f378cc6424d23e4fead5a14125/lance_namespace-0.13.0-py3-none-any.whl", hash = "sha256:438c7b17aef421c21c138196e715f2510d62f07e865372047f87c1e75e618c7a", size = 13507, upload-time = "2026-09-14T02:47:01.765Z" },
+]
+
+[[package]]
+name = "lance-namespace-urllib3-client"
+version = "0.13.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "pydantic" },
+    { name = "python-dateutil" },
+    { name = "typing-extensions" },
+    { name = "urllib3" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/69/25/9aaa4a5e8999693fb0f227c2c0c4b97bd8f0539066408cdff0b89d41b2d5/lance_namespace_urllib3_client-0.13.0.tar.gz", hash = "sha256:1e8a79c6e4e6277033597fd76aa0e2f33d909ca1436c935936e9e569221f43ef", size = 238348, upload-time = "2026-09-14T02:47:04.521Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/60/4c/7b8f0712a7fe1b8655b711342bc4989696635a79e7027ee56ba3cae23e99/lance_namespace_urllib3_client-0.13.0-py3-none-any.whl", hash = "sha256:fb361eb4f6c7f2d1f9e92809609657b73e38241393e9c4516e12d6b6ee643a0a", size = 406848, upload-time = "2026-09-14T02:47:02.715Z" },
+]
+
+[[package]]
 name = "langdetect"
 version = "1.0.9"
 source = { registry = "https://pypi.org/simple" }
@@ -9931,6 +9966,24 @@ wheels = [
 [package.optional-dependencies]
 crypto = [
     { name = "cryptography" },
+]
+
+[[package]]
+name = "pylance"
+version = "15.0.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "lance-namespace" },
+    { name = "pyarrow" },
+]
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/bd/05/807a9e445c9d5b96661bf5c978b9349f7b7a9361fe0ef242d105ae76017b/pylance-15.0.0-cp310-abi3-macosx_11_0_arm64.whl", hash = "sha256:8780ed88cb924472b30bb21f8013ae91188ec1041b7346da050f8be8a08ae033", size = 86089783, upload-time = "2026-11-30T08:23:13.997Z" },
+    { url = "https://files.pythonhosted.org/packages/f1/5d/25e337dc9d3b5159a65befd7779c995c8108b9a2a69a6713a99e62f52844/pylance-15.0.0-cp310-abi3-manylinux_2_17_aarch64.manylinux2014_aarch64.whl", hash = "sha256:a0f59060539d727658044d7f8f769d74a58947a4e1972f9e3e165a6144feffd2", size = 90792471, upload-time = "2026-11-30T08:31:09.016Z" },
+    { url = "https://files.pythonhosted.org/packages/80/1a/d3accea788f29d73cf1b3fce935a096b474b2cc09264a5c7e1a752ba2fde/pylance-15.0.0-cp310-abi3-manylinux_2_17_x86_64.manylinux2014_x86_64.whl", hash = "sha256:4b2ba51c5b5bf6bbb7d8fe449c60122e9dd327607d0a9854ca64b4ab34dd794f", size = 96257251, upload-time = "2026-11-30T08:31:32.925Z" },
+    { url = "https://files.pythonhosted.org/packages/00/c8/d927f91497ea7613416c907ce6320c56b29bfa3d5df68d5646304848b39f/pylance-15.0.0-cp310-abi3-manylinux_2_28_aarch64.whl", hash = "sha256:f81ca6627dbef2a3af7a2f7f8d0eabdce1abd4803828ec36eb1517bcfcc86627", size = 90795620, upload-time = "2026-11-30T08:30:45.229Z" },
+    { url = "https://files.pythonhosted.org/packages/77/a4/8af3480dc45ae4a811a3aeed5d8d1055139c8fe50b8e4d924b28c3d19cd4/pylance-15.0.0-cp310-abi3-manylinux_2_28_x86_64.whl", hash = "sha256:72a988b284d2218a636869d2e7270c1b70687b3f9ea5430a6bcf485dff7e9507", size = 96284567, upload-time = "2026-11-30T08:36:56.522Z" },
+    { url = "https://files.pythonhosted.org/packages/43/80/d8c22db79eb962caad9b7c79b143418107411d4f1eb4083e6d3530a103b3/pylance-15.0.0-cp310-abi3-win_amd64.whl", hash = "sha256:30ecbbb31ab63e0854edab0861b410c84e88188ba1a4e73362e15941269d57a3", size = 104164013, upload-time = "2026-11-30T08:30:17.252Z" },
+    { url = "https://files.pythonhosted.org/packages/c2/25/efdb96e583806357fbce7231eabcef099542ae8bcce17e18f8f83a16f4f9/pylance-15.0.0-cp310-abi3-win_arm64.whl", hash = "sha256:5ef456225ee8d3fe3a5b9d649e0a383837420a69761aa9d0c3f1c868d9074bc4", size = 95452984, upload-time = "2026-11-30T09:01:59.922Z" },
 ]
 
 [[package]]
