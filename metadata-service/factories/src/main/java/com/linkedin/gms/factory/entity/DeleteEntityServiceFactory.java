@@ -54,6 +54,9 @@ public class DeleteEntityServiceFactory {
   @Value("${hardDelete.delete-dependents-enabled:true}")
   private boolean _deleteDependentsEnabled;
 
+  @Value("${hardDelete.delete-columns-enabled:false}")
+  private boolean _deleteColumnsEnabled;
+
   @Bean(name = "deleteEntityService")
   @Nonnull
   protected DeleteEntityService createDeleteEntityService() {
@@ -67,6 +70,7 @@ public class DeleteEntityServiceFactory {
         .conditionalWriteLimit(_deleteReferenceWriteLimit)
         .dependentDeleteLimit(_dependentsInRequestLimit)
         .deleteDependentsEnabled(_deleteDependentsEnabled)
+        .deleteColumnsEnabled(_deleteColumnsEnabled)
         .formReferenceRejections(new ValidationFormReferenceRejections())
         .build();
   }

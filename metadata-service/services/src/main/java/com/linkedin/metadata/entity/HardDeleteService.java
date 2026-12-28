@@ -50,10 +50,9 @@ import lombok.extern.slf4j.Slf4j;
  * bounded by the versions or today's unbounded {@code deleteUrn}. An entity that does not exist is
  * not offered; today's code handles it.
  *
- * <p>A dataset's column (schemaField) entities are deleted right before the dataset itself ({@link
- * #deleteColumns}), under the same switch as the entities that depend on it. This is the only place
- * that does it for an ordinary delete: an ingestion rollback does not come through here, so it
- * leaves the columns, and what users added to them, in place.
+ * <p>With {@code hardDelete.delete-columns-enabled} on, a dataset's column entities are deleted
+ * right before the dataset itself ({@link #deleteColumnsOf}). An ingestion rollback does not come
+ * through here, so it leaves them in place.
  */
 @Slf4j
 public class HardDeleteService {
@@ -212,7 +211,7 @@ public class HardDeleteService {
                 return nothingDeletedHere();
               }
               final List<Urn> dependents = dependentsInRequest(opContext, urn);
-              deleteColumns(opContext, urn, entityVersions, columnsToDelete(opContext, urn));
+              deleteColumnsOf(opContext, urn, entityVersions);
               final RollbackRunResult deleted = deleteHere(opContext, urn, entityVersions);
               deleteDependents(opContext, urn, dependents);
               return deleted;
@@ -329,7 +328,7 @@ public class HardDeleteService {
           if (!skipGraphReferences) {
             deleteEntityService.deleteGraphReferences(opContext, urn);
           }
-          deleteColumns(opContext, urn, versions, columnsToDelete(opContext, urn));
+          deleteColumnsOf(opContext, urn, versions);
           deleteHere(opContext, urn, versions);
           return noReferencesDeleted();
         });
@@ -466,7 +465,7 @@ public class HardDeleteService {
     }
 
     final List<Urn> dependents = dependentsInRequest(opContext, urn);
-    deleteColumns(opContext, urn, versions, columnsToDelete(opContext, urn));
+    deleteColumnsOf(opContext, urn, versions);
     final DeleteEntityResponse response = new DeleteEntityResponse();
     if (reliableHardDelete.isEnabled()) {
       response.setRows(reliableHardDelete.delete(opContext, urn, versions).rowsDeleted());
@@ -650,53 +649,50 @@ public class HardDeleteService {
   }
 
   /**
-   * The column entities to delete with {@code urn}, each with the versions its delete is bounded by
-   * (empty, without a read, when deletes are unbounded). Read just before they are deleted. None
-   * with {@code hardDelete.delete-dependents-enabled} off. Not limited in number, unlike the
-   * dependents: once {@code urn} is gone nothing names the columns, so any left behind could never
-   * be found.
+   * Hard-deletes the column (schemaField) entities of the dataset {@code urn}, which must go before
+   * {@code urn}: its stored schema is what names them, so a delete that stops part-way can be
+   * repeated. Does nothing unless {@code hardDelete.delete-columns-enabled} is on, or for a delete
+   * the validators refuse. Any failure is thrown and leaves {@code urn} in place. The columns are
+   * not offered to the dispatcher and are not limited in number: once {@code urn} is gone nothing
+   * names them, so any left behind could never be found.
+   *
+   * <p>Only the columns' own rows go. Their references are not cleaned up: that would rewrite the
+   * {@code fineGrainedLineages} of other datasets. The key delete removes the columns' graph edges,
+   * so column-level lineage into them stops showing, and comes back only when the downstream
+   * lineage is written again.
+   *
+   * <p>A column is bounded exactly as {@code urn} is. When deletes are bounded, a column written
+   * after its versions were read is kept and fails the request, and the columns of an entity that
+   * was deleted and created again since {@code versions} was captured are not touched. A dataset
+   * that is kept because it was written to meanwhile has still lost its columns. When deletes are
+   * unbounded, {@code urn} goes in whatever state it is in, and its columns with it.
+   *
+   * @param versions what the delete of {@code urn} is bounded by, as captured for it
    */
-  @Nonnull
-  private Map<Urn, Optional<DeleteCeiling>> columnsToDelete(
-      @Nonnull final OperationContext opContext, @Nonnull final Urn urn) {
-    if (!deleteEntityService.isDeleteDependentsEnabled()) {
-      return Map.of();
+  public void deleteColumnsOf(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final Urn urn,
+      @Nonnull final Optional<DeleteCeiling> versions) {
+    if (!deleteEntityService.isDeleteColumnsEnabled()) {
+      return;
     }
     final Set<Urn> columns = DatasetColumns.existing(entityService, opContext, urn);
-    final Map<Urn, Optional<DeleteCeiling>> versions = new LinkedHashMap<>();
+    if (columns.isEmpty()) {
+      return;
+    }
+    final Map<Urn, Optional<DeleteCeiling>> columnVersions = new LinkedHashMap<>();
     columns.forEach(
         column ->
-            versions.put(
+            columnVersions.put(
                 column,
                 reliableHardDelete.isEnabled()
                     ? reliableHardDelete.capture(opContext, column)
                     : Optional.empty()));
-    return versions;
-  }
-
-  /**
-   * Hard-deletes the {@code columns} of {@code urn}, which must go before {@code urn}: its stored
-   * schema is what names them, so a delete that stops part-way can be repeated. Any failure is
-   * thrown and leaves {@code urn} in place. Nothing is removed for a delete the validators refuse.
-   *
-   * <p>A column is bounded exactly as {@code urn} is. When deletes are bounded, a column written
-   * after its versions were read is kept and fails the request, and the columns of an entity that
-   * was deleted and created again since {@code versions} was captured are not touched. When they
-   * are unbounded, {@code urn} goes in whatever state it is in, and its columns with it.
-   */
-  private void deleteColumns(
-      @Nonnull final OperationContext opContext,
-      @Nonnull final Urn urn,
-      @Nonnull final Optional<DeleteCeiling> versions,
-      @Nonnull final Map<Urn, Optional<DeleteCeiling>> columns) {
-    if (columns.isEmpty()) {
-      return;
-    }
     validateDelete(opContext, urn);
     if (reliableHardDelete.isEnabled() && !isStillTheEntity(opContext, urn, versions)) {
       return;
     }
-    columns.forEach((column, columnVersions) -> deleteHere(opContext, column, columnVersions));
+    columnVersions.forEach((column, bound) -> deleteHere(opContext, column, bound));
   }
 
   /** False when {@code urn} is gone, or was created again, since {@code versions} was captured. */
