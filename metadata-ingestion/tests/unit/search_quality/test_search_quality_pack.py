@@ -1,11 +1,18 @@
 import json
+import re
 import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from generate_search_quality_pack import (
+    TIER_DEFINITIONS_SHARD,
+    TIER_GROUPS,
+    TIER_PROFILE,
+    TIER_SHARD,
     bootstrap_platform_aspects,
+    business_name_oriented_tiers_profile,
+    business_name_oriented_tiers_template,
     cranfield_relevance,
     pack_dir,
     parse_cranfield_queries,
@@ -405,3 +412,45 @@ def test_structured_property_judgments_cover_fulltext_probes() -> None:
             "value": "structuredProperties.catalogProbeTier",
             "hits": 1,
         }
+
+
+def test_business_name_oriented_tiers_profile_matches_the_generator() -> None:
+    definitions, proposals, judgments = business_name_oriented_tiers_profile()
+    directory = pack_dir()
+    assert json.loads((directory / TIER_DEFINITIONS_SHARD).read_text()) == definitions
+    assert json.loads((directory / TIER_SHARD).read_text()) == proposals
+    profile = json.loads((directory / f"judgments.{TIER_PROFILE}.json").read_text())
+    assert profile["groups"] == list(TIER_GROUPS)
+    assert profile["judgments"] == judgments
+
+
+def test_deep_flood_walk_spans_thirty_pages_with_uneven_tiers() -> None:
+    _, _, judgments = business_name_oriented_tiers_profile()
+    walks = {judgment["id"]: judgment for judgment in judgments if "tiers" in judgment}
+    walk = walks["tier-paging-deep-flood-pages-of-10"]
+    sizes = [len(tier["urns"]) for tier in walk["tiers"]]
+    urns = [urn for tier in walk["tiers"] for urn in tier["urns"]]
+    assert len(urns) == len(set(urns))
+    assert walk["wholeFlood"] and walk["pageSize"] == 10
+    assert 30 <= walk["pages"] <= sum(sizes) // 10
+    boundaries = [sum(sizes[: i + 1]) % 10 for i in range(len(sizes) - 1)]
+    # Some tiers end on a page edge and some inside a page.
+    assert 0 in boundaries and any(boundaries)
+    assert walks["tier-paging-deep-flood-pages-of-20"]["tiers"] == walk["tiers"]
+
+
+def test_profile_template_patterns_begin_with_the_typed_text() -> None:
+    # A pattern that begins with a wildcard reads every value of its field. Every
+    # pattern here begins with the query as typed, and no clause is a regexp.
+    query = business_name_oriented_tiers_template()["query"]
+    patterns = re.findall(r'"wildcard": \{"[^"]+": \{"value": "([^"]*)"', query)
+    assert patterns
+    assert query.count('"wildcard"') == len(patterns)
+    for pattern in patterns:
+        typed = next(
+            variable
+            for variable in ("{{normalizedKeyword}}",)
+            if pattern.startswith(variable)
+        )
+        assert pattern[len(typed) :] in ("", "*", "*.*"), pattern
+    assert '"regexp"' not in query
