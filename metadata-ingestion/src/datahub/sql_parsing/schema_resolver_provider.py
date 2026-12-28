@@ -62,9 +62,10 @@ def make_schema_resolver(
     attach_graph: bool = True,
     resolver_cls: Type[SchemaResolver] = SchemaResolver,
 ) -> SchemaResolver:
-    """A SchemaResolver on the version `lookup_version_for(graph)` decides, listed in the run report.
+    """A SchemaResolver on the version `lookup_version_for(graph)` decides.
 
-    With `attach_graph=False` it never calls DataHub but still follows that version."""
+    With `attach_graph=False` it never calls DataHub but still follows that version.
+    With a `graph`, its counters are listed in the run report."""
     resolver = resolver_cls(
         platform=platform,
         platform_instance=platform_instance,

@@ -8,7 +8,8 @@ if TYPE_CHECKING:
 
 _MAX_PRINTED_RESOLVERS = 10
 
-# For each graph, by id: a report and the names of the resolvers that count into it.
+# For each graph, by the report's id because resolvers can share one: the report and
+# the names of the resolvers that count into it.
 _reports_by_graph: "WeakKeyDictionary[DataHubGraph, Dict[int, Tuple[SchemaResolverReport, List[str]]]]" = WeakKeyDictionary()
 
 
@@ -25,7 +26,9 @@ def record_schema_resolver(graph: "DataHubGraph", resolver: "SchemaResolver") ->
 def collect_schema_resolver_reports(
     graph: Optional["DataHubGraph"],
 ) -> Dict[str, "SchemaResolverReport"]:
-    """The report of every resolver built for `graph`, by name, most table lookups first."""
+    """The reports of the resolvers `make_schema_resolver` built for `graph`, by name.
+
+    Most table lookups first."""
     if graph is None:
         return {}
     reports: Dict[str, "SchemaResolverReport"] = {}

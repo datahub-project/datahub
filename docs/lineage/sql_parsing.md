@@ -75,9 +75,9 @@ When the SQL spells a table in a different casing than DataHub stores, the parse
 | `shadow`           | Lineage still comes from v1. The new lookup (v2) runs alongside it and only adds counters to the report. Use it to see what v2 would change before you turn it on. |
 | `true`             | Uses v2.                                                                                                                                                           |
 
-`shadow` and `true` send extra search requests to DataHub. Both need DataHub 1.8.0 or later (DataHub Cloud 2.2.0); with an older version the parser logs a warning and uses v1.
+`shadow` and `true` send extra search requests to DataHub. Both need DataHub 1.8.0 or later (DataHub Cloud 2.2.0); with an older version the parser logs a warning and uses v1. Datasets created before that version are found only after the `BackfillDatasetAliases` system update has processed them. The parser does not check this, so let it finish before you judge v2 by the `shadow` counters.
 
-The lookup runs in a schema resolver, usually one per platform, platform instance and environment. When DataHub is connected, each is listed by name, such as `snowflake, my_instance (PROD)`, with its `lookup_version` and counters. A repeated name gets `#2`; resolvers that share counters are one entry, with their names joined by `+`.
+The lookup runs in a schema resolver, usually one per platform, platform instance and environment. When DataHub is connected, each resolver that this variable affects is listed by name, such as `snowflake, my_instance (PROD)`, with its `lookup_version` and counters. A repeated name gets `#2`; resolvers that share counters are one entry, with their names joined by `+`. Sources that parse SQL without looking up schemas in DataHub, such as Superset and Redash, are not affected and not listed. Neither is MicroStrategy, which always uses v1.
 
 - **Ingestion:** the source report, under `schema_resolvers`. It lists up to 10, those with the most table lookups (`num_table_lookups`) first. Some sources, such as Snowflake, show the same numbers under `sql_aggregator` too, so don't add them up.
 - **Airflow:** the same list, in the task log when a task finishes. It covers every task run in that process.
