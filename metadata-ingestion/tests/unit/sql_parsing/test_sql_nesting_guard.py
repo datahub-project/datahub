@@ -250,8 +250,9 @@ def test_nesting_depth(platform: str, sql: str, expected: int) -> None:
 def test_zero_turns_the_guard_off(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sqlglot_utils, "SQL_PARSE_MAX_NESTING_DEPTH", 0)
 
-    # Just over the default limit, and safe to parse on a normal stack.
-    statement = parse_statement(_parens(LIMIT + 1), get_dialect("snowflake"))
+    # Just over the default limit, and safe to parse on a normal stack. Parse results are
+    # cached, so no other test may expect this same query to be rejected.
+    statement = parse_statement(_parens(LIMIT + 2), get_dialect("snowflake"))
 
     assert isinstance(statement, sqlglot.exp.Select)
 
