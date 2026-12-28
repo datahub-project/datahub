@@ -16,6 +16,7 @@ from typing import (
 from google.cloud.aiplatform.base import VertexAiResourceNoun
 from google.cloud.aiplatform.models import Model, VersionInfo
 from google.cloud.aiplatform.training_jobs import _TrainingJob
+from google.cloud.aiplatform_v1.types import TrainingPipeline
 
 import datahub.emitter.mce_builder as builder
 from datahub.emitter.mce_builder import get_sys_time
@@ -38,6 +39,7 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     TRAINING_JOBS_LEFT_OUT_TITLE,
     TRAINING_JOBS_LIMIT_FIRST,
     TRAINING_JOBS_SKIPPED_LATER,
+    TRAINING_SCRIPT_MODULE,
     DatasetTypes,
     DetailCalls,
     ResourceCategory,
@@ -126,6 +128,18 @@ class _HeldJob:
 def _created_millis(job: VertexAiResourceNoun) -> int:
     created = job.gca_resource.create_time
     return datetime_to_ts_millis(created) if created else 0
+
+
+def _custom_type(pipeline: TrainingPipeline) -> str:
+    """The SDK class that starts such a pipeline. The three share one schema."""
+    pools = (pipeline.training_task_inputs or {}).get("workerPoolSpecs") or [{}]
+    pool = pools[0] or {}
+    if "containerSpec" in pool:
+        return TrainingJobTypes.CUSTOM_CONTAINER_TRAINING_JOB
+    package = pool.get("pythonPackageSpec") or {}
+    if package.get("pythonModule", TRAINING_SCRIPT_MODULE) == TRAINING_SCRIPT_MODULE:
+        return TrainingJobTypes.CUSTOM_TRAINING_JOB
+    return TrainingJobTypes.CUSTOM_PYTHON_PACKAGE_TRAINING_JOB
 
 
 @dataclass(frozen=True)
@@ -263,15 +277,22 @@ class VertexAITrainingExtractor:
         self.datasets = None
         self._training_pipelines = None
 
+    def _allowed_types(self) -> List[str]:
+        """The job types to read. The three custom training pipeline types count as
+        one, because Vertex AI does not list them apart."""
+        pattern = self.config.training_job_type_pattern
+        allowed = [name for name in TrainingJobTypes.all() if pattern.allowed(name)]
+        custom = [n for n in allowed if n in TrainingJobTypes.CUSTOM_TRAINING_PIPELINES]
+        return [name for name in allowed if name not in custom[1:]]
+
     def _list_training_pipelines_once(self) -> Dict[str, List[VertexAiResourceNoun]]:
         """The region's TrainingPipelines, read by one list request and split by
         their task definition into the allowed kinds (keyed by class name)."""
         if self._training_pipelines is None:
             classes = {
                 class_name: getattr(self.client, class_name)
-                for class_name in TrainingJobTypes.all()
+                for class_name in self._allowed_types()
                 if class_name != TrainingJobTypes.CUSTOM_JOB
-                and self.config.training_job_type_pattern.allowed(class_name)
             }
             # Called only for an allowed kind, so `classes` is never empty.
             listed = list_messages(
@@ -322,10 +343,13 @@ class VertexAITrainingExtractor:
     def get_workunits(self) -> Iterable[MetadataWorkUnit]:
         """Main entry point for training job extraction."""
         window = self.window = self._open_window()
-        for class_name in TrainingJobTypes.all():
-            if not self.config.training_job_type_pattern.allowed(class_name):
-                continue
-            logger.info(f"Fetching {class_name}s from Vertex AI")
+        for class_name in self._allowed_types():
+            kind = (
+                "/".join(TrainingJobTypes.CUSTOM_TRAINING_PIPELINES)
+                if class_name in TrainingJobTypes.CUSTOM_TRAINING_PIPELINES
+                else class_name
+            )
+            logger.info(f"Fetching {kind}s from Vertex AI")
 
             listed: Iterable[VertexAiResourceNoun] = (
                 self._list_custom_jobs(window)
@@ -354,11 +378,11 @@ class VertexAITrainingExtractor:
                 self.report.warning(
                     title=TRAINING_JOBS_LEFT_OUT_TITLE,
                     message=message,
-                    context=replace(self._get_scope(), kind=class_name).context(),
+                    context=replace(self._get_scope(), kind=kind).context(),
                 )
                 self.report.report_training_jobs_skipped_by_cap(taken.left_out)
             for job_count, job in enumerate(taken.jobs, start=1):
-                log_progress(job_count, max_jobs, class_name)
+                log_progress(job_count, max_jobs, kind)
                 if windowed and in_flight(job):
                     window.hold(job, in_progress=True)
                 held_job = self._as_held_job(job) if holds_backing_jobs else None
@@ -703,8 +727,11 @@ class VertexAITrainingExtractor:
         hyperparams = ml_metrics.hyperparams
         metrics = ml_metrics.metrics
 
+        job_type = job.__class__.__name__
+        if job_type in TrainingJobTypes.CUSTOM_TRAINING_PIPELINES:
+            job_type = _custom_type(job.gca_resource)
         custom_properties = TrainingJobCustomProperties(
-            job_type=job.__class__.__name__,
+            job_type=job_type,
         ).to_custom_properties()
         if task_run_urn is not None:
             custom_properties[JOB_PIPELINE_TASK_RUN] = task_run_urn

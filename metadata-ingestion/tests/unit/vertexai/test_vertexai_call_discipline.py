@@ -1713,9 +1713,9 @@ def test_training_pipelines_listed_once_per_region() -> None:
     listed = extractor._list_training_pipelines_once()
     assert extractor._list_training_pipelines_once() is listed
     assert recorder.attempts == 1
-    assert {name: len(jobs) for name, jobs in listed.items()} == {
-        name: 1 for name in _TRAINING_SCHEMAS
-    }
+    assert sum(len(jobs) for jobs in listed.values()) == len(
+        set(_TRAINING_SCHEMAS.values())
+    )
     extractor.reset_regional_caches()
     extractor._list_training_pipelines_once()
     assert recorder.attempts == 2
