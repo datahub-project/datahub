@@ -146,7 +146,7 @@ class TestSnowflakeStagesExtractor:
         assert len(dataset_subtypes) == 1
 
         # Lookup entry should have dataset_urn
-        entry = extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.INT_STAGE")
+        entry = extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.int_stage")
         assert entry is not None
         assert entry.dataset_urn is not None
         assert "int_stage" in entry.dataset_urn
@@ -167,7 +167,7 @@ class TestSnowflakeStagesExtractor:
         assert len(dataset_props) == 0
 
         # Lookup entry should have a resolved S3 dataset_urn
-        entry = extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.EXT_STAGE")
+        entry = extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.ext_stage")
         assert entry is not None
         assert entry.dataset_urn is not None
         assert "s3" in entry.dataset_urn
@@ -200,8 +200,8 @@ class TestSnowflakeStagesExtractor:
         assert report.stages_scanned == 2
         assert len(extractor.stage_lookup) == 2
 
-        int_entry = extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.INT_STG")
-        ext_entry = extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.EXT_STG")
+        int_entry = extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.int_stg")
+        ext_entry = extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.ext_stg")
         assert int_entry is not None and int_entry.dataset_urn is not None
         assert ext_entry is not None and ext_entry.dataset_urn is not None
         # Internal resolves to snowflake platform, external to s3
@@ -232,8 +232,8 @@ class TestSnowflakeStagesExtractor:
 
         # Only external stage should be emitted
         assert report.stages_scanned == 1
-        assert extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.INT_STAGE") is None
-        assert extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.EXT_STAGE") is not None
+        assert extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.int_stage") is None
+        assert extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.ext_stage") is not None
 
     def test_external_stage_prefix_folded_via_path_spec(self) -> None:
         config = _make_config(
@@ -245,7 +245,7 @@ class TestSnowflakeStagesExtractor:
         stage = _make_external_stage(url="s3://my-bucket/events/year=2024/month=01/")
         _, extractor, report = _collect_workunits([stage], config=config)
 
-        entry = extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.EXT_STAGE")
+        entry = extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.ext_stage")
         assert entry is not None
         assert (
             entry.dataset_urn
@@ -264,7 +264,7 @@ class TestSnowflakeStagesExtractor:
         stage = _make_external_stage(url="s3://my-bucket/data/")
         _, extractor, report = _collect_workunits([stage], config=config)
 
-        entry = extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.EXT_STAGE")
+        entry = extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.ext_stage")
         assert entry is not None
         assert entry.dataset_urn is None
         assert report.num_stage_external_lineage_dropped == 1
@@ -299,7 +299,7 @@ class TestSnowflakeStagesExtractor:
         stage = _make_external_stage(url=None)
         _, extractor, report = _collect_workunits([stage])
 
-        entry = extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.EXT_STAGE")
+        entry = extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.ext_stage")
         assert entry is not None
         assert entry.dataset_urn is None
         assert report.num_stage_external_lineage_dropped == 1
@@ -320,15 +320,27 @@ class TestSnowflakeStagesExtractor:
         stage = _make_external_stage(url="s3://my-bucket/internal/year=2024/")
         _, extractor, report = _collect_workunits([stage], config=config)
 
-        entry = extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.EXT_STAGE")
+        entry = extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.ext_stage")
         assert entry is not None
         assert entry.dataset_urn is None
         assert report.num_stage_external_lineage_dropped == 1
 
-    def test_lookup_is_case_insensitive(self) -> None:
+    def test_lookup_preserves_stored_case(self) -> None:
         stage = _make_internal_stage("My_Stage")
+        uppercase_stage = _make_internal_stage("MY_STAGE")
+        _, extractor, _ = _collect_workunits([stage, uppercase_stage])
+
+        entry = extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.My_Stage")
+        assert entry is not None
+        assert entry.stage is stage
+        entry = extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.MY_STAGE")
+        assert entry is not None
+        assert entry.stage is uppercase_stage
+
+    def test_lookup_falls_back_to_case_insensitive_match(self) -> None:
+        stage = _make_internal_stage("MY_STAGE")
         _, extractor, _ = _collect_workunits([stage])
 
-        # Lookup should work regardless of case
-        assert extractor.get_stage_lookup_entry("test_db.public.my_stage") is not None
-        assert extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.MY_STAGE") is not None
+        entry = extractor.get_stage_lookup_entry("TEST_DB.PUBLIC.my_stage")
+        assert entry is not None
+        assert entry.stage is stage

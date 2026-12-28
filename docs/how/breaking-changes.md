@@ -15,6 +15,14 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Snowflake: lineage preserves quoted identifier case
+
+**Affected:** Snowflake ingestion with Snowpipes or tasks enabled, when pipe definitions use quoted identifiers or tasks have predecessor references.
+
+**Now:** Snowpipe output lineage preserves quoted target-table names. Stage and task predecessor lookups try an exact match first, then fall back to a case-insensitive match. Task lineage also resolves fully quoted references such as `"DB"."SCHEMA"."TASK"`, even when all three names are uppercase. The default lowercase URN policy is unchanged.
+
+**What to do:** Rerun ingestion to emit the corrected lineage and check downstream assets for stale edges.
+
 ### Search V3: split column names (`qualifiedName_1` / `name_1`) and opt-in column search ([#22469](https://github.com/datahub-project/datahub/pull/22469))
 
 **Affected:** deployments running Search V3 that filter, facet, or search on `fieldPaths`, or have wide schemas. Search V2/V2.5 mappings, documents, queries, and graph edges are unchanged.
