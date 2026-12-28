@@ -1456,7 +1456,7 @@ class DataHubListener:
 
         schema_resolvers = printable_schema_resolver_reports(self._graph)
         if schema_resolvers:
-            logger.info(
+            logger.debug(
                 "DataHub SQL schema resolver counters, for all tasks run in this process: "
                 f"{pprint.pformat(schema_resolvers, width=150, sort_dicts=False)}"
             )

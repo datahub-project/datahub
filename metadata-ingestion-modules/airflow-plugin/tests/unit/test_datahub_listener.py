@@ -430,7 +430,7 @@ def test_task_finish_logs_schema_resolver_counters(
             )
         )
 
-    with caplog.at_level("INFO"):
+    with caplog.at_level("DEBUG"):
         DataHubListener.on_task_instance_finish(
             listener, MagicMock(), InstanceRunResult.SUCCESS
         )

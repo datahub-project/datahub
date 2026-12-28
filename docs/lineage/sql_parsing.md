@@ -80,7 +80,7 @@ When the SQL spells a table in a different casing than DataHub stores, the parse
 The lookup runs in a schema resolver, usually one per platform, platform instance and environment. When DataHub is connected, each resolver that this variable affects is listed by name, such as `snowflake, my_instance (PROD)`, with its `lookup_version` and counters. A repeated name gets `#2`; resolvers that share counters are one entry, with their names joined by `+`. Sources that parse SQL without looking up schemas in DataHub, such as Superset and Redash, are not affected and not listed. Neither is MicroStrategy, which always uses v1.
 
 - **Ingestion:** the source report, under `schema_resolvers`. It lists up to 10, those with the most table lookups (`num_table_lookups`) first. Some sources, such as Snowflake, show the same numbers under `sql_aggregator` too, so don't add them up.
-- **Airflow:** the same list, in the task log when a task finishes. It covers every task run in that process.
+- **Airflow:** the same list, at debug level in the task log when a task finishes. It covers every task run in that process.
 - **Python SDK:** `collect_schema_resolver_reports(graph)` from `datahub.sql_parsing.schema_resolver_reports` returns the full report of every resolver. Pass the `DataHubGraph` that parsed the SQL; with `DataHubClient`, create the client from it: `DataHubClient(graph=graph)`.
 
 ### Disabling the native sqlglot extensions
