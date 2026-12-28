@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### BigQuery: dataset metadata queries use the dataset's location
+### BigQuery: dataset metadata queries use the dataset's location ([#22583](https://github.com/datahub-project/datahub/pull/22583))
 
 **Affected:** BigQuery ingestion recipes that set `extra_client_options.location` to a location that differs from an ingested dataset's location.
 
