@@ -51,6 +51,10 @@ class ExecutionContext:
     # removed on completion.
     artifact_dir: Optional[str]
 
+    # Pid of the run's subprocess once it has started, None before that or for a
+    # task that starts none. It is the wrapper's: the ingestion CLI runs under it.
+    subprocess_pid: Optional[int]
+
     def __init__(self, request: ExecutionRequest) -> None:
         self.request = request
         if request.exec_id is None:
@@ -59,6 +63,7 @@ class ExecutionContext:
             self.exec_id = request.exec_id
         self.report = ExecutionReport(self.exec_id)
         self.artifact_dir = None
+        self.subprocess_pid = None
 
     def get_execution_id(self) -> str:
         return self.exec_id

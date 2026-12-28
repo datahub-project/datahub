@@ -1,5 +1,6 @@
 package com.linkedin.metadata.search.elasticsearch.index.entity.v3;
 
+import static com.linkedin.metadata.Constants.BUSINESS_ATTRIBUTE_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_MAPPING_FIELD;
 import static com.linkedin.metadata.models.StructuredPropertyUtils.getEntityTypeId;
@@ -26,6 +27,7 @@ import com.linkedin.metadata.models.SearchableRefFieldSpec;
 import com.linkedin.metadata.models.StructuredPropertyUtils;
 import com.linkedin.metadata.models.annotation.SearchableAnnotation;
 import com.linkedin.metadata.models.annotation.SearchableAnnotation.FieldType;
+import com.linkedin.metadata.models.annotation.SearchableRefAnnotation;
 import com.linkedin.metadata.models.annotation.v3.FieldMapping;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.search.elasticsearch.index.MappingsBuilder;
@@ -127,6 +129,13 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
   @Nonnull private final List<V3MappingContributor> mappingContributors;
 
   /**
+   * When false (default), {@code @SearchableRef} fields targeting {@code businessAttribute} are
+   * mapped as keyword URNs rather than expanded objects, matching {@link
+   * com.linkedin.metadata.search.transformer.SearchDocumentTransformer}.
+   */
+  private final boolean businessAttributeExpansionEnabled;
+
+  /**
    * Constructs a new MultiEntityMappingsBuilder.
    *
    * <p>Optionally loads base mapping configuration from a resource file if specified in the
@@ -139,13 +148,16 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
    * @param searchClientShim engine client used for partial-ngram mapping, or null for the default
    * @param keywordMaxLength maximum keyword length, or a non-positive value for the default
    * @param mappingContributors extra V3 mapping contributors
+   * @param businessAttributeExpansionEnabled whether {@code businessAttribute} references expand
+   *     into object mappings rather than plain keyword URN fields
    * @throws IOException if there's an error loading the mapping configuration resource
    */
   public MultiEntityMappingsBuilder(
       @Nonnull EntityIndexConfiguration entityIndexConfiguration,
       @Nullable SearchClientShim<?> searchClientShim,
       int keywordMaxLength,
-      @Nonnull List<V3MappingContributor> mappingContributors)
+      @Nonnull List<V3MappingContributor> mappingContributors,
+      boolean businessAttributeExpansionEnabled)
       throws IOException {
     this.entityIndexConfiguration = entityIndexConfiguration;
     this.semanticSearchConfiguration = entityIndexConfiguration.getSemanticSearch();
@@ -157,6 +169,7 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
     this.keywordMaxLength = keywordMaxLength > 0 ? keywordMaxLength : ESUtils.KEYWORD_MAXLENGTH;
     this.mappingContributors =
         mappingContributors == null ? List.of() : List.copyOf(mappingContributors);
+    this.businessAttributeExpansionEnabled = businessAttributeExpansionEnabled;
     String mappingConfig = entityIndexConfiguration.getV3().getMappingConfig();
     if (mappingConfig != null && !mappingConfig.trim().isEmpty()) {
       this.mappingBaseConfiguration =
@@ -782,7 +795,7 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
     for (AspectSpec aspectSpec : entitySpec.getAspectSpecs()) {
       for (SearchableRefFieldSpec searchableRefFieldSpec :
           aspectSpec.getSearchableRefFieldSpecs()) {
-        final int depth = searchableRefFieldSpec.getSearchableRefAnnotation().getDepth();
+        final int depth = refDepth(searchableRefFieldSpec);
         refFieldMappings.putAll(
             getMappingForSearchableRefField(
                 entityRegistry,
@@ -1720,7 +1733,21 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
    *     reference on the way to it is queried by default
    * @return map containing the reference field mapping configuration
    */
-  private static Map<String, Object> getMappingForSearchableRefField(
+  /**
+   * Depth to map for a searchable reference. Mirrors {@link
+   * com.linkedin.metadata.search.transformer.SearchDocumentTransformer}'s V3 projection: leaves a
+   * business attribute reference as a keyword URN unless expansion is enabled.
+   */
+  private int refDepth(@Nonnull final SearchableRefFieldSpec searchableRefFieldSpec) {
+    SearchableRefAnnotation annotation = searchableRefFieldSpec.getSearchableRefAnnotation();
+    if (!businessAttributeExpansionEnabled
+        && BUSINESS_ATTRIBUTE_ENTITY_NAME.equals(annotation.getRefType())) {
+      return 0;
+    }
+    return annotation.getDepth();
+  }
+
+  private Map<String, Object> getMappingForSearchableRefField(
       @Nonnull EntityRegistry entityRegistry,
       @Nonnull final SearchableRefFieldSpec searchableRefFieldSpec,
       @Nonnull final int depth,
@@ -1755,7 +1782,7 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
                             searchableFieldSpec, entityType, queriedByDefault)));
     // Process searchable reference fields recursively
     for (SearchableRefFieldSpec refFieldSpec : entitySpec.getSearchableRefFieldSpecs()) {
-      int configuredDepth = refFieldSpec.getSearchableRefAnnotation().getDepth();
+      int configuredDepth = refDepth(refFieldSpec);
       int remainingDepth = Math.min(depth - 1, configuredDepth);
 
       Map<String, Object> refFieldMappings =

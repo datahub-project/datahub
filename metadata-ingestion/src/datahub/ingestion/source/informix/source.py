@@ -62,7 +62,7 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.sdk.container import Container
 from datahub.sdk.dataset import Dataset
-from datahub.sql_parsing.schema_resolver import SchemaResolver
+from datahub.sql_parsing.schema_resolver_provider import make_schema_resolver
 from datahub.utilities.registries.domain_registry import DomainRegistry
 
 
@@ -292,10 +292,12 @@ class InformixSource(StatefulIngestionSourceBase, TestableSource):
             # Pass 1 populates this resolver with every emitted dataset's schema so
             # pass 2 can resolve view SQL against it, including view-on-view
             # references and views defined earlier or later than their sources.
-            resolver = SchemaResolver(
+            resolver = make_schema_resolver(
                 platform=self.platform,
                 platform_instance=self.config.platform_instance,
                 env=self.config.env,
+                graph=self.ctx.graph,
+                attach_graph=False,
             )
             views: List[_PendingView] = []
 

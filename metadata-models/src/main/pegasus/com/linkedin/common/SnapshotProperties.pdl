@@ -1,0 +1,43 @@
+namespace com.linkedin.common
+
+/**
+ * Snapshot flags for an entity that belongs to a version snapshot but has no versionProperties of
+ * its own. Today these are the column copies (schemaField entities) of a dataset snapshot, written
+ * fresh on each copy by createVersionSnapshot. They make the existing "latest versions only"
+ * search clause hide the copy (isLatest = false) and let search tell it apart from live entities
+ * (isSnapshot = true). Never written for live entities, so those stay unversioned (isLatest unset).
+ * Only the snapshot service writes it; SnapshotPropertiesValidator rejects other writes. The fields
+ * have no defaults, so a row without them never hides a live entity from search.
+ */
+@Aspect = {
+  "name": "snapshotProperties"
+}
+record SnapshotProperties {
+  /**
+   * False on a snapshot entity. The search "latest only" clause admits isLatest = true or
+   * isLatest unset, so false hides it.
+   */
+  @Searchable = {
+    "queryByDefault": false,
+    "fieldType": "BOOLEAN",
+    "fieldName": "isLatest"
+  }
+  isLatest: optional boolean
+
+  /**
+   * True on a snapshot entity.
+   */
+  @Searchable = {
+    "queryByDefault": false,
+    "fieldType": "BOOLEAN",
+    "fieldName": "isSnapshot"
+  }
+  isSnapshot: optional boolean
+
+  /**
+   * The live entity this one was copied from (for a column copy, HEAD's column URN; also carried
+   * on the key row system metadata as versionSnapshotHead). Informational for search; not used for
+   * correctness.
+   */
+  head: optional Urn
+}

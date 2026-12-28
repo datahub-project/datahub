@@ -151,6 +151,11 @@ public abstract class AbstractKafkaListener<E, H extends EventHook<E>, R>
     processWithHooks(event, loggingAttributes, topic, eventContext);
   }
 
+  /** Whether one hook must not see this event. Defaults to false. */
+  protected boolean shouldSkipHook(H hook, E event) {
+    return false;
+  }
+
   /**
    * Process the event with all registered hooks.
    *
@@ -178,6 +183,9 @@ public abstract class AbstractKafkaListener<E, H extends EventHook<E>, R>
           // Process with each hook
           for (H hook : this.hooks) {
             final String hookName = hook.getClass().getSimpleName();
+            if (shouldSkipHook(hook, event)) {
+              continue;
+            }
 
             systemOperationContext.withSpan(
                 hookName,

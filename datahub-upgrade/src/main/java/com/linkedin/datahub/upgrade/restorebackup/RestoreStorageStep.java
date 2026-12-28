@@ -17,6 +17,7 @@ import com.linkedin.datahub.upgrade.restorebackup.backupreader.EbeanAspectBackup
 import com.linkedin.datahub.upgrade.restorebackup.backupreader.LocalParquetReader;
 import com.linkedin.datahub.upgrade.restorebackup.backupreader.ReaderWrapper;
 import com.linkedin.datahub.upgrade.restoreindices.RestoreIndices;
+import com.linkedin.datahub.upgrade.system.SystemUpdateMetadata;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.EntityUtils;
@@ -27,6 +28,7 @@ import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.utils.UnknownSchemaValues;
+import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import java.lang.reflect.InvocationTargetException;
 import java.net.URISyntaxException;
@@ -247,6 +249,7 @@ public class RestoreStorageStep implements UpgradeStep {
 
       // 3. Create record from json aspect
       final RecordTemplate aspectRecord;
+      final SystemMetadata rowSystemMetadata;
       final boolean isFromNewerVersion;
       try {
         final SystemAspect systemAspect =
@@ -256,6 +259,7 @@ public class RestoreStorageStep implements UpgradeStep {
                     aspect.toEntityAspect())
                 .get();
         aspectRecord = systemAspect.getRecordTemplate();
+        rowSystemMetadata = systemAspect.getSystemMetadata();
         isFromNewerVersion = systemAspect.isFromNewerVersion();
       } catch (Exception e) {
         context
@@ -296,6 +300,8 @@ public class RestoreStorageStep implements UpgradeStep {
       // 5. Write the row back using the EntityService
       final long version = aspect.getKey().getVersion();
       final AuditStamp auditStamp = toAuditStamp(aspect);
+      final SystemMetadata storedSystemMetadata =
+          SystemUpdateMetadata.forRestoredRow(urn, aspectName, rowSystemMetadata);
       pendingWrites.add(
           new PendingWrite(
               urn,
@@ -315,6 +321,7 @@ public class RestoreStorageStep implements UpgradeStep {
                                       .aspectName(aspectName)
                                       .recordTemplate(aspectRecord)
                                       .auditStamp(auditStamp)
+                                      .systemMetadata(storedSystemMetadata)
                                       .build(context.opContext().getAspectRetriever()),
                                   context.opContext().getRetrieverContext())
                               .failsOnRejection(true)

@@ -71,6 +71,7 @@ public class EntityServiceFactory {
                 // Without this line the yaml/env value never reaches the service and
                 // stamping is silently dead regardless of DATAHUB_HONOR_SYNC_INGEST_FLAG.
                 .setSyncIngestStamping(syncIngestStamping)
+                .setEntitySnapshotting(featureFlags.isEntitySnapshotting())
                 .setSemanticNoOp(
                     new SemanticNoOpConfiguration()
                         .setEnabled(semanticNoOpEnabled)

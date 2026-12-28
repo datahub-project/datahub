@@ -543,6 +543,16 @@ On the structured seed, a miss stays. That seed sets no default route. With `ful
 
 An empty `routes` list pins the template. A hop to a pinned template does not route again.
 
+`searchColumns` is the opt-in interactive-search router that includes column names and descriptions. A miss follows `defaultRoute` to `fulltext-columns`.
+
+| Order | Pattern                                                              | Template                                        |
+| ----- | -------------------------------------------------------------------- | ----------------------------------------------- |
+| 1     | `(?i)^(?:urn:li:[a-z][a-z0-9]*[:()].*\|(?:s3\|gs\|hdfs):\\?/\\?/.*)` | `urn:li:searchTemplate:identity`                |
+| 2     | `^\*?$`                                                              | `urn:li:searchTemplate:list`                    |
+| 3     | `^\\/q ["'].+["']$`                                                  | `urn:li:searchTemplate:structuredExact-columns` |
+| 4     | `^\\/q .*`                                                           | `urn:li:searchTemplate:structured-columns`      |
+| 5     | `^["'].+["']$`                                                       | `urn:li:searchTemplate:exact-columns`           |
+
 ```yaml
 routes:
   - queryRegex: (?i)^(?:urn:li:[a-z][a-z0-9]*[:()].*|(?:s3|gs|hdfs):\\?/\\?/.*)

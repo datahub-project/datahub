@@ -217,6 +217,41 @@ public interface SearchClientShim<T> extends Closeable, IndexSettingsComparison 
     default String getProxyPassword() {
       return null;
     }
+
+    /**
+     * Resolved HTTP connection pool settings for dedicated read operations. When non-null on {@link
+     * #getReadPoolSettings()}, the shim opens a separate HTTP client/pool for read operations.
+     */
+    record ReadPoolSettings(
+        int threadCount, int maxConnections, int connectionRequestTimeout, int socketTimeout) {
+      public ReadPoolSettings {
+        if (threadCount <= 0) {
+          throw new IllegalArgumentException(
+              "readPool.threadCount must be positive: " + threadCount);
+        }
+        if (maxConnections <= 0) {
+          throw new IllegalArgumentException(
+              "readPool.maxConnections must be positive: " + maxConnections);
+        }
+        if (connectionRequestTimeout < 0) {
+          throw new IllegalArgumentException(
+              "readPool.connectionRequestTimeout must be non-negative: "
+                  + connectionRequestTimeout);
+        }
+        if (socketTimeout < 0) {
+          throw new IllegalArgumentException(
+              "readPool.socketTimeout must be non-negative: " + socketTimeout);
+        }
+      }
+    }
+
+    /**
+     * Dedicated read connection pool settings, or null when read/write pool separation is disabled.
+     */
+    @Nullable
+    default ReadPoolSettings getReadPoolSettings() {
+      return null;
+    }
   }
 
   @OperationContextExempt(reason = "Local accessor, no I/O.")

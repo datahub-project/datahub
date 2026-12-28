@@ -38,6 +38,9 @@ public class ElasticSearchConfiguration {
   private int connectionRequestTimeout;
   private int socketTimeout;
 
+  /** Optional dedicated HTTP connection pool for search read operations. */
+  private SearchReadPoolConfiguration readPool;
+
   /** Named clusters. {@code primary} is required; additional names are optional. */
   private Map<String, SearchClusterSettings> clusters;
 
@@ -155,7 +158,15 @@ public class ElasticSearchConfiguration {
     }
     validateClusterMigration();
     validateBatchSizeOverrides();
+    validateReadPool();
     clustersNormalized = true;
+  }
+
+  /** Rejects zero or negative {@code elasticsearch.readPool.*} sizes/timeouts at startup. */
+  private void validateReadPool() {
+    if (readPool != null) {
+      readPool.validate();
+    }
   }
 
   /** Rejects a malformed {@code elasticsearch.index.batchSizeOverrides} at startup. */

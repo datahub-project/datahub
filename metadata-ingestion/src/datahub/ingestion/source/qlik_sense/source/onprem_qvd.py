@@ -11,9 +11,6 @@ from datahub.ingestion.source.qlik_sense.data_classes import (
     App,
     SchemaField as QlikDatasetSchemaField,
 )
-from datahub.ingestion.source.qlik_sense.datahub_io import (
-    patch_workunits,
-)
 from datahub.ingestion.source.qlik_sense.field_lineage import (
     qvd_fields,
     schema_field_parent,
@@ -339,7 +336,7 @@ class OnPremQvdMixin(ReloadSqlMixin):
                 ):
                     patch.remove_fine_grained_lineage(lineage)
         # A file on storage is not this source's to remove when stale.
-        yield from patch_workunits(patch, is_primary_source=is_primary_source)
+        yield from patch.as_workunits(is_primary_source=is_primary_source)
 
     def _is_own_dataset(self, urn: str) -> bool:
         return urn not in self._share_file_urns and DatasetUrn.from_string(

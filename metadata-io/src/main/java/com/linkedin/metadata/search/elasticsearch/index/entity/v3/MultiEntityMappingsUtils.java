@@ -377,6 +377,12 @@ public class MultiEntityMappingsUtils {
               byLabel, representative, annotation.indexedFieldName(), fieldSpec, entitySpecs);
           addLabelContributor(
               byLabel, representative, annotation.getEntityFieldName(), fieldSpec, entitySpecs);
+          addLabelContributor(
+              byLabel,
+              representative,
+              V3SearchFields.fieldPathLeafDestination(annotation),
+              fieldSpec,
+              entitySpecs);
         }
       }
     }

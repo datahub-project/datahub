@@ -1,0 +1,3 @@
+{"query": "INSERT INTO my_db.my_schema.order_totals SELECT order_id, amount FROM my_db.my_schema.Orders", "timestamp": 1609459200, "user": "etl_job", "operation_type": "INSERT"}
+{"query": "INSERT INTO my_db.my_schema.customer_copy SELECT customer_id FROM my_db.my_schema.customers", "timestamp": 1609459260, "user": "etl_job", "operation_type": "INSERT"}
+{"query": "INSERT INTO my_db.my_schema.event_copy SELECT event_id FROM my_db.my_schema.Events", "timestamp": 1609459320, "user": "etl_job", "operation_type": "INSERT"}

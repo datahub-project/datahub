@@ -4,7 +4,7 @@ from typing import Iterable
 from datahub.emitter.mce_builder import _set_aspect
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.incremental_lineage_helper import (
-    convert_upstream_lineage_to_patch,
+    convert_upstream_lineage_to_patch_mcp,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.api.workunit_processor import (
@@ -44,17 +44,31 @@ class AutoIncrementalLineageProcessor(
                 if len(wu.metadata.proposedSnapshot.aspects) > 0:
                     yield wu
 
-                if lineage_aspect and lineage_aspect.upstreams:
-                    yield convert_upstream_lineage_to_patch(
-                        urn, lineage_aspect, wu.metadata.systemMetadata
-                    )
+                if lineage_aspect:
+                    yield from self._convert(urn, lineage_aspect, wu)
             elif isinstance(wu.metadata, MetadataChangeProposalWrapper) and isinstance(
                 wu.metadata.aspect, UpstreamLineageClass
             ):
-                lineage_aspect = wu.metadata.aspect
-                if lineage_aspect.upstreams:
-                    yield convert_upstream_lineage_to_patch(
-                        urn, lineage_aspect, wu.metadata.systemMetadata
-                    )
+                yield from self._convert(urn, wu.metadata.aspect, wu)
             else:
                 yield wu
+
+    def _convert(
+        self, urn: str, aspect: UpstreamLineageClass, wu: MetadataWorkUnit
+    ) -> Iterable[MetadataWorkUnit]:
+        patch = convert_upstream_lineage_to_patch_mcp(
+            urn, aspect, wu.metadata.systemMetadata
+        )
+        if patch.skipped:
+            # The rest converted (or nothing did), so without this the
+            # partial loss is log-only and the run looks clean.
+            self.ctx.source_report.warning(
+                title="Dropped part of a dataset's lineage",
+                message=(
+                    "Some column lineage could not be expressed as a patch "
+                    "and was omitted."
+                ),
+                context=f"{urn}: {', '.join(patch.skipped)}",
+            )
+        if patch.mcp is not None:
+            yield wu.as_workunit(patch.mcp)

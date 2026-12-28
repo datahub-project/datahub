@@ -197,7 +197,7 @@ public class MLModelMapper implements ModelMapper<EntityResponse, MLModel> {
         VERSION_PROPERTIES_ASPECT_NAME,
         (entity, dataMap) ->
             entity.setVersionProperties(
-                VersionPropertiesMapper.map(context, new VersionProperties(dataMap))));
+                VersionPropertiesMapper.map(context, entityUrn, new VersionProperties(dataMap))));
     mappingHelper.mapToResult(
         APPLICATION_MEMBERSHIP_ASPECT_NAME,
         (mlModel, dataMap) -> mapApplicationAssociation(context, mlModel, dataMap));

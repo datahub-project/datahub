@@ -1,9 +1,10 @@
 # ABOUTME: Central registry for all environment variables used in metadata-ingestion.
 # ABOUTME: All environment variable reads should go through this module for discoverability and maintainability.
 
+import functools
 import logging
 import os
-from typing import Optional
+from typing import Literal, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -505,6 +506,31 @@ def get_disable_executor_task_secret_scope() -> bool:
 def get_sql_agg_query_log() -> str:
     """SQL aggregator query logging level."""
     return os.getenv("DATAHUB_SQL_AGG_QUERY_LOG", "DISABLED")
+
+
+# "shadow": v2 runs alongside v1, and v1 answers.
+LookupVersion = Literal["v1", "v2", "shadow"]
+
+
+def get_configured_lookup_version() -> LookupVersion:
+    """SchemaResolver lookup version set by DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2; v1 by default."""
+    value = os.getenv("DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2", "").strip().lower()
+    if value == "true":
+        return "v2"
+    if value == "shadow":
+        return "shadow"
+    if value not in ("", "false"):
+        _warn_unrecognized_lookup_version(value)
+    return "v1"
+
+
+@functools.lru_cache(maxsize=None)
+def _warn_unrecognized_lookup_version(value: str) -> None:
+    logger.warning(
+        "Unrecognized DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2=%r; running SchemaResolver "
+        "lookup v1. Accepted values: true, false, shadow.",
+        value,
+    )
 
 
 def get_sql_agg_skip_joins() -> bool:

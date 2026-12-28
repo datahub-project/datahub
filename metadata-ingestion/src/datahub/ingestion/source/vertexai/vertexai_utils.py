@@ -10,9 +10,11 @@ from typing import (
     Dict,
     Iterable,
     List,
+    Mapping,
     NamedTuple,
     Optional,
     Sequence,
+    Set,
     Type,
     TypeVar,
     Union,
@@ -32,10 +34,12 @@ from google.api_core.exceptions import (
 from google.auth.credentials import Credentials
 from google.auth.exceptions import TransportError
 from google.cloud.aiplatform import initializer as vertex_initializer
+from google.cloud.aiplatform.metadata.artifact import Artifact as MetadataArtifact
 from google.cloud.aiplatform.models import Model, VersionInfo
-from google.cloud.aiplatform_v1.types import ListModelVersionsRequest
+from google.cloud.aiplatform_v1.types import Artifact, ListModelVersionsRequest
 
 import datahub.emitter.mce_builder as builder
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import ContainerKey, ProjectIdKey, gen_containers
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.vertexai.vertexai_constants import (
@@ -48,7 +52,13 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     GapicListRequest,
     VertexAIResourceCategoryKey,
 )
-from datahub.metadata.schema_classes import BrowsePathEntryClass, BrowsePathsV2Class
+from datahub.metadata.schema_classes import (
+    BrowsePathEntryClass,
+    BrowsePathsV2Class,
+    DataProcessInstanceInputClass,
+    DataProcessInstanceOutputClass,
+    EdgeClass,
+)
 from datahub.utilities.guarded_collections import GuardedSet
 from datahub.utilities.ratelimiter import RateLimiter
 
@@ -268,9 +278,16 @@ def rate_limited_gapic_list(
     )
 
 
-def list_model_versions(
+@dataclass(frozen=True)
+class LabelledVersion:
+    version: VersionInfo
+    labels: Dict[str, str]
+
+
+def list_labelled_model_versions(
     model: Model, caller: VertexCaller, *, kind: str
-) -> List[VersionInfo]:
+) -> List[LabelledVersion]:
+    """Each version of `model` with its labels, from one listing."""
     registry = model.versioning_registry
     pager = rate_limited_paged_call(
         registry.client.list_model_versions,
@@ -279,17 +296,50 @@ def list_model_versions(
         kind=kind,
     )
     return [
-        VersionInfo(
-            version_id=m.version_id,
-            version_create_time=m.version_create_time,
-            version_update_time=m.version_update_time,
-            model_display_name=m.display_name,
-            model_resource_name=model.resource_name,
-            version_aliases=m.version_aliases,
-            version_description=m.version_description,
+        LabelledVersion(
+            version=VersionInfo(
+                version_id=m.version_id,
+                version_create_time=m.version_create_time,
+                version_update_time=m.version_update_time,
+                model_display_name=m.display_name,
+                model_resource_name=model.resource_name,
+                version_aliases=m.version_aliases,
+                version_description=m.version_description,
+            ),
+            labels=dict(m.labels) if isinstance(m.labels, Mapping) else {},
         )
         for m in pager
     ]
+
+
+def output_edges_workunit(urn: str, destinations: Set[str]) -> MetadataWorkUnit:
+    # Sorted, so the aspects do not change between runs that link the same things.
+    return MetadataChangeProposalWrapper(
+        entityUrn=urn,
+        aspect=DataProcessInstanceOutputClass(
+            outputs=[],
+            outputEdges=[
+                EdgeClass(destinationUrn=dest) for dest in sorted(destinations)
+            ],
+        ),
+    ).as_workunit()
+
+
+def gen_edge_aspects(
+    run_urn: str, input_urns: Set[str], output_urns: Set[str], write_empty: bool
+) -> Iterable[MetadataWorkUnit]:
+    if input_urns or write_empty:
+        yield MetadataChangeProposalWrapper(
+            entityUrn=run_urn,
+            aspect=DataProcessInstanceInputClass(
+                inputs=[],
+                inputEdges=[
+                    EdgeClass(destinationUrn=urn) for urn in sorted(input_urns)
+                ],
+            ),
+        ).as_workunit()
+    if output_urns or write_empty:
+        yield output_edges_workunit(run_urn, output_urns)
 
 
 def merge_links(stored: Optional[Sequence[str]], new: Sequence[str]) -> List[str]:
@@ -307,6 +357,18 @@ def log_progress(
         logger.info(f"Processed {current} {item_type} from Vertex AI")
     if total and current == total:
         logger.info(f"Finished processing {total} {item_type} from Vertex AI")
+
+
+def artifact_uri(artifact: Union[Artifact, MetadataArtifact]) -> str:
+    """An artifact's URI, or the resource name in its metadata when the URI is empty."""
+    # An SDK wrapper is read through its proto: its `metadata` raises when unset.
+    proto = (
+        artifact.gca_resource if isinstance(artifact, MetadataArtifact) else artifact
+    )
+    if proto.uri:
+        return proto.uri
+    name = proto.metadata.get("resourceName") if proto.metadata else None
+    return name if isinstance(name, str) else ""
 
 
 def get_actor_from_labels(labels: Optional[Dict[str, str]]) -> Optional[str]:

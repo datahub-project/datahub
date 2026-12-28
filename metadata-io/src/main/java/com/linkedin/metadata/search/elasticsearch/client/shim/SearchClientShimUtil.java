@@ -480,6 +480,7 @@ public class SearchClientShimUtil {
           new ShimConfigurationBuilder(config)
               .withEngineType(SearchEngineType.OPENSEARCH_2)
               .withEngineTypeAutoDetected(true)
+              .withReadPoolSettings(null)
               .build();
 
       try (SearchClientShim<?> testShim = new OpenSearchSearchClientShim(testConfig)) {
@@ -508,6 +509,7 @@ public class SearchClientShimUtil {
           new ShimConfigurationBuilder(config)
               .withEngineType(SearchEngineType.ELASTICSEARCH_8)
               .withEngineTypeAutoDetected(true)
+              .withReadPoolSettings(null)
               .build();
 
       try (SearchClientShim<?> testShim = new Es8SearchClientShim(testConfig, objectMapper)) {
@@ -578,6 +580,7 @@ public class SearchClientShimUtil {
     @Nullable private String proxyUsername;
     @Nullable private String proxyPassword;
     @Nullable private String engineVersionOverride;
+    @Nullable private ShimConfiguration.ReadPoolSettings readPoolSettings;
 
     public ShimConfigurationBuilder() {}
 
@@ -603,6 +606,7 @@ public class SearchClientShimUtil {
       this.proxyUsername = existing.getProxyUsername();
       this.proxyPassword = existing.getProxyPassword();
       this.engineVersionOverride = existing.getEngineVersionOverride();
+      this.readPoolSettings = existing.getReadPoolSettings();
     }
 
     public ShimConfigurationBuilder withEngineType(SearchEngineType engineType) {
@@ -718,7 +722,14 @@ public class SearchClientShimUtil {
           proxyScheme,
           proxyUsername,
           proxyPassword,
-          engineVersionOverride);
+          engineVersionOverride,
+          readPoolSettings);
+    }
+
+    public ShimConfigurationBuilder withReadPoolSettings(
+        @Nullable ShimConfiguration.ReadPoolSettings readPoolSettings) {
+      this.readPoolSettings = readPoolSettings;
+      return this;
     }
   }
 
@@ -746,6 +757,7 @@ public class SearchClientShimUtil {
     @Nullable private final String proxyUsername;
     @Nullable private final String proxyPassword;
     @Nullable private final String engineVersionOverride;
+    @Nullable private final ShimConfiguration.ReadPoolSettings readPoolSettings;
 
     public ShimConfigurationImpl(
         SearchEngineType engineType,
@@ -768,7 +780,8 @@ public class SearchClientShimUtil {
         @Nullable String proxyScheme,
         @Nullable String proxyUsername,
         @Nullable String proxyPassword,
-        @Nullable String engineVersionOverride) {
+        @Nullable String engineVersionOverride,
+        @Nullable ShimConfiguration.ReadPoolSettings readPoolSettings) {
       this.engineType = engineType;
       this.host = host;
       this.port = port;
@@ -790,6 +803,7 @@ public class SearchClientShimUtil {
       this.proxyUsername = proxyUsername;
       this.proxyPassword = proxyPassword;
       this.engineVersionOverride = engineVersionOverride;
+      this.readPoolSettings = readPoolSettings;
     }
   }
 }

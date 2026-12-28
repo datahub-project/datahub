@@ -1,6 +1,5 @@
 from typing import AbstractSet, Dict, Iterable, List, Optional
 
-from datahub.emitter.mcp_patch_builder import MetadataPatchProposal
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.source.qlik_sense.constants import (
@@ -13,17 +12,6 @@ from datahub.metadata.com.linkedin.pegasus2avro.dataset import (
 )
 from datahub.specific.dataset import DatasetPatchBuilder
 from datahub.utilities.urns.urn import guess_entity_type
-
-
-def patch_workunits(
-    patch: MetadataPatchProposal, is_primary_source: bool
-) -> Iterable[MetadataWorkUnit]:
-    for mcp in patch.build():
-        yield MetadataWorkUnit(
-            id=MetadataWorkUnit.generate_workunit_id(mcp),
-            mcp_raw=mcp,
-            is_primary_source=is_primary_source,
-        )
 
 
 def patch_upstreams(
@@ -44,10 +32,7 @@ def patch_upstreams(
         patch.add_fine_grained_lineage(lineage)
     for name in sorted(superseded - set(upstream_urns)):
         patch.remove_upstream_lineage(name)
-    for mcp in patch.build():
-        yield MetadataWorkUnit(
-            id=MetadataWorkUnit.generate_workunit_id(mcp), mcp_raw=mcp
-        )
+    yield from patch.as_workunits()
 
 
 def entities_present(graph: DataHubGraph, urns: List[str]) -> bool:

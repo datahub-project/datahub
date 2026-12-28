@@ -6,6 +6,7 @@ import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.PluginSpec;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import java.util.Collection;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -29,6 +30,16 @@ import javax.annotation.Nullable;
 public abstract class AspectPayloadValidator extends PluginSpec {
 
   /**
+   * Whether this validator must also see writes to version snapshot rows (items whose system
+   * metadata carries the snapshot marker for their own URN). Default false: a snapshot is a copy of
+   * content that was valid when written, so content, policy and authorization validators skip it.
+   * Only validators that guard snapshot rows or batch mechanics opt in.
+   */
+  protected boolean appliesToVersionSnapshots() {
+    return false;
+  }
+
+  /**
    * Validate a proposal for the given change type for an aspect within the context of the given
    * entity's urn.
    *
@@ -43,6 +54,7 @@ public abstract class AspectPayloadValidator extends PluginSpec {
         operationContext,
         mcpItems.stream()
             .filter(i -> shouldApply(i.getChangeType(), i.getUrn(), i.getAspectName()))
+            .filter(i -> appliesToVersionSnapshots() || !VersionSnapshotMarker.isSnapshotRow(i))
             .collect(Collectors.toList()),
         retrieverContext,
         session);
@@ -62,6 +74,7 @@ public abstract class AspectPayloadValidator extends PluginSpec {
     Collection<ChangeMCP> filtered =
         changeMCPs.stream()
             .filter(i -> shouldApply(i.getChangeType(), i.getUrn(), i.getAspectName()))
+            .filter(i -> appliesToVersionSnapshots() || !VersionSnapshotMarker.isSnapshotRow(i))
             .collect(Collectors.toList());
     return Stream.concat(
         validatePreCommitAspects(operationContext, filtered, retrieverContext),

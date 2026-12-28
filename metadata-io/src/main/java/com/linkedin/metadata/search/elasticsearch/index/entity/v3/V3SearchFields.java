@@ -107,6 +107,13 @@ public final class V3SearchFields {
   public static final String PARSED_URN_SUFFIX = "__urn_name";
 
   /**
+   * Suffix of the aspect keyword that stores the leaf segments of a field that sets {@code
+   * v3.leafSearchLabel}. The field is {@code _aspects.<aspect>.<field>__leaf_name} and {@code
+   * copy_to}s into {@code <leafSearchLabel>_<degree>}.
+   */
+  public static final String FIELD_PATH_LEAF_SUFFIX = "__leaf_name";
+
+  /**
    * Suffix of the root that stores a field's complete URN. The field is {@code <field>_urn}. The
    * parsed name occupies {@code <field>} itself.
    */
@@ -262,6 +269,56 @@ public final class V3SearchFields {
   @Nonnull
   public static String parsedUrnField(@Nonnull final String fieldName) {
     return fieldName + PARSED_URN_SUFFIX;
+  }
+
+  /** Aspect field that stores the leaf segments of a {@code v3.leafSearchLabel} field. */
+  @Nonnull
+  public static String fieldPathLeafField(@Nonnull final String fieldName) {
+    return fieldName + FIELD_PATH_LEAF_SUFFIX;
+  }
+
+  /** Whether Search V3 derives a leaf-name sibling under {@code _aspects} for this field. */
+  public static boolean isFieldPathLeafSource(@Nonnull final SearchableFieldSpec fieldSpec) {
+    final SearchableAnnotation annotation = fieldSpec.getSearchableAnnotation();
+    return annotation.isV3Searchable() && annotation.getV3LeafSearchLabel().isPresent();
+  }
+
+  /**
+   * Shared root field that receives the leaf segments, {@code v3.leafSearchLabel} at the field's
+   * degree. Empty when the field does not opt in to leaf extraction.
+   */
+  @Nonnull
+  public static Optional<String> fieldPathLeafDestination(
+      @Nonnull final SearchableAnnotation resolved) {
+    return resolved
+        .getV3LeafSearchLabel()
+        .map(label -> SearchableAnnotation.indexedFieldName(label, resolved.getDegree()));
+  }
+
+  /**
+   * Leaf segment of an already-cleaned schema field path. A top-level path (no {@code .}) returns
+   * itself, so a top-level column has the same value in the full-path and leaf fields.
+   */
+  @Nonnull
+  public static String extractFieldPathLeaf(@Nonnull final String cleanPath) {
+    final int lastDot = cleanPath.lastIndexOf('.');
+    return (lastDot >= 0 && lastDot < cleanPath.length() - 1)
+        ? cleanPath.substring(lastDot + 1)
+        : cleanPath;
+  }
+
+  /**
+   * Unindexed keyword mapping for {@code _aspects.<aspect>.<field>__leaf_name} that {@code
+   * copy_to}s leaf values into {@code destination} (e.g. {@code name_1}).
+   */
+  @Nonnull
+  public static Map<String, Object> fieldPathLeafMapping(@Nonnull final String destination) {
+    final Map<String, Object> mapping = new HashMap<>();
+    mapping.put(TYPE, KEYWORD_FIELD_TYPE);
+    mapping.put(ESUtils.INDEX, false);
+    mapping.put(DOC_VALUES, false);
+    mapping.put(ESUtils.COPY_TO, List.of(destination));
+    return mapping;
   }
 
   /** Parsed-name keyword. It is the logical field itself, {@code <field>}. */
@@ -1046,6 +1103,9 @@ public final class V3SearchFields {
         .filter(field -> !OTHER.equals(field.getKey()))
         .filter(
             field -> !SearchableAnnotation.indexedFieldName(ENTITY_NAME, 1).equals(field.getKey()))
+        .filter(
+            field ->
+                !SearchableAnnotation.indexedFieldName(QUALIFIED_NAME, 1).equals(field.getKey()))
         .flatMap(field -> field.getValue().stream())
         .filter(source -> !isColumnArraySource(source))
         .distinct()
@@ -1054,11 +1114,15 @@ public final class V3SearchFields {
 
   /**
    * A schema-field array, whether named at the root ({@code fieldDescriptions}) or stored under
-   * {@code _aspects.<aspect>.<field>} after its source root is omitted.
+   * {@code _aspects.<aspect>.<field>} (including {@code __leaf_name} siblings) after its source
+   * root is omitted.
    */
   private static boolean isColumnArraySource(@Nonnull final String source) {
     final int separator = source.lastIndexOf('.');
-    final String fieldName = separator < 0 ? source : source.substring(separator + 1);
+    String fieldName = separator < 0 ? source : source.substring(separator + 1);
+    if (fieldName.endsWith(FIELD_PATH_LEAF_SUFFIX)) {
+      fieldName = fieldName.substring(0, fieldName.length() - FIELD_PATH_LEAF_SUFFIX.length());
+    }
     return COLUMN_ARRAY_FIELDS.contains(fieldName);
   }
 

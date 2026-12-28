@@ -5,6 +5,7 @@ import pytest
 
 from datahub.cli import cli_utils
 from datahub.cli.config_utils import _get_config_from_env
+from datahub.configuration.common import GraphQLQueryError
 
 
 def test_first_non_null():
@@ -116,3 +117,9 @@ def test_guess_frontend_url_from_gms_url():
 )
 def test_is_same_gms_origin(configured: str, server: str, same: bool) -> None:
     assert cli_utils.is_same_gms_origin(configured, server) is same
+
+
+def test_graphql_error_message_is_none_when_no_error_could_be_read() -> None:
+    error = GraphQLQueryError("Error executing graphql query: failed")
+
+    assert cli_utils.graphql_error_message(error) is None

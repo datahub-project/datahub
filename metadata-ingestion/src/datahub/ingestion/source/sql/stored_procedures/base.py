@@ -169,6 +169,23 @@ def generate_procedure_lineage(
     report_failure: Optional[Callable[[str], None]] = None,
     additional_input_jobs: Optional[List[str]] = None,
 ) -> Iterable[MetadataChangeProposalWrapper]:
+    """Emit a procedure's lineage on its DataJob, parsed from its SQL definition.
+
+    Why the DataJob and not table-to-table `upstreamLineage`: "this procedure read X
+    and wrote Y" is always a fact, while "X feeds Y" is sometimes a guess. A single
+    statement that reads X and writes Y proves the edge. Once a procedure reads rows
+    into its own code (variables, cursors, pandas) and writes them back in another
+    statement, nothing links the two: `SELECT ... INTO :v FROM x; INSERT INTO y
+    VALUES (:v)` looks the same whether `v` came from x or x was only a watermark.
+    `x -> procedure -> y` is right in both cases; linking every table read to every
+    table written invents edges and self-loops.
+
+    TODO: This covers only what the definition parser understands, and only SQL
+    procedures. Sources that see executions (e.g. Snowflake and BigQuery query logs)
+    should also record the tables read and written at run time on the DataJob, merged
+    with the parsed lineage. That needs one model agreed across connectors, so do not
+    add it to a single source.
+    """
     if procedure.procedure_definition and procedure.language == QueryLanguageClass.SQL:
         datajob_input_output = parse_procedure_code(
             schema_resolver=schema_resolver,

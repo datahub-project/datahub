@@ -9,7 +9,7 @@ from datahub.sql_parsing.schema_resolver_provider import (
     provide_schema_resolver,
 )
 
-# A minimal GraphQL schema payload yielded by _bulk_fetch_schema_info_by_filter.
+# A minimal GraphQL schema payload yielded by _bulk_fetch_dataset_schemas.
 _FAKE_URN = "urn:li:dataset:(urn:li:dataPlatform:bigquery,project.dataset.table,PROD)"
 _FAKE_SCHEMA: GraphQLSchemaMetadata = {
     "fields": [{"fieldPath": "id", "nativeDataType": "INT64"}]
@@ -34,7 +34,7 @@ def test_bulk_fetch_runs_once_per_platform(mock_test_connection):
 
     with patch.object(
         graph,
-        "_bulk_fetch_schema_info_by_filter",
+        "_bulk_fetch_dataset_schemas",
         return_value=iter([(_FAKE_URN, _FAKE_SCHEMA)]),
     ) as mock_fetch:
         provider.get(platform="bigquery", platform_instance=None, env="PROD")
@@ -52,7 +52,7 @@ def test_bulk_fetch_runs_per_distinct_platform(mock_test_connection):
 
     with patch.object(
         graph,
-        "_bulk_fetch_schema_info_by_filter",
+        "_bulk_fetch_dataset_schemas",
         return_value=iter([(_FAKE_URN, _FAKE_SCHEMA)]),
     ) as mock_fetch:
         provider.get(platform="bigquery", platform_instance=None, env="PROD")
@@ -70,7 +70,7 @@ def test_returned_resolver_is_same_object(mock_test_connection):
 
     with patch.object(
         graph,
-        "_bulk_fetch_schema_info_by_filter",
+        "_bulk_fetch_dataset_schemas",
         return_value=iter([(_FAKE_URN, _FAKE_SCHEMA)]),
     ):
         resolver1 = provider.get(
@@ -94,7 +94,7 @@ def test_provide_schema_resolver_deduplicates_across_instances(mock_test_connect
 
     with patch.object(
         graph,
-        "_bulk_fetch_schema_info_by_filter",
+        "_bulk_fetch_dataset_schemas",
         return_value=iter([(_FAKE_URN, _FAKE_SCHEMA)]),
     ) as mock_fetch:
         resolver1 = provide_schema_resolver(

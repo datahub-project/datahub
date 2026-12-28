@@ -37,7 +37,13 @@ from typing_extensions import deprecated
 
 from datahub.cli import config_utils
 from datahub.cli.cli_utils import guess_frontend_url_from_gms_url
-from datahub.configuration.common import ConfigModel, GraphError, OperationalError
+from datahub.configuration.common import (
+    ConfigModel,
+    GraphError,
+    GraphQLErrorDetail,
+    GraphQLQueryError,
+    OperationalError,
+)
 from datahub.emitter.aspect import TIMESERIES_ASPECT_MAP
 from datahub.emitter.emit_mode import EmitMode
 from datahub.emitter.mce_builder import DEFAULT_ENV, Aspect, make_ts_millis
@@ -60,7 +66,7 @@ from datahub.ingestion.graph.filters import (
     RawSearchFilter,
     RawSearchFilterRule,
     RemovedStatusFilter,
-    SearchFilterRule,
+    dataset_key_filters,
     generate_filter,
 )
 from datahub.ingestion.graph.links import make_url_for_urn
@@ -226,6 +232,31 @@ class _NumericResultField(NamedTuple):
     name: str
     gql_type: str
     value: Optional[Union[float, int]]
+
+
+def _parse_graphql_errors(value: object) -> Tuple[GraphQLErrorDetail, ...]:
+    """Turn the response's ``errors`` into ``GraphQLErrorDetail`` entries.
+
+    Entries that are not in the standard GraphQL form are left out: an entry needs a
+    text ``message``, and its ``extensions``, if any, must be a dict. A ``null``
+    ``extensions`` counts as none. Returns an empty tuple if the value is not a list.
+    """
+    if not isinstance(value, list):
+        return ()
+    details: List[GraphQLErrorDetail] = []
+    for entry in value:
+        if not isinstance(entry, dict) or not isinstance(entry.get("message"), str):
+            continue
+        extensions = entry.get("extensions")
+        if extensions is None:
+            extensions = {}
+        if isinstance(extensions, dict):
+            details.append(
+                GraphQLErrorDetail(
+                    message=entry["message"], extensions=dict(extensions)
+                )
+            )
+    return tuple(details)
 
 
 class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
@@ -1107,7 +1138,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             logger.debug(f"yielding {x['entity']}")
             yield x["entity"]
 
-    def _bulk_fetch_schema_info_by_filter(
+    def _bulk_fetch_dataset_schemas(
         self,
         *,
         platform: Union[None, str, List[str]] = None,
@@ -1118,18 +1149,23 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         status: RemovedStatusFilter = RemovedStatusFilter.NOT_SOFT_DELETED,
         batch_size: int = 100,
         extraFilters: Optional[List[RawSearchFilterRule]] = None,
-    ) -> Iterable[Tuple[str, "GraphQLSchemaMetadata"]]:
-        """Fetch schema info for datasets that match all of the given filters.
-
-        :return: An iterable of (urn, schema info) tuple that match the filters.
-        """
+        extra_or_filters: Optional[RawSearchFilter] = None,
+    ) -> Iterable[Tuple[str, Optional["GraphQLSchemaMetadata"]]]:
+        """Fetch schema info for datasets that match all of the given filters,
+        yielding (urn, None) for a dataset without a schema."""
         types = self._get_types(["dataset"])
 
         # Add the query default of * if no query is specified.
         query = query or "*"
 
         orFilters = generate_filter(
-            platform, platform_instance, env, container, status, extraFilters
+            platform,
+            platform_instance,
+            env,
+            container,
+            status,
+            extraFilters,
+            extra_or_filters=extra_or_filters,
         )
 
         graphql_query = textwrap.dedent(
@@ -1179,8 +1215,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         }
 
         for entity in self._scroll_across_entities(graphql_query, variables):
-            if entity.get("schemaMetadata"):
-                yield entity["urn"], entity["schemaMetadata"]
+            yield entity["urn"], entity.get("schemaMetadata") or None
 
     def get_urns_by_filter(
         self,
@@ -1336,22 +1371,9 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             yield entity["urn"]
 
     def get_dataset_urns_ignoring_case(self, lowercased_urn: str) -> List[str]:
-        """Every stored casing of `lowercased_urn`, which must already be lowercased.
-
-        Matched on `urn` as well as `aliases.lowercasedUrn`: GMS skips the alias for a
-        dataset already equal to its lowercased form, so that one is findable only by urn.
-        """
-        or_filters: RawSearchFilter = [
-            {
-                "and": [
-                    SearchFilterRule(
-                        field=field, condition="EQUAL", values=[lowercased_urn]
-                    ).to_raw()
-                ]
-            }
-            for field in ("lowercasedUrn", "urn")
-        ]
-        # Deduped: matching under both fields would otherwise read as a casing collision.
+        """Every stored casing of the dataset whose key is `lowercased_urn`."""
+        or_filters = dataset_key_filters(lowercased_urn)
+        # Defensive: a repeated urn would read as a casing collision.
         return list(
             dict.fromkeys(
                 self.get_urns_by_filter(
@@ -1587,7 +1609,10 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             query: The GraphQL query string.
             variables: Optional variables for the query.
             operation_name: Optional GraphQL operation name.
-            format_exception: If True, format GraphQL errors into a readable message.
+            format_exception: If True (the default), the error message is readable
+                text. If False, the error message is the raw ``errors`` list from the
+                response. Either way, the raised :class:`GraphQLQueryError` has the
+                errors in its ``errors`` attribute.
             strip_unsupported_fields: Controls schema-compatibility projection.
                 When True, fields and types not present in the server's schema are
                 automatically removed so the query succeeds. Callers should treat
@@ -1669,10 +1694,13 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         )
         result = self._post_generic(url, body)
         if result.get("errors"):
+            errors = _parse_graphql_errors(result["errors"])
             if format_exception:
-                raise GraphError(f"Error executing graphql query: {result['errors']}")
+                raise GraphQLQueryError(
+                    f"Error executing graphql query: {result['errors']}", errors
+                )
             else:
-                raise GraphError(result["errors"])
+                raise GraphQLQueryError(result["errors"], errors)
 
         return result["data"]
 
@@ -1906,13 +1934,14 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         include_graph: bool = True,
         report: Optional["SchemaResolverReport"] = None,
     ) -> "SchemaResolver":
-        from datahub.sql_parsing.schema_resolver import SchemaResolver
+        from datahub.sql_parsing.schema_resolver_provider import make_schema_resolver
 
-        return SchemaResolver(
+        return make_schema_resolver(
             platform=platform,
             platform_instance=platform_instance,
             env=env,
-            graph=self if include_graph else None,
+            graph=self,
+            attach_graph=include_graph,
             report=report,
         )
 

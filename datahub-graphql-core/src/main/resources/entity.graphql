@@ -14124,6 +14124,11 @@ type DataProduct implements Entity {
   All ancestor data products from immediate parent up to the root, ordered nearest-first.
   """
   parentDataProducts: [DataProduct!]! @noAspects
+
+  """
+  The Roles and the properties to access the data product
+  """
+  access: Access @aspectMapping(aspects: ["access"])
 }
 
 """
