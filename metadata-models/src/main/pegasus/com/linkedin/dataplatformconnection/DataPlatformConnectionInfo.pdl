@@ -6,7 +6,7 @@ import com.linkedin.common.FabricTypeName
 /**
  * A claim: which platform instance a connection belongs to. Only GMS writes it, deciding from what
  * the connectors that ingest the platform report (or what an operator states); consumers such as BI
- * sources, Spark and Airflow read it, so they can build the same dataset URNs without their own
+ * sources and Spark read it, so they can build the same dataset URNs without their own
  * instance mapping.
  */
 @Aspect = {

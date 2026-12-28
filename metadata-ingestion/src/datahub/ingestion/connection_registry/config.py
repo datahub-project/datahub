@@ -8,7 +8,7 @@ class PlatformInstanceRegistryProducerConfigMixin(ConfigModel):
         default=True,
         description=(
             "Record in DataHub which platform instance this recipe's connection belongs to "
-            "(or that it has none), so BI tools, Spark and Airflow resolve to the same "
+            "(or that it has none), so Tableau, LookML and Spark resolve to the same "
             "dataset URNs without their own instance mapping. Needs a DataHub connection "
             "(the datahub-rest sink or datahub_api config); claims never go through a "
             "Kafka or file sink."

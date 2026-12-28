@@ -50,9 +50,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * Serves the platform instance registry as one snapshot, so consumers (BI sources, Spark, Airflow)
- * can resolve every connection they see from memory instead of calling GMS per dataset. Building
- * the snapshot is {@link PlatformInstanceSnapshots}; what a caller may read is {@link
+ * Serves the platform instance registry as one snapshot, so consumers (BI sources, Spark) can
+ * resolve every connection they see from memory instead of calling GMS per dataset. Building the
+ * snapshot is {@link PlatformInstanceSnapshots}; what a caller may read is {@link
  * ConnectionReadAccess}.
  *
  * <p>The snapshot carries connection keys as hashes because a consumer only needs to match its own
