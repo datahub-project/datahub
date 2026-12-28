@@ -11,6 +11,7 @@ Exit Codes:
 
 import argparse
 import json
+import os
 import sys
 import urllib.request
 import urllib.error
@@ -90,6 +91,21 @@ def detect_xml_type(xml_file: Path) -> str:
     return 'unknown'
 
 
+def _failed_test(testcase, test_identifier, test_type, failure, error) -> FailedTest:
+    error_msg = None
+    if failure is not None:
+        error_msg = failure.get('message', failure.text or '')
+    elif error is not None:
+        error_msg = error.get('message', error.text or '')
+
+    return FailedTest(
+        name=test_identifier,
+        test_type=test_type,
+        error_message=error_msg[:200] if error_msg else None,
+        custom_properties=_testcase_custom_properties(testcase),
+    )
+
+
 def parse_playwright_failures(xml_file: Path) -> List[FailedTest]:
     """
     Parse Playwright JUnit XML to extract failed tests.
@@ -120,18 +136,7 @@ def parse_playwright_failures(xml_file: Path) -> List[FailedTest]:
                 parts = [p for p in [spec_file, classname, test_name] if p]
                 test_identifier = (' > '.join(parts) if parts else spec_file)[:200]
 
-                error_msg = None
-                if failure is not None:
-                    error_msg = failure.get('message', failure.text or '')
-                elif error is not None:
-                    error_msg = error.get('message', error.text or '')
-
-                failed_tests.append(FailedTest(
-                    name=test_identifier,
-                    test_type='playwright',
-                    error_message=error_msg[:200] if error_msg else None,
-                    custom_properties=_testcase_custom_properties(testcase),
-                ))
+                failed_tests.append(_failed_test(testcase, test_identifier, "playwright", failure, error))
 
     except ET.ParseError as e:
         print(f"⚠️ Failed to parse {xml_file}: {e}", file=sys.stderr)
@@ -147,51 +152,7 @@ def parse_pytest_failures(xml_file: Path) -> List[FailedTest]:
 
     Pytest reports individual test cases with classname in dot notation.
     """
-    failed_tests = []
-
-    try:
-        tree = ET.parse(xml_file)
-        root = tree.getroot()
-
-        for testcase in root.findall('.//testcase'):
-            failure = testcase.find('failure')
-            error = testcase.find('error')
-
-            if failure is not None or error is not None:
-                classname = testcase.get('classname', '')
-                testname = testcase.get('name', '')
-
-                if not classname:
-                    continue
-
-                # Convert classname from dotted format to file path
-                # Example: tests.e2e.structured_properties.test_structured_properties
-                #       -> tests/structured_properties/test_structured_properties.py
-                module_path = classname.replace('.', '/') + '.py'
-
-                # Format as pytest convention: module::test_name
-                test_identifier = f"{module_path}::{testname}" if testname else module_path
-
-                # Get error message
-                error_msg = None
-                if failure is not None:
-                    error_msg = failure.get('message', failure.text or '')
-                elif error is not None:
-                    error_msg = error.get('message', error.text or '')
-
-                failed_tests.append(FailedTest(
-                    name=test_identifier,
-                    test_type='pytest',
-                    error_message=error_msg[:200] if error_msg else None,
-                    custom_properties=_testcase_custom_properties(testcase),
-                ))
-
-    except ET.ParseError as e:
-        print(f"⚠️ Failed to parse {xml_file}: {e}", file=sys.stderr)
-    except Exception as e:
-        print(f"⚠️ Error processing {xml_file}: {e}", file=sys.stderr)
-
-    return failed_tests
+    return _parse_class_failures(xml_file, "pytest")
 
 
 def parse_java_failures(xml_file: Path) -> List[FailedTest]:
@@ -200,6 +161,10 @@ def parse_java_failures(xml_file: Path) -> List[FailedTest]:
 
     Standard JUnit format with classname as fully-qualified class names.
     """
+    return _parse_class_failures(xml_file, "java")
+
+
+def _parse_class_failures(xml_file: Path, test_type: str) -> List[FailedTest]:
     failed_tests = []
 
     try:
@@ -217,22 +182,21 @@ def parse_java_failures(xml_file: Path) -> List[FailedTest]:
                 if not classname:
                     continue
 
-                # Format as ClassName.methodName
-                test_identifier = f"{classname}.{testname}" if testname else classname
+                if test_type == "pytest":
+                    # Convert classname from dotted format to file path
+                    # Example: tests.e2e.structured_properties.test_structured_properties
+                    #       -> tests/structured_properties/test_structured_properties.py
+                    module_path = classname.replace('.', '/') + '.py'
+
+                    # Format as pytest convention: module::test_name
+                    test_identifier = f"{module_path}::{testname}" if testname else module_path
+
+                else:
+                    # Format as ClassName.methodName
+                    test_identifier = f"{classname}.{testname}" if testname else classname
 
                 # Get error message
-                error_msg = None
-                if failure is not None:
-                    error_msg = failure.get('message', failure.text or '')
-                elif error is not None:
-                    error_msg = error.get('message', error.text or '')
-
-                failed_tests.append(FailedTest(
-                    name=test_identifier,
-                    test_type='java',
-                    error_message=error_msg[:200] if error_msg else None,
-                    custom_properties=_testcase_custom_properties(testcase),
-                ))
+                failed_tests.append(_failed_test(testcase, test_identifier, test_type, failure, error))
 
     except ET.ParseError as e:
         print(f"⚠️ Failed to parse {xml_file}: {e}", file=sys.stderr)
@@ -322,6 +286,21 @@ def capture_event(
     except Exception as e:
         print(f"⚠️ Unexpected error sending {event}: {e}", file=sys.stderr)
         return False
+
+
+def send_selection_event(api_key: str, event: str, properties: Dict[str, Any], capture) -> None:
+    config = PostHogConfig(
+        api_key=api_key,
+        host=os.environ.get("POSTHOG_HOST") or "https://app.posthog.com",
+    )
+    print(json.dumps(properties, indent=2, sort_keys=True))
+    if capture(
+        config,
+        event,
+        properties,
+        f"github-actions-{properties['repository'] or 'unknown'}",
+    ):
+        print(f"✅ Sent {event}")
 
 
 def send_posthog_event(

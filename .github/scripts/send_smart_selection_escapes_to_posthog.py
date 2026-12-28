@@ -15,7 +15,7 @@ import os
 from pathlib import Path
 from typing import Any, Dict, Mapping, Optional
 
-from send_failed_tests_to_posthog import PostHogConfig, capture_event
+from send_failed_tests_to_posthog import capture_event, send_selection_event
 
 EVENT = "ci_smart_selection_escape_check"
 
@@ -63,18 +63,7 @@ def main() -> None:
         return
 
     properties = build_properties(os.environ, json.loads(result_file.read_text()))
-    config = PostHogConfig(
-        api_key=api_key,
-        host=os.environ.get("POSTHOG_HOST") or "https://app.posthog.com",
-    )
-    print(json.dumps(properties, indent=2, sort_keys=True))
-    if capture_event(
-        config,
-        EVENT,
-        properties,
-        f"github-actions-{properties['repository'] or 'unknown'}",
-    ):
-        print(f"✅ Sent {EVENT}")
+    send_selection_event(api_key, EVENT, properties, capture_event)
 
 
 if __name__ == "__main__":
