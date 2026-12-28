@@ -736,6 +736,78 @@ def test_kafka_sink_flush_then_close_does_not_double_report(mock_producer):
 
 
 @patch("datahub.emitter.kafka_emitter.SerializingProducer", autospec=True)
+def test_kafka_sink_close_flushes_writes_after_flush(mock_producer):
+    """Writes after the pre-commit flush() must still be flushed by close().
+
+    The pipeline flushes before committing state, then the completion
+    reporter writes its result aspect from a pre-shutdown callback during
+    close(). That write must be drained (and undelivered surfaced), not
+    left queued because an earlier flush already ran.
+    """
+    kafka_sink = DatahubKafkaSink.create(
+        {"connection": {"bootstrap": "foobar:9092"}},
+        PipelineContext(run_id="test"),
+    )
+    mock_mcp_producer = kafka_sink.emitter.producers[MCP_KEY]
+    mock_mcp_producer.flush.return_value = 0
+
+    kafka_sink.flush()
+    assert not kafka_sink.get_report().failures
+
+    mcp = MetadataChangeProposalWrapper(
+        entityUrn="urn:li:dataset:(urn:li:dataPlatform:mysql,db.table,PROD)",
+        aspect=StatusClass(removed=False),
+    )
+    kafka_sink.write_record_async(
+        RecordEnvelope(record=mcp, metadata={}),
+        MagicMock(spec=WriteCallback),
+    )
+
+    # The post-flush write is still queued at close.
+    mock_mcp_producer.flush.return_value = 1
+    kafka_sink.close()
+
+    assert mock_mcp_producer.flush.call_count == 2
+    assert kafka_sink.get_report().failures
+    assert kafka_sink.get_report().kafka_undelivered == 1
+
+
+@patch("datahub.emitter.kafka_emitter.SerializingProducer", autospec=True)
+def test_kafka_sink_close_flush_does_not_double_count_undelivered(mock_producer):
+    """If the pre-commit flush already reported undelivered messages and a
+    post-flush write forces close() to flush again, only the increase is
+    reported. The still-queued earlier messages must not be counted twice.
+    """
+    kafka_sink = DatahubKafkaSink.create(
+        {"connection": {"bootstrap": "foobar:9092"}},
+        PipelineContext(run_id="test"),
+    )
+    mock_mcp_producer = kafka_sink.emitter.producers[MCP_KEY]
+    mock_mcp_producer.flush.return_value = 5
+
+    kafka_sink.flush()
+    assert kafka_sink.get_report().kafka_undelivered == 5
+    assert len(kafka_sink.get_report().failures) == 1
+
+    mcp = MetadataChangeProposalWrapper(
+        entityUrn="urn:li:dataset:(urn:li:dataPlatform:mysql,db.table,PROD)",
+        aspect=StatusClass(removed=False),
+    )
+    kafka_sink.write_record_async(
+        RecordEnvelope(record=mcp, metadata={}),
+        MagicMock(spec=WriteCallback),
+    )
+
+    # Earlier 5 still queued, plus the post-flush write.
+    mock_mcp_producer.flush.return_value = 6
+    kafka_sink.close()
+
+    assert mock_mcp_producer.flush.call_count == 2
+    assert kafka_sink.get_report().kafka_undelivered == 6
+    assert len(kafka_sink.get_report().failures) == 2
+
+
+@patch("datahub.emitter.kafka_emitter.SerializingProducer", autospec=True)
 def test_kafka_sink_handle_work_unit_end_does_not_flush(mock_producer):
     """Per-work-unit flush was removed for throughput (delivery is confirmed by
     the pipeline's pre-commit sink.flush()); guards against a re-added flush."""
