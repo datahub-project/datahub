@@ -42,6 +42,19 @@ the one you are on and the one you are moving to, not just the target.
 - **Post-commit side effects:** when the async write of a side effect (an aspect that another write causes) cannot be produced, the call still succeeds, because the write that caused it is already committed. Before, the call failed and the remaining side effects were skipped. The failure is logged at ERROR with the urn and aspect of every side effect in the failed batch, and counted per side effect in the `post_commit_side_effect_produce_failed` metric. A failed side-effect delete is counted in `post_commit_side_effect_delete_failed`.
 - **Action:** to remove a deleted form from the assets that kept it, run `datahub delete references --urn <form-urn>` once they accept the change. It finds those assets by search, so it works after the form itself is gone, including after a delete from the UI. Side effects that were not produced are not replayed: the ERROR log names each urn and aspect to check.
 
+### Search V3: two-character words are searchable ([#22492](https://github.com/datahub-project/datahub/pull/22492))
+
+**Affected:** deployments using Search V3. Search V2 is unchanged.
+
+**Now:**
+
+- **Two-character words:** every Search V3 field keeps words of at least 2 characters, so `Q4` or `db` finds names, descriptions and document bodies that contain them. The new `ELASTICSEARCH_ENTITY_INDEX_V3_MIN_TOKEN_LENGTH` (default 2) sets this, and `ELASTICSEARCH_MIN_SEARCH_FILTER_LENGTH` now applies to Search V2 only. Set it to 3 to keep dropping two-character words. Single characters and stop words, such as `IT`, are still dropped.
+- **Identifiers:** a two-character part of an identifier now matches like a longer part does. `customer_id` still ranks a table of that name first, but its results and facet counts now also include other tables with an `id` part, such as `glue_id`.
+- **Advanced (`/q`) queries:** a two-character word is now required or excluded like any other word. `revenue AND q4` no longer matches a table that lacks `q4`, and `revenue AND NOT q4` no longer returns one that has it.
+- **Quoted phrases:** a phrase in a `/q` query ignores synonyms, so `"db.sales.orders_daily"` does not match `database.sales.orders_daily` or `db.sales.orders_hourly`.
+
+**Action:** Search V3 indices must be reindexed, which system-update does on upgrade. An index keeps its previous behavior until then.
+
 ### dbt: runs that can't read part of the project now fail ([#21994](https://github.com/datahub-project/datahub/pull/21994))
 
 - **Affected:** every dbt Core and dbt Cloud recipe. The new failures fire whether or not stateful ingestion is on.

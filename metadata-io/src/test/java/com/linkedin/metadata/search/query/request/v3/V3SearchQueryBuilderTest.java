@@ -77,6 +77,7 @@ import org.opensearch.index.query.SimpleQueryStringBuilder;
 import org.opensearch.index.query.TermQueryBuilder;
 import org.opensearch.index.query.WildcardQueryBuilder;
 import org.opensearch.index.query.functionscore.FunctionScoreQueryBuilder;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 /** The Stage 1 query over the shared {@code _search} fields of the Search V3 indices. */
@@ -1659,5 +1660,42 @@ public class V3SearchQueryBuilderTest {
     return find(query, MultiMatchQueryBuilder.class).stream()
         .flatMap(match -> match.fields().keySet().stream())
         .collect(Collectors.toSet());
+  }
+
+  @DataProvider
+  public Object[][] fuzzyShortWords() {
+    return new Object[][] {
+      {"orderz_aa", "orderz~1"},
+      {"db.orders db.customers", "orders~1 customers~2"},
+      {"margin q4", "margin~1"},
+      // Only short words, a non-Latin short word and a phrase keep every word.
+      {"db q4", "db q4"},
+      {"매출 q4", "매출"},
+      {"\"sales q4\"", "\"sales~1 q4\""},
+    };
+  }
+
+  @Test(dataProvider = "fuzzyShortWords")
+  public void testFuzzyQueryDropsShortWordsNextToLongerOnes(String query, String expected) {
+    assertEquals(V3SearchQueryBuilder.makeFuzzyQuery(query), expected);
+  }
+
+  @Test
+  public void testQueryWithoutFuzzyMatchingDropsShortWords() {
+    assertEquals(
+        V3SearchQueryBuilder.withoutShortWords("db.orders db.customer_map q4"),
+        "orders customer_map");
+    // The analyzers keep an identifier whole at an underscore, but split it at a hyphen.
+    assertEquals(
+        V3SearchQueryBuilder.withoutShortWords("customer_id db_id loan-id revenue"),
+        "customer_id db_id loan revenue");
+  }
+
+  @Test
+  public void testRepeatedWordsAreCountedOnce() {
+    assertEquals(
+        V3SearchQueryBuilder.withoutRepeatedWords("db.orders DB.customers db orders_db"),
+        "db.orders .customers orders_db");
+    assertEquals(V3SearchQueryBuilder.withoutRepeatedWords("quarterly sales"), "quarterly sales");
   }
 }

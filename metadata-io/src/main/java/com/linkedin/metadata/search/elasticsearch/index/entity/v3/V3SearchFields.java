@@ -7,6 +7,7 @@ import static com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2Legac
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2LegacySettingsBuilder.KEYWORD_NORMALIZER;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2LegacySettingsBuilder.NORMALIZER;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2LegacySettingsBuilder.SEARCH_ANALYZER;
+import static com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2LegacySettingsBuilder.SEARCH_QUOTE_ANALYZER;
 import static com.linkedin.metadata.search.utils.ESUtils.FIELDS;
 import static com.linkedin.metadata.search.utils.ESUtils.IGNORE_ABOVE;
 import static com.linkedin.metadata.search.utils.ESUtils.KEYWORD_FIELD_TYPE;
@@ -146,6 +147,11 @@ public final class V3SearchFields {
   public static final String TEXT_SEARCH_ANALYZER = "v3_text_search";
   public static final String STEMMED_ANALYZER = "v3_stemmed";
   public static final String STEMMED_SEARCH_ANALYZER = "v3_stemmed_search";
+
+  /** Analyzers of a quoted phrase, without synonyms or identifier parts. */
+  public static final String TEXT_PHRASE_ANALYZER = "v3_text_phrase";
+
+  public static final String STEMMED_PHRASE_ANALYZER = "v3_stemmed_phrase";
 
   /** Word tokenizer of those analyzers, unless a main tokenizer is configured. */
   public static final String WORD_TOKENIZER = "v3_word_tokenizer";
@@ -1300,8 +1306,9 @@ public final class V3SearchFields {
       return mapping;
     }
     final Map<String, Object> subfields = new HashMap<>();
-    subfields.put(TEXT, textMapping(TEXT_ANALYZER, TEXT_SEARCH_ANALYZER));
-    subfields.put(STEMMED, textMapping(STEMMED_ANALYZER, STEMMED_SEARCH_ANALYZER));
+    subfields.put(TEXT, textMapping(TEXT_ANALYZER, TEXT_SEARCH_ANALYZER, TEXT_PHRASE_ANALYZER));
+    subfields.put(
+        STEMMED, textMapping(STEMMED_ANALYZER, STEMMED_SEARCH_ANALYZER, STEMMED_PHRASE_ANALYZER));
     mapping.put(FIELDS, subfields);
     return mapping;
   }
@@ -1314,8 +1321,8 @@ public final class V3SearchFields {
   @Nonnull
   public static Map<String, Object> analyzedSubfields() {
     return Map.of(
-        TEXT, textMapping(TEXT_ANALYZER, TEXT_SEARCH_ANALYZER),
-        STEMMED, textMapping(STEMMED_ANALYZER, STEMMED_SEARCH_ANALYZER));
+        TEXT, textMapping(TEXT_ANALYZER, TEXT_SEARCH_ANALYZER, TEXT_PHRASE_ANALYZER),
+        STEMMED, textMapping(STEMMED_ANALYZER, STEMMED_SEARCH_ANALYZER, STEMMED_PHRASE_ANALYZER));
   }
 
   /**
@@ -1395,8 +1402,18 @@ public final class V3SearchFields {
   }
 
   private static Map<String, Object> textMapping(
-      @Nonnull final String analyzer, @Nonnull final String searchAnalyzer) {
-    return Map.of(TYPE, TEXT_FIELD_TYPE, ANALYZER, analyzer, SEARCH_ANALYZER, searchAnalyzer);
+      @Nonnull final String analyzer,
+      @Nonnull final String searchAnalyzer,
+      @Nonnull final String phraseAnalyzer) {
+    return Map.of(
+        TYPE,
+        TEXT_FIELD_TYPE,
+        ANALYZER,
+        analyzer,
+        SEARCH_ANALYZER,
+        searchAnalyzer,
+        SEARCH_QUOTE_ANALYZER,
+        phraseAnalyzer);
   }
 
   private static Set<String> labels(@Nonnull final SearchableFieldSpec fieldSpec) {
