@@ -5,7 +5,7 @@ import logging
 import re
 from dataclasses import dataclass
 from functools import lru_cache
-from typing import Any, Dict, List, Optional, Protocol, Tuple, Type
+from typing import Any, Dict, List, Optional, Protocol, Tuple, Type, Union
 
 from pydantic import BaseModel
 from pydantic.fields import Field
@@ -13,6 +13,19 @@ from tableauserverclient import Server
 
 import datahub.emitter.mce_builder as builder
 from datahub.configuration.common import ConfigModel
+from datahub.ingestion.connection_registry.address_grammar import (
+    ORACLE_THIN_PREFIX,
+    UnreadableAddress,
+    colon_port,
+    is_ipv6,
+    read_authority,
+    server_address,
+)
+from datahub.ingestion.connection_registry.resolver import (
+    UNRESOLVED,
+    PlatformInstanceResolver,
+    Resolution,
+)
 from datahub.ingestion.source.tableau import tableau_constant as c
 from datahub.metadata.com.linkedin.pegasus2avro.dataset import (
     DatasetLineageType,
@@ -497,6 +510,7 @@ database_servers_graphql_query = """
     connectionType
     extendedConnectionType
     hostName
+    port
 }
 """
 
@@ -838,13 +852,11 @@ class TableauUpstreamReference:
         database_hostname_to_platform_instance_map: Optional[Dict[str, str]] = None,
         database_server_hostname_map: Optional[Dict[str, str]] = None,
         database_id_to_platform_instance_map: Optional[Dict[str, str]] = None,
+        platform_instance_resolver: Optional[PlatformInstanceResolver] = None,
+        env_is_default: bool = False,
+        database_server_address_map: Optional[Dict[str, str]] = None,
     ) -> str:
-        (
-            upstream_db,
-            platform_instance,
-            platform,
-            _,
-        ) = get_overridden_info(
+        info = get_overridden_info(
             connection_type=self.connection_type,
             upstream_db=self.database,
             upstream_db_id=self.database_id,
@@ -853,20 +865,151 @@ class TableauUpstreamReference:
             database_hostname_to_platform_instance_map=database_hostname_to_platform_instance_map,
             database_server_hostname_map=database_server_hostname_map,
             database_id_to_platform_instance_map=database_id_to_platform_instance_map,
+            platform_instance_resolver=platform_instance_resolver,
+            database_server_address_map=database_server_address_map,
         )
 
         # Name the table in the overridden platform's shape, not the source's, so it
         # matches what the target platform's own ingestion emits.
         table_name = get_fully_qualified_table_name(
-            platform,
-            upstream_db or "",
+            info.platform,
+            info.upstream_db or "",
             self.schema,
             self.table,
         )
 
         return builder.make_dataset_urn_with_platform_instance(
-            platform, table_name, platform_instance, env
+            info.platform,
+            table_name,
+            info.platform_instance,
+            info.claim.env_or(env, env_is_default),
         )
+
+
+def split_server_address(
+    server: Optional[str], as_written: bool = False
+) -> Tuple[Optional[str], Optional[int]]:
+    """The host and port of a database server as Tableau reports it: a URL, a JDBC
+    URL, a host, ``host:port``, ``[ipv6]:port`` or a bare IPv6 literal, with or without
+    user info and trailing path, query or ``;`` properties. The server is read by the
+    registry's own reader, so a lookup builds the key the producer claimed.
+
+    A URL's or Oracle thin URL's host is lowercased, as on the Metadata API path; any
+    other host keeps its case, so both paths match the recipe's
+    ``database_hostname_to_platform_instance_map`` keys the same way. Raises
+    ``ValueError`` (``UnreadableAddress``) for an address that cannot be read."""
+    servers = _split_server_list(server, as_written)
+    if len(servers) > 1:
+        # A host list names a cluster, not one server this can split into host and port.
+        raise UnreadableAddress("a host list in a server address")
+    return servers[0] if servers else (None, None)
+
+
+def _split_server_list(
+    server: Optional[str], as_written: bool = False
+) -> List[Tuple[Optional[str], Optional[int]]]:
+    """The host and port of each server an address names: one, or several for a host
+    list such as a PostgreSQL JDBC failover URL. Empty for an empty address.
+    ``as_written`` keeps the case of a URL's host."""
+    server = (server or "").strip()
+    if not server:
+        return []
+    # Tableau reports a SQL Server on a port other than the default as host,port. The
+    # platform is not known here, but no other server is named by a number alone.
+    authority = colon_port(read_authority(server))
+    body = server[len("jdbc:") :] if server.lower().startswith("jdbc:") else server
+    lowercase = not as_written and (
+        "://" in server or body.lower().startswith(ORACLE_THIN_PREFIX)
+    )
+    return [_split_authority(part, lowercase) for part in authority.split(",")]
+
+
+def _split_authority(
+    authority: str, lowercase: bool
+) -> Tuple[Optional[str], Optional[int]]:
+    """One server's host and port from its authority."""
+    port_text: Optional[str] = None
+    if authority.startswith("["):
+        end = authority.find("]")
+        if end == -1:
+            raise UnreadableAddress("unclosed IPv6 bracket in a server address")
+        host, after = authority[1:end], authority[end + 1 :]
+        port_text = after[1:] if after.startswith(":") else None
+    elif authority.count(":") > 1:
+        # A bare IPv6 literal: its colons are not a port separator. Anything else
+        # with several colons (host:port:SID) has no host this can name.
+        if not is_ipv6(authority):
+            raise UnreadableAddress("several colons in an address that is not IPv6")
+        host = authority
+    elif ":" in authority:
+        host, port_text = authority.rsplit(":", 1)
+    else:
+        host = authority
+    if port_text and not re.fullmatch("-?[0-9]+", port_text):
+        # Not a port (svc_user:hunter2): the part before it need not be a host either.
+        raise UnreadableAddress("a port that is not a number in a server address")
+    if lowercase:
+        host = host.lower()
+    return host or None, _positive_port(port_text)
+
+
+def _positive_port(port: Optional[Union[int, str]]) -> Optional[int]:
+    """A port, or None when there is none. Tableau reports a missing port as -1."""
+    try:
+        value = int(port) if port is not None and port != "" else None
+    except ValueError:
+        return None
+    return value if value is not None and value > 0 else None
+
+
+def _readable_host_and_port(
+    server: str, as_written: bool
+) -> Tuple[Optional[str], Optional[int]]:
+    """``split_server_address``, with no host for an address that cannot be read."""
+    try:
+        return split_server_address(server, as_written)
+    except ValueError:
+        return None, None
+
+
+def database_server_address(
+    server: Optional[str], port: Optional[Union[int, str]] = None
+) -> Optional[str]:
+    """``host:port`` for a registry lookup, or ``host:port,host:port`` for a host
+    list. ``port`` is used only for a host that carries none. An IPv6 host is always
+    bracketed: the registry key reads a bare one as host and port. Never log or report
+    it: some addresses cannot be told from credentials
+    (``svc_user:1234;user=x@db.example.com`` has the shape of a server with a user
+    property)."""
+    # A host list stays a list: the registry resolves it through the servers in it,
+    # as it does a Kafka bootstrap list.
+    addresses = [
+        server_address(host, own_port if own_port is not None else port)
+        if host
+        else None
+        for host, own_port in _split_server_list(server)
+    ]
+    if len(addresses) <= 1:
+        return addresses[0] if addresses else None
+    readable = [address for address in addresses if address is not None]
+    if len(readable) < len(addresses):
+        raise UnreadableAddress("a host list with an empty entry")
+    return ",".join(readable)
+
+
+@dataclass(frozen=True)
+class OverriddenInfo:
+    """Where an upstream table lives once the recipe's overrides and the platform
+    instance registry are applied."""
+
+    upstream_db: Optional[str]
+    platform_instance: Optional[str]
+    platform: str
+    # The platform before platform_override_map.
+    original_platform: str
+    # The registry claim the instance came from; UNRESOLVED when the recipe's own
+    # config decided it. Take the env through ``claim.env_or``.
+    claim: Resolution = UNRESOLVED
 
 
 class OverriddenInfoFn(Protocol):
@@ -882,7 +1025,73 @@ class OverriddenInfoFn(Protocol):
         database_hostname_to_platform_instance_map: Optional[Dict[str, str]] = None,
         database_server_hostname_map: Optional[Dict[str, str]] = None,
         database_id_to_platform_instance_map: Optional[Dict[str, str]] = None,
-    ) -> Tuple[Optional[str], Optional[str], str, str]: ...
+        platform_instance_resolver: Optional[PlatformInstanceResolver] = None,
+        database_server_address_map: Optional[Dict[str, str]] = None,
+        connection_address: Optional[str] = None,
+        connection_hostname: Optional[str] = None,
+        connection_label: Optional[str] = None,
+    ) -> OverriddenInfo: ...
+
+
+def _recipe_hostname_keys(
+    upstream_db_id: Optional[str],
+    connection_address: Optional[str],
+    database_server_address_map: Optional[Dict[str, str]],
+    database_server_hostname_map: Optional[Dict[str, str]],
+    connection_hostname: Optional[str] = None,
+) -> List[str]:
+    """The keys a recipe's ``database_hostname_to_platform_instance_map`` may use for
+    the server, most specific first. A key may be host:port or the bare host, and the
+    Metadata API may report the port in hostName or as its own field. Every spelling of
+    host:port comes before any bare host: the port tells servers apart, the case of a
+    host does not. Without a Tableau database id, the connection's own address names the
+    server.
+
+    A SQL Server named instance reads as ``host\\instance``, the registry's key for it.
+    Its physical host comes last, for the recipe only: recipes written before the
+    registry key the server by host name alone."""
+    servers: List[str] = []
+    if upstream_db_id is not None:
+        for server_map in (database_server_address_map, database_server_hostname_map):
+            server = server_map.get(upstream_db_id) if server_map is not None else None
+            if server is not None:
+                servers.append(server)
+    else:
+        # The connection's own address, then its host name as the hostname map would
+        # hold it for table lineage; the address is None when it cannot be read.
+        servers.extend(
+            server
+            for server in (connection_address, connection_hostname)
+            if server is not None
+        )
+    # The registry needs one spelling of a host, but a recipe key only has to match what
+    # its author sees in Tableau, so a JDBC host is tried lowercased and as written.
+    readings = [
+        (server, *_readable_host_and_port(server, as_written))
+        for server in servers
+        for as_written in (False, True)
+    ]
+    # Tableau may report the port in its own field, which only the address carries.
+    reported_port = next((port for _, _, port in readings if port is not None), None)
+    with_port: List[str] = []
+    bare: List[str] = []
+    physical_hosts: List[str] = []
+    for server, host, own_port in readings:
+        if host is None:
+            with_port.append(server)
+            continue
+        # A portless IPv6 key may be written bracketed, as the address itself is.
+        hosts = [host, f"[{host}]"] if ":" in host else [host]
+        if server not in hosts:
+            with_port.append(server)
+        port = own_port if own_port is not None else reported_port
+        address = server_address(host, port) if port is not None else None
+        if address is not None:
+            with_port.append(address)
+        bare.extend(hosts)
+        if "\\" in host:
+            physical_hosts.append(host.split("\\", 1)[0])
+    return list(dict.fromkeys(with_port + bare + physical_hosts))
 
 
 def get_overridden_info(
@@ -894,7 +1103,24 @@ def get_overridden_info(
     database_hostname_to_platform_instance_map: Optional[Dict[str, str]] = None,
     database_server_hostname_map: Optional[Dict[str, str]] = None,
     database_id_to_platform_instance_map: Optional[Dict[str, str]] = None,
-) -> Tuple[Optional[str], Optional[str], str, str]:
+    platform_instance_resolver: Optional[PlatformInstanceResolver] = None,
+    database_server_address_map: Optional[Dict[str, str]] = None,
+    connection_address: Optional[str] = None,
+    connection_hostname: Optional[str] = None,
+    connection_label: Optional[str] = None,
+) -> OverriddenInfo:
+    """``database_server_hostname_map`` holds host names, the keys of the recipe's
+    ``database_hostname_to_platform_instance_map``. Without ``upstream_db_id`` the
+    host in ``connection_address`` is looked up there instead, then
+    ``connection_hostname``, the connection's host as the hostname map would hold it.
+
+    The registry is keyed on the server's address, port included, so it is looked up
+    with ``connection_address`` when the caller has one, else the server's entry in
+    ``database_server_address_map``.
+
+    ``connection_label`` names the connection in the registry report, which never
+    shows its address; by default it is the Tableau database id."""
+    claim = UNRESOLVED
     original_platform = platform = get_platform(connection_type)
     if (
         lineage_overrides is not None
@@ -914,17 +1140,18 @@ def get_overridden_info(
     platform_instance = (
         platform_instance_map.get(original_platform) if platform_instance_map else None
     )
-    if (
-        database_server_hostname_map is not None
-        and upstream_db_id is not None
-        and upstream_db_id in database_server_hostname_map
-    ):
-        hostname = database_server_hostname_map.get(upstream_db_id)
-        if (
-            database_hostname_to_platform_instance_map is not None
-            and hostname in database_hostname_to_platform_instance_map
-        ):
-            platform_instance = database_hostname_to_platform_instance_map.get(hostname)
+    hostnames = _recipe_hostname_keys(
+        upstream_db_id,
+        connection_address,
+        database_server_address_map,
+        database_server_hostname_map,
+        connection_hostname,
+    )
+    if database_hostname_to_platform_instance_map is not None:
+        for hostname in hostnames:
+            if hostname in database_hostname_to_platform_instance_map:
+                platform_instance = database_hostname_to_platform_instance_map[hostname]
+                break
 
     # Applied after hostname so it wins: one id is one connection, whereas a hostname
     # can be shared (e.g. Athena workgroups behind a regional endpoint).
@@ -935,6 +1162,38 @@ def get_overridden_info(
     ):
         platform_instance = database_id_to_platform_instance_map[upstream_db_id]
 
+    # Last rung: the instance the upstream platform's own connector claimed for this
+    # server. It only fills a gap; an instance configured above wins unless the recipe
+    # sets registry_overrides_config.
+    address = connection_address
+    if address is None and upstream_db_id is not None:
+        # A caller without the address map still resolves, at the default port. A
+        # server missing from the map has an address that could not be read, so its
+        # host name, which can then be a piece of the user info, is not looked up.
+        servers = (
+            database_server_hostname_map
+            if database_server_address_map is None
+            else database_server_address_map
+        )
+        if servers is not None:
+            address = servers.get(upstream_db_id)
+    if platform_instance_resolver is not None and address is not None:
+        resolution = platform_instance_resolver.resolve(
+            platform=platform,
+            connection=address,
+            configured_instance=platform_instance,
+            label=connection_label
+            or (
+                f"Tableau database {upstream_db_id}"
+                if upstream_db_id is not None
+                else f"a {platform} connection"
+            ),
+        )
+        if resolution.resolved:
+            platform_instance = resolution.instance
+            if resolution.from_registry:
+                claim = resolution
+
     # Either side being two-tier leaves nothing for the database segment: a two-tier
     # target has no slot for one, and a two-tier source has no catalog to fill one.
     if (
@@ -943,7 +1202,13 @@ def get_overridden_info(
     ):
         upstream_db = None
 
-    return upstream_db, platform_instance, platform, original_platform
+    return OverriddenInfo(
+        upstream_db=upstream_db,
+        platform_instance=platform_instance,
+        platform=platform,
+        original_platform=original_platform,
+        claim=claim,
+    )
 
 
 def make_description_from_params(description, formula):

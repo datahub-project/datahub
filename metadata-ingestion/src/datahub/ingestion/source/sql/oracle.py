@@ -57,6 +57,9 @@ from datahub.ingestion.api.decorators import (
 )
 from datahub.ingestion.api.source import TestConnectionReport
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.source.common.subtypes import (
     DatasetSubTypes,
     JobContainerSubTypes,
@@ -597,7 +600,9 @@ def before_cursor_execute(conn, cursor, statement, parameters, context, executem
     cursor.outputtypehandler = output_type_handler
 
 
-class OracleConfig(BasicSQLAlchemyConfig, BaseUsageConfig):
+class OracleConfig(
+    BasicSQLAlchemyConfig, BaseUsageConfig, PlatformInstanceRegistryProducerConfigMixin
+):
     # TODO: Change scheme to oracle+oracledb when sqlalchemy>=2 is supported
     scheme: str = Field(
         default="oracle", description="Will be set automatically to default value."

@@ -15,6 +15,9 @@ from datahub.ingestion.api.decorators import (
     platform_name,
     support_status,
 )
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.source.common.subtypes import DatasetContainerSubTypes
 from datahub.ingestion.source.sql.sql_common import SQLAlchemySource
 from datahub.ingestion.source.sql.sql_config import BasicSQLAlchemyConfig
@@ -33,7 +36,7 @@ def get_table_names(self, connection, schema=None, **kwargs):
 DruidDialect.get_table_names = get_table_names
 
 
-class DruidConfig(BasicSQLAlchemyConfig):
+class DruidConfig(BasicSQLAlchemyConfig, PlatformInstanceRegistryProducerConfigMixin):
     # defaults
     scheme: HiddenFromDocs[str] = "druid"
     # Annotated, not a bare redeclaration: pydantic v2 replaces the annotation

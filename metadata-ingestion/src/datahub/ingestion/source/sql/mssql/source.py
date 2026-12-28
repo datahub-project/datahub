@@ -77,6 +77,9 @@ from datahub.ingestion.api.source import (
 )
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
     JobContainerSubTypes,
@@ -326,7 +329,9 @@ def qualified_identifier(
     )
 
 
-class SQLServerConfig(BasicSQLAlchemyConfig, BaseUsageConfig):
+class SQLServerConfig(
+    BasicSQLAlchemyConfig, BaseUsageConfig, PlatformInstanceRegistryProducerConfigMixin
+):
     host_port: str = Field(default="localhost:1433", description="MSSQL host URL.")
     scheme: HiddenFromDocs[str] = Field(default="mssql+pytds")
 

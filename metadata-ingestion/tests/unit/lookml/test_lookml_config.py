@@ -358,6 +358,7 @@ def test_git_clone_failure_reports_failure_not_pipeline_crash() -> None:
     config.project_dependencies = {}
     config.stateful_ingestion = None
     config.api = None
+    config.resolve_platform_instances_from_registry = False
 
     ctx = MagicMock(spec=PipelineContext)
     ctx.graph = None  # disables stateful ingestion

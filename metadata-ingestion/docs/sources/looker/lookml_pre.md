@@ -164,3 +164,7 @@ Connection mapping enables accurate lineage to upstream warehouses by mapping Lo
 Create a client ID and secret following [Looker authentication docs](https://docs.looker.com/reference/api-and-integration/api-auth#authentication_with_an_sdk). Ensure the API key has Admin privileges.
 
 Without admin API credentials, manually populate `connection_to_platform_map` and `project_name` in your recipe.
+
+##### Platform instances of upstream tables
+
+When a connection's mapping names no platform instance, LookML looks the connection up in DataHub's [platform instance registry](https://docs.datahub.com/docs/platform-instances#automatic-platform-instance-resolution): the instance that the warehouse's own source plugin claimed for that connection. Instances the recipe maps take precedence and are checked against the registry for drift; set `registry_overrides_config: true` to let the registry replace them, or `resolve_platform_instances_from_registry: false` to turn the lookup off.

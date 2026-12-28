@@ -57,6 +57,9 @@ from datahub.ingestion.connection_registry.claims import (
     claim_platform_instance_connections,
     read_fingerprint_or_report,
 )
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.glossary.classification_mixin import (
     SAMPLE_SIZE_MULTIPLIER,
     ClassificationHandler,
@@ -659,7 +662,9 @@ class SQLAlchemySource(StatefulIngestionSourceBase, TestableSource):
         self, inspector: Optional[Inspector] = None
     ) -> None:
         config = self.config
-        if not isinstance(config, BasicSQLAlchemyConfig):
+        if not isinstance(config, BasicSQLAlchemyConfig) or not isinstance(
+            config, PlatformInstanceRegistryProducerConfigMixin
+        ):
             return
 
         def build_claims() -> Sequence[ConnectionClaim]:

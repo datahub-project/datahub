@@ -24,6 +24,9 @@ from datahub.ingestion.api.decorators import (
     platform_name,
     support_status,
 )
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.source.sql.sql_common import SQLAlchemySource
 from datahub.ingestion.source.sql.sql_config import BasicSQLAlchemyConfig
 from datahub.ingestion.source.sql.stored_procedures.models import BaseProcedure
@@ -63,7 +66,7 @@ def patch_dialect(dialect: sqlalchemy.engine.interfaces.Dialect) -> None:
     dialect._reflector.denormalize_name = lambda name: name
 
 
-class Db2Config(BasicSQLAlchemyConfig):
+class Db2Config(BasicSQLAlchemyConfig, PlatformInstanceRegistryProducerConfigMixin):
     database: str = pydantic.Field(
         description="The Db2 database to ingest from.",
     )

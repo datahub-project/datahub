@@ -31,3 +31,7 @@ Other site roles, like Viewer or Explorer, are insufficient due to these limitat
 #### Upstream Tables
 
 By default (`ingest_tables_external: false`), Tableau records the database tables its data sources read from as lineage upstreams, but does not emit them as datasets. Ingest those tables with the warehouse's own source plugin. Set `ingest_tables_external: true` only when no other source plugin ingests them, such as CSV or Excel files; otherwise Tableau overwrites that plugin's schema and browse paths.
+
+#### Platform Instances of Upstream Tables
+
+When the recipe maps no platform instance for an upstream database server, Tableau looks the server up in DataHub's [platform instance registry](https://docs.datahub.com/docs/platform-instances#automatic-platform-instance-resolution): the instance that the warehouse's own source plugin claimed for that server. Instances the recipe maps take precedence; set `registry_overrides_config: true` to let the registry replace them, or `resolve_platform_instances_from_registry: false` to turn the lookup off.

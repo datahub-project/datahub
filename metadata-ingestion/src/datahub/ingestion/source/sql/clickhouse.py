@@ -59,6 +59,9 @@ from datahub.ingestion.api.decorators import (
 )
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.source.common.data_reader import DataReader
 from datahub.ingestion.source.common.subtypes import (
     DatasetSubTypes,
@@ -377,7 +380,10 @@ def _xml_dictionary_from_row(row: RowMapping) -> _XmlDictionary:
 
 
 class ClickHouseConfig(
-    TwoTierSQLAlchemyConfig, BaseTimeWindowConfig, DatasetLineageProviderConfigBase
+    TwoTierSQLAlchemyConfig,
+    BaseTimeWindowConfig,
+    DatasetLineageProviderConfigBase,
+    PlatformInstanceRegistryProducerConfigMixin,
 ):
     # defaults
     host_port: str = Field(default="localhost:8123", description="ClickHouse host URL.")

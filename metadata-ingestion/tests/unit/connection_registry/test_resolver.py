@@ -1,13 +1,21 @@
 import json
+import logging
 from pathlib import Path
 from typing import List, Optional, Tuple
 from unittest.mock import MagicMock
 
+import pytest
+
+from datahub.ingestion.api.source import SourceReport
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryConsumerConfigMixin,
+)
 from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
     make_connection_key,
 )
 from datahub.ingestion.connection_registry.resolver import (
+    NOT_DATABASE_SERVERS,
     PlatformInstanceRegistryReport,
     PlatformInstanceResolver,
 )
@@ -83,6 +91,91 @@ def test_configured_instance_wins_and_disagreement_is_drift() -> None:
     assert res.instance == "legacy"
     assert len(resolver.report.drift) == 1
     assert resolver.report.resolved_from_registry == 0
+
+
+def test_a_conflicted_connection_is_raised_once_as_a_warning() -> None:
+    key = make_connection_key("pg.internal:5432", platform="postgres")
+    assert key is not None
+    source_report = SourceReport()
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {
+            "normalizerVersion": NORMALIZER_VERSION,
+            "entries": [],
+            "conflicted": [
+                {
+                    "platform": "postgres",
+                    "key": key.id,
+                    "dispute": "analytics uses pg_c; reporting uses no instance",
+                }
+            ],
+        },
+        source_report=source_report,
+    )
+
+    # Tableau and LookML skip the registry when nothing can resolve; a claim that is
+    # off must still be looked up so the run can say why.
+    assert resolver.has_claims
+    for label in ("orders view", "invoices view"):
+        resolver.resolve("postgres", "pg.internal:5432", label=label)
+
+    # Whoever owns this lineage sees why, once per server.
+    [warning] = list(source_report.warnings)
+    assert warning.title == "Platform instance not resolved: recipes disagree"
+    assert resolver.report.conflicted == 2
+
+
+def test_a_disputed_connection_is_noted_once_as_info_and_still_resolves(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    key = make_connection_key("pg.internal:5432", platform="postgres")
+    assert key is not None
+    source_report = SourceReport()
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {
+            "normalizerVersion": NORMALIZER_VERSION,
+            "entries": [
+                {
+                    "platform": "postgres",
+                    "key": key.id,
+                    "instance": "billing_prod",
+                    "state": "ACTIVE",
+                    "dispute": "finance uses finance_prod",
+                }
+            ],
+        },
+        source_report=source_report,
+    )
+
+    caplog.set_level(logging.INFO)
+    results = [
+        resolver.resolve("postgres", "pg.internal:5432", label=label)
+        for label in ("orders view", "invoices view")
+    ]
+
+    assert all(r.instance == "billing_prod" for r in results)
+    # Not a warning: lineage resolved. Noted once per server for whoever owns it.
+    assert list(source_report.warnings) == []
+    [note] = list(source_report.infos)
+    assert note.title == "Platform instance resolved while recipes disagree"
+    assert resolver.report.resolved_disputed == 2
+    # Kept in the report, not logged: a run can note many servers.
+    assert note.title not in caplog.text
+
+
+def test_drift_is_raised_once_as_a_warning_on_the_source_report() -> None:
+    source_report = SourceReport()
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {"entries": [_entry("snowflake", "acme-prod", "prod_a")]},
+        source_report=source_report,
+    )
+
+    for _ in range(2):
+        resolver.resolve(
+            "snowflake", "acme-prod", configured_instance="legacy", label="c"
+        )
+
+    [warning] = list(source_report.warnings)
+    assert len(warning.context) == 1
 
 
 def test_registry_overrides_config_when_opted_in() -> None:
@@ -163,6 +256,7 @@ def test_a_disputed_claim_that_still_resolves_says_so() -> None:
 def test_a_disputed_claim_that_overrides_config_still_says_so() -> None:
     key = make_connection_key("pg.internal:5432", platform="postgres")
     assert key is not None
+    source_report = SourceReport()
     resolver = PlatformInstanceResolver.from_snapshot(
         {
             "normalizerVersion": NORMALIZER_VERSION,
@@ -177,6 +271,7 @@ def test_a_disputed_claim_that_overrides_config_still_says_so() -> None:
             ],
         },
         registry_overrides_config=True,
+        source_report=source_report,
     )
 
     res = resolver.resolve(
@@ -185,6 +280,9 @@ def test_a_disputed_claim_that_overrides_config_still_says_so() -> None:
 
     assert res.instance == "billing_prod"
     assert resolver.report.resolved_disputed == 1
+    assert [n.title for n in source_report.infos] == [
+        "Platform instance resolved while recipes disagree"
+    ]
 
 
 def test_a_platform_that_has_no_keys_is_not_a_miss() -> None:
@@ -208,11 +306,18 @@ def test_from_graph_fails_open() -> None:
     graph = MagicMock()
     graph.get_platform_instance_snapshot.side_effect = RuntimeError("boom")
     report = PlatformInstanceRegistryReport()
+    source_report = SourceReport()
 
-    resolver = PlatformInstanceResolver.from_graph(graph, report=report)
+    resolver = PlatformInstanceResolver.from_graph(
+        graph, report=report, source_report=source_report
+    )
 
     assert not resolver.resolve("snowflake", "acme-prod", label="c").resolved
     assert report.snapshot_error == "boom"
+    # The run still succeeds, but says why no upstream URN carries a claimed instance.
+    assert [w.title for w in source_report.warnings] == [
+        "Platform instance registry unavailable"
+    ]
 
 
 def test_from_graph_handles_server_without_registry() -> None:
@@ -350,6 +455,49 @@ def test_resolution_ladder_matches_the_shared_vectors() -> None:
         ), case["name"]
 
 
+def test_server_lists_resolve_as_the_shared_vectors_say() -> None:
+    # PlatformInstanceRegistryTest in the OpenLineage converter reads these cases too.
+    cases = json.loads(
+        (Path(__file__).parent / "namespace_test_vectors.json").read_text()
+    )["serverLists"]
+    assert cases
+    for case in cases:
+        entries: List[PlatformInstanceSnapshotEntry] = []
+        for namespace, claim in case["claims"].items():
+            entry = _entry("kafka", namespace, claim["instance"], claim["env"])
+            if claim["dispute"]:
+                entry["dispute"] = claim["dispute"]
+            entries.append(entry)
+        conflicted: List[PlatformInstanceSnapshotConflicted] = []
+        for namespace in case["conflicted"]:
+            off = make_connection_key(namespace, platform="kafka")
+            assert off is not None
+            conflicted.append(
+                {"platform": "kafka", "key": off.id, "dispute": "recipes disagree"}
+            )
+        resolver = PlatformInstanceResolver.from_snapshot(
+            {
+                "normalizerVersion": NORMALIZER_VERSION,
+                "entries": entries,
+                "conflicted": conflicted,
+                "complete": case.get("complete", True),
+            }
+        )
+
+        found = resolver.resolve("kafka", case["list"], label="orders topic")
+
+        expect = case["expect"]
+        assert found.resolved == (expect is not None), case["name"]
+        if expect is not None:
+            assert (found.instance, found.env) == (
+                expect["instance"],
+                expect["env"],
+            ), case["name"]
+        assert bool(resolver.report.conflicted) == bool(case["conflicted"]), case[
+            "name"
+        ]
+
+
 def test_the_golden_snapshot_parses_as_the_java_client_parses_it() -> None:
     # The same block pins SnapshotPlatformInstanceRegistry in the OpenLineage converter.
     vectors = json.loads(
@@ -375,3 +523,129 @@ def test_the_golden_snapshot_parses_as_the_java_client_parses_it() -> None:
             before = resolver.report.conflicted
             resolver.resolve(key.platform, case["namespace"], label="golden")
             assert (resolver.report.conflicted > before) == case["conflicted"], case
+
+
+def test_a_broker_list_resolves_through_the_brokers_its_cluster_claimed() -> None:
+    # The Kafka source claims each broker it bootstraps from, not the list a client
+    # names; the Java client resolves the same way.
+    resolver = _resolver(
+        [
+            _entry("kafka", "kafka://b1.internal:9092", "kafka_core"),
+            _entry("kafka", "kafka://b2.internal:9092", "kafka_core"),
+        ]
+    )
+    key = make_connection_key("kafka://b2.internal:9092,b3.internal:9092")
+    assert key is not None
+
+    found = resolver.lookup(key)
+
+    assert (found.resolved, found.instance) == (True, "kafka_core")
+
+
+def test_a_broker_list_whose_brokers_disagree_does_not_resolve() -> None:
+    resolver = _resolver(
+        [
+            _entry("kafka", "kafka://b1.internal:9092", "kafka_core"),
+            _entry("kafka", "kafka://b2.internal:9092", "kafka_edge"),
+        ]
+    )
+    key = make_connection_key("kafka://b1.internal:9092,b2.internal:9092")
+    assert key is not None
+
+    assert not resolver.lookup(key).resolved
+
+
+@pytest.mark.parametrize("conflicted", ["kafka://b2.internal:9092", "list"])
+def test_a_broker_list_with_a_conflicted_broker_does_not_resolve(
+    conflicted: str,
+) -> None:
+    # Recipes disagree on one broker, or on the list itself, so the cluster's
+    # instance is not settled; the Java client resolves the same way.
+    namespace = "kafka://b1.internal:9092,b2.internal:9092"
+    conflicted_key = make_connection_key(
+        namespace if conflicted == "list" else conflicted, platform="kafka"
+    )
+    assert conflicted_key is not None
+    source_report = SourceReport()
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {
+            "normalizerVersion": NORMALIZER_VERSION,
+            "entries": [_entry("kafka", "kafka://b1.internal:9092", "kafka_core")],
+            "conflicted": [
+                {
+                    "platform": "kafka",
+                    "key": conflicted_key.id,
+                    "dispute": "events uses kafka_core; audit uses kafka_audit",
+                }
+            ],
+        },
+        source_report=source_report,
+    )
+
+    found = resolver.resolve("kafka", namespace, label="orders topic")
+
+    assert not found.resolved
+    assert resolver.report.conflicted == 1
+
+
+class _ConsumerConfig(PlatformInstanceRegistryConsumerConfigMixin):
+    pass
+
+
+def _graph_serving(*entries: PlatformInstanceSnapshotEntry) -> MagicMock:
+    graph = MagicMock()
+    graph.get_platform_instance_snapshot.return_value = {
+        "normalizerVersion": NORMALIZER_VERSION,
+        "entries": list(entries),
+    }
+    return graph
+
+
+def test_a_consumer_with_only_streaming_or_storage_claims_skips_the_registry() -> None:
+    # Tableau and LookML resolve database servers. A Kafka claim alone must not make
+    # Tableau run the extra Metadata API query that resolution needs.
+    graph = _graph_serving(_entry("kafka", "kafka://b1.internal:9092", "kafka_core"))
+
+    resolver = PlatformInstanceResolver.for_consumer(
+        graph,
+        _ConsumerConfig(),
+        PlatformInstanceRegistryReport(),
+        ignore_platforms=NOT_DATABASE_SERVERS,
+    )
+
+    assert resolver is None
+
+
+def test_a_consumer_sees_every_claim_unless_it_ignores_the_platform() -> None:
+    # A consumer that reads topics or files, unlike Tableau and LookML, needs these.
+    graph = _graph_serving(_entry("kafka", "kafka://b1.internal:9092", "kafka_core"))
+
+    resolver = PlatformInstanceResolver.for_consumer(
+        graph, _ConsumerConfig(), PlatformInstanceRegistryReport()
+    )
+
+    assert resolver is not None
+    assert (
+        resolver.resolve("kafka", "kafka://b1.internal:9092", label="topic").instance
+        == "kafka_core"
+    )
+
+
+def test_a_consumer_with_a_database_claim_resolves() -> None:
+    graph = _graph_serving(
+        _entry("kafka", "kafka://b1.internal:9092", "kafka_core"),
+        _entry("postgres", "pg.internal:5432", "pg_core"),
+    )
+
+    resolver = PlatformInstanceResolver.for_consumer(
+        graph,
+        _ConsumerConfig(),
+        PlatformInstanceRegistryReport(),
+        ignore_platforms=NOT_DATABASE_SERVERS,
+    )
+
+    assert resolver is not None
+    assert (
+        resolver.resolve("postgres", "pg.internal:5432", label="c").instance
+        == "pg_core"
+    )
