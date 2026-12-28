@@ -1,13 +1,12 @@
 # NOTE: This file is being migrated to pyproject.toml (PEP 621).
 # pyproject.toml is now the source of truth for uv lock / uv sync.
 # setup.py is kept during the transition for backward compatibility
-# (data_files with sysconfig.get_path() cannot be expressed in pyproject.toml).
+# (its data_files entry installs startup .pth files into site-packages).
 #
 # After editing dependencies or entry points here, regenerate pyproject.toml:
 #   python scripts/generate_pyproject_deps.py
 #   python scripts/verify_pyproject_equivalence.py
 
-import sysconfig
 from typing import Dict, Set
 
 import setuptools
@@ -1535,9 +1534,19 @@ setuptools.setup(
     #   and something calls setproctitle (macOS).
     # - force_pure_python_sqlglot honours DATAHUB_SQLGLOT_DISABLE_C by loading
     #   sqlglot from .py instead of the mypyc .so extensions.
+    #
+    # `site` only reads .pth files at the root of site-packages, but data_files
+    # paths are relative to a wheel's `<name>.data/data` directory, which installs
+    # to the environment prefix. Its sibling `<name>.data/purelib` installs to
+    # site-packages. Do not use sysconfig.get_path() here: it is evaluated when
+    # the wheel is built, so it bakes in the build environment's path.
+    #
+    # Every interpreter in the environment runs these files, so each one imports
+    # datahub only when its hook applies. setuptools skips data_files for editable
+    # installs; there the hooks run when datahub is first imported.
     data_files=[
         (
-            sysconfig.get_path("purelib"),
+            "../purelib",
             [
                 "datahub_setproctitle_patch.pth",
                 "datahub_force_pure_python_sqlglot.pth",

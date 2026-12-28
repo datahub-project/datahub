@@ -1,1 +1,1 @@
-import datahub._setproctitle_patch
+import sys; sys.platform == "darwin" and __import__("datahub._setproctitle_patch")
