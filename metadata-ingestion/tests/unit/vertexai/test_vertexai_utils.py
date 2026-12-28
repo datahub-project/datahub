@@ -1,5 +1,10 @@
-from typing import Optional, cast
-from unittest.mock import MagicMock, patch
+from typing import Any, Optional, Tuple, cast
+from unittest.mock import MagicMock, Mock, patch
+
+from google.cloud.aiplatform_v1.services.pipeline_service.pagers import (
+    ListPipelineJobsPager,
+)
+from google.cloud.aiplatform_v1.types import ListPipelineJobsResponse, PipelineJob
 
 from datahub.ingestion.source.vertexai.vertexai_builder import (
     VertexAIExternalURLBuilder,
@@ -11,6 +16,9 @@ from datahub.ingestion.source.vertexai.vertexai_utils import (
     QuotaRetryBudget,
     RateLimiterLike,
     VertexCaller,
+    build_listed,
+    list_messages,
+    rate_limited_gapic_iter,
     rate_limited_gapic_list,
     rate_limited_paged_call,
 )
@@ -188,3 +196,44 @@ def test_rate_limited_gapic_list_metadata_schema_uri_filter() -> None:
         result = rate_limited_gapic_list(cls, _caller(), kind=KEY.kind)
 
     assert result == [wanted]
+
+
+def _paged_cls() -> Tuple[Any, Mock]:
+    """A mock SDK class whose listing has three pages, and the call that serves them."""
+
+    def page(*names: str, token: str = "") -> ListPipelineJobsResponse:
+        runs = [PipelineJob(name=name) for name in names]
+        return ListPipelineJobsResponse(pipeline_jobs=runs, next_page_token=token)
+
+    request_page = Mock(
+        side_effect=[page("a", "b", token="2"), page("c", "d", token="3"), page("e")]
+    )
+    cls = _make_cls()
+    cls._empty_constructor.return_value.api_client.list_things = lambda request, **_: (
+        ListPipelineJobsPager(
+            method=request_page, request=request, response=request_page()
+        )
+    )
+    return cls, request_page
+
+
+def test_gapic_iter_reads_a_page_only_when_it_is_needed() -> None:
+    cls, request_page = _paged_cls()
+    runs = rate_limited_gapic_iter(cls, _caller(), kind=KEY.kind, parent="projects/p")
+    assert [next(runs).name, next(runs).name] == ["a", "b"]
+    assert request_page.call_count == 1
+    assert next(runs).name == "c"
+    assert request_page.call_count == 2
+    assert [run.name for run in runs] == ["d", "e"]
+
+
+def test_every_class_of_a_shared_listing_gets_every_page() -> None:
+    cls, request_page = _paged_cls()
+    with patch(
+        "datahub.ingestion.source.vertexai.vertexai_utils.vertex_initializer"
+    ) as mock_init:
+        mock_init.global_config.common_location_path.return_value = "projects/p"
+        listed = list_messages(cls, _caller(), kind=KEY.kind)
+    for _ in range(2):
+        assert [run.name for run in build_listed(cls, listed)] == list("abcde")
+    assert request_page.call_count == 3

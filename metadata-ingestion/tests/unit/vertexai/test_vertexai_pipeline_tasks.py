@@ -2174,7 +2174,7 @@ def test_task_lineage_workunit_ids_are_unique() -> None:
     with (
         patch(f"{EXTRACTOR}.LINEAGE_MAX_LINKS_PER_PATCH", 1),
         patch(f"{EXTRACTOR}.LINEAGE_FLUSH_PENDING_LINKS", 2),
-        patch(f"{EXTRACTOR}.rate_limited_gapic_list", return_value=jobs),
+        serve_listings(EXTRACTOR, return_value=jobs),
     ):
         ids = [
             workunit.id
@@ -2205,7 +2205,7 @@ def read_region_pipelines(
     source: VertexAISource, listing: Callable[..., Iterator[Any]]
 ) -> Dict[str, Set[str]]:
     """Read the region's pipelines through the phase-1 guard; return task URN -> link paths."""
-    with patch(f"{EXTRACTOR}.rate_limited_gapic_list", side_effect=listing):
+    with serve_listings(EXTRACTOR, side_effect=listing):
         workunits = list(
             source._read_phase1_resource(
                 ResourceReads.PIPELINES, "my-project", "us-central1"

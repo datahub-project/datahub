@@ -1,3 +1,4 @@
+import gc
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -248,6 +249,34 @@ class SlowJobs(FakeJobs):
         pager = super().list_custom_jobs(request, **options)
         self.now += timedelta(hours=1)
         return pager
+
+
+class PagedJobs(FakeJobs):
+    """Lists one custom job per page, and notes how many listed jobs the connector
+    holds each time it asks for a page."""
+
+    def __init__(self, jobs: Sequence[JobProto]) -> None:
+        super().__init__(jobs)
+        self.held: List[int] = []
+
+    def list_custom_jobs(self, request: Dict[str, Any], **_: Any) -> Any:
+        self._call()
+        asked = ListCustomJobsRequest(request)
+        return ListCustomJobsPager(
+            method=self._page_of_jobs, request=asked, response=self._page_of_jobs(asked)
+        )
+
+    def _page_of_jobs(
+        self, request: ListCustomJobsRequest, **_: Any
+    ) -> ListCustomJobsResponse:
+        self.held.append(
+            sum(isinstance(o, aiplatform.CustomJob) for o in gc.get_objects())
+        )
+        page = int(request.page_token or 0)
+        more = page + 1 < len(self.jobs)
+        return ListCustomJobsResponse(
+            custom_jobs=[self.jobs[page]], next_page_token=str(page + 1) if more else ""
+        )
 
 
 def only(kind: str) -> Dict[str, Any]:
@@ -1044,6 +1073,33 @@ def test_relisted_jobs_fill_the_cap_slots_left(tmp_path: Path) -> None:
         max_training_jobs_per_type=2,
     )
     assert result.written_runs == {"new1", "old1"}
+
+
+@pytest.mark.parametrize("limit, written", [(0, set()), (-1, {"new1", "new2", "old1"})])
+def test_limit_of_zero_or_less(limit: int, written: Set[str], tmp_path: Path) -> None:
+    ages = {"old1": 7, "old2": 6, "new1": 4, "new2": 3}
+    jobs = [job(CUSTOM_JOB, name, ago(hours=age)) for name, age in ages.items()]
+    config = {"max_training_jobs_per_type": limit, **only(CUSTOM_JOB)}
+    result = after(tmp_path, FakeJobs(jobs), newest_job=ago(hours=5), **config)
+    assert result.written_runs == written
+    assert report(result).training_jobs_skipped_by_cap == 4 - limit
+    assert result.pair().newest_job_create_millis == datetime_to_ts_millis(ago(hours=3))
+    without_jobs = after(tmp_path, FakeJobs([]), **config)
+    assert report(without_jobs).training_jobs_skipped_by_cap == -limit
+
+
+def test_job_list_holds_no_more_jobs_than_the_limit(tmp_path: Path) -> None:
+    old = [job(CUSTOM_JOB, f"old{n}", ago(hours=6)) for n in range(10)]
+    new = [job(CUSTOM_JOB, f"new{n}", ago(hours=4)) for n in range(10)]
+    vertex = PagedJobs([*old, *new])
+    result = after(
+        tmp_path, vertex, newest_job=ago(hours=5), max_training_jobs_per_type=3
+    )
+    assert result.written_runs == {"new0", "new1", "new2"}
+    assert report(result).training_jobs_skipped_by_cap == 17
+    # Three new jobs, three listed before, and the one that was just read.
+    assert len(vertex.held) == 20
+    assert max(vertex.held) - vertex.held[0] <= 7
 
 
 def test_switch_off_lists_all_jobs(tmp_path: Path) -> None:

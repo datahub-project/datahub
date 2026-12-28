@@ -83,7 +83,7 @@ from datahub.ingestion.source.vertexai.vertexai_utils import (
     list_labelled_model_versions,
     list_messages,
     log_progress,
-    rate_limited_gapic_list,
+    rate_limited_gapic_iter,
     time_filter,
 )
 from datahub.metadata.schema_classes import (
@@ -128,6 +128,13 @@ def _created_millis(job: VertexAiResourceNoun) -> int:
     return datetime_to_ts_millis(created) if created else 0
 
 
+@dataclass(frozen=True)
+class TakenJobs:
+    jobs: List[VertexAiResourceNoun]
+    # Jobs inside the window that are past the limit.
+    left_out: int
+
+
 @dataclass
 class JobWindow:
     """How the training jobs of one project and region are read, AutoML jobs
@@ -153,23 +160,39 @@ class JobWindow:
             and _created_millis(job) <= self.newest_known_millis
         )
 
-    def take(self, jobs: Iterable[VertexAiResourceNoun]) -> List[VertexAiResourceNoun]:
-        """The jobs inside the window, those that no ingestion listed before first."""
-        if self.start_millis is None:
-            return list(jobs)
-        inside = [
-            job
-            for job in jobs
-            if self.reads_all
-            # A job without a create time cannot be placed, so it is read.
-            or (_created_millis(job) or self.start_millis) >= self.start_millis
-        ]
-        if inside:
+    def take(
+        self, jobs: Iterable[VertexAiResourceNoun], limit: Optional[int]
+    ) -> TakenJobs:
+        """The jobs inside the window, those that no ingestion listed before first.
+
+        No more than `limit` of each of the two are held while the list is read. A
+        negative limit counts from the end of the list, so then all are held."""
+        new: List[VertexAiResourceNoun] = []
+        relisted: List[VertexAiResourceNoun] = []
+        inside = newest = 0
+        for job in jobs:
+            created = _created_millis(job)
+            if (
+                self.start_millis is not None
+                and not self.reads_all
+                # A job without a create time cannot be placed, so it is read.
+                and (created or self.start_millis) < self.start_millis
+            ):
+                continue
+            inside += 1
+            newest = max(newest, created)
+            kept = relisted if self.listed_before(job) else new
+            if limit is None or limit < 0 or len(kept) < limit:
+                kept.append(job)
+        if inside and self.start_millis is not None:
             # A job can start between two lists, so a time after the first says
             # nothing about the others.
-            newest = min(max(map(_created_millis, inside)), self.requested_millis)
+            newest = min(newest, self.requested_millis)
             self.newest_listed_millis = max(self.newest_listed_millis or 0, newest)
-        return sorted(inside, key=self.listed_before)
+        return TakenJobs(
+            jobs=(new + relisted)[:limit],
+            left_out=0 if limit is None else max(0, inside - limit),
+        )
 
     def hold(self, job: VertexAiResourceNoun, in_progress: bool = False) -> None:
         # An older job in progress is not followed until it ends.
@@ -257,7 +280,7 @@ class VertexAITrainingExtractor:
                 kind=ResourceReads.TRAINING_JOBS,
             )
             self._training_pipelines = {
-                class_name: build_listed(cls, listed)
+                class_name: list(build_listed(cls, listed))
                 for class_name, cls in classes.items()
             }
         return self._training_pipelines
@@ -283,9 +306,9 @@ class VertexAITrainingExtractor:
             )
         return window
 
-    def _list_custom_jobs(self, window: JobWindow) -> List[VertexAiResourceNoun]:
+    def _list_custom_jobs(self, window: JobWindow) -> Iterable[VertexAiResourceNoun]:
         start = window.start_millis
-        return rate_limited_gapic_list(
+        return rate_limited_gapic_iter(
             getattr(self.client, TrainingJobTypes.CUSTOM_JOB),
             self._caller,
             kind=ResourceReads.TRAINING_JOBS,
@@ -304,7 +327,7 @@ class VertexAITrainingExtractor:
                 continue
             logger.info(f"Fetching {class_name}s from Vertex AI")
 
-            jobs: List[VertexAiResourceNoun] = (
+            listed: Iterable[VertexAiResourceNoun] = (
                 self._list_custom_jobs(window)
                 if class_name == TrainingJobTypes.CUSTOM_JOB
                 else self._list_training_pipelines_once()[class_name]
@@ -312,15 +335,15 @@ class VertexAITrainingExtractor:
             # AutoML jobs are read in full every time: only from these does the
             # connector learn which job made a model and which datasets jobs read.
             windowed = not class_name.startswith("AutoML")
-            if windowed:
-                jobs = window.take(jobs)
+            max_jobs = self.config.max_training_jobs_per_type
+            reader = window if windowed else JobWindow(window.requested_millis)
+            taken = reader.take(listed, max_jobs)
 
             holds_backing_jobs = (
                 self.config.links_pipeline_backed_jobs
                 and class_name == TrainingJobTypes.CUSTOM_JOB
             )
-            max_jobs = self.config.max_training_jobs_per_type
-            if max_jobs is not None and len(jobs) > max_jobs:
+            if taken.left_out:
                 message = TRAINING_JOBS_LEFT_OUT
                 if windowed:
                     message += (
@@ -333,9 +356,8 @@ class VertexAITrainingExtractor:
                     message=message,
                     context=replace(self._get_scope(), kind=class_name).context(),
                 )
-                self.report.report_training_jobs_skipped_by_cap(len(jobs) - max_jobs)
-                jobs = jobs[:max_jobs]
-            for job_count, job in enumerate(jobs, start=1):
+                self.report.report_training_jobs_skipped_by_cap(taken.left_out)
+            for job_count, job in enumerate(taken.jobs, start=1):
                 log_progress(job_count, max_jobs, class_name)
                 if windowed and in_flight(job):
                     window.hold(job, in_progress=True)

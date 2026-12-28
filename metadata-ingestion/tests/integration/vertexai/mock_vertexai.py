@@ -60,6 +60,7 @@ from datahub.ingestion.source.vertexai.vertexai_experiment_extractor import (
     VertexAIExperimentExtractor,
     _ExecutionArtifacts,
 )
+from datahub.ingestion.source.vertexai.vertexai_pipeline_extractor import PackedRun
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
 from datahub.ingestion.source.vertexai.vertexai_utils import (
     ListedMessages,
@@ -76,9 +77,10 @@ from datahub.metadata.schema_classes import (
 from tests.test_helpers.graph_helpers import MockDataHubGraph
 
 PIPELINE_TASKS_FIXTURE_DIR = Path(__file__).parent / "pipeline_tasks"
+PIPELINE_MODULE = "datahub.ingestion.source.vertexai.vertexai_pipeline_extractor"
 _EXTRACTOR_MODULES = [
     "datahub.ingestion.source.vertexai.vertexai_model_extractor",
-    "datahub.ingestion.source.vertexai.vertexai_pipeline_extractor",
+    PIPELINE_MODULE,
     "datahub.ingestion.source.vertexai.vertexai_training_extractor",
 ]
 
@@ -1068,10 +1070,10 @@ class OnePagePager(list):
 
 @contextlib.contextmanager
 def serve_listings(module: str, **fake: Any) -> Iterator[MagicMock]:
-    """Serves `module`'s listings as a patch of its `rate_limited_gapic_list`
-    with `fake` (`side_effect=` or `return_value=`) would. A listing that several
-    classes share lists once and builds each class, so it is served class by
-    class the same way."""
+    """Serves `module`'s listings as a patch of its `rate_limited_gapic_list` or
+    `rate_limited_gapic_iter` with `fake` (`side_effect=` or `return_value=`)
+    would. A listing that several classes share lists once and builds each class,
+    so it is served class by class the same way."""
     listing = MagicMock(**fake)
 
     def listed(cls: Any, caller: Any, **request: Any) -> ListedMessages:
@@ -1082,8 +1084,20 @@ def serve_listings(module: str, **fake: Any) -> Iterator[MagicMock]:
         return listing(cls, caller, **request)
 
     with contextlib.ExitStack() as stack:
-        stack.enter_context(patch(f"{module}.rate_limited_gapic_list", new=listing))
-        if hasattr(importlib.import_module(module), "list_messages"):
+        imported = importlib.import_module(module)
+        for name in ("rate_limited_gapic_list", "rate_limited_gapic_iter"):
+            if hasattr(imported, name):
+                stack.enter_context(patch(f"{module}.{name}", new=listing))
+        if module == PIPELINE_MODULE:
+            # A mock run has no message to pack.
+            def pack(run: Any, _: Any) -> PackedRun:
+                return PackedRun(message=run, spec=b"")
+
+            stack.enter_context(patch(f"{module}.pack_run", new=pack))
+            stack.enter_context(
+                patch(f"{module}.unpack_run", new=lambda _, run: run.message)
+            )
+        if hasattr(imported, "list_messages"):
             stack.enter_context(patch(f"{module}.list_messages", side_effect=listed))
             stack.enter_context(patch(f"{module}.build_listed", side_effect=built))
         yield listing
