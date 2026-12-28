@@ -37,6 +37,7 @@ from datahub.ingestion.source.common.m_query.ast_utils import (
 )
 from datahub.ingestion.source.common.m_query.config import (
     EXTERNAL_QUERY_NOT_MAPPED,
+    EXTERNAL_QUERY_ONLY_PLATFORMS,
     M_QUERY_NAVIGATION_UNRESOLVED,
     M_QUERY_NULL,
     SQL_PARSING_FAILURE,
@@ -140,6 +141,9 @@ for _item in SupportedDataPlatform:
     _DATAHUB_PLATFORM_TO_PAIR.setdefault(
         _item.value.datahub_data_platform_name, _item.value
     )
+# A SupportedDataPlatform entry wins if one is ever added for the same platform.
+for _name, _pair in EXTERNAL_QUERY_ONLY_PLATFORMS.items():
+    _DATAHUB_PLATFORM_TO_PAIR.setdefault(_name, _pair)
 
 
 @dataclass
@@ -184,7 +188,7 @@ def _data_platform_pair_for(platform: str) -> DataPlatformPair:
     """Resolve a DataPlatformPair for a DataHub platform name.
 
     Config validation already restricts external-query platforms to
-    SupportedDataPlatform, so a miss here is a programming error — raise rather
+    SupportedDataPlatform and EXTERNAL_QUERY_ONLY_PLATFORMS, so a miss here is a programming error — raise rather
     than return a silently wrong pair (powerbi name == datahub name).
     """
     try:

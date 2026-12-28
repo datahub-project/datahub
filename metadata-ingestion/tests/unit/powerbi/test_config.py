@@ -3,6 +3,7 @@ from typing import Dict
 import pytest
 from pydantic import ValidationError
 
+from datahub.ingestion.source.common.m_query.config import EXTERNAL_QUERY_ONLY_PLATFORMS
 from datahub.ingestion.source.powerbi.config import PowerBiDashboardSourceConfig
 
 
@@ -445,6 +446,24 @@ class TestPowerBiConfig:
         ]
         assert detail.platform == "postgres"
         assert detail.default_database == "ext_db"
+
+    def test_bigquery_external_query_accepts_alloydb(self):
+        """AlloyDB has no Power BI connector, so it is accepted only as a
+        federation target, filtered under the PostgreSQL datasource type."""
+        config_dict = {
+            **self.base_config,
+            "bigquery_external_query_connection_to_platform": {
+                "proj.us-east1.conn": {"platform": "alloydb"}
+            },
+        }
+        config = PowerBiDashboardSourceConfig.model_validate(config_dict)
+        detail = config.bigquery_external_query_connection_to_platform[
+            "proj.us-east1.conn"
+        ]
+        assert detail.platform == "alloydb"
+        assert config.is_upstream_platform_in_dataset_type_mapping(
+            EXTERNAL_QUERY_ONLY_PLATFORMS["alloydb"]
+        )
 
     def test_bigquery_external_query_requires_advanced_sql_flags(self):
         """Mapping must fail-fast when native/advanced SQL lineage flags are off."""
