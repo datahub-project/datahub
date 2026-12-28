@@ -3,7 +3,8 @@
 Every client that names a server (a recipe's ``host_port``, a SQLAlchemy URI, a JDBC
 URL, a Tableau ``hostName``, an OpenLineage namespace) writes it in one of these
 dialects. Each production below has one parser function of the same name, so a rule is
-changed in one place, and ``namespace_test_vectors.json`` pins them.
+changed in one place. li-utils' ``AddressGrammar`` is the Java port: change both
+together; ``namespace_test_vectors.json`` pins them to each other.
 
 Dialects, after an optional ``jdbc:`` prefix::
 

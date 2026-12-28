@@ -1,13 +1,17 @@
 package io.datahubproject.openapi.openlineage.mapping;
 
+import com.linkedin.common.urn.Urn;
 import com.linkedin.mxe.MetadataChangeProposal;
+import io.datahubproject.openapi.openlineage.config.ReadAuthorizedPlatformInstanceRegistry;
 import io.datahubproject.openlineage.config.DatahubOpenlineageConfig;
 import io.datahubproject.openlineage.converter.OpenLineageToDataHub;
+import io.datahubproject.openlineage.registry.PlatformInstanceRegistry;
 import io.openlineage.client.OpenLineage;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.net.URISyntaxException;
 import java.util.HashMap;
+import java.util.function.Predicate;
 import java.util.stream.Stream;
 import lombok.Builder;
 import lombok.Getter;
@@ -69,16 +73,22 @@ public class RunEventMapper {
     DatahubOpenlineageConfig datahubConfig;
 
     /**
-     * The converter records symlink aliases in the config as it converts, which suits the Spark
-     * agent's single application. A server converts every caller's events, so each request gets its
-     * own alias map: one caller's symlinks must not change how another's datasets resolve, and
-     * conversion runs before the caller is authorized.
+     * This config for one event of one sender: a registry claim applies only if the sender {@code
+     * canRead} its URN. The converter records symlink aliases in the config as it converts, which
+     * suits the Spark agent's single application. A server converts every caller's events, and an
+     * alias can carry a claim's instance, so each event gets its own alias map: sharing one would
+     * hand a URN resolved for one sender to the next.
      */
-    public MappingConfig forRequest() {
+    public MappingConfig forSender(Predicate<Urn> canRead) {
+      PlatformInstanceRegistry registry = datahubConfig.getPlatformInstanceRegistry();
       return MappingConfig.builder()
           .datahubConfig(
               datahubConfig.toBuilder()
                   .urnAliases(new HashMap<>(datahubConfig.getUrnAliases()))
+                  .platformInstanceRegistry(
+                      registry == null
+                          ? null
+                          : new ReadAuthorizedPlatformInstanceRegistry(registry, canRead))
                   .build())
           .build();
     }

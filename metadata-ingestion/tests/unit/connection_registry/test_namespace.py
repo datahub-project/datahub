@@ -10,6 +10,7 @@ from datahub.ingestion.connection_registry.namespace import (
     make_connection_key,
     normalize_namespace,
 )
+from tests.unit.connection_registry.normalizer_corpus import build_corpus
 
 _VECTORS = json.loads(
     (pathlib.Path(__file__).parent / "namespace_test_vectors.json").read_text()
@@ -94,3 +95,17 @@ def test_every_database_on_a_server_shares_its_key() -> None:
 )
 def test_a_port_too_long_to_read_gets_no_key(address: str) -> None:
     assert normalize_namespace(address) is None
+
+
+def test_the_differential_corpus_is_current() -> None:
+    # ConnectionKeysTest holds the Java normalizer to this file, so it must be what
+    # the Python normalizer gives for exactly the generator's inputs.
+    recorded = json.loads(
+        (pathlib.Path(__file__).parent / "normalizer_corpus.json").read_text()
+    )
+    assert [(v["input"], v["platform"]) for v in recorded] == build_corpus()
+    for vector in recorded:
+        assert (
+            normalize_namespace(vector["input"], vector["platform"])
+            == vector["expected"]
+        ), vector
