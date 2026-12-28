@@ -73,8 +73,10 @@ bootstrap:
     # v21 re-writes the shipped templates unchanged, so each one is stored at schema version 6 with
     # referencedTemplates, and indexed with its searchable name and description.
     # v22 adds opt-in column search templates: fulltext-columns, exact-columns, and searchColumns.
+    # v23 adds structured-columns and structuredExact-columns and routes /q queries under
+    # searchColumns to them.
     - name: search-templates
-      version: v22
+      version: v23
       blocking: true
       async: false
       mcps_location: "bootstrap_mcps/search-templates.yaml"
