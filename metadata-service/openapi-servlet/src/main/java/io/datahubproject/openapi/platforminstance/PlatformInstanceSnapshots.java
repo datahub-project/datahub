@@ -152,6 +152,7 @@ public class PlatformInstanceSnapshots {
         .participants(c.getParticipants())
         .normalizerVersion(c.getNormalizerVersion())
         .removed(c.isRemoved())
+        .aliasOf(c.getAliasOf() == null ? null : c.getAliasOf().toString())
         .build();
   }
 
@@ -257,6 +258,12 @@ public class PlatformInstanceSnapshots {
 
     /** Soft-deleted: the registry does not serve it. */
     boolean removed;
+
+    /**
+     * The connection this address is an alias of. An alias is listed in its target's state, as
+     * consumers resolve it; an alias whose target is gone is listed as withdrawn.
+     */
+    @Nullable String aliasOf;
   }
 
   @Value

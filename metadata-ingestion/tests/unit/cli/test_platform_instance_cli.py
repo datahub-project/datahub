@@ -9,16 +9,19 @@ from click.testing import CliRunner
 from datahub.cli.platform_instance_cli import platform_instance
 from datahub.ingestion.connection_registry.admin import (
     RegistryAdminError,
+    add_alias,
     list_claims,
     release_pipeline,
     resolve_address,
 )
+from datahub.ingestion.connection_registry.claims import ConnectionClaim
 from datahub.ingestion.connection_registry.namespace import (
     NORMALIZER_VERSION,
     ConnectionKey,
     make_connection_key,
 )
 from datahub.ingestion.graph.client import (
+    PlatformInstanceClaimChange,
     PlatformInstanceClaimListing,
     PlatformInstanceClaimParticipant,
     PlatformInstanceListedClaim,
@@ -95,6 +98,9 @@ class _FakeGraph:
         self.releases: List[Tuple[str, Optional[List[str]]]] = []
         self.release_result: Optional[PlatformInstanceRunResult] = None
         self.after_release: Dict[str, PlatformInstanceListedClaim] = {}
+        # Manual claims and aliases: the calls made, and what GMS answers.
+        self.calls: List[Tuple[str, Any]] = []
+        self.change: Optional[PlatformInstanceClaimChange] = None
 
     def add(
         self,
@@ -141,6 +147,32 @@ class _FakeGraph:
             "normalizerVersion": NORMALIZER_VERSION,
             "complete": self.complete,
         }
+
+    def _decide(
+        self, action: str, request: Any
+    ) -> Optional[PlatformInstanceClaimChange]:
+        self.calls.append((action, request))
+        return self.change
+
+    def claim_platform_instance_manually(
+        self, claim: ConnectionClaim
+    ) -> Optional[PlatformInstanceClaimChange]:
+        return self._decide("claim", claim)
+
+    def unclaim_platform_instance(
+        self, connection_urn: str
+    ) -> Optional[PlatformInstanceClaimChange]:
+        return self._decide("unclaim", connection_urn)
+
+    def add_platform_instance_alias(
+        self, platform: str, namespace: str, alias_of: str
+    ) -> Optional[PlatformInstanceClaimChange]:
+        return self._decide("alias", (platform, namespace, alias_of))
+
+    def remove_platform_instance_alias(
+        self, connection_urn: str
+    ) -> Optional[PlatformInstanceClaimChange]:
+        return self._decide("remove_alias", connection_urn)
 
     def release_platform_instance_pipeline(
         self,
@@ -569,6 +601,174 @@ def test_list_fails_on_a_server_without_the_registry() -> None:
     graph.snapshot = None
 
     assert _run(graph, "list").exit_code == 1
+
+
+_SERVER = "pg.internal:5432"
+_BALANCER = "pg-lb.prod:5432"
+
+
+def _change(
+    claim: Optional[PlatformInstanceListedClaim],
+    status: str = "WRITTEN",
+    transition: Optional[str] = "CREATE",
+    reason: Optional[str] = None,
+) -> PlatformInstanceClaimChange:
+    """What GMS answers to an operator's write."""
+    return {
+        "outcome": {
+            "namespace": "",
+            "status": status,
+            "transition": transition,
+            "notices": [{"kind": "REJECTED", "text": reason}] if reason else [],
+        },
+        "claim": claim,
+    }
+
+
+def _alias_claim(address: str, target: str) -> PlatformInstanceListedClaim:
+    """An alias as GMS lists it: resolving as its target does, and naming it."""
+    alias = _claim(address, "orders_prod", claimed_by=[])
+    alias["origin"] = "MANUAL"
+    alias["aliasOf"] = _key(target).urn
+    return alias
+
+
+def _cli(graph: _FakeGraph, *args: str) -> Any:
+    return _run(graph, *args, "--platform", "postgres")
+
+
+def _manual(claim: PlatformInstanceListedClaim) -> PlatformInstanceListedClaim:
+    return {**claim, "origin": "MANUAL"}
+
+
+def test_alias_add_asks_gms_with_both_addresses_normalized() -> None:
+    graph = _FakeGraph()
+    graph.change = _change(_alias_claim(_BALANCER, _SERVER))
+
+    result = _cli(
+        graph, "alias", "add", _BALANCER, "--to", f"jdbc:postgresql://{_SERVER}/app"
+    )
+
+    assert result.exit_code == 0, result.output
+    assert graph.calls == [
+        ("alias", ("postgres", f"postgres://{_BALANCER}", _key(_SERVER).urn))
+    ]
+    assert _key(_SERVER).urn in result.output
+    assert "orders_prod" in result.output
+
+
+def test_alias_and_claim_commands_name_the_connection_to_gms() -> None:
+    graph = _FakeGraph()
+    graph.change = _change(_conflicted(_SERVER), transition="JOIN")
+
+    assert _cli(graph, "alias", "remove", _BALANCER).exit_code == 0
+    assert _cli(graph, "unclaim", _SERVER).exit_code == 0
+
+    assert graph.calls == [
+        ("remove_alias", _key(_BALANCER).urn),
+        ("unclaim", _key(_SERVER).urn),
+    ]
+
+
+def test_claim_asks_gms_for_a_manual_claim() -> None:
+    graph = _FakeGraph()
+    graph.change = _change(_manual(_claim(_SERVER, "orders_prod", claimed_by=[])))
+
+    result = _cli(graph, "claim", _SERVER, "--instance", "orders_prod", "--env", "prod")
+
+    assert result.exit_code == 0, result.output
+    assert graph.calls == [
+        (
+            "claim",
+            ConnectionClaim(key=_key(_SERVER), instance="orders_prod", env="PROD"),
+        )
+    ]
+    assert "MANUAL" in result.output
+
+
+def test_a_change_shows_the_recipes_that_still_disagree() -> None:
+    graph = _FakeGraph()
+    graph.change = _change(_conflicted(_SERVER), transition="JOIN")
+
+    result = _cli(graph, "unclaim", _SERVER)
+
+    assert "pipeline-adhoc uses no instance" in result.output
+    assert "not resolved" in result.output
+
+
+def test_a_change_gms_refuses_is_an_error_that_says_why() -> None:
+    graph = _FakeGraph()
+    graph.change = _change(
+        None, "SKIPPED", "REJECTED", f"{_BALANCER} is itself an alias"
+    )
+    rejected = _cli(graph, "alias", "add", "pg-ro.prod", "--to", _BALANCER)
+    graph.change = _change(None, "UNAUTHORIZED", None)
+    unauthorized = _cli(graph, "alias", "add", "pg-ro.prod", "--to", _SERVER)
+    graph.change = None
+    no_registry = _cli(graph, "unclaim", _SERVER)
+
+    assert rejected.exit_code == 1
+    assert "itself an alias" in rejected.output
+    assert unauthorized.exit_code == 1
+    assert "not allowed" in unauthorized.output
+    assert no_registry.exit_code == 1
+
+
+def test_claim_says_how_to_clear_a_manual_claim_in_the_way() -> None:
+    graph = _FakeGraph()
+    graph.change = _change(
+        _manual(_claim(_SERVER, "orders_prod")),
+        "SKIPPED",
+        "REJECTED",
+        "already claimed manually for orders_prod",
+    )
+
+    result = _cli(graph, "claim", _SERVER, "--instance", "other")
+
+    assert result.exit_code == 1
+    assert "already claimed manually" in result.output
+    assert "unclaim" in result.output
+
+
+def test_claim_takes_an_instance_or_none_but_not_both() -> None:
+    graph = _FakeGraph()
+
+    both = _run(graph, "claim", _SERVER, "--no-instance", "--instance", "x")
+    neither = _run(graph, "claim", _SERVER)
+
+    assert (both.exit_code, neither.exit_code) == (2, 2)
+
+
+def test_an_alias_address_without_a_key_is_not_echoed_back() -> None:
+    # An address may be a JDBC URL with credentials in it.
+    with pytest.raises(RegistryAdminError) as refused:
+        add_alias(_FakeGraph(), "db-user:s3cret@lb-host", _SERVER, None)
+
+    assert "s3cret" not in str(refused.value)
+
+
+def test_resolve_explains_an_alias_whose_server_is_gone() -> None:
+    graph = _FakeGraph()
+    alias = _alias_claim(_BALANCER, _SERVER)
+    alias["resolution"] = "WITHDRAWN"
+    graph.add(alias, in_snapshot=False)
+
+    resolution = json.loads(
+        _cli(graph, "resolve", _BALANCER, "--format", "json").output
+    )
+
+    assert resolution["claim"]["aliasOf"] == _key(_SERVER).urn
+    assert "alias" in resolution["verdict"]
+
+
+def test_list_explains_an_alias_that_resolves_to_nothing() -> None:
+    graph = _FakeGraph()
+    alias = _alias_claim(_BALANCER, _SERVER)
+    alias["instance"] = None
+    alias["resolution"] = "WITHDRAWN"
+    graph.add(alias, in_snapshot=False)
+
+    assert "not resolved" in _run(graph, "list").output
 
 
 # The admin actions called directly, without the CLI.
