@@ -18,7 +18,7 @@ from datahub.ingestion.api.source_helpers import (
     auto_workunit,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
-from datahub.ingestion.source.redshift.config import RedshiftConfig
+from datahub.ingestion.source.redshift.config import RedshiftConfig, dataset_name
 from datahub.ingestion.source.redshift.query import (
     RedshiftCommonQuery,
     RedshiftProvisionedQuery,
@@ -457,7 +457,7 @@ class RedshiftUsageExtractor:
                 ),
             )
 
-            resource: str = f"{event.database}.{event.schema_}.{event.table}".lower()
+            resource = dataset_name(event.database, event.schema_, event.table)
             yield MetadataChangeProposalWrapper(
                 entityUrn=self.dataset_urn_builder(resource), aspect=operation_aspect
             )
@@ -506,7 +506,7 @@ class RedshiftUsageExtractor:
     def _access_event_to_preparsed_query(
         self, event: RedshiftAccessEvent
     ) -> PreparsedQuery:
-        resource: str = f"{event.database}.{event.schema_}.{event.table}".lower()
+        resource = dataset_name(event.database, event.schema_, event.table)
         return PreparsedQuery(
             query_id=None,
             query_text=event.text or "",

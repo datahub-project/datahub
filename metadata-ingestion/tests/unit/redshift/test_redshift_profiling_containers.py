@@ -76,13 +76,13 @@ def expected_dataset_urn(
     table: str = "test_table",
     platform_instance: Optional[str] = None,
 ) -> str:
-    # Mirrors RedshiftProfiler.get_dataset_name (lowercased) plus
+    # Mirrors RedshiftProfiler.get_dataset_name plus
     # make_dataset_urn_with_platform_instance used by
     # GenericProfiler.dataset_urn_builder. Use the production helper directly
     # so the test stays in sync if the URN format ever changes.
     return make_dataset_urn_with_platform_instance(
         platform="redshift",
-        name=f"{db}.{schema}.{table}".lower(),
+        name=f"{db}.{schema}.{table}",
         platform_instance=platform_instance,
         env="PROD",
     )

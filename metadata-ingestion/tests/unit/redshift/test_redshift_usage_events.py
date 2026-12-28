@@ -180,12 +180,6 @@ def test_operation_aspects_filtered_for_tables_outside_scope(
     assert extractor.report.num_operational_stats_filtered == 1
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="RedshiftUsageExtractor lowercases `db.schema.table` before building "
-    "the usage and operation URNs, so for mixed-case names they land on a "
-    "different dataset than the schemaMetadata emitted by RedshiftSource.",
-)
 def test_usage_and_operations_land_on_the_dataset_urn_for_mixed_case_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -212,6 +206,13 @@ def test_usage_and_operations_land_on_the_dataset_urn_for_mixed_case_names(
         )
     }
     assert urns == {make_dataset_urn("redshift", f"{DB}.Sales.Orders")}
+    assert any(
+        isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and isinstance(wu.metadata.aspect, DatasetUsageStatisticsClass)
+        and wu.metadata.aspect.totalSqlQueries == 1
+        for wu in workunits
+    )
+    assert len(aspects_of(workunits, OperationClass)) == 1
 
 
 def test_stateful_usage_run_is_skipped_when_window_already_covered(

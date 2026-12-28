@@ -2,7 +2,7 @@ import logging
 from typing import Dict, Iterable, List, Optional, Union
 
 from datahub.ingestion.api.workunit import MetadataWorkUnit
-from datahub.ingestion.source.redshift.config import RedshiftConfig
+from datahub.ingestion.source.redshift.config import RedshiftConfig, dataset_name
 from datahub.ingestion.source.redshift.redshift_schema import (
     RedshiftTable,
     RedshiftView,
@@ -120,4 +120,4 @@ class RedshiftProfiler(GenericProfiler):
             )
 
     def get_dataset_name(self, table_name: str, schema_name: str, db_name: str) -> str:
-        return f"{db_name}.{schema_name}.{table_name}".lower()
+        return dataset_name(db_name, schema_name, table_name)
