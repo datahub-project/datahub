@@ -11,6 +11,8 @@ ext.javaClassVersionOverride = 17
 
 dependencies {
     implementation project(path: ':entity-registry')
+    // ConnectionKeys (the platform instance registry's key normalizer)
+    implementation project(path: ':li-utils')
     implementation project(path: ':metadata-integration:java:datahub-event')
     implementation project(path: ':metadata-models')
     implementation project(path: ':metadata-models', configuration: "dataTemplate")
@@ -40,6 +42,10 @@ test {
         systemProperty 'openlineage.golden.regenerate',
                 System.getProperty('openlineage.golden.regenerate')
     }
+    // The conflict text is pinned by a file metadata-ingestion owns; a change to it must rerun
+    // PlatformInstanceRegistryTest.
+    inputs.file("${rootDir}/metadata-ingestion/tests/unit/connection_registry/namespace_test_vectors.json")
+        .withPropertyName("connectionRegistryVectors")
 }
 
 shadowJar {

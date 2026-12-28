@@ -53,6 +53,15 @@ for jarFile in ${jarFiles}; do
     exit 1
   fi
 
+  # Positive guard for the connection-key platform data: ConnectionKeys reads it from the classpath,
+  # and without it the platform instance registry never builds a key. It must stay at its canonical
+  # path (resources are not relocated).
+  platformData=$(echo "$jarEntries" | grep -E '^com/linkedin/metadata/connectionregistry/connection_platforms\.json$')
+  if [ -z "$platformData" ]; then
+    echo "💥 ${jarFile} is missing com/linkedin/metadata/connectionregistry/connection_platforms.json"
+    exit 1
+  fi
+
   # Positive guard for the JNI package (issue #18558): the Java class and its native libraries MUST
   # live at the canonical io/openlineage/sql/ path so the Rust-compiled Java_io_openlineage_sql_*
   # symbols resolve. If a future relocation change moves them under io/acryl/shaded/, JDBC/SQL

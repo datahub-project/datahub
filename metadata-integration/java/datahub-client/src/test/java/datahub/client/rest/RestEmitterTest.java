@@ -10,7 +10,13 @@ import datahub.client.Callback;
 import datahub.client.MetadataWriteResponse;
 import datahub.event.MetadataChangeProposalWrapper;
 import datahub.server.TestDataHubServer;
+import java.io.BufferedReader;
 import java.io.IOException;
+import java.io.InputStreamReader;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.SocketException;
 import java.net.SocketTimeoutException;
 import java.net.URI;
 import java.net.URISyntaxException;
@@ -49,6 +55,112 @@ import org.mockserver.verify.VerificationTimes;
 
 @RunWith(MockitoJUnitRunner.class)
 public class RestEmitterTest {
+
+  @Test
+  public void testConditionalGetSendsTheEtagAndReadsANotModified() throws Exception {
+    TestDataHubServer testDataHubServer = new TestDataHubServer();
+    Integer port = testDataHubServer.getMockServer().getPort();
+    testDataHubServer
+        .getMockServer()
+        .when(request().withMethod("GET").withPath("/things").withHeader("If-None-Match", "\"v1\""))
+        .respond(HttpResponse.response().withStatusCode(304).withHeader("ETag", "\"v1\""));
+    testDataHubServer
+        .getMockServer()
+        .when(request().withMethod("GET").withPath("/things"))
+        .respond(
+            HttpResponse.response()
+                .withStatusCode(200)
+                .withHeader("ETag", "\"v1\"")
+                .withBody("{\"a\":1}"));
+    RestEmitter emitter =
+        RestEmitter.create(b -> b.server("http://localhost:" + port + "/").token("secret"));
+
+    RestEmitter.ConditionalGetResponse first = emitter.conditionalGet("/things", null, 5_000, 4096);
+    RestEmitter.ConditionalGetResponse second =
+        emitter.conditionalGet("/things", first.etag(), 5_000, 4096);
+
+    Assert.assertEquals(200, first.status());
+    Assert.assertEquals("{\"a\":1}", first.body());
+    Assert.assertEquals("\"v1\"", first.etag());
+    Assert.assertEquals(304, second.status());
+    Assert.assertNull(second.body());
+    testDataHubServer
+        .getMockServer()
+        .verify(
+            request().withPath("/things").withHeader("Authorization", "Bearer secret"),
+            VerificationTimes.exactly(2));
+    emitter.close();
+  }
+
+  @Test
+  public void testConditionalGetRefusesABodyOverItsLimit() throws Exception {
+    TestDataHubServer testDataHubServer = new TestDataHubServer();
+    Integer port = testDataHubServer.getMockServer().getPort();
+    testDataHubServer
+        .getMockServer()
+        .when(request().withMethod("GET").withPath("/things"))
+        .respond(HttpResponse.response().withStatusCode(200).withBody("x".repeat(2048)));
+    RestEmitter emitter = RestEmitter.create(b -> b.server("http://localhost:" + port));
+
+    Assert.assertThrows(
+        ExecutionException.class, () -> emitter.conditionalGet("/things", null, 5_000, 1024));
+    Assert.assertEquals(2048, emitter.conditionalGet("/things", null, 5_000, 4096).body().length());
+    emitter.close();
+  }
+
+  @Test
+  public void testAnInterruptedConditionalGetDropsItsRequest() throws Exception {
+    Thread caller = Thread.currentThread();
+    ExecutorService server = Executors.newSingleThreadExecutor();
+    try (ServerSocket listener = new ServerSocket(0, 1, InetAddress.getByName("127.0.0.1"));
+        RestEmitter emitter =
+            RestEmitter.create(b -> b.server("http://127.0.0.1:" + listener.getLocalPort()))) {
+      // Takes the request, never answers it, and waits for the client to hang up.
+      Future<Boolean> hungUp =
+          server.submit(
+              () -> {
+                try (Socket connection = listener.accept()) {
+                  connection.setSoTimeout(5_000);
+                  BufferedReader request =
+                      new BufferedReader(
+                          new InputStreamReader(
+                              connection.getInputStream(), StandardCharsets.UTF_8));
+                  while (!request.readLine().isEmpty()) {}
+                  caller.interrupt();
+                  return request.read() == -1;
+                } catch (SocketTimeoutException e) {
+                  return false;
+                } catch (SocketException e) {
+                  // The client dropped the connection with a reset rather than closing it.
+                  return true;
+                }
+              });
+
+      Assert.assertThrows(
+          InterruptedException.class, () -> emitter.conditionalGet("/things", null, 30_000, 4096));
+      Assert.assertTrue("the request was left running", hungUp.get(10, TimeUnit.SECONDS));
+    } finally {
+      server.shutdownNow();
+    }
+  }
+
+  @Test
+  public void testConditionalGetReturnsAnErrorBody() throws Exception {
+    TestDataHubServer testDataHubServer = new TestDataHubServer();
+    Integer port = testDataHubServer.getMockServer().getPort();
+    testDataHubServer
+        .getMockServer()
+        .when(request().withMethod("GET").withPath("/things"))
+        .respond(HttpResponse.response().withStatusCode(403).withBody("{\"error\":\"denied\"}"));
+    RestEmitter emitter = RestEmitter.create(b -> b.server("http://localhost:" + port));
+
+    RestEmitter.ConditionalGetResponse response =
+        emitter.conditionalGet("/things", null, 5_000, 4096);
+
+    Assert.assertEquals(403, response.status());
+    Assert.assertEquals("{\"error\":\"denied\"}", response.body());
+    emitter.close();
+  }
 
   @Test
   public void testPost()

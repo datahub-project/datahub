@@ -1,4 +1,6 @@
-from typing import Any
+import ipaddress
+import re
+from typing import Any, Optional, Tuple
 
 from pydantic import Field, field_validator, model_validator
 
@@ -74,7 +76,14 @@ class _KafkaConnectionConfig(ConfigModel):
     @classmethod
     def bootstrap_host_colon_port_comma(cls, val: str) -> str:
         for entry in val.split(","):
-            validate_host_port(entry)
+            # The sink, the emitter, Actions and Airflow share this validator, so it
+            # keeps accepting what it accepted before and adds the IPv6 forms the
+            # client reads. Connection claims parse strictly and drop the rest.
+            try:
+                validate_host_port(entry)
+            except AssertionError:
+                if not _is_ipv6_bootstrap_entry(entry):
+                    raise
         return val
 
 
@@ -129,3 +138,62 @@ class KafkaProducerConnectionConfig(_KafkaConnectionConfig):
     @classmethod
     def resolve_callback(cls, value: dict) -> dict:
         return _resolve_kafka_oauth_callback(value)
+
+
+# librdkafka's port for a bootstrap entry that names none.
+KAFKA_DEFAULT_PORT = 9092
+
+_HOSTNAME = re.compile(r"^[\w\-\.]+$")
+
+
+def parse_kafka_bootstrap_entry(entry: str) -> Tuple[str, Optional[int]]:
+    """One bootstrap entry as librdkafka reads it: ``host``, ``host:port``, ``[ipv6]``
+    or ``[ipv6]:port``, and an unbracketed entry with several colons as one IPv6 host
+    on the default port. Raises ValueError for an entry the client can't read, so
+    validation and connection claims agree on which server an entry names."""
+    # librdkafka skips ASCII spaces before an entry ("a:9092, b:9092") and keeps any
+    # other whitespace, so a host or port with whitespace left in it names no server
+    # we can claim.
+    entry = entry.lstrip(" ")
+    if any(c.isspace() for c in entry):
+        raise ValueError(f"whitespace inside or after the entry, found {entry!r}")
+    if entry.startswith("["):
+        host, bracket, rest = entry[1:].partition("]")
+        if not bracket:
+            raise ValueError(f"unclosed bracket in {entry}")
+        ipaddress.IPv6Address(host)
+        if not rest:
+            return host, None
+        if not rest.startswith(":"):
+            raise ValueError(f"expected :port after the bracket, found {rest}")
+        return host, _port(rest[1:])
+    if entry.count(":") > 1:
+        ipaddress.IPv6Address(entry)
+        return entry, None
+    host, colon, port = entry.partition(":")
+    if not _HOSTNAME.match(host):
+        raise ValueError(f"host contains bad characters, found {host}")
+    if not colon:
+        return host, None
+    return host, _port(port)
+
+
+def _port(port: str) -> int:
+    """An explicit port as librdkafka reads it: ASCII digits only. Anything else,
+    including an empty port, reads as port 0, which no broker listens on, so it is
+    rejected rather than taken as the default."""
+    if not (port.isascii() and port.isdigit()) or not 1 <= int(port) <= 65535:
+        raise ValueError(f"port must be 1-65535 in ASCII digits, found {port!r}")
+    return int(port)
+
+
+def _is_ipv6_bootstrap_entry(entry: str) -> bool:
+    """``[ipv6]``, ``[ipv6]:port`` or a bare IPv6 host, written with no spaces: the
+    forms the Kafka client reads that the older host:port check rejects."""
+    if entry != entry.strip() or not (entry.startswith("[") or entry.count(":") > 1):
+        return False
+    try:
+        parse_kafka_bootstrap_entry(entry)
+    except ValueError:
+        return False
+    return True
