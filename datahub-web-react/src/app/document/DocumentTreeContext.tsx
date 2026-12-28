@@ -55,6 +55,11 @@ export type AddNodeOptions = {
      * `end` = deep-link reveal stub (must not jump above the sorted window).
      */
     placement?: 'start' | 'end';
+    /**
+     * Skip if the node is already in the tree. Checked against the latest state, so a child
+     * whose load is batched but not yet rendered still counts (React 18+ batches after await).
+     */
+    ifMissing?: boolean;
 };
 
 export type MoveNodeOptions = {
@@ -290,8 +295,10 @@ export const DocumentTreeProvider: React.FC<{ children: React.ReactNode }> = ({ 
     // Mutation: Add a new node
     const addNode = useCallback((node: DocumentTreeNode, options?: AddNodeOptions) => {
         const placement = options?.placement ?? 'end';
+        const ifMissing = options?.ifMissing ?? false;
 
         setNodes((prev) => {
+            if (ifMissing && prev.has(node.urn)) return prev;
             const updated = new Map(prev);
             updated.set(node.urn, node);
 
@@ -325,6 +332,7 @@ export const DocumentTreeProvider: React.FC<{ children: React.ReactNode }> = ({ 
         if (node.parentUrn === null) {
             localRootPlacementsRef.current.set(node.urn, placement);
             setRootUrns((prev) => {
+                if (ifMissing && prev.includes(node.urn)) return prev;
                 const without = prev.filter((u) => u !== node.urn);
                 return placement === 'start' ? [node.urn, ...without] : [...without, node.urn];
             });

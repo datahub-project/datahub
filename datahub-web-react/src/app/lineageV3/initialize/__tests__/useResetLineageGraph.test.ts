@@ -100,6 +100,21 @@ describe('useResetLineageGraph', () => {
         expect(homeNode.entity).toBeUndefined();
     });
 
+    it('bumps dataVersion only when showGhostEntities changes, not on mount', () => {
+        // A mount bump would refetch every entity right after the first fetch.
+        const context = makeContext();
+        const { rerender } = renderHook(
+            ({ ctx }) => useResetLineageGraph(ctx, URN, EntityType.Dataset, makeInitialNode),
+            { initialProps: { ctx: context } },
+        );
+
+        expect(context.setDataVersion).not.toHaveBeenCalled();
+
+        rerender({ ctx: { ...context, showGhostEntities: true } });
+
+        expect(context.setDataVersion).toHaveBeenCalledTimes(1);
+    });
+
     it('leaves fetched state intact when ignoreSchemaFieldStatus flips on a non-schema-field page', () => {
         // appConfig resolving on load flips this flag; for a DataFlow that must not count as a reset.
         mocks.ignoreSchemaFieldStatus = false;
