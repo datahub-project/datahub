@@ -293,6 +293,10 @@ class BigqueryLineageExtractor:
         snapshot_refs_by_project: Dict[str, Set[str]],
         snapshots_by_ref: FileBackedDict[BigqueryTableSnapshot],
     ) -> Iterable[MetadataWorkUnit]:
+        if not self.config.include_view_lineage:
+            yield from auto_workunit(self.aggregator.gen_metadata())
+            return
+
         for project in projects:
             for view in view_refs_by_project[project]:
                 self.datasets_skip_audit_log_lineage.add(view)
@@ -319,7 +323,17 @@ class BigqueryLineageExtractor:
                     upstream_urn=base_table_urn, downstream_urn=snapshot_urn
                 )
 
-        yield from auto_workunit(self.aggregator.gen_metadata())
+        def _filtered_mcps() -> Iterable[MetadataChangeProposalWrapper]:
+            for mcp in self.aggregator.gen_metadata():
+                if not self.config.include_view_column_lineage and isinstance(
+                    mcp.aspect, UpstreamLineageClass
+                ):
+                    mcp.aspect.fineGrainedLineages = None
+                    if not mcp.aspect.upstreams:
+                        continue
+                yield mcp
+
+        yield from auto_workunit(_filtered_mcps())
 
     def get_lineage_workunits(
         self,

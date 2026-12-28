@@ -414,6 +414,80 @@ class TestLineageWorkunits:
             table_ref("my_snapshot"),
         }
 
+    def test_views_and_snapshots_skipped_when_include_view_lineage_false(self) -> None:
+        config = BigQueryV2Config(include_view_lineage=False)
+        assert config.include_view_lineage is False
+        extractor = make_extractor(config)
+        extractor.aggregator.add_known_lineage_mapping(
+            upstream_urn=urn_for("publisher_table"),
+            downstream_urn=urn_for("consumer_table"),
+        )
+        view_definitions = FileBackedDict[str]()
+        view_definitions[table_ref("my_view")] = (
+            f"SELECT id FROM `{PROJECT}.{DATASET}.base_table`"
+        )
+        snapshots = FileBackedDict[BigqueryTableSnapshot]()
+        snapshots[table_ref("my_snapshot")] = BigqueryTableSnapshot(
+            name="my_snapshot",
+            comment=None,
+            created=None,
+            last_altered=None,
+            size_in_bytes=None,
+            rows_count=None,
+            base_table_identifier=BigqueryTableIdentifier(
+                PROJECT, DATASET, "base_table"
+            ),
+        )
+
+        workunits = list(
+            extractor.get_lineage_workunits_for_views_and_snapshots(
+                projects=[PROJECT],
+                view_refs_by_project={PROJECT: {table_ref("my_view")}},
+                view_definitions=view_definitions,
+                snapshot_refs_by_project={PROJECT: {table_ref("my_snapshot")}},
+                snapshots_by_ref=snapshots,
+            )
+        )
+
+        lineage = upstream_lineage_by_urn(workunits)
+        assert list(lineage.keys()) == [urn_for("consumer_table")]
+        assert extractor.datasets_skip_audit_log_lineage == set()
+
+    def test_view_column_lineage_dropped_when_include_view_column_lineage_false(
+        self,
+    ) -> None:
+        view_definitions = FileBackedDict[str]()
+        view_definitions[table_ref("my_view")] = (
+            f"SELECT id FROM `{PROJECT}.{DATASET}.base_table`"
+        )
+
+        def _run(include_view_column_lineage: bool) -> UpstreamLineageClass:
+            config = BigQueryV2Config(
+                include_view_column_lineage=include_view_column_lineage
+            )
+            extractor = make_extractor(config)
+            extractor.schema_resolver.add_raw_schema_info(
+                urn_for("base_table"), {"id": "INT64"}
+            )
+            workunits = list(
+                extractor.get_lineage_workunits_for_views_and_snapshots(
+                    projects=[PROJECT],
+                    view_refs_by_project={PROJECT: {table_ref("my_view")}},
+                    view_definitions=view_definitions,
+                    snapshot_refs_by_project={PROJECT: set()},
+                    snapshots_by_ref=FileBackedDict[BigqueryTableSnapshot](),
+                )
+            )
+            return upstream_lineage_by_urn(workunits)[urn_for("my_view")]
+
+        with_cll = _run(include_view_column_lineage=True)
+        assert [u.dataset for u in with_cll.upstreams] == [urn_for("base_table")]
+        assert with_cll.fineGrainedLineages
+
+        without_cll = _run(include_view_column_lineage=False)
+        assert [u.dataset for u in without_cll.upstreams] == [urn_for("base_table")]
+        assert without_cll.fineGrainedLineages is None
+
 
 class TestCapabilityProbe:
     def test_exported_probe_requests_a_single_row(self) -> None:
