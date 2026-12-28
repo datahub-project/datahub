@@ -15,7 +15,8 @@ namespace com.linkedin.common
  * embedding pipeline.
  */
 @Aspect = {
-  "name": "semanticText"
+  "name": "semanticText",
+  "schemaVersion": 2
 }
 record SemanticText {
 
@@ -26,11 +27,18 @@ record SemanticText {
    * content.
    */
   @Searchable = {
-    "v3": {
-      "queryByDefault": true
-    },
     "fieldName": "semanticText",
-    "fieldType": "TEXT"
+    "fieldType": "RICH_TEXT",
+    "v3": {
+      "queryByDefault": true,
+      "boostScore": 1.0,
+      "searchLabel": "text",
+      "mappings": [
+        { "type": "KEYWORD", "index": false, "docValues": false },
+        { "subfield": "text", "type": "TEXT" },
+        { "subfield": "stemmed", "type": "STEMMED" }
+      ]
+    }
   }
   text: string
 }
