@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Snowflake: lineage preserves quoted identifier case
+### Snowflake: lineage preserves quoted identifier case ([#22582](https://github.com/datahub-project/datahub/pull/22582))
 
 **Affected:** Snowflake ingestion with Snowpipes or tasks enabled, when pipe definitions use quoted identifiers or tasks have predecessor references.
 
