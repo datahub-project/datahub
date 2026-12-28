@@ -987,7 +987,6 @@ public class PlatformInstanceClaimServiceTest {
     // instance they resolve until the recipe that disagrees runs again.
     run("first", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
     run("second", true, intent(ClaimFixtures.NAMESPACE, "prod_b"));
-    refreshCache();
 
     run("first", true);
 
@@ -1017,7 +1016,6 @@ public class PlatformInstanceClaimServiceTest {
     ClaimIntent shared = intent(OTHER_NAMESPACE, "prod_a");
     run("sf-prod", true, only, shared);
     run("sf-usage", true, shared);
-    refreshCache();
 
     RunResult result = service.releasePipeline(CALLER, ANYONE, "sf-prod", null, false);
 
@@ -1081,7 +1079,6 @@ public class PlatformInstanceClaimServiceTest {
     ClaimIntent shared = intent(OTHER_NAMESPACE, "prod_a");
     run("sf-prod", true, retired, shared);
     run("other", true, shared);
-    refreshCache();
 
     for (boolean dryRun : List.of(true, false)) {
       RunResult result = service.releasePipeline(CALLER, BLIND, "sf-prod", null, dryRun);
@@ -1098,7 +1095,6 @@ public class PlatformInstanceClaimServiceTest {
     ClaimIntent readable = intent(ClaimFixtures.NAMESPACE, "prod_a");
     ClaimIntent hidden = intent(OTHER_NAMESPACE, "prod_a");
     run("sf-prod", true, readable, hidden);
-    refreshCache();
 
     RunResult result =
         service.releasePipeline(
