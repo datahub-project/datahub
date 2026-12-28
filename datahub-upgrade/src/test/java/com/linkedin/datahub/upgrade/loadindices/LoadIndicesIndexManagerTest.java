@@ -26,6 +26,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.mockito.ArgumentCaptor;
+import org.mockito.stubbing.OngoingStubbing;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.admin.indices.settings.put.UpdateSettingsRequest;
 import org.opensearch.client.RequestOptions;
@@ -96,6 +97,64 @@ public class LoadIndicesIndexManagerTest {
         mock(SystemMetadataServiceConfig.class));
   }
 
+  private static GetIndexResponse response(String... indices) {
+    GetIndexResponse response = mock(GetIndexResponse.class);
+    when(response.getIndices()).thenReturn(indices);
+    return response;
+  }
+
+  private OngoingStubbing<GetIndexResponse> whenGetIndex(SearchClientShim<?> client)
+      throws IOException {
+    return when(
+        client.getIndex(eq(mockOpContext), any(GetIndexRequest.class), any(RequestOptions.class)));
+  }
+
+  private OngoingStubbing<ReindexConfig> whenReindexStateBuilt() throws IOException {
+    return when(
+        mockIndexBuilder.buildReindexState(
+            any(OperationContext.class), any(String.class), any(Map.class), any(Map.class)));
+  }
+
+  private static void stubReindexState(
+      ESIndexBuilder builder, String indexName, ReindexConfig config) throws IOException {
+    when(builder.buildReindexState(any(OperationContext.class), eq(indexName), any(), any()))
+        .thenReturn(config);
+  }
+
+  private static ReindexConfig reindexConfig(String name, String refreshInterval, int replicas) {
+    ReindexConfig config = mock(ReindexConfig.class);
+    when(config.name()).thenReturn(name);
+    when(config.targetSettings())
+        .thenReturn(
+            Map.of(
+                "index",
+                Map.of(
+                    ESIndexBuilder.REFRESH_INTERVAL,
+                    refreshInterval,
+                    ESIndexBuilder.NUMBER_OF_REPLICAS,
+                    replicas)));
+    return config;
+  }
+
+  private void stubIndexConvention() {
+    when(mockIndexConvention.getAllEntityIndicesPatterns(eq(mockOpContext)))
+        .thenReturn(List.of("datahub_*index_v2"));
+    when(mockIndexConvention.getIndexName(
+            eq(mockOpContext), eq(ElasticSearchGraphService.INDEX_NAME)))
+        .thenReturn("datahub_graph_service_v1");
+    when(mockIndexConvention.getIndexName(
+            eq(mockOpContext), eq(ElasticSearchSystemMetadataService.INDEX_NAME)))
+        .thenReturn("datahub_system_metadata_service_v1");
+  }
+
+  /** Every lookup finds the dataset index, and every config built for it is the same one. */
+  private void manageOnlyDatasetIndex() throws IOException {
+    GetIndexResponse response = response("datahub_dataset_v2");
+    whenGetIndex(mockSearchClient).thenReturn(response);
+    ReindexConfig config = reindexConfig("datahub_dataset_v2", "3s", 1);
+    whenReindexStateBuilt().thenReturn(config);
+  }
+
   @Test
   public void testConstructor() {
     assertNotNull(indexManager);
@@ -105,94 +164,36 @@ public class LoadIndicesIndexManagerTest {
   @Test
   public void testDiscoverDataHubIndexConfigs() throws IOException {
     // Mock entity indices response
-    GetIndexResponse mockEntityResponse = mock(GetIndexResponse.class);
-    String[] entityIndices = {
-      "datahub_datasetindex_v2", "datahub_dashboardindex_v2", "datahub_chartindex_v2"
-    };
-    when(mockEntityResponse.getIndices()).thenReturn(entityIndices);
+    GetIndexResponse mockEntityResponse =
+        response("datahub_datasetindex_v2", "datahub_dashboardindex_v2", "datahub_chartindex_v2");
 
     // Mock graph service index response
-    GetIndexResponse mockGraphResponse = mock(GetIndexResponse.class);
-    String[] graphIndices = {"datahub_graph_service_v1"};
-    when(mockGraphResponse.getIndices()).thenReturn(graphIndices);
+    GetIndexResponse mockGraphResponse = response("datahub_graph_service_v1");
 
     // Mock system metadata index response
-    GetIndexResponse mockSystemMetadataResponse = mock(GetIndexResponse.class);
-    String[] systemMetadataIndices = {"datahub_system_metadata_service_v1"};
-    when(mockSystemMetadataResponse.getIndices()).thenReturn(systemMetadataIndices);
+    GetIndexResponse mockSystemMetadataResponse = response("datahub_system_metadata_service_v1");
 
-    GetIndexResponse mockSemanticResponse = mock(GetIndexResponse.class);
-    String[] semanticIndices = {"datahub_datasetindex_v2_semantic"};
-    when(mockSemanticResponse.getIndices()).thenReturn(semanticIndices);
+    GetIndexResponse mockSemanticResponse = response("datahub_datasetindex_v2_semantic");
 
     // Mock the search client to return different responses for different indices
-    when(mockSearchClient.getIndex(
-            eq(mockOpContext), any(GetIndexRequest.class), any(RequestOptions.class)))
+    whenGetIndex(mockSearchClient)
         .thenReturn(mockEntityResponse)
         .thenReturn(mockGraphResponse)
         .thenReturn(mockSystemMetadataResponse)
         .thenReturn(mockSemanticResponse);
 
     // Mock index convention patterns
-    when(mockIndexConvention.getAllEntityIndicesPatterns(eq(mockOpContext)))
-        .thenReturn(List.of("datahub_*index_v2"));
-    when(mockIndexConvention.getIndexName(
-            eq(mockOpContext), eq(ElasticSearchGraphService.INDEX_NAME)))
-        .thenReturn("datahub_graph_service_v1");
-    when(mockIndexConvention.getIndexName(
-            eq(mockOpContext), eq(ElasticSearchSystemMetadataService.INDEX_NAME)))
-        .thenReturn("datahub_system_metadata_service_v1");
+    stubIndexConvention();
 
     // Mock ESIndexBuilder to return ReindexConfig objects
-    ReindexConfig mockConfig1 = mock(ReindexConfig.class);
-    ReindexConfig mockConfig2 = mock(ReindexConfig.class);
-    ReindexConfig mockConfig3 = mock(ReindexConfig.class);
-    ReindexConfig mockConfig4 = mock(ReindexConfig.class);
-    ReindexConfig mockConfig5 = mock(ReindexConfig.class);
-    ReindexConfig mockConfig6 = mock(ReindexConfig.class);
+    ReindexConfig mockConfig1 = reindexConfig("datahub_datasetindex_v2", "3s", 1);
+    ReindexConfig mockConfig2 = reindexConfig("datahub_dashboardindex_v2", "3s", 1);
+    ReindexConfig mockConfig3 = reindexConfig("datahub_chartindex_v2", "3s", 1);
+    ReindexConfig mockConfig4 = reindexConfig("datahub_graph_service_v1", "3s", 1);
+    ReindexConfig mockConfig5 = reindexConfig("datahub_system_metadata_service_v1", "3s", 1);
+    ReindexConfig mockConfig6 = reindexConfig("datahub_datasetindex_v2_semantic", "3s", 1);
 
-    when(mockConfig1.name()).thenReturn("datahub_datasetindex_v2");
-    when(mockConfig2.name()).thenReturn("datahub_dashboardindex_v2");
-    when(mockConfig3.name()).thenReturn("datahub_chartindex_v2");
-    when(mockConfig4.name()).thenReturn("datahub_graph_service_v1");
-    when(mockConfig5.name()).thenReturn("datahub_system_metadata_service_v1");
-    when(mockConfig6.name()).thenReturn("datahub_datasetindex_v2_semantic");
-
-    // Mock target settings for each config
-    Map<String, Object> targetSettings1 =
-        Map.of(
-            "index",
-            Map.of(ESIndexBuilder.REFRESH_INTERVAL, "3s", ESIndexBuilder.NUMBER_OF_REPLICAS, 1));
-    Map<String, Object> targetSettings2 =
-        Map.of(
-            "index",
-            Map.of(ESIndexBuilder.REFRESH_INTERVAL, "3s", ESIndexBuilder.NUMBER_OF_REPLICAS, 1));
-    Map<String, Object> targetSettings3 =
-        Map.of(
-            "index",
-            Map.of(ESIndexBuilder.REFRESH_INTERVAL, "3s", ESIndexBuilder.NUMBER_OF_REPLICAS, 1));
-    Map<String, Object> targetSettings4 =
-        Map.of(
-            "index",
-            Map.of(ESIndexBuilder.REFRESH_INTERVAL, "3s", ESIndexBuilder.NUMBER_OF_REPLICAS, 1));
-    Map<String, Object> targetSettings5 =
-        Map.of(
-            "index",
-            Map.of(ESIndexBuilder.REFRESH_INTERVAL, "3s", ESIndexBuilder.NUMBER_OF_REPLICAS, 1));
-
-    when(mockConfig1.targetSettings()).thenReturn(targetSettings1);
-    when(mockConfig2.targetSettings()).thenReturn(targetSettings2);
-    when(mockConfig3.targetSettings()).thenReturn(targetSettings3);
-    when(mockConfig4.targetSettings()).thenReturn(targetSettings4);
-    when(mockConfig5.targetSettings()).thenReturn(targetSettings5);
-    Map<String, Object> targetSettings6 =
-        Map.of(
-            "index",
-            Map.of(ESIndexBuilder.REFRESH_INTERVAL, "3s", ESIndexBuilder.NUMBER_OF_REPLICAS, 1));
-    when(mockConfig6.targetSettings()).thenReturn(targetSettings6);
-
-    when(mockIndexBuilder.buildReindexState(
-            any(OperationContext.class), any(String.class), any(Map.class), any(Map.class)))
+    whenReindexStateBuilt()
         .thenReturn(mockConfig1)
         .thenReturn(mockConfig2)
         .thenReturn(mockConfig3)
@@ -305,11 +306,8 @@ public class LoadIndicesIndexManagerTest {
 
     when(mockIndexConvention.getAllEntityIndicesPatterns(eq(mockOpContext)))
         .thenReturn(List.of("datahub_*index_v2"));
-    GetIndexResponse emptyResponse = mock(GetIndexResponse.class);
-    when(emptyResponse.getIndices()).thenReturn(new String[0]);
-    when(mockSearchClient.getIndex(
-            eq(mockOpContext), any(GetIndexRequest.class), any(RequestOptions.class)))
-        .thenReturn(emptyResponse);
+    GetIndexResponse emptyResponse = response();
+    whenGetIndex(mockSearchClient).thenReturn(emptyResponse);
 
     nonEsGraphManager.discoverDataHubIndexConfigs(mockOpContext);
 
@@ -331,9 +329,7 @@ public class LoadIndicesIndexManagerTest {
         .thenReturn(List.of("datahub_*index_v2"));
 
     // Mock IOException
-    when(mockSearchClient.getIndex(
-            eq(mockOpContext), any(GetIndexRequest.class), any(RequestOptions.class)))
-        .thenThrow(new IOException("Connection failed"));
+    whenGetIndex(mockSearchClient).thenThrow(new IOException("Connection failed"));
 
     assertThrows(IOException.class, () -> indexManager.discoverDataHubIndexConfigs(mockOpContext));
   }
@@ -341,24 +337,7 @@ public class LoadIndicesIndexManagerTest {
   @Test
   public void testOptimizeForBulkOperations() throws IOException {
     // Mock discoverDataHubIndexConfigs behavior
-    GetIndexResponse mockResponse = mock(GetIndexResponse.class);
-    String[] allIndices = {"datahub_dataset_v2"};
-    when(mockResponse.getIndices()).thenReturn(allIndices);
-    when(mockSearchClient.getIndex(
-            eq(mockOpContext), any(GetIndexRequest.class), any(RequestOptions.class)))
-        .thenReturn(mockResponse);
-
-    // Mock ESIndexBuilder to return ReindexConfig objects
-    ReindexConfig mockConfig = mock(ReindexConfig.class);
-    when(mockConfig.name()).thenReturn("datahub_dataset_v2");
-    Map<String, Object> targetSettings =
-        Map.of(
-            "index",
-            Map.of(ESIndexBuilder.REFRESH_INTERVAL, "3s", ESIndexBuilder.NUMBER_OF_REPLICAS, 1));
-    when(mockConfig.targetSettings()).thenReturn(targetSettings);
-    when(mockIndexBuilder.buildReindexState(
-            any(OperationContext.class), any(String.class), any(Map.class), any(Map.class)))
-        .thenReturn(mockConfig);
+    manageOnlyDatasetIndex();
 
     // Mock update settings
     when(mockSearchClient.updateIndexSettings(
@@ -377,9 +356,7 @@ public class LoadIndicesIndexManagerTest {
         .thenReturn(List.of("datahub_*index_v2"));
 
     // Mock IOException during discovery
-    when(mockSearchClient.getIndex(
-            eq(mockOpContext), any(GetIndexRequest.class), any(RequestOptions.class)))
-        .thenThrow(new IOException("Discovery failed"));
+    whenGetIndex(mockSearchClient).thenThrow(new IOException("Discovery failed"));
 
     assertThrows(IOException.class, () -> indexManager.optimizeForBulkOperations(mockOpContext));
   }
@@ -387,24 +364,7 @@ public class LoadIndicesIndexManagerTest {
   @Test
   public void testRestoreFromConfiguration() throws IOException {
     // First optimize settings to set up state
-    GetIndexResponse mockResponse = mock(GetIndexResponse.class);
-    String[] allIndices = {"datahub_dataset_v2"};
-    when(mockResponse.getIndices()).thenReturn(allIndices);
-    when(mockSearchClient.getIndex(
-            eq(mockOpContext), any(GetIndexRequest.class), any(RequestOptions.class)))
-        .thenReturn(mockResponse);
-
-    // Mock ESIndexBuilder to return ReindexConfig objects
-    ReindexConfig mockConfig = mock(ReindexConfig.class);
-    when(mockConfig.name()).thenReturn("datahub_dataset_v2");
-    Map<String, Object> targetSettings =
-        Map.of(
-            "index",
-            Map.of(ESIndexBuilder.REFRESH_INTERVAL, "3s", ESIndexBuilder.NUMBER_OF_REPLICAS, 1));
-    when(mockConfig.targetSettings()).thenReturn(targetSettings);
-    when(mockIndexBuilder.buildReindexState(
-            any(OperationContext.class), any(String.class), any(Map.class), any(Map.class)))
-        .thenReturn(mockConfig);
+    manageOnlyDatasetIndex();
 
     // Mock update settings
     when(mockSearchClient.updateIndexSettings(
@@ -424,24 +384,7 @@ public class LoadIndicesIndexManagerTest {
   @Test
   public void testRestoreFromConfigurationWithIOException() throws IOException {
     // Set up state first
-    GetIndexResponse mockResponse = mock(GetIndexResponse.class);
-    String[] allIndices = {"datahub_dataset_v2"};
-    when(mockResponse.getIndices()).thenReturn(allIndices);
-    when(mockSearchClient.getIndex(
-            eq(mockOpContext), any(GetIndexRequest.class), any(RequestOptions.class)))
-        .thenReturn(mockResponse);
-
-    // Mock ESIndexBuilder to return ReindexConfig objects
-    ReindexConfig mockConfig = mock(ReindexConfig.class);
-    when(mockConfig.name()).thenReturn("datahub_dataset_v2");
-    Map<String, Object> targetSettings =
-        Map.of(
-            "index",
-            Map.of(ESIndexBuilder.REFRESH_INTERVAL, "3s", ESIndexBuilder.NUMBER_OF_REPLICAS, 1));
-    when(mockConfig.targetSettings()).thenReturn(targetSettings);
-    when(mockIndexBuilder.buildReindexState(
-            any(OperationContext.class), any(String.class), any(Map.class), any(Map.class)))
-        .thenReturn(mockConfig);
+    manageOnlyDatasetIndex();
 
     // Mock ESIndexBuilder methods to throw IOException during restore
     doNothing()
@@ -466,46 +409,25 @@ public class LoadIndicesIndexManagerTest {
   @Test
   public void testOptimizeForBulkOperationsManagesBothRefreshAndReplicas() throws IOException {
     // Mock responses for index discovery
-    GetIndexResponse mockEntityResponse = mock(GetIndexResponse.class);
-    String[] entityIndices = {"datahub_datasetindex_v2"};
-    when(mockEntityResponse.getIndices()).thenReturn(entityIndices);
+    GetIndexResponse mockEntityResponse = response("datahub_datasetindex_v2");
 
-    GetIndexResponse mockGraphResponse = mock(GetIndexResponse.class);
-    GetIndexResponse mockSystemMetadataResponse = mock(GetIndexResponse.class);
-    when(mockGraphResponse.getIndices()).thenReturn(new String[0]);
-    when(mockSystemMetadataResponse.getIndices()).thenReturn(new String[0]);
+    GetIndexResponse mockGraphResponse = response();
+    GetIndexResponse mockSystemMetadataResponse = response();
 
-    GetIndexResponse mockSemanticResponse = mock(GetIndexResponse.class);
-    when(mockSemanticResponse.getIndices()).thenReturn(new String[0]);
+    GetIndexResponse mockSemanticResponse = response();
 
-    when(mockSearchClient.getIndex(
-            eq(mockOpContext), any(GetIndexRequest.class), any(RequestOptions.class)))
+    whenGetIndex(mockSearchClient)
         .thenReturn(mockEntityResponse)
         .thenReturn(mockGraphResponse)
         .thenReturn(mockSystemMetadataResponse)
         .thenReturn(mockSemanticResponse);
 
     // Mock index convention patterns
-    when(mockIndexConvention.getAllEntityIndicesPatterns(eq(mockOpContext)))
-        .thenReturn(List.of("datahub_*index_v2"));
-    when(mockIndexConvention.getIndexName(
-            eq(mockOpContext), eq(ElasticSearchGraphService.INDEX_NAME)))
-        .thenReturn("datahub_graph_service_v1");
-    when(mockIndexConvention.getIndexName(
-            eq(mockOpContext), eq(ElasticSearchSystemMetadataService.INDEX_NAME)))
-        .thenReturn("datahub_system_metadata_service_v1");
+    stubIndexConvention();
 
     // Mock ESIndexBuilder to return ReindexConfig objects
-    ReindexConfig mockConfig = mock(ReindexConfig.class);
-    when(mockConfig.name()).thenReturn("datahub_datasetindex_v2");
-    Map<String, Object> targetSettings =
-        Map.of(
-            "index",
-            Map.of(ESIndexBuilder.REFRESH_INTERVAL, "3s", ESIndexBuilder.NUMBER_OF_REPLICAS, 1));
-    when(mockConfig.targetSettings()).thenReturn(targetSettings);
-    when(mockIndexBuilder.buildReindexState(
-            any(OperationContext.class), any(String.class), any(Map.class), any(Map.class)))
-        .thenReturn(mockConfig);
+    ReindexConfig mockConfig = reindexConfig("datahub_datasetindex_v2", "3s", 1);
+    whenReindexStateBuilt().thenReturn(mockConfig);
 
     // Mock ESIndexBuilder methods instead of SearchClientShim
     doNothing()
@@ -528,63 +450,31 @@ public class LoadIndicesIndexManagerTest {
   @Test
   public void testRestoreFromConfigurationWithPerIndexOverrides() throws IOException {
     // Mock entity indices response
-    GetIndexResponse mockEntityResponse = mock(GetIndexResponse.class);
-    String[] entityIndices = {"datahub_dataset_v2", "datahub_dashboard_v2"};
-    when(mockEntityResponse.getIndices()).thenReturn(entityIndices);
+    GetIndexResponse mockEntityResponse = response("datahub_dataset_v2", "datahub_dashboard_v2");
 
     // Mock graph service index response (empty)
-    GetIndexResponse mockGraphResponse = mock(GetIndexResponse.class);
-    when(mockGraphResponse.getIndices()).thenReturn(new String[0]);
+    GetIndexResponse mockGraphResponse = response();
 
     // Mock system metadata index response (empty)
-    GetIndexResponse mockSystemMetadataResponse = mock(GetIndexResponse.class);
-    when(mockSystemMetadataResponse.getIndices()).thenReturn(new String[0]);
+    GetIndexResponse mockSystemMetadataResponse = response();
 
-    GetIndexResponse mockSemanticResponse = mock(GetIndexResponse.class);
-    when(mockSemanticResponse.getIndices()).thenReturn(new String[0]);
+    GetIndexResponse mockSemanticResponse = response();
 
     // Mock the search client to return different responses for different patterns
-    when(mockSearchClient.getIndex(
-            eq(mockOpContext), any(GetIndexRequest.class), any(RequestOptions.class)))
+    whenGetIndex(mockSearchClient)
         .thenReturn(mockEntityResponse)
         .thenReturn(mockGraphResponse)
         .thenReturn(mockSystemMetadataResponse)
         .thenReturn(mockSemanticResponse);
 
     // Mock index convention patterns
-    when(mockIndexConvention.getAllEntityIndicesPatterns(eq(mockOpContext)))
-        .thenReturn(List.of("datahub_*index_v2"));
-    when(mockIndexConvention.getIndexName(
-            eq(mockOpContext), eq(ElasticSearchGraphService.INDEX_NAME)))
-        .thenReturn("datahub_graph_service_v1");
-    when(mockIndexConvention.getIndexName(
-            eq(mockOpContext), eq(ElasticSearchSystemMetadataService.INDEX_NAME)))
-        .thenReturn("datahub_system_metadata_service_v1");
+    stubIndexConvention();
 
     // Mock ESIndexBuilder to return ReindexConfig with different per-index settings
-    ReindexConfig mockConfig1 = mock(ReindexConfig.class);
-    ReindexConfig mockConfig2 = mock(ReindexConfig.class);
+    ReindexConfig mockConfig1 = reindexConfig("datahub_dataset_v2", "5s", 2);
+    ReindexConfig mockConfig2 = reindexConfig("datahub_dashboard_v2", "10s", 0);
 
-    when(mockConfig1.name()).thenReturn("datahub_dataset_v2");
-    when(mockConfig2.name()).thenReturn("datahub_dashboard_v2");
-
-    // Mock different target settings for each index (simulating per-index overrides)
-    Map<String, Object> targetSettings1 =
-        Map.of(
-            "index",
-            Map.of(ESIndexBuilder.REFRESH_INTERVAL, "5s", ESIndexBuilder.NUMBER_OF_REPLICAS, 2));
-    Map<String, Object> targetSettings2 =
-        Map.of(
-            "index",
-            Map.of(ESIndexBuilder.REFRESH_INTERVAL, "10s", ESIndexBuilder.NUMBER_OF_REPLICAS, 0));
-
-    when(mockConfig1.targetSettings()).thenReturn(targetSettings1);
-    when(mockConfig2.targetSettings()).thenReturn(targetSettings2);
-
-    when(mockIndexBuilder.buildReindexState(
-            any(OperationContext.class), any(String.class), any(Map.class), any(Map.class)))
-        .thenReturn(mockConfig1)
-        .thenReturn(mockConfig2);
+    whenReindexStateBuilt().thenReturn(mockConfig1).thenReturn(mockConfig2);
 
     // Mock ESIndexBuilder methods
     doNothing()
@@ -635,52 +525,26 @@ public class LoadIndicesIndexManagerTest {
     when(registry.indexBuilderFor(SearchComponent.SEMANTIC)).thenReturn(semanticBuilder);
     doReturn(mockSearchClient).when(mockIndexBuilder).getSearchClient();
 
-    GetIndexResponse entityResponse = mock(GetIndexResponse.class);
-    when(entityResponse.getIndices()).thenReturn(new String[] {"datahub_datasetindex_v2"});
-    when(v2Client.getIndex(
-            eq(mockOpContext), any(GetIndexRequest.class), any(RequestOptions.class)))
-        .thenReturn(entityResponse);
+    GetIndexResponse entityResponse = response("datahub_datasetindex_v2");
+    whenGetIndex(v2Client).thenReturn(entityResponse);
 
-    GetIndexResponse graphResponse = mock(GetIndexResponse.class);
-    when(graphResponse.getIndices()).thenReturn(new String[] {"datahub_graph_service_v1"});
-    when(graphClient.getIndex(
-            eq(mockOpContext), any(GetIndexRequest.class), any(RequestOptions.class)))
-        .thenReturn(graphResponse);
+    GetIndexResponse graphResponse = response("datahub_graph_service_v1");
+    whenGetIndex(graphClient).thenReturn(graphResponse);
 
-    GetIndexResponse systemMetadataResponse = mock(GetIndexResponse.class);
-    when(systemMetadataResponse.getIndices()).thenReturn(new String[] {});
-    when(mockSearchClient.getIndex(
-            eq(mockOpContext), any(GetIndexRequest.class), any(RequestOptions.class)))
-        .thenReturn(systemMetadataResponse);
+    GetIndexResponse systemMetadataResponse = response();
+    whenGetIndex(mockSearchClient).thenReturn(systemMetadataResponse);
 
-    GetIndexResponse semanticResponse = mock(GetIndexResponse.class);
-    when(semanticResponse.getIndices())
-        .thenReturn(new String[] {"datahub_datasetindex_v2_semantic"});
-    when(semanticClient.getIndex(
-            eq(mockOpContext), any(GetIndexRequest.class), any(RequestOptions.class)))
-        .thenReturn(semanticResponse);
+    GetIndexResponse semanticResponse = response("datahub_datasetindex_v2_semantic");
+    whenGetIndex(semanticClient).thenReturn(semanticResponse);
 
-    when(mockIndexConvention.getAllEntityIndicesPatterns(eq(mockOpContext)))
-        .thenReturn(List.of("datahub_*index_v2"));
-    when(mockIndexConvention.getIndexName(
-            eq(mockOpContext), eq(ElasticSearchGraphService.INDEX_NAME)))
-        .thenReturn("datahub_graph_service_v1");
-    when(mockIndexConvention.getIndexName(
-            eq(mockOpContext), eq(ElasticSearchSystemMetadataService.INDEX_NAME)))
-        .thenReturn("datahub_system_metadata_service_v1");
+    stubIndexConvention();
 
     ReindexConfig entityConfig = mock(ReindexConfig.class);
     ReindexConfig graphConfig = mock(ReindexConfig.class);
     ReindexConfig semanticConfig = mock(ReindexConfig.class);
-    when(v2Builder.buildReindexState(
-            any(OperationContext.class), eq("datahub_datasetindex_v2"), any(), any()))
-        .thenReturn(entityConfig);
-    when(graphBuilder.buildReindexState(
-            any(OperationContext.class), eq("datahub_graph_service_v1"), any(), any()))
-        .thenReturn(graphConfig);
-    when(semanticBuilder.buildReindexState(
-            any(OperationContext.class), eq("datahub_datasetindex_v2_semantic"), any(), any()))
-        .thenReturn(semanticConfig);
+    stubReindexState(v2Builder, "datahub_datasetindex_v2", entityConfig);
+    stubReindexState(graphBuilder, "datahub_graph_service_v1", graphConfig);
+    stubReindexState(semanticBuilder, "datahub_datasetindex_v2_semantic", semanticConfig);
 
     LoadIndicesIndexManager splitManager =
         new LoadIndicesIndexManager(
@@ -718,11 +582,8 @@ public class LoadIndicesIndexManagerTest {
     SearchClusterRegistry registry = mock(SearchClusterRegistry.class);
     when(registry.indexBuilderFor(SearchComponent.SEARCH_V2)).thenReturn(v2Builder);
 
-    GetIndexResponse entityResponse = mock(GetIndexResponse.class);
-    when(entityResponse.getIndices()).thenReturn(new String[] {"mystery_index"});
-    when(v2Client.getIndex(
-            eq(mockOpContext), any(GetIndexRequest.class), any(RequestOptions.class)))
-        .thenReturn(entityResponse);
+    GetIndexResponse entityResponse = response("mystery_index");
+    whenGetIndex(v2Client).thenReturn(entityResponse);
 
     when(mockIndexConvention.getAllEntityIndicesPatterns(eq(mockOpContext)))
         .thenReturn(List.of("datahub_*index_v2"));
