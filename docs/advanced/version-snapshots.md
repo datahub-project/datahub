@@ -1,118 +1,111 @@
 ---
-description: "Reference for version snapshots: labels, behavior, deleting, rollout, snapshot policies, and the GraphQL and OpenAPI calls."
+title: "Version Snapshots"
+description: "Reference for version snapshots in DataHub: enabling them, labels, snapshot policies, GraphQL and OpenAPI calls, and error codes."
 ---
 
 # Version Snapshots
 
-This page is the reference for version snapshots, for people who call the APIs or run DataHub. If you are new to versioning, start with [Entity Versioning](../features/feature-guides/entity-versioning.md), which explains the concepts and walks through examples.
+A version snapshot is a labelled, read-only copy of an entity's metadata. This page is a reference for developers who call the snapshot APIs and for administrators who run DataHub. To learn what snapshots are for and how to use them, start with the [Entity Versioning](../features/feature-guides/entity-versioning.md) guide.
 
-A version snapshot is a labelled, read-only copy of an entity. The entity you keep editing is called HEAD. A snapshot is a separate entity of the same type, so anything that can read an entity can read a snapshot.
+## How It Works
 
-The feature is a work in progress and its APIs may still change. It is off by default. Set both `ENTITY_VERSIONING_ENABLED=true` and `ENTITY_SNAPSHOTTING_ENABLED=true` to use it.
+The entity you take a snapshot of is called **HEAD**. It keeps its URN, and you continue to edit it as usual. Each snapshot is a new entity of the same type, with its own URN. HEAD and its snapshots belong to one [version set](../generated/metamodel/entities/versionSet.md), which is created with the first snapshot.
 
-:::warning
-Read [Rolling out](#rolling-out) before you turn snapshots on. Once snapshots exist, both flags must stay on: they keep snapshots read-only and make access follow the live entity.
+Snapshots differ from other entities in a few ways:
+
+- **They are read-only.** DataHub rejects changes to a snapshot. You can still soft delete or hard delete one.
+- **They use HEAD's access policies.** Anyone who can view HEAD can view its snapshots.
+- **They don't appear in search, autocomplete or browse.** Look them up with the [resolve APIs](#apis) instead.
+- **They have no lineage.** Lineage stays on HEAD, and changes to HEAD don't propagate to its snapshots.
+
+If an entity refers to another entity that has snapshots, its snapshot refers to the latest snapshot of that entity. For example, a snapshot of a Data Product contains the latest snapshots of its datasets. References to entities without snapshots continue to point to the live entity.
+
+## Enabling Snapshots
+
+Snapshots are off by default. To enable them:
+
+1. Upgrade all DataHub components to a version that supports snapshots.
+2. If you have custom consumers of the Metadata Change Log topics, update them to [skip snapshot events](#skipping-snapshots-in-custom-consumers).
+3. Set `ENTITY_VERSIONING_ENABLED=true` and `ENTITY_SNAPSHOTTING_ENABLED=true` on `datahub-gms`, `datahub-upgrade`, and the MCE and MAE consumers if you run them separately.
+
+:::caution
+Keep both variables on once you have taken snapshots. If you turn them off, or roll back to a version of DataHub without snapshots, existing snapshots can be edited, and access to them is decided by the owners, domain and tags they were created with instead of HEAD's.
 :::
 
-## How it works
+Snapshots require MySQL or PostgreSQL as the primary storage. Cassandra is not supported.
 
-You can snapshot datasets (with their columns), data products, glossary terms, ML models, AI agents, APIs, agent skills and assertions. [Snapshot policies](#snapshot-policies) decide which aspects are copied. An entity that already belongs to an ordinary version set, such as a linked ML model version, can't be snapshotted.
+### Limits
 
-HEAD and its snapshots belong to a version set (`urn:li:versionSet:...`), which records its `head` and its `latest` snapshot. The first snapshot of an entity creates the set and labels the live entity `HEAD`.
+Each snapshot is written in a single transaction. The following environment variables on `datahub-gms` limit its size:
 
-**Columns.** A dataset snapshot also copies the columns named in the dataset's schema that have metadata of their own, such as structured properties set on the column. A column without any gets no copy; it is still described by the snapshot's schema.
+| Variable                                        | Default | Description                                                                                                                                |
+| ----------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
+| `VERSION_SNAPSHOT_MAX_COLUMNS`                  | 5000    | Maximum number of columns copied for one snapshot                                                                                          |
+| `VERSION_SNAPSHOT_MAX_ASPECTS`                  | 50000   | Maximum number of aspects written for one snapshot, including those of its columns                                                         |
+| `VERSION_SNAPSHOT_MAX_CONCURRENT_ASPECT_WRITES` | 100000  | Approximate number of aspects that each GMS instance writes at once, across all snapshots. Must be at least `VERSION_SNAPSHOT_MAX_ASPECTS` |
+| `VERSION_SNAPSHOT_WRITE_QUEUE_TIMEOUT_SECONDS`  | 60      | How long a request waits for its turn before it fails with `CREATE_LIMIT_REACHED`                                                          |
 
-**References.** When a copied aspect points at another entity that is HEAD of its own version set, the copy points at that set's latest snapshot instead. Snapshot the referenced entities first if you want the copy to point at their current state. The create result lists each versionable reference under `pins`, either `PINNED` (rewritten to a snapshot) or `LIVE` (still pointing at the live entity, which may change). Either kind dangles if its target is deleted later.
+### Skipping Snapshots in Custom Consumers
 
-## Labels and ordering
+Change events for a snapshot have the snapshot's URN in `systemMetadata.properties.versionSnapshot`. If your consumer should only process live entities, skip an event when this value, or the same property in `previousSystemMetadata`, equals the event's `entityUrn`.
 
-**Labels.** Either supply a label and a `sortId`, or supply neither and let the server assign `1`, `2`, `3` and so on. The first snapshot of a set fixes which of the two it uses. A label is 1 to 64 letters, digits and `. + -`. `HEAD` and `latest` are reserved in any letter case.
+## Labels and Ordering
 
-**Ordering.** A `sortId` is 1 to 64 letters, digits and `. _ + -`, compared as a plain string. Zero-pad numeric parts (`001.002.000`), and encode a pre-release so that it sorts below its release. Each new snapshot must sort above the current latest, so create versions in increasing order.
+| Field     | Allowed values                                                                                      |
+| --------- | --------------------------------------------------------------------------------------------------- |
+| `version` | 1 to 64 letters, digits, `.`, `+` or `-`. `HEAD` and `latest` are reserved.                         |
+| `sortId`  | 1 to 64 letters, digits, `.`, `_`, `+` or `-`. Must sort after the `sortId` of the latest snapshot. |
 
-## Creating snapshots safely
+Provide both fields, or leave out both to let DataHub assign `1`, `2`, `3` and so on. The first snapshot of an entity determines which of the two you use from then on.
 
-**Write first, then snapshot.** A snapshot copies what is committed when it runs, so wait for asynchronous writes to finish first. Pass `ifUnmodifiedSince` with the time of your own last write to catch a later change that slipped in. The check is best effort and can't see a write that is still queued.
+A `sortId` is compared as text. Pad numbers with zeros, and make sure that a pre-release sorts before its release:
 
-**Retries.** A create with your own label is idempotent: a retry with the same label and `sortId` returns the existing snapshot with `alreadyExisted: true`, even if that snapshot was soft-deleted since. A create with a server-assigned label is not, so pass `expectedLatest` if you may retry it.
+| `version`    | `sortId`           |
+| ------------ | ------------------ |
+| `1.9.0`      | `001.009.000.1`    |
+| `1.10.0-rc1` | `001.010.000.0.01` |
+| `1.10.0`     | `001.010.000.1`    |
 
-## Deleting
+## Creating a Snapshot From a Pipeline
 
-To remove an entity's whole history, delete its version set:
+A snapshot contains the metadata that is stored in DataHub at the time of the request. If your pipeline writes metadata first, use synchronous writes, or [wait for asynchronous writes to finish](./api-tracing.md), before you take the snapshot.
+
+Two optional fields help when several people or jobs work on the same entity:
+
+- `expectedLatest`: The label that you expect to be the latest, or `HEAD` if there are no snapshots yet. The request fails if someone else has taken a snapshot in the meantime. Set this field if your pipeline retries requests without its own labels, so that a retry doesn't create a second snapshot. Retries are safe if you use your own labels.
+- `ifUnmodifiedSince`: The time of your own last write, in epoch milliseconds. The request fails if HEAD has changed since then.
 
 ```graphql
 mutation {
-  deleteVersionSet(
-    input: { versionSet: "<version set urn>", deleteHead: false }
+  createVersionSnapshot(
+    input: {
+      urn: "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales.orders,PROD)"
+      expectedLatest: "2"
+      ifUnmodifiedSince: 1767225600000
+    }
   ) {
-    head
-    deletedSnapshots
-    deletedColumnCopies
-    headDeleted
+    version
   }
 }
 ```
 
-This permanently deletes every snapshot with its column copies, the assertion snapshots that target those snapshots, and then the set. HEAD stays as an ordinary, unversioned entity unless you pass `deleteHead: true`.
+## Snapshot Policies
 
-The call is synchronous, so it takes longer the more snapshots and columns there are. If it fails, times out partway or reports `HEAD_MODIFIED`, call it again. It finds snapshots partly through search and the graph, so a snapshot with your own label that was created moments earlier can be missed and left behind. Don't create snapshots of the entity while the delete runs. The call also works when the flags are off.
+A snapshot policy defines what is copied into the snapshots of an entity type. DataHub includes a default policy for Datasets, Data Products, Glossary Terms, ML Models, Assertions, APIs, AI Agents and Agent Skills. You can find the default policies in [version_snapshot_policies.yaml](https://github.com/datahub-project/datahub/blob/master/metadata-io/src/main/resources/boot/version_snapshot_policies.yaml).
 
-A version set that has a HEAD can't be hard deleted directly, because that would strand its snapshots. The request is refused, and `deleteVersionSet` is the way to do it. That still holds after all its snapshots are gone. A version set without a HEAD has no snapshots, so `deleteVersionSet` refuses it; delete it like any other entity.
+By default, snapshots leave out aspects that describe the current state of the live entity, such as its deprecation, lifecycle stage and form assignments.
 
-You can hard delete a single snapshot like any other entity. If it was the latest one, `latest` resolves to nothing until the next snapshot is created.
-
-Don't hard delete HEAD on its own if it has snapshots. The snapshots remain, but can't be resolved any more, and policies based on HEAD's owners, domain or tags stop granting access to them. Use `deleteVersionSet` with `deleteHead: true` instead.
-
-Other snapshots may point at the ones you delete. A data product snapshot, for example, keeps a reference to the dataset snapshots it was pinned to, and that reference then dangles.
-
-## Behavior
-
-**Read-only.** Writes to a snapshot are rejected, except for `status`, any `writableAspects`, and DataHub's own system-update steps. A snapshot's columns accept only `status`. A bulk API request that includes a rejected write fails as a whole.
-
-**Inert.** A snapshot's change events update the search index and its version set, and are skipped by DataHub's other change-log hooks. In the graph, a snapshot keeps its `VersionOf` edge and the relationships its policy includes. It has no lineage.
-
-**Authorized as HEAD.** Policies are evaluated against HEAD, so HEAD's current owners, domain and tags decide who can see its snapshots. A policy that names HEAD's URN covers its snapshots. If a snapshot's HEAD can't be determined, only policies that apply to all resources grant access.
-
-**Hidden from search.** Search, autocomplete and browse return HEAD only. A snapshot is returned when the filter names it by URN, or when `filterNonLatestVersions` is `false`. To find the newest snapshot, use `resolveVersion` with `latest`.
-
-**No hints about hidden versions.** A version you may not view is reported as if it did not exist. The OpenAPI resolve calls return 403 if you may not read the live entity, whether or not it exists.
-
-**Soft delete.** A soft-deleted snapshot resolves as not found. `latest` does not fall back to an older snapshot. Its column copies are soft-deleted with it only when `MCP_SIDE_EFFECTS_SCHEMA_FIELD_ENABLED=true`, which is off by default.
-
-**Profiles and operations.** These aren't copied. In GraphQL, `datasetProfiles` and `operations` on a dataset snapshot return HEAD's history up to the time the snapshot was taken, and need the same rights as on HEAD. Other usage and operation statistics are empty on a snapshot.
-
-**Structured properties.** A structured property can't be hard deleted while a snapshot holds a value for it. Soft delete it instead. The check uses the search index, so it can miss a snapshot created moments ago.
-
-## Rolling out
-
-1. **Prepare your own consumers first.** Every change event for a snapshot carries the snapshot's own URN in `systemMetadata.properties.versionSnapshot`. A custom consumer of metadata change logs should skip an event when that value, or the same key in `previousSystemMetadata`, equals the event's entity URN. Otherwise it treats the snapshot as a new live entity.
-2. **Upgrade every component, then turn the flags on everywhere:** GMS, the consumers and system-update.
-3. **Keep them on.** If you turn `ENTITY_SNAPSHOTTING_ENABLED` off once snapshots exist, they are no longer protected against writes. Access to a snapshot is then decided by its own frozen owners, domain and tags, so someone removed from HEAD may regain access to older snapshots. Rolling back to a release without this feature is not supported, because older versions treat snapshots as ordinary live entities.
-
-A create is one transaction, so very large entities are refused. These settings on GMS control the limits:
-
-| Setting                                         | Default | Effect                                                                                                        |
-| ----------------------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------- |
-| `VERSION_SNAPSHOT_MAX_COLUMNS`                  | 5000    | Columns copied per snapshot                                                                                   |
-| `VERSION_SNAPSHOT_MAX_ASPECTS`                  | 50000   | Aspect rows written per snapshot, columns included                                                            |
-| `VERSION_SNAPSHOT_MAX_CONCURRENT_ASPECT_WRITES` | 100000  | Approximate rows that creates may write at once, per GMS pod. Must be at least `VERSION_SNAPSHOT_MAX_ASPECTS` |
-| `VERSION_SNAPSHOT_WRITE_QUEUE_TIMEOUT_SECONDS`  | 60      | How long a create waits for its turn before `CREATE_LIMIT_REACHED`                                            |
-
-## Snapshot policies
-
-A policy makes an entity type snapshottable and says what a snapshot of it copies. The defaults ship in `version_snapshot_policies.yaml`, which GMS reads at startup. A type with no policy can't be snapshotted.
-
-| Field                     | Meaning                                                                                                                  |
+| Field                     | Description                                                                                                              |
 | ------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `urnKeyField`             | The string key field that names a snapshot (dataset `name`). Required.                                                   |
-| `excludedAspects`         | Aspects not copied. Every other non-timeseries aspect is.                                                                |
-| `writableAspects`         | Aspects that may still be written to a snapshot, besides `status`. Not for columns or timeseries aspects. Default: none. |
-| `includedRelationships`   | Graph edges a snapshot keeps when they point at another snapshot. All others are dropped.                                |
-| `columns.excludedAspects` | Column aspects not copied. A policy without `columns` copies no columns.                                                 |
+| `urnKeyField`             | Required. The part of the URN that DataHub adds the version to, such as `name` for datasets.                             |
+| `excludedAspects`         | Aspects that are not copied.                                                                                             |
+| `writableAspects`         | Aspects that can still be edited on a snapshot. None by default.                                                         |
+| `includedRelationships`   | Relationships to other snapshots that are kept, such as `DataProductContains` for Data Products.                         |
+| `columns.excludedAspects` | Column aspects that are not copied. If you leave out `columns`, metadata stored on the columns themselves is not copied. |
 
-Some rules always apply and need not be listed. `versionProperties`, `status`, the key aspect and timeseries aspects are never copied, and `status` is always writable, so a snapshot can be soft-deleted. The default policies also leave out aspects that describe HEAD's surroundings rather than its content, such as `deprecation`, `forms` and `testResults`.
+To change what is copied for an entity type, write the `versionSnapshotPolicyInfo` aspect of `urn:li:versionSnapshotPolicy:<entity type>`. You need the **Manage Platform Settings** privilege.
 
-To change a type's policy, write the `versionSnapshotPolicyInfo` aspect of `urn:li:versionSnapshotPolicy:<entity type>`. The stored policy **replaces** the default for that type, so write the complete policy: every exclusion you want to keep, and the `columns` and `includedRelationships` blocks where the default has them. Without `includedRelationships`, for example, data product snapshots lose the links to their assets. This example also stops copying ownership to dataset snapshots:
+Your policy replaces the default policy for that entity type, so start from a copy of the default. The following example is the default policy for datasets, with `ownership` added to the excluded aspects:
 
 ```shell
 cat > dataset-policy.json <<'JSON'
@@ -133,102 +126,135 @@ datahub put --urn "urn:li:versionSnapshotPolicy:dataset" \
   --aspect versionSnapshotPolicyInfo -d dataset-policy.json
 ```
 
-Every server picks up a stored change within 30 seconds. A change to `includedRelationships` reaches existing snapshots only when they are reindexed. To go back to the default, hard delete the stored policy (`datahub delete --urn "urn:li:versionSnapshotPolicy:dataset" --hard`). To ship policies with a deployment instead, put YAML files in the directory named by `VERSION_SNAPSHOT_POLICY_PLUGIN_PATH`.
+The new policy applies to new snapshots within 30 seconds. To go back to the default, delete your policy:
+
+```shell
+datahub delete --urn "urn:li:versionSnapshotPolicy:dataset" --hard
+```
+
+## Deleting Snapshots
+
+To delete all snapshots of an entity, use `deleteVersionSet`. This permanently deletes the snapshots, any snapshots of assertions on them, and the version set. HEAD is kept, unless you set `deleteHead` to `true`.
+
+```graphql
+mutation {
+  deleteVersionSet(
+    input: { versionSet: "<version set urn>", deleteHead: false }
+  ) {
+    head
+    deletedSnapshots
+    headDeleted
+  }
+}
+```
+
+Avoid taking new snapshots of the entity while the request is running. If the request fails or times out, send it again.
+
+:::caution
+To delete an entity that has snapshots, use `deleteVersionSet` with `deleteHead: true` instead of hard deleting the entity itself. Otherwise, its snapshots are left behind and can no longer be looked up by version.
+:::
+
+You can delete a single snapshot like any other entity.
 
 ## APIs
 
+The format of a snapshot's URN may change. Use the resolve APIs to look one up instead of building the URN yourself.
+
 ### GraphQL
 
-[Entity Versioning](../features/feature-guides/entity-versioning.md#example-a-dataset-that-changes-over-time) shows `createVersionSnapshot` and `resolveVersion` in use. Resolve a version with `resolveVersion` or `batchResolveVersions`: the format of a snapshot's URN is not a contract, so don't build or parse one.
+| Operation                                                                 | Description                                                                       |
+| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------- |
+| [createVersionSnapshot](../../graphql/mutations.md#createversionsnapshot) | Takes a snapshot of an entity                                                     |
+| [resolveVersion](../../graphql/queries.md#resolveversion)                 | Returns one version of an entity, or null if it doesn't exist                     |
+| [batchResolveVersions](../../graphql/queries.md#batchresolveversions)     | Resolves up to 1000 versions in one request                                       |
+| [listCurrentVersions](../../graphql/queries.md#listcurrentversions)       | Lists the entities of a type that have snapshots, with the latest version of each |
+| [deleteVersionSet](../../graphql/mutations.md#deleteversionset)           | Deletes all snapshots of an entity                                                |
 
-GraphQL can't return AI agents and agent skills. `createVersionSnapshot` would create the snapshot and then report an error, so use the [OpenAPI endpoints](#openapi) for those types.
+`resolveVersion` and `batchResolveVersions` also accept entities without snapshots. If the entity has no versions, `latest` and `HEAD` return the entity itself. If it is a linked version, `latest` returns the latest version in its set.
 
-`createVersionSnapshot` also accepts two optional preconditions:
-
-- `expectedLatest`: the latest label you based your decision on (`HEAD` before the first snapshot). The call fails with `STALE_LATEST` if it has moved.
-- `ifUnmodifiedSince`: epoch milliseconds. The call fails with `HEAD_MODIFIED` if HEAD or one of its columns was written after it.
-
-`batchResolveVersions` resolves up to 1000 pairs, in request order, and a bad item fails only itself. `listCurrentVersions` pages through the versioned entities of a type with their latest version:
+The following query returns the latest version of two datasets:
 
 ```graphql
 query {
-  batchResolveVersions(items: [{ urn: "<live urn>", version: "latest" }]) {
+  batchResolveVersions(
+    items: [
+      {
+        urn: "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales.orders,PROD)"
+        version: "latest"
+      }
+      {
+        urn: "urn:li:dataset:(urn:li:dataPlatform:snowflake,sales.returns,PROD)"
+        version: "latest"
+      }
+    ]
+  ) {
     urn
-    requestedVersion
-    errorCode
-    errorMessage
     resolved {
       version
       entity {
         urn
       }
     }
+    errorCode
+    errorMessage
   }
+}
+```
+
+`listCurrentVersions` returns results in pages. Pass the `nextScrollId` of each page as the `scrollId` of the next request, until it is null:
+
+```graphql
+query {
   listCurrentVersions(entityType: "dataset", count: 100) {
     results {
       urn
       version
-      entity {
-        urn
-      }
     }
     nextScrollId
   }
 }
 ```
 
-Entities you may not view are left out of `listCurrentVersions`, so a page can hold fewer results than `count`, or none. Keep paging until `nextScrollId` is null.
-
-To list the snapshots of one entity, search its version set:
-
-```graphql
-query {
-  versionSet(urn: "<version set urn>") {
-    versionsSearch(input: { query: "*", count: 100 }) {
-      searchResults {
-        entity {
-          urn
-        }
-      }
-    }
-  }
-}
-```
-
-The result includes HEAD. `versionProperties` on an entity has `isHead` and `isSnapshot`, which tell a live entity from a snapshot.
-
 ### OpenAPI
 
-All paths are under `/openapi/v3/entity`.
+All paths start with `/openapi/v3/entity`.
 
-| Call                                            | Purpose                                                                             |
-| ----------------------------------------------- | ----------------------------------------------------------------------------------- |
-| `POST /versioning/snapshot/{entityUrn}`         | Create. Optional body: `version`, `sortId`, `expectedLatest`, `ifUnmodifiedSince`   |
-| `GET /versioning/resolve/{entityUrn}?version=`  | Read an entity at a version (default `latest`). The label is in `X-DataHub-Version` |
-| `POST /versioning/resolve`                      | Batch resolve. Body: a list of `{urn, version}`                                     |
-| `GET /versioning/current/{entityType}`          | List live entities with their latest version. Parameters: `count`, `scrollId`       |
-| `DELETE /versioning/versionSet/{versionSetUrn}` | Delete a set and its snapshots. Parameter: `deleteHead` (default `false`)           |
+| Request                                         | Description                                                                                                                       |
+| ----------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| `POST /versioning/snapshot/{entityUrn}`         | Takes a snapshot. Optional body fields: `version`, `sortId`, `expectedLatest`, `ifUnmodifiedSince`                                |
+| `GET /versioning/resolve/{entityUrn}`           | Returns the entity at the version in the `version` parameter (default `latest`), with its label in the `X-DataHub-Version` header |
+| `POST /versioning/resolve`                      | Resolves several versions. The body is a list of `{"urn": ..., "version": ...}`                                                   |
+| `GET /versioning/current/{entityType}`          | Lists the entities of a type that have snapshots. Optional parameters: `count`, `scrollId`                                        |
+| `DELETE /versioning/versionSet/{versionSetUrn}` | Deletes all snapshots of an entity. Optional parameter: `deleteHead` (default `false`)                                            |
 
-Where GraphQL `resolveVersion` returns null, the OpenAPI call returns 404.
+For example, to take a snapshot labelled `1.3.0`:
 
-### Permissions
-
-Creating a snapshot needs edit rights on HEAD and, once it exists, on its version set. Resolving and listing need view rights. Deleting a version set needs delete rights on the set and, while it exists, on HEAD.
+```shell
+curl -X POST "http://localhost:8080/openapi/v3/entity/versioning/snapshot/urn%3Ali%3Adataset%3A(urn%3Ali%3AdataPlatform%3Asnowflake%2Csales.customers%2CPROD)" \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"version": "1.3.0", "sortId": "001.003.000"}'
+```
 
 ### Errors
 
-A GraphQL error carries the code below in `extensions.versionSnapshotCode` and says in `extensions.retryable` whether trying again can help. An OpenAPI error has the HTTP status and a body with `error` (the code), `message` and `retryable`.
+GraphQL returns the error code in `extensions.versionSnapshotCode`. OpenAPI returns it in the `error` field of the response body.
 
-| Code                                                                                                                         | HTTP | What to do                                                              |
-| ---------------------------------------------------------------------------------------------------------------------------- | ---- | ----------------------------------------------------------------------- |
-| `CREATE_LIMIT_REACHED`                                                                                                       | 503  | Retry after a short wait                                                |
-| `STALE_LATEST`, `HEAD_MODIFIED`                                                                                              | 409  | Read HEAD or the latest version again, then retry                       |
-| `LABEL_EXISTS`, `SORT_ID_NOT_ABOVE_LATEST`                                                                                   | 409  | Choose another label or a higher `sortId`                               |
-| `HEAD_REMOVED`                                                                                                               | 409  | Restore the soft-deleted entity first                                   |
-| `NOT_SNAPSHOT_SET`                                                                                                           | 400  | The version set has no HEAD. Delete it like any other entity            |
-| `NOT_FOUND`                                                                                                                  | 404  | The entity does not exist                                               |
-| `SNAPSHOT_TOO_LARGE`                                                                                                         | 413  | Raise the limits under [Rolling out](#rolling-out)                      |
-| `INVALID_LABEL`, `RESERVED_LABEL`, `INVALID_SORT_ID`, `LABEL_MODE_MISMATCH`, `NOT_LIVE`, `NOT_SNAPSHOTTABLE`, `URN_TOO_LONG` | 400  | Fix the request                                                         |
-| `INVALID_SNAPSHOT_POLICY`                                                                                                    | 500  | Fix the stored policy                                                   |
-| `UNSUPPORTED_BACKEND`                                                                                                        | 500  | Not available on Cassandra, which lacks the transactions a create needs |
-| `FEATURE_DISABLED`                                                                                                           | 501  | Turn on both flags                                                      |
+| Code                                                 | HTTP status | What to do                                                                          |
+| ---------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------- |
+| `INVALID_LABEL`, `RESERVED_LABEL`, `INVALID_SORT_ID` | 400         | Use values allowed by [Labels and Ordering](#labels-and-ordering).                  |
+| `LABEL_MODE_MISMATCH`                                | 400         | Use the same kind of label as the first snapshot: your own, or assigned by DataHub. |
+| `NOT_LIVE`                                           | 400         | Use the URN of the live entity instead of a snapshot.                               |
+| `NOT_SNAPSHOTTABLE`                                  | 400         | The entity type has no snapshot policy, or the entity already uses linked versions. |
+| `NOT_SNAPSHOT_SET`                                   | 400         | The version set has no snapshots. Delete it like any other entity.                  |
+| `URN_TOO_LONG`                                       | 400         | Use a shorter label.                                                                |
+| `NOT_FOUND`                                          | 404         | Check that the entity exists.                                                       |
+| `STALE_LATEST`, `HEAD_MODIFIED`                      | 409         | The entity or its latest version has changed. Check the changes, then try again.    |
+| `LABEL_EXISTS`                                       | 409         | Use a different label.                                                              |
+| `SORT_ID_NOT_ABOVE_LATEST`                           | 409         | Use a `sortId` that sorts after the latest snapshot.                                |
+| `HEAD_REMOVED`                                       | 409         | Restore the soft-deleted entity first.                                              |
+| `SNAPSHOT_TOO_LARGE`                                 | 413         | Raise the [limits](#limits).                                                        |
+| `INVALID_SNAPSHOT_POLICY`                            | 500         | Fix the [snapshot policy](#snapshot-policies) of the entity type.                   |
+| `UNSUPPORTED_BACKEND`                                | 500         | Snapshots aren't available on Cassandra.                                            |
+| `FEATURE_DISABLED`                                   | 501         | [Enable snapshots](#enabling-snapshots).                                            |
+| `CREATE_LIMIT_REACHED`                               | 503         | Wait a moment, then try again.                                                      |

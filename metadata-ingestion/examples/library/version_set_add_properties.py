@@ -1,9 +1,6 @@
 # metadata-ingestion/examples/library/version_set_add_properties.py
 """
-Create a version set with custom properties and metadata.
-
-This example demonstrates how to create a version set with rich metadata
-including custom properties to track additional information.
+Add custom properties to an existing version set.
 """
 
 from datahub.emitter.mce_builder import datahub_guid
@@ -24,7 +21,7 @@ version_set_id = datahub_guid(guid_dict)
 # Create the version set URN for an ML model
 version_set_urn = f"urn:li:versionSet:({version_set_id},mlModel)"
 
-# Define the latest version (this should be an existing ML model)
+# The current latest version of the set. It must already be linked to the version set.
 latest_model_urn = (
     "urn:li:mlModel:(urn:li:dataPlatform:tensorflow,image-classifier-v3,PROD)"
 )
@@ -50,7 +47,7 @@ version_set_mcp = MetadataChangeProposalWrapper(
 )
 emitter.emit(version_set_mcp)
 
-print(f"Created version set: {version_set_urn}")
+print(f"Updated version set: {version_set_urn}")
 print(f"Latest version: {latest_model_urn}")
 print("Custom properties:")
 for key, value in version_set_properties.customProperties.items():

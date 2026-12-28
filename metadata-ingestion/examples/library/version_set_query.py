@@ -90,7 +90,6 @@ query ($urn: String!) {
               version {
                 versionTag
               }
-              sortId
               comment
               isLatest
               aliases {

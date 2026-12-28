@@ -44,7 +44,7 @@ versions: list[VersionInfo] = [
     {
         "urn": "urn:li:mlModel:(urn:li:dataPlatform:pytorch,sentiment-analyzer-v1,PROD)",
         "version": "1.0.0",
-        "sortId": "1.0.0",
+        "sortId": "001.000.000",
         "comment": "Initial release with basic sentiment analysis",
         "timestamp": 1672531200000,
         "aliases": ["v1"],
@@ -53,7 +53,7 @@ versions: list[VersionInfo] = [
     {
         "urn": "urn:li:mlModel:(urn:li:dataPlatform:pytorch,sentiment-analyzer-v1.1,PROD)",
         "version": "1.1.0",
-        "sortId": "1.1.0",
+        "sortId": "001.001.000",
         "comment": "Minor improvements to accuracy",
         "timestamp": 1675209600000,
         "aliases": ["v1.1"],
@@ -62,7 +62,7 @@ versions: list[VersionInfo] = [
     {
         "urn": "urn:li:mlModel:(urn:li:dataPlatform:pytorch,sentiment-analyzer-v2,PROD)",
         "version": "2.0.0",
-        "sortId": "2.0.0",
+        "sortId": "002.000.000",
         "comment": "Major update with multi-language support",
         "timestamp": 1677628800000,
         "aliases": ["v2", "latest", "production"],

@@ -34,7 +34,37 @@ version_set_id = datahub_guid(guid_dict)
 # Create the version set URN
 version_set_urn = f"urn:li:versionSet:({version_set_id},mlModel)"
 
-# Create version set properties aspect
+# Create version properties for the ML model
+version_properties = VersionPropertiesClass(
+    versionSet=version_set_urn,
+    version=VersionTagClass(
+        versionTag="1.0.0",
+        metadataAttribution=MetadataAttributionClass(
+            time=1672531200000,
+            actor="urn:li:corpuser:datahub",
+        ),
+    ),
+    sortId="001.000.000",
+    versioningScheme=VersioningSchemeClass.LEXICOGRAPHIC_STRING,
+    comment="Initial production release",
+    aliases=[
+        VersionTagClass(versionTag="v1"),
+        VersionTagClass(versionTag="stable"),
+    ],
+    metadataCreatedTimestamp=AuditStampClass(
+        time=1672531200000,
+        actor="urn:li:corpuser:datahub",
+    ),
+)
+
+# Emit the version properties. DataHub creates the version set for its first version.
+model_version_mcp = MetadataChangeProposalWrapper(
+    entityUrn=model_urn,
+    aspect=version_properties,
+)
+emitter.emit(model_version_mcp)
+
+# Add custom properties to the version set
 version_set_properties = VersionSetPropertiesClass(
     latest=model_urn,
     versioningScheme=VersioningSchemeClass.LEXICOGRAPHIC_STRING,
@@ -50,36 +80,6 @@ version_set_mcp = MetadataChangeProposalWrapper(
     aspect=version_set_properties,
 )
 emitter.emit(version_set_mcp)
-
-# Create version properties for the ML model
-version_properties = VersionPropertiesClass(
-    versionSet=version_set_urn,
-    version=VersionTagClass(
-        versionTag="1.0.0",
-        metadataAttribution=MetadataAttributionClass(
-            time=1672531200000,
-            actor="urn:li:corpuser:datahub",
-        ),
-    ),
-    sortId="1.0.0",
-    versioningScheme=VersioningSchemeClass.LEXICOGRAPHIC_STRING,
-    comment="Initial production release",
-    aliases=[
-        VersionTagClass(versionTag="v1"),
-        VersionTagClass(versionTag="stable"),
-    ],
-    metadataCreatedTimestamp=AuditStampClass(
-        time=1672531200000,
-        actor="urn:li:corpuser:datahub",
-    ),
-)
-
-# Emit the version properties for the model
-model_version_mcp = MetadataChangeProposalWrapper(
-    entityUrn=model_urn,
-    aspect=version_properties,
-)
-emitter.emit(model_version_mcp)
 
 print(f"Created version set: {version_set_urn}")
 print(f"Linked first version: {model_urn} with version 1.0.0")
