@@ -28,7 +28,7 @@ record SemanticText {
    */
   @Searchable = {
     "fieldName": "semanticText",
-    "fieldType": "RICH_TEXT",
+    "fieldType": "TEXT",
     "v3": {
       "queryByDefault": true,
       "boostScore": 1.0,

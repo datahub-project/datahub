@@ -162,8 +162,11 @@ public class V3SearchFieldsTest {
 
     Map<String, List<String>> documentFields =
         V3SearchFields.fullTextFields(List.of(REGISTRY.getEntitySpec("document")));
-    // Both sources of the label are rich text: searched through it, never fetched with a hit
-    assertEquals(documentFields.get("text"), List.of(), documentFields.toString());
+    // Document body is rich text (never fetched), while curated semanticText is TEXT
+    assertEquals(
+        documentFields.get("text"),
+        List.of("_aspects.semanticText.semanticText"),
+        documentFields.toString());
     assertEquals(
         documentFields.get(DESCRIPTION), List.of("description"), documentFields.toString());
     assertFalse(documentFields.get(OTHER).contains("text"), documentFields.toString());
