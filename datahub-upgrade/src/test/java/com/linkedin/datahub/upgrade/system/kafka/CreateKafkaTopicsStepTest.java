@@ -82,10 +82,37 @@ public class CreateKafkaTopicsStepTest {
     return topicConfig;
   }
 
-  private void configureUpgradeHistoryTopic() {
+  private static AdminClient adminClientWithTopics(String... existingTopics) throws Exception {
+    AdminClient adminClient = mock(AdminClient.class);
+    stubExistingTopics(adminClient, existingTopics);
+    return adminClient;
+  }
+
+  /** The topic exists with the configured partition count, so partitions need no change. */
+  private static AdminClient adminClientWithUpgradeHistoryTopic() throws Exception {
+    AdminClient adminClient = adminClientWithTopics("DataHubUpgradeHistory_v1");
+    stubPartitionCount(adminClient, "DataHubUpgradeHistory_v1", 1);
+    return adminClient;
+  }
+
+  private void runWithTopic(
+      AdminClient adminClient,
+      TopicsConfiguration.TopicConfiguration topicConfig,
+      DataHubUpgradeState expectedState) {
+    kafkaConfiguration.setTopics(Map.of("testTopic", topicConfig));
+    runStep(stepUsing(adminClient), mock(UpgradeContext.class), expectedState);
+  }
+
+  private void runWithUpgradeHistoryTopic(AdminClient adminClient) {
     TopicsConfiguration.TopicConfiguration topicConfig = topic("DataHubUpgradeHistory_v1", 1, true);
     topicConfig.setConfigProperties(Map.of("retention.ms", "-1"));
     kafkaConfiguration.setTopics(Map.of("datahubUpgradeHistory", topicConfig));
+    runStep(stepUsing(adminClient), mock(UpgradeContext.class), DataHubUpgradeState.SUCCEEDED);
+  }
+
+  private static void verifyNoTopicsOrPartitionsCreated(AdminClient adminClient) {
+    verify(adminClient, times(0)).createTopics(any());
+    verify(adminClient, times(0)).createPartitions(any());
   }
 
   private static void stubExistingTopics(AdminClient adminClient, String... names)
@@ -176,20 +203,12 @@ public class CreateKafkaTopicsStepTest {
 
   @Test
   public void testSuccessfulTopicCreation() throws Exception {
-    AdminClient mockAdminClient = mock(AdminClient.class);
-
-    // Mock existing topics (empty set - no existing topics)
-    stubExistingTopics(mockAdminClient);
+    AdminClient mockAdminClient = adminClientWithTopics();
 
     // Mock topic creation result
     stubCreateTopicsSucceeds(mockAdminClient);
 
-    CreateKafkaTopicsStep spyStep = stepUsing(mockAdminClient);
-
-    // Set up topics configuration with test topics
-    kafkaConfiguration.setTopics(Map.of("testTopic", topic("test-topic", 3, true)));
-
-    runStep(spyStep, mock(UpgradeContext.class), DataHubUpgradeState.SUCCEEDED);
+    runWithTopic(mockAdminClient, topic("test-topic", 3, true), DataHubUpgradeState.SUCCEEDED);
 
     // Verify that createTopics was called
     verify(mockAdminClient, times(1)).createTopics(any());
@@ -197,34 +216,19 @@ public class CreateKafkaTopicsStepTest {
 
   @Test
   public void testSkipExistingTopicsWithSamePartitionCount() throws Exception {
-    AdminClient mockAdminClient = mock(AdminClient.class);
-
-    // Mock existing topics (topic already exists)
-    stubExistingTopics(mockAdminClient, "test-topic");
+    AdminClient mockAdminClient = adminClientWithTopics("test-topic");
 
     // Mock topic description with 3 partitions (same as config)
     stubPartitionCount(mockAdminClient, "test-topic", 3);
 
-    CreateKafkaTopicsStep spyStep = stepUsing(mockAdminClient);
+    runWithTopic(mockAdminClient, topic("test-topic", 3, true), DataHubUpgradeState.SUCCEEDED);
 
-    // Set up topics configuration with test topics (3 partitions)
-    kafkaConfiguration.setTopics(Map.of("testTopic", topic("test-topic", 3, true)));
-
-    runStep(spyStep, mock(UpgradeContext.class), DataHubUpgradeState.SUCCEEDED);
-
-    // Verify that createTopics was NOT called since topic already exists with correct partition
-    // count
-    verify(mockAdminClient, times(0)).createTopics(any());
-    // Verify that createPartitions was NOT called since partition count matches
-    verify(mockAdminClient, times(0)).createPartitions(any());
+    verifyNoTopicsOrPartitionsCreated(mockAdminClient);
   }
 
   @Test
   public void testIncreasePartitionsForExistingTopic() throws Exception {
-    AdminClient mockAdminClient = mock(AdminClient.class);
-
-    // Mock existing topics (topic already exists)
-    stubExistingTopics(mockAdminClient, "test-topic");
+    AdminClient mockAdminClient = adminClientWithTopics("test-topic");
 
     // Mock topic description with 3 partitions (less than config's 5)
     stubPartitionCount(mockAdminClient, "test-topic", 3);
@@ -235,12 +239,7 @@ public class CreateKafkaTopicsStepTest {
     when(mockCreatePartitionsResult.all()).thenReturn(createPartitionsFuture);
     when(mockAdminClient.createPartitions(any())).thenReturn(mockCreatePartitionsResult);
 
-    CreateKafkaTopicsStep spyStep = stepUsing(mockAdminClient);
-
-    // Set up topics configuration with test topics (5 partitions desired)
-    kafkaConfiguration.setTopics(Map.of("testTopic", topic("test-topic", 5, true)));
-
-    runStep(spyStep, mock(UpgradeContext.class), DataHubUpgradeState.SUCCEEDED);
+    runWithTopic(mockAdminClient, topic("test-topic", 5, true), DataHubUpgradeState.SUCCEEDED);
 
     // Verify that createTopics was NOT called since topic already exists
     verify(mockAdminClient, times(0)).createTopics(any());
@@ -250,40 +249,21 @@ public class CreateKafkaTopicsStepTest {
 
   @Test
   public void testWarnWhenTopicHasMorePartitionsThanConfig() throws Exception {
-    AdminClient mockAdminClient = mock(AdminClient.class);
-
-    // Mock existing topics (topic already exists)
-    stubExistingTopics(mockAdminClient, "test-topic");
+    AdminClient mockAdminClient = adminClientWithTopics("test-topic");
 
     // Mock topic description with 5 partitions (more than config's 3)
     stubPartitionCount(mockAdminClient, "test-topic", 5);
 
-    CreateKafkaTopicsStep spyStep = stepUsing(mockAdminClient);
+    runWithTopic(mockAdminClient, topic("test-topic", 3, true), DataHubUpgradeState.SUCCEEDED);
 
-    // Set up topics configuration with test topics (3 partitions desired, but topic has 5)
-    kafkaConfiguration.setTopics(Map.of("testTopic", topic("test-topic", 3, true)));
-
-    runStep(spyStep, mock(UpgradeContext.class), DataHubUpgradeState.SUCCEEDED);
-
-    // Verify that createTopics was NOT called
-    verify(mockAdminClient, times(0)).createTopics(any());
-    // Verify that createPartitions was NOT called (can't reduce partitions)
-    verify(mockAdminClient, times(0)).createPartitions(any());
+    verifyNoTopicsOrPartitionsCreated(mockAdminClient);
   }
 
   @Test
   public void testSkipTopicWhenCreateFlagIsFalse() throws Exception {
-    AdminClient mockAdminClient = mock(AdminClient.class);
+    AdminClient mockAdminClient = adminClientWithTopics();
 
-    // Mock existing topics (empty set)
-    stubExistingTopics(mockAdminClient);
-
-    CreateKafkaTopicsStep spyStep = stepUsing(mockAdminClient);
-
-    // Set up topics configuration with create flag set to false
-    kafkaConfiguration.setTopics(Map.of("testTopic", topic("test-topic", 3, false)));
-
-    runStep(spyStep, mock(UpgradeContext.class), DataHubUpgradeState.SUCCEEDED);
+    runWithTopic(mockAdminClient, topic("test-topic", 3, false), DataHubUpgradeState.SUCCEEDED);
 
     // Verify that createTopics was NOT called since create flag is false
     verify(mockAdminClient, times(0)).createTopics(any());
@@ -291,22 +271,14 @@ public class CreateKafkaTopicsStepTest {
 
   @Test
   public void testTopicCreationWithConfigProperties() throws Exception {
-    AdminClient mockAdminClient = mock(AdminClient.class);
-
-    // Mock existing topics (empty set)
-    stubExistingTopics(mockAdminClient);
+    AdminClient mockAdminClient = adminClientWithTopics();
 
     // Mock topic creation result
     stubCreateTopicsSucceeds(mockAdminClient);
 
-    CreateKafkaTopicsStep spyStep = stepUsing(mockAdminClient);
-
-    // Set up topics configuration with config properties
     TopicsConfiguration.TopicConfiguration topicConfig = topic("test-topic", 3, true);
     topicConfig.setConfigProperties(Map.of("retention.ms", "86400000", "cleanup.policy", "delete"));
-    kafkaConfiguration.setTopics(Map.of("testTopic", topicConfig));
-
-    runStep(spyStep, mock(UpgradeContext.class), DataHubUpgradeState.SUCCEEDED);
+    runWithTopic(mockAdminClient, topicConfig, DataHubUpgradeState.SUCCEEDED);
 
     // Verify that createTopics was called
     verify(mockAdminClient, times(1)).createTopics(any());
@@ -314,21 +286,13 @@ public class CreateKafkaTopicsStepTest {
 
   @Test
   public void testTopicCreationFailure() throws Exception {
-    AdminClient mockAdminClient = mock(AdminClient.class);
-
-    // Mock existing topics (empty set)
-    stubExistingTopics(mockAdminClient);
+    AdminClient mockAdminClient = adminClientWithTopics();
 
     // Mock topic creation to throw exception
     when(mockAdminClient.createTopics(any()))
         .thenThrow(new RuntimeException("Topic creation failed"));
 
-    CreateKafkaTopicsStep spyStep = stepUsing(mockAdminClient);
-
-    // Set up topics configuration
-    kafkaConfiguration.setTopics(Map.of("testTopic", topic("test-topic", 3, true)));
-
-    runStep(spyStep, mock(UpgradeContext.class), DataHubUpgradeState.FAILED);
+    runWithTopic(mockAdminClient, topic("test-topic", 3, true), DataHubUpgradeState.FAILED);
   }
 
   @Test
@@ -337,20 +301,12 @@ public class CreateKafkaTopicsStepTest {
     AdminClient mockAdminClient = mock(AdminClient.class);
     when(mockAdminClient.listTopics()).thenThrow(new RuntimeException("Failed to list topics"));
 
-    CreateKafkaTopicsStep spyStep = stepUsing(mockAdminClient);
-
-    // Set up topics configuration
-    kafkaConfiguration.setTopics(Map.of("testTopic", topic("test-topic", 3, true)));
-
-    runStep(spyStep, mock(UpgradeContext.class), DataHubUpgradeState.FAILED);
+    runWithTopic(mockAdminClient, topic("test-topic", 3, true), DataHubUpgradeState.FAILED);
   }
 
   @Test
   public void testFailWhenPartitionCountCheckFails() throws Exception {
-    AdminClient mockAdminClient = mock(AdminClient.class);
-
-    // Mock existing topics (topic already exists)
-    stubExistingTopics(mockAdminClient, "test-topic");
+    AdminClient mockAdminClient = adminClientWithTopics("test-topic");
 
     // Mock describeTopics to throw an exception
     KafkaFuture<Map<String, TopicDescription>> describeTopicsFuture = mock(KafkaFuture.class);
@@ -359,18 +315,10 @@ public class CreateKafkaTopicsStepTest {
     when(mockDescribeTopicsResult.allTopicNames()).thenReturn(describeTopicsFuture);
     when(mockAdminClient.describeTopics(anyList())).thenReturn(mockDescribeTopicsResult);
 
-    CreateKafkaTopicsStep spyStep = stepUsing(mockAdminClient);
-
-    // Set up topics configuration with test topics
-    kafkaConfiguration.setTopics(Map.of("testTopic", topic("test-topic", 5, true)));
-
     // Should fail when partition count check fails
-    runStep(spyStep, mock(UpgradeContext.class), DataHubUpgradeState.FAILED);
+    runWithTopic(mockAdminClient, topic("test-topic", 5, true), DataHubUpgradeState.FAILED);
 
-    // Verify that createTopics was NOT called
-    verify(mockAdminClient, times(0)).createTopics(any());
-    // Verify that createPartitions was NOT called
-    verify(mockAdminClient, times(0)).createPartitions(any());
+    verifyNoTopicsOrPartitionsCreated(mockAdminClient);
   }
 
   @Test
@@ -378,22 +326,11 @@ public class CreateKafkaTopicsStepTest {
     // Disable auto-increase partitions
     kafkaConfiguration.getSetup().setAutoIncreasePartitions(false);
 
-    AdminClient mockAdminClient = mock(AdminClient.class);
+    AdminClient mockAdminClient = adminClientWithTopics("test-topic");
 
-    // Mock existing topics (topic already exists)
-    stubExistingTopics(mockAdminClient, "test-topic");
+    runWithTopic(mockAdminClient, topic("test-topic", 5, true), DataHubUpgradeState.SUCCEEDED);
 
-    CreateKafkaTopicsStep spyStep = stepUsing(mockAdminClient);
-
-    // Set up topics configuration with test topics (5 partitions desired, but topic has 3)
-    kafkaConfiguration.setTopics(Map.of("testTopic", topic("test-topic", 5, true)));
-
-    runStep(spyStep, mock(UpgradeContext.class), DataHubUpgradeState.SUCCEEDED);
-
-    // Verify that createTopics was NOT called since topic already exists
-    verify(mockAdminClient, times(0)).createTopics(any());
-    // Verify that createPartitions was NOT called since auto-increase is disabled
-    verify(mockAdminClient, times(0)).createPartitions(any());
+    verifyNoTopicsOrPartitionsCreated(mockAdminClient);
     // Verify that describeTopics was NOT called since auto-increase is disabled
     verify(mockAdminClient, times(0)).describeTopics(anyList());
   }
@@ -418,23 +355,14 @@ public class CreateKafkaTopicsStepTest {
   public void testReconcileExistingTopicConfigsWhenEnabled() throws Exception {
     kafkaConfiguration.getSetup().setReconcileExistingTopicConfigs(true);
 
-    AdminClient mockAdminClient = mock(AdminClient.class);
-
-    stubExistingTopics(mockAdminClient, "DataHubUpgradeHistory_v1");
-
-    // Describe returns matching partition count so partition reconciliation is a no-op
-    stubPartitionCount(mockAdminClient, "DataHubUpgradeHistory_v1", 1);
+    AdminClient mockAdminClient = adminClientWithUpgradeHistoryTopic();
 
     // describeConfigs returns no current retention.ms so the diff sees an "added" entry
     stubBrokerConfigs(mockAdminClient, new HashMap<>());
 
     stubAlterConfigsSucceeds(mockAdminClient);
 
-    CreateKafkaTopicsStep spyStep = stepUsing(mockAdminClient);
-
-    configureUpgradeHistoryTopic();
-
-    runStep(spyStep, mock(UpgradeContext.class), DataHubUpgradeState.SUCCEEDED);
+    runWithUpgradeHistoryTopic(mockAdminClient);
     verify(mockAdminClient, times(0)).createTopics(any());
     verify(mockAdminClient, times(0)).createPartitions(any());
     verify(mockAdminClient, times(1)).describeConfigs(any(Collection.class));
@@ -447,22 +375,14 @@ public class CreateKafkaTopicsStepTest {
     // "~ key: old -> new" diff branch and the totalChanged accumulator.
     kafkaConfiguration.getSetup().setReconcileExistingTopicConfigs(true);
 
-    AdminClient mockAdminClient = mock(AdminClient.class);
-
-    stubExistingTopics(mockAdminClient, "DataHubUpgradeHistory_v1");
-
-    stubPartitionCount(mockAdminClient, "DataHubUpgradeHistory_v1", 1);
+    AdminClient mockAdminClient = adminClientWithUpgradeHistoryTopic();
 
     // Broker holds retention.ms=604800000 but yaml declares -1
     stubBrokerConfigs(mockAdminClient, brokerRetention("604800000"));
 
     stubAlterConfigsSucceeds(mockAdminClient);
 
-    CreateKafkaTopicsStep spyStep = stepUsing(mockAdminClient);
-
-    configureUpgradeHistoryTopic();
-
-    runStep(spyStep, mock(UpgradeContext.class), DataHubUpgradeState.SUCCEEDED);
+    runWithUpgradeHistoryTopic(mockAdminClient);
     verify(mockAdminClient, times(1)).describeConfigs(any(Collection.class));
     verify(mockAdminClient, times(1)).incrementalAlterConfigs(any(Map.class));
   }
@@ -473,20 +393,12 @@ public class CreateKafkaTopicsStepTest {
     // but incrementalAlterConfigs must NOT be invoked.
     kafkaConfiguration.getSetup().setReconcileExistingTopicConfigs(true);
 
-    AdminClient mockAdminClient = mock(AdminClient.class);
-
-    stubExistingTopics(mockAdminClient, "DataHubUpgradeHistory_v1");
-
-    stubPartitionCount(mockAdminClient, "DataHubUpgradeHistory_v1", 1);
+    AdminClient mockAdminClient = adminClientWithUpgradeHistoryTopic();
 
     // Broker already has retention.ms=-1 so the diff is empty
     stubBrokerConfigs(mockAdminClient, brokerRetention("-1"));
 
-    CreateKafkaTopicsStep spyStep = stepUsing(mockAdminClient);
-
-    configureUpgradeHistoryTopic();
-
-    runStep(spyStep, mock(UpgradeContext.class), DataHubUpgradeState.SUCCEEDED);
+    runWithUpgradeHistoryTopic(mockAdminClient);
     verify(mockAdminClient, times(1)).describeConfigs(any(Collection.class));
     verify(mockAdminClient, times(0)).incrementalAlterConfigs(any(Map.class));
   }
@@ -495,17 +407,9 @@ public class CreateKafkaTopicsStepTest {
   public void testNoReconcileWhenFlagDisabled() throws Exception {
     // Flag defaults to false; existing topic with declared configProperties
     // must NOT trigger incrementalAlterConfigs.
-    AdminClient mockAdminClient = mock(AdminClient.class);
+    AdminClient mockAdminClient = adminClientWithUpgradeHistoryTopic();
 
-    stubExistingTopics(mockAdminClient, "DataHubUpgradeHistory_v1");
-
-    stubPartitionCount(mockAdminClient, "DataHubUpgradeHistory_v1", 1);
-
-    CreateKafkaTopicsStep spyStep = stepUsing(mockAdminClient);
-
-    configureUpgradeHistoryTopic();
-
-    runStep(spyStep, mock(UpgradeContext.class), DataHubUpgradeState.SUCCEEDED);
+    runWithUpgradeHistoryTopic(mockAdminClient);
     verify(mockAdminClient, times(0)).incrementalAlterConfigs(any(Map.class));
   }
 }

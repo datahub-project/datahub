@@ -54,10 +54,7 @@ public class SqlSetupEbeanFactoryTest {
 
     String originalUrl = "jdbc:mysql://localhost:3306/datahub";
     try (var mockedStatic = mockStatic(DatabaseFactory.class)) {
-      assertCreatesServer(mockedStatic, originalUrl);
-
-      // Verify that the original URL was kept
-      verify(mockDataSourceConfig).url(originalUrl);
+      assertCreatesServerWithSameUrl(mockedStatic, originalUrl);
     }
   }
 
@@ -65,10 +62,7 @@ public class SqlSetupEbeanFactoryTest {
   public void testCreateServerWithPostgres() {
     String originalUrl = "jdbc:postgresql://localhost:5432/datahub";
     try (var mockedStatic = mockStatic(DatabaseFactory.class)) {
-      assertCreatesServer(mockedStatic, originalUrl);
-
-      // Verify that the original URL was kept for PostgreSQL
-      verify(mockDataSourceConfig).url(originalUrl);
+      assertCreatesServerWithSameUrl(mockedStatic, originalUrl);
     }
   }
 
@@ -127,10 +121,7 @@ public class SqlSetupEbeanFactoryTest {
 
     String originalUrl = "jdbc:mysql://localhost:3306/datahub";
     try (var mockedStatic = mockStatic(DatabaseFactory.class)) {
-      assertCreatesServer(mockedStatic, originalUrl);
-
-      // Verify that the original URL was kept
-      verify(mockDataSourceConfig).url(originalUrl);
+      assertCreatesServerWithSameUrl(mockedStatic, originalUrl);
     }
   }
 
@@ -138,10 +129,7 @@ public class SqlSetupEbeanFactoryTest {
   public void testCreateServerWithPostgresAlwaysKeepsOriginalUrl() {
     String originalUrl = "jdbc:postgresql://localhost:5432/datahub";
     try (var mockedStatic = mockStatic(DatabaseFactory.class)) {
-      assertCreatesServer(mockedStatic, originalUrl);
-
-      // Verify that the original URL was kept for PostgreSQL
-      verify(mockDataSourceConfig).url(originalUrl);
+      assertCreatesServerWithSameUrl(mockedStatic, originalUrl);
     }
   }
 
@@ -188,6 +176,12 @@ public class SqlSetupEbeanFactoryTest {
 
     assertNotNull(result);
     assertEquals(result, mockDatabase);
+  }
+
+  private void assertCreatesServerWithSameUrl(
+      MockedStatic<DatabaseFactory> databaseFactory, String url) {
+    assertCreatesServer(databaseFactory, url);
+    verify(mockDataSourceConfig).url(url);
   }
 
   private void assertConnectionFailureReported(

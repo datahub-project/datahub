@@ -1,5 +1,6 @@
 package com.linkedin.datahub.upgrade.loadindices;
 
+import static com.linkedin.datahub.upgrade.UpgradeStepAssertions.runStep;
 import static org.mockito.Mockito.*;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
@@ -56,6 +57,7 @@ import java.util.stream.Collectors;
 import java.util.stream.Stream;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.mockito.verification.VerificationMode;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -429,8 +431,6 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testExecutableSuccess() throws IOException {
-    var executable = loadIndicesStep.executable();
-    assertNotNull(executable);
     stubParsedArgs("0", "nonexistent");
 
     // Mock successful index manager operations
@@ -438,16 +438,10 @@ public class LoadIndicesStepTest {
     when(mockIndexManager.isSettingsOptimized()).thenReturn(true);
     doNothing().when(mockIndexManager).restoreFromConfiguration(any(OperationContext.class));
 
-    // Execute the step
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.stepId(), "LoadIndicesStep");
-    assertTrue(result.result() == DataHubUpgradeState.SUCCEEDED);
+    runStep(loadIndicesStep, mockUpgradeContext, "LoadIndicesStep", DataHubUpgradeState.SUCCEEDED);
 
     // Verify index manager was called
-    verify(mockIndexManager, times(1)).optimizeForBulkOperations(any(OperationContext.class));
-    verify(mockIndexManager, times(1)).restoreFromConfiguration(any(OperationContext.class));
+    verifyOptimizedAndRestored();
   }
 
   @Test
@@ -485,20 +479,12 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testExecutableWithIndexManagerDisableFailure() throws IOException {
-    var executable = loadIndicesStep.executable();
-    assertNotNull(executable);
-
     // Mock index manager disable failure
     doThrow(new IOException("Failed to optimize settings"))
         .when(mockIndexManager)
         .optimizeForBulkOperations(any(OperationContext.class));
 
-    // Execute the step
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.stepId(), "LoadIndicesStep");
-    assertTrue(result.result() == DataHubUpgradeState.FAILED);
+    runStep(loadIndicesStep, mockUpgradeContext, "LoadIndicesStep", DataHubUpgradeState.FAILED);
 
     // Verify index manager was called
     verify(mockIndexManager, times(1)).optimizeForBulkOperations(any(OperationContext.class));
@@ -507,8 +493,6 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testExecutableWithIndexManagerRestoreFailure() throws IOException {
-    var executable = loadIndicesStep.executable();
-    assertNotNull(executable);
     stubParsedArgs("0", "nonexistent");
 
     // Mock successful optimization but failed restore
@@ -518,18 +502,12 @@ public class LoadIndicesStepTest {
         .when(mockIndexManager)
         .restoreFromConfiguration(any(OperationContext.class));
 
-    // Execute the step
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.stepId(), "LoadIndicesStep");
     // The step should still succeed even if restore fails, as it logs the error but doesn't fail
     // the step
-    assertTrue(result.result() == DataHubUpgradeState.SUCCEEDED);
+    runStep(loadIndicesStep, mockUpgradeContext, "LoadIndicesStep", DataHubUpgradeState.SUCCEEDED);
 
     // Verify index manager was called
-    verify(mockIndexManager, times(1)).optimizeForBulkOperations(any(OperationContext.class));
-    verify(mockIndexManager, times(1)).restoreFromConfiguration(any(OperationContext.class));
+    verifyOptimizedAndRestored();
   }
 
   @Test
@@ -1236,16 +1214,7 @@ public class LoadIndicesStepTest {
   public void testProcessAllDataDirectlyWithFinalFlushFailure() throws Exception {
     // Mock successful batch processing but fail on final flush
     doNothing().when(mockUpdateIndicesService).handleChangeEvents(any(), any());
-    doThrow(new RuntimeException("Flush failed")).when(mockUpdateIndicesService).flushAndWait();
-
-    LoadIndicesArgs args = loadArgs(100, 10, "container");
-
-    try {
-      load(args);
-      fail("Expected final flush failure");
-    } catch (RuntimeException expected) {
-    }
-    verify(mockUpdateIndicesService, times(2)).flushAndWait();
+    assertFlushFailurePropagates(times(2));
   }
 
   @Test
@@ -1425,21 +1394,7 @@ public class LoadIndicesStepTest {
       insertContainerRow("urn:li:dataset:(urn:li:dataPlatform:hdfs,TestDataset" + i + ",PROD)");
     }
 
-    // Track progress messages
-    List<String> progressMessages = new ArrayList<>();
-
-    // Call the method
-    Object result = load(args, collectInto(progressMessages));
-
-    assertNotNull(result);
-    verify(mockUpdateIndicesService, atLeastOnce()).flushAndWait();
-
-    // Verify that progress messages were generated
-    assertTrue(progressMessages.size() > 0);
-
-    // Check that we have "Last URN processed" messages
-    boolean hasLastUrnMessage = progressMessages.stream().anyMatch(msg -> msg.contains("Last URN"));
-    assertTrue(hasLastUrnMessage, "Should have 'Last URN' messages");
+    assertReportsProgress(args, "Last URN");
   }
 
   @Test
@@ -1456,37 +1411,13 @@ public class LoadIndicesStepTest {
           "urn:li:dataset:(urn:li:dataPlatform:hdfs,LargeDataset" + i + ",PROD)", "container");
     }
 
-    // Track progress messages
-    List<String> progressMessages = new ArrayList<>();
-
-    // Call the method
-    Object result = load(args, collectInto(progressMessages));
-
-    assertNotNull(result);
-    verify(mockUpdateIndicesService, atLeastOnce()).flushAndWait();
-
-    // Verify that progress messages were generated
-    assertTrue(progressMessages.size() > 0);
-
-    // Check for ETA-related messages (though they may not appear due to test data size)
-    boolean hasProgressMessage =
-        progressMessages.stream().anyMatch(msg -> msg.contains("aspects/sec"));
-    assertTrue(hasProgressMessage, "Should have throughput messages");
+    assertReportsProgress(args, "aspects/sec");
   }
 
   @Test
   public void testProcessAllDataDirectlyWithFlushFailure() throws Exception {
     doNothing().when(mockUpdateIndicesService).handleChangeEvents(any(), any());
-    doThrow(new RuntimeException("Flush failed")).when(mockUpdateIndicesService).flushAndWait();
-
-    LoadIndicesArgs args = loadArgs(100, 10, "container");
-
-    try {
-      load(args);
-      fail("Expected flush failure");
-    } catch (RuntimeException expected) {
-    }
-    verify(mockUpdateIndicesService, atLeastOnce()).flushAndWait();
+    assertFlushFailurePropagates(atLeastOnce());
   }
 
   @Test
@@ -1583,5 +1514,36 @@ public class LoadIndicesStepTest {
     for (MetadataChangeLog event : written) {
       assertFalse(event.getHeaders().containsKey(BackfillHeaders.TARGET_INDEX_HEADER_NAME));
     }
+  }
+
+  private void verifyOptimizedAndRestored() throws IOException {
+    verify(mockIndexManager, times(1)).optimizeForBulkOperations(any(OperationContext.class));
+    verify(mockIndexManager, times(1)).restoreFromConfiguration(any(OperationContext.class));
+  }
+
+  private void assertFlushFailurePropagates(VerificationMode expectedFlushes) throws Exception {
+    doThrow(new RuntimeException("Flush failed")).when(mockUpdateIndicesService).flushAndWait();
+
+    LoadIndicesArgs args = loadArgs(100, 10, "container");
+
+    try {
+      load(args);
+      fail("Expected flush failure");
+    } catch (RuntimeException expected) {
+    }
+    verify(mockUpdateIndicesService, expectedFlushes).flushAndWait();
+  }
+
+  private void assertReportsProgress(LoadIndicesArgs args, String expectedText) throws Exception {
+    List<String> progressMessages = new ArrayList<>();
+
+    Object result = load(args, collectInto(progressMessages));
+
+    assertNotNull(result);
+    verify(mockUpdateIndicesService, atLeastOnce()).flushAndWait();
+    assertTrue(progressMessages.size() > 0);
+    assertTrue(
+        progressMessages.stream().anyMatch(msg -> msg.contains(expectedText)),
+        "Should report '" + expectedText + "'");
   }
 }

@@ -186,54 +186,30 @@ public class CreateCdcUserStepTest {
 
   @Test
   public void testGetCreateCdcUserSqlPostgres() throws Exception {
-    SqlSetupArgs postgresArgs =
-        postgresArgs()
-            .cdcEnabled(true)
-            .cdcUser("postgres_cdc")
-            .cdcPassword("postgres_cdc_pass")
-            .build();
-    CreateCdcUserStep postgresStep = new CreateCdcUserStep(mockDatabase, postgresArgs);
-
     // This test is now covered by DatabaseOperationsTest
     // Testing the step execution instead
-    runStep(postgresStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
+    assertCdcStepSucceeds(postgresArgs(), "postgres_cdc", "postgres_cdc_pass");
   }
 
   @Test
   public void testGetCreateCdcUserSqlMysql() throws Exception {
-    SqlSetupArgs mysqlArgs =
-        mysqlArgs().cdcEnabled(true).cdcUser("mysql_cdc").cdcPassword("mysql_cdc_pass").build();
-    CreateCdcUserStep mysqlStep = new CreateCdcUserStep(mockDatabase, mysqlArgs);
-
     // This test is now covered by DatabaseOperationsTest
     // Testing the step execution instead
-    runStep(mysqlStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
+    assertCdcStepSucceeds(mysqlArgs(), "mysql_cdc", "mysql_cdc_pass");
   }
 
   @Test
   public void testGetGrantCdcPrivilegesSqlPostgres() throws Exception {
-    SqlSetupArgs postgresArgs =
-        postgresArgs()
-            .cdcEnabled(true)
-            .cdcUser("postgres_cdc")
-            .cdcPassword("postgres_cdc_pass")
-            .build();
-    CreateCdcUserStep postgresStep = new CreateCdcUserStep(mockDatabase, postgresArgs);
-
     // This test is now covered by DatabaseOperationsTest
     // Testing the step execution instead
-    runStep(postgresStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
+    assertCdcStepSucceeds(postgresArgs(), "postgres_cdc", "postgres_cdc_pass");
   }
 
   @Test
   public void testGetGrantCdcPrivilegesSqlMysql() throws Exception {
-    SqlSetupArgs mysqlArgs =
-        mysqlArgs().cdcEnabled(true).cdcUser("mysql_cdc").cdcPassword("mysql_cdc_pass").build();
-    CreateCdcUserStep mysqlStep = new CreateCdcUserStep(mockDatabase, mysqlArgs);
-
     // This test is now covered by DatabaseOperationsTest
     // Testing the step execution instead
-    runStep(mysqlStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
+    assertCdcStepSucceeds(mysqlArgs(), "mysql_cdc", "mysql_cdc_pass");
   }
 
   @Test
@@ -329,5 +305,12 @@ public class CreateCdcUserStepTest {
     verify(mockDatabase).dataSource();
     verify(mockConnection, times(expectedStatements)).prepareStatement(anyString());
     verify(mockPreparedStatement, times(expectedStatements)).executeUpdate();
+  }
+
+  private void assertCdcStepSucceeds(
+      SqlSetupArgsFixture.SqlSetupArgsBuilder args, String cdcUser, String cdcPassword) {
+    SqlSetupArgs cdcArgs = args.cdcEnabled(true).cdcUser(cdcUser).cdcPassword(cdcPassword).build();
+    CreateCdcUserStep step = new CreateCdcUserStep(mockDatabase, cdcArgs);
+    runStep(step, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
   }
 }

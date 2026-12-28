@@ -94,14 +94,7 @@ public class CreateUsersStepTest {
 
   @Test
   public void testExecutableWithIamAuth() throws SQLException {
-    CreateUsersStep step =
-        new CreateUsersStep(
-            mockDatabase,
-            mysqlArgs()
-                .createUser(true)
-                .iamAuthEnabled(true)
-                .createUserUsername("testuser")
-                .build());
+    CreateUsersStep step = iamUserStep(mysqlArgs(), "testuser");
     runStep(step, mockUpgradeContext, "CreateUsersStep", DataHubUpgradeState.SUCCEEDED);
 
     verify(mockUpgradeReport).addLine("Creating database users...");
@@ -111,14 +104,7 @@ public class CreateUsersStepTest {
 
   @Test
   public void testExecutableWithPostgresTraditional() throws SQLException {
-    CreateUsersStep step =
-        new CreateUsersStep(
-            mockDatabase,
-            postgresArgs()
-                .createUser(true)
-                .createUserUsername("testuser")
-                .createUserPassword("testpass")
-                .build());
+    CreateUsersStep step = passwordUserStep(postgresArgs(), "testuser", "testpass");
     runStep(step, mockUpgradeContext, "CreateUsersStep", DataHubUpgradeState.SUCCEEDED);
 
     verify(mockUpgradeReport).addLine("Creating database users...");
@@ -129,14 +115,7 @@ public class CreateUsersStepTest {
 
   @Test
   public void testExecutableWithPostgresIam() throws SQLException {
-    CreateUsersStep step =
-        new CreateUsersStep(
-            mockDatabase,
-            postgresArgs()
-                .createUser(true)
-                .iamAuthEnabled(true)
-                .createUserUsername("testuser")
-                .build());
+    CreateUsersStep step = iamUserStep(postgresArgs(), "testuser");
     runStep(step, mockUpgradeContext, "CreateUsersStep", DataHubUpgradeState.SUCCEEDED);
 
     verify(mockUpgradeReport).addLine("Creating database users...");
@@ -211,14 +190,7 @@ public class CreateUsersStepTest {
 
   @Test
   public void testGetCreateIamUserSqlPostgres() throws Exception {
-    CreateUsersStep step =
-        new CreateUsersStep(
-            mockDatabase,
-            postgresArgs()
-                .createUser(true)
-                .iamAuthEnabled(true)
-                .createUserUsername("testuser")
-                .build());
+    CreateUsersStep step = iamUserStep(postgresArgs(), "testuser");
     runStep(step, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
     verify(mockConnection).prepareStatement(contains("GRANT rds_iam TO \"testuser\""));
     verify(mockConnection, never()).prepareStatement("FLUSH PRIVILEGES");
@@ -226,28 +198,14 @@ public class CreateUsersStepTest {
 
   @Test
   public void testGetCreateIamUserSqlMysql() throws Exception {
-    CreateUsersStep step =
-        new CreateUsersStep(
-            mockDatabase,
-            mysqlArgs()
-                .createUser(true)
-                .iamAuthEnabled(true)
-                .createUserUsername("testuser")
-                .build());
+    CreateUsersStep step = iamUserStep(mysqlArgs(), "testuser");
     runStep(step, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
     verify(mockConnection).prepareStatement(contains("IDENTIFIED WITH AWSAuthenticationPlugin"));
   }
 
   @Test
   public void testGetCreateTraditionalUserSqlPostgres() throws Exception {
-    CreateUsersStep step =
-        new CreateUsersStep(
-            mockDatabase,
-            postgresArgs()
-                .createUser(true)
-                .createUserUsername("testuser")
-                .createUserPassword("testpass")
-                .build());
+    CreateUsersStep step = passwordUserStep(postgresArgs(), "testuser", "testpass");
     runStep(step, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
     verify(mockConnection).prepareStatement(contains("WITH PASSWORD 'testpass'"));
     verify(mockConnection, never()).prepareStatement("FLUSH PRIVILEGES");
@@ -263,14 +221,7 @@ public class CreateUsersStepTest {
 
   @Test
   public void testGetGrantPrivilegesSqlPostgres() throws Exception {
-    CreateUsersStep step =
-        new CreateUsersStep(
-            mockDatabase,
-            postgresArgs()
-                .createUser(true)
-                .createUserUsername("testuser")
-                .createUserPassword("testpass")
-                .build());
+    CreateUsersStep step = passwordUserStep(postgresArgs(), "testuser", "testpass");
     runStep(step, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
     verify(mockConnection)
         .prepareStatement(contains("GRANT ALL PRIVILEGES ON DATABASE \"testdb\" TO \"testuser\""));
@@ -365,5 +316,19 @@ public class CreateUsersStepTest {
     } catch (Exception e) {
       assertTrue(e instanceof SQLException);
     }
+  }
+
+  private CreateUsersStep iamUserStep(
+      SqlSetupArgsFixture.SqlSetupArgsBuilder args, String username) {
+    return new CreateUsersStep(
+        mockDatabase,
+        args.createUser(true).iamAuthEnabled(true).createUserUsername(username).build());
+  }
+
+  private CreateUsersStep passwordUserStep(
+      SqlSetupArgsFixture.SqlSetupArgsBuilder args, String username, String password) {
+    return new CreateUsersStep(
+        mockDatabase,
+        args.createUser(true).createUserUsername(username).createUserPassword(password).build());
   }
 }

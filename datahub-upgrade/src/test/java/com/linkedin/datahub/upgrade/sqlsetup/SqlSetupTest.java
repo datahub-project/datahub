@@ -73,15 +73,21 @@ public class SqlSetupTest {
     assertTrue(sqlSetup.cleanupSteps().isEmpty());
   }
 
+  private void assertBuildsSteps(SqlSetupArgs setupArgs, Class<?>... expectedSteps) {
+    sqlSetup = new SqlSetup(mockDatabase, setupArgs);
+
+    List<UpgradeStep> steps = sqlSetup.steps();
+    assertEquals(steps.size(), expectedSteps.length);
+    for (int i = 0; i < expectedSteps.length; i++) {
+      assertTrue(expectedSteps[i].isInstance(steps.get(i)), "step " + i);
+    }
+  }
+
   @Test
   public void testBuildStepsWithCreateTablesOnly() {
     SqlSetupArgs setupArgs = mysqlArgs().databaseName("datahub").build();
 
-    sqlSetup = new SqlSetup(mockDatabase, setupArgs);
-
-    List<UpgradeStep> steps = sqlSetup.steps();
-    assertEquals(steps.size(), 1);
-    assertTrue(steps.get(0) instanceof CreateTablesStep);
+    assertBuildsSteps(setupArgs, CreateTablesStep.class);
   }
 
   @Test
@@ -94,24 +100,14 @@ public class SqlSetupTest {
             .databaseName("datahub")
             .build();
 
-    sqlSetup = new SqlSetup(mockDatabase, setupArgs);
-
-    List<UpgradeStep> steps = sqlSetup.steps();
-    assertEquals(steps.size(), 2);
-    assertTrue(steps.get(0) instanceof CreateTablesStep);
-    assertTrue(steps.get(1) instanceof CreateUsersStep);
+    assertBuildsSteps(setupArgs, CreateTablesStep.class, CreateUsersStep.class);
   }
 
   @Test
   public void testBuildStepsWithCreateTablesAndCdc() {
     SqlSetupArgs setupArgs = mysqlArgs().cdcEnabled(true).databaseName("datahub").build();
 
-    sqlSetup = new SqlSetup(mockDatabase, setupArgs);
-
-    List<UpgradeStep> steps = sqlSetup.steps();
-    assertEquals(steps.size(), 2);
-    assertTrue(steps.get(0) instanceof CreateTablesStep);
-    assertTrue(steps.get(1) instanceof CreateCdcUserStep);
+    assertBuildsSteps(setupArgs, CreateTablesStep.class, CreateCdcUserStep.class);
   }
 
   @Test
@@ -125,13 +121,8 @@ public class SqlSetupTest {
             .databaseName("datahub")
             .build();
 
-    sqlSetup = new SqlSetup(mockDatabase, setupArgs);
-
-    List<UpgradeStep> steps = sqlSetup.steps();
-    assertEquals(steps.size(), 3);
-    assertTrue(steps.get(0) instanceof CreateTablesStep);
-    assertTrue(steps.get(1) instanceof CreateUsersStep);
-    assertTrue(steps.get(2) instanceof CreateCdcUserStep);
+    assertBuildsSteps(
+        setupArgs, CreateTablesStep.class, CreateUsersStep.class, CreateCdcUserStep.class);
   }
 
   @Test

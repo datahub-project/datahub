@@ -1,5 +1,6 @@
 package com.linkedin.datahub.upgrade.system.elasticsearch.steps;
 
+import static com.linkedin.datahub.upgrade.UpgradeStepAssertions.runStep;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -84,6 +85,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
@@ -150,17 +152,7 @@ public class IncrementalReindexCatchUpStepTest {
     when(entityService.ingestProposal(any(), any(), any(), anyBoolean()))
         .thenReturn(mock(IngestResult.class));
 
-    step =
-        new IncrementalReindexCatchUpStep(
-            opContext,
-            entityService,
-            aspectDao,
-            List.of(indexedService),
-            Set::of,
-            UPGRADE_VERSION,
-            new BuildIndicesConfiguration(),
-            updateIndicesService,
-            allEnabledConfig());
+    step = catchUpStep(new BuildIndicesConfiguration(), allEnabledConfig());
   }
 
   @Test
@@ -170,48 +162,31 @@ public class IncrementalReindexCatchUpStepTest {
 
   @Test
   public void testSucceedsWhenNoPhase1State() {
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
   }
 
   @Test
   public void testCatchesUpSettingsOnlyIndices() {
     // Even settings-only reindexes (requiresDataBackfill=false) need catch-up for the T0 gap
-    Map<String, String> phase1State = datasetCatchUpWindow(false, 2000L);
-
-    setupPhase1Result(phase1State);
+    setupPhase1Result(datasetCatchUpWindow(false, 2000L));
 
     mockEmptyAspectStream();
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
 
     // Should still stream aspects for the T0 gap window
     RestoreIndicesArgs capturedArgs = capturedStreamArgs(1).get(0);
-    assertEquals(capturedArgs.urnLike, "urn:li:dataset:%");
-    assertEquals(capturedArgs.gePitEpochMs, 1000L);
-    assertEquals(capturedArgs.lePitEpochMs, 2000L);
+    assertDatasetWindow(capturedArgs, 1000L, 2000L);
     assertEquals(capturedArgs.batchSize, 50);
   }
 
   @Test
   public void testCatchUpUsesConfiguredSqlPageSize() {
-    Map<String, String> phase1State = datasetCatchUpWindow(false, 2000L);
-    setupPhase1Result(phase1State);
+    setupPhase1Result(datasetCatchUpWindow(false, 2000L));
 
     BuildIndicesConfiguration config = new BuildIndicesConfiguration();
     config.setCatchUpSqlPageSize(25);
-    IncrementalReindexCatchUpStep configuredStep =
-        new IncrementalReindexCatchUpStep(
-            opContext,
-            entityService,
-            aspectDao,
-            List.of(indexedService),
-            Set::of,
-            UPGRADE_VERSION,
-            config,
-            updateIndicesService,
-            allEnabledConfig());
+    IncrementalReindexCatchUpStep configuredStep = catchUpStep(config, allEnabledConfig());
 
     mockEmptyAspectStream();
 
@@ -239,34 +214,18 @@ public class IncrementalReindexCatchUpStepTest {
 
   @Test
   public void testFlushEventProducerOnRowInterval() throws Exception {
-    Map<String, String> phase1State = datasetCatchUpWindow(true, 2000L);
-    setupPhase1Result(phase1State);
+    setupPhase1Result(datasetCatchUpWindow(true, 2000L));
 
-    BuildIndicesConfiguration config = new BuildIndicesConfiguration();
-    config.setCatchUpSqlPageSize(50);
-    config.setCatchUpFlushInterval(500);
-    config.setCatchUpFlushBytesThreshold(0);
-    IncrementalReindexCatchUpStep flushStep =
-        new IncrementalReindexCatchUpStep(
-            opContext,
-            entityService,
-            aspectDao,
-            List.of(indexedService),
-            Set::of,
-            UPGRADE_VERSION,
-            config,
-            updateIndicesService,
-            allEnabledConfig());
+    IncrementalReindexCatchUpStep flushStep = stepFlushingAt(50, 500, 0);
 
     SystemAspect mockAspect = createMockSystemAspect("urn:li:dataset:ds1");
 
     mockAspectStream(() -> streamWithPagedAspects(600, 50));
 
-    when(entityService.alwaysProduceMCLAsync(any(), any(), any(), any(MetadataChangeLog.class)))
-        .thenReturn(Pair.of(CompletableFuture.completedFuture(null), true));
+    stubChangeLogsProduced();
 
     try (MockedStatic<EntityUtils> entityUtilsMock = mockStatic(EntityUtils.class)) {
-      mapEveryRowTo(entityUtilsMock, mockAspect);
+      mapEveryRow(entityUtilsMock, row -> mockAspect);
 
       flushStep.executable().apply(upgradeContext);
     }
@@ -279,15 +238,13 @@ public class IncrementalReindexCatchUpStepTest {
     // A replayed row can describe an entity that was hard-deleted and recreated after the row was
     // read; only the catch-up mark makes the V3 writer rebuild from primary storage instead of
     // overlaying the pre-delete value, so every replayed change log must carry it.
-    Map<String, String> phase1State = datasetCatchUpWindow(true, 2000L);
-    setupPhase1Result(phase1State);
+    setupPhase1Result(datasetCatchUpWindow(true, 2000L));
     SystemAspect mockAspect = createMockSystemAspect("urn:li:dataset:ds1");
     mockAspectStream(() -> streamWithPagedAspects(3, 50));
-    when(entityService.alwaysProduceMCLAsync(any(), any(), any(), any(MetadataChangeLog.class)))
-        .thenReturn(Pair.of(CompletableFuture.completedFuture(null), true));
+    stubChangeLogsProduced();
 
     try (MockedStatic<EntityUtils> entityUtilsMock = mockStatic(EntityUtils.class)) {
-      mapEveryRowTo(entityUtilsMock, mockAspect);
+      mapEveryRow(entityUtilsMock, row -> mockAspect);
       step.executable().apply(upgradeContext);
     }
 
@@ -306,24 +263,9 @@ public class IncrementalReindexCatchUpStepTest {
 
   @Test
   public void testDefersFutureGetWhileUnderFlushLimit() throws Exception {
-    Map<String, String> phase1State = datasetCatchUpWindow(true, 2000L);
-    setupPhase1Result(phase1State);
+    setupPhase1Result(datasetCatchUpWindow(true, 2000L));
 
-    BuildIndicesConfiguration config = new BuildIndicesConfiguration();
-    config.setCatchUpSqlPageSize(50);
-    config.setCatchUpFlushInterval(500);
-    config.setCatchUpFlushBytesThreshold(0);
-    IncrementalReindexCatchUpStep flushStep =
-        new IncrementalReindexCatchUpStep(
-            opContext,
-            entityService,
-            aspectDao,
-            List.of(indexedService),
-            Set::of,
-            UPGRADE_VERSION,
-            config,
-            updateIndicesService,
-            allEnabledConfig());
+    IncrementalReindexCatchUpStep flushStep = stepFlushingAt(50, 500, 0);
 
     SystemAspect mockAspect = createMockSystemAspect("urn:li:dataset:ds1");
     AtomicInteger pending = new AtomicInteger();
@@ -347,7 +289,7 @@ public class IncrementalReindexCatchUpStepTest {
             });
 
     try (MockedStatic<EntityUtils> entityUtilsMock = mockStatic(EntityUtils.class)) {
-      mapEveryRowTo(entityUtilsMock, mockAspect);
+      mapEveryRow(entityUtilsMock, row -> mockAspect);
 
       flushStep.executable().apply(upgradeContext);
     }
@@ -358,40 +300,16 @@ public class IncrementalReindexCatchUpStepTest {
 
   @Test
   public void testFlushEventProducerOnByteThresholdBeforeRowInterval() throws Exception {
-    Map<String, String> phase1State = datasetCatchUpWindow(true, 2000L);
-    setupPhase1Result(phase1State);
+    setupPhase1Result(datasetCatchUpWindow(true, 2000L));
 
-    BuildIndicesConfiguration config = new BuildIndicesConfiguration();
-    config.setCatchUpSqlPageSize(2);
-    config.setCatchUpFlushInterval(10_000);
-    config.setCatchUpFlushBytesThreshold(1000L);
-    IncrementalReindexCatchUpStep flushStep =
-        new IncrementalReindexCatchUpStep(
-            opContext,
-            entityService,
-            aspectDao,
-            List.of(indexedService),
-            Set::of,
-            UPGRADE_VERSION,
-            config,
-            updateIndicesService,
-            allEnabledConfig());
+    IncrementalReindexCatchUpStep flushStep = stepFlushingAt(2, 10_000, 1000L);
 
     mockAspectStream(() -> streamWithLargePagedAspects(4, 2, 600));
 
-    when(entityService.alwaysProduceMCLAsync(any(), any(), any(), any(MetadataChangeLog.class)))
-        .thenReturn(Pair.of(CompletableFuture.completedFuture(null), true));
+    stubChangeLogsProduced();
 
     try (MockedStatic<EntityUtils> entityUtilsMock = mockStatic(EntityUtils.class)) {
-      entityUtilsMock
-          .when(() -> EntityUtils.toSystemAspectFromEbeanAspects(any(), any(), any()))
-          .thenAnswer(
-              invocation -> {
-                List<EbeanAspectV2> aspects = invocation.getArgument(2);
-                return aspects.stream()
-                    .map(row -> createMockSystemAspect(row.getUrn(), row.getAspect()))
-                    .toList();
-              });
+      mapEveryRow(entityUtilsMock, row -> createMockSystemAspect(row.getUrn(), row.getAspect()));
 
       flushStep.executable().apply(upgradeContext);
     }
@@ -415,12 +333,7 @@ public class IncrementalReindexCatchUpStepTest {
     // Set dual write start time equal to reindex start time (empty window)
     phase1State = IncrementalReindexState.setDualWriteStartTime(phase1State, INDEX_NAME, 100L);
 
-    setupPhase1Result(phase1State);
-
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
-
-    verify(aspectDao, never()).streamAspectBatches(any(OperationContext.class), any(), any());
+    assertSucceedsWithoutReplay(phase1State);
   }
 
   @Test
@@ -438,22 +351,9 @@ public class IncrementalReindexCatchUpStepTest {
             IncrementalReindexState.Status.BACKFILL_PENDING);
     phase1State = IncrementalReindexState.setBackfillPending(phase1State, v3Index, v3Index, 1000L);
 
-    DataHubUpgradeResult phase1Result = mock(DataHubUpgradeResult.class);
-    when(phase1Result.getResult()).thenReturn(new StringMap(phase1State));
-    when(phase1Result.getState()).thenReturn(DataHubUpgradeState.IN_PROGRESS);
-    when(upgrade.getUpgradeResult(any(), any(), any()))
-        .thenAnswer(
-            invocation -> {
-              Object urnArg = invocation.getArgument(1);
-              if (urnArg.toString().contains("BuildIndicesIncremental")) {
-                return Optional.of(phase1Result);
-              }
-              return Optional.empty();
-            });
+    setupPhase1Result(phase1State, DataHubUpgradeState.IN_PROGRESS);
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
     verify(aspectDao, never()).streamAspectBatches(any(OperationContext.class), any(), any());
     ArgumentCaptor<MetadataChangeProposal> proposals =
         ArgumentCaptor.forClass(MetadataChangeProposal.class);
@@ -482,47 +382,19 @@ public class IncrementalReindexCatchUpStepTest {
 
   @Test
   public void testFailedFillDropsAStoredCatchUpStatusAndDoesNotReplay() {
-    Map<String, String> phase1State = failedFill(INDEX_NAME);
     Map<String, String> catchUpState =
         IncrementalReindexState.setCatchUpStatus(
             null, INDEX_NAME, IncrementalReindexState.CatchUpStatus.COMPLETED);
     // The cursor belongs to the failed attempt's window. Keeping it would resume the rebuilt
     // index's catch-up partway through. Another index's cursor is not this fill's.
-    catchUpState.put(INDEX_NAME + ".lastUrn", "urn:li:dataset:stale");
-    catchUpState.put(INDEX_NAME + ".dataset.lastUrn", "urn:li:dataset:stale-type");
-    catchUpState.put("chartindex_v2.lastUrn", "urn:li:chart:kept");
-    stubUpgradeResults(phase1State, catchUpState, DataHubUpgradeState.SUCCEEDED);
-
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.FAILED);
-    verify(aspectDao, never()).streamAspectBatches(any(OperationContext.class), any(), any());
-    Map<String, String> persisted = lastPersistedCatchUpResult();
-    assertEquals(IncrementalReindexState.getCatchUpStatus(persisted, INDEX_NAME), Optional.empty());
-    assertFalse(persisted.containsKey(INDEX_NAME + ".lastUrn"));
-    assertFalse(persisted.containsKey(INDEX_NAME + ".dataset.lastUrn"));
-    assertEquals(persisted.get("chartindex_v2.lastUrn"), "urn:li:chart:kept");
+    assertFailedFillDropsItsCursor(catchUpState, DataHubUpgradeState.SUCCEEDED);
   }
 
   @Test
   public void testFailedFillDropsAResumeCursorLeftWithoutAVerdict() {
-    Map<String, String> phase1State = failedFill(INDEX_NAME);
     Map<String, String> catchUpState = new HashMap<>();
     // A crashed replay checkpoints the cursor before it records a verdict.
-    catchUpState.put(INDEX_NAME + ".lastUrn", "urn:li:dataset:stale");
-    catchUpState.put(INDEX_NAME + ".dataset.lastUrn", "urn:li:dataset:stale-type");
-    catchUpState.put("chartindex_v2.lastUrn", "urn:li:chart:kept");
-    stubUpgradeResults(phase1State, catchUpState, DataHubUpgradeState.IN_PROGRESS);
-
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.FAILED);
-    verify(aspectDao, never()).streamAspectBatches(any(OperationContext.class), any(), any());
-    Map<String, String> persisted = lastPersistedCatchUpResult();
-    assertEquals(IncrementalReindexState.getCatchUpStatus(persisted, INDEX_NAME), Optional.empty());
-    assertFalse(persisted.containsKey(INDEX_NAME + ".lastUrn"));
-    assertFalse(persisted.containsKey(INDEX_NAME + ".dataset.lastUrn"));
-    assertEquals(persisted.get("chartindex_v2.lastUrn"), "urn:li:chart:kept");
+    assertFailedFillDropsItsCursor(catchUpState, DataHubUpgradeState.IN_PROGRESS);
   }
 
   @Test
@@ -547,9 +419,7 @@ public class IncrementalReindexCatchUpStepTest {
     stubUpgradeResults(phase1State, Map.of(), DataHubUpgradeState.IN_PROGRESS);
     mockEmptyAspectStream();
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    runStep(step, upgradeContext, DataHubUpgradeState.FAILED);
     ArgumentCaptor<RestoreIndicesArgs> args = ArgumentCaptor.forClass(RestoreIndicesArgs.class);
     verify(aspectDao).streamAspectBatches(any(OperationContext.class), args.capture(), any());
     assertEquals(args.getValue().urnLike, "urn:li:dataset:%");
@@ -581,9 +451,7 @@ public class IncrementalReindexCatchUpStepTest {
     stubUpgradeResults(completed, afterFailure, DataHubUpgradeState.IN_PROGRESS);
     mockEmptyAspectStream();
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
     RestoreIndicesArgs streamArgs = capturedStreamArgs(1).get(0);
     assertNull(streamArgs.lastUrn, "the dropped cursor is not resumed");
     assertEquals(streamArgs.gePitEpochMs, 1000L, "the window is replayed from its start");
@@ -678,32 +546,22 @@ public class IncrementalReindexCatchUpStepTest {
         "true");
     // No REINDEX_START_TIME set
 
-    setupPhase1Result(phase1State);
-
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
-
-    verify(aspectDao, never()).streamAspectBatches(any(OperationContext.class), any(), any());
+    assertSucceedsWithoutReplay(phase1State);
   }
 
   @Test
   public void testEntityScopingViaUrnLike() {
     // Set up Phase 1 state with a valid catch-up window
-    Map<String, String> phase1State = datasetCatchUpWindow(true, 2000L);
-
-    setupPhase1Result(phase1State);
+    setupPhase1Result(datasetCatchUpWindow(true, 2000L));
 
     // Mock empty stream so we don't need real aspects
     mockEmptyAspectStream();
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
 
     // Verify the stream query was scoped to the dataset entity type
     RestoreIndicesArgs capturedArgs = capturedStreamArgs(1).get(0);
-    assertEquals(capturedArgs.urnLike, "urn:li:dataset:%");
-    assertEquals(capturedArgs.gePitEpochMs, 1000L);
-    assertEquals(capturedArgs.lePitEpochMs, 2000L);
+    assertDatasetWindow(capturedArgs, 1000L, 2000L);
     assertTrue(capturedArgs.urnBasedPagination);
   }
 
@@ -727,8 +585,7 @@ public class IncrementalReindexCatchUpStepTest {
     // Return a fresh empty stream for each call (PartitionedStream is closed after use)
     mockEmptyAspectStream();
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
 
     // Verify two separate streams were opened, one per entity type
     List<RestoreIndicesArgs> allArgs = capturedStreamArgs(2);
@@ -747,9 +604,7 @@ public class IncrementalReindexCatchUpStepTest {
     stubIndexBuilderFor(alias);
     mockEmptyAspectStream();
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
     List<RestoreIndicesArgs> allArgs = capturedStreamArgs(entityNames.size());
     assertEquals(
         allArgs.stream().map(args -> args.urnLike).collect(Collectors.toList()),
@@ -769,9 +624,7 @@ public class IncrementalReindexCatchUpStepTest {
     setupPhase1Result(phase1State);
     mockEmptyAspectStream();
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
     List<RestoreIndicesArgs> streamArgs = capturedStreamArgs(v3EntityNames().size());
     for (RestoreIndicesArgs args : streamArgs) {
       assertEquals(args.gePitEpochMs, 1000L);
@@ -807,9 +660,7 @@ public class IncrementalReindexCatchUpStepTest {
                     : Optional.of(catchUpResult));
     mockEmptyAspectStream();
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
     List<RestoreIndicesArgs> streamArgs = capturedStreamArgs(entityNames.size());
     Map<String, String> lastUrnByType =
         streamArgs.stream()
@@ -843,8 +694,7 @@ public class IncrementalReindexCatchUpStepTest {
                 esGraphService(indexConvention),
                 esSystemMetadataService(indexConvention)));
 
-    UpgradeStepResult result = defaultStep.executable().apply(upgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(defaultStep, upgradeContext, DataHubUpgradeState.SUCCEEDED);
 
     List<RestoreIndicesArgs> streamArgs = capturedStreamArgs(2);
     assertTrue(streamArgs.stream().allMatch(args -> "%".equals(args.urnLike)));
@@ -874,8 +724,7 @@ public class IncrementalReindexCatchUpStepTest {
     IncrementalReindexCatchUpStep nonEsGraphStep =
         stepWithIndexedServices(List.of(indexedService, esSystemMetadataService(indexConvention)));
 
-    UpgradeStepResult result = nonEsGraphStep.executable().apply(upgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(nonEsGraphStep, upgradeContext, DataHubUpgradeState.SUCCEEDED);
 
     // Only the system metadata index is replayed (unscoped); the graph index resolves as nothing
     // and is skipped.
@@ -947,15 +796,12 @@ public class IncrementalReindexCatchUpStepTest {
   public void testMarksDualWriteDisabledWhenRollbackNotEnabled() {
     // When rollbackDualWriteEnabled=false, catch-up should mark completed indices as
     // DUAL_WRITE_DISABLED
-    Map<String, String> phase1State = datasetCatchUpWindow(true, 2000L);
-
-    setupPhase1Result(phase1State);
+    setupPhase1Result(datasetCatchUpWindow(true, 2000L));
 
     mockEmptyAspectStream();
 
     // rollbackDualWriteEnabled defaults to false in BuildIndicesConfiguration
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
 
     // Should have called ingestProposal to persist DUAL_WRITE_DISABLED on the Phase 1 URN
     verify(entityService, atLeastOnce()).ingestProposal(eq(opContext), any(), any(), eq(false));
@@ -963,14 +809,11 @@ public class IncrementalReindexCatchUpStepTest {
 
   @Test
   public void testSuccessPersistsCatchUpStateWithResultMap() {
-    Map<String, String> phase1State = datasetCatchUpWindow(true, 2000L);
-
-    setupPhase1Result(phase1State);
+    setupPhase1Result(datasetCatchUpWindow(true, 2000L));
 
     mockEmptyAspectStream();
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    UpgradeStepResult result = runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
 
     ArgumentCaptor<DataHubUpgradeState> stateCaptor =
         ArgumentCaptor.forClass(DataHubUpgradeState.class);
@@ -1004,8 +847,7 @@ public class IncrementalReindexCatchUpStepTest {
     stubUpgradeResults(
         phase1State, DataHubUpgradeState.SUCCEEDED, catchUpState, DataHubUpgradeState.SUCCEEDED);
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
     verify(aspectDao, never()).streamAspectBatches(any(OperationContext.class), any(), any());
   }
 
@@ -1034,8 +876,7 @@ public class IncrementalReindexCatchUpStepTest {
 
     setupPhase1Result(phase1State);
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
     verify(indexBuilder, never()).submitFilteredReindex(any(), any(), any(), any(), anyInt());
   }
 
@@ -1049,8 +890,7 @@ public class IncrementalReindexCatchUpStepTest {
     when(indexBuilder.submitFilteredReindex(any(), any(), any(), any(QueryBuilder.class), anyInt()))
         .thenThrow(new RuntimeException("index_not_found_exception: no such index"));
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
   }
 
   @Test
@@ -1066,11 +906,7 @@ public class IncrementalReindexCatchUpStepTest {
     phase1State =
         IncrementalReindexState.setDualWriteStartTime(phase1State, "unknown_index_v1", 2000L);
 
-    setupPhase1Result(phase1State);
-
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
-    verify(aspectDao, never()).streamAspectBatches(any(OperationContext.class), any(), any());
+    assertSucceedsWithoutReplay(phase1State);
   }
 
   @Test
@@ -1082,22 +918,9 @@ public class IncrementalReindexCatchUpStepTest {
     stubTimeseriesIndexBuilder();
     stubFinishedFilteredReindex();
 
-    BuildIndicesConfiguration configWithPoll = new BuildIndicesConfiguration();
-    configWithPoll.setTaskPollIntervalSeconds(0);
-    IncrementalReindexCatchUpStep timeseriesStep =
-        new IncrementalReindexCatchUpStep(
-            opContext,
-            entityService,
-            aspectDao,
-            List.of(indexedService),
-            Set::of,
-            UPGRADE_VERSION,
-            configWithPoll,
-            updateIndicesService,
-            allEnabledConfig());
+    IncrementalReindexCatchUpStep timeseriesStep = stepPollingWithoutDelay();
 
-    UpgradeStepResult result = timeseriesStep.executable().apply(upgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(timeseriesStep, upgradeContext, DataHubUpgradeState.SUCCEEDED);
     verify(indexBuilder)
         .submitFilteredReindex(
             eq(opContext),
@@ -1114,19 +937,7 @@ public class IncrementalReindexCatchUpStepTest {
     setupPhase1Result(phase1State);
     when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of());
 
-    BuildIndicesConfiguration configWithPoll = new BuildIndicesConfiguration();
-    configWithPoll.setTaskPollIntervalSeconds(0);
-    IncrementalReindexCatchUpStep timeseriesStep =
-        new IncrementalReindexCatchUpStep(
-            opContext,
-            entityService,
-            aspectDao,
-            List.of(indexedService),
-            Set::of,
-            UPGRADE_VERSION,
-            configWithPoll,
-            updateIndicesService,
-            allEnabledConfig());
+    IncrementalReindexCatchUpStep timeseriesStep = stepPollingWithoutDelay();
 
     UpgradeStepResult failed = timeseriesStep.executable().apply(upgradeContext);
     assertEquals(failed.result(), DataHubUpgradeState.FAILED);
@@ -1156,15 +967,12 @@ public class IncrementalReindexCatchUpStepTest {
 
   @Test
   public void testEntityCatchUpFailureReturnsFailed() throws Exception {
-    Map<String, String> phase1State = datasetCatchUpWindow(true, 2000L);
-
-    setupPhase1Result(phase1State);
+    setupPhase1Result(datasetCatchUpWindow(true, 2000L));
 
     when(aspectDao.streamAspectBatches(any(OperationContext.class), any(), any()))
         .thenThrow(new RuntimeException("stream failed"));
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    runStep(step, upgradeContext, DataHubUpgradeState.FAILED);
   }
 
   @Test
@@ -1174,9 +982,7 @@ public class IncrementalReindexCatchUpStepTest {
     mockEmptyAspectStream();
     stubIndexBuilderFor(alias);
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
     verify(indexBuilder).markMigrationComplete(opContext, alias);
   }
 
@@ -1197,9 +1003,7 @@ public class IncrementalReindexCatchUpStepTest {
         .thenReturn(List.of(datasetConfig, chartConfig));
     when(indexedService.getIndexBuilder(anyString())).thenReturn(indexBuilder);
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
     verify(indexedService, times(1)).buildReindexConfigs(any(), any());
     verify(indexBuilder).markMigrationComplete(opContext, datasetAlias);
     verify(indexBuilder).markMigrationComplete(opContext, chartAlias);
@@ -1231,9 +1035,7 @@ public class IncrementalReindexCatchUpStepTest {
         .getIndexBuilder(unresolvedAlias);
     doReturn(indexBuilder).when(indexedService).getIndexBuilder(resolvedAlias);
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    runStep(step, upgradeContext, DataHubUpgradeState.FAILED);
     verify(indexBuilder, never())
         .markMigrationComplete(any(OperationContext.class), eq(unresolvedAlias));
     verify(indexBuilder).markMigrationComplete(opContext, resolvedAlias);
@@ -1247,9 +1049,7 @@ public class IncrementalReindexCatchUpStepTest {
         .thenThrow(new RuntimeException("stream failed"));
     stubIndexBuilderFor(alias);
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    runStep(step, upgradeContext, DataHubUpgradeState.FAILED);
     verify(indexBuilder, never()).markMigrationComplete(any(OperationContext.class), anyString());
   }
 
@@ -1263,9 +1063,7 @@ public class IncrementalReindexCatchUpStepTest {
         .when(indexBuilder)
         .markMigrationComplete(opContext, alias);
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    runStep(step, upgradeContext, DataHubUpgradeState.FAILED);
     assertEquals(
         IncrementalReindexState.getCatchUpStatus(lastPersistedCatchUpResult(), alias),
         Optional.of(IncrementalReindexState.CatchUpStatus.FAILED));
@@ -1276,13 +1074,9 @@ public class IncrementalReindexCatchUpStepTest {
     String alias = v3Alias();
     setupPhase1Result(completedV3Row(alias, 1000L, 1000L));
     mockEmptyAspectStream();
-    ElasticSearchService searchService = searchServiceFor(alias);
-    when(searchService.deleteV3Tombstones(opContext, alias))
-        .thenReturn(ESWriteDAO.DeleteByQueryResult.builder().success(true).build());
+    ElasticSearchService searchService = searchServiceDeletingTombstones(alias);
 
-    UpgradeStepResult result = stepWith(searchService).executable().apply(upgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(stepWith(searchService), upgradeContext, DataHubUpgradeState.SUCCEEDED);
     // The window is replayed first: the cleanup must not run ahead of the replay it follows.
     InOrder order = inOrder(aspectDao, searchService);
     order
@@ -1300,13 +1094,9 @@ public class IncrementalReindexCatchUpStepTest {
     Map<String, String> phase1State = completedV3Row(alias, null, 5000L);
     phase1State = IncrementalReindexState.setDualWriteStartTime(phase1State, alias, 1000L);
     setupPhase1Result(phase1State);
-    ElasticSearchService searchService = searchServiceFor(alias);
-    when(searchService.deleteV3Tombstones(opContext, alias))
-        .thenReturn(ESWriteDAO.DeleteByQueryResult.builder().success(true).build());
+    ElasticSearchService searchService = searchServiceDeletingTombstones(alias);
 
-    UpgradeStepResult result = stepWith(searchService).executable().apply(upgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(stepWith(searchService), upgradeContext, DataHubUpgradeState.SUCCEEDED);
     verify(aspectDao, never()).streamAspectBatches(any(OperationContext.class), any(), any());
     verify(searchService).deleteV3Tombstones(opContext, alias);
     assertEquals(
@@ -1352,9 +1142,7 @@ public class IncrementalReindexCatchUpStepTest {
                 .failureReason("timed out")
                 .build());
 
-    UpgradeStepResult result = stepWith(searchService).executable().apply(upgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    runStep(stepWith(searchService), upgradeContext, DataHubUpgradeState.FAILED);
     // FAILED is not terminal, so the next run replays what is left and cleans up again.
     assertEquals(
         IncrementalReindexState.getCatchUpStatus(lastPersistedCatchUpResult(), alias),
@@ -1452,8 +1240,7 @@ public class IncrementalReindexCatchUpStepTest {
     when(aspectDao.streamAspectBatches(any(OperationContext.class), any(), any()))
         .thenAnswer(
             invocation ->
-                ((java.util.function.Function<PartitionedStream<EbeanAspectV2>, Object>)
-                        invocation.getArgument(2))
+                ((Function<PartitionedStream<EbeanAspectV2>, Object>) invocation.getArgument(2))
                     .apply(stream.get()));
   }
 
@@ -1465,14 +1252,85 @@ public class IncrementalReindexCatchUpStepTest {
     return argsCaptor.getAllValues();
   }
 
-  private static void mapEveryRowTo(MockedStatic<EntityUtils> entityUtils, SystemAspect aspect) {
+  private static void mapEveryRow(
+      MockedStatic<EntityUtils> entityUtils, Function<EbeanAspectV2, SystemAspect> mapping) {
     entityUtils
         .when(() -> EntityUtils.toSystemAspectFromEbeanAspects(any(), any(), any()))
         .thenAnswer(
             invocation -> {
               List<EbeanAspectV2> rows = invocation.getArgument(2);
-              return rows.stream().map(row -> aspect).toList();
+              return rows.stream().map(mapping).toList();
             });
+  }
+
+  private void stubChangeLogsProduced() {
+    when(entityService.alwaysProduceMCLAsync(any(), any(), any(), any(MetadataChangeLog.class)))
+        .thenReturn(Pair.of(CompletableFuture.completedFuture(null), true));
+  }
+
+  private static void assertDatasetWindow(
+      RestoreIndicesArgs args, long expectedStartMs, long expectedEndMs) {
+    assertEquals(args.urnLike, "urn:li:dataset:%");
+    assertEquals(args.gePitEpochMs, expectedStartMs);
+    assertEquals(args.lePitEpochMs, expectedEndMs);
+  }
+
+  private void assertSucceedsWithoutReplay(Map<String, String> phase1State) {
+    setupPhase1Result(phase1State);
+
+    runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
+    verify(aspectDao, never()).streamAspectBatches(any(OperationContext.class), any(), any());
+  }
+
+  private void assertFailedFillDropsItsCursor(
+      Map<String, String> catchUpState, DataHubUpgradeState catchUpUpgradeState) {
+    catchUpState.put(INDEX_NAME + ".lastUrn", "urn:li:dataset:stale");
+    catchUpState.put(INDEX_NAME + ".dataset.lastUrn", "urn:li:dataset:stale-type");
+    catchUpState.put("chartindex_v2.lastUrn", "urn:li:chart:kept");
+    stubUpgradeResults(failedFill(INDEX_NAME), catchUpState, catchUpUpgradeState);
+
+    runStep(step, upgradeContext, DataHubUpgradeState.FAILED);
+    verify(aspectDao, never()).streamAspectBatches(any(OperationContext.class), any(), any());
+    Map<String, String> persisted = lastPersistedCatchUpResult();
+    assertEquals(IncrementalReindexState.getCatchUpStatus(persisted, INDEX_NAME), Optional.empty());
+    assertFalse(persisted.containsKey(INDEX_NAME + ".lastUrn"));
+    assertFalse(persisted.containsKey(INDEX_NAME + ".dataset.lastUrn"));
+    assertEquals(persisted.get("chartindex_v2.lastUrn"), "urn:li:chart:kept");
+  }
+
+  private ElasticSearchService searchServiceDeletingTombstones(String alias) throws Exception {
+    ElasticSearchService searchService = searchServiceFor(alias);
+    when(searchService.deleteV3Tombstones(opContext, alias))
+        .thenReturn(ESWriteDAO.DeleteByQueryResult.builder().success(true).build());
+    return searchService;
+  }
+
+  private static Map<String, String> withCompletedV3Row(
+      Map<String, String> phase1State, String alias, String oldBackingIndex) {
+    Map<String, String> state =
+        phase1Row(
+            phase1State,
+            alias,
+            alias + "_next",
+            oldBackingIndex,
+            true,
+            IncrementalReindexState.Status.COMPLETED);
+    return IncrementalReindexState.setIndexVersion(state, alias, EntityIndexVersion.V3);
+  }
+
+  private IncrementalReindexCatchUpStep stepFlushingAt(
+      int sqlPageSize, int flushInterval, long flushBytesThreshold) {
+    BuildIndicesConfiguration config = new BuildIndicesConfiguration();
+    config.setCatchUpSqlPageSize(sqlPageSize);
+    config.setCatchUpFlushInterval(flushInterval);
+    config.setCatchUpFlushBytesThreshold(flushBytesThreshold);
+    return catchUpStep(config, allEnabledConfig());
+  }
+
+  private IncrementalReindexCatchUpStep stepPollingWithoutDelay() {
+    BuildIndicesConfiguration config = new BuildIndicesConfiguration();
+    config.setTaskPollIntervalSeconds(0);
+    return catchUpStep(config, allEnabledConfig());
   }
 
   private void stubTimeseriesIndexBuilder() throws Exception {
@@ -1561,9 +1419,14 @@ public class IncrementalReindexCatchUpStepTest {
   }
 
   private void setupPhase1Result(Map<String, String> phase1State) {
+    setupPhase1Result(phase1State, DataHubUpgradeState.SUCCEEDED);
+  }
+
+  private void setupPhase1Result(
+      Map<String, String> phase1State, DataHubUpgradeState phase1UpgradeState) {
     DataHubUpgradeResult phase1Result = mock(DataHubUpgradeResult.class);
     when(phase1Result.getResult()).thenReturn(new StringMap(phase1State));
-    when(phase1Result.getState()).thenReturn(DataHubUpgradeState.SUCCEEDED);
+    when(phase1Result.getState()).thenReturn(phase1UpgradeState);
 
     when(upgrade.getUpgradeResult(any(), any(), any()))
         .thenAnswer(
@@ -1628,9 +1491,7 @@ public class IncrementalReindexCatchUpStepTest {
 
     IncrementalReindexCatchUpStep v2OnlyStep = catchUpStep(new BuildIndicesConfiguration(), v2Only);
 
-    UpgradeStepResult result = v2OnlyStep.executable().apply(upgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(v2OnlyStep, upgradeContext, DataHubUpgradeState.SUCCEEDED);
     verify(aspectDao, never()).streamAspectBatches(any(OperationContext.class), any(), any());
     verify(updateIndicesService, never()).deleteV3Tombstones(any(), anyString());
     verify(indexBuilder, never()).markMigrationComplete(any(OperationContext.class), anyString());
@@ -1648,9 +1509,7 @@ public class IncrementalReindexCatchUpStepTest {
 
     IncrementalReindexCatchUpStep v2OnlyStep = catchUpStep(new BuildIndicesConfiguration(), v2Only);
 
-    UpgradeStepResult result = v2OnlyStep.executable().apply(upgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(v2OnlyStep, upgradeContext, DataHubUpgradeState.SUCCEEDED);
   }
 
   @Test
@@ -1667,16 +1526,7 @@ public class IncrementalReindexCatchUpStepTest {
             false,
             IncrementalReindexState.Status.COMPLETED);
     phase1State.putAll(completedV3Row(uncaughtUpV3Alias, 1000L, 1000L));
-    phase1State =
-        phase1Row(
-            phase1State,
-            retiredV3Alias,
-            retiredV3Alias + "_next",
-            retiredV3OldBacking,
-            true,
-            IncrementalReindexState.Status.COMPLETED);
-    phase1State =
-        IncrementalReindexState.setIndexVersion(phase1State, retiredV3Alias, EntityIndexVersion.V3);
+    phase1State = withCompletedV3Row(phase1State, retiredV3Alias, retiredV3OldBacking);
 
     Map<String, String> persistedPhase1State = new HashMap<>(phase1State);
     Map<String, String> catchUpState =
@@ -1693,9 +1543,7 @@ public class IncrementalReindexCatchUpStepTest {
 
     IncrementalReindexCatchUpStep v2OnlyStep = catchUpStep(new BuildIndicesConfiguration(), v2Only);
 
-    UpgradeStepResult result = v2OnlyStep.executable().apply(upgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(v2OnlyStep, upgradeContext, DataHubUpgradeState.SUCCEEDED);
     verify(indexedService, never()).buildReindexConfigs(any(), any());
     assertEquals(
         IncrementalReindexState.getStatus(persistedPhase1State, retiredV3Alias),
@@ -1726,20 +1574,9 @@ public class IncrementalReindexCatchUpStepTest {
     stubIndexBuilderFor(v3);
 
     IncrementalReindexCatchUpStep v3OnlyStep =
-        new IncrementalReindexCatchUpStep(
-            opContext,
-            entityService,
-            aspectDao,
-            List.of(indexedService),
-            Set::of,
-            UPGRADE_VERSION,
-            new BuildIndicesConfiguration(),
-            updateIndicesService,
-            v3OnlyConfig());
+        catchUpStep(new BuildIndicesConfiguration(), v3OnlyConfig());
 
-    UpgradeStepResult result = v3OnlyStep.executable().apply(upgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(v3OnlyStep, upgradeContext, DataHubUpgradeState.SUCCEEDED);
     verify(indexBuilder).markMigrationComplete(opContext, v3);
   }
 
@@ -1756,16 +1593,7 @@ public class IncrementalReindexCatchUpStepTest {
             true,
             IncrementalReindexState.Status.COMPLETED);
     phase1State = IncrementalReindexState.setDualWriteStartTime(phase1State, INDEX_NAME, 2000L);
-    phase1State =
-        phase1Row(
-            phase1State,
-            retiredV3Alias,
-            retiredV3Alias + "_next",
-            retiredV3OldBacking,
-            true,
-            IncrementalReindexState.Status.COMPLETED);
-    phase1State =
-        IncrementalReindexState.setIndexVersion(phase1State, retiredV3Alias, EntityIndexVersion.V3);
+    phase1State = withCompletedV3Row(phase1State, retiredV3Alias, retiredV3OldBacking);
 
     Map<String, String> persistedPhase1State = new HashMap<>(phase1State);
     Map<String, String> prevCatchUpState =
@@ -1783,20 +1611,9 @@ public class IncrementalReindexCatchUpStepTest {
     persistPhase1State(persistedPhase1State);
 
     IncrementalReindexCatchUpStep v2OnlyStep =
-        new IncrementalReindexCatchUpStep(
-            opContext,
-            entityService,
-            aspectDao,
-            List.of(indexedService),
-            Set::of,
-            UPGRADE_VERSION,
-            new BuildIndicesConfiguration(),
-            updateIndicesService,
-            v2OnlyConfig());
+        catchUpStep(new BuildIndicesConfiguration(), v2OnlyConfig());
 
-    UpgradeStepResult result = v2OnlyStep.executable().apply(upgradeContext);
-
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(v2OnlyStep, upgradeContext, DataHubUpgradeState.SUCCEEDED);
     assertEquals(
         IncrementalReindexState.getStatus(persistedPhase1State, retiredV3Alias),
         Optional.of(IncrementalReindexState.Status.DUAL_WRITE_DISABLED));
@@ -1807,23 +1624,12 @@ public class IncrementalReindexCatchUpStepTest {
 
   @Test
   public void testCatchUpPaginatesByCreatedOnKeysetAndResumesFromCheckpoint() throws Exception {
-    Map<String, String> phase1State = datasetCatchUpWindow(true, 5000L);
-    setupPhase1Result(phase1State);
+    setupPhase1Result(datasetCatchUpWindow(true, 5000L));
 
     BuildIndicesConfiguration config = new BuildIndicesConfiguration();
     config.setCatchUpSqlPageSize(2);
     config.setCatchUpFlushInterval(2);
-    IncrementalReindexCatchUpStep pagedStep =
-        new IncrementalReindexCatchUpStep(
-            opContext,
-            entityService,
-            aspectDao,
-            List.of(indexedService),
-            Set::of,
-            UPGRADE_VERSION,
-            config,
-            updateIndicesService,
-            allEnabledConfig());
+    IncrementalReindexCatchUpStep pagedStep = catchUpStep(config, allEnabledConfig());
 
     Timestamp ts1 = Timestamp.from(java.time.Instant.ofEpochMilli(1100L));
     Timestamp ts2 = Timestamp.from(java.time.Instant.ofEpochMilli(1200L));
@@ -1851,35 +1657,25 @@ public class IncrementalReindexCatchUpStepTest {
               int endIdx = Math.min(startIdx + a.limit, allRows.size());
               List<EbeanAspectV2> slice =
                   startIdx < allRows.size() ? allRows.subList(startIdx, endIdx) : List.of();
-              return ((java.util.function.Function<PartitionedStream<EbeanAspectV2>, Object>)
-                      inv.getArgument(2))
+              return ((Function<PartitionedStream<EbeanAspectV2>, Object>) inv.getArgument(2))
                   .apply(
                       PartitionedStream.<EbeanAspectV2>builder()
                           .delegateStream(slice.stream())
                           .build());
             });
 
-    when(entityService.alwaysProduceMCLAsync(any(), any(), any(), any(MetadataChangeLog.class)))
-        .thenReturn(Pair.of(CompletableFuture.completedFuture(null), true));
+    stubChangeLogsProduced();
 
     try (MockedStatic<EntityUtils> entityUtilsMock = mockStatic(EntityUtils.class)) {
-      entityUtilsMock
-          .when(() -> EntityUtils.toSystemAspectFromEbeanAspects(any(), any(), any()))
-          .thenAnswer(
-              inv -> {
-                List<EbeanAspectV2> page = inv.getArgument(2);
-                return page.stream()
-                    .map(
-                        row -> {
-                          SystemAspect sa = createMockSystemAspect(row.getUrn());
-                          when(sa.getAspectSpec().getName()).thenReturn(row.getAspect());
-                          return sa;
-                        })
-                    .collect(java.util.stream.Collectors.toList());
-              });
+      mapEveryRow(
+          entityUtilsMock,
+          row -> {
+            SystemAspect sa = createMockSystemAspect(row.getUrn());
+            when(sa.getAspectSpec().getName()).thenReturn(row.getAspect());
+            return sa;
+          });
 
-      UpgradeStepResult result = pagedStep.executable().apply(upgradeContext);
-      assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+      runStep(pagedStep, upgradeContext, DataHubUpgradeState.SUCCEEDED);
     }
 
     assertEquals(capturedCalls.size(), 3, "5 rows with limit 2 should execute 3 bounded SQL pages");
@@ -1921,34 +1717,23 @@ public class IncrementalReindexCatchUpStepTest {
   public void testCatchUpResumesFromCreatedOnCheckpoint() {
     Map<String, String> phase1State = datasetCatchUpWindow(true, 5000L);
 
-    DataHubUpgradeResult phase1Result = mock(DataHubUpgradeResult.class);
-    when(phase1Result.getResult()).thenReturn(new StringMap(phase1State));
-    when(phase1Result.getState()).thenReturn(DataHubUpgradeState.SUCCEEDED);
-
     String resumeInstantStr = "2026-12-16T00:00:01.123456Z";
-    DataHubUpgradeResult prevCatchUp = mock(DataHubUpgradeResult.class);
-    when(prevCatchUp.getState()).thenReturn(DataHubUpgradeState.IN_PROGRESS);
-    when(prevCatchUp.getResult())
-        .thenReturn(
-            new StringMap(
-                Map.of(
-                    INDEX_NAME + "." + IncrementalReindexCatchUpStep.LAST_URN_KEY,
-                    "urn:li:dataset:ds2",
-                    INDEX_NAME + "." + IncrementalReindexCatchUpStep.LAST_ASPECT_KEY,
-                    "datasetProperties",
-                    INDEX_NAME + "." + IncrementalReindexCatchUpStep.LAST_CREATED_ON_KEY,
-                    resumeInstantStr)));
-
-    when(upgrade.getUpgradeResult(any(), any(), any()))
-        .thenAnswer(
-            inv ->
-                inv.getArgument(1).toString().contains("BuildIndicesIncremental")
-                    ? Optional.of(phase1Result)
-                    : Optional.of(prevCatchUp));
+    Map<String, String> previousCatchUp =
+        Map.of(
+            INDEX_NAME + "." + IncrementalReindexCatchUpStep.LAST_URN_KEY,
+            "urn:li:dataset:ds2",
+            INDEX_NAME + "." + IncrementalReindexCatchUpStep.LAST_ASPECT_KEY,
+            "datasetProperties",
+            INDEX_NAME + "." + IncrementalReindexCatchUpStep.LAST_CREATED_ON_KEY,
+            resumeInstantStr);
+    stubUpgradeResults(
+        phase1State,
+        DataHubUpgradeState.SUCCEEDED,
+        previousCatchUp,
+        DataHubUpgradeState.IN_PROGRESS);
     mockEmptyAspectStream();
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
 
     RestoreIndicesArgs resumed = capturedStreamArgs(1).get(0);
     assertTrue(resumed.orderByCreatedOn);
@@ -1961,31 +1746,20 @@ public class IncrementalReindexCatchUpStepTest {
   public void testCatchUpFallsBackWhenCheckpointTimestampInvalid() {
     Map<String, String> phase1State = datasetCatchUpWindow(true, 5000L);
 
-    DataHubUpgradeResult phase1Result = mock(DataHubUpgradeResult.class);
-    when(phase1Result.getResult()).thenReturn(new StringMap(phase1State));
-    when(phase1Result.getState()).thenReturn(DataHubUpgradeState.SUCCEEDED);
-
-    DataHubUpgradeResult prevCatchUp = mock(DataHubUpgradeResult.class);
-    when(prevCatchUp.getState()).thenReturn(DataHubUpgradeState.IN_PROGRESS);
-    when(prevCatchUp.getResult())
-        .thenReturn(
-            new StringMap(
-                Map.of(
-                    INDEX_NAME + "." + IncrementalReindexCatchUpStep.LAST_URN_KEY,
-                    "urn:li:dataset:ds2",
-                    INDEX_NAME + "." + IncrementalReindexCatchUpStep.LAST_CREATED_ON_KEY,
-                    "not-a-timestamp")));
-
-    when(upgrade.getUpgradeResult(any(), any(), any()))
-        .thenAnswer(
-            inv ->
-                inv.getArgument(1).toString().contains("BuildIndicesIncremental")
-                    ? Optional.of(phase1Result)
-                    : Optional.of(prevCatchUp));
+    Map<String, String> previousCatchUp =
+        Map.of(
+            INDEX_NAME + "." + IncrementalReindexCatchUpStep.LAST_URN_KEY,
+            "urn:li:dataset:ds2",
+            INDEX_NAME + "." + IncrementalReindexCatchUpStep.LAST_CREATED_ON_KEY,
+            "not-a-timestamp");
+    stubUpgradeResults(
+        phase1State,
+        DataHubUpgradeState.SUCCEEDED,
+        previousCatchUp,
+        DataHubUpgradeState.IN_PROGRESS);
     mockEmptyAspectStream();
 
-    UpgradeStepResult result = step.executable().apply(upgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(step, upgradeContext, DataHubUpgradeState.SUCCEEDED);
 
     RestoreIndicesArgs streamArgs = capturedStreamArgs(1).get(0);
     assertNull(

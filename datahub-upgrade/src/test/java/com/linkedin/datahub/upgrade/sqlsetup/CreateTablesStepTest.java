@@ -128,9 +128,7 @@ public class CreateTablesStepTest {
     runStep(
         createTablesStep, mockUpgradeContext, "CreateTablesStep", DataHubUpgradeState.SUCCEEDED);
 
-    verify(mockUpgradeReport).addLine("Creating database tables...");
-    verify(mockUpgradeReport).addLine(contains("Tables created:"));
-    verify(mockUpgradeReport).addLine(contains("Execution time:"));
+    verifyTablesCreatedReport();
   }
 
   @Test
@@ -142,9 +140,7 @@ public class CreateTablesStepTest {
 
     runStep(postgresStep, mockUpgradeContext, "CreateTablesStep", DataHubUpgradeState.SUCCEEDED);
 
-    verify(mockUpgradeReport).addLine("Creating database tables...");
-    verify(mockUpgradeReport).addLine(contains("Tables created:"));
-    verify(mockUpgradeReport).addLine(contains("Execution time:"));
+    verifyTablesCreatedReport();
   }
 
   @Test
@@ -193,15 +189,26 @@ public class CreateTablesStepTest {
     runStep(createTablesStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
 
     // Verify that PreparedStatement calls were made for database creation
-    verify(mockConnection)
-        .prepareStatement(contains("SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA"));
-    verify(mockPreparedStatement).setString(1, "testdb");
-    verify(mockPreparedStatement, times(7))
-        .executeQuery(); // schema + 3 legacy drops + 2 ensureAspectIndexes + 1 collation check
+    verifyMysqlSchemaLookup(
+        "testdb", 7); // schema + 3 legacy drops + 2 ensureAspectIndexes + 1 collation check
     verify(mockConnection).prepareStatement(contains("CREATE DATABASE"));
     verify(mockConnection).prepareStatement("USE `testdb`");
     verify(mockPreparedStatement, times(2))
         .executeUpdate(); // Once for CREATE DATABASE, once for USE
+  }
+
+  private void verifyTablesCreatedReport() {
+    verify(mockUpgradeReport).addLine("Creating database tables...");
+    verify(mockUpgradeReport).addLine(contains("Tables created:"));
+    verify(mockUpgradeReport).addLine(contains("Execution time:"));
+  }
+
+  private void verifyMysqlSchemaLookup(String databaseName, int expectedQueries)
+      throws SQLException {
+    verify(mockConnection)
+        .prepareStatement(contains("SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA"));
+    verify(mockPreparedStatement).setString(1, databaseName);
+    verify(mockPreparedStatement, times(expectedQueries)).executeQuery();
   }
 
   private void assertPostgresDatabaseCreations(CreateTablesStep step, int expectedCreations)
@@ -267,27 +274,7 @@ public class CreateTablesStepTest {
     // Create a CreateTablesStep with PostgreSQL database
     SqlSetupArgs postgresArgs = postgresArgs().build();
     CreateTablesStep postgresStep = new CreateTablesStep(mockDatabase, postgresArgs);
-    // Override pg_database existence to true (schema verify still returns testdb)
-    when(mockConnection.prepareStatement(anyString()))
-        .thenAnswer(
-            invocation -> {
-              String sql = invocation.getArgument(0);
-              PreparedStatement ps = mock(PreparedStatement.class);
-              ResultSet rs = mock(ResultSet.class);
-              when(ps.executeQuery()).thenReturn(rs);
-              when(ps.executeUpdate()).thenReturn(1);
-              if (sql.contains("current_schema()")) {
-                when(rs.next()).thenReturn(true);
-                when(rs.getString(1)).thenReturn("testdb");
-              } else if (sql.contains("pg_database")) {
-                when(rs.next()).thenReturn(true);
-              } else if (sql.contains("pg_namespace")) {
-                when(rs.next()).thenReturn(true);
-              } else {
-                when(rs.next()).thenReturn(false);
-              }
-              return ps;
-            });
+    stubPostgresPreparedStatements(mockConnection, "testdb", true, true);
 
     runStep(postgresStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
     verify(mockConnection).prepareStatement(contains("SELECT 1 FROM pg_database"));
@@ -303,11 +290,8 @@ public class CreateTablesStepTest {
     when(mockResultSet.getInt(1)).thenReturn(0, 0, 0, 1, 1, 0);
 
     runStep(createTablesStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
-    verify(mockConnection)
-        .prepareStatement(contains("SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA"));
-    verify(mockPreparedStatement).setString(1, "testdb");
-    verify(mockPreparedStatement, times(7))
-        .executeQuery(); // schema + 3 legacy + 2 ensureAspectIndexes + 1 collation check
+    verifyMysqlSchemaLookup(
+        "testdb", 7); // schema + 3 legacy + 2 ensureAspectIndexes + 1 collation check
   }
 
   @Test
@@ -359,10 +343,7 @@ public class CreateTablesStepTest {
     when(mockResultSet.next()).thenReturn(false);
 
     runStep(createTablesStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
-    verify(mockConnection)
-        .prepareStatement(contains("SELECT SCHEMA_NAME FROM INFORMATION_SCHEMA.SCHEMATA"));
-    verify(mockPreparedStatement).setString(1, "testdb");
-    verify(mockPreparedStatement, times(7)).executeQuery();
+    verifyMysqlSchemaLookup("testdb", 7);
   }
 
   @Test
