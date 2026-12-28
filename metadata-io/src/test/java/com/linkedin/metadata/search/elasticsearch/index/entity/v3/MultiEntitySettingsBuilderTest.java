@@ -16,7 +16,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import org.testng.annotations.BeforeMethod;
-import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 /** Tests for MultiEntitySettingsBuilder with EntityIndexConfiguration. */
@@ -32,6 +31,7 @@ public class MultiEntitySettingsBuilderTest {
     v3Config = mock(EntityIndexVersionConfiguration.class);
     when(entityIndexConfiguration.getV3()).thenReturn(v3Config);
     when(v3Config.getMaxFieldsLimit()).thenReturn(null);
+    when(v3Config.getMinTokenLength()).thenReturn(2);
   }
 
   @Test
@@ -580,14 +580,12 @@ public class MultiEntitySettingsBuilderTest {
     }
   }
 
-  @DataProvider
-  public Object[][] minTokenLengths() {
-    return new Object[][] {{1, 1}, {2, 2}, {3, 2}, {5, 2}};
-  }
-
-  @Test(dataProvider = "minTokenLengths")
+  @Test
   @SuppressWarnings("unchecked")
-  public void testV3KeepsTwoCharacterWords(int configured, int expected) throws IOException {
+  public void testV3MinTokenLengthIsIndependentOfV2() throws IOException {
+    assertEquals(new EntityIndexVersionConfiguration().getMinTokenLength(), 2);
+    assertEquals(EntityIndexVersionConfiguration.builder().build().getMinTokenLength(), 2);
+    when(v3Config.getMinTokenLength()).thenReturn(4);
     when(v3Config.getAnalyzerConfig()).thenReturn("search_entity_analyzer_config.yaml");
     IndexConvention indexConvention = mock(IndexConvention.class);
     when(indexConvention.isV3EntityIndexType("datasetindex_v3")).thenReturn(true);
@@ -596,12 +594,12 @@ public class MultiEntitySettingsBuilderTest {
         (Map<String, Object>)
             new MultiEntitySettingsBuilder(entityIndexConfiguration, indexConvention)
                 .getSettings(
-                    IndexConfiguration.builder().minSearchFilterLength(configured).build(),
+                    IndexConfiguration.builder().minSearchFilterLength(3).build(),
                     "datasetindex_v3")
                 .get("analysis");
 
     Map<String, Object> filters = (Map<String, Object>) analysis.get("filter");
-    assertEquals(filters.get("min_length"), Map.of("type", "length", "min", expected));
+    assertEquals(filters.get("min_length"), Map.of("type", "length", "min", 4));
   }
 
   @Test

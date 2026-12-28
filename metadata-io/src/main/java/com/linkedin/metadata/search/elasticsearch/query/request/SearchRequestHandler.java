@@ -196,10 +196,7 @@ public class SearchRequestHandler extends BaseRequestHandler {
         v3SearchQueryBuilder != null
             ? v3SearchQueryBuilder
             : new SearchQueryBuilder(configs.getSearch(), customSearchConfiguration);
-    v3MinWordLength =
-        configs.getIndex() != null
-            ? MultiEntitySettingsBuilder.minTokenLength(configs.getIndex())
-            : 0;
+    v3MinWordLength = readV3 ? configs.getEntityIndex().getV3().getMinTokenLength() : 0;
     final String v3AnalyzerConfig =
         readV3 ? configs.getEntityIndex().getV3().getAnalyzerConfig() : null;
     final Supplier<Integer> v3MaxTokenLength =

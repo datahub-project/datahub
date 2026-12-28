@@ -26,11 +26,11 @@ import org.apache.commons.lang3.StringUtils;
 public class MultiEntitySettingsBuilder implements SettingsBuilder {
   static final String PRIMARY_SEARCH_GROUP = "primary";
   private static final String ANALYSIS_SETTING = "analysis";
-  private static final int MAX_MIN_TOKEN_LENGTH = 2;
 
   public final Map<String, Object> settings;
   private final Map<String, Object> analyzerConfiguration;
   private final Integer maxFieldsLimit;
+  private final int minTokenLength;
   @Nonnull private final SearchGroupIndexSettingsConfiguration defaultSearchGroupSettings;
   @Nonnull private final Map<String, SearchGroupIndexSettingsConfiguration> searchGroupSettings;
   @Nonnull private final IndexConvention indexConvention;
@@ -76,6 +76,7 @@ public class MultiEntitySettingsBuilder implements SettingsBuilder {
     this.searchClientShim = searchClientShim;
     this.semanticSearchConfiguration = semanticSearchConfiguration;
     this.maxFieldsLimit = entityIndexConfiguration.getV3().getMaxFieldsLimit();
+    this.minTokenLength = entityIndexConfiguration.getV3().getMinTokenLength();
     this.defaultSearchGroupSettings =
         Optional.ofNullable(entityIndexConfiguration.getV3().getDefaultSettings())
             .orElseGet(SearchGroupIndexSettingsConfiguration::new);
@@ -152,14 +153,6 @@ public class MultiEntitySettingsBuilder implements SettingsBuilder {
   }
 
   /**
-   * The shortest word the V3 analyzers keep, so {@code q4} and {@code db} are searchable. A lower
-   * {@code ELASTICSEARCH_MIN_SEARCH_FILTER_LENGTH} still applies; a higher one is for V2.
-   */
-  public static int minTokenLength(@Nonnull final IndexConfiguration indexConfiguration) {
-    return Math.min(indexConfiguration.getMinSearchFilterLength(), MAX_MIN_TOKEN_LENGTH);
-  }
-
-  /**
    * Builds base settings from explicit V3 analyzer configuration. The V3 analyzers reuse V2 filters
    * (synonyms, stop words, stem overrides), and legacy browse paths use V2's path analyzers; the V2
    * analysis is merged in getSettings where IndexConfiguration is available.
@@ -206,7 +199,7 @@ public class MultiEntitySettingsBuilder implements SettingsBuilder {
                 V2LegacySettingsBuilder.FILTER,
                 Map.of(
                     V2LegacySettingsBuilder.MIN_LENGTH,
-                    Map.of("type", "length", "min", minTokenLength(indexConfiguration)))));
+                    Map.of("type", "length", "min", minTokenLength))));
     if (analyzerConfiguration == null || analyzerConfiguration.isEmpty()) {
       return withRichTextAnalyzers(new HashMap<>(legacyAnalysis));
     }

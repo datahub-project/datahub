@@ -48,7 +48,7 @@ the one you are on and the one you are moving to, not just the target.
 
 **Now:**
 
-- **Two-character words:** every Search V3 field keeps words of at least 2 characters, so `Q4` or `db` finds names, descriptions and document bodies that contain them. `ELASTICSEARCH_MIN_SEARCH_FILTER_LENGTH` applies to Search V3 only when it is below 2. Single characters and stop words, such as `IT`, are still dropped.
+- **Two-character words:** every Search V3 field keeps words of at least 2 characters, so `Q4` or `db` finds names, descriptions and document bodies that contain them. The new `ELASTICSEARCH_ENTITY_INDEX_V3_MIN_TOKEN_LENGTH` (default 2) sets this, and `ELASTICSEARCH_MIN_SEARCH_FILTER_LENGTH` now applies to Search V2 only. Set it to 3 to keep dropping two-character words. Single characters and stop words, such as `IT`, are still dropped.
 - **Identifiers:** a two-character part of an identifier now matches like a longer part does. `customer_id` still ranks a table of that name first, but its results and facet counts now also include other tables with an `id` part, such as `glue_id`.
 - **Advanced (`/q`) queries:** a two-character word is now required or excluded like any other word. `revenue AND q4` no longer matches a table that lacks `q4`, and `revenue AND NOT q4` no longer returns one that has it.
 - **Quoted phrases:** a phrase in a `/q` query ignores synonyms, so `"db.sales.orders_daily"` does not match `database.sales.orders_daily` or `db.sales.orders_hourly`.

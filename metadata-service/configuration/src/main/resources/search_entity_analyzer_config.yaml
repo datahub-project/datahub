@@ -20,8 +20,8 @@ entity_analyzer_config:
           # signs of Indic and Thai scripts are marks) or an underscore, in any script, fold case
           # and accents, add the parts of an identifier such as customer_id next to it (after
           # the synonyms on the search side, so they see whole identifiers), and drop stop words
-          # and single characters on both sides. Two-character words such as q4 stay, whatever
-          # higher ELASTICSEARCH_MIN_SEARCH_FILTER_LENGTH V2 uses. Every field drops the same
+          # and words shorter than entityIndex.v3.minTokenLength (2) on both sides, so two-character
+          # words such as q4 stay. Every field drops the same
           # words: an AND query over several fields requires a word that any one of them keeps. The index analyzers also split
           # a camelCase token into its words while keeping the whole token. The search analyzers
           # do not: a synonym filter cannot parse its rules through that graph. datahub_stop_words,
