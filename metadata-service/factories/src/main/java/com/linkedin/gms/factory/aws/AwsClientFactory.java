@@ -1,6 +1,9 @@
 package com.linkedin.gms.factory.aws;
 
 import com.linkedin.gms.factory.common.CrossCloudIamUtils;
+import com.linkedin.gms.factory.common.JdbcConnectionContext;
+import com.linkedin.gms.factory.common.JdbcConnectionCustomizer;
+import com.linkedin.gms.factory.common.JdbcConnectionCustomizers;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.gms.factory.kafka.DataHubMskIamClientCallbackHandler;
 import com.linkedin.gms.factory.kafka.KafkaMskIamAuth;
@@ -15,14 +18,17 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import javax.annotation.Nonnull;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.kafka.autoconfigure.KafkaProperties;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.env.Environment;
 import software.amazon.awssdk.auth.credentials.AwsBasicCredentials;
 import software.amazon.awssdk.auth.credentials.AwsCredentialsProvider;
 import software.amazon.awssdk.auth.credentials.DefaultCredentialsProvider;
@@ -70,6 +76,14 @@ public class AwsClientFactory {
   @Value("${ebean.url:#{null}}")
   @Nullable
   private String ebeanDatasourceUrl;
+
+  @Autowired(required = false)
+  @Nullable
+  private ObjectProvider<JdbcConnectionCustomizer> jdbcConnectionCustomizers;
+
+  @Autowired(required = false)
+  @Nullable
+  private Environment environment;
 
   @Nullable private DefaultCredentialsProvider defaultCredentialsProvider;
   @Nullable private StsAssumeRoleCredentialsProvider objectStorageRoleCredentialsProvider;
@@ -351,15 +365,40 @@ public class AwsClientFactory {
   }
 
   /**
-   * Explicit {@code ebean.cloudProvider} wins. In {@code auto}, reuse {@link
-   * CrossCloudIamUtils#detectCloudProvider} and treat IRSA (web-identity token file) as AWS so EKS
-   * without {@code AWS_REGION} still shares one credential chain.
+   * Explicit {@code ebean.cloudProvider} wins. In {@code auto}, consult {@link
+   * JdbcConnectionCustomizer#detectCloudProvider} first, then {@link
+   * CrossCloudIamUtils#detectCloudProvider}. When a non-AWS cloud (e.g. {@code gcp}) is detected,
+   * return {@code false} rather than falling through to IRSA. Only when detection is inconclusive
+   * ({@code traditional}) treat IRSA (web-identity token file) as AWS so EKS without {@code
+   * AWS_REGION} still shares one credential chain.
    */
   boolean isAwsCloudForEbean() {
     if (ebeanCloudProvider != null
         && !ebeanCloudProvider.isBlank()
         && !"auto".equalsIgnoreCase(ebeanCloudProvider)) {
       return "aws".equalsIgnoreCase(ebeanCloudProvider);
+    }
+    JdbcConnectionContext context =
+        new JdbcConnectionContext(
+            JdbcConnectionCustomizer.PoolRole.PRIMARY,
+            ebeanDatasourceUrl,
+            null,
+            ebeanUseIamAuth || ebeanPostgresUseIamAuth,
+            "auto",
+            false,
+            environment,
+            envOrProperty("AWS_REGION"),
+            envOrProperty("AWS_ACCESS_KEY_ID"),
+            envOrProperty("AWS_SECRET_ACCESS_KEY"),
+            envOrProperty("AWS_SESSION_TOKEN"),
+            envOrProperty("GOOGLE_APPLICATION_CREDENTIALS"),
+            envOrProperty("GCP_PROJECT"),
+            envOrProperty("INSTANCE_CONNECTION_NAME"));
+    Optional<String> claimedCloud =
+        JdbcConnectionCustomizers.detectCloudProvider(
+            context, JdbcConnectionCustomizers.load(jdbcConnectionCustomizers));
+    if (claimedCloud.isPresent()) {
+      return "aws".equalsIgnoreCase(claimedCloud.get());
     }
     String detected =
         CrossCloudIamUtils.detectCloudProvider(
@@ -374,6 +413,9 @@ public class AwsClientFactory {
             envOrProperty("INSTANCE_CONNECTION_NAME"));
     if ("aws".equalsIgnoreCase(detected)) {
       return true;
+    }
+    if (detected != null && !"traditional".equalsIgnoreCase(detected)) {
+      return false;
     }
     return hasIrsaWebIdentity();
   }

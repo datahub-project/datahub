@@ -248,6 +248,68 @@ public class JdbcUrlParser {
   }
 
   /**
+   * First matching query parameter (case-insensitive name) from a full JDBC URL, URL-decoded;
+   * {@code null} if absent.
+   */
+  public static String extractUrlQueryParameterIgnoreCase(String jdbcUrl, String paramName) {
+    if (jdbcUrl == null || paramName == null || paramName.isEmpty()) {
+      return null;
+    }
+    int queryIndex = jdbcUrl.indexOf('?');
+    if (queryIndex < 0 || queryIndex == jdbcUrl.length() - 1) {
+      return null;
+    }
+    int fragmentIndex = jdbcUrl.indexOf('#', queryIndex + 1);
+    String rawQuery =
+        fragmentIndex < 0
+            ? jdbcUrl.substring(queryIndex + 1)
+            : jdbcUrl.substring(queryIndex + 1, fragmentIndex);
+    return extractQueryParameterIgnoreCase(rawQuery, paramName);
+  }
+
+  /**
+   * Remove all occurrences of a query parameter (case-insensitive name) from a JDBC URL, dropping
+   * the trailing {@code ?} when no parameters remain.
+   */
+  public static String removeQueryParameterIgnoreCase(String jdbcUrl, String paramName) {
+    if (jdbcUrl == null || paramName == null || paramName.isEmpty()) {
+      return jdbcUrl;
+    }
+    int queryIndex = jdbcUrl.indexOf('?');
+    if (queryIndex < 0) {
+      return jdbcUrl;
+    }
+    int fragmentIndex = jdbcUrl.indexOf('#', queryIndex + 1);
+    String base = jdbcUrl.substring(0, queryIndex);
+    String rawQuery =
+        fragmentIndex < 0
+            ? jdbcUrl.substring(queryIndex + 1)
+            : jdbcUrl.substring(queryIndex + 1, fragmentIndex);
+    String fragment = fragmentIndex < 0 ? "" : jdbcUrl.substring(fragmentIndex);
+
+    if (rawQuery.isEmpty()) {
+      return base + fragment;
+    }
+
+    StringBuilder rebuilt = new StringBuilder();
+    for (String pair : rawQuery.split("&", -1)) {
+      if (pair.isEmpty()) {
+        continue;
+      }
+      int eq = pair.indexOf('=');
+      String key = eq >= 0 ? pair.substring(0, eq) : pair;
+      if (paramName.equalsIgnoreCase(key)) {
+        continue;
+      }
+      if (rebuilt.length() > 0) {
+        rebuilt.append('&');
+      }
+      rebuilt.append(pair);
+    }
+    return rebuilt.length() == 0 ? base + fragment : base + "?" + rebuilt + fragment;
+  }
+
+  /**
    * First matching query parameter (case-insensitive name), URL-decoded; {@code null} if absent.
    */
   static String extractQueryParameterIgnoreCase(String rawQuery, String paramName) {
@@ -269,10 +331,9 @@ public class JdbcUrlParser {
     return null;
   }
 
-  /** Validate that the port in the URI string is numeric. */
+  /** Validate that the port in the URI authority segment is numeric. */
   private static void validatePortFormat(String uriString) {
-    // Look for port pattern in the URI
-    // Pattern: scheme://[user:pass@]host:port/path
+    // Pattern: scheme://[user:pass@]host[:port][/path][?query]
     int schemeEnd = uriString.indexOf("://");
     if (schemeEnd == -1) {
       return; // No scheme, skip validation
@@ -280,23 +341,30 @@ public class JdbcUrlParser {
 
     int hostStart = schemeEnd + 3;
 
-    // Skip credentials if present (user:pass@)
-    int atIndex = uriString.indexOf("@", hostStart);
-    if (atIndex != -1) {
+    // Bound authority scanning before path or query (RFC 3986) so '@' or ':' in query params are
+    // ignored. Unencoded '/' or '?' in userinfo are not valid URI syntax and must be %-encoded.
+    int slashIndex = uriString.indexOf('/', hostStart);
+    int queryIndex = uriString.indexOf('?', hostStart);
+    int authorityEnd = uriString.length();
+    if (slashIndex != -1) {
+      authorityEnd = Math.min(authorityEnd, slashIndex);
+    }
+    if (queryIndex != -1) {
+      authorityEnd = Math.min(authorityEnd, queryIndex);
+    }
+
+    // Skip credentials if present within authority (user:pass@)
+    int atIndex = uriString.indexOf('@', hostStart);
+    if (atIndex != -1 && atIndex < authorityEnd) {
       hostStart = atIndex + 1;
     }
 
-    int portStart = uriString.indexOf(":", hostStart);
-    if (portStart == -1) {
-      return; // No port specified, skip validation
+    int portStart = uriString.indexOf(':', hostStart);
+    if (portStart == -1 || portStart >= authorityEnd) {
+      return; // No port specified in authority
     }
 
-    int portEnd = uriString.indexOf("/", portStart);
-    if (portEnd == -1) {
-      portEnd = uriString.length();
-    }
-
-    String portStr = uriString.substring(portStart + 1, portEnd);
+    String portStr = uriString.substring(portStart + 1, authorityEnd);
     try {
       Integer.parseInt(portStr);
     } catch (NumberFormatException e) {

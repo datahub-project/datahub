@@ -4,14 +4,21 @@ import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeStep;
 import com.linkedin.datahub.upgrade.UpgradeStepResult;
 import com.linkedin.datahub.upgrade.impl.DefaultUpgradeStepResult;
+import com.linkedin.gms.factory.common.SqlSetupIamUserContext;
+import com.linkedin.gms.factory.common.SqlSetupIamUserHandler;
+import com.linkedin.gms.factory.common.SqlSetupIamUserHandlers;
 import com.linkedin.metadata.config.postgres.DatabaseType;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import io.ebean.Database;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.SQLException;
+import java.util.List;
+import java.util.Optional;
 import java.util.function.Function;
+import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.core.env.Environment;
 
 @Slf4j
 public class CreateUsersStep implements UpgradeStep {
@@ -19,11 +26,40 @@ public class CreateUsersStep implements UpgradeStep {
   private final Database server;
   private final SqlSetupArgs setupArgs;
   private final DatabaseOperations dbOps;
+  @Nullable private final String jdbcUrl;
+  @Nullable private final Environment environment;
+  private final List<SqlSetupIamUserHandler> iamUserHandlers;
 
   public CreateUsersStep(final Database server, final SqlSetupArgs setupArgs) {
     this.server = server;
     this.setupArgs = setupArgs;
     this.dbOps = DatabaseOperations.create(setupArgs.getDbType());
+    this.jdbcUrl = null;
+    this.environment = null;
+    this.iamUserHandlers = SqlSetupIamUserHandlers.load(null);
+  }
+
+  private CreateUsersStep(
+      final Database server,
+      final SqlSetupArgs setupArgs,
+      @Nullable final String jdbcUrl,
+      @Nullable final Environment environment,
+      final List<SqlSetupIamUserHandler> iamUserHandlers) {
+    this.server = server;
+    this.setupArgs = setupArgs;
+    this.dbOps = DatabaseOperations.create(setupArgs.getDbType());
+    this.jdbcUrl = jdbcUrl;
+    this.environment = environment;
+    this.iamUserHandlers = iamUserHandlers != null ? List.copyOf(iamUserHandlers) : List.of();
+  }
+
+  public static CreateUsersStep create(
+      final Database server,
+      final SqlSetupArgs setupArgs,
+      @Nullable final String jdbcUrl,
+      @Nullable final Environment environment,
+      final List<SqlSetupIamUserHandler> iamUserHandlers) {
+    return new CreateUsersStep(server, setupArgs, jdbcUrl, environment, iamUserHandlers);
   }
 
   @Override
@@ -82,12 +118,26 @@ public class CreateUsersStep implements UpgradeStep {
   void createIamUser(SqlSetupArgs args, SqlSetupResult result) throws SQLException {
     log.info("Creating IAM-authenticated user: {}", args.getCreateUserUsername());
     // Note: The IAM role parameter is null - MySQL uses 'RDS' constant, PostgreSQL uses rds_iam
-    // role
+    // role unless an extension SqlSetupIamUserHandler claims this target.
+
+    SqlSetupIamUserContext iamContext =
+        new SqlSetupIamUserContext(
+            args.getDbType(),
+            args.getCreateUserUsername(),
+            args.getDatabaseName(),
+            jdbcUrl,
+            environment);
+    Optional<SqlSetupIamUserHandler> customHandler =
+        SqlSetupIamUserHandlers.findHandler(iamContext, iamUserHandlers);
 
     try (Connection connection = server.dataSource().getConnection()) {
-      String createUserSql = dbOps.createIamUserSql(args.getCreateUserUsername(), null);
-      try (PreparedStatement stmt = connection.prepareStatement(createUserSql)) {
-        stmt.executeUpdate();
+      if (customHandler.isPresent()) {
+        customHandler.get().ensureIamUser(connection, iamContext);
+      } else {
+        String createUserSql = dbOps.createIamUserSql(args.getCreateUserUsername(), null);
+        try (PreparedStatement stmt = connection.prepareStatement(createUserSql)) {
+          stmt.executeUpdate();
+        }
       }
 
       String grantPrivilegesSql =
