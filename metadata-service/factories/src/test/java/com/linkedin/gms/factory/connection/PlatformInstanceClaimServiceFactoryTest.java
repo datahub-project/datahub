@@ -3,8 +3,8 @@ package com.linkedin.gms.factory.connection;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.mock;
 
+import com.linkedin.metadata.connectionregistry.ConnectionClaimStore;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceClaimService;
-import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import com.linkedin.metadata.entity.EntityService;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.wiring.WiringCoverage;
@@ -20,9 +20,9 @@ public class PlatformInstanceClaimServiceFactoryTest {
           .withUserConfiguration(PlatformInstanceClaimServiceFactory.class)
           .withBean(EntityService.class, () -> mock(EntityService.class))
           .withBean(
-              "platformInstanceRegistryCache",
-              PlatformInstanceRegistryCache.class,
-              () -> mock(PlatformInstanceRegistryCache.class))
+              "connectionClaimStore",
+              ConnectionClaimStore.class,
+              () -> mock(ConnectionClaimStore.class))
           .withBean(
               "systemOperationContext", OperationContext.class, () -> mock(OperationContext.class));
 

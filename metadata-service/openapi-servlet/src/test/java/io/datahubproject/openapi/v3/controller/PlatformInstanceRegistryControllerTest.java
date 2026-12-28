@@ -1051,7 +1051,7 @@ public class PlatformInstanceRegistryControllerTest {
     return new PlatformInstanceClaimService(
         TestOperationContexts.systemContextNoSearchAuthorization(),
         entityService,
-        mock(PlatformInstanceRegistryCache.class),
+        mock(ConnectionClaimStore.class),
         (platform, namespace) -> true);
   }
 

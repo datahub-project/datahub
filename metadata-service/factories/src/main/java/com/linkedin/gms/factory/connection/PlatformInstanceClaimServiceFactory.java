@@ -1,7 +1,7 @@
 package com.linkedin.gms.factory.connection;
 
+import com.linkedin.metadata.connectionregistry.ConnectionClaimStore;
 import com.linkedin.metadata.connectionregistry.PlatformInstanceClaimService;
-import com.linkedin.metadata.connectionregistry.PlatformInstanceRegistryCache;
 import com.linkedin.metadata.entity.EntityService;
 import io.datahubproject.metadata.context.OperationContext;
 import javax.annotation.Nonnull;
@@ -16,10 +16,10 @@ public class PlatformInstanceClaimServiceFactory {
   @Nonnull
   protected PlatformInstanceClaimService getInstance(
       final EntityService<?> entityService,
-      @Qualifier("platformInstanceRegistryCache") final PlatformInstanceRegistryCache cache,
+      @Qualifier("connectionClaimStore") final ConnectionClaimStore claimStore,
       @Qualifier("systemOperationContext") final OperationContext systemOperationContext) {
     // Namespaces are accepted as sent until the server carries the namespace normalizer.
     return new PlatformInstanceClaimService(
-        systemOperationContext, entityService, cache, (platform, namespace) -> true);
+        systemOperationContext, entityService, claimStore, (platform, namespace) -> true);
   }
 }

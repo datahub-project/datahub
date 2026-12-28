@@ -90,7 +90,7 @@ public class PlatformInstanceClaimServiceTest {
   private List<AuditStamp> stamps;
   private List<OperationContext> writeContexts;
   @Nullable private Runnable beforeNextWrite;
-  private List<ConnectionClaim> cached;
+  private ConnectionClaimStore claimStore;
   private PlatformInstanceClaimService service;
 
   @BeforeMethod
@@ -102,7 +102,6 @@ public class PlatformInstanceClaimServiceTest {
     stamps = new ArrayList<>();
     writeContexts = new ArrayList<>();
     beforeNextWrite = null;
-    cached = new ArrayList<>();
 
     entityService = mock(EntityService.class);
     when(entityService.getLatestEnvelopedAspects(any(), any(), any(), anyBoolean()))
@@ -182,11 +181,14 @@ public class PlatformInstanceClaimServiceTest {
               }
               return List.of();
             });
-    PlatformInstanceRegistryCache cache = mock(PlatformInstanceRegistryCache.class);
-    when(cache.getClaims()).thenAnswer(invocation -> cached);
+    claimStore = mock(ConnectionClaimStore.class);
+    when(claimStore.load()).thenAnswer(invocation -> listStored());
     service =
         new PlatformInstanceClaimService(
-            SYSTEM, entityService, cache, (platform, namespace) -> !namespace.contains("UPPER"));
+            SYSTEM,
+            entityService,
+            claimStore,
+            (platform, namespace) -> !namespace.contains("UPPER"));
   }
 
   private void apply(
@@ -225,6 +227,14 @@ public class PlatformInstanceClaimServiceTest {
     versions.merge(urn, 1L, Long::sum);
   }
 
+  /** What the claim store lists: every claim whose connection is not soft-deleted. */
+  private List<ConnectionClaim> listStored() {
+    return stored.entrySet().stream()
+        .filter(e -> !removed.contains(e.getKey()))
+        .map(e -> ConnectionClaim.of(e.getKey(), e.getValue()))
+        .toList();
+  }
+
   private static ClaimIntent intent(String namespace, @Nullable String instance) {
     return new ClaimIntent(PLATFORM, namespace, instance(instance), "PROD", List.of());
   }
@@ -239,12 +249,6 @@ public class PlatformInstanceClaimServiceTest {
 
   private static List<String> urns(List<ClaimRelease> connections) {
     return connections.stream().map(ClaimRelease::urn).toList();
-  }
-
-  /** Lists the stored claims in the cache, as a refresh would. */
-  private void refreshCache() {
-    cached =
-        stored.entrySet().stream().map(e -> ConnectionClaim.of(e.getKey(), e.getValue())).toList();
   }
 
   @Test
@@ -284,7 +288,6 @@ public class PlatformInstanceClaimServiceTest {
   @Test
   public void testAnIncompleteRunReleasesNothing() {
     run("sf-prod", true, intent(OTHER_NAMESPACE, "prod_a"));
-    refreshCache();
     int written = writes.size();
 
     RunResult result = run("sf-prod", false, intent(ClaimFixtures.NAMESPACE, "prod_a"));
@@ -302,14 +305,23 @@ public class PlatformInstanceClaimServiceTest {
         intent(ClaimFixtures.NAMESPACE, "prod_a"),
         intent(OTHER_NAMESPACE, "prod_a"));
     run("sf-usage", true, intent(OTHER_NAMESPACE, "prod_a"));
-    run("sf-prod", true, intent("postgres://pg-third.internal:5432", "prod_a"));
-    refreshCache();
 
     RunResult result = run("sf-prod", true, intent("postgres://pg-third.internal:5432", "prod_a"));
 
     assertNull(result.notReleased());
     assertEquals(namespaces(result.retired()), List.of(ClaimFixtures.NAMESPACE));
     assertEquals(namespaces(result.released()), List.of(OTHER_NAMESPACE));
+  }
+
+  @Test
+  public void testARunThatCannotListTheClaimsStillReportsTheOnesItWrote() {
+    when(claimStore.load()).thenThrow(new IllegalStateException("storage is down"));
+
+    RunResult result = run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
+
+    assertEquals(result.claims().get(0).transition(), ClaimTransition.CREATE);
+    assertNotNull(result.notReleased());
+    assertFalse(result.notReleased().contains("storage is down"));
   }
 
   @Test
@@ -351,7 +363,6 @@ public class PlatformInstanceClaimServiceTest {
     ClaimIntent pinned = intent(ClaimFixtures.NAMESPACE, "prod_a");
     service.claimManually(CALLER, ANYONE, pinned);
     run("sf-prod", true, pinned);
-    refreshCache();
 
     RunResult result = run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_b"));
 
@@ -367,7 +378,6 @@ public class PlatformInstanceClaimServiceTest {
     ClaimIntent deleted = intent(OTHER_NAMESPACE, "prod_a");
     ClaimIntent unpresented = intent(UNPRESENTED_NAMESPACE, "prod_a");
     run("sf-prod", true, deleted, unpresented);
-    refreshCache();
     removed.add(deleted.connectionUrn());
     DataPlatformConnectionInfo deletedClaim = stored.get(deleted.connectionUrn());
 
@@ -385,12 +395,17 @@ public class PlatformInstanceClaimServiceTest {
     ClaimIntent deleted = intent(OTHER_NAMESPACE, "prod_a");
     ClaimIntent kept = intent(ClaimFixtures.NAMESPACE, "prod_a");
     run("sf-prod", true, deleted, kept);
-    refreshCache();
-    removed.add(deleted.connectionUrn());
     DataPlatformConnectionInfo deletedClaim = stored.get(deleted.connectionUrn());
+    // Deleted right after the claims are listed: a release would change a claim nobody can see,
+    // and restoring the connection would not bring it back.
+    when(claimStore.load())
+        .thenAnswer(
+            invocation -> {
+              List<ConnectionClaim> listed = listStored();
+              removed.add(deleted.connectionUrn());
+              return listed;
+            });
 
-    // The cache still lists the deleted connection, but a release would change a claim nobody
-    // can see, and restoring the connection would not bring it back.
     RunResult result = run("sf-prod", true, kept);
 
     assertTrue(result.released().isEmpty());
@@ -402,7 +417,6 @@ public class PlatformInstanceClaimServiceTest {
   public void testAReleaseRefusedOnAClaimTheCallerMayNotReadDoesNotNameIt() {
     ClaimIntent hidden = intent(ClaimFixtures.NAMESPACE, "prod_a");
     run("sf-prod", true, hidden);
-    refreshCache();
     int written = writes.size();
 
     // May update every connection but read none: the participant was reported by another actor,
@@ -592,7 +606,6 @@ public class PlatformInstanceClaimServiceTest {
   @Test
   public void testAnotherActorCannotReleaseAPipelineItDoesNotRun() {
     run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
-    refreshCache();
     int written = writes.size();
 
     RunResult result = service.reportRun(OTHER, INGESTION, "sf-prod", List.of(), true, null, null);
@@ -714,7 +727,6 @@ public class PlatformInstanceClaimServiceTest {
     double written = count(registry, "datahub.platform_instance.claims", "WRITTEN");
     double rejected = count(registry, "datahub.platform_instance.claims", "REJECTED_KEY");
     run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
-    refreshCache();
     double released = count(registry, "datahub.platform_instance.releases", "RETIRED");
 
     run("sf-prod", true, intent("snowflake://UPPER", "prod_a"));
@@ -733,7 +745,6 @@ public class PlatformInstanceClaimServiceTest {
   @Test
   public void testARunReadsItsClaimsInOneBatch() throws Exception {
     run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
-    refreshCache();
     clearInvocations(entityService);
 
     run(
@@ -771,7 +782,6 @@ public class PlatformInstanceClaimServiceTest {
     ClaimIntent readable = intent(ClaimFixtures.NAMESPACE, "prod_a");
     ClaimIntent hidden = intent(OTHER_NAMESPACE, "prod_a");
     run("sf-prod", true, readable, hidden);
-    refreshCache();
     int written = writes.size();
 
     RunResult result =
@@ -907,7 +917,6 @@ public class PlatformInstanceClaimServiceTest {
     ClaimIntent shared = intent(OTHER_NAMESPACE, "prod_a");
     run("sf-prod", true, retired, shared);
     run("other", true, shared);
-    refreshCache();
     MeterRegistry registry = SYSTEM.getMetricUtils().orElseThrow().getRegistry();
     double counted = count(registry, "datahub.platform_instance.releases", "RETIRED");
 
@@ -924,7 +933,6 @@ public class PlatformInstanceClaimServiceTest {
   @Test
   public void testAFailedReleaseTheCallerMayNotReadIsNotNamed() {
     run("sf-prod", true, intent(ClaimFixtures.NAMESPACE, "prod_a"));
-    refreshCache();
     beforeNextWrite =
         () -> {
           throw new IllegalStateException("storage is down");

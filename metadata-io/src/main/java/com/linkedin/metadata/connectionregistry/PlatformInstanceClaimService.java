@@ -56,7 +56,7 @@ public class PlatformInstanceClaimService {
 
   @Nonnull private final OperationContext systemContext;
   @Nonnull private final EntityService<?> entityService;
-  @Nonnull private final PlatformInstanceRegistryCache cache;
+  @Nonnull private final ConnectionClaimStore claimStore;
 
   /**
    * Whether a namespace is in the form the server's normalizer gives for its platform. A client
@@ -109,6 +109,8 @@ public class PlatformInstanceClaimService {
 
   private static final String NOT_WRITTEN =
       "The server could not write the claim; its log has the cause.";
+  private static final String NOT_LISTED =
+      "The server could not list the claims, so none was released; its log has the cause.";
   private static final String NOT_RELEASED =
       "The claim could not be released; the server's log has the cause.";
 
@@ -123,9 +125,9 @@ public class PlatformInstanceClaimService {
     }
 
     /**
-     * What the caller is told. The candidates come from a cache read as the system, and any caller
-     * may name any pipeline, so a connection the caller may not read is left out whatever its
-     * release did: even a count would tell them it exists.
+     * What the caller is told. The candidates are listed as the system, and any caller may name any
+     * pipeline, so a connection the caller may not read is left out whatever its release did: even
+     * a count would tell them it exists.
      */
     private Releases readableBy(
         @Nonnull OperationContext caller, @Nonnull ClaimAuthorizer authorizer) {
@@ -248,7 +250,12 @@ public class PlatformInstanceClaimService {
               : unique.isEmpty()
                   ? null
                   : unique.values().stream().map(ClaimIntent::platform).collect(Collectors.toSet());
-      releaseUnpresented(caller, authorizer, pipeline, unique.keySet(), scope, releases);
+      List<ConnectionClaim> stored = listClaims();
+      if (stored == null) {
+        notReleased = NOT_LISTED;
+      } else {
+        releaseUnpresented(caller, authorizer, pipeline, stored, unique.keySet(), scope, releases);
+      }
     }
     count(outcomes, releases);
     Releases visible = releases.readableBy(caller, authorizer);
@@ -452,20 +459,36 @@ public class PlatformInstanceClaimService {
   }
 
   /**
-   * Takes {@code pipeline} off the claims it no longer presents. The candidates come from the
-   * registry cache, which may lag; each release reads the claim again before deciding.
+   * Every claim, read from storage: the registry cache may not hold one yet that this pipeline's
+   * previous run made, and if no later run follows, a claim missed here is never released. Null
+   * when they cannot be read; the run's own claims are written by then and must still be reported.
+   */
+  @Nullable
+  private List<ConnectionClaim> listClaims() {
+    try {
+      return claimStore.load();
+    } catch (RuntimeException e) {
+      log.warn("Failed to list the platform instance claims to release", e);
+      return null;
+    }
+  }
+
+  /**
+   * Takes {@code pipeline} off the claims it no longer presents. Each release reads the claim again
+   * before deciding.
    */
   private void releaseUnpresented(
       @Nonnull OperationContext caller,
       @Nonnull ClaimAuthorizer authorizer,
       @Nonnull String pipeline,
+      @Nonnull List<ConnectionClaim> stored,
       @Nonnull Set<Urn> presented,
       @Nullable Set<Urn> platforms,
       @Nonnull Releases releases) {
     Set<String> platformIds =
         platforms == null ? null : platforms.stream().map(Urn::getId).collect(Collectors.toSet());
     List<Urn> candidates = new ArrayList<>();
-    for (ConnectionClaim candidate : cache.getClaims()) {
+    for (ConnectionClaim candidate : stored) {
       Urn urn = candidate.getUrn();
       if (!presented.contains(urn)
           && candidate.isListing(pipeline)
@@ -476,8 +499,8 @@ public class PlatformInstanceClaimService {
     Prefetched reads = prefetch(candidates);
     for (Urn urn : candidates) {
       if (reads.isRemoved(urn)) {
-        // The cache may still list a soft-deleted connection. Releasing it would change a claim
-        // nobody can see, and restoring the connection would not bring the claim back.
+        // Soft-deleted since the claims were listed. Releasing it would change a claim nobody can
+        // see, and restoring the connection would not bring the claim back.
         continue;
       }
       if (!authorizer.mayUpdate(caller, urn, true)) {

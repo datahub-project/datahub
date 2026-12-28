@@ -16,7 +16,8 @@ import lombok.extern.slf4j.Slf4j;
  * claim lookup read it, so neither scans primary storage per request.
  *
  * <p>Refreshed on a fixed interval, like the policy cache. A stale copy is safe: a claim made since
- * the last refresh resolves on a later read, and an edge that misses it is emitted as before.
+ * the last refresh resolves on a later read, and an edge that misses it is emitted as before. Not
+ * for finding claims to release: one missed there may never be looked for again.
  */
 @Slf4j
 public class PlatformInstanceRegistryCache implements AutoCloseable {
