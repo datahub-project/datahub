@@ -1481,10 +1481,11 @@ class TestMultiTableInsert:
         )
         assert target_a.column_lineage is not None
         (lineage,) = target_a.column_lineage
-        assert lineage.downstream.column == "x"
+        expected_column = extractor.identifiers.snowflake_column_identifier("X")
+        assert lineage.downstream.column == expected_column
         (source,) = lineage.upstreams
         assert source.table == extractor.identifiers.gen_dataset_urn("db.s.src")
-        assert source.column == "x"
+        assert source.column == expected_column
         assert isinstance(target_b, PreparsedQuery)
         assert target_b.downstream == extractor.identifiers.gen_dataset_urn(
             "db.s.target_b"
