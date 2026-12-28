@@ -30,6 +30,7 @@ class BigQueryDataReader(DataReader):
         *,
         sample_size_percent: Optional[float] = None,
         filter: Optional[str] = None,
+        location: Optional[str] = None,
     ) -> Dict[str, list]:
         """
         table_id should be in the form [project, dataset, schema]
@@ -59,7 +60,7 @@ class BigQueryDataReader(DataReader):
                 + f"TABLESAMPLE SYSTEM ({sample_pc:.8f} percent)"
             )
             # Ref: https://cloud.google.com/bigquery/docs/samples/bigquery-query-results-dataframe
-            df = self.client.query_and_wait(sql).to_dataframe()
+            df = self.client.query_and_wait(sql, location=location).to_dataframe()
             time_taken = timer.elapsed_seconds()
             logger.debug(
                 f"Finished collecting sample values for table {project}.{dataset}.{table_name};"

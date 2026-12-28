@@ -123,19 +123,23 @@ class TestMetadataReadCapability:
                 BigQuerySchemaApi,
                 "get_datasets_for_project_id",
                 autospec=True,
-                return_value=[BigqueryDataset(name="ds")],
+                return_value=[BigqueryDataset(name="ds", location="europe-west1")],
             ),
             patch.object(
                 BigQuerySchemaApi,
                 "get_tables_for_dataset",
                 autospec=True,
                 return_value=[object()],
-            ),
+            ) as get_tables,
         ):
             report = BigQueryTestConnection.metadata_read_capability_test(
                 ["proj-a", "proj-b"], self._config()
             )
         assert report.capable
+        assert get_tables.call_count == 2
+        assert {call.kwargs["location"] for call in get_tables.call_args_list} == {
+            "europe-west1"
+        }
 
 
 class TestLineageAndUsageCapability:

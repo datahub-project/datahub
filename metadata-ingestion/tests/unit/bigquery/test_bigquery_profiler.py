@@ -617,9 +617,12 @@ def test_execute_query_safely_bounds_result_fetch_with_timeout():
     client.query.return_value = query_job
 
     with patch.object(executor, "_get_client", return_value=client):
-        executor.execute_query_safely("SELECT 1 FROM `p.d.t` LIMIT 1")
+        executor.execute_query_safely(
+            "SELECT 1 FROM `p.d.t` LIMIT 1", location="europe-west1"
+        )
 
     query_job.result.assert_called_once_with(timeout=expected)
+    assert client.query.call_args.kwargs["location"] == "europe-west1"
 
 
 def test_partition_metadata_cache_population_failure_reports_and_empties():
@@ -633,7 +636,7 @@ def test_partition_metadata_cache_population_failure_reports_and_empties():
         side_effect=RuntimeError("permission denied"),
     ):
         result = profiler._get_cached_partition_metadata(
-            "proj-123456", "test_dataset", "test_table"
+            "proj-123456", "test_dataset", "test_table", None
         )
 
     assert result is None
@@ -658,10 +661,10 @@ def test_cached_metadata_absent_table_after_success_is_authoritative_unpartition
         profiler.query_executor, "execute_query_safely", return_value=rows
     ):
         partitioned = profiler._get_cached_partition_metadata(
-            "proj-123456", "ds", "partitioned_tbl"
+            "proj-123456", "ds", "partitioned_tbl", None
         )
         unpartitioned = profiler._get_cached_partition_metadata(
-            "proj-123456", "ds", "some_plain_tbl"
+            "proj-123456", "ds", "some_plain_tbl", None
         )
 
     assert partitioned == {"partition_columns": ["dt"], "column_types": {"dt": "DATE"}}
@@ -1819,6 +1822,7 @@ def test_deferred_external_single_partition_label_and_cache():
 
     deferred = _build_deferred_external_request(profiler)
     deferred.bq_table.max_partition_id = "20230101"
+    deferred.bq_table.dataset_location = "europe-west1"
 
     with (
         patch.object(
@@ -1836,7 +1840,10 @@ def test_deferred_external_single_partition_label_and_cache():
 
     assert result.request is not None
     assert result.request.batch_kwargs.get("partition") == "20230101"
-    mock_cache.assert_called_once_with("test-project", "test_dataset", "ext_events")
+    mock_cache.assert_called_once_with(
+        "test-project", "test_dataset", "ext_events", "europe-west1"
+    )
+    assert mock_filters.call_args.args[3].keywords["location"] == "europe-west1"
     assert "cached_partition_metadata" in mock_filters.call_args.kwargs
 
 

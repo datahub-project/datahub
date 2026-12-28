@@ -1388,8 +1388,9 @@ def test_partition_discovery_cache_avoids_repeat_info_schema_queries():
 
     call_count = 0
 
-    def execute(query: str, job_config: Any, context: str) -> list:
+    def execute(query: str, job_config: Any, context: str, *, location: str) -> list:
         nonlocal call_count
+        assert location == "europe-west1"
         if "INFORMATION_SCHEMA.COLUMNS" in query and "is_partitioning_column" in query:
             call_count += 1
             return [
@@ -1403,8 +1404,12 @@ def test_partition_discovery_cache_avoids_repeat_info_schema_queries():
         return []
 
     with patch.object(profiler.query_executor, "execute_query_safely", new=execute):
-        profiler._populate_partition_metadata_cache("test-project-123456", "ds")
-        profiler._populate_partition_metadata_cache("test-project-123456", "ds")
+        profiler._populate_partition_metadata_cache(
+            "test-project-123456", "ds", "europe-west1"
+        )
+        profiler._populate_partition_metadata_cache(
+            "test-project-123456", "ds", "europe-west1"
+        )
 
     assert call_count == 1
     cache = profiler._partition_metadata_cache[("test-project-123456", "ds")]

@@ -3,6 +3,7 @@ import logging
 import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
+from functools import partial
 from typing import TYPE_CHECKING, Dict, Iterable, List, Optional, Set, Tuple
 
 import requests
@@ -273,7 +274,9 @@ class BigqueryProfiler(GenericProfiler):
             env=self.config.env,
         )
 
-    def _populate_partition_metadata_cache(self, project: str, dataset: str) -> None:
+    def _populate_partition_metadata_cache(
+        self, project: str, dataset: str, location: Optional[str]
+    ) -> None:
         """Pre-fetch partition metadata for all tables in a dataset in one query.
 
         A single INFORMATION_SCHEMA.COLUMNS query per dataset is far cheaper than
@@ -297,7 +300,10 @@ class BigqueryProfiler(GenericProfiler):
             job_config = QueryJobConfig()
 
             rows = self.query_executor.execute_query_safely(
-                query, job_config, f"partition metadata cache for {project}.{dataset}"
+                query,
+                job_config,
+                f"partition metadata cache for {project}.{dataset}",
+                location=location,
             )
 
             dataset_cache: Dict[str, CachedPartitionMetadata] = {}
@@ -332,13 +338,13 @@ class BigqueryProfiler(GenericProfiler):
             self._partition_cache_failed.add(cache_key)
 
     def _get_cached_partition_metadata(
-        self, project: str, dataset: str, table_name: str
+        self, project: str, dataset: str, table_name: str, location: Optional[str]
     ) -> Optional[CachedPartitionMetadata]:
         cache_key = (project, dataset)
 
         with self._cache_lock:
             if cache_key not in self._partition_metadata_cache:
-                self._populate_partition_metadata_cache(project, dataset)
+                self._populate_partition_metadata_cache(project, dataset, location)
 
             dataset_cache = self._partition_metadata_cache.get(cache_key, {})
             table_metadata = dataset_cache.get(table_name)
@@ -532,14 +538,17 @@ class BigqueryProfiler(GenericProfiler):
         self._partition_discovery_calls += 1
 
         cached_metadata = self._get_cached_partition_metadata(
-            db_name, schema_name, bq_table.name
+            db_name, schema_name, bq_table.name, bq_table.dataset_location
         )
 
         partition_filters = self.partition_discovery.get_required_partition_filters(
             bq_table,
             db_name,
             schema_name,
-            self.query_executor.execute_query_safely,
+            partial(
+                self.query_executor.execute_query_safely,
+                location=bq_table.dataset_location,
+            ),
             cached_partition_metadata=cached_metadata,
         )
 
@@ -986,14 +995,20 @@ class BigqueryProfiler(GenericProfiler):
             )
 
             cached_metadata = self._get_cached_partition_metadata(
-                deferred.db_name, deferred.schema_name, bq_table.name
+                deferred.db_name,
+                deferred.schema_name,
+                bq_table.name,
+                bq_table.dataset_location,
             )
 
             partition_filters = self.partition_discovery.get_required_partition_filters(
                 bq_table,
                 deferred.db_name,
                 deferred.schema_name,
-                self.query_executor.execute_query_safely,
+                partial(
+                    self.query_executor.execute_query_safely,
+                    location=bq_table.dataset_location,
+                ),
                 cached_partition_metadata=cached_metadata,
             )
 
@@ -1163,10 +1178,11 @@ class BigqueryProfiler(GenericProfiler):
             # out. The workers then hit an already-populated cache (a fast locked dict
             # read) instead of racing to run the dataset-wide INFORMATION_SCHEMA query,
             # and the cache lock never wraps network I/O during the parallel phase.
-            for project, dataset in {
-                (d.db_name, d.schema_name) for d in deferred_external
+            for project, dataset, location in {
+                (d.db_name, d.schema_name, d.bq_table.dataset_location)
+                for d in deferred_external
             }:
-                self._populate_partition_metadata_cache(project, dataset)
+                self._populate_partition_metadata_cache(project, dataset, location)
 
             # ThreadedIteratorExecutor yields results on the main thread as workers
             # complete, so all report mutations (warnings, skip accounting, profiled

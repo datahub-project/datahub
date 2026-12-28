@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### BigQuery: dataset metadata queries use the dataset's location
+
+**Affected:** BigQuery ingestion recipes that set `extra_client_options.location` to a location that differs from an ingested dataset's location.
+
+**Before:** Dataset-scoped metadata queries inherited the client default, so BigQuery could reject queries for datasets in other locations. Without a client default, BigQuery already inferred the location from the dataset-qualified query.
+
+**Now:** Dataset-scoped metadata queries use the dataset's reported location when available. Queries for datasets with no reported location retain the previous behavior.
+
+**What to do:** No recipe changes are required.
+
 ### Search V3: split column names (`qualifiedName_1` / `name_1`) and opt-in column search ([#22469](https://github.com/datahub-project/datahub/pull/22469))
 
 **Affected:** deployments running Search V3 that filter, facet, or search on `fieldPaths`, or have wide schemas. Search V2/V2.5 mappings, documents, queries, and graph edges are unchanged.

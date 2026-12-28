@@ -2,11 +2,13 @@
 lightweight table discovery, schema field generation and dataset workunits."""
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any, Dict, Iterable, List, Optional
 from unittest.mock import create_autospec, patch
 
 import pytest
-from google.cloud.bigquery.table import TableListItem
+from google.api_core.exceptions import NotFound
+from google.cloud.bigquery.table import Row, TableListItem
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -47,8 +49,10 @@ from tests.unit.bigquery.conftest import (
     PROJECT,
     as_mock,
     make_schema_gen,
+    make_source,
     make_table,
 )
+from tests.unit.bigquery.query_result_fakes import FakeResultPage
 
 NOW = datetime(2024, 1, 1, tzinfo=timezone.utc)
 
@@ -236,6 +240,54 @@ class TestProjectProcessing:
 
 
 class TestProcessSchema:
+    @pytest.mark.parametrize(
+        ("location", "query_fails"), [("EU", False), (None, False), ("EU", True)]
+    )
+    def test_classification_sampling_uses_table_location(
+        self, location: Optional[str], query_fails: bool
+    ) -> None:
+        with patch(
+            "datahub.ingestion.glossary.classification_mixin.ClassificationHandler.get_classifiers",
+            return_value=[],
+        ):
+            schema_gen = make_schema_gen(
+                classification={"enabled": True},
+                extra_client_options={"location": "US"},
+                include_views=False,
+                include_table_snapshots=False,
+            )
+        assert schema_gen.data_reader is not None
+        client = as_mock(schema_gen.data_reader.client)
+        client.location = "US"
+        if query_fails:
+            client.query_and_wait.side_effect = NotFound("Table not found")
+        else:
+            df = client.query_and_wait.return_value.to_dataframe.return_value
+            df.to_dict.return_value = {"id": [1]}
+
+        api = as_mock(schema_gen.schema_api)
+        api.get_columns_for_dataset.return_value = _columns(
+            {"events": [make_column("id", "INT64")]}
+        )
+        with patch.object(
+            schema_gen,
+            "get_tables_for_dataset",
+            autospec=True,
+            return_value=[make_table("events", dataset_location=location)],
+        ):
+            workunits = list(
+                schema_gen._process_schema(
+                    PROJECT, BigqueryDataset(DATASET, location=location), {}, {}, {}
+                )
+            )
+
+        client.query_and_wait.assert_called_once()
+        assert client.query_and_wait.call_args.kwargs["location"] == location
+        assert len(aspects_of(workunits, SchemaMetadataClass)) == 1
+        assert schema_gen.report.num_tables_fetch_sample_values_failed == int(
+            query_fails
+        )
+
     def test_full_schema_path_emits_tables_views_and_snapshots(self) -> None:
         """One dataset with a table, a view and a snapshot: the dataset
         container carries location, description and label tags, every entity
@@ -305,6 +357,12 @@ class TestProcessSchema:
         # Rate limiter is threaded through to the columns query.
         columns_kwargs = api.get_columns_for_dataset.call_args.kwargs
         assert columns_kwargs["rate_limiter"] is not None
+        assert columns_kwargs["location"] == "EU"
+        assert (
+            api.get_table_constraints_for_dataset.call_args.kwargs["location"] == "EU"
+        )
+        assert api.get_views_for_dataset.call_args.kwargs["location"] == "EU"
+        assert api.get_snapshots_for_dataset.call_args.kwargs["location"] == "EU"
 
         container_props = aspects_of(wus, ContainerPropertiesClass)
         dataset_container = next(c for c in container_props if c.name == DATASET)
@@ -437,6 +495,49 @@ class TestLightweightDiscovery:
             f"projects/{PROJECT}/datasets/{DATASET}/tables/plain",
         ]
         api.get_columns_for_dataset.assert_not_called()
+
+
+@pytest.fixture
+def table_metadata_job() -> SimpleNamespace:
+    row = Row(
+        ("events", "BASE TABLE", NOW, None, None),
+        {"table_name": 0, "table_type": 1, "created": 2, "comment": 3, "ddl": 4},
+    )
+    return SimpleNamespace(
+        job_id="synthetic-job",
+        result=lambda: SimpleNamespace(
+            api_request=object(),
+            total_rows=1,
+            pages=[FakeResultPage([row])],
+        ),
+    )
+
+
+def test_tables_query_uses_dataset_location_instead_of_client_default(
+    table_metadata_job: SimpleNamespace,
+) -> None:
+    schema_gen = make_source(
+        use_tables_list_query_v2=False,
+        extra_client_options={"location": "US"},
+    ).bq_schema_extractor
+    client = as_mock(schema_gen.schema_api.bq_client)
+    client.location = "US"
+    client.list_tables.return_value = [table_list_item("events", "TABLE")]
+
+    def query(
+        sql: str, *, location: Optional[str] = None, **kwargs: Any
+    ) -> SimpleNamespace:
+        if (location or client.location) != "europe-west1":
+            raise NotFound("INFORMATION_SCHEMA.TABLES was not found in location US")
+        return table_metadata_job
+
+    client.query.side_effect = query
+    tables = list(
+        schema_gen.get_tables_for_dataset(
+            PROJECT, BigqueryDataset(DATASET, location="europe-west1")
+        )
+    )
+    assert [table.name for table in tables] == ["events"]
 
 
 class TestCoreTableDetails:

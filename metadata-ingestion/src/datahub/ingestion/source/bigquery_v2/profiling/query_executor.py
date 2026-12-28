@@ -54,7 +54,12 @@ class QueryExecutor:
                 raise ValueError(f"Query contains dangerous pattern: {pattern}")
 
     def execute_query_safely(
-        self, query: str, job_config: Optional[QueryJobConfig] = None, context: str = ""
+        self,
+        query: str,
+        job_config: Optional[QueryJobConfig] = None,
+        context: str = "",
+        *,
+        location: Optional[str] = None,
     ) -> List[Row]:
         # Failures are logged at DEBUG and re-raised, never swallowed: the
         # partition-detection probe relies on the exception, and the caller holds the
@@ -76,7 +81,7 @@ class QueryExecutor:
             # Bound the job-submission RPC too: a stalled insert request could otherwise
             # exceed the fetch timeout before result()'s own timeout is reached.
             query_job = self._get_client().query(
-                query, job_config=job_config, timeout=timeout
+                query, job_config=job_config, timeout=timeout, location=location
             )
             # job_timeout_ms bounds server-side execution, but result() with no client-side
             # timeout can still block on queue delay, a slow cancel, or a hung result

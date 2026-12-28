@@ -766,6 +766,7 @@ class BigQuerySchemaGenerator:
                     extract_policy_tags_from_catalog=self.config.extract_policy_tags_from_catalog,
                     report=self.report,
                     rate_limiter=rate_limiter,
+                    location=bigquery_dataset.location,
                 )
                 if (
                     self.config.include_table_constraints
@@ -775,6 +776,7 @@ class BigQuerySchemaGenerator:
                         project_id=project_id,
                         dataset_name=dataset_name,
                         report=self.report,
+                        location=bigquery_dataset.location,
                     )
 
             if self.config.include_tables:
@@ -809,7 +811,8 @@ class BigQuerySchemaGenerator:
                                 / table.rows_count
                                 if table.rows_count
                                 else None
-                            )
+                            ),
+                            location=table.dataset_location,
                         ),
                     )
 
@@ -824,6 +827,7 @@ class BigQuerySchemaGenerator:
                         dataset_name,
                         fetch_legacy_table_stats,
                         self.report,
+                        location=bigquery_dataset.location,
                     )
                 )
                 yield from self._process_views_for_dataset(
@@ -841,6 +845,7 @@ class BigQuerySchemaGenerator:
                         dataset_name,
                         fetch_legacy_table_stats,
                         self.report,
+                        location=bigquery_dataset.location,
                     )
                 )
 
@@ -1733,6 +1738,7 @@ class BigQuerySchemaGenerator:
                         items_to_get,
                         with_partitions,
                         shard_families,
+                        location=dataset.location,
                     )
                     items_to_get.clear()
 
@@ -1743,6 +1749,7 @@ class BigQuerySchemaGenerator:
                     items_to_get,
                     with_partitions,
                     shard_families,
+                    location=dataset.location,
                 )
 
         self.report.metadata_extraction_sec[f"{project_id}.{dataset.name}"] = (
@@ -1756,6 +1763,8 @@ class BigQuerySchemaGenerator:
         items_to_get: Dict[str, TableListItem],
         with_partitions: bool,
         shard_families: Dict[str, List[str]],
+        *,
+        location: Optional[str],
     ) -> Iterable[BigqueryTable]:
         tables = self.schema_api.get_tables_for_dataset(
             project_id,
@@ -1764,6 +1773,7 @@ class BigQuerySchemaGenerator:
             with_partitions=with_partitions,
             use_legacy_table_stats=self.config.use_legacy_table_stats,
             report=self.report,
+            location=location,
         )
         # Only the latest shard of a collapsed sharded table is queried above, so its
         # stats cover that one shard. Sum the whole family separately.
@@ -1778,7 +1788,7 @@ class BigQuerySchemaGenerator:
 
         try:
             totals = self.schema_api.get_sharded_table_stats(
-                project_id, dataset_name, families
+                project_id, dataset_name, families, location=location
             )
         except Exception as e:
             totals = {}

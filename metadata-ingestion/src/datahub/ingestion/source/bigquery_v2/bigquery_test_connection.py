@@ -119,6 +119,7 @@ class BigQueryTestConnection:
                     with_partitions=config.have_table_data_read_permission,
                     use_legacy_table_stats=config.use_legacy_table_stats,
                     report=BigQueryV2Report(),
+                    location=result[0].location,
                 )
                 if len(list(tables)) == 0:
                     return CapabilityReport(
