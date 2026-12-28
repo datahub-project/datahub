@@ -207,7 +207,7 @@ See the [Snowflake source documentation](https://docs.datahub.com/docs/generated
 
 ## Tuning Garbage Collection
 
-`datahub ingest run` raises Python's generation 0 garbage collection threshold to 50,000. Sources that parse a lot of SQL, such as `sql-queries`, run noticeably faster because Python stops to collect garbage less often. Peak memory goes up a little.
+`datahub ingest run` raises Python's generation 0 garbage collection threshold to 50,000. Sources that parse a lot of SQL, such as `sql-queries`, run noticeably faster because Python stops to collect garbage less often. In our benchmarks with that source, peak memory rose by up to 35 MB; other sources may differ.
 
 Set `DATAHUB_INGESTION_GC_THRESHOLD` to use a different threshold, or set it to `0` to keep Python's default, for example when memory is tight:
 

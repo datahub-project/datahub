@@ -591,9 +591,10 @@ def get_ingestion_gc_threshold() -> int:
     """
     var = "DATAHUB_INGESTION_GC_THRESHOLD"
     threshold = _get_int_env(var, 50_000)
-    if threshold < 0:
+    # gc.set_threshold takes a C int.
+    if not 0 <= threshold < 2**31:
         raise ValueError(
-            f"Environment variable {var}={threshold} must be 0 (off) or more."
+            f"Environment variable {var}={threshold} must be between 0 (off) and {2**31 - 1}."
         )
     return threshold
 

@@ -505,6 +505,15 @@ class TestGcThreshold:
 
         assert gc.get_threshold() == (expected_gen0, 11, 12)
 
+    @pytest.mark.parametrize("value", ["-1", str(2**31)])
+    def test_out_of_range_value_names_the_variable(
+        self, monkeypatch: pytest.MonkeyPatch, value: str
+    ) -> None:
+        monkeypatch.setenv("DATAHUB_INGESTION_GC_THRESHOLD", value)
+
+        with pytest.raises(ValueError, match="DATAHUB_INGESTION_GC_THRESHOLD"):
+            _raise_gc_threshold()
+
     def test_ingest_run_raises_it_before_creating_the_pipeline(
         self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     ) -> None:
