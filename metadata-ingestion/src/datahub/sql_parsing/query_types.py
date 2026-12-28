@@ -29,7 +29,7 @@ _COPY_SOURCE_URI_SCHEMES = frozenset(
 )
 
 # sqlglot reports ClickHouse databases as SCHEMA. NAMESPACE is Spark's synonym for it.
-_TABLE_CONTAINER_KINDS = frozenset({"DATABASE", "NAMESPACE", "SCHEMA"})
+_SCHEMA_OR_INDEX_KINDS = frozenset({"DATABASE", "INDEX", "NAMESPACE", "SCHEMA"})
 
 
 def _is_temp_table(table: sqlglot.exp.Table, dialect: sqlglot.Dialect) -> bool:
@@ -177,16 +177,17 @@ def get_query_type_of_sql(
     return QueryType.UNKNOWN, {}
 
 
-def is_table_container_ddl(statement: sqlglot.exp.Expr) -> bool:
-    """Whether this creates or drops a schema or database, rather than a table.
+def is_schema_or_index_ddl(statement: sqlglot.exp.Expr) -> bool:
+    """Whether this creates or drops a schema, database or index, not a table.
 
-    sqlglot still represents the target as an `exp.Table`, so it must not be
-    mistaken for a dataset.
+    These neither read nor write table data. sqlglot still represents some of the
+    names in them as an `exp.Table`, which must not be mistaken for lineage.
     """
     if not isinstance(statement, (sqlglot.exp.Create, sqlglot.exp.Drop)):
         return False
     kind = statement.args.get("kind")
-    return kind is not None and kind.upper() in _TABLE_CONTAINER_KINDS
+    # The last word, because T-SQL has kinds like "CLUSTERED INDEX".
+    return bool(kind and kind.upper().split()[-1] in _SCHEMA_OR_INDEX_KINDS)
 
 
 def is_create_table_ddl(statement: sqlglot.exp.Expression) -> bool:

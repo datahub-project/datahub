@@ -2017,16 +2017,44 @@ def test_schema_and_database_ddl_has_no_lineage(
     assert not result.column_lineage
 
 
-def test_postgres_create_unnamed_index() -> None:
+@pytest.mark.parametrize(
+    "dialect, sql, expected_query_type",
+    [
+        (
+            "postgres",
+            "CREATE INDEX ON my_schema.my_table (col_a)",
+            QueryType.CREATE_OTHER,
+        ),
+        (
+            "postgres",
+            "CREATE UNIQUE INDEX my_index ON my_schema.my_table (col_a)",
+            QueryType.CREATE_OTHER,
+        ),
+        ("mysql", "CREATE INDEX my_index ON my_table (col_a)", QueryType.CREATE_OTHER),
+        (
+            "mssql",
+            "CREATE CLUSTERED INDEX my_index ON my_schema.my_table (col_a)",
+            QueryType.CREATE_OTHER,
+        ),
+        ("postgres", "DROP INDEX my_index", QueryType.UNKNOWN),
+        ("mssql", "DROP INDEX my_index ON my_schema.my_table", QueryType.UNKNOWN),
+    ],
+)
+def test_index_ddl_has_no_lineage(
+    dialect: str, sql: str, expected_query_type: QueryType
+) -> None:
     result = sqlglot_lineage(
-        "CREATE INDEX ON my_schema.my_table (col_a)",
-        schema_resolver=SchemaResolver(platform="postgres"),
+        sql,
+        schema_resolver=SchemaResolver(platform=dialect),
         default_db="my_db",
     )
 
     assert result.debug_info.table_error is None
-    assert result.query_type == QueryType.CREATE_OTHER
+    assert result.debug_info.column_error is None
+    assert result.query_type == expected_query_type
+    assert result.in_tables == []
     assert result.out_tables == []
+    assert not result.column_lineage
 
 
 def test_bigquery_subquery_column_inference() -> None:
