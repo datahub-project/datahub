@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Redshift: profiling honours `match_fully_qualified_names`
+### Redshift: profiling honours `match_fully_qualified_names` ([#22591](https://github.com/datahub-project/datahub/pull/22591))
 
 - **Affected:** Redshift recipes with profiling enabled and `match_fully_qualified_names: true`.
 - **Before:** the profiler matched `schema_pattern` against the bare schema name, so an allow pattern written as `<database>.<schema>` matched nothing and no tables were profiled.
