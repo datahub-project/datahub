@@ -12,9 +12,13 @@ import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyMap;
 import static org.mockito.ArgumentMatchers.anySet;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
@@ -378,6 +382,28 @@ public class VersionSetCascadeDeleterImplTest {
     assertEquals(result.deletedColumnCopies(), 1);
     assertEquals(result.headUrn(), HEAD);
     assertFalse(result.headDeleted());
+  }
+
+  /** Each dataset snapshot's copies go as a dataset's columns do, bounded by its own versions. */
+  @Test
+  public void aSnapshotsColumnCopiesGoThroughTheDatasetColumnDelete() {
+    deleter.delete(caller, SET, false, HEAD);
+
+    for (Urn snapshot : List.of(SNAPSHOT_ONE, SNAPSHOT_TWO)) {
+      verify(hardDeleteService)
+          .deleteColumnsOf(any(), eq(snapshot), argThat(versions -> versions.isPresent()));
+    }
+  }
+
+  /** With column deletes off, deleteColumnsOf deletes nothing and the copies stay. */
+  @Test
+  public void theColumnCopiesStayWhenColumnDeletesAreOff() {
+    doReturn(0).when(hardDeleteService).deleteColumnsOf(any(), any(), any());
+
+    final VersionSetDeleteResult result = deleter.delete(caller, SET, false, HEAD);
+
+    assertEquals(stored.keySet(), Set.of(HEAD, COLUMN_COPY));
+    assertEquals(result.deletedColumnCopies(), 0);
   }
 
   @Test

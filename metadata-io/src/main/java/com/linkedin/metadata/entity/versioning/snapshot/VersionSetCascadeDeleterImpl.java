@@ -1,6 +1,7 @@
 package com.linkedin.metadata.entity.versioning.snapshot;
 
 import static com.linkedin.metadata.Constants.ASSERTION_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.IS_SNAPSHOT_FIELD_NAME;
 import static com.linkedin.metadata.Constants.VERSION_OF_RELATIONSHIP_NAME;
 import static com.linkedin.metadata.Constants.VERSION_PROPERTIES_ASPECT_NAME;
@@ -48,9 +49,10 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Deletes a version set, its snapshots, their column copies and the assertion snapshots taken of
- * them, and unversions (or deletes) HEAD. Only HEAD and snapshots are touched: the caller was
- * authorized on the set and its HEAD, not on any other entity that names the set.
+ * Deletes a version set, its snapshots and the assertion snapshots taken of them, with the
+ * snapshots' column copies when {@code hardDelete.delete-columns-enabled} is on, and unversions (or
+ * deletes) HEAD. Only HEAD and snapshots are touched: the caller was authorized on the set and its
+ * HEAD, not on any other entity that names the set.
  *
  * <p>No member list is stored, and the graph and the search index are both written asynchronously,
  * so members are looked for in every place that can name them, again and again until a pass finds
@@ -103,7 +105,7 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
   private final VersionSnapshotSupport support;
 
   /**
-   * @param hardDeleteService deletes HEAD, so its columns and dependents go as in any other delete
+   * @param hardDeleteService deletes HEAD as any other delete, and each snapshot's column copies
    * @param systemOperationContext finds the members, so the caller's view restrictions can't hide
    *     one; may be a lazy proxy
    */
@@ -355,9 +357,12 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
       @Nonnull OperationContext primary,
       @Nonnull OperationContext caller,
       @Nonnull final Urn snapshot) {
+    // Only a dataset snapshot has column copies; the others skip the read of their versions.
     final int columnCopies =
-        hardDeleteService.deleteColumnsOf(
-            caller, snapshot, entityService.captureDeleteCeiling(primary, snapshot));
+        DATASET_ENTITY_NAME.equals(snapshot.getEntityType())
+            ? hardDeleteService.deleteColumnsOf(
+                caller, snapshot, entityService.captureDeleteCeiling(primary, snapshot))
+            : 0;
     entityService.deleteUrn(deleterOf(snapshot, caller), snapshot);
     return columnCopies;
   }
