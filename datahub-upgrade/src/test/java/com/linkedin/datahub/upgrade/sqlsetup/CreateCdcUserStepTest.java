@@ -300,12 +300,15 @@ public class CreateCdcUserStepTest {
 
   @Test
   public void testCreateCdcUserWithPostgresComplexSql() throws SQLException {
+    SqlSetupArgs testArgs = postgresArgs().cdcEnabled(true).build();
+    CreateCdcUserStep postgresStep = new CreateCdcUserStep(mockDatabase, testArgs);
+    SqlSetupResult result = postgresStep.createCdcUser(testArgs);
 
-    SqlSetupArgs testArgs = mysqlArgs().cdcEnabled(true).build();
-    SqlSetupResult result = createCdcUserStep.createCdcUser(testArgs);
-
-    // MySQL: 1 create user + 5 grants
-    assertCdcUserCreated(result, 6);
+    // Postgres: 1 create user + 10 grants
+    assertCdcUserCreated(result, 11);
+    verify(mockConnection).prepareStatement(contains("CREATE USER \"datahub_cdc\""));
+    verify(mockConnection).prepareStatement(contains("REPLICA IDENTITY FULL"));
+    verify(mockConnection).prepareStatement(contains("CREATE PUBLICATION dbz_publication"));
   }
 
   @Test
