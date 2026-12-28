@@ -583,6 +583,13 @@ def _recipe(output_path: Path) -> Dict[str, object]:
                         "default_schema": "FINANCE",
                     }
                 },
+                "operation_to_dataset": {
+                    GET_POSTS_OPERATION: {
+                        "platform": "openapi",
+                        "name": "posts",
+                        "direction": "read",
+                    }
+                },
             },
         },
         "sink": {"type": "file", "config": {"filename": str(output_path)}},
@@ -614,7 +621,7 @@ def test_boomi_ingestion(pytestconfig: pytest.Config, tmp_path: Path) -> None:
         assert component_gets.count(POSTGRES_CONNECTION) == 1
         # Get orders and Query order lines share the Snowflake JDBC connection.
         assert component_gets.count(SNOWFLAKE_JDBC_CONNECTION) == 1
-        # Operations of skipped connectors are never read.
+        # A mapped operation with a direction is never read.
         assert GET_POSTS_OPERATION not in component_gets
         execution_query = next(
             r for r in mock.request_history if r.path.endswith("/executionrecord/query")
@@ -640,14 +647,14 @@ def test_boomi_ingestion(pytestconfig: pytest.Config, tmp_path: Path) -> None:
     assert report.executions_over_cap == 1
     assert report.executions_process_not_emitted == 1
     assert report.executions_unknown_status == 1
-    assert report.lineage_edges_resolved == 15
+    assert report.lineage_edges_resolved == 16
+    assert report.lineage_operations_mapped == 1
     assert report.column_lineage_maps_resolved == 2
     assert report.column_lineage_edges_emitted == 4
     assert dict(report.column_lineage_maps_skipped) == {}
     assert dict(report.column_lineage_fields_skipped) == {}
     assert dict(report.lineage_edges_unresolved) == {"unsupported_connector": 1}
     assert dict(report.lineage_skipped_subtypes) == {
-        "http": 1,
         "disk-sdk": 3,
         "officialboomi-X3979C-sftpvx-prod": 1,
     }

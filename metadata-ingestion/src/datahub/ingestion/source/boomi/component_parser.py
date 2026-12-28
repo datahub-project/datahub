@@ -103,6 +103,10 @@ _SQL_STATEMENT_RE = re.compile(
 )
 
 
+def normalize_component_id(component_id: str) -> str:
+    return component_id.strip().lower()
+
+
 def local_name(tag: str) -> str:
     # Real exports mix `bns:`-prefixed elements with `xmlns=""` children, so
     # elements are matched on their local name regardless of namespace.

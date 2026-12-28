@@ -292,6 +292,11 @@ class BoomiSource(StatefulIngestionSourceBase, TestableSource):
             if config.include_lineage
             else None
         )
+        if config.operation_to_dataset and not config.include_lineage:
+            self.report.warning(
+                title="operation_to_dataset is ignored",
+                message="Set include_lineage to true to use operation_to_dataset.",
+            )
 
     @classmethod
     def create(cls, config_dict: Dict, ctx: PipelineContext) -> "BoomiSource":
@@ -338,6 +343,8 @@ class BoomiSource(StatefulIngestionSourceBase, TestableSource):
         process_jobs: Dict[str, DataJobUrn] = {}
         with self.report.new_stage(STAGE_PROCESSES):
             yield from self._emit_processes(index, deployments, process_jobs)
+        if self.lineage is not None:
+            self.lineage.report_unused_operation_mappings()
         if self.config.include_execution_history:
             with self.report.new_stage(STAGE_EXECUTIONS):
                 yield from self._emit_executions(process_jobs)

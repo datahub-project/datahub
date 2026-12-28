@@ -29,6 +29,7 @@ class BoomiSourceReport(StaleEntityRemovalSourceReport):
     invalid_records: int = 0
 
     lineage_edges_resolved: int = 0
+    lineage_operations_mapped: int = 0
     lineage_edges_unresolved: TopKDict[str, int] = field(default_factory=int_top_k_dict)
     lineage_skipped_subtypes: TopKDict[str, int] = field(default_factory=int_top_k_dict)
     lineage_listen_shapes_skipped: int = 0
