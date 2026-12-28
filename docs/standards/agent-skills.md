@@ -1,11 +1,11 @@
 ---
 title: What are Agent Skills?
-description: "Understand SKILL.md, find where your agent loads skills, write descriptions that trigger, and check a skill against the open format."
+description: "Agent Skills are folders with a SKILL.md file that teach an AI agent a task. Where each agent loads them, the SKILL.md fields, and the specification's history."
 ---
 
 # What are Agent Skills?
 
-Agent Skills is an open format Anthropic created in October 2025, now maintained by the [Agentic AI Foundation, a Linux Foundation project](https://www.anthropic.com/news/donating-agent-skills-to-the-agentic-ai-foundation). It packages a task's instructions and optional scripts or reference files in a folder with a `SKILL.md` file, and it has no version numbers. The agent sees the name and description first, and loads the full instructions when the task needs them ([loading model](https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx#L216-L224)).
+Agent Skills is an open format Anthropic created in October 2025, now maintained by the [Agentic AI Foundation, a Linux Foundation project](https://www.anthropic.com/news/donating-agent-skills-to-the-agentic-ai-foundation). Its specification is published at [agentskills.io](https://agentskills.io/specification). It packages a task's instructions and optional scripts or reference files in a folder with a `SKILL.md` file, and it has no version numbers. The agent sees the name and description first, and loads the full instructions when the task needs them ([loading model](https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx#L216-L224)).
 
 ## What does a skill look like?
 
@@ -54,9 +54,22 @@ allowed-tools: Read
 
 <!-- generated:minimal end -->
 
-The YAML frontmatter requires `name` and `description`. The optional `license` states the terms, `compatibility` names environment requirements in one to 500 characters, and `metadata` holds string pairs ([fields](https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx#L25-L32)). `allowed-tools` uses each client's own tool names, so check its docs. `Read` here is Claude Code's file-reading tool. The field is experimental and support varies ([tool field](https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx#L163-L174)).
-
 The Markdown body supplies the procedure. Reference paths start from the skill folder ([file references](https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx#L226-L237)). You can also bundle executable code in `scripts/` and templates or other resources in `assets/`. Neither directory is required ([optional directories](https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx#L187-L214)).
+
+### SKILL.md frontmatter fields
+
+The specification defines six frontmatter fields, and the example above uses all of them ([fields](https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx#L25-L32)):
+
+| Field           | Required | What it is for                                                                                                           |
+| --------------- | -------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `name`          | Yes      | The skill's identifier: one to 64 lowercase letters, digits, and single internal hyphens, matching the folder name.      |
+| `description`   | Yes      | What the skill does and when to use it, in one to 1,024 characters. The agent reads it to decide when to load the skill. |
+| `license`       | No       | The license name, or the name of a bundled license file.                                                                 |
+| `compatibility` | No       | Environment requirements, such as the intended product, system packages, or network access, in one to 500 characters.    |
+| `metadata`      | No       | Extra properties as a map of string keys to string values, such as `author` or `version`.                                |
+| `allowed-tools` | No       | Experimental: a space-separated string of pre-approved tools the skill may use. Support varies by client.                |
+
+`allowed-tools` uses each client's own tool names, so check its docs. `Read` here is Claude Code's file-reading tool ([tool field](https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/specification.mdx#L163-L174)). [Common mistakes](#common-mistakes) lists the rules skills most often break.
 
 ## Skills, MCP, project instructions, or slash commands?
 
@@ -73,7 +86,7 @@ MCP servers can also deliver skills through the [Skills Extension, merged Septem
 
 See [Agent Skills vs AGENTS.md vs MCP](./agent-skills-vs-agents-md-vs-mcp.md) for a worked example and the protocol's prompt and skill delivery mechanisms.
 
-## Which agents read skills, and where do I put them?
+## Where agents load skills from: the skills directory for each agent {#which-agents-read-skills-and-where-do-i-put-them}
 
 The following clients document support as of **December 7, 2026**. Put `review-sql/` inside a listed directory. The format defines the folder's contents, but **does not mandate an installation path** ([client guide](https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/client-implementation/adding-skills-support.mdx#L45-L63)).
 
@@ -133,7 +146,7 @@ Use block-style YAML and only the six standard fields. The validator rejects oth
 
 Skills can contain code an agent runs, as well as instructions that change its behavior. The specification has no security section. Its [client guide recommends a trust check before loading project skills](https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/docs/client-implementation/adding-skills-support.mdx#L89-L91), since a cloned repository can inject instructions. Review a skill's instructions, scripts, and tool permissions before trusting it.
 
-## How has the specification changed?
+## The Agent Skills specification: versions and changes {#how-has-the-specification-changed}
 
 These milestones track the format's history. [Governance](https://github.com/agentskills/agentskills/blob/83021e2be457a9b6679148719c1f6074f0ad975e/GOVERNANCE.md#5-changes-to-the-specification) promises tagged releases and a changelog in future.
 
