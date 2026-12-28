@@ -214,6 +214,7 @@ class _DepthCounter:
         self.types = [token.token_type for token in tokens]
         self.tokens = tokens
         self.array_joins = _T.ARRAY in dialect.parser_class.JOIN_KINDS
+        self.colon_reads_json = dialect.parser_class.COLON_IS_VARIANT_EXTRACT
         self.if_swallows = not dialect.parser_class.NO_PAREN_IF_COMMANDS
         self.level = _Level(closer=None, base=0)
         self.levels: List[_Level] = [self.level]
@@ -265,12 +266,12 @@ class _DepthCounter:
             return token_type not in _CLOSER_BY_BRACKET
         if token_type == _T.CASE:
             following = self.type_at(index + 1)
-            # `a:case` reads a JSON field, but the CASE is real in `{'a': CASE ...` and
-            # `a ? b : CASE ...`.
+            # `a:case` reads a JSON field in some dialects. The CASE is real in
+            # `{'a': CASE ...`, and in `a ? b : CASE ...` in the others.
             is_json_field = (
-                previous == _T.COLON
+                self.colon_reads_json
+                and previous == _T.COLON
                 and self.level.closer != _T.R_BRACE
-                and self.type_at(index - 3) != _T.PLACEHOLDER
             )
             return is_json_field or following in _AFTER_NAME
         if token_type == _T.END:
