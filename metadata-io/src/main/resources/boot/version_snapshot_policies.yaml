@@ -16,8 +16,14 @@
 # The list is read when an edge is indexed: a change reaches existing snapshots when they are
 # reindexed.
 #
-# Each type excludes the aspects that describe HEAD rather than its content (deprecation, forms,
-# siblings, data product membership, test results and computed features) that it actually has.
+# Each type excludes the aspects it has that would be wrong on a frozen, read-only copy:
+#   - state or workflow of HEAD that changes later: deprecation (and the older datasetDeprecation),
+#     forms, incidentsSummary;
+#   - values computed about HEAD that nothing refreshes on a snapshot: testResults, usageFeatures,
+#     storageFeatures, semanticContent, aliases (HEAD's own URN in lower case);
+#   - links and pointers another entity or system maintains: dataProducts, siblings,
+#     icebergCatalogInfo (the Iceberg catalog's current metadata file).
+# Everything else is copied: content, authored metadata, and what records how the version looked.
 global:
   settings: {}
 entities:
@@ -31,6 +37,10 @@ entities:
       - testResults
       - usageFeatures
       - storageFeatures
+      - aliases
+      - datasetDeprecation
+      - icebergCatalogInfo
+      - incidentsSummary
     # A dataset snapshot also copies each column its schemaMetadata names that has a schemaField
     # aspect to copy; a column with none gets no copy.
     columns:
@@ -38,6 +48,7 @@ entities:
         - deprecation
         - forms
         - testResults
+        - incidentsSummary
   dataProduct:
     urnKeyField: id
     excludedAspects:
@@ -60,11 +71,13 @@ entities:
       - forms
       - dataProducts
       - testResults
+      - incidentsSummary
   aiAgent:
     urnKeyField: id
     excludedAspects:
       - dataProducts
       - semanticContent
+      - incidentsSummary
   api:
     urnKeyField: id
     excludedAspects:

@@ -55,10 +55,22 @@ public class VersionSnapshotPolicyDefaultsTest {
     EntitySnapshotPolicy dataset =
         defaults.get("dataset").get().getPolicy().getEntitySnapshotPolicy();
     assertEquals(dataset.getUrnKeyField(), "name");
-    assertTrue(dataset.getExcludedAspects().contains("siblings"));
-    assertTrue(dataset.getExcludedAspects().contains("deprecation"));
-    assertEquals(
-        dataset.getColumns().getExcludedAspects(), List.of("deprecation", "forms", "testResults"));
+    assertTrue(
+        dataset
+            .getExcludedAspects()
+            .containsAll(
+                List.of(
+                    "aliases",
+                    "datasetDeprecation",
+                    "deprecation",
+                    "icebergCatalogInfo",
+                    "incidentsSummary",
+                    "siblings")));
+    assertTrue(
+        dataset
+            .getColumns()
+            .getExcludedAspects()
+            .containsAll(List.of("deprecation", "forms", "incidentsSummary", "testResults")));
     assertFalse(defaults.get("chart").isPresent());
   }
 
