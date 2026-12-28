@@ -1,15 +1,8 @@
-import React, { useEffect, useMemo } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 
 import { useSearchFiltersContext } from '@app/searchV2/filtersV2/context';
 import { FacetsUpdater } from '@app/searchV2/filtersV2/defaults/DefaultFacetsUpdater/FacetsUpdater';
 import { FieldName, FieldToFacetStateMap } from '@app/searchV2/filtersV2/types';
-import {
-    ENTITY_FILTER_NAME,
-    ENTITY_SUB_TYPE_FILTER_NAME,
-    ENTITY_TYPE_MAX_AGG_VALUES,
-} from '@app/searchV2/utils/constants';
-
-const ENTITY_TYPE_FIELD_NAMES: FieldName[] = [ENTITY_FILTER_NAME, ENTITY_SUB_TYPE_FILTER_NAME];
 
 interface DynamicFacetsUpdaterProps {
     fieldNames: FieldName[];
@@ -18,8 +11,9 @@ interface DynamicFacetsUpdaterProps {
     viewUrn?: string | null;
     shouldUpdateFacetsForFieldsWithAppliedFilters?: boolean;
     shouldUpdateFacetsForFieldsWithoutAppliedFilters?: boolean;
-    // Load entity type facets with a higher limit even when no type is applied.
-    shouldUpdateEntityTypeFacets?: boolean;
+    // Fields listed here (with a limit above 0) always get their own request with this many facet values, whether
+    // or not they have applied filters, so values beyond the backend default limit aren't cut off.
+    fieldMaxAggValues?: Partial<Record<FieldName, number>>;
 }
 
 export default ({
@@ -29,7 +23,7 @@ export default ({
     onFieldFacetsUpdated,
     shouldUpdateFacetsForFieldsWithAppliedFilters,
     shouldUpdateFacetsForFieldsWithoutAppliedFilters,
-    shouldUpdateEntityTypeFacets,
+    fieldMaxAggValues,
 }: DynamicFacetsUpdaterProps) => {
     const { fieldToAppliedFiltersMap } = useSearchFiltersContext();
 
@@ -41,65 +35,58 @@ export default ({
         [fieldToAppliedFiltersMap],
     );
 
-    // Entity type fields get their own request with a higher limit, so rare types aren't cut off.
-    const entityTypeFieldNames = useMemo(
-        () =>
-            fieldNames
-                .filter((fieldName) => ENTITY_TYPE_FIELD_NAMES.includes(fieldName))
-                .filter((fieldName) => {
-                    if (shouldUpdateEntityTypeFacets) return true;
-                    return appliedFieldNames.includes(fieldName)
-                        ? shouldUpdateFacetsForFieldsWithAppliedFilters
-                        : shouldUpdateFacetsForFieldsWithoutAppliedFilters;
-                }),
-        [
-            fieldNames,
-            appliedFieldNames,
-            shouldUpdateEntityTypeFacets,
-            shouldUpdateFacetsForFieldsWithAppliedFilters,
-            shouldUpdateFacetsForFieldsWithoutAppliedFilters,
-        ],
+    const limitedFieldNames = useMemo(
+        () => fieldNames.filter((fieldName) => (fieldMaxAggValues?.[fieldName] ?? 0) > 0),
+        [fieldNames, fieldMaxAggValues],
     );
-
-    const idleEntityTypeFieldNames = useMemo(
-        () =>
-            fieldNames.filter(
-                (fieldName) => ENTITY_TYPE_FIELD_NAMES.includes(fieldName) && !entityTypeFieldNames.includes(fieldName),
-            ),
-        [fieldNames, entityTypeFieldNames],
-    );
-
-    // Drop entity type facets loaded for an earlier query, so they don't show once they stop being updated.
-    useEffect(() => {
-        if (idleEntityTypeFieldNames.length === 0) return;
-        onFieldFacetsUpdated(
-            new Map(idleEntityTypeFieldNames.map((fieldName) => [fieldName, { facet: undefined, loading: false }])),
-        );
-    }, [idleEntityTypeFieldNames, onFieldFacetsUpdated]);
 
     const fieldNamesWithAppliedFilters = useMemo(
-        () => appliedFieldNames.filter((fieldName) => !ENTITY_TYPE_FIELD_NAMES.includes(fieldName)),
-        [appliedFieldNames],
+        () => appliedFieldNames.filter((fieldName) => !limitedFieldNames.includes(fieldName)),
+        [appliedFieldNames, limitedFieldNames],
     );
 
     const fieldNamesWithoutAppliedFilters = useMemo(
         () =>
             fieldNames.filter(
-                (fieldName) =>
-                    !fieldNamesWithAppliedFilters.includes(fieldName) && !ENTITY_TYPE_FIELD_NAMES.includes(fieldName),
+                (fieldName) => !appliedFieldNames.includes(fieldName) && !limitedFieldNames.includes(fieldName),
             ),
-        [fieldNames, fieldNamesWithAppliedFilters],
+        [fieldNames, appliedFieldNames, limitedFieldNames],
     );
+
+    // A field that loses its limit may stop being requested, now or after its applied filter is removed. Drop the
+    // facet it loaded for an earlier query then, so it doesn't keep showing.
+    const trackedFieldNamesRef = useRef<FieldName[]>([]);
+    useEffect(() => {
+        const updatedFieldNames = [
+            ...limitedFieldNames,
+            ...(shouldUpdateFacetsForFieldsWithAppliedFilters ? fieldNamesWithAppliedFilters : []),
+            ...(shouldUpdateFacetsForFieldsWithoutAppliedFilters ? fieldNamesWithoutAppliedFilters : []),
+        ];
+        const trackedFieldNames = Array.from(new Set([...trackedFieldNamesRef.current, ...limitedFieldNames]));
+        const staleFieldNames = trackedFieldNames.filter((fieldName) => !updatedFieldNames.includes(fieldName));
+        trackedFieldNamesRef.current = trackedFieldNames.filter((fieldName) => updatedFieldNames.includes(fieldName));
+        if (staleFieldNames.length === 0) return;
+        onFieldFacetsUpdated(
+            new Map(staleFieldNames.map((fieldName) => [fieldName, { facet: undefined, loading: false }])),
+        );
+    }, [
+        limitedFieldNames,
+        fieldNamesWithAppliedFilters,
+        fieldNamesWithoutAppliedFilters,
+        shouldUpdateFacetsForFieldsWithAppliedFilters,
+        shouldUpdateFacetsForFieldsWithoutAppliedFilters,
+        onFieldFacetsUpdated,
+    ]);
 
     return (
         <>
-            {entityTypeFieldNames.map((fieldName) => (
+            {limitedFieldNames.map((fieldName) => (
                 <FacetsUpdater
                     fieldNames={fieldName}
                     key={fieldName}
                     query={query}
                     viewUrn={viewUrn}
-                    maxAggValues={ENTITY_TYPE_MAX_AGG_VALUES}
+                    maxAggValues={fieldMaxAggValues?.[fieldName]}
                     onFacetsUpdated={onFieldFacetsUpdated}
                 />
             ))}
