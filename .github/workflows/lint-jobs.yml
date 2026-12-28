@@ -164,7 +164,7 @@ jobs:
         run: ./gradlew :docs-website:yarnLint
 
   upgrade-duplicates:
-    name: upgrade-duplicates
+    name: Upgrade test and workflow script duplicates
     runs-on: ${{ needs.setup.outputs.default-gh-runner }}
     needs: setup
     if: needs.setup.outputs.upgrade-duplicates == 'true'
@@ -176,23 +176,15 @@ jobs:
           java: false
           gradle: false
           node: false
-      - name: Check for new Java test duplicates
-        env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          # Read the merge parents even in a shallow checkout.
-          parents=$(git cat-file commit HEAD | sed -n '1,/^$/s/^parent //p')
-          BASE=$PR_BASE
-          if [[ $(wc -w <<< "$parents") == 2 ]]; then
-            BASE=$(head -1 <<< "$parents")
-          fi
-          if [[ ! $BASE =~ ^[0-9a-f]{40}$ || $BASE == "$(git rev-parse HEAD)" ]]; then
-            echo "::error::Expected a comparison SHA distinct from HEAD"
-            exit 1
-          fi
-          git cat-file -e "$BASE^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE"
-          git cat-file -e "$BASE^{commit}"
-          BASE="$BASE" bash .github/scripts/check_upgrade_duplicates.sh
+      - name: Check upgrade tests
+        uses: ./.github/actions/jscpd-check
+        with:
+          scope: upgrade
+      - name: Check workflow scripts
+        uses: ./.github/actions/jscpd-check
+        if: ${{ !cancelled() }}
+        with:
+          scope: scripts
       - name: Test duplicate detection
         if: ${{ !cancelled() }}
         run: bash .github/scripts/test_upgrade_duplicates.sh
@@ -377,7 +369,9 @@ jobs:
 
       - name: Report new smoke test duplicates
         if: ${{ !cancelled() }}
-        uses: ./.github/actions/smoke-test-jscpd-check
+        uses: ./.github/actions/jscpd-check
+        with:
+          scope: smoke
 
       - name: Test smoke duplication reporting
         if: ${{ !cancelled() }}

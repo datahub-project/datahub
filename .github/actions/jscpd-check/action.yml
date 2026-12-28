@@ -1,10 +1,15 @@
-name: Smoke test duplication report
-description: Annotate new Python clones relative to the PR merge base tree
+name: Check new code duplicates
+description: Compare a source scope with the PR base tree
+inputs:
+  scope:
+    description: smoke, upgrade or scripts
+    required: true
 runs:
   using: composite
   steps:
     - shell: bash
       env:
+        JSCPD_SCOPE: ${{ inputs.scope }}
         PR_HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
         TARGET_REPO: ${{ github.repository }}
         PR_BASE: ${{ github.event.pull_request.base.sha }}
@@ -13,7 +18,7 @@ runs:
 
     # The step summary lists locations only; the HTML report shows the code of every pair.
     - name: Upload duplication report
-      if: ${{ !cancelled() }}
+      if: ${{ !cancelled() && inputs.scope == 'smoke' }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
         name: smoke-test-duplication-report

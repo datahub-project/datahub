@@ -845,6 +845,14 @@ BUMP_WORTHY_ANNOTATIONS = frozenset(
 )
 
 
+def _annotation_value_bounds(body: str, i: int) -> tuple[int, int | None]:
+    """Return the equals position and value end, leaving a bare annotation in place."""
+    j = _skip_ws(body, i)
+    if j < len(body) and body[j] == "=":
+        return j, _skip_value(body, j + 1)
+    return j, i
+
+
 def parse_record_fields(
     body: str,
 ) -> dict[str, tuple[str, bool, dict[str, str], bool]] | None:
@@ -885,11 +893,10 @@ def parse_record_fields(
                 if not m:
                     return None
                 i = m.end()
-            j = _skip_ws(body, i)
-            if j < n and body[j] == "=":
-                nxt = _skip_value(body, j + 1)
-                if nxt is None:
-                    return None
+            j, nxt = _annotation_value_bounds(body, i)
+            if nxt is None:
+                return None
+            if nxt != i:
                 if ann_name in BUMP_WORTHY_ANNOTATIONS:
                     value = normalize_pdl_for_compare(body[j + 1 : nxt])
                     if ann_name == "Searchable":
@@ -940,12 +947,10 @@ def _parse_enum_symbols(body: str) -> set[str] | None:
             if not m:
                 return None
             i = m.end()
-            j = _skip_ws(body, i)
-            if j < n and body[j] == "=":
-                nxt = _skip_value(body, j + 1)
-                if nxt is None:
-                    return None
-                i = nxt
+            _, nxt = _annotation_value_bounds(body, i)
+            if nxt is None:
+                return None
+            i = nxt
             continue
         if ch in "{[":
             j = _skip_balanced(body, i)
@@ -1063,6 +1068,14 @@ def _without_boost_score(annotation: str) -> str:
     return " ".join(text.split())
 
 
+def _clean_annotation_separators(text: str) -> str:
+    text = re.sub(r",\s*,", ", ", text)
+    text = re.sub(r"\{\s*,", "{ ", text)
+    text = re.sub(r",\s*\}", " }", text)
+    text = " ".join(text.split())
+    return re.sub(r"\{\s*\}", "{}", text)
+
+
 def _without_query_by_default(annotation: str) -> str:
     """Drop queryByDefault from a normalized @Searchable value, including path maps.
 
@@ -1070,11 +1083,7 @@ def _without_query_by_default(annotation: str) -> str:
     not change rows stored for the aspect.
     """
     text = re.sub(r'"queryByDefault"\s*:\s*(?:true|false|"true"|"false")', "", annotation)
-    text = re.sub(r",\s*,", ", ", text)
-    text = re.sub(r"\{\s*,", "{ ", text)
-    text = re.sub(r",\s*\}", " }", text)
-    text = " ".join(text.split())
-    return re.sub(r"\{\s*\}", "{}", text)
+    return _clean_annotation_separators(text)
 
 
 def _without_v3_overlay(annotation: str) -> str:
@@ -1096,21 +1105,13 @@ def _without_v3_overlay(annotation: str) -> str:
         pieces.append(annotation[cursor : match.start()])
         cursor = value_end
     text = "".join(pieces) + annotation[cursor:]
-    text = re.sub(r",\s*,", ", ", text)
-    text = re.sub(r"\{\s*,", "{ ", text)
-    text = re.sub(r",\s*\}", " }", text)
-    text = " ".join(text.split())
-    return re.sub(r"\{\s*\}", "{}", text)
+    return _clean_annotation_separators(text)
 
 
 def _without_search_label(annotation: str) -> str:
     """Drop searchLabel from a normalized @Searchable value, including path maps."""
     text = re.sub(r'"searchLabel"\s*:\s*"[^"]*"', "", annotation)
-    text = re.sub(r",\s*,", ", ", text)
-    text = re.sub(r"\{\s*,", "{ ", text)
-    text = re.sub(r",\s*\}", " }", text)
-    text = " ".join(text.split())
-    return re.sub(r"\{\s*\}", "{}", text)
+    return _clean_annotation_separators(text)
 
 
 def _without_has_values_field_name(annotation: str) -> str:
@@ -1120,11 +1121,7 @@ def _without_has_values_field_name(annotation: str) -> str:
     rebuilds the index mapping and does not change rows stored for the aspect.
     """
     text = re.sub(r'"hasValuesFieldName"\s*:\s*"[^"]*"', "", annotation)
-    text = re.sub(r",\s*,", ", ", text)
-    text = re.sub(r"\{\s*,", "{ ", text)
-    text = re.sub(r",\s*\}", " }", text)
-    text = " ".join(text.split())
-    return re.sub(r"\{\s*\}", "{}", text)
+    return _clean_annotation_separators(text)
 
 
 def _is_empty_annotation(annotation: str) -> bool:

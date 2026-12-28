@@ -735,6 +735,14 @@ def _describe_per_pr_slice(entry: dict) -> str:
     return "; ".join(parts) if parts else "(no detail)"
 
 
+def _pdl_file_columns(f: "FileFinding") -> tuple[str, str, str, str]:
+    aspect = Path(f.path).name
+    prs = ", ".join(f"#{p}" for p in f.pr_numbers) if f.pr_numbers else "(no-PR)"
+    owner = f.last_author or "_(no owner — file wasn't directly touched)_"
+    date = f.last_commit_date or "_(unknown)_"
+    return aspect, prs, owner, date
+
+
 def _render_release_test_pdl_file(
     findings: list["FileFinding"],
     mutators: list[dict],
@@ -791,10 +799,7 @@ def _render_release_test_pdl_file(
         reverse=True,
     )
     for f in ordered:
-        aspect = Path(f.path).name
-        prs = ", ".join(f"#{p}" for p in f.pr_numbers) if f.pr_numbers else "(no-PR)"
-        owner = f.last_author or "_(no owner — file wasn't directly touched)_"
-        date = f.last_commit_date or "_(unknown)_"
+        aspect, prs, owner, date = _pdl_file_columns(f)
         mutators_for_aspect = by_aspect.get(f.aspect_name or "", [])
         mutator_cell = (
             ", ".join(f"`{cls}`" for cls in mutators_for_aspect)
@@ -899,10 +904,7 @@ def _bump_breakdown_table(findings: list["FileFinding"], status: str) -> list[st
         reverse=True,
     )
     for f in ordered:
-        aspect = Path(f.path).name
-        prs = ", ".join(f"#{p}" for p in f.pr_numbers) if f.pr_numbers else "(no-PR)"
-        owner = f.last_author or "_(no owner — file wasn't directly touched)_"
-        date = f.last_commit_date or "_(unknown)_"
+        aspect, prs, owner, date = _pdl_file_columns(f)
         why = _file_why(f)
         rows.append(f"| {aspect} | {prs} | {owner} | {date} | {why} |")
     return rows
@@ -1487,6 +1489,22 @@ def discover_mutator_hierarchy() -> set[str]:
     return hierarchy
 
 
+def iter_commit_paths(out: str) -> Iterator[tuple[Optional[str], str, str]]:
+    """Yield the commit, subject and path for each git log --name-only entry."""
+    current_sha: Optional[str] = None
+    current_subject: str = ""
+    for line in out.strip().splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("COMMIT "):
+            parts = line.split(" ", 2)
+            current_sha = parts[1] if len(parts) > 1 else None
+            current_subject = parts[2] if len(parts) > 2 else ""
+            continue
+        yield current_sha, current_subject, line
+
+
 def find_mutators_added_in_window(
     base: str, head: str, hierarchy: set[str]
 ) -> list[dict]:
@@ -1513,17 +1531,7 @@ def find_mutators_added_in_window(
     except subprocess.CalledProcessError:
         return results
 
-    current_sha: Optional[str] = None
-    current_subject: str = ""
-    for line in out.strip().splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        if line.startswith("COMMIT "):
-            parts = line.split(" ", 2)
-            current_sha = parts[1] if len(parts) > 1 else None
-            current_subject = parts[2] if len(parts) > 2 else ""
-            continue
+    for current_sha, current_subject, line in iter_commit_paths(out):
         if not line.endswith(".java") or "/test/" in line or current_sha is None:
             continue
         try:
