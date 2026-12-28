@@ -478,6 +478,19 @@ def test_sets_display_name_on_stub_entity_when_enabled() -> None:
     assert ops == [*_name_ops("my_table")]
 
 
+def test_dremio_no_schema_placeholder_stripped_from_qualified_name() -> None:
+    source = create_dbt_source(
+        config_overrides={**DISPLAY_NAME_ENABLED, "target_platform": "dremio"}
+    )
+    node = create_dbt_node(database="my_space", schema="no_schema", name="orders")
+    ops = dataset_properties_patch_ops(source, node)
+
+    assert ops == [
+        {"op": "add", "path": "/name", "value": "orders"},
+        {"op": "add", "path": "/qualifiedName", "value": "my_space.orders"},
+    ]
+
+
 def test_no_display_name_when_warehouse_owns_the_entity() -> None:
     source = create_dbt_source(
         config_overrides=DISPLAY_NAME_ENABLED,

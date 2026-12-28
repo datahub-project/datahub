@@ -2216,6 +2216,14 @@ class DBTNode:
             return None
         return self.schema
 
+    def get_target_qualified_name(self, target_platform: str) -> str:
+        if self.is_semantic_model():
+            return self.dbt_name
+        fqn = self._join_parts(
+            [self.database, self._target_platform_schema(target_platform), self.name]
+        )
+        return fqn.replace('"', "")
+
     def get_target_platform_fqn(self, target_platform: str) -> str:
         """The name the target platform's own source gives this node's dataset.
 
@@ -5529,7 +5537,9 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             self.report.num_target_display_names_set += 1
             patch.set_display_name(node.name)
         if needs_qualified_name:
-            patch.set_qualified_name(node.get_db_fqn())
+            patch.set_qualified_name(
+                node.get_target_qualified_name(self.config.target_platform)
+            )
         yield from patch.as_workunits(is_primary_source=False)
 
     def _resolve_container_browse_path_entries(
