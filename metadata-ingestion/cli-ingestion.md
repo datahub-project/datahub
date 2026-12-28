@@ -205,6 +205,18 @@ See the [Snowflake source documentation](https://docs.datahub.com/docs/generated
 
 </details>
 
+## Tuning Garbage Collection
+
+`datahub ingest run` raises Python's generation 0 garbage collection threshold to 50,000. Sources that parse a lot of SQL, such as `sql-queries`, run noticeably faster because Python stops to collect garbage less often. Peak memory goes up a little.
+
+Set `DATAHUB_INGESTION_GC_THRESHOLD` to use a different threshold, or set it to `0` to keep Python's default, for example when memory is tight:
+
+```shell
+DATAHUB_INGESTION_GC_THRESHOLD=0 datahub ingest run -c recipe.yml
+```
+
+This applies only to the CLI. If you run a `Pipeline` from your own Python code, call `gc.set_threshold` yourself.
+
 ## Scheduling Ingestion
 
 Ingestion can either be run in an ad-hoc manner by a system administrator or scheduled for repeated executions. Most commonly, ingestion will be run on a daily cadence.

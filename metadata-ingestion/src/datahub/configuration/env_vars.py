@@ -581,6 +581,23 @@ def get_max_transform_operation_length() -> Optional[int]:
     return length
 
 
+def get_ingestion_gc_threshold() -> int:
+    """Gen0 garbage collection threshold for `datahub ingest run`; 0 keeps Python's own.
+
+    Python's default (700 up to 3.12, 2,000 from 3.13) makes collections a large share
+    of the runtime when a source parses a lot of SQL, because syntax trees are made of
+    very many small objects. A higher value trades a little peak memory for fewer
+    collections.
+    """
+    var = "DATAHUB_INGESTION_GC_THRESHOLD"
+    threshold = _get_int_env(var, 50_000)
+    if threshold < 0:
+        raise ValueError(
+            f"Environment variable {var}={threshold} must be 0 (off) or more."
+        )
+    return threshold
+
+
 def get_dataset_urn_to_lower() -> str:
     """Convert dataset URNs to lowercase."""
     return os.getenv("DATAHUB_DATASET_URN_TO_LOWER", "false")
