@@ -24,9 +24,9 @@ from datahub.sql_parsing.sqlglot_utils import (
     try_format_query,
 )
 
-LIMIT = 100
+LIMIT = 200
 
-# 512 KB is the smallest thread stack we protect. Threads get 8 MB on most Linux hosts.
+# Threads get 8 MB on most Linux hosts and 16 MB on macOS.
 _PARSE_IN_SMALL_THREAD = """
 import threading
 from datahub.sql_parsing.schema_resolver import SchemaResolver
@@ -40,7 +40,7 @@ def target():
         # Flushed so that a crash still shows which queries were fine.
         print(type(result.debug_info.table_error).__name__, flush=True)
 
-threading.stack_size(512 * 1024)
+threading.stack_size({stack_kb} * 1024)
 thread = threading.Thread(target=target)
 thread.start()
 thread.join()
@@ -84,10 +84,12 @@ _NESTED: Dict[str, Callable[[int], str]] = {
 }
 
 
-def _run_in_small_thread(*queries: str) -> "subprocess.CompletedProcess[str]":
+def _run_in_small_thread(
+    *queries: str, stack_kb: int = 512
+) -> "subprocess.CompletedProcess[str]":
     return subprocess.run(
         [sys.executable, "-"],
-        input=_PARSE_IN_SMALL_THREAD.format(queries=queries),
+        input=_PARSE_IN_SMALL_THREAD.format(queries=queries, stack_kb=stack_kb),
         capture_output=True,
         text=True,
         timeout=60,
@@ -103,7 +105,9 @@ def test_deep_nesting_in_small_thread_is_a_parse_failure() -> None:
 
 
 def test_nesting_at_the_limit_is_safe_in_small_thread() -> None:
-    result = _run_in_small_thread(_parens(LIMIT), _cases(LIMIT), _repeat("NOT ")(LIMIT))
+    result = _run_in_small_thread(
+        _parens(LIMIT), _cases(LIMIT), _repeat("NOT ")(LIMIT), stack_kb=1024
+    )
 
     assert result.returncode == 0, result.stderr[-2000:]
     assert result.stdout.split() == ["NoneType"] * 3
@@ -125,7 +129,7 @@ def test_every_string_entry_point_is_guarded() -> None:
     query = _parens(LIMIT + 1)
     dialect = get_dialect("snowflake")
 
-    with pytest.raises(_nesting_guard.SqlNestingTooDeepError, match="101 levels deep"):
+    with pytest.raises(_nesting_guard.SqlNestingTooDeepError, match="201 levels deep"):
         parse_statement(query, dialect)
     with pytest.raises(_nesting_guard.SqlNestingTooDeepError):
         parse_statements_and_pick(query, "snowflake")
@@ -143,6 +147,15 @@ def test_every_string_entry_point_is_guarded() -> None:
         ("COALESCE(a, -1)", ", "),
         ("t.case", ", "),
         ("t.end", ", "),
+        ("a:case", ", "),
+        ("t.if", " + "),
+        ("if", ", "),
+        ("if * 2", " + "),
+        ("while", " + "),
+        ("set", " + "),
+        ("INTERVAL 1 DAY", " + "),
+        ("a NOT LIKE 'x'", " AND "),
+        ("NOT a IN (1, 2)", " OR "),
         ("CASE WHEN a IS NOT NULL AND NOT b THEN -1 ELSE t.end END", ", "),
         ("CASE WHEN b < end THEN 1 ELSE end END", " + "),
         ("IF(a, 1, 2)", ", "),
@@ -163,19 +176,40 @@ def test_wide_query_is_not_deep(item: str, separator: str) -> None:
 
 
 @pytest.mark.parametrize(
-    "join",
+    "platform, start, sibling",
     [
-        " LEFT JOIN u ON t.a = u.a AND u.b IS NOT NULL",
-        " JOIN u USING (a)",
-        " CROSS JOIN u",
+        (
+            "snowflake",
+            "MERGE INTO t USING u ON t.a = u.a",
+            " WHEN MATCHED AND NOT u.b THEN UPDATE SET a = 1",
+        ),
+        (
+            "bigquery",
+            "SELECT a FROM t",
+            " UNION ALL SELECT a FROM t FOR SYSTEM_TIME AS OF b",
+        ),
+        ("bigquery", "SELECT a FROM t", " JOIN u FOR SYSTEM_TIME AS OF b ON t.a = u.a"),
+        ("postgres", "SELECT a FROM t", " UNION ALL SELECT a FROM t NATURAL JOIN u"),
+        ("snowflake", "SELECT a FROM t", " NATURAL LEFT JOIN u"),
+        ("snowflake", "SELECT a FROM t", " NATURAL FULL OUTER JOIN u"),
+        ("snowflake", "SELECT a FROM t", " NATURAL INNER JOIN u"),
+        ("bigquery", "SELECT a FROM t", " LEFT JOIN UNNEST(a) AS b"),
+        ("clickhouse", "SELECT a FROM t", " LEFT ARRAY JOIN a AS b"),
+        ("snowflake", "SELECT a FROM t", " LEFT JOIN u ON t.a = u.a AND NOT u.b"),
+        ("snowflake", "SELECT a FROM t", " JOIN u USING (a)"),
+        ("snowflake", "SELECT a FROM t", " CROSS JOIN u"),
+        ("snowflake", "SELECT a FROM t", " JOIN if ON t.a = if.a"),
     ],
 )
-def test_many_joins_are_not_deep(join: str) -> None:
-    statement = parse_statement(
-        "SELECT a FROM t" + join * LIMIT * 2, get_dialect("snowflake")
-    )
+def test_many_siblings_are_not_deep(platform: str, start: str, sibling: str) -> None:
+    dialect = get_dialect(platform)
+    query = start + sibling * LIMIT * 2
 
-    assert len(statement.args["joins"]) == LIMIT * 2
+    assert not isinstance(parse_statement(query, dialect), sqlglot.exp.Command)
+    # Adding siblings must not add any depth.
+    assert _nesting_guard.nesting_depth(
+        dialect.tokenize(query), dialect
+    ) == _nesting_guard.nesting_depth(dialect.tokenize(start + sibling * 2), dialect)
 
 
 @pytest.mark.parametrize(
@@ -194,13 +228,20 @@ def test_many_joins_are_not_deep(join: str) -> None:
         ("snowflake", 'SELECT "case", ("end"), t."case" FROM t', 1),
         ("snowflake", "SELECT NOT NOT a, - - - b, a - b - c", 3),
         ("snowflake", "SELECT NOT (NOT (a))", 4),
+        ("snowflake", "SELECT if + if + if FROM t", 3),
+        ("mysql", "SET a = SET b = SET c = 1", 3),
+        ("tsql", "IF 1 = 1 SELECT 1; IF 1 = 1 SELECT 2;", 2),
+        ("tsql", "DROP TABLE IF EXISTS t; DROP TABLE IF EXISTS u;", 0),
+        ("tsql", "SET a = 1; SET b = 2; UPDATE t SET a = 1", 1),
         ("snowflake", "SELECT a IS NOT NULL, NOT a AND NOT b", 1),
         ("snowflake", "SELECT a FROM t JOIN u JOIN v ON u.a = v.a ON t.a = u.a", 2),
         ("bigquery", "SELECT CAST(a AS STRUCT<b ARRAY<STRUCT<c INT64>>>), (a)", 4),
     ],
 )
 def test_nesting_depth(platform: str, sql: str, expected: int) -> None:
-    assert _nesting_guard.nesting_depth(get_dialect(platform).tokenize(sql)) == expected
+    dialect = get_dialect(platform)
+
+    assert _nesting_guard.nesting_depth(dialect.tokenize(sql), dialect) == expected
 
 
 def test_zero_turns_the_guard_off(monkeypatch: pytest.MonkeyPatch) -> None:

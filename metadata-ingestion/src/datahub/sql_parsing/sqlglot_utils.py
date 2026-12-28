@@ -125,7 +125,7 @@ def _parse_all(
 ) -> List[Optional[sqlglot.exp.Expr]]:
     """Same as sqlglot.parse, but rejects SQL nested deep enough to crash the process."""
     tokens = dialect.tokenize(sql)
-    check_nesting_depth(tokens, limit=SQL_PARSE_MAX_NESTING_DEPTH)
+    check_nesting_depth(tokens, dialect, limit=SQL_PARSE_MAX_NESTING_DEPTH)
     return dialect.parser(error_level=error_level).parse(tokens, sql)
 
 

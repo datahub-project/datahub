@@ -67,7 +67,7 @@ Note that these utilities are not officially part of the DataHub SDK and hence d
 
 ### Deeply nested queries
 
-Queries nested more than 100 levels deep are not parsed. Nested brackets, subqueries and `CASE` expressions count towards the limit, and so do chains such as `NOT NOT NOT a` and joins that are still waiting for their `ON`. They are reported as a parse failure, because parsing them can overflow the stack and crash the ingestion process. Set `DATAHUB_SQL_PARSE_MAX_NESTING_DEPTH` to change the limit, or to `0` to remove it.
+Queries nested more than 200 levels deep are not parsed. Nested brackets, subqueries and `CASE` expressions count towards the limit, and so do chains such as `NOT NOT NOT a` and joins that are still waiting for their `ON`. They are reported as a parse failure, because parsing them can overflow the stack and crash the ingestion process. Set `DATAHUB_SQL_PARSE_MAX_NESTING_DEPTH` to change the limit, or to `0` to remove it.
 
 ### Disabling the native sqlglot extensions
 

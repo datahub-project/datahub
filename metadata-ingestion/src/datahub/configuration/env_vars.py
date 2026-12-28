@@ -568,7 +568,7 @@ def get_sql_parse_max_nesting_depth() -> int:
     and kill the process. 0 turns the check off.
     """
     var = "DATAHUB_SQL_PARSE_MAX_NESTING_DEPTH"
-    limit = _get_int_env(var, 100)
+    limit = _get_int_env(var, 200)
     if limit < 0:
         raise ValueError(
             f"Environment variable {var}={limit} must be 0 (no limit) or more."
