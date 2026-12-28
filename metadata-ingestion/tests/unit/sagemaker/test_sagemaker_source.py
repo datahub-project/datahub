@@ -255,7 +255,11 @@ def test_doc_test_run() -> None:
 @pytest.mark.parametrize(
     "dataset, expected_path, expected_name",
     [
-        ({"uri": "s3://my-bucket/path/to/file.csv"}, "my-bucket/path/to/file.csv", "file.csv"),
+        (
+            {"uri": "s3://my-bucket/path/to/file.csv"},
+            "my-bucket/path/to/file.csv",
+            "file.csv",
+        ),
         ({"uri": "s3://my-bucket/path/to/dir/"}, "my-bucket/path/to/dir", "dir"),
         ({"uri": "s3://my-bucket/"}, "my-bucket", "my-bucket"),
         ({"uri": ""}, None, None),
