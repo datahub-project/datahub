@@ -545,7 +545,7 @@ class PostgresConfig(BasePostgresConfig, BaseUsageConfig):
     @classmethod
     def default_databases(cls) -> FrozenSet[str]:
         # Databases this source drops regardless of database_pattern -- Postgres
-        # template databases and AWS RDS's internal admin database. Same shape
+        # template databases and the RDS and AlloyDB admin databases. Same shape
         # as SQLCommonConfig.default_schemas() one level down: `probe filter`
         # reports one of these as excluded_by: "default_database" rather than
         # judging it against a pattern ingestion never applies to it. Reuses
