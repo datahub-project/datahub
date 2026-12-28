@@ -110,7 +110,7 @@ _V2_COUNTERS = {
     "mode, counters",
     [(None, _V1_COUNTERS), ("shadow", _SHADOW_COUNTERS), ("true", _V2_COUNTERS)],
 )
-def test_run_report_shows_each_resolver_without_zeros(
+def test_run_report_shows_every_counter_of_each_resolver(
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
     graph: DataHubGraph,
@@ -128,9 +128,10 @@ def test_run_report_shows_each_resolver_without_zeros(
     pipeline.source.get_report().schema_resolvers = None
     pipeline.pretty_print_summary()
 
+    all_counters = {**SchemaResolverReport().as_obj(), **counters}
     assert structured["schema_resolvers"] == {
-        "snowflake (PROD)": counters,
-        "redshift (PROD)": counters,
+        "snowflake (PROD)": all_counters,
+        "redshift (PROD)": all_counters,
     }
     assert "'redshift (PROD)': {" in capsys.readouterr().out
 

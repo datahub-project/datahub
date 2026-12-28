@@ -437,6 +437,6 @@ def test_task_finish_logs_schema_resolver_counters(
             listener, MagicMock(), InstanceRunResult.SUCCESS
         )
 
-    expected = "'snowflake (PROD)': {'lookup_version': 'v1', 'num_v2_searches': 3}"
-    assert (expected in caplog.text) == parsed_sql
+    assert ("'snowflake (PROD)': {" in caplog.text) == parsed_sql
+    assert ("'num_v2_searches': 3" in caplog.text) == parsed_sql
     assert ("schema resolver counters" in caplog.text) == parsed_sql

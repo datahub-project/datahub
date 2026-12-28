@@ -47,11 +47,10 @@ def collect_schema_resolver_reports(
 def printable_schema_resolver_reports(
     graph: Optional["DataHubGraph"],
 ) -> Dict[str, object]:
-    """The first reports of `collect_schema_resolver_reports`, without zeros and empty lists."""
+    """The first reports of `collect_schema_resolver_reports`, and how many are left out."""
     reports = list(collect_schema_resolver_reports(graph).items())
     printable: Dict[str, object] = {
-        name: {key: value for key, value in report.as_obj().items() if value}
-        for name, report in reports[:_MAX_PRINTED_RESOLVERS]
+        name: report.as_obj() for name, report in reports[:_MAX_PRINTED_RESOLVERS]
     }
     if len(reports) > _MAX_PRINTED_RESOLVERS:
         printable["not shown"] = f"{len(reports) - _MAX_PRINTED_RESOLVERS} more"
