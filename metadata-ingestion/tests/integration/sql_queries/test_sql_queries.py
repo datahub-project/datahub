@@ -364,12 +364,8 @@ def test_schema_resolver_lookup_v2_lineage(
     pipeline = _run_v2_recipe(pytestconfig, monkeypatch, mode, golden_file)
     report = pipeline.source.get_report()
     assert isinstance(report, SqlQueriesSourceReport)
-    assert report.sql_aggregator is not None
-    assert report.sql_aggregator.schema_resolver is not None
-    assert report.sql_aggregator.schema_resolver.lookup_version == version
-    # The aggregator's block is the only one in the run's report.
-    structured = str(pipeline._get_structured_report()["source"]["report"])
-    assert structured.count("'lookup_version'") == 1
+    assert report.schema_resolver_report is not None
+    assert report.schema_resolver_report.lookup_version == version
 
 
 def test_schema_resolver_lookup_v2_shadow_gms_calls(
@@ -390,8 +386,6 @@ def test_schema_resolver_lookup_v2_shadow_gms_calls(
     assert off.batch_gets > 0
     assert shadow == _GmsCalls(batch_gets=off.batch_gets, searches=len(_V2_KEYS))
     assert isinstance(pipeline.source, SqlQueriesSource)
-    aggregator_report = pipeline.source.report.sql_aggregator
-    assert aggregator_report is not None
-    report = aggregator_report.schema_resolver
+    report = pipeline.source.report.schema_resolver_report
     assert report is not None
     assert report.num_v2_searches == shadow.searches

@@ -8,11 +8,11 @@ from datahub.configuration.env_vars import (
 )
 from datahub.emitter.mce_builder import DEFAULT_ENV
 from datahub.ingestion.graph.filters import RawSearchFilterRule, SearchFilterRule
-from datahub.sql_parsing.schema_resolver import SchemaResolver
-from datahub.sql_parsing.schema_resolver_report import (
+from datahub.sql_parsing.schema_resolver import (
+    SchemaResolver,
     SchemaResolverReport,
-    record_schema_resolver_report,
 )
+from datahub.sql_parsing.schema_resolver_reports import record_schema_resolver
 from datahub.utilities.perf_timer import PerfTimer
 from datahub.utilities.server_config_util import ServiceFeature
 
@@ -76,7 +76,7 @@ def make_schema_resolver(
         lookup_version=lookup_version_for(graph),
     )
     if graph is not None:
-        record_schema_resolver_report(graph, resolver.report)
+        record_schema_resolver(graph, resolver)
     return resolver
 
 

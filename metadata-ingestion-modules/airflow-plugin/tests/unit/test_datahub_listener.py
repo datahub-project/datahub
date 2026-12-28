@@ -9,10 +9,8 @@ import pytest
 
 import datahub_airflow_plugin.airflow3.datahub_listener as listener_mod
 from datahub.api.entities.dataprocess.dataprocess_instance import InstanceRunResult
-from datahub.sql_parsing.schema_resolver_report import (
-    SchemaResolverReport,
-    record_schema_resolver_report,
-)
+from datahub.sql_parsing.schema_resolver import SchemaResolver, SchemaResolverReport
+from datahub.sql_parsing.schema_resolver_reports import record_schema_resolver
 from datahub_airflow_plugin.airflow3.datahub_listener import DataHubListener
 
 
@@ -426,8 +424,11 @@ def test_task_finish_logs_schema_resolver_counters(
     if parsed_sql:
         # Completing a task parses its SQL, so the log must come after it.
         listener._generate_and_emit_datajob.side_effect = lambda *args, **kwargs: (
-            record_schema_resolver_report(
-                listener._graph, SchemaResolverReport(num_v2_searches=3)
+            record_schema_resolver(
+                listener._graph,
+                SchemaResolver(
+                    platform="snowflake", report=SchemaResolverReport(num_v2_searches=3)
+                ),
             )
         )
 
@@ -436,4 +437,6 @@ def test_task_finish_logs_schema_resolver_counters(
             listener, MagicMock(), InstanceRunResult.SUCCESS
         )
 
-    assert ("'num_v2_searches': 3" in caplog.text) == parsed_sql
+    expected = "'snowflake (PROD)': {'lookup_version': 'v1', 'num_v2_searches': 3}"
+    assert (expected in caplog.text) == parsed_sql
+    assert ("schema resolver counters" in caplog.text) == parsed_sql

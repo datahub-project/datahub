@@ -77,11 +77,11 @@ When the SQL spells a table in a different casing than DataHub stores, the parse
 
 `shadow` and `true` send extra search requests to DataHub. Both need DataHub 1.8.0 or later (DataHub Cloud 2.2.0); with an older version the parser logs a warning and uses v1.
 
-The counters, including the `lookup_version` that ran, appear in:
+The lookup runs in a schema resolver, usually one per platform, platform instance and environment. When DataHub is connected, each one reports its `lookup_version` and counters under those names, such as `snowflake, my_instance (PROD)`. A second resolver with the same name gets `#2`, and resolvers that count together share one entry, with their names joined by `+`.
 
-- **Ingestion:** the source report, under the source's own field, such as `sql_aggregator.schema_resolver`. Counters that no such field shows are under `graph_schema_resolver`.
-- **Airflow:** the task log, when a task whose SQL was parsed with schemas from DataHub finishes.
-- **Python SDK:** `collect_schema_resolver_report(graph)` from `datahub.sql_parsing.schema_resolver_report`. Pass the `DataHubGraph` that parsed the SQL; with `DataHubClient`, create the client from it: `DataHubClient(graph=graph)`.
+- **Ingestion:** the source report, under `schema_resolvers`. It lists up to 10, those with the most table lookups (`num_table_lookups`) first, and leaves out counters that are zero. Some sources, such as Snowflake, show the same numbers under `sql_aggregator` too, so don't add them up.
+- **Airflow:** the same list, in the task log, when a task whose SQL was parsed with schemas from DataHub finishes.
+- **Python SDK:** `collect_schema_resolver_reports(graph)` from `datahub.sql_parsing.schema_resolver_reports` returns the full report of every resolver. Pass the `DataHubGraph` that parsed the SQL; with `DataHubClient`, create the client from it: `DataHubClient(graph=graph)`.
 
 ### Disabling the native sqlglot extensions
 

@@ -15,12 +15,6 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### SQL Queries: `schema_resolver_report` removed from the ingestion report ([#22475](https://github.com/datahub-project/datahub/pull/22475))
-
-- **Affected:** anyone who reads `schema_resolver_report` from the run report of a `sql-queries` recipe. Lineage and usage do not change.
-- **Now:** the same counters are only under `sql_aggregator.schema_resolver`, which already repeated them.
-- **Action:** read `sql_aggregator.schema_resolver` instead.
-
 ### Search V3: split column names (`qualifiedName_1` / `name_1`) and opt-in column search ([#22469](https://github.com/datahub-project/datahub/pull/22469))
 
 **Affected:** deployments running Search V3 that filter, facet, or search on `fieldPaths`, or have wide schemas. Search V2/V2.5 mappings, documents, queries, and graph edges are unchanged.
