@@ -38,6 +38,7 @@ import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntities;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntitiesScrollResult;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
+import com.linkedin.metadata.entity.DatasetColumns;
 import com.linkedin.metadata.entity.DeleteCeiling;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.HardDeleteService;
@@ -178,6 +179,15 @@ public class VersionSetCascadeDeleterImplTest {
     hardDeleteService = mock(HardDeleteService.class);
     when(hardDeleteService.deleteEntity(any(), any()))
         .thenAnswer(inv -> entityService.deleteUrn(inv.getArgument(0), inv.<Urn>getArgument(1)));
+    // As with hardDelete.delete-columns-enabled on.
+    when(hardDeleteService.deleteColumnsOf(any(), any(), any()))
+        .thenAnswer(
+            inv -> {
+              final Set<Urn> columns =
+                  DatasetColumns.existing(entityService, inv.getArgument(0), inv.getArgument(1));
+              columns.forEach(column -> entityService.deleteUrn(inv.getArgument(0), column));
+              return columns.size();
+            });
     deleter =
         new VersionSetCascadeDeleterImpl(entityService, graphService(), hardDeleteService, system);
   }

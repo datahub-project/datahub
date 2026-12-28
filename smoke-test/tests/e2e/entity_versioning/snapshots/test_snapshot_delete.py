@@ -4,6 +4,8 @@ Smoke tests for deleting version snapshots and version sets.
 A snapshot can be deleted on its own, with its column copies. Deleting a version
 set removes the set, its snapshots, their column copies and the assertion
 snapshots taken of them; the set can't be hard-deleted without that cascade.
+Column copies go only with DATAHUB_HARD_DELETE_DELETE_COLUMNS_ENABLED on, which
+smoke-test/env/gms.env sets.
 """
 
 from __future__ import annotations

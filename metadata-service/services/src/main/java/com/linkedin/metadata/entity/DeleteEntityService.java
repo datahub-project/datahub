@@ -837,20 +837,12 @@ public class DeleteEntityService {
 
   /**
    * True when {@code urn} is a version snapshot or a snapshot's column copy. Reference cleanup
-   * leaves those alone: they are read-only and keep naming what was deleted. An unreadable key row
-   * counts as a snapshot, because rewriting one is worse than leaving a reference to a deleted
-   * entity in a live one.
+   * leaves those alone: they are read-only and keep naming what was deleted. A failed read is
+   * thrown, so the cleanup's retry decides rather than a guess.
    */
   private boolean isVersionSnapshot(@Nonnull OperationContext opContext, @Nonnull final Urn urn) {
-    try {
-      return VersionSnapshotMarker.isSnapshot(
-          opContext.withReadPreference(ReadPreference.PRIMARY),
-          opContext.getAspectRetriever(),
-          urn);
-    } catch (Exception e) {
-      log.warn("Can't tell whether {} is a version snapshot; leaving its references", urn, e);
-      return true;
-    }
+    return VersionSnapshotMarker.isSnapshot(
+        opContext.withReadPreference(ReadPreference.PRIMARY), opContext.getAspectRetriever(), urn);
   }
 
   /**

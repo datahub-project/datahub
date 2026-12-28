@@ -6,9 +6,9 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
 /**
- * Deletes a version set together with its snapshots, their column copies and the assertion
- * snapshots taken of them. Implemented in metadata-io; {@code
- * EntityVersioningService.deleteVersionSet} delegates here.
+ * Deletes a version set together with its snapshots, the assertion snapshots taken of them, and
+ * their column copies when {@code hardDelete.delete-columns-enabled} is on. Implemented in
+ * metadata-io; {@code EntityVersioningService.deleteVersionSet} delegates here.
  *
  * <p>Contract: the snapshots are removed first; then HEAD's {@code versionProperties} is stripped,
  * so HEAD becomes an ordinary entity again, and with {@code deleteHead} HEAD is hard-deleted like

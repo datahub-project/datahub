@@ -9,11 +9,11 @@ import javax.annotation.Nonnull;
  *
  * @param versionSetUrn the deleted set
  * @param headUrn the live entity (HEAD) the set recorded, which may have been gone already
- * @param deletedSnapshots snapshots hard-deleted (their column copies went with them)
- * @param deletedColumnCopies number of column-copy entities hard-deleted
- * @param headDeleted true when this call hard-deleted HEAD, or handed its delete to the
- *     deployment's hard delete dispatcher; false when HEAD was kept, unversioned, or no longer
- *     existed
+ * @param deletedSnapshots snapshots hard-deleted
+ * @param deletedColumnCopies number of column-copy entities hard-deleted; 0 unless {@code
+ *     hardDelete.delete-columns-enabled} is on
+ * @param headDeleted true when this call hard-deleted HEAD, or a hard delete dispatcher took its
+ *     delete; false when HEAD was kept, unversioned, or no longer existed
  */
 public record VersionSetDeleteResult(
     @Nonnull Urn versionSetUrn,

@@ -379,7 +379,9 @@ input DeleteVersionSetInput {
   versionSet: String!
 
   """
-  Also hard-delete the live entity (HEAD) with its columns and dependents, as any hard delete does.
+  Also hard-delete the live entity (HEAD) as the OpenAPI entity delete does: its own data, its
+  dependents, and its columns when column deletes are enabled. References other entities hold to it
+  are not removed.
   Default false: HEAD stays, as an ordinary unversioned entity.
   """
   deleteHead: Boolean
@@ -405,20 +407,23 @@ type DeleteVersionSetResult {
   deletedSnapshots: [String!]!
 
   """
-  How many column copies of those snapshots were deleted
+  How many column copies of those snapshots were deleted; 0 unless column deletes are enabled
   """
   deletedColumnCopies: Int!
 
   """
-  True when this call deleted HEAD; false when HEAD was kept or no longer existed
+  True when this call deleted HEAD or handed its delete off to run later; false when HEAD was kept
+  or no longer existed
   """
   headDeleted: Boolean!
 }
 
 extend type Mutation {
   """
-  Permanently delete a version set with all its snapshots, their column copies and the assertion
-  snapshots taken of them. HEAD stays, unversioned, unless deleteHead is true. Needs delete rights
+  Permanently delete a version set with all its snapshots and the assertion snapshots taken of them,
+  and the snapshots' column copies when column deletes are enabled
+  (DATAHUB_HARD_DELETE_DELETE_COLUMNS_ENABLED). Other assertions or incidents that target a snapshot
+  stay. HEAD stays, unversioned, unless deleteHead is true. Needs delete rights
   on the version set and, while HEAD exists, on HEAD. A version set without a HEAD is refused;
   delete it like any other entity. Works even when version snapshots are disabled. If the call fails
   or times out part-way, or reports that the set changed, call it again. A snapshot with a

@@ -16,7 +16,6 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntitiesScrollResult;
-import com.linkedin.metadata.entity.DatasetColumns;
 import com.linkedin.metadata.entity.DeleteCeiling;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.HardDeleteService;
@@ -346,21 +345,21 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
   }
 
   /**
-   * Hard-deletes a snapshot's column copies, then the snapshot, whose schema is what names them;
-   * returns how many copies it had. Not through {@link HardDeleteService}: it would also delete the
-   * live assertions on the snapshot, keep the copies when {@code
-   * hardDelete.delete-dependents-enabled} is off, and could only queue the delete.
+   * Hard-deletes a snapshot's column copies as any dataset's columns are ({@link
+   * HardDeleteService#deleteColumnsOf}), then the snapshot, whose schema is what names them;
+   * returns how many copies were deleted. The snapshot itself is not deleted through {@link
+   * HardDeleteService}: that would also delete the live assertions on it, and a dispatcher could
+   * take the delete and run it after the set is gone.
    */
   private int deleteSnapshot(
       @Nonnull OperationContext primary,
       @Nonnull OperationContext caller,
       @Nonnull final Urn snapshot) {
-    final Set<Urn> columnCopies = DatasetColumns.existing(entityService, primary, snapshot);
-    for (Urn columnCopy : columnCopies) {
-      entityService.deleteUrn(caller, columnCopy);
-    }
+    final int columnCopies =
+        hardDeleteService.deleteColumnsOf(
+            caller, snapshot, entityService.captureDeleteCeiling(primary, snapshot));
     entityService.deleteUrn(deleterOf(snapshot, caller), snapshot);
-    return columnCopies.size();
+    return columnCopies;
   }
 
   /** Hard-deletes the assertion snapshots that target any of {@code snapshots}. */
