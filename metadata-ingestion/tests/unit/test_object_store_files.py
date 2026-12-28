@@ -13,11 +13,11 @@ from datahub.ingestion.source.common.object_store_files import (
     ObjectNotFoundError,
     expand_local_glob,
     expand_object_store_glob,
-    has_glob_characters,
     http_url_secrets,
     is_http_uri,
     read_file_as_bytes,
 )
+from datahub.utilities.glob_characters import has_glob_characters
 
 
 def _mock_connection_with_pages(pages):

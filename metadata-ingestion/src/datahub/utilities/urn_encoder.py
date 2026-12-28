@@ -33,3 +33,15 @@ class UrnEncoder:
     @staticmethod
     def contains_extended_reserved_char(value: str) -> bool:
         return bool(set(value).intersection(RESERVED_CHARS_EXTENDED))
+
+
+# GMS rejects urns longer than this once URL-encoded
+# (UrnValidationUtil.URN_NUM_BYTES_LIMIT).
+MAX_URN_BYTES = 512
+
+
+def urn_encoded_length(urn: str) -> int:
+    """The urn's length as GMS checks it: URL-encoded the way Java's URLEncoder
+    does it."""
+    # quote_plus never escapes `~`; URLEncoder writes it as %7E.
+    return len(urllib.parse.quote_plus(urn, safe="*")) + 2 * urn.count("~")

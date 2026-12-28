@@ -210,7 +210,29 @@ When `emit_siblings` is enabled (the default), the connector emits sibling relat
 
 When `include_volumes` is enabled, each Unity Catalog volume is ingested as a container with the `Volume` subtype, inside its schema container next to that schema's tables. The container carries the volume's comment, owner, tags (when `include_tags` is enabled), created and updated times, and properties for `volume_type` (`MANAGED` or `EXTERNAL`), `storage_location`, `volume_id`, `metastore_id`, `created_by`, `updated_by`, `browse_only` and, when set, `access_point` and `encryption_algorithm`. Use `volume_pattern` to filter volumes by `catalog.schema.volume` name.
 
-Files and folders inside a volume are not ingested, and reads from volume paths (`/Volumes/...`) are not yet mapped to lineage.
+##### Datasets inside volumes
+
+Volumes often hold the raw files that tables are loaded from. To catalog them, list the folders that hold datasets in `volume_path_specs`. Each entry uses the same `include` syntax as the S3 and ABS sources, starting with `/Volumes/<catalog>/<schema>/<volume>/` and naming the dataset folder with a whole `{table}` path segment. Every folder that matches `{table}` becomes one dataset with the `Volume Data` subtype, and the files under it are its partitions. Single files are not ingested as datasets.
+
+```yaml
+source:
+  type: unity-catalog
+  config:
+    include_volumes: true
+    volume_path_specs:
+      - include: /Volumes/my_catalog/analytics/landing/raw/{table}/*/*.parquet
+      - include: /Volumes/*/*/exports/{table}/*.csv
+```
+
+For `/Volumes/my_catalog/analytics/landing/raw/orders/2026/part-0.parquet`, the dataset is `orders`, with `/Volumes/my_catalog/analytics/landing/raw/orders` as its qualified name and urn. Each dataset records the number of files, their total size and the latest modification time. Folders between the volume and the dataset (`raw` here) are emitted as `Folder` containers; set `include_volume_folders: false` to put datasets directly under the volume.
+
+Files are listed with the Databricks Files API, which needs `READ VOLUME` on the volume and a token with the `files` scope. Only folders a path spec can match are walked. Volumes the principal can only browse are skipped with a warning. If a folder cannot be listed, the run reports a failure so stateful ingestion does not remove datasets it could not see, and datasets at, under or above that folder are emitted without file counts, sizes, modification time or an inferred schema.
+
+Set `include_volume_dataset_schemas: true` to infer each dataset's schema from its most recently modified `parquet`, `csv`, `tsv`, `json`, `jsonl` or `avro` file. This needs the `databricks-volume-schemas` extra (`pip install 'acryl-datahub[unity-catalog,databricks-volume-schemas]'`). `volume_schema_max_rows` (default 100) limits the rows sampled, and files over `volume_schema_max_bytes` (default 100 MiB) or compressed files are skipped. A dataset whose schema cannot be inferred is still emitted, without a schema.
+
+##### Lineage to volume datasets
+
+When a table's lineage reports a read from a `/Volumes/...` path (with or without a `dbfs:` prefix), the path is matched against `volume_path_specs` and the table gets an upstream to that volume dataset. A path the path spec does not ingest as a file is looked up once with the Files API to tell a folder, which maps to the dataset it belongs to, from a file the path spec does not ingest. If the Files API cannot say (the lookup fails, or the path no longer exists), the path's name decides: a last segment with a non-numeric extension is taken as a file. The path is then counted once as `num_external_upstreams_volume_kind_guessed`, and a failed lookup also adds a warning to the report. A path holding glob characters (`*`, `?`, `[`, `]`, `{`) is read as a literal name when the Files API finds it; otherwise it is a glob. A glob naming files with a literal format (such as `*.parquet` or `*.json.gz`) maps to its table when the path spec would ingest a file of that literal name; any other glob below the table's folder maps to that table. A glob at or above the table's folder, one whose format is itself a pattern (`*.*`, `*.[cC]sv`), or one the path spec would not ingest gets no upstream. Paths that no path spec matches, files whose extension the path spec does not ingest, and paths in a volume, schema or catalog the recipe filters out get no upstream and are counted in the report as `num_external_upstreams_volume_unmatched`.
 
 #### Lakehouse Federation (foreign catalogs)
 
@@ -295,6 +317,9 @@ Known issue: when several recipes with different platform instances cover the sa
 ### Limitations
 
 Module behavior is constrained by source APIs, permissions, and metadata exposed by the platform. Refer to capability notes for unsupported or conditional features.
+
+- Datasets inside volumes are only ingested for folders that `volume_path_specs` names. Lineage to a volume path that no path spec matches is not emitted.
+- The recipe probe does not check `volume_path_specs`.
 
 ### Troubleshooting
 

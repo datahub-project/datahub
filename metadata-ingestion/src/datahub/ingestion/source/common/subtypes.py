@@ -68,6 +68,7 @@ class DatasetSubTypes(StrEnum):
     SAP_REMOTE_TABLE = "Remote Table"
     THOUGHTSPOT_WORKSHEET = "Worksheet"
     METRIC_VIEW = "Metric View"
+    DATABRICKS_VOLUME_DATA = "Volume Data"
     CUBE = "Cube"
     # Analysis Services table populated by a DAX expression, not an upstream load.
     CALCULATED_TABLE = "Calculated Table"

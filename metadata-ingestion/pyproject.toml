@@ -287,11 +287,19 @@ databricks = [
     "databricks-sql-connector>=4.7.0,<5.0.0",
     "databricks-sqlalchemy>=2.0.0,<3.0.0",
     "greenlet<4.0.0",
+    "parse>=1.19.0,<2.0.0",
     "requests<3.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
     "sqlparse>=0.6.1,<1.0.0",
     "tzdata>=2022.7,<2030",
+    "wcmatch>=10.1,<13.0.0",
+]
+
+databricks-volume-schemas = [
+    "pyarrow>14.0.0,<27.0.0",
+    "tableschema>=1.20.2,<2.0.0",
+    "ujson>=5.12.1,<6.0.0",
 ]
 
 datahub = [
@@ -1231,11 +1239,13 @@ unity-catalog = [
     "databricks-sql-connector>=4.7.0,<5.0.0",
     "databricks-sqlalchemy>=2.0.0,<3.0.0",
     "greenlet<4.0.0",
+    "parse>=1.19.0,<2.0.0",
     "requests<3.0.0",
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
     "sqlparse>=0.6.1,<1.0.0",
     "tzdata>=2022.7,<2030",
+    "wcmatch>=10.1,<13.0.0",
 ]
 
 unstructured = [

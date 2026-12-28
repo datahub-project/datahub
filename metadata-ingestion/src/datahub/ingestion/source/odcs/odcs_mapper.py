@@ -1,7 +1,6 @@
 import json
 import math
 import re
-import urllib.parse
 from dataclasses import dataclass, field
 from typing import (
     Dict,
@@ -2884,12 +2883,6 @@ def schema_entry_key(schema_entry: ODCSSchemaObject) -> str:
 def contract_urn_part(value: str) -> str:
     """An id or schema entry key as it appears in an id-keyed contract urn."""
     return value.strip().replace("%", "%25").replace("/", "%2F")
-
-
-def urn_encoded_length(urn: str) -> int:
-    """The urn's length as GMS checks it: URL-encoded, the way Java's
-    URLEncoder does it (UrnValidationUtil)."""
-    return len(urllib.parse.quote_plus(urn, safe="*"))
 
 
 # Userinfo is the authority's part before its last `@`; it cannot hold `/`, `?`

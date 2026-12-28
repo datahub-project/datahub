@@ -1,6 +1,6 @@
 import logging
 from dataclasses import dataclass
-from typing import Iterable
+from typing import TYPE_CHECKING, Iterable, Optional
 
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.api.workunit_processor import (
@@ -10,7 +10,26 @@ from datahub.ingestion.api.workunit_processor import (
 )
 from datahub.utilities.urns.urn_iter import lowercase_dataset_urns
 
+if TYPE_CHECKING:
+    from datahub.ingestion.api.common import PipelineContext
+
 logger = logging.getLogger(__name__)
+
+
+def recipe_convert_urns_to_lowercase(
+    pipeline_context: "PipelineContext",
+) -> Optional[bool]:
+    """convert_urns_to_lowercase as the recipe sets it, None when the recipe
+    leaves it out. Sources that key or fold names by urn before this processor
+    runs must use it, so they fold exactly when the processor does."""
+    pipeline_config = getattr(pipeline_context, "pipeline_config", None)
+    raw_config = getattr(getattr(pipeline_config, "source", None), "config", None)
+    recipe_value = (
+        raw_config.get("convert_urns_to_lowercase")
+        if isinstance(raw_config, dict)
+        else getattr(raw_config, "convert_urns_to_lowercase", None)
+    )
+    return None if recipe_value is None else bool(recipe_value)
 
 
 @dataclass
@@ -33,15 +52,7 @@ class AutoLowercaseUrnsProcessor(WorkunitProcessor[AutoLowercaseUrnsProcessorRep
         # default-honoring check (to restore once it can be done identity-safely)
         # would be:
         #     return bool(getattr(ctx.source_config, "convert_urns_to_lowercase", False))
-        pipeline_config = getattr(ctx.pipeline_context, "pipeline_config", None)
-        raw_config = getattr(getattr(pipeline_config, "source", None), "config", None)
-        # Only what the recipe explicitly set; None means the key is absent.
-        recipe_value = (
-            raw_config.get("convert_urns_to_lowercase")
-            if isinstance(raw_config, dict)
-            else getattr(raw_config, "convert_urns_to_lowercase", None)
-        )
-
+        recipe_value = recipe_convert_urns_to_lowercase(ctx.pipeline_context)
         if recipe_value is None and getattr(
             ctx.source_config, "convert_urns_to_lowercase", False
         ):
