@@ -13,8 +13,13 @@ from datahub.metadata.schema_classes import (
     SchemaFieldClass,
     SchemaFieldDataTypeClass,
     SchemaMetadataClass,
+    StatusClass,
 )
 from datahub.sql_parsing import sqlglot_lineage as sqlglot_lineage_module
+from datahub.sql_parsing.schema_resolver import (
+    SchemaResolver,
+    _SchemaResolverWithExtras,
+)
 from datahub.sql_parsing.sql_parsing_aggregator import (
     ObservedQuery,
     SqlParsingAggregator,
@@ -67,25 +72,26 @@ def _observe(
     )
 
 
-def _register(aggregator: SqlParsingAggregator, table: str, columns: List[str]) -> None:
-    aggregator.register_schema(
-        _urn(table),
-        SchemaMetadataClass(
-            schemaName=table,
-            platform="urn:li:dataPlatform:redshift",
-            version=0,
-            hash="",
-            platformSchema=OtherSchemaClass(rawSchema=""),
-            fields=[
-                SchemaFieldClass(
-                    fieldPath=column,
-                    nativeDataType="int",
-                    type=SchemaFieldDataTypeClass(type=NumberTypeClass()),
-                )
-                for column in columns
-            ],
-        ),
+def _schema_metadata(table: str, columns: List[str]) -> SchemaMetadataClass:
+    return SchemaMetadataClass(
+        schemaName=table,
+        platform="urn:li:dataPlatform:redshift",
+        version=0,
+        hash="",
+        platformSchema=OtherSchemaClass(rawSchema=""),
+        fields=[
+            SchemaFieldClass(
+                fieldPath=column,
+                nativeDataType="int",
+                type=SchemaFieldDataTypeClass(type=NumberTypeClass()),
+            )
+            for column in columns
+        ],
     )
+
+
+def _register(aggregator: SqlParsingAggregator, table: str, columns: List[str]) -> None:
+    aggregator.register_schema(_urn(table), _schema_metadata(table, columns))
 
 
 def _column_lineage(
@@ -150,6 +156,39 @@ def test_schema_registered_between_queries_is_used(
     _observe(aggregator, SELECT_STAR)
 
     assert _column_lineage(aggregator, "target") == {"a": ["a"], "b": ["b"]}
+
+
+def test_soft_deleted_schema_fetched_by_urn_is_used_in_shadow_mode(
+    lineage_calls: MagicMock,
+) -> None:
+    def dataset(name: str) -> str:
+        return f"urn:li:dataset:(urn:li:dataPlatform:snowflake,{name},PROD)"
+
+    fetched = _schema_metadata("src", ["a"])
+    graph = MagicMock()
+    graph.get_entities.return_value = {}
+    base = SchemaResolver(platform="snowflake", graph=graph, lookup_version="shadow")
+    base.add_raw_schema_info(dataset("db.sc.src"), {"a": "int"})
+    resolver = _SchemaResolverWithExtras(
+        base_resolver=base, extra_schemas={}, cache_lineage=True
+    )
+    query = "select a from DB.SC.SRC"
+    before = sqlglot_lineage_module.sqlglot_lineage(query, resolver)
+    assert before.in_tables == [dataset("db.sc.src")]
+
+    exact_urn = dataset("DB.SC.SRC")
+    graph.get_entities.return_value = {
+        exact_urn: {
+            "schemaMetadata": (fetched, None),
+            "status": (StatusClass(removed=True), None),
+        }
+    }
+    # The lookup above stored a miss for this spelling; drop it so it is fetched.
+    base._schema_cache.pop(exact_urn, None)
+    base.resolve_urn(exact_urn)
+
+    after = sqlglot_lineage_module.sqlglot_lineage(query, resolver)
+    assert after.in_tables == [exact_urn]
 
 
 def test_sessions_do_not_share_temp_table_lineage(

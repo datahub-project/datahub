@@ -3009,6 +3009,8 @@ def sqlglot_lineage(
     #   that is not reused.
     # - Otherwise: the plain resolver, keyed by identity alone. Schemas registered with
     #   it after a query was cached are not picked up when that query repeats.
+    # Errors are cached too, including column lineage timeouts, so a repeat of a query
+    # that timed out is not retried.
     temp_tables_cache_version: Optional[Tuple[int, int]] = None
     if schema_resolver.includes_temp_tables():
         temp_tables_cache_version = schema_resolver.temp_tables_cache_version()

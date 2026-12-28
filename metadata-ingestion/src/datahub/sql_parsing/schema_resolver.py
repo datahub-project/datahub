@@ -399,9 +399,9 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
 
     @property
     def registration_count(self) -> int:
-        """Grows with every dataset registered, which can change what a table resolves
-        to. Schemas fetched by `resolve_table` itself don't count: they only record
-        the answer it already gave."""
+        """Grows with every dataset registered or schema fetched by URN, which can change
+        what a table resolves to. Schemas fetched by `resolve_table` itself don't count:
+        they only record the answer it already gave."""
         return self._registration_count
 
     def resolve_table_parts(
@@ -457,6 +457,9 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
                     # The casing search skips soft-deleted datasets, so v2 does too.
                     if not soft_deleted:
                         self.register_urn(urn)
+                    else:
+                        # Shadow mode answers with v1, which does use this schema.
+                        self._registration_count += 1
                     return schema_info
 
         self._save_to_cache(urn, None)
