@@ -1,0 +1,12 @@
+{
+  "accountType": "STANDARD",
+  "additionalCurrencies": [],
+  "companyCurrency": "USD",
+  "dataHostingLocation": "na1",
+  "portalId": 12345678,
+  "portalName": "Example Account",
+  "timeZone": "US/Eastern",
+  "uiDomain": "app.hubspot.com",
+  "utcOffset": "-05:00",
+  "utcOffsetMilliseconds": -18000000
+}

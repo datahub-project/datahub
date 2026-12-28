@@ -1,0 +1,40 @@
+{
+  "results": [
+    {
+      "allowsSensitiveProperties": false,
+      "archived": false,
+      "associations": [
+        {
+          "fromObjectTypeId": "2-1234567",
+          "id": "101",
+          "name": "vehicles_to_contacts",
+          "toObjectTypeId": "0-1"
+        }
+      ],
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "createdByUserId": 1001,
+      "description": "Vehicles leased to customers.",
+      "fullyQualifiedName": "p12345678_vehicles",
+      "id": "1234567",
+      "labels": {
+        "plural": "Vehicles",
+        "singular": "Vehicle"
+      },
+      "name": "vehicles",
+      "objectTypeId": "2-1234567",
+      "primaryDisplayProperty": "vehicle_name",
+      "properties": [],
+      "requiredProperties": [
+        "vehicle_name"
+      ],
+      "searchableProperties": [
+        "vehicle_name",
+        "vin"
+      ],
+      "secondaryDisplayProperties": [
+        "vin"
+      ],
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    }
+  ]
+}

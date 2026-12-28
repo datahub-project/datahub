@@ -50,6 +50,7 @@
     "sources.hightouch.description": "Импорт моделей, синхронизаций, истории запусков и происхождения между источниками хранилища и целевыми системами из Hightouch.",
     "sources.hive.description": "Импорт таблиц, представлений, баз данных, схем и статистики из Hive.",
     "sources.hiveMetastore.description": "Импорт баз данных, таблиц, представлений и lineage хранилища напрямую из Hive Metastore.",
+    "sources.hubspot.description": "Импорт объектов CRM, свойств, связей, сегментов, форм, рабочих процессов, таблиц HubDB и lineage из HubSpot.",
     "sources.iceberg.description": "Загрузка баз данных и таблиц из любой реализации каталога Iceberg.",
     "sources.informatica.description": "Импорт маппингов, taskflow, lineage, владения и тегов из Informatica Intelligent Data Management Cloud (IDMC).",
     "sources.kafka.description": "Импорт потоковых топиков из Kafka.",

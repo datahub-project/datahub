@@ -1,0 +1,26 @@
+{
+  "results": [
+    {
+      "id": "12345",
+      "name": "CRM Production",
+      "accountIdentifier": "example.my.salesforce.com",
+      "accountInstance": "example-instance",
+      "status": "AUTHENTICATED",
+      "createdAt": "2024-01-10T08:00:00.000Z",
+      "connectionIds": [
+        "1001",
+        "1002"
+      ]
+    },
+    {
+      "id": "67890",
+      "name": "Unmapped app",
+      "accountIdentifier": "unmapped.example.com",
+      "status": "AUTHENTICATED",
+      "createdAt": "2024-01-10T08:00:00.000Z",
+      "connectionIds": [
+        "1003"
+      ]
+    }
+  ]
+}

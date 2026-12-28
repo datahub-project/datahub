@@ -1,0 +1,36 @@
+{
+  "results": [
+    {
+      "archived": false,
+      "businessUnitId": "0",
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "Weekly sales review.",
+      "id": "8001",
+      "name": "Sales overview",
+      "ownerUserId": "1002",
+      "tags": [],
+      "updatedAt": "2024-06-01T12:30:00.000Z",
+      "widgets": [
+        {
+          "reportId": "7001",
+          "widgetLayout": {
+            "height": 4,
+            "width": 6,
+            "x": 0,
+            "y": 0
+          }
+        },
+        {
+          "reportId": "7999",
+          "widgetLayout": {
+            "height": 4,
+            "width": 6,
+            "x": 6,
+            "y": 0
+          }
+        }
+      ]
+    }
+  ],
+  "total": 1
+}

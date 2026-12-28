@@ -1,0 +1,33 @@
+source:
+  type: hubspot
+  config:
+    # A service key or private app token, stored as a DataHub secret
+    access_token: "${HUBSPOT_ACCESS_TOKEN}"
+
+    # Or OAuth through a HubSpot app instead of access_token
+    # oauth:
+    #   client_id: "${HUBSPOT_CLIENT_ID}"
+    #   client_secret: "${HUBSPOT_CLIENT_SECRET}"
+    #   refresh_token: "${HUBSPOT_REFRESH_TOKEN}"
+
+    # Set when you ingest more than one HubSpot account
+    # platform_instance: my_account
+
+    object_pattern:
+      deny:
+        - "^feedback_submissions$"
+
+    include_lists: true
+    include_forms: true
+    include_workflows: true
+    include_hubdb: true
+    include_reports: false
+
+    profiling:
+      enabled: true
+
+    stateful_ingestion:
+      enabled: true
+
+sink:
+  # sink configs

@@ -1,0 +1,14 @@
+{
+  "results": [
+    {
+      "category": "HUBSPOT_DEFINED",
+      "label": null,
+      "typeId": 1
+    },
+    {
+      "category": "USER_DEFINED",
+      "label": "Billing contact",
+      "typeId": 42
+    }
+  ]
+}

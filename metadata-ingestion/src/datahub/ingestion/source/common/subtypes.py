@@ -20,6 +20,11 @@ class DatasetSubTypes(StrEnum):
     ELASTIC_DATASTREAM = "Datastream"
     SALESFORCE_CUSTOM_OBJECT = "Custom Object"
     SALESFORCE_STANDARD_OBJECT = "Object"
+    HUBSPOT_OBJECT = "CRM Object"
+    HUBSPOT_CUSTOM_OBJECT = "Custom CRM Object"
+    HUBSPOT_SEGMENT = "Segment"
+    HUBSPOT_FORM = "Form"
+    HUBSPOT_HUBDB_TABLE = "HubDB Table"
     QLIK_DATASET = "Qlik Dataset"
     QLIK_TABLE = "Qlik Table"
     QLIK_QVD = "QVD"
@@ -86,6 +91,8 @@ class GenericContainerSubTypes(StrEnum):
     # AWS region containers (kinesis, sqs, sns, lambda, eventbridge, eventbridge-pipes).
     AWS_REGION = "Region"
     HIGHTOUCH_WORKSPACE = "Workspace"
+    HUBSPOT_ACCOUNT = "Account"
+    HUBSPOT_FOLDER = "Folder"
 
 
 class DatasetContainerSubTypes(StrEnum):
@@ -275,6 +282,7 @@ class DataFlowSubTypes(StrEnum):
     LAMBDA_FUNCTION = "Lambda Function"
     EVENTBRIDGE_RULE = "EventBridge Rule"
     EVENTBRIDGE_PIPE = "EventBridge Pipe"
+    HUBSPOT_WORKFLOW = "Workflow"
 
 
 class DataJobSubTypes(StrEnum):
@@ -289,6 +297,9 @@ class DataJobSubTypes(StrEnum):
     LAMBDA_INVOCATION = "Lambda Invocation"
     EVENTBRIDGE_ROUTE = "Route"
     EVENTBRIDGE_PIPE_STEP = "Pipe"
+    # HubSpot workflows: one job for the enrollment trigger, one per action.
+    HUBSPOT_WORKFLOW_TRIGGER = "Enrollment Trigger"
+    HUBSPOT_WORKFLOW_ACTION = "Workflow Action"
     # ADF Activity Types
     ADF_COPY_ACTIVITY = "Copy Activity"
     ADF_DATA_FLOW_ACTIVITY = "Data Flow Activity"

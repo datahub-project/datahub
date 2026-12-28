@@ -1126,5 +1126,15 @@
         "recipe": "source:\n    type: hightouch\n    config:\n        api_config:\n            api_key: \"${HIGHTOUCH_API_KEY}\"\n        emit_models_as_datasets: true\n        include_sync_runs: true\n        stateful_ingestion:\n            enabled: true",
         "category": "ETL / ELT",
         "isNew": true
+    },
+    {
+        "urn": "urn:li:dataPlatform:hubspot",
+        "name": "hubspot",
+        "displayName": "HubSpot",
+        "description": "Import CRM Objects, Properties, associations, Segments, Forms, Workflows, HubDB tables, and lineage from HubSpot.",
+        "docsUrl": "https://docs.datahub.com/docs/generated/ingestion/sources/hubspot/",
+        "recipe": "source:\n    type: hubspot\n    config:\n        # Credentials\n        # Add secret in Secrets Tab with relevant names for each variable\n        access_token: \"${HUBSPOT_ACCESS_TOKEN}\" # A HubSpot service key or private app token\n\n        # Options\n        include_lists: true\n        include_forms: true\n        include_workflows: true\n        include_hubdb: true\n        # Leave off when an identity provider such as Okta or Entra ID manages your users\n        include_users_and_teams: false\n        profiling:\n            enabled: false\n        stateful_ingestion:\n            enabled: true",
+        "category": "Miscellaneous",
+        "isNew": true
     }
 ]

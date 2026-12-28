@@ -1,0 +1,25 @@
+{
+  "hasMore": false,
+  "lists": [
+    {
+      "additionalProperties": {},
+      "listId": "11",
+      "listVersion": 3,
+      "name": "Marketing qualified leads",
+      "objectTypeId": "0-1",
+      "processingStatus": "COMPLETE",
+      "processingType": "DYNAMIC"
+    },
+    {
+      "additionalProperties": {},
+      "listId": "12",
+      "listVersion": 1,
+      "name": "Event follow-up",
+      "objectTypeId": "0-1",
+      "processingStatus": "COMPLETE",
+      "processingType": "MANUAL"
+    }
+  ],
+  "offset": 2,
+  "total": 2
+}

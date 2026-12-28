@@ -50,6 +50,7 @@
     "sources.hightouch.description": "从 Hightouch 导入模型、同步、同步运行历史，以及仓库源与下游目标之间的血缘。",
     "sources.hive.description": "从 Hive 导入表、视图、数据库、架构和统计信息。",
     "sources.hiveMetastore.description": "直接从 Hive Metastore 导入数据库、表、视图以及存储数据血缘。",
+    "sources.hubspot.description": "从 HubSpot 导入 CRM 对象、属性、关联、细分、表单、工作流、HubDB 表以及数据血缘。",
     "sources.iceberg.description": "从任意 Iceberg catalog 实现中导入数据库和表。",
     "sources.informatica.description": "从 Informatica Intelligent Data Management Cloud（IDMC）导入映射、任务流、数据血缘、所有权和标签。",
     "sources.kafka.description": "从 Kafka 导入流式主题。",

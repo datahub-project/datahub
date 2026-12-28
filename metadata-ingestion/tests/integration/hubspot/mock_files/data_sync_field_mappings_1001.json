@@ -1,0 +1,45 @@
+{
+  "results": [
+    {
+      "hubspotField": {
+        "id": "firstname",
+        "label": "First Name",
+        "crmProperty": "firstname"
+      },
+      "remoteField": {
+        "id": "FirstName",
+        "label": "First Name",
+        "upstreamFieldId": "FirstName"
+      },
+      "direction": "TWO_WAY",
+      "status": "ENABLED"
+    },
+    {
+      "hubspotField": {
+        "id": "email",
+        "label": "Email",
+        "crmProperty": "email"
+      },
+      "remoteField": {
+        "id": "Email",
+        "label": "Email",
+        "upstreamFieldId": "Email"
+      },
+      "direction": "INBOUND",
+      "status": "ENABLED"
+    },
+    {
+      "hubspotField": {
+        "id": "lifecyclestage",
+        "label": "Lifecycle stage",
+        "crmProperty": "lifecyclestage"
+      },
+      "remoteField": {
+        "id": "composite_status",
+        "label": "Status"
+      },
+      "direction": "TWO_WAY",
+      "status": "ENABLED"
+    }
+  ]
+}

@@ -1,0 +1,222 @@
+{
+  "results": [
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "The unique ID for this record.",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "number",
+      "formField": false,
+      "groupName": "dealinformation",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": true,
+      "label": "Record ID",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "hs_object_id",
+      "options": [],
+      "type": "number",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "The name given to this deal.",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "text",
+      "formField": false,
+      "groupName": "dealinformation",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": true,
+      "label": "Deal Name",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "dealname",
+      "options": [],
+      "type": "string",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "The total amount of the deal",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "number",
+      "formField": false,
+      "groupName": "dealinformation",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": true,
+      "label": "Amount",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "amount",
+      "options": [],
+      "type": "number",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "Date the deal was closed.",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "date",
+      "formField": false,
+      "groupName": "dealinformation",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": true,
+      "label": "Close Date",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "closedate",
+      "options": [],
+      "type": "datetime",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "The pipeline the deal is in.",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "select",
+      "formField": false,
+      "groupName": "dealinformation",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": true,
+      "label": "Pipeline",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "pipeline",
+      "options": [
+        {
+          "displayOrder": 0,
+          "hidden": false,
+          "label": "Sales Pipeline",
+          "value": "default"
+        }
+      ],
+      "type": "enumeration",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "The stage of the deal.",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "radio",
+      "formField": false,
+      "groupName": "dealinformation",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": true,
+      "label": "Deal Stage",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "dealstage",
+      "options": [
+        {
+          "displayOrder": 0,
+          "hidden": false,
+          "label": "Appointment Scheduled",
+          "value": "appointmentscheduled"
+        },
+        {
+          "displayOrder": 1,
+          "hidden": false,
+          "label": "Closed Won",
+          "value": "closedwon"
+        }
+      ],
+      "type": "enumeration",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "booleancheckbox",
+      "formField": false,
+      "groupName": "dealinformation",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": false,
+      "label": "Is renewal",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "is_renewal",
+      "options": [
+        {
+          "displayOrder": 0,
+          "hidden": false,
+          "label": "Yes",
+          "value": "true"
+        },
+        {
+          "displayOrder": 1,
+          "hidden": false,
+          "label": "No",
+          "value": "false"
+        }
+      ],
+      "type": "bool",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": true,
+      "calculationFormula": "if dealname = 'closedate' then amount * 2 elseif is_present(closedate) then amount else 0 endif",
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "calculation_equation",
+      "formField": false,
+      "groupName": "dealinformation",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": false,
+      "label": "Weighted amount",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "weighted_amount",
+      "options": [],
+      "type": "number",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    }
+  ]
+}

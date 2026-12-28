@@ -949,6 +949,12 @@
     "description": "Distributed SQL database built on a shared-nothing architecture for machine data and IoT workloads.",
     "img_path": "img/logos/platforms/cratedb.svg"
   },
+  "hubspot": {
+    "platform_type": "CRM",
+    "connection_type": "Pull",
+    "description": "Customer platform for marketing, sales and service, with a CRM of standard and custom objects, segments, forms and workflows.",
+    "img_path": "img/logos/platforms/hubspot.png"
+  },
   "hightouch": {
     "platform_type": "ETL/ELT",
     "title": "Hightouch",

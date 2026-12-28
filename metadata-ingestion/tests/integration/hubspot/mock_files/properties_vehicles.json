@@ -1,0 +1,96 @@
+{
+  "results": [
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "The unique ID for this record.",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "number",
+      "formField": false,
+      "groupName": "vehicle_information",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": true,
+      "label": "Record ID",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "hs_object_id",
+      "options": [],
+      "type": "number",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "text",
+      "formField": false,
+      "groupName": "vehicle_information",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": false,
+      "label": "Vehicle name",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "vehicle_name",
+      "options": [],
+      "type": "string",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "Vehicle identification number.",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "text",
+      "formField": false,
+      "groupName": "vehicle_information",
+      "hasUniqueValue": true,
+      "hidden": false,
+      "hubspotDefined": false,
+      "label": "VIN",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "vin",
+      "options": [],
+      "type": "string",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "calculated": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "description": "",
+      "displayOrder": -1,
+      "externalOptions": false,
+      "fieldType": "text",
+      "formField": false,
+      "groupName": "vehicle_information",
+      "hasUniqueValue": false,
+      "hidden": false,
+      "hubspotDefined": false,
+      "label": "Lease details",
+      "modificationMetadata": {
+        "archivable": true,
+        "readOnlyDefinition": true,
+        "readOnlyValue": false
+      },
+      "name": "lease_details",
+      "options": [],
+      "type": "json",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    }
+  ]
+}

@@ -1,0 +1,48 @@
+{
+  "results": [
+    {
+      "archived": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "displayOrder": 0,
+      "id": "default",
+      "label": "Sales Pipeline",
+      "stages": [
+        {
+          "archived": false,
+          "createdAt": "2024-01-15T10:00:00.000Z",
+          "displayOrder": 0,
+          "id": "appointmentscheduled",
+          "label": "Appointment Scheduled",
+          "metadata": {
+            "probability": "0.2"
+          },
+          "updatedAt": "2024-06-01T12:30:00.000Z",
+          "writePermissions": "CRM_PERMISSIONS_ENFORCEMENT"
+        },
+        {
+          "archived": false,
+          "createdAt": "2024-01-15T10:00:00.000Z",
+          "displayOrder": 1,
+          "id": "closedwon",
+          "label": "Closed Won",
+          "metadata": {
+            "isClosed": "true",
+            "probability": "1.0"
+          },
+          "updatedAt": "2024-06-01T12:30:00.000Z",
+          "writePermissions": "CRM_PERMISSIONS_ENFORCEMENT"
+        }
+      ],
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "archived": true,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "displayOrder": 1,
+      "id": "old",
+      "label": "Old Pipeline",
+      "stages": [],
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    }
+  ]
+}

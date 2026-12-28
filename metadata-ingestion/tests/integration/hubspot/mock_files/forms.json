@@ -1,0 +1,95 @@
+{
+  "results": [
+    {
+      "archived": false,
+      "configuration": {},
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "displayOptions": {},
+      "fieldGroups": [
+        {
+          "fields": [
+            {
+              "fieldType": "email",
+              "hidden": false,
+              "label": "Email",
+              "name": "email",
+              "objectTypeId": "0-1",
+              "required": true
+            },
+            {
+              "fieldType": "single_line_text",
+              "hidden": false,
+              "label": "First name",
+              "name": "firstname",
+              "objectTypeId": "0-1",
+              "required": false
+            }
+          ],
+          "groupType": "default_group",
+          "richTextType": "text"
+        },
+        {
+          "fields": [
+            {
+              "dependentFields": [
+                {
+                  "dependentCondition": {
+                    "operator": "is_not_empty"
+                  },
+                  "dependentField": {
+                    "fieldType": "number",
+                    "hidden": false,
+                    "label": "Annual revenue",
+                    "name": "annualrevenue",
+                    "objectTypeId": "0-2",
+                    "required": false
+                  }
+                }
+              ],
+              "fieldType": "single_line_text",
+              "hidden": false,
+              "label": "Company name",
+              "name": "name",
+              "objectTypeId": "0-2",
+              "required": false
+            },
+            {
+              "fieldType": "multiple_checkboxes",
+              "hidden": false,
+              "label": "Preferred channels",
+              "name": "preferred_channels",
+              "objectTypeId": "0-1",
+              "required": false
+            },
+            {
+              "fieldType": "single_line_text",
+              "hidden": false,
+              "label": "How did you hear about us?",
+              "name": "how_did_you_hear",
+              "objectTypeId": "0-1",
+              "required": false
+            }
+          ],
+          "groupType": "default_group",
+          "richTextType": "text"
+        }
+      ],
+      "formType": "hubspot",
+      "id": "f1a2b3c4-0000-0000-0000-000000000001",
+      "legalConsentOptions": {
+        "type": "none"
+      },
+      "name": "Contact us",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    },
+    {
+      "archived": false,
+      "createdAt": "2024-01-15T10:00:00.000Z",
+      "fieldGroups": [],
+      "formType": "hubspot",
+      "id": "f1a2b3c4-0000-0000-0000-000000000002",
+      "name": "Internal test form",
+      "updatedAt": "2024-06-01T12:30:00.000Z"
+    }
+  ]
+}

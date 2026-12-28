@@ -50,6 +50,7 @@ import informixLogo from '@images/informixlogo.png';
 import kafkaConnectLogo from '@images/kafkaconnectlogo.svg';
 import kafkaLogo from '@images/kafkalogo.png';
 import langfuseLogo from '@images/langfuselogo.svg';
+import hubspotLogo from '@images/logo-hubspot.svg';
 import salesforceLogo from '@images/logo-salesforce.svg';
 import lookerLogo from '@images/lookerlogo.svg';
 import mariadbLogo from '@images/mariadblogo.svg';
@@ -151,6 +152,8 @@ const GLUE = 'glue';
 const GLUE_URN = `urn:li:dataPlatform:${GLUE}`;
 const HEX = 'hex';
 const HEX_URN = `urn:li:dataPlatform:${HEX}`;
+const HUBSPOT = 'hubspot';
+const HUBSPOT_URN = `urn:li:dataPlatform:${HUBSPOT}`;
 const HIVE = 'hive';
 const HIVE_URN = `urn:li:dataPlatform:${HIVE}`;
 const ICEBERG = 'iceberg';
@@ -358,6 +361,7 @@ export const PLATFORM_URN_TO_LOGO = {
     [GOOGLE_DRIVE_URN]: googleDocsLogo,
     [HEX_URN]: hexLogo,
     [HIVE_URN]: hiveLogo,
+    [HUBSPOT_URN]: hubspotLogo,
     [ICEBERG_URN]: icebergLogo,
     [INFORMIX_URN]: informixLogo,
     [KAFKA_URN]: kafkaLogo,
