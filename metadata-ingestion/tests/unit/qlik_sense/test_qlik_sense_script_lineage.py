@@ -404,6 +404,8 @@ def test_redact_connection_drops_credentials() -> None:
         ("orders", "oracle", None, False),
         ("sales.orders", "oracle", None, True),
         ("orders", "mariadb", None, False),
+        ("public.orders", "alloydb", None, False),
+        ("sales.public.orders", "alloydb", None, True),
     ],
 )
 def test_has_qualified_name(
