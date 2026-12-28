@@ -455,3 +455,20 @@ def test_incorrect_site_urls():
     for url in unsupported_urls:
         with pytest.raises(ValidationError, match="site_url must start with http"):
             NifiSourceConfig(site_url=url)
+
+
+@pytest.mark.parametrize(
+    "path, expected",
+    [
+        ("bucket/dir/file.csv", "file.csv"),
+        ("bucket/dir/", "dir"),
+        ("bucket/dir///", "dir"),
+        ("file.csv", "file.csv"),
+        ("/", ""),
+        ("", ""),
+    ],
+)
+def test_last_path_segment(path: str, expected: str) -> None:
+    from datahub.ingestion.source.nifi import _last_path_segment
+
+    assert _last_path_segment(path) == expected
