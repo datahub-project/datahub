@@ -466,6 +466,17 @@ public class VersionSetCascadeDeleterImplTest {
     assertEquals(stored.keySet(), Set.of(HEAD));
   }
 
+  /** Deleting again could remove a set created since under the same URN. */
+  @Test
+  public void aCascadeReportedAsDoneIsNotRunAgain() {
+    when(hardDeleteService.offerVersionSet(any(), any(), any(), anyBoolean()))
+        .thenReturn(HardDeleteDispatcher.Outcome.DONE);
+
+    expectThrows(IllegalStateException.class, () -> deleter.delete(caller, SET, true, HEAD));
+
+    assertEquals(deleted, List.of());
+  }
+
   /** The caller must hear of a refusal, which a delete that runs later could not tell them. */
   @Test
   public void aRefusedCascadeIsNotOffered() {

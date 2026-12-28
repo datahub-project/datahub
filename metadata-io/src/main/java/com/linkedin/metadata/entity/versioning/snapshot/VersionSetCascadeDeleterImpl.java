@@ -33,6 +33,7 @@ import com.linkedin.metadata.query.filter.RelationshipDirection;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.utils.QueryUtils;
+import com.linkedin.metadata.service.DeleteKind;
 import com.linkedin.metadata.service.HardDeleteDispatcher;
 import com.linkedin.versionset.VersionSetProperties;
 import com.linkedin.versionset.VersioningScheme;
@@ -203,11 +204,22 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
         false);
   }
 
-  /** Whether a dispatcher took the whole cascade, to run it in another process. */
+  /**
+   * Whether a dispatcher took the whole cascade, to run it in another process.
+   *
+   * @throws IllegalStateException when it reports the cascade as done, which {@link
+   *     DeleteKind#VERSION_SET} rules out. Running it again could delete a set created since under
+   *     the same URN.
+   */
   private boolean isQueued(@Nonnull final Run run, @Nullable final Urn authorizedHead) {
-    return hardDeleteService.offerVersionSet(
-            run.caller, run.versionSet, authorizedHead, run.deleteHead)
-        == HardDeleteDispatcher.Outcome.QUEUED;
+    final HardDeleteDispatcher.Outcome outcome =
+        hardDeleteService.offerVersionSet(
+            run.caller, run.versionSet, authorizedHead, run.deleteHead);
+    if (outcome == HardDeleteDispatcher.Outcome.DONE) {
+      throw new IllegalStateException(
+          "The dispatcher must queue or decline the delete of " + run.versionSet + ", not run it");
+    }
+    return outcome == HardDeleteDispatcher.Outcome.QUEUED;
   }
 
   @Nonnull
