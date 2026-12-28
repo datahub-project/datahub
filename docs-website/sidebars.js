@@ -967,7 +967,7 @@ module.exports = {
                   id: "docs/features/feature-guides/metrics-and-semantic-models-best-practices",
                 },
                 {
-                  label: "Ossie Compatibility",
+                  label: "Load an Ossie Model",
                   type: "doc",
                   id: "docs/features/feature-guides/ossie-compatibility",
                 },
