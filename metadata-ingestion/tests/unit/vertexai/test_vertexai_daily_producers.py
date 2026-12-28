@@ -66,6 +66,7 @@ from tests.unit.vertexai.test_vertexai_window import (
     ingest,
     millis,
     pipeline_run,
+    raise_on,
     run_name,
     save_states,
 )
@@ -773,20 +774,11 @@ def artifacts_bug() -> Any:
     return patch.object(VertexAIPipelineExtractor, "_collect_task_run_refs", broken)
 
 
-def write_bug() -> Any:
-    write = VertexAIPipelineExtractor._get_pipeline_workunits
-
-    def broken(
-        extractor: VertexAIPipelineExtractor, run: Any, *args: Any, **options: Any
-    ) -> Any:
-        if run.name == "run-s":
-            raise TypeError("bug")
-        yield from write(extractor, run, *args, **options)
-
-    return patch.object(VertexAIPipelineExtractor, "_get_pipeline_workunits", broken)
-
-
-@pytest.mark.parametrize("bug", [artifacts_bug, write_bug])
+@pytest.mark.parametrize(
+    "bug",
+    [artifacts_bug, lambda: raise_on("run-s")],
+    ids=["artifacts_bug", "write_bug"],
+)
 def test_error_of_ours_in_a_recheck_run_holds_the_models_only_once(
     bug: Callable[[], Any], tmp_path: Path
 ) -> None:

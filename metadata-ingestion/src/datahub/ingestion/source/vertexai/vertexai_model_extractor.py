@@ -1087,23 +1087,35 @@ class VertexAIModelExtractor:
             # Never tracked as a training job: that map is shared by every region,
             # and a later write of this version would read it back as its own.
             return _SourceRun(training_job_urn or pick.producer_urn)
-        elif training_job_urn is None:
-            if pick.reason == "run_not_read":
-                self.report.report_model_producer_run_not_read()
-            elif pick.reason == "ambiguous":
-                self.report.report_model_producer_ambiguous()
-                # Either tied step could have made the version, so a stored one is
-                # no longer named as its source run.
-                dropped = pick.tied & stored_makers
-                if dropped:
-                    self.report.report_model_producer_stored_step_dropped()
-                    return _SourceRun(None, dropped)
-            elif pick.reason == "guess_not_confirmed":
-                if not shown:
-                    self.report.report_model_producer_timed_pick_not_confirmed()
-            elif not stored_makers:
-                self.report.report_model_versions_without_producer()
+        if training_job_urn is None:
+            return self._without_producer(
+                pick=pick, shown=shown, stored_makers=stored_makers
+            )
         return _SourceRun(training_job_urn)
+
+    def _without_producer(
+        self,
+        pick: ProducerPick,
+        shown: FrozenSet[str],
+        stored_makers: FrozenSet[str],
+    ) -> _SourceRun:
+        """Counts why no step or run is linked."""
+        if pick.reason == "run_not_read":
+            self.report.report_model_producer_run_not_read()
+        elif pick.reason == "ambiguous":
+            self.report.report_model_producer_ambiguous()
+            # Either tied step could have made the version, so a stored one is
+            # no longer named as its source run.
+            dropped = pick.tied & stored_makers
+            if dropped:
+                self.report.report_model_producer_stored_step_dropped()
+                return _SourceRun(None, dropped)
+        elif pick.reason == "guess_not_confirmed":
+            if not shown:
+                self.report.report_model_producer_timed_pick_not_confirmed()
+        elif not stored_makers:
+            self.report.report_model_versions_without_producer()
+        return _SourceRun(None)
 
     def _next_recheck(
         self,
