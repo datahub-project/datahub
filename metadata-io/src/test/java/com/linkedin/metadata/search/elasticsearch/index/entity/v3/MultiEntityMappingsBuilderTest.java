@@ -3584,7 +3584,7 @@ public class MultiEntityMappingsBuilderTest {
         aspectBooleanCopyTo(propertiesByEntity.get("mlModel"), "mlModelProperties", "type")
             .contains(V3SearchFields.OTHER));
 
-    // M17-M26 & M39: enums and erModelRelationship.source do not copy to other
+    // M17-M26: enums do not copy to other; M39: erModelRelationship.source stays in other
     assertFalse(
         aspectBooleanCopyTo(propertiesByEntity.get("incident"), "incidentInfo", "state")
             .contains(V3SearchFields.OTHER));
@@ -3597,7 +3597,7 @@ public class MultiEntityMappingsBuilderTest {
     assertFalse(
         aspectBooleanCopyTo(propertiesByEntity.get("query"), "queryProperties", "source")
             .contains(V3SearchFields.OTHER));
-    assertFalse(
+    assertTrue(
         aspectBooleanCopyTo(
                 propertiesByEntity.get("erModelRelationship"),
                 "erModelRelationshipProperties",

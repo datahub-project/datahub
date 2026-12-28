@@ -1089,4 +1089,24 @@ public class V2MappingsBuilderTest {
           "Analyzer should be a partial analyzer variant, got: " + analyzer);
     }
   }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testRichTextUsesByteSafeIgnoreAbove() {
+    int expectedIgnoreAbove = ESUtils.keywordIgnoreAboveForMaxBytes(ESUtils.KEYWORD_MAXLENGTH);
+    Collection<IndexMapping> mappings =
+        buildAllMappings(OpenSearchSearchClientShim.PARTIAL_NGRAM_CONFIG);
+    Map<String, Object> semanticText =
+        mappings.stream()
+            .map(m -> (Map<String, Object>) m.getMappings().get("properties"))
+            .filter(props -> props != null && props.containsKey("semanticText"))
+            .map(props -> (Map<String, Object>) props.get("semanticText"))
+            .findFirst()
+            .orElseThrow(() -> new AssertionError("Expected semanticText mapping in V2 registry"));
+
+    assertEquals(semanticText.get(ESUtils.IGNORE_ABOVE), expectedIgnoreAbove);
+    Map<String, Object> subfields = (Map<String, Object>) semanticText.get("fields");
+    Map<String, Object> keywordSubfield = (Map<String, Object>) subfields.get("keyword");
+    assertEquals(keywordSubfield.get(ESUtils.IGNORE_ABOVE), expectedIgnoreAbove);
+  }
 }

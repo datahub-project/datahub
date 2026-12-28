@@ -534,12 +534,20 @@ public class SearchAnnotationRegistryTest {
         if (!annotation.isV3Searchable()) {
           continue;
         }
-        Set<String> destinations = V3SearchFields.destinations(fieldSpec, entityNameFallbacks);
-        if (destinations.contains(V3SearchFields.OTHER)) {
-          String fieldName = annotation.resolvedForV3().getFieldName();
-          aspectAllowed.add(fieldName);
-          if (V3SearchFields.contributesParsedUrn(fieldSpec)) {
+        SearchableAnnotation resolved = annotation.resolvedForV3();
+        boolean isUrn = V3SearchFields.contributesParsedUrn(fieldSpec);
+        boolean optedIn =
+            resolved.isCopyToOther()
+                || (resolved.indexedFieldName().isEmpty()
+                    && resolved.isQueryByDefault()
+                    && !isUrn
+                    && !entityNameFallbacks.contains(fieldSpec));
+        if (optedIn) {
+          String fieldName = resolved.getFieldName();
+          if (isUrn) {
             aspectAllowed.add(V3SearchFields.parsedUrnField(fieldName));
+          } else {
+            aspectAllowed.add(fieldName);
           }
         }
       }

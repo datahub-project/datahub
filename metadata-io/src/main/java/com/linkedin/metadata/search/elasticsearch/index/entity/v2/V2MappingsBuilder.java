@@ -356,10 +356,15 @@ public class V2MappingsBuilder implements MappingsBuilder {
         || fieldType == FieldType.TEXT_PARTIAL
         || fieldType == FieldType.WORD_GRAM
         || fieldType == FieldType.RICH_TEXT) {
-      // RICH_TEXT is a V3 source type. A V2 index has no rich-text analyzers, so the field keeps
-      // the text mapping it had before.
+      // RICH_TEXT is a V3 source type that skips client-side truncation. Use the byte-safe
+      // ignore_above threshold (characters) on V2 keyword mappings so multi-byte values over
+      // 32,766 bytes skip keyword indexing instead of failing the document write.
       mappingForField.putAll(
-          getMappingsForSearchText(fieldType == FieldType.RICH_TEXT ? FieldType.TEXT : fieldType));
+          getMappingsForSearchText(
+              fieldType == FieldType.RICH_TEXT ? FieldType.TEXT : fieldType,
+              fieldType == FieldType.RICH_TEXT
+                  ? ESUtils.keywordIgnoreAboveForMaxBytes(ESUtils.KEYWORD_MAXLENGTH)
+                  : ESUtils.KEYWORD_MAXLENGTH));
     } else if (fieldType == FieldType.BROWSE_PATH) {
       mappingForField.put(TYPE, ESUtils.TEXT_FIELD_TYPE);
       mappingForField.put(
@@ -460,10 +465,14 @@ public class V2MappingsBuilder implements MappingsBuilder {
   }
 
   private Map<String, Object> getMappingsForSearchText(FieldType fieldType) {
+    return getMappingsForSearchText(fieldType, ESUtils.KEYWORD_MAXLENGTH);
+  }
+
+  private Map<String, Object> getMappingsForSearchText(FieldType fieldType, int ignoreAbove) {
     Map<String, Object> mappingForField = new HashMap<>();
     mappingForField.put(TYPE, ESUtils.KEYWORD_FIELD_TYPE);
     mappingForField.put(NORMALIZER, KEYWORD_NORMALIZER);
-    mappingForField.put(IGNORE_ABOVE, ESUtils.KEYWORD_MAXLENGTH);
+    mappingForField.put(IGNORE_ABOVE, ignoreAbove);
     Map<String, Object> subFields = new HashMap<>();
     if (fieldType == FieldType.TEXT_PARTIAL || fieldType == FieldType.WORD_GRAM) {
       subFields.put(
@@ -489,7 +498,7 @@ public class V2MappingsBuilder implements MappingsBuilder {
             ANALYZER, TEXT_ANALYZER,
             SEARCH_ANALYZER, TEXT_SEARCH_ANALYZER,
             SEARCH_QUOTE_ANALYZER, CUSTOM_QUOTE_ANALYZER));
-    subFields.put(KEYWORD, ImmutableMap.of(TYPE, KEYWORD, IGNORE_ABOVE, ESUtils.KEYWORD_MAXLENGTH));
+    subFields.put(KEYWORD, ImmutableMap.of(TYPE, KEYWORD, IGNORE_ABOVE, ignoreAbove));
     mappingForField.put(FIELDS, subFields);
     return mappingForField;
   }
