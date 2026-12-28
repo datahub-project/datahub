@@ -1,6 +1,7 @@
 from datahub.sql_parsing._sqlglot_patch import SQLGLOT_PATCHED
 
 import contextlib
+import copy
 import dataclasses
 import functools
 import logging
@@ -13,6 +14,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    Hashable,
     Iterable,
     Iterator,
     List,
@@ -2967,6 +2969,64 @@ def _sqlglot_lineage_nocache(
             raise
 
 
+def _dialect_settings_key(
+    dialect: Optional[DialectOrStr],
+) -> Optional[Tuple[Hashable, ...]]:
+    """What sqlglot's dialect equality leaves out: instances compare equal to any other
+    instance of their class, and to its name, whatever their settings."""
+    if not isinstance(dialect, sqlglot.Dialect):
+        return None
+    return (
+        dialect.version,
+        dialect.normalization_strategy,
+        # By repr, since setting values need not be hashable.
+        tuple(sorted((name, repr(value)) for name, value in dialect.settings.items())),
+    )
+
+
+def _copy_result(result: SqlParsingResult) -> SqlParsingResult:
+    """Copy everything a caller could modify in place. Not `model_copy(deep=True)`,
+    which also copies the frozen models, and the exceptions in `debug_info`, not all of
+    which support it."""
+    column_lineage = result.column_lineage
+    if column_lineage is not None:
+        column_lineage = [
+            info.model_copy(
+                update={
+                    "downstream": info.downstream.model_copy(
+                        update={
+                            "column_type": copy.deepcopy(info.downstream.column_type)
+                        }
+                    ),
+                    "upstreams": list(info.upstreams),
+                }
+            )
+            for info in column_lineage
+        ]
+    joins = result.joins
+    if joins is not None:
+        joins = [
+            join.model_copy(
+                update={
+                    "left_tables": list(join.left_tables),
+                    "right_tables": list(join.right_tables),
+                    "columns_involved": list(join.columns_involved),
+                }
+            )
+            for join in joins
+        ]
+    return result.model_copy(
+        update={
+            "query_type_props": result.query_type_props.copy(),
+            "in_tables": list(result.in_tables),
+            "out_tables": list(result.out_tables),
+            "column_lineage": column_lineage,
+            "joins": joins,
+            "debug_info": result.debug_info.model_copy(),
+        }
+    )
+
+
 @functools.lru_cache(maxsize=SQL_PARSE_RESULT_CACHE_SIZE)
 def _sqlglot_lineage_cached(
     sql: sqlglot.exp.ExpOrStr,
@@ -2977,6 +3037,7 @@ def _sqlglot_lineage_cached(
     generate_column_lineage: bool = True,
     # Only part of the cache key. See sqlglot_lineage.
     temp_tables_cache_version: Optional[Tuple[int, int]] = None,
+    dialect_settings_key: Optional[Tuple[Hashable, ...]] = None,
 ) -> SqlParsingResult:
     return _sqlglot_lineage_nocache(
         sql=sql,
@@ -3013,7 +3074,11 @@ def sqlglot_lineage(
     # that timed out is not retried.
     temp_tables_cache_version: Optional[Tuple[int, int]] = None
     if schema_resolver.includes_temp_tables():
-        temp_tables_cache_version = schema_resolver.temp_tables_cache_version()
+        # Resolvers that match SchemaResolverInterface without subclassing it may
+        # predate this method.
+        get_version = getattr(schema_resolver, "temp_tables_cache_version", None)
+        if get_version is not None:
+            temp_tables_cache_version = get_version()
         if temp_tables_cache_version is None:
             return _sqlglot_lineage_nocache(
                 sql=sql,
@@ -3024,7 +3089,7 @@ def sqlglot_lineage(
                 generate_column_lineage=generate_column_lineage,
             )
 
-    return _sqlglot_lineage_cached(
+    cached = _sqlglot_lineage_cached(
         sql=sql,
         schema_resolver=schema_resolver,
         default_db=default_db,
@@ -3032,7 +3097,10 @@ def sqlglot_lineage(
         override_dialect=override_dialect,
         generate_column_lineage=generate_column_lineage,
         temp_tables_cache_version=temp_tables_cache_version,
+        dialect_settings_key=_dialect_settings_key(override_dialect),
     )
+    # Some callers extend the lists in the result, which must not reach the cache.
+    return _copy_result(cached)
 
 
 @functools.lru_cache(maxsize=128)

@@ -2,10 +2,11 @@
 tables accumulate in a shared resolver. Repeated queries should reuse cached lineage,
 but never lineage from before a table they read changed."""
 
-from typing import Dict, Iterator, List, Optional
+from typing import Dict, Iterator, List, Optional, Tuple
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sqlglot.dialects.postgres import Postgres
 
 from datahub.metadata.schema_classes import (
     NumberTypeClass,
@@ -14,9 +15,12 @@ from datahub.metadata.schema_classes import (
     SchemaFieldDataTypeClass,
     SchemaMetadataClass,
     StatusClass,
+    StringTypeClass,
 )
 from datahub.sql_parsing import sqlglot_lineage as sqlglot_lineage_module
+from datahub.sql_parsing._models import _TableName
 from datahub.sql_parsing.schema_resolver import (
+    SchemaInfo,
     SchemaResolver,
     _SchemaResolverWithExtras,
 )
@@ -24,6 +28,8 @@ from datahub.sql_parsing.sql_parsing_aggregator import (
     ObservedQuery,
     SqlParsingAggregator,
 )
+from datahub.sql_parsing.sqlglot_lineage import SqlParsingResult
+from datahub.sql_parsing.sqlglot_utils import DialectOrStr
 
 SELECT_STAR = "insert into my_db.my_schema.target select * from my_db.my_schema.src"
 CREATE_TEMP = "create temporary table src as select {} from upstream"
@@ -212,3 +218,88 @@ def test_default_schema_is_part_of_the_cache_key(
 
     assert upstreams[0] == [_urn("src")]
     assert upstreams[1] == [_urn("src").replace("my_schema", "other_schema")]
+
+
+def _shared_resolver(platform: str) -> _SchemaResolverWithExtras:
+    return _SchemaResolverWithExtras(
+        base_resolver=SchemaResolver(platform=platform),
+        extra_schemas={},
+        cache_lineage=True,
+    )
+
+
+def test_dialect_settings_are_part_of_the_cache_key(lineage_calls: MagicMock) -> None:
+    resolver = _shared_resolver("postgres")
+
+    def output_column(dialect: DialectOrStr) -> str:
+        result = sqlglot_lineage_module.sqlglot_lineage(
+            "select MyCol from MyTable", resolver, override_dialect=dialect
+        )
+        assert result.column_lineage
+        return result.column_lineage[0].downstream.column
+
+    assert output_column(Postgres(normalization_strategy="lowercase")) == "mycol"
+    assert output_column(Postgres(normalization_strategy="uppercase")) == "MYCOL"
+    # A configured instance also compares equal to the dialect's name.
+    assert output_column("postgres") == "mycol"
+
+    calls = lineage_calls.call_count
+    assert output_column(Postgres(normalization_strategy="uppercase")) == "MYCOL"
+    assert lineage_calls.call_count == calls
+
+
+def test_modifying_a_result_does_not_change_the_cache(lineage_calls: MagicMock) -> None:
+    resolver = _shared_resolver("redshift")
+    query = (
+        "create table my_db.my_schema.target as select s.a::int as a "
+        "from my_db.my_schema.src s join my_db.my_schema.other o on s.id = o.id"
+    )
+
+    def parse() -> SqlParsingResult:
+        return sqlglot_lineage_module.sqlglot_lineage(query, resolver)
+
+    expected = sqlglot_lineage_module._sqlglot_lineage_nocache(query, resolver)
+    lineage_calls.reset_mock()
+    # The first result comes from the parse itself, the second from the cache.
+    for _ in range(2):
+        result = parse()
+        assert result == expected
+        assert result.column_lineage and result.joins
+        column = result.column_lineage[0]
+        assert column.downstream.column_type
+        column.downstream.column_type.type = StringTypeClass()
+        column.downstream.column = "changed"
+        column.upstreams.clear()
+        result.column_lineage.clear()
+        result.joins[0].left_tables.clear()
+        result.joins[0].right_tables.clear()
+        result.joins[0].columns_involved.clear()
+        result.joins.clear()
+        result.in_tables.clear()
+        result.out_tables.clear()
+        result.query_type_props["kind"] = "changed"
+        result.debug_info.confidence = -1
+
+    assert parse() == expected
+    assert lineage_calls.call_count == 1
+
+
+def test_resolver_without_cache_version_is_not_cached(lineage_calls: MagicMock) -> None:
+    class StructuralResolver:
+        platform = "redshift"
+        platform_instance = None
+
+        def includes_temp_tables(self) -> bool:
+            return True
+
+        def resolve_table(self, table: _TableName) -> Tuple[str, Optional[SchemaInfo]]:
+            return _urn(table.table), {"a": "int"}
+
+    resolver = StructuralResolver()
+    for _ in range(2):
+        result = sqlglot_lineage_module.sqlglot_lineage(
+            "select a from src",
+            resolver,  # type: ignore[arg-type]
+        )
+        assert result.in_tables == [_urn("src")]
+    assert lineage_calls.call_count == 2
