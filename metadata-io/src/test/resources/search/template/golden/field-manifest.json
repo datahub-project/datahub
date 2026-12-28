@@ -78,7 +78,7 @@
     "valueType" : "string"
   } ],
   "datasetIndexRoots" : [ "_aspects", "_entityType", "_system", "_v3Tombstone", "runId", "structuredProperties", "systemCreated", "systemIndexModified", "urn" ],
-  "datasetSharedFields" : [ "description", "glossaryTerms", "name", "other", "qualifiedName", "tags", "text" ],
+  "datasetSharedFields" : [ "description", "glossaryTerms", "id", "name", "other", "qualifiedName", "tags", "text" ],
   "entities" : {
     "agentSkill" : {
       "queryFields" : [ {
@@ -534,6 +534,9 @@
       }, {
         "boost" : 0.5,
         "field" : "tags"
+      }, {
+        "boost" : 2.0,
+        "field" : "id"
       }, {
         "boost" : 1.0,
         "field" : "text"
