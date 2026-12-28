@@ -228,6 +228,10 @@ module.exports = {
           label: "Context",
           type: "category",
           collapsed: true,
+          link: {
+            type: "doc",
+            id: "docs/features/feature-guides/context/overview",
+          },
           items: [
             {
               label: "Build a Data Agent",
@@ -422,6 +426,10 @@ module.exports = {
               label: "Ontology",
               type: "category",
               collapsed: true,
+              link: {
+                type: "doc",
+                id: "docs/features/feature-guides/ontology/overview",
+              },
               items: [
                 {
                   label: "What is an Ontology?",
