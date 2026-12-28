@@ -83,3 +83,11 @@ product-update-sync:
   # ProductUpdateReleaseSyncTest requires every UI locale under this tree to have
   # toast copy. Frontend-only locale PRs skipped the lint job without this glob.
   - datahub-web-react/src/i18n/locales/**
+upgrade-duplicates:
+  - "datahub-upgrade/src/test/java/**"
+  - "datahub-upgrade/src/bootTest/java/**"
+  - "datahub-upgrade/.jscpd.json"
+  - ".github/scripts/check_upgrade_duplicates.sh"
+  - ".github/scripts/test_upgrade_duplicates.sh"
+  - "datahub-upgrade/build.gradle"
+  - "build.gradle"

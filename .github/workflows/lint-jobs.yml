@@ -39,6 +39,7 @@ jobs:
       playwright-e2e: ${{ steps.filter.outputs.playwright-e2e == 'true' || steps.filter.outputs.lint-job == 'true' }}
       docs-website: ${{ steps.filter.outputs.docs-website == 'true' || steps.filter.outputs.lint-job == 'true' }}
       spotless: ${{ steps.filter.outputs.spotless == 'true' || steps.filter.outputs.lint-job == 'true' }}
+      upgrade-duplicates: ${{ steps.filter.outputs.upgrade-duplicates == 'true' || steps.filter.outputs.lint-job == 'true' }}
       product-update-sync: ${{ steps.filter.outputs.product-update-sync == 'true' || steps.filter.outputs.lint-job == 'true' }}
       default-runner: ${{ steps.runners.outputs.default-runner }}
       default-gh-runner: ${{ steps.runners.outputs.default-gh-runner }}
@@ -161,6 +162,40 @@ jobs:
             ${{ runner.os }}-yarn-
       - name: Run docs-website prettier check
         run: ./gradlew :docs-website:yarnLint
+
+  upgrade-duplicates:
+    name: upgrade-duplicates
+    runs-on: ${{ needs.setup.outputs.default-gh-runner }}
+    needs: setup
+    if: needs.setup.outputs.upgrade-duplicates == 'true'
+    steps:
+      - uses: acryldata/sane-checkout-action@186e92cc5948a9c3e1cc7a96eaff9f776f3fc8e3 # v7
+      - name: Set up toolchain
+        uses: ./.github/actions/setup-toolchain
+        with:
+          java: false
+          gradle: false
+          node: false
+      - name: Check for new Java test duplicates
+        env:
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          # Read the merge parents even in a shallow checkout.
+          parents=$(git cat-file commit HEAD | sed -n '1,/^$/s/^parent //p')
+          BASE=$PR_BASE
+          if [[ $(wc -w <<< "$parents") == 2 ]]; then
+            BASE=$(head -1 <<< "$parents")
+          fi
+          if [[ ! $BASE =~ ^[0-9a-f]{40}$ || $BASE == "$(git rev-parse HEAD)" ]]; then
+            echo "::error::Expected a comparison SHA distinct from HEAD"
+            exit 1
+          fi
+          git cat-file -e "$BASE^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$BASE"
+          git cat-file -e "$BASE^{commit}"
+          BASE="$BASE" bash .github/scripts/check_upgrade_duplicates.sh
+      - name: Test duplicate detection
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/test_upgrade_duplicates.sh
 
   spotless-check:
     name: spotless-check
