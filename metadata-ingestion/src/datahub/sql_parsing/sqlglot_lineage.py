@@ -2967,9 +2967,25 @@ def _sqlglot_lineage_nocache(
             raise
 
 
-_sqlglot_lineage_cached = functools.lru_cache(maxsize=SQL_PARSE_RESULT_CACHE_SIZE)(
-    _sqlglot_lineage_nocache
-)
+@functools.lru_cache(maxsize=SQL_PARSE_RESULT_CACHE_SIZE)
+def _sqlglot_lineage_cached(
+    sql: sqlglot.exp.ExpOrStr,
+    schema_resolver: SchemaResolverInterface,
+    default_db: Optional[str] = None,
+    default_schema: Optional[str] = None,
+    override_dialect: Optional[DialectOrStr] = None,
+    generate_column_lineage: bool = True,
+    # Only part of the cache key. See sqlglot_lineage.
+    temp_tables_cache_version: Optional[Tuple[int, int]] = None,
+) -> SqlParsingResult:
+    return _sqlglot_lineage_nocache(
+        sql=sql,
+        schema_resolver=schema_resolver,
+        default_db=default_db,
+        default_schema=default_schema,
+        override_dialect=override_dialect,
+        generate_column_lineage=generate_column_lineage,
+    )
 
 
 def sqlglot_lineage(
@@ -2980,24 +2996,41 @@ def sqlglot_lineage(
     override_dialect: Optional[DialectOrStr] = None,
     generate_column_lineage: bool = True,
 ) -> SqlParsingResult:
+    # A result depends on the arguments and on what the resolver answers for the
+    # tables in the query. Resolvers hash by identity, so a cached result is only ever
+    # shared between queries using the same resolver object. That is safe as long as
+    # the resolver's answers have not changed in between:
+    # - Session with temp tables: the aggregator builds a resolver for each query, so
+    #   there is nothing to share, and caching would only keep those resolvers alive.
+    #   Its version is None and we skip the cache.
+    # - No session ID: all such queries share one resolver, which gains temp tables as
+    #   the run goes on. Its version goes in the cache key and changes when a temp
+    #   table is added or altered, or a schema is registered, so a result from before
+    #   that is not reused.
+    # - Otherwise: the plain resolver, keyed by identity alone. Schemas registered with
+    #   it after a query was cached are not picked up when that query repeats.
+    temp_tables_cache_version: Optional[Tuple[int, int]] = None
     if schema_resolver.includes_temp_tables():
-        return _sqlglot_lineage_nocache(
-            sql=sql,
-            schema_resolver=schema_resolver,
-            default_db=default_db,
-            default_schema=default_schema,
-            override_dialect=override_dialect,
-            generate_column_lineage=generate_column_lineage,
-        )
-    else:
-        return _sqlglot_lineage_cached(
-            sql=sql,
-            schema_resolver=schema_resolver,
-            default_db=default_db,
-            default_schema=default_schema,
-            override_dialect=override_dialect,
-            generate_column_lineage=generate_column_lineage,
-        )
+        temp_tables_cache_version = schema_resolver.temp_tables_cache_version()
+        if temp_tables_cache_version is None:
+            return _sqlglot_lineage_nocache(
+                sql=sql,
+                schema_resolver=schema_resolver,
+                default_db=default_db,
+                default_schema=default_schema,
+                override_dialect=override_dialect,
+                generate_column_lineage=generate_column_lineage,
+            )
+
+    return _sqlglot_lineage_cached(
+        sql=sql,
+        schema_resolver=schema_resolver,
+        default_db=default_db,
+        default_schema=default_schema,
+        override_dialect=override_dialect,
+        generate_column_lineage=generate_column_lineage,
+        temp_tables_cache_version=temp_tables_cache_version,
+    )
 
 
 @functools.lru_cache(maxsize=128)
