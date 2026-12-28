@@ -198,6 +198,7 @@ public final class VersionSnapshotResolvers {
                 result.deletedSnapshots().stream().map(Urn::toString).collect(Collectors.toList()));
             out.setDeletedColumnCopies(result.deletedColumnCopies());
             out.setHeadDeleted(result.headDeleted());
+            out.setQueued(result.queued());
             return out;
           },
           this.getClass().getSimpleName(),

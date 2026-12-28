@@ -416,6 +416,12 @@ type DeleteVersionSetResult {
   or no longer existed
   """
   headDeleted: Boolean!
+
+  """
+  True when the whole delete was accepted to run later: nothing is deleted yet, so no snapshots or
+  column copies are reported and headDeleted is false
+  """
+  queued: Boolean!
 }
 
 extend type Mutation {

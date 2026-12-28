@@ -16,6 +16,9 @@ import javax.annotation.Nullable;
  * {@code hardDelete.graph-reference-over-limit} does not apply to them: it bounds the work of one
  * request in this process, so what runs a taken delete deletes every one of them, in parts if it
  * needs to.
+ *
+ * <p>A taken {@link DeleteKind#VERSION_SET} is the whole cascade: what runs it calls {@code
+ * VersionSetCascadeDeleter} in a process that has no dispatcher.
  */
 public interface HardDeleteDispatcher {
 

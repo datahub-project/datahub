@@ -519,13 +519,17 @@ public class EntityController
   public record ListCurrentVersionsResponse(
       List<ResolvedVersionResponse> results, @Nullable String nextScrollId) {}
 
-  /** What deleteVersionSet deleted; head may no longer exist. */
+  /**
+   * What deleteVersionSet deleted; head may no longer exist. When queued, the delete was accepted
+   * to run later and nothing is deleted yet.
+   */
   public record DeleteVersionSetResponse(
       String versionSet,
       String head,
       List<String> deletedSnapshots,
       int deletedColumnCopies,
-      boolean headDeleted) {}
+      boolean headDeleted,
+      boolean queued) {}
 
   private static ResolvedVersionResponse toResponse(ResolvedVersion resolved) {
     return new ResolvedVersionResponse(
@@ -634,10 +638,11 @@ public class EntityController
               + " A snapshot with a caller-supplied label is found through the search index or the"
               + " graph, so one created moments before may be missed and left behind. Needs delete rights on the version set"
               + " and, while HEAD exists, on HEAD. Works even when version snapshots are disabled."
-              + " The work is synchronous and grows"
+              + " The work grows"
               + " with the number of snapshots and columns; if the call fails or times out"
-              + " part-way, call it again.")
-  @ApiResponse(responseCode = "200", description = "What was deleted")
+              + " part-way, call it again. A deployment may accept the delete and run it later: the"
+              + " response then has queued=true and nothing is deleted yet.")
+  @ApiResponse(responseCode = "200", description = "What was deleted, or that it was queued")
   @ApiResponse(
       responseCode = "400",
       description = "The URN is not a version set, or the set has no HEAD")
@@ -686,7 +691,8 @@ public class EntityController
             result.headUrn().toString(),
             result.deletedSnapshots().stream().map(Urn::toString).collect(Collectors.toList()),
             result.deletedColumnCopies(),
-            result.headDeleted()));
+            result.headDeleted(),
+            result.queued()));
   }
 
   @Tag(name = "EntityVersioning")

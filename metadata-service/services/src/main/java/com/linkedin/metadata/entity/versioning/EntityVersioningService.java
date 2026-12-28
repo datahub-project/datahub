@@ -115,6 +115,8 @@ public interface EntityVersioningService {
    * after a failure part-way. Works whatever the version snapshot flags say: a set with a HEAD
    * can't be deleted any other way.
    *
+   * <p>A deployment may run it later in another process; the result then says {@code queued}.
+   *
    * @param authorizedHead the HEAD the caller was authorized to delete, or null when the set had
    *     none that still existed. No other HEAD is changed or deleted.
    * @throws VersionSnapshotException NOT_FOUND when the set does not exist, NOT_SNAPSHOT_SET when

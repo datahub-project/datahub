@@ -2128,7 +2128,7 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
     when(service.deleteVersionSet(any(), eq(SNAPSHOT_SET_URN), eq(false), eq(SNAPSHOT_LIVE_URN)))
         .thenReturn(
             new VersionSetDeleteResult(
-                SNAPSHOT_SET_URN, SNAPSHOT_LIVE_URN, List.of(SNAPSHOT_URN), 3, false));
+                SNAPSHOT_SET_URN, SNAPSHOT_LIVE_URN, List.of(SNAPSHOT_URN), 3, false, false));
 
     withSnapshotService(
         service,
@@ -2145,7 +2145,27 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
                   MockMvcResultMatchers.jsonPath("$.deletedSnapshots[0]")
                       .value(SNAPSHOT_URN.toString()))
               .andExpect(MockMvcResultMatchers.jsonPath("$.deletedColumnCopies").value(3))
-              .andExpect(MockMvcResultMatchers.jsonPath("$.headDeleted").value(false));
+              .andExpect(MockMvcResultMatchers.jsonPath("$.headDeleted").value(false))
+              .andExpect(MockMvcResultMatchers.jsonPath("$.queued").value(false));
+        });
+  }
+
+  @Test
+  public void testDeleteVersionSetSaysWhenItIsQueued() throws Exception {
+    final EntityVersioningService service = mock(EntityVersioningService.class);
+    storeSnapshotSetHead();
+    when(service.deleteVersionSet(any(), eq(SNAPSHOT_SET_URN), eq(false), eq(SNAPSHOT_LIVE_URN)))
+        .thenReturn(VersionSetDeleteResult.queued(SNAPSHOT_SET_URN, SNAPSHOT_LIVE_URN));
+
+    withSnapshotService(
+        service,
+        () -> {
+          stubAuthorizer(request -> true);
+          mockMvc
+              .perform(deleteVersionSetRequest(SNAPSHOT_SET_URN))
+              .andExpect(status().isOk())
+              .andExpect(MockMvcResultMatchers.jsonPath("$.queued").value(true))
+              .andExpect(MockMvcResultMatchers.jsonPath("$.deletedSnapshots").isEmpty());
         });
   }
 

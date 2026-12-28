@@ -20,6 +20,9 @@ import javax.annotation.Nullable;
  * VersionSnapshotException} NOT_FOUND when the set does not exist, NOT_SNAPSHOT_SET when it has no
  * HEAD, and HEAD_MODIFIED (retryable) when the set's HEAD is not the authorized one or snapshots
  * keep being added.
+ *
+ * <p>With a hard delete dispatcher the checks run first, then the cascade is offered to it; when it
+ * is queued, nothing is deleted here and the result says {@code queued}.
  */
 public interface VersionSetCascadeDeleter {
 

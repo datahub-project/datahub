@@ -33,6 +33,7 @@ import com.linkedin.metadata.query.filter.RelationshipDirection;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.utils.QueryUtils;
+import com.linkedin.metadata.service.HardDeleteDispatcher;
 import com.linkedin.versionset.VersionSetProperties;
 import com.linkedin.versionset.VersioningScheme;
 import io.datahubproject.metadata.context.OperationContext;
@@ -76,8 +77,9 @@ import lombok.extern.slf4j.Slf4j;
  * <p>What to delete is decided from primary storage, never from the marker cache or an index: the
  * deletes can't be undone.
  *
- * <p>The work is synchronous, one delete per entity, so its time grows with the number of snapshots
- * and columns. A caller that times out can call again.
+ * <p>The work is one delete per entity, so its time grows with the number of snapshots and columns.
+ * With a hard delete dispatcher the whole cascade is offered to it after the checks; otherwise it
+ * runs in the request, and a caller that times out can call again.
  */
 @Slf4j
 public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDeleter {
@@ -174,6 +176,9 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
             VersionSnapshotWriters.markExempt(
                 opContext, VersionSnapshotWriters.DELETE_VERSION_SET_WRITER));
     refuseIfHeadCannotBeReleased(run);
+    if (isQueued(run, authorizedHead)) {
+      return VersionSetDeleteResult.queued(versionSetUrn, head);
+    }
 
     boolean setIsGone = false;
     for (int pass = 0; pass < MAX_PASSES && !setIsGone; pass++) {
@@ -194,7 +199,15 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
         run.head,
         List.copyOf(run.deletedSnapshots),
         run.deletedColumnCopies,
-        run.headDeleted);
+        run.headDeleted,
+        false);
+  }
+
+  /** Whether a dispatcher took the whole cascade, to run it in another process. */
+  private boolean isQueued(@Nonnull final Run run, @Nullable final Urn authorizedHead) {
+    return hardDeleteService.offerVersionSet(
+            run.caller, run.versionSet, authorizedHead, run.deleteHead)
+        == HardDeleteDispatcher.Outcome.QUEUED;
   }
 
   @Nonnull

@@ -18,6 +18,7 @@ import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
@@ -58,6 +59,7 @@ import com.linkedin.metadata.query.filter.RelationshipDirection;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
+import com.linkedin.metadata.service.HardDeleteDispatcher;
 import com.linkedin.metadata.utils.SchemaFieldUtils;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.schema.SchemaField;
@@ -439,6 +441,43 @@ public class VersionSetCascadeDeleterImplTest {
 
     assertEquals(stored.keySet(), Set.of());
     assertTrue(result.headDeleted());
+  }
+
+  @Test
+  public void aQueuedCascadeDeletesNothingHere() {
+    when(hardDeleteService.offerVersionSet(caller, SET, HEAD, true))
+        .thenReturn(HardDeleteDispatcher.Outcome.QUEUED);
+
+    final VersionSetDeleteResult result = deleter.delete(caller, SET, true, HEAD);
+
+    assertEquals(result, VersionSetDeleteResult.queued(SET, HEAD));
+    assertEquals(deleted, List.of());
+    assertNotNull(aspect(HEAD, VERSION_PROPERTIES_ASPECT_NAME));
+  }
+
+  @Test
+  public void aDeclinedCascadeRunsHere() {
+    when(hardDeleteService.offerVersionSet(any(), any(), any(), anyBoolean()))
+        .thenReturn(HardDeleteDispatcher.Outcome.DECLINED);
+
+    final VersionSetDeleteResult result = deleter.delete(caller, SET, false, HEAD);
+
+    assertFalse(result.queued());
+    assertEquals(stored.keySet(), Set.of(HEAD));
+  }
+
+  /** The caller must hear of a refusal, which a delete that runs later could not tell them. */
+  @Test
+  public void aRefusedCascadeIsNotOffered() {
+    doThrow(new IllegalStateException("refused"))
+        .when(hardDeleteService)
+        .validateDelete(any(), eq(HEAD));
+
+    expectThrows(IllegalStateException.class, () -> deleter.delete(caller, SET, true, HEAD));
+    expectThrows(
+        VersionSnapshotException.class, () -> deleter.delete(caller, SET, false, SNAPSHOT_ONE));
+
+    verify(hardDeleteService, never()).offerVersionSet(any(), any(), any(), anyBoolean());
   }
 
   @Test

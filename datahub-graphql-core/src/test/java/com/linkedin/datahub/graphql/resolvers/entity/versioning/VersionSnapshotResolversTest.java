@@ -16,6 +16,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertThrows;
@@ -493,7 +494,8 @@ public class VersionSnapshotResolversTest {
   @Test
   public void testDeleteVersionSetReturnsWhatWasDeleted() throws Exception {
     when(service.deleteVersionSet(any(), eq(SET_URN), eq(true), eq(LIVE_URN)))
-        .thenReturn(new VersionSetDeleteResult(SET_URN, LIVE_URN, List.of(SNAPSHOT_URN), 2, true));
+        .thenReturn(
+            new VersionSetDeleteResult(SET_URN, LIVE_URN, List.of(SNAPSHOT_URN), 2, true, false));
     final var resolver = new VersionSnapshotResolvers.DeleteVersionSetResolver(service);
 
     final var result =
@@ -506,13 +508,29 @@ public class VersionSnapshotResolversTest {
     assertEquals(result.getDeletedSnapshots(), List.of(SNAPSHOT_URN.toString()));
     assertEquals(result.getDeletedColumnCopies(), 2);
     assertTrue(result.getHeadDeleted());
+    assertFalse(result.getQueued());
+  }
+
+  @Test
+  public void testDeleteVersionSetSaysWhenItIsQueued() throws Exception {
+    when(service.deleteVersionSet(any(), eq(SET_URN), eq(true), eq(LIVE_URN)))
+        .thenReturn(VersionSetDeleteResult.queued(SET_URN, LIVE_URN));
+    final var resolver = new VersionSnapshotResolvers.DeleteVersionSetResolver(service);
+
+    final var result =
+        resolver
+            .get(env(withSetHead(contextDenying(Set.of()), LIVE_URN), deleteInput(SET_URN, true)))
+            .get();
+
+    assertTrue(result.getQueued());
+    assertFalse(result.getHeadDeleted());
   }
 
   /** Nothing is left to authorize on, and the set must stay deletable. */
   @Test
   public void testDeleteVersionSetNeedsDeleteOnTheSetAloneOnceHeadIsGone() throws Exception {
     when(service.deleteVersionSet(any(), eq(SET_URN), eq(false), isNull()))
-        .thenReturn(new VersionSetDeleteResult(SET_URN, LIVE_URN, List.of(), 0, false));
+        .thenReturn(new VersionSetDeleteResult(SET_URN, LIVE_URN, List.of(), 0, false, false));
     final var resolver = new VersionSnapshotResolvers.DeleteVersionSetResolver(service);
     final QueryContext context = withSetHead(contextDenying(Set.of(LIVE_URN)), LIVE_URN);
     final AspectRetriever retriever = context.getOperationContext().getAspectRetriever();

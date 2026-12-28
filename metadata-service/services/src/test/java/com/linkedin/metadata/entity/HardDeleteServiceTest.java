@@ -21,6 +21,7 @@ import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotSame;
 import static org.testng.Assert.assertSame;
+import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
@@ -37,8 +38,10 @@ import com.linkedin.metadata.run.DeleteEntityResponse;
 import com.linkedin.metadata.run.DeleteReferencesResponse;
 import com.linkedin.metadata.run.RelatedAspectArray;
 import com.linkedin.metadata.search.utils.QueryUtils;
+import com.linkedin.metadata.service.DeleteKind;
 import com.linkedin.metadata.service.HardDeleteDispatcher;
 import com.linkedin.metadata.service.HardDeleteRequest;
+import com.linkedin.metadata.service.VersionSetArgs;
 import com.linkedin.metadata.service.async.delete.ReliableHardDelete;
 import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import com.linkedin.metadata.utils.CriterionUtils;
@@ -160,6 +163,66 @@ public class HardDeleteServiceTest {
     verify(dispatcher).dispatch(opContext, HardDeleteRequest.entity(URN, CAPTURED));
     verifyNoDelete();
   }
+
+  // ---- offerVersionSet
+
+  @Test
+  public void aVersionSetIsOfferedWithTheVersionsItHasNow() {
+    final DeleteCeiling headVersions = new DeleteCeiling(Map.of("status", 7L), 70L);
+    when(entityService.captureDeleteCeiling(any(), eq(OTHER)))
+        .thenReturn(Optional.of(headVersions));
+    when(dispatcher.dispatch(any(), any())).thenReturn(true);
+
+    assertEquals(
+        service(false, dispatcher).offerVersionSet(opContext, URN, OTHER, true),
+        HardDeleteDispatcher.Outcome.QUEUED);
+
+    verify(dispatcher)
+        .dispatch(
+            opContext,
+            HardDeleteRequest.versionSet(URN, CAPTURED, new VersionSetArgs(OTHER, headVersions)));
+    verifyNoDelete();
+  }
+
+  /** A HEAD that is kept, or gone, has no versions to bound a delete of it. */
+  @Test
+  public void aVersionSetIsOfferedWithoutHeadVersionsWhenHeadIsNotDeleted() {
+    when(entityService.captureDeleteCeiling(any(), eq(OTHER))).thenReturn(Optional.empty());
+
+    service(false, dispatcher).offerVersionSet(opContext, URN, OTHER, false);
+    service(false, dispatcher).offerVersionSet(opContext, URN, OTHER, true);
+
+    verify(dispatcher, times(2))
+        .dispatch(
+            opContext,
+            HardDeleteRequest.versionSet(URN, CAPTURED, new VersionSetArgs(OTHER, null)));
+  }
+
+  @Test
+  public void aVersionSetIsDeclinedWithoutAReadWhenThereIsNoDispatcher() {
+    assertEquals(
+        service(true, null).offerVersionSet(opContext, URN, null, false),
+        HardDeleteDispatcher.Outcome.DECLINED);
+
+    verify(entityService, never()).captureDeleteCeiling(any(), any());
+  }
+
+  /** Each kind's args are its own: a request can't carry another kind's, or miss its own. */
+  @Test
+  public void aRequestTakesOnlyItsKindsArgs() {
+    final VersionSetArgs args = new VersionSetArgs(null, null);
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new HardDeleteRequest(URN, DeleteKind.ENTITY, CAPTURED, args));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new HardDeleteRequest(URN, DeleteKind.ENTITY_AND_TIMESERIES, CAPTURED, args));
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> new HardDeleteRequest(URN, DeleteKind.VERSION_SET, CAPTURED, null));
+  }
+
+  // ---- deleteEntity(op, urn), continued
 
   @Test
   public void deleteEntityOfAnAbsentEntityIsNotOfferedAndRunsTodaysCode() {
