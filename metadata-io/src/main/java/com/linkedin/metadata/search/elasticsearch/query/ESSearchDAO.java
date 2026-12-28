@@ -1763,6 +1763,13 @@ public class ESSearchDAO {
       context.put(
           SearchTemplateContextVariables.EMAIL_KEYWORD, SearchTemplateFields.keywordPath("email"));
     }
+    // An ID can be what people type, such as the path of a dataset, so the default field offers it.
+    // The template decides when it counts, by the shape of the typed text.
+    if (isDefaultAutocompleteField(field)) {
+      context.put(
+          SearchTemplateContextVariables.ID_KEYWORD, SearchTemplateFields.keywordPath("id"));
+    }
+    SearchTemplateQueryShape.of(query).putContext(context, 0, null);
     context.put(
         SearchTemplateContextVariables.NORMALIZED_KEYWORD, ESUtils.keywordNormalize(query.strip()));
     context.put(SearchTemplateContextVariables.UNQUOTED, query);

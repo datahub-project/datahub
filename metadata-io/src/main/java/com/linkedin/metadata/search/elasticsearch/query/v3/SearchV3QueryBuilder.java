@@ -114,6 +114,12 @@ public class SearchV3QueryBuilder {
   /** Property mapping cache lifetime when the deployment sets no structured-property TTL. */
   private static final long DEFAULT_MAPPING_TTL_SECONDS = 300;
 
+  /**
+   * Clauses per word of the query that joins a name and an ID, which only the templates have. It
+   * reads five fields, but no more than 80 characters and ten words of a query.
+   */
+  private static final int NAME_AND_ID_CLAUSES = 3;
+
   public SearchV3QueryBuilder(
       @Nonnull SearchTemplateLoader loader,
       @Nonnull SearchConfiguration searchConfiguration,
@@ -1048,7 +1054,8 @@ public class SearchV3QueryBuilder {
       fields = Math.max(fields, plain.size());
       wordGramFields = Math.max(wordGramFields, grams.size());
     }
-    return new SearchClauseBudget.FieldCounts(fields, wordGramFields);
+    // Like a word gram field, each of these clauses reads a word once and is never fuzzy
+    return new SearchClauseBudget.FieldCounts(fields, wordGramFields + NAME_AND_ID_CLAUSES);
   }
 
   /**
