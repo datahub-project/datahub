@@ -62,11 +62,14 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.function.Supplier;
 import javax.annotation.Nullable;
 import org.mockito.ArgumentCaptor;
+import org.mockito.ArgumentMatchers;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.mockito.stubbing.OngoingStubbing;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -243,23 +246,18 @@ public class BuildIndicesIncrementalStepTest {
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
-    verify(indexBuilder, never())
-        .buildIndexIncremental(any(OperationContext.class), any(), anyString());
+    verifyNoIncrementalBuild();
   }
 
   @Test
   public void testAppliesInPlaceMappingUpdateWithoutReconciliation() throws Throwable {
-    ReindexConfig inPlaceConfig = mockReindexConfig(INDEX_NAME, false);
-    when(inPlaceConfig.requiresMappingReconciliation()).thenReturn(true);
-    when(inPlaceConfig.requiresApplyMappings()).thenReturn(true);
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(inPlaceConfig));
+    ReindexConfig inPlaceConfig = stubInPlaceMappingUpdate();
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
     verify(indexBuilder).buildIndex(any(OperationContext.class), eq(inPlaceConfig));
-    verify(indexBuilder, never())
-        .buildIndexIncremental(any(OperationContext.class), any(), anyString());
+    verifyNoIncrementalBuild();
   }
 
   @Test
@@ -280,26 +278,14 @@ public class BuildIndicesIncrementalStepTest {
     buildIndicesConfig.setReconcileInPlaceMappingUpdates(true);
     step = createStep();
 
-    ReindexConfig inPlaceConfig = mockReindexConfig(INDEX_NAME, false);
-    when(inPlaceConfig.requiresMappingReconciliation()).thenReturn(true);
-    when(inPlaceConfig.requiresApplyMappings()).thenReturn(true);
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(inPlaceConfig));
+    ReindexConfig inPlaceConfig = stubInPlaceMappingUpdate();
 
-    IncrementalReindexResult incrementalResult =
-        new IncrementalReindexResult(
-            NEXT_INDEX_NAME, 1679000000000L, "task1", false, 2, 0L, Map.of());
     when(indexBuilder.buildIndexIncremental(
             any(OperationContext.class), eq(inPlaceConfig), eq(UPGRADE_VERSION)))
-        .thenReturn(incrementalResult);
-    when(indexBuilder.pollReindexCompletion(
-            any(OperationContext.class),
-            eq(INDEX_NAME),
-            eq(NEXT_INDEX_NAME),
-            any(),
-            anyInt(),
-            anyMap(),
-            eq("task1")))
-        .thenReturn(new PollReindexResult(true, Map.of(), Pair.of(100L, 100L)));
+        .thenReturn(
+            new IncrementalReindexResult(
+                NEXT_INDEX_NAME, 1679000000000L, "task1", false, 2, 0L, Map.of()));
+    stubFinishedPoll(() -> eq("task1"), 100L, 100L);
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
@@ -311,23 +297,7 @@ public class BuildIndicesIncrementalStepTest {
 
   @Test
   public void testFreshStartSuccessful() throws Throwable {
-    IncrementalReindexResult incrementalResult =
-        new IncrementalReindexResult(
-            NEXT_INDEX_NAME, 1679000000000L, "task1", false, 2, 0L, Map.of());
-    when(indexBuilder.buildIndexIncremental(
-            any(OperationContext.class), any(), eq(UPGRADE_VERSION)))
-        .thenReturn(incrementalResult);
-
-    PollReindexResult pollResult = new PollReindexResult(true, Map.of(), Pair.of(100L, 100L));
-    when(indexBuilder.pollReindexCompletion(
-            any(OperationContext.class),
-            eq(INDEX_NAME),
-            eq(NEXT_INDEX_NAME),
-            any(),
-            anyInt(),
-            anyMap(),
-            eq("task1")))
-        .thenReturn(pollResult);
+    stubSuccessfulReindex();
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
@@ -351,21 +321,8 @@ public class BuildIndicesIncrementalStepTest {
     // Gating on a live source count is unsatisfiable on an index that keeps taking writes for the
     // duration of the copy, which leaves the swap permanently unable to succeed.
     long sourceDocCountAtLaunch = 4200L;
-    IncrementalReindexResult incrementalResult =
-        new IncrementalReindexResult(
-            NEXT_INDEX_NAME, 1679000000000L, "task1", false, 2, sourceDocCountAtLaunch, Map.of());
-    when(indexBuilder.buildIndexIncremental(
-            any(OperationContext.class), any(), eq(UPGRADE_VERSION)))
-        .thenReturn(incrementalResult);
-    when(indexBuilder.pollReindexCompletion(
-            any(OperationContext.class),
-            eq(INDEX_NAME),
-            eq(NEXT_INDEX_NAME),
-            any(),
-            anyInt(),
-            anyMap(),
-            eq("task1")))
-        .thenReturn(new PollReindexResult(true, Map.of(), Pair.of(100L, 100L)));
+    stubTask1Build(sourceDocCountAtLaunch);
+    stubFinishedPoll(() -> eq("task1"), 100L, 100L);
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
@@ -383,36 +340,14 @@ public class BuildIndicesIncrementalStepTest {
     // A resumed run has no fresh measurement to work from, so it must gate on the snapshot the
     // original reindex targeted rather than re-measuring the source.
     long persistedSourceDocCount = 7350L;
-    Map<String, String> previousState =
-        IncrementalReindexState.setPhase1State(
-            null,
-            INDEX_NAME,
-            NEXT_INDEX_NAME,
-            null,
-            1679000000000L,
-            persistedSourceDocCount,
-            null,
-            false,
-            IncrementalReindexState.Status.IN_PROGRESS);
-    DataHubUpgradeResult upgradeResult = mock(DataHubUpgradeResult.class);
-    when(upgradeResult.getResult()).thenReturn(new StringMap(previousState));
-    when(upgrade.getUpgradeResult(any(), any(), any())).thenReturn(Optional.of(upgradeResult));
+    stubPreviousState(inProgressRow(persistedSourceDocCount));
 
-    when(indexBuilder.pollReindexCompletion(
-            any(OperationContext.class),
-            eq(INDEX_NAME),
-            eq(NEXT_INDEX_NAME),
-            any(),
-            anyInt(),
-            anyMap(),
-            eq("")))
-        .thenReturn(new PollReindexResult(true, Map.of(), Pair.of(100L, 100L)));
+    stubFinishedPoll(() -> eq(""), 100L, 100L);
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
-    verify(indexBuilder, never())
-        .buildIndexIncremental(any(OperationContext.class), any(), anyString());
+    verifyNoIncrementalBuild();
     verify(indexBuilder)
         .validateAndSwapAlias(
             any(OperationContext.class),
@@ -423,19 +358,17 @@ public class BuildIndicesIncrementalStepTest {
 
   @Test
   public void testSkippedEmptyIndex() throws Throwable {
-    IncrementalReindexResult emptyResult =
-        new IncrementalReindexResult(NEXT_INDEX_NAME, 1679000000000L, null, true, 2, 0L, Map.of());
     when(indexBuilder.buildIndexIncremental(
             any(OperationContext.class), any(), eq(UPGRADE_VERSION)))
-        .thenReturn(emptyResult);
+        .thenReturn(
+            new IncrementalReindexResult(
+                NEXT_INDEX_NAME, 1679000000000L, null, true, 2, 0L, Map.of()));
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
     // Should not poll or undo settings for empty index
-    verify(indexBuilder, never())
-        .pollReindexCompletion(
-            any(OperationContext.class), any(), any(), any(), anyInt(), anyMap(), anyString());
+    verifyNoPoll();
     verify(indexBuilder, never())
         .undoReindexOptimalSettings(
             any(OperationContext.class), any(String.class), any(ReindexConfig.class), anyMap());
@@ -448,9 +381,7 @@ public class BuildIndicesIncrementalStepTest {
     // must delegate to buildIndex (which calls createIndex under the canonical name) rather
     // than the incremental path — getSourceDocCount / getBackingIndices / validateAndSwapAlias
     // all throw on a missing alias.
-    ReindexConfig newIndexConfig = mockReindexConfig(INDEX_NAME, false);
-    when(newIndexConfig.exists()).thenReturn(false);
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(newIndexConfig));
+    ReindexConfig newIndexConfig = stubMissingIndex(INDEX_NAME);
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
@@ -458,12 +389,9 @@ public class BuildIndicesIncrementalStepTest {
     // Critical: the non-existing index must be created via buildIndex
     verify(indexBuilder).buildIndex(any(OperationContext.class), eq(newIndexConfig));
     // None of the incremental-path operations should run — they all assume a pre-existing source
-    verify(indexBuilder, never())
-        .buildIndexIncremental(any(OperationContext.class), any(), anyString());
+    verifyNoIncrementalBuild();
     verify(indexBuilder, never()).getBackingIndices(any(OperationContext.class), anyString());
-    verify(indexBuilder, never())
-        .pollReindexCompletion(
-            any(OperationContext.class), any(), any(), any(), anyInt(), anyMap(), anyString());
+    verifyNoPoll();
     verify(indexBuilder, never())
         .validateAndSwapAlias(any(OperationContext.class), anyString(), anyString(), anyLong());
   }
@@ -472,9 +400,7 @@ public class BuildIndicesIncrementalStepTest {
   public void testNonExistingIndexBuildThrowsReturnsFailed() throws Throwable {
     // If the fresh-create path fails (e.g. ES is down), the step must propagate FAILED
     // rather than continue past and pretend the index is ready.
-    ReindexConfig newIndexConfig = mockReindexConfig(INDEX_NAME, false);
-    when(newIndexConfig.exists()).thenReturn(false);
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(newIndexConfig));
+    ReindexConfig newIndexConfig = stubMissingIndex(INDEX_NAME);
     doThrow(new IOException("ES unavailable"))
         .when(indexBuilder)
         .buildIndex(any(OperationContext.class), eq(newIndexConfig));
@@ -483,8 +409,7 @@ public class BuildIndicesIncrementalStepTest {
 
     assertEquals(result.result(), DataHubUpgradeState.FAILED);
     verify(indexBuilder).buildIndex(any(OperationContext.class), eq(newIndexConfig));
-    verify(indexBuilder, never())
-        .buildIndexIncremental(any(OperationContext.class), any(), anyString());
+    verifyNoIncrementalBuild();
   }
 
   @Test
@@ -505,17 +430,11 @@ public class BuildIndicesIncrementalStepTest {
 
   @Test
   public void testPollTimeoutReturnsFailed() throws Throwable {
-    IncrementalReindexResult incrementalResult =
-        new IncrementalReindexResult(
-            NEXT_INDEX_NAME, 1679000000000L, "task1", false, 2, 0L, Map.of());
-    when(indexBuilder.buildIndexIncremental(
-            any(OperationContext.class), any(), eq(UPGRADE_VERSION)))
-        .thenReturn(incrementalResult);
+    stubTask1Build(0L);
 
-    PollReindexResult timedOut = new PollReindexResult(false, Map.of(), Pair.of(100L, 50L));
     when(indexBuilder.pollReindexCompletion(
             any(OperationContext.class), any(), any(), any(), anyInt(), anyMap(), anyString()))
-        .thenReturn(timedOut);
+        .thenReturn(new PollReindexResult(false, Map.of(), Pair.of(100L, 50L)));
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
@@ -528,39 +447,15 @@ public class BuildIndicesIncrementalStepTest {
   @Test
   public void testResumesInProgressFromPreviousRun() throws Throwable {
     // Simulate previous state with IN_PROGRESS for our index
-    Map<String, String> previousState =
-        IncrementalReindexState.setPhase1State(
-            null,
-            INDEX_NAME,
-            NEXT_INDEX_NAME,
-            null,
-            1679000000000L,
-            0L,
-            null,
-            false,
-            IncrementalReindexState.Status.IN_PROGRESS);
+    stubPreviousState(inProgressRow(0L));
 
-    DataHubUpgradeResult upgradeResult = mock(DataHubUpgradeResult.class);
-    when(upgradeResult.getResult()).thenReturn(new StringMap(previousState));
-    when(upgrade.getUpgradeResult(any(), any(), any())).thenReturn(Optional.of(upgradeResult));
-
-    PollReindexResult pollResult = new PollReindexResult(true, Map.of(), Pair.of(100L, 100L));
-    when(indexBuilder.pollReindexCompletion(
-            any(OperationContext.class),
-            eq(INDEX_NAME),
-            eq(NEXT_INDEX_NAME),
-            any(),
-            anyInt(),
-            anyMap(),
-            eq("")))
-        .thenReturn(pollResult);
+    stubFinishedPoll(() -> eq(""), 100L, 100L);
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
     // Should NOT call buildIndexIncremental — just resume polling
-    verify(indexBuilder, never())
-        .buildIndexIncremental(any(OperationContext.class), any(), anyString());
+    verifyNoIncrementalBuild();
     verify(indexBuilder)
         .pollReindexCompletion(
             any(OperationContext.class), any(), any(), any(), anyInt(), anyMap(), anyString());
@@ -590,9 +485,7 @@ public class BuildIndicesIncrementalStepTest {
             true,
             IncrementalReindexState.Status.IN_PROGRESS);
 
-    DataHubUpgradeResult upgradeResult = mock(DataHubUpgradeResult.class);
-    when(upgradeResult.getResult()).thenReturn(new StringMap(previousState));
-    when(upgrade.getUpgradeResult(any(), any(), any())).thenReturn(Optional.of(upgradeResult));
+    stubPreviousState(previousState);
 
     // Target index is missing
     when(indexBuilder.indexExists(any(OperationContext.class), eq(NEXT_INDEX_NAME)))
@@ -600,14 +493,12 @@ public class BuildIndicesIncrementalStepTest {
 
     // Wire up the fresh-start path that the code should fall through to
     String freshNextIndex = "datasetindex_v2_0_14_0-0_1679999999999";
-    IncrementalReindexResult freshResult =
-        new IncrementalReindexResult(
-            freshNextIndex, 1679999999999L, "task-fresh", false, 2, 500L, Map.of());
     when(indexBuilder.buildIndexIncremental(
             any(OperationContext.class), any(), eq(UPGRADE_VERSION)))
-        .thenReturn(freshResult);
+        .thenReturn(
+            new IncrementalReindexResult(
+                freshNextIndex, 1679999999999L, "task-fresh", false, 2, 500L, Map.of()));
 
-    PollReindexResult pollResult = new PollReindexResult(true, Map.of(), Pair.of(500L, 500L));
     when(indexBuilder.pollReindexCompletion(
             any(OperationContext.class),
             eq(INDEX_NAME),
@@ -616,7 +507,7 @@ public class BuildIndicesIncrementalStepTest {
             anyInt(),
             anyMap(),
             eq("task-fresh")))
-        .thenReturn(pollResult);
+        .thenReturn(new PollReindexResult(true, Map.of(), Pair.of(500L, 500L)));
     when(indexBuilder.validateAndSwapAlias(
             any(OperationContext.class), eq(INDEX_NAME), eq(freshNextIndex), anyLong()))
         .thenReturn(true);
@@ -648,10 +539,7 @@ public class BuildIndicesIncrementalStepTest {
     // skipped
     ReindexConfig changedConfig = mockReindexConfig(INDEX_NAME, true);
     when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(changedConfig));
-    DataHubUpgradeResult upgradeResult = mock(DataHubUpgradeResult.class);
-    when(upgradeResult.getResult())
-        .thenReturn(new StringMap(completedRow("previous-target-hash", LIVE_HASH)));
-    when(upgrade.getUpgradeResult(any(), any(), any())).thenReturn(Optional.of(upgradeResult));
+    stubPreviousState(completedRow("previous-target-hash", LIVE_HASH));
 
     step.executable().apply(upgradeContext);
 
@@ -754,10 +642,8 @@ public class BuildIndicesIncrementalStepTest {
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
-    assertEquals(
-        IncrementalReindexState.get(
-            persistedState(), INDEX_NAME, IncrementalReindexState.BACKFILL_START_TIME),
-        Optional.of("1679000000000"));
+    assertStateValue(
+        persistedState(), INDEX_NAME, IncrementalReindexState.BACKFILL_START_TIME, "1679000000000");
   }
 
   @Test
@@ -801,8 +687,7 @@ public class BuildIndicesIncrementalStepTest {
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
-    verify(indexBuilder, never())
-        .buildIndexIncremental(any(OperationContext.class), any(), anyString());
+    verifyNoIncrementalBuild();
   }
 
   @Test
@@ -810,17 +695,13 @@ public class BuildIndicesIncrementalStepTest {
     // A row that needs no reindex is skipped whatever its hashes say, as before they existed.
     buildIndicesConfig.setReconcileInPlaceMappingUpdates(true);
     step = createStep();
-    ReindexConfig inPlaceConfig = mockReindexConfig(INDEX_NAME, false);
-    when(inPlaceConfig.requiresMappingReconciliation()).thenReturn(true);
-    when(inPlaceConfig.requiresApplyMappings()).thenReturn(true);
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(inPlaceConfig));
+    ReindexConfig inPlaceConfig = stubInPlaceMappingUpdate();
     stubPreviousState(completedRow("previous-target-hash", "previous-live-hash"));
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
-    verify(indexBuilder, never())
-        .buildIndexIncremental(any(OperationContext.class), any(), anyString());
+    verifyNoIncrementalBuild();
   }
 
   @Test
@@ -833,12 +714,8 @@ public class BuildIndicesIncrementalStepTest {
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
     Map<String, String> state = persistedState();
-    assertEquals(
-        IncrementalReindexState.getStatus(state, INDEX_NAME),
-        Optional.of(IncrementalReindexState.Status.COMPLETED));
-    assertEquals(
-        IncrementalReindexState.get(state, INDEX_NAME, IncrementalReindexState.TARGET_HASH),
-        Optional.of(TARGET_HASH));
+    assertStatus(state, INDEX_NAME, IncrementalReindexState.Status.COMPLETED);
+    assertStateValue(state, INDEX_NAME, IncrementalReindexState.TARGET_HASH, TARGET_HASH);
     assertTrue(
         IncrementalReindexState.get(state, INDEX_NAME, IncrementalReindexState.LIVE_HASH)
             .isEmpty());
@@ -859,9 +736,7 @@ public class BuildIndicesIncrementalStepTest {
 
   @Test
   public void testDirectCreateRecordsHashes() throws Throwable {
-    ReindexConfig newIndexConfig = mockReindexConfig(INDEX_NAME, false);
-    when(newIndexConfig.exists()).thenReturn(false);
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(newIndexConfig));
+    stubMissingIndex(INDEX_NAME);
 
     step.executable().apply(upgradeContext);
 
@@ -871,29 +746,9 @@ public class BuildIndicesIncrementalStepTest {
   @Test
   public void testResumedCompletionRecordsHashesOfTheRowItResumes() throws Throwable {
     Map<String, String> inProgress =
-        IncrementalReindexState.setTargetHash(
-            IncrementalReindexState.setPhase1State(
-                null,
-                INDEX_NAME,
-                NEXT_INDEX_NAME,
-                null,
-                1679000000000L,
-                100L,
-                null,
-                false,
-                IncrementalReindexState.Status.IN_PROGRESS),
-            INDEX_NAME,
-            TARGET_HASH);
+        IncrementalReindexState.setTargetHash(inProgressRow(100L), INDEX_NAME, TARGET_HASH);
     stubPreviousState(inProgress);
-    when(indexBuilder.pollReindexCompletion(
-            any(OperationContext.class),
-            eq(INDEX_NAME),
-            eq(NEXT_INDEX_NAME),
-            any(),
-            anyInt(),
-            anyMap(),
-            eq("")))
-        .thenReturn(new PollReindexResult(true, Map.of(), Pair.of(100L, 100L)));
+    stubFinishedPoll(() -> eq(""), 100L, 100L);
 
     step.executable().apply(upgradeContext);
 
@@ -907,11 +762,21 @@ public class BuildIndicesIncrementalStepTest {
   }
 
   private void stubSuccessfulReindex() throws Throwable {
+    stubTask1Build(0L);
+    stubFinishedPoll(() -> eq("task1"), 100L, 100L);
+  }
+
+  private void stubTask1Build(long sourceDocCount) throws Throwable {
     when(indexBuilder.buildIndexIncremental(
             any(OperationContext.class), any(), eq(UPGRADE_VERSION)))
         .thenReturn(
             new IncrementalReindexResult(
-                NEXT_INDEX_NAME, 1679000000000L, "task1", false, 2, 0L, Map.of()));
+                NEXT_INDEX_NAME, 1679000000000L, "task1", false, 2, sourceDocCount, Map.of()));
+  }
+
+  /** {@code taskId} registers its matcher when called, so it must be a matcher call. */
+  private void stubFinishedPoll(Supplier<String> taskId, long sourceDocs, long copiedDocs)
+      throws Throwable {
     when(indexBuilder.pollReindexCompletion(
             any(OperationContext.class),
             eq(INDEX_NAME),
@@ -919,8 +784,82 @@ public class BuildIndicesIncrementalStepTest {
             any(),
             anyInt(),
             anyMap(),
-            eq("task1")))
-        .thenReturn(new PollReindexResult(true, Map.of(), Pair.of(100L, 100L)));
+            taskId.get()))
+        .thenReturn(new PollReindexResult(true, Map.of(), Pair.of(sourceDocs, copiedDocs)));
+  }
+
+  private OngoingStubbing<Boolean> whenSwapped() throws Throwable {
+    return when(
+        indexBuilder.validateAndSwapAlias(
+            any(OperationContext.class), eq(INDEX_NAME), eq(NEXT_INDEX_NAME), anyLong()));
+  }
+
+  private void stubPreviousResult(DataHubUpgradeState state, Map<String, String> result) {
+    DataHubUpgradeResult previousResult = new DataHubUpgradeResult();
+    previousResult.setState(state);
+    previousResult.setResult(new StringMap(result));
+    when(upgrade.getUpgradeResult(any(), any(), any())).thenReturn(Optional.of(previousResult));
+  }
+
+  private ReindexConfig stubMissingIndex(String indexName) throws IOException {
+    ReindexConfig config = mockReindexConfig(indexName, false);
+    when(config.exists()).thenReturn(false);
+    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(config));
+    return config;
+  }
+
+  private ReindexConfig stubInPlaceMappingUpdate() throws IOException {
+    ReindexConfig config = mockReindexConfig(INDEX_NAME, false);
+    when(config.requiresMappingReconciliation()).thenReturn(true);
+    when(config.requiresApplyMappings()).thenReturn(true);
+    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(config));
+    return config;
+  }
+
+  private void stubFilledIndex(String indexName, long docCount, ReindexConfig... configs)
+      throws IOException {
+    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(configs));
+    when(updateIndicesService.indicesFilledFromPrimaryStorage(any(OperationContext.class)))
+        .thenReturn(Set.of(indexName));
+    when(indexBuilder.getCount(any(OperationContext.class), eq(indexName))).thenReturn(docCount);
+  }
+
+  private void verifyNoIncrementalBuild() throws Throwable {
+    verify(indexBuilder, never())
+        .buildIndexIncremental(any(OperationContext.class), any(), anyString());
+  }
+
+  private void verifyNoPoll() throws Throwable {
+    verify(indexBuilder, never())
+        .pollReindexCompletion(
+            any(OperationContext.class), any(), any(), any(), anyInt(), anyMap(), anyString());
+  }
+
+  private void verifyNoIndexCreated() throws Throwable {
+    verify(indexBuilder, never()).createIndex(any(OperationContext.class), anyString(), any());
+  }
+
+  private void verifyNoAliasedIndexCreated() throws Throwable {
+    verify(indexBuilder, never())
+        .createAliasedIndex(any(OperationContext.class), anyString(), anyString(), any(), any());
+  }
+
+  /** Returns the name of the one physical index created next to the live V3 index. */
+  private String verifyNextV3IndexCreated(ReindexConfig config) throws Throwable {
+    ArgumentCaptor<String> next = ArgumentCaptor.forClass(String.class);
+    verify(indexBuilder).createIndex(any(OperationContext.class), next.capture(), eq(config));
+    assertTrue(next.getValue().startsWith(V3_INDEX_NAME + "_"));
+    return next.getValue();
+  }
+
+  private static void assertStatus(
+      Map<String, String> state, String indexName, IncrementalReindexState.Status expected) {
+    assertEquals(IncrementalReindexState.getStatus(state, indexName), Optional.of(expected));
+  }
+
+  private static void assertStateValue(
+      Map<String, String> state, String indexName, String property, String expected) {
+    assertEquals(IncrementalReindexState.get(state, indexName, property), Optional.of(expected));
   }
 
   private static void assertRecordsHashes(Map<String, String> state, String indexName) {
@@ -943,16 +882,26 @@ public class BuildIndicesIncrementalStepTest {
   }
 
   private static Map<String, String> completedRow() {
+    return phase1Row(INDEX_NAME, NEXT_INDEX_NAME, 0L, IncrementalReindexState.Status.COMPLETED);
+  }
+
+  private static Map<String, String> inProgressRow(long sourceDocCount) {
+    return phase1Row(
+        INDEX_NAME, NEXT_INDEX_NAME, sourceDocCount, IncrementalReindexState.Status.IN_PROGRESS);
+  }
+
+  private static Map<String, String> completedV3Row() {
+    return phase1Row(
+        V3_INDEX_NAME, V3_INDEX_NAME + "_old", 0L, IncrementalReindexState.Status.COMPLETED);
+  }
+
+  private static Map<String, String> phase1Row(
+      String indexName,
+      String nextIndexName,
+      long sourceDocCount,
+      IncrementalReindexState.Status status) {
     return IncrementalReindexState.setPhase1State(
-        null,
-        INDEX_NAME,
-        NEXT_INDEX_NAME,
-        null,
-        1679000000000L,
-        0L,
-        null,
-        false,
-        IncrementalReindexState.Status.COMPLETED);
+        null, indexName, nextIndexName, null, 1679000000000L, sourceDocCount, null, false, status);
   }
 
   @Test
@@ -961,40 +910,23 @@ public class BuildIndicesIncrementalStepTest {
     Map<String, String> previousState = completedRow();
     ReindexConfig matchingConfig = mockReindexConfig(INDEX_NAME, false);
     when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(matchingConfig));
-    DataHubUpgradeResult upgradeResult = mock(DataHubUpgradeResult.class);
-    when(upgradeResult.getResult()).thenReturn(new StringMap(previousState));
-    when(upgrade.getUpgradeResult(any(), any(), any())).thenReturn(Optional.of(upgradeResult));
+    stubPreviousState(previousState);
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
     // Should not build or poll — index was already done
-    verify(indexBuilder, never())
-        .buildIndexIncremental(any(OperationContext.class), any(), anyString());
-    verify(indexBuilder, never())
-        .pollReindexCompletion(
-            any(OperationContext.class), any(), any(), any(), anyInt(), anyMap(), anyString());
+    verifyNoIncrementalBuild();
+    verifyNoPoll();
   }
 
   @Test
   public void testCompletedRowRecreatesAMissingIndex() throws Throwable {
     // Upgrade history can outlive the cluster it describes. The OpenSearch 3 volume cutover keeps
     // primary storage, so a COMPLETED row must not skip an index the new cluster does not have.
-    ReindexConfig v3Config = mockReindexConfig(V3_INDEX_NAME, false);
-    when(v3Config.exists()).thenReturn(false);
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(v3Config));
+    ReindexConfig v3Config = stubMissingIndex(V3_INDEX_NAME);
 
-    Map<String, String> previousState =
-        IncrementalReindexState.setPhase1State(
-            null,
-            V3_INDEX_NAME,
-            V3_INDEX_NAME + "_old",
-            null,
-            1679000000000L,
-            0L,
-            null,
-            false,
-            IncrementalReindexState.Status.COMPLETED);
+    Map<String, String> previousState = completedV3Row();
     previousState.put(
         IncrementalReindexState.key(V3_INDEX_NAME, IncrementalReindexState.OLD_BACKING_INDEX_NAME),
         "primaryindex_v3_previous");
@@ -1062,21 +994,8 @@ public class BuildIndicesIncrementalStepTest {
   public void testRecreatedIndexRowIsNotCompletedWhileTheIndexIsCreated() throws Throwable {
     // A crash after the index is created but before its fill row is checkpointed must not leave
     // the COMPLETED row behind: the next run would skip the index and never fill it.
-    ReindexConfig v3Config = mockReindexConfig(V3_INDEX_NAME, false);
-    when(v3Config.exists()).thenReturn(false);
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(v3Config));
-    Map<String, String> previousState =
-        IncrementalReindexState.setPhase1State(
-            null,
-            V3_INDEX_NAME,
-            V3_INDEX_NAME + "_old",
-            null,
-            1679000000000L,
-            0L,
-            null,
-            false,
-            IncrementalReindexState.Status.COMPLETED);
-    stubUpgradeResults(previousState, null);
+    ReindexConfig v3Config = stubMissingIndex(V3_INDEX_NAME);
+    stubUpgradeResults(completedV3Row(), null);
     AtomicReference<Optional<IncrementalReindexState.Status>> statusWhenCreated =
         new AtomicReference<>();
     doAnswer(
@@ -1102,22 +1021,9 @@ public class BuildIndicesIncrementalStepTest {
 
   @Test
   public void testRecreatedIndexWithoutCatchUpResultWritesNone() throws Throwable {
-    ReindexConfig v3Config = mockReindexConfig(V3_INDEX_NAME, false);
-    when(v3Config.exists()).thenReturn(false);
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(v3Config));
+    ReindexConfig v3Config = stubMissingIndex(V3_INDEX_NAME);
 
-    Map<String, String> previousState =
-        IncrementalReindexState.setPhase1State(
-            null,
-            V3_INDEX_NAME,
-            V3_INDEX_NAME + "_old",
-            null,
-            1679000000000L,
-            0L,
-            null,
-            false,
-            IncrementalReindexState.Status.COMPLETED);
-    stubUpgradeResults(previousState, null);
+    stubUpgradeResults(completedV3Row(), null);
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
@@ -1159,22 +1065,7 @@ public class BuildIndicesIncrementalStepTest {
             docIdScheme,
             true);
 
-    IncrementalReindexResult incrementalResult =
-        new IncrementalReindexResult(
-            NEXT_INDEX_NAME, 1679000000000L, "task1", false, 2, 0L, Map.of());
-    when(indexBuilder.buildIndexIncremental(
-            any(OperationContext.class), any(), eq(UPGRADE_VERSION)))
-        .thenReturn(incrementalResult);
-    PollReindexResult pollResult = new PollReindexResult(true, Map.of(), Pair.of(100L, 100L));
-    when(indexBuilder.pollReindexCompletion(
-            any(OperationContext.class),
-            eq(INDEX_NAME),
-            eq(NEXT_INDEX_NAME),
-            any(),
-            anyInt(),
-            anyMap(),
-            eq("task1")))
-        .thenReturn(pollResult);
+    stubSuccessfulReindex();
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
@@ -1203,28 +1094,12 @@ public class BuildIndicesIncrementalStepTest {
     // it already satisfies and re-attempt the identical swap forever, never copying anything). Only
     // FAILED routes the next run to the fresh-start branch. The next index is deleted so that
     // rebuild starts clean.
-    IncrementalReindexResult incrementalResult =
-        new IncrementalReindexResult(
-            NEXT_INDEX_NAME, 1679000000000L, "task1", false, 2, 0L, Map.of());
-    when(indexBuilder.buildIndexIncremental(
-            any(OperationContext.class), any(), eq(UPGRADE_VERSION)))
-        .thenReturn(incrementalResult);
+    stubTask1Build(0L);
 
     // Reindex (data copy) completes...
-    PollReindexResult pollResult = new PollReindexResult(true, Map.of(), Pair.of(100L, 90L));
-    when(indexBuilder.pollReindexCompletion(
-            any(OperationContext.class),
-            eq(INDEX_NAME),
-            eq(NEXT_INDEX_NAME),
-            any(),
-            anyInt(),
-            anyMap(),
-            anyString()))
-        .thenReturn(pollResult);
+    stubFinishedPoll(ArgumentMatchers::anyString, 100L, 90L);
     // ...but the alias swap fails (e.g. doc-count mismatch on a live, high-write index).
-    when(indexBuilder.validateAndSwapAlias(
-            any(OperationContext.class), eq(INDEX_NAME), eq(NEXT_INDEX_NAME), anyLong()))
-        .thenReturn(false);
+    whenSwapped().thenReturn(false);
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
@@ -1232,9 +1107,7 @@ public class BuildIndicesIncrementalStepTest {
     assertEquals(result.result(), DataHubUpgradeState.FAILED);
 
     Map<String, String> persisted = captureLastPersistedState();
-    assertEquals(
-        IncrementalReindexState.getStatus(persisted, INDEX_NAME),
-        Optional.of(IncrementalReindexState.Status.FAILED));
+    assertStatus(persisted, INDEX_NAME, IncrementalReindexState.Status.FAILED);
     verify(indexBuilder).deleteActionWithRetry(any(OperationContext.class), eq(NEXT_INDEX_NAME));
   }
 
@@ -1243,32 +1116,15 @@ public class BuildIndicesIncrementalStepTest {
     // An exception out of the swap must escalate exactly like a doc-count mismatch. Letting it
     // propagate to the step's outer catch would return FAILED while leaving the persisted status
     // IN_PROGRESS — the stranded state whose only possible retry action is the same failing swap.
-    IncrementalReindexResult incrementalResult =
-        new IncrementalReindexResult(
-            NEXT_INDEX_NAME, 1679000000000L, "task1", false, 2, 0L, Map.of());
-    when(indexBuilder.buildIndexIncremental(
-            any(OperationContext.class), any(), eq(UPGRADE_VERSION)))
-        .thenReturn(incrementalResult);
-    when(indexBuilder.pollReindexCompletion(
-            any(OperationContext.class),
-            eq(INDEX_NAME),
-            eq(NEXT_INDEX_NAME),
-            any(),
-            anyInt(),
-            anyMap(),
-            anyString()))
-        .thenReturn(new PollReindexResult(true, Map.of(), Pair.of(100L, 90L)));
-    when(indexBuilder.validateAndSwapAlias(
-            any(OperationContext.class), eq(INDEX_NAME), eq(NEXT_INDEX_NAME), anyLong()))
-        .thenThrow(new RuntimeException("alias update rejected"));
+    stubTask1Build(0L);
+    stubFinishedPoll(ArgumentMatchers::anyString, 100L, 90L);
+    whenSwapped().thenThrow(new RuntimeException("alias update rejected"));
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.FAILED);
     Map<String, String> persisted = captureLastPersistedState();
-    assertEquals(
-        IncrementalReindexState.getStatus(persisted, INDEX_NAME),
-        Optional.of(IncrementalReindexState.Status.FAILED));
+    assertStatus(persisted, INDEX_NAME, IncrementalReindexState.Status.FAILED);
     verify(indexBuilder).deleteActionWithRetry(any(OperationContext.class), eq(NEXT_INDEX_NAME));
   }
 
@@ -1276,24 +1132,9 @@ public class BuildIndicesIncrementalStepTest {
   public void testSwapThrowingButAliasAlreadySwapped_treatsAsSuccess() throws Throwable {
     // If rename/alias update succeeded and a subsequent exception was observed, cleanup must not
     // delete the live next index — verify backing and treat as success.
-    IncrementalReindexResult incrementalResult =
-        new IncrementalReindexResult(
-            NEXT_INDEX_NAME, 1679000000000L, "task1", false, 2, 0L, Map.of());
-    when(indexBuilder.buildIndexIncremental(
-            any(OperationContext.class), any(), eq(UPGRADE_VERSION)))
-        .thenReturn(incrementalResult);
-    when(indexBuilder.pollReindexCompletion(
-            any(OperationContext.class),
-            eq(INDEX_NAME),
-            eq(NEXT_INDEX_NAME),
-            any(),
-            anyInt(),
-            anyMap(),
-            anyString()))
-        .thenReturn(new PollReindexResult(true, Map.of(), Pair.of(100L, 100L)));
-    when(indexBuilder.validateAndSwapAlias(
-            any(OperationContext.class), eq(INDEX_NAME), eq(NEXT_INDEX_NAME), anyLong()))
-        .thenThrow(new RuntimeException("alias update acknowledged but client timed out"));
+    stubTask1Build(0L);
+    stubFinishedPoll(ArgumentMatchers::anyString, 100L, 100L);
+    whenSwapped().thenThrow(new RuntimeException("alias update acknowledged but client timed out"));
     when(indexBuilder.getBackingIndices(any(OperationContext.class), eq(INDEX_NAME)))
         .thenReturn(Set.of(NEXT_INDEX_NAME));
 
@@ -1301,9 +1142,7 @@ public class BuildIndicesIncrementalStepTest {
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
     Map<String, String> persisted = captureLastPersistedState();
-    assertEquals(
-        IncrementalReindexState.getStatus(persisted, INDEX_NAME),
-        Optional.of(IncrementalReindexState.Status.COMPLETED));
+    assertStatus(persisted, INDEX_NAME, IncrementalReindexState.Status.COMPLETED);
     verify(indexBuilder, never())
         .deleteActionWithRetry(any(OperationContext.class), eq(NEXT_INDEX_NAME));
   }
@@ -1313,24 +1152,9 @@ public class BuildIndicesIncrementalStepTest {
     // If getBackingIndices itself fails after a swap exception, we cannot tell whether the alias
     // already points at nextIndexName. Deleting would risk removing the live backing index — mark
     // FAILED without cleanup instead.
-    IncrementalReindexResult incrementalResult =
-        new IncrementalReindexResult(
-            NEXT_INDEX_NAME, 1679000000000L, "task1", false, 2, 0L, Map.of());
-    when(indexBuilder.buildIndexIncremental(
-            any(OperationContext.class), any(), eq(UPGRADE_VERSION)))
-        .thenReturn(incrementalResult);
-    when(indexBuilder.pollReindexCompletion(
-            any(OperationContext.class),
-            eq(INDEX_NAME),
-            eq(NEXT_INDEX_NAME),
-            any(),
-            anyInt(),
-            anyMap(),
-            anyString()))
-        .thenReturn(new PollReindexResult(true, Map.of(), Pair.of(100L, 100L)));
-    when(indexBuilder.validateAndSwapAlias(
-            any(OperationContext.class), eq(INDEX_NAME), eq(NEXT_INDEX_NAME), anyLong()))
-        .thenThrow(new RuntimeException("alias update acknowledged but client timed out"));
+    stubTask1Build(0L);
+    stubFinishedPoll(ArgumentMatchers::anyString, 100L, 100L);
+    whenSwapped().thenThrow(new RuntimeException("alias update acknowledged but client timed out"));
     // First call resolves the old backing index before reindex; second is the post-swap verify.
     when(indexBuilder.getBackingIndices(any(OperationContext.class), eq(INDEX_NAME)))
         .thenReturn(Set.of("datasetindex_v2_old"))
@@ -1340,9 +1164,7 @@ public class BuildIndicesIncrementalStepTest {
 
     assertEquals(result.result(), DataHubUpgradeState.FAILED);
     Map<String, String> persisted = captureLastPersistedState();
-    assertEquals(
-        IncrementalReindexState.getStatus(persisted, INDEX_NAME),
-        Optional.of(IncrementalReindexState.Status.FAILED));
+    assertStatus(persisted, INDEX_NAME, IncrementalReindexState.Status.FAILED);
     verify(indexBuilder, never())
         .deleteActionWithRetry(any(OperationContext.class), eq(NEXT_INDEX_NAME));
   }
@@ -1353,40 +1175,20 @@ public class BuildIndicesIncrementalStepTest {
     // REINDEX from scratch. Resuming instead would re-poll a target already satisfied by the
     // frozen destination, returning "complete" without copying anything, and then re-attempt the
     // identical swap — a retry that can never make progress and never transitions state.
-    IncrementalReindexResult incrementalResult =
-        new IncrementalReindexResult(
-            NEXT_INDEX_NAME, 1679000000000L, "task1", false, 2, 0L, Map.of());
-    when(indexBuilder.buildIndexIncremental(
-            any(OperationContext.class), any(), eq(UPGRADE_VERSION)))
-        .thenReturn(incrementalResult);
-    PollReindexResult pollResult = new PollReindexResult(true, Map.of(), Pair.of(100L, 90L));
-    when(indexBuilder.pollReindexCompletion(
-            any(OperationContext.class),
-            eq(INDEX_NAME),
-            eq(NEXT_INDEX_NAME),
-            any(),
-            anyInt(),
-            anyMap(),
-            anyString()))
-        .thenReturn(pollResult);
+    stubTask1Build(0L);
+    stubFinishedPoll(ArgumentMatchers::anyString, 100L, 90L);
 
     // Run 1: swap fails.
-    when(indexBuilder.validateAndSwapAlias(
-            any(OperationContext.class), eq(INDEX_NAME), eq(NEXT_INDEX_NAME), anyLong()))
-        .thenReturn(false);
+    whenSwapped().thenReturn(false);
     UpgradeStepResult run1 = step.executable().apply(upgradeContext);
     assertEquals(run1.result(), DataHubUpgradeState.FAILED);
 
     // Feed run 1's persisted state back in as the previous state for run 2.
     Map<String, String> stateAfterRun1 = captureLastPersistedState();
-    DataHubUpgradeResult previousResult = mock(DataHubUpgradeResult.class);
-    when(previousResult.getResult()).thenReturn(new StringMap(stateAfterRun1));
-    when(upgrade.getUpgradeResult(any(), any(), any())).thenReturn(Optional.of(previousResult));
+    stubPreviousState(stateAfterRun1);
 
     // Run 2: swap now succeeds.
-    when(indexBuilder.validateAndSwapAlias(
-            any(OperationContext.class), eq(INDEX_NAME), eq(NEXT_INDEX_NAME), anyLong()))
-        .thenReturn(true);
+    whenSwapped().thenReturn(true);
     UpgradeStepResult run2 = step.executable().apply(upgradeContext);
 
     assertEquals(run2.result(), DataHubUpgradeState.SUCCEEDED);
@@ -1439,9 +1241,7 @@ public class BuildIndicesIncrementalStepTest {
 
   @Test
   public void testFillIsRefusedBeforeAnyWorkWhenNothingCouldRunIt() throws Throwable {
-    ReindexConfig v3Config = mockReindexConfig(V3_INDEX_NAME, false);
-    when(v3Config.exists()).thenReturn(false);
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(v3Config));
+    ReindexConfig v3Config = stubMissingIndex(V3_INDEX_NAME);
     step =
         new BuildIndicesIncrementalStep(
             opContext,
@@ -1457,17 +1257,14 @@ public class BuildIndicesIncrementalStepTest {
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.FAILED);
-    verify(indexBuilder, never())
-        .createAliasedIndex(any(OperationContext.class), anyString(), anyString(), any(), any());
-    verify(indexBuilder, never()).createIndex(any(OperationContext.class), anyString(), any());
+    verifyNoAliasedIndexCreated();
+    verifyNoIndexCreated();
     verify(entityService, never()).ingestProposal(any(), any(), any(), anyBoolean());
   }
 
   @Test
   public void testMissingFilledIndexIsCreatedBehindItsAliasAsAFillTarget() throws Throwable {
-    ReindexConfig v3Config = mockReindexConfig(V3_INDEX_NAME, false);
-    when(v3Config.exists()).thenReturn(false);
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(v3Config));
+    ReindexConfig v3Config = stubMissingIndex(V3_INDEX_NAME);
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
@@ -1488,25 +1285,17 @@ public class BuildIndicesIncrementalStepTest {
     verify(indexBuilder, never())
         .markMigrationIncomplete(any(OperationContext.class), eq(physical.getValue()));
     verify(indexBuilder, never()).buildIndex(any(OperationContext.class), any());
-    verify(indexBuilder, never())
-        .buildIndexIncremental(any(OperationContext.class), any(), anyString());
+    verifyNoIncrementalBuild();
 
     Map<String, String> state = persistedState();
-    assertEquals(
-        IncrementalReindexState.getStatus(state, V3_INDEX_NAME),
-        Optional.of(IncrementalReindexState.Status.BACKFILL_PENDING));
-    assertEquals(
-        IncrementalReindexState.get(
-            state, V3_INDEX_NAME, IncrementalReindexState.BACKFILL_TARGET_INDEX),
-        Optional.of(V3_INDEX_NAME));
-    assertEquals(
-        IncrementalReindexState.get(state, V3_INDEX_NAME, IncrementalReindexState.NEXT_INDEX_NAME),
-        Optional.of(physical.getValue()));
+    assertStatus(state, V3_INDEX_NAME, IncrementalReindexState.Status.BACKFILL_PENDING);
+    assertStateValue(
+        state, V3_INDEX_NAME, IncrementalReindexState.BACKFILL_TARGET_INDEX, V3_INDEX_NAME);
+    assertStateValue(
+        state, V3_INDEX_NAME, IncrementalReindexState.NEXT_INDEX_NAME, physical.getValue());
     assertEquals(
         IncrementalReindexState.getIndexVersion(state, V3_INDEX_NAME), EntityIndexVersion.V3);
-    assertEquals(
-        IncrementalReindexState.get(state, V3_INDEX_NAME, IncrementalReindexState.TARGET_HASH),
-        Optional.of(TARGET_HASH));
+    assertStateValue(state, V3_INDEX_NAME, IncrementalReindexState.TARGET_HASH, TARGET_HASH);
     assertTrue(
         IncrementalReindexState.get(state, V3_INDEX_NAME, IncrementalReindexState.LIVE_HASH)
             .isEmpty());
@@ -1521,27 +1310,21 @@ public class BuildIndicesIncrementalStepTest {
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
-    ArgumentCaptor<String> next = ArgumentCaptor.forClass(String.class);
-    verify(indexBuilder).createIndex(any(OperationContext.class), next.capture(), eq(v3Config));
-    assertTrue(next.getValue().startsWith(V3_INDEX_NAME + "_"));
+    String nextIndex = verifyNextV3IndexCreated(v3Config);
     // A rebuild replaces the _reindex the mapping change would otherwise have triggered.
-    verify(indexBuilder, never())
-        .buildIndexIncremental(any(OperationContext.class), any(), anyString());
+    verifyNoIncrementalBuild();
     verify(indexBuilder, never())
         .validateAndSwapAlias(any(OperationContext.class), anyString(), anyString(), anyLong());
 
     Map<String, String> state = persistedState();
-    assertEquals(
-        IncrementalReindexState.getStatus(state, V3_INDEX_NAME),
-        Optional.of(IncrementalReindexState.Status.BACKFILL_PENDING));
-    assertEquals(
-        IncrementalReindexState.get(
-            state, V3_INDEX_NAME, IncrementalReindexState.BACKFILL_TARGET_INDEX),
-        Optional.of(next.getValue()));
-    assertEquals(
-        IncrementalReindexState.get(
-            state, V3_INDEX_NAME, IncrementalReindexState.OLD_BACKING_INDEX_NAME),
-        Optional.of("primaryindex_v3_old"));
+    assertStatus(state, V3_INDEX_NAME, IncrementalReindexState.Status.BACKFILL_PENDING);
+    assertStateValue(
+        state, V3_INDEX_NAME, IncrementalReindexState.BACKFILL_TARGET_INDEX, nextIndex);
+    assertStateValue(
+        state,
+        V3_INDEX_NAME,
+        IncrementalReindexState.OLD_BACKING_INDEX_NAME,
+        "primaryindex_v3_old");
     assertTrue(
         IncrementalReindexState.isOldBackingIndexIdSchemeStale(state, V3_INDEX_NAME),
         "its sampled ids are not the running hasher's: no live write may be mirrored into it");
@@ -1557,17 +1340,14 @@ public class BuildIndicesIncrementalStepTest {
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
-    ArgumentCaptor<String> next = ArgumentCaptor.forClass(String.class);
-    verify(indexBuilder).createIndex(any(OperationContext.class), next.capture(), eq(v3Config));
-    assertTrue(next.getValue().startsWith(V3_INDEX_NAME + "_"));
+    verifyNextV3IndexCreated(v3Config);
     Map<String, String> state = persistedState();
-    assertEquals(
-        IncrementalReindexState.getStatus(state, V3_INDEX_NAME),
-        Optional.of(IncrementalReindexState.Status.BACKFILL_PENDING));
-    assertEquals(
-        IncrementalReindexState.get(
-            state, V3_INDEX_NAME, IncrementalReindexState.OLD_BACKING_INDEX_NAME),
-        Optional.of("primaryindex_v3_old"));
+    assertStatus(state, V3_INDEX_NAME, IncrementalReindexState.Status.BACKFILL_PENDING);
+    assertStateValue(
+        state,
+        V3_INDEX_NAME,
+        IncrementalReindexState.OLD_BACKING_INDEX_NAME,
+        "primaryindex_v3_old");
     assertFalse(
         IncrementalReindexState.isOldBackingIndexIdSchemeStale(state, V3_INDEX_NAME),
         "its sampled ids are the running hasher's, so rollback writes address its documents");
@@ -1585,9 +1365,7 @@ public class BuildIndicesIncrementalStepTest {
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
     verify(indexBuilder).createIndex(any(OperationContext.class), anyString(), eq(v3Config));
     Map<String, String> state = persistedState();
-    assertEquals(
-        IncrementalReindexState.getStatus(state, V3_INDEX_NAME),
-        Optional.of(IncrementalReindexState.Status.BACKFILL_PENDING));
+    assertStatus(state, V3_INDEX_NAME, IncrementalReindexState.Status.BACKFILL_PENDING);
     assertTrue(
         IncrementalReindexState.isOldBackingIndexIdSchemeStale(state, V3_INDEX_NAME),
         "nothing shows that writes into it would address its documents");
@@ -1636,15 +1414,13 @@ public class BuildIndicesIncrementalStepTest {
   public void testEmptyCurrentSchemeFilledIndexIsFilledInPlace() throws Throwable {
     // Current scheme, no documents, nothing to apply: the one case filled where it stands.
     ReindexConfig v3Config = currentSchemeV3Config(false);
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(v3Config));
-    when(indexBuilder.getCount(any(OperationContext.class), eq(V3_INDEX_NAME))).thenReturn(0L);
+    stubFilledIndex(V3_INDEX_NAME, 0L, v3Config);
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
-    verify(indexBuilder, never()).createIndex(any(OperationContext.class), anyString(), any());
-    verify(indexBuilder, never())
-        .createAliasedIndex(any(OperationContext.class), anyString(), anyString(), any(), any());
+    verifyNoIndexCreated();
+    verifyNoAliasedIndexCreated();
     // Structured property fields the index lacks go in before the fill writes their values.
     InOrder fillOrder = inOrder(indexBuilder);
     fillOrder
@@ -1654,21 +1430,16 @@ public class BuildIndicesIncrementalStepTest {
         .verify(indexBuilder)
         .markMigrationIncomplete(any(OperationContext.class), eq(V3_INDEX_NAME));
     Map<String, String> state = persistedState();
-    assertEquals(
-        IncrementalReindexState.getStatus(state, V3_INDEX_NAME),
-        Optional.of(IncrementalReindexState.Status.BACKFILL_PENDING));
-    assertEquals(
-        IncrementalReindexState.get(
-            state, V3_INDEX_NAME, IncrementalReindexState.BACKFILL_TARGET_INDEX),
-        Optional.of(V3_INDEX_NAME));
+    assertStatus(state, V3_INDEX_NAME, IncrementalReindexState.Status.BACKFILL_PENDING);
+    assertStateValue(
+        state, V3_INDEX_NAME, IncrementalReindexState.BACKFILL_TARGET_INDEX, V3_INDEX_NAME);
   }
 
   @Test
   public void testRejectedStructuredPropertyFieldsFailAFillInPlace() throws Throwable {
     // Filled without those fields, the index would hold their values unsearchable.
     ReindexConfig v3Config = currentSchemeV3Config(false);
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(v3Config));
-    when(indexBuilder.getCount(any(OperationContext.class), eq(V3_INDEX_NAME))).thenReturn(0L);
+    stubFilledIndex(V3_INDEX_NAME, 0L, v3Config);
     doThrow(new IOException("Limit of total fields [1000] has been exceeded"))
         .when(indexBuilder)
         .addUnmappedStructuredPropertyFields(any(OperationContext.class), eq(v3Config));
@@ -1687,34 +1458,25 @@ public class BuildIndicesIncrementalStepTest {
             IndexMigrationStamp.stamped(
                 docIdScheme.stampedMappings(Map.of("properties", Map.of())),
                 IndexMigrationStamp.COMPLETE));
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(v3Config));
-    when(indexBuilder.getCount(any(OperationContext.class), eq(V3_INDEX_NAME))).thenReturn(0L);
+    stubFilledIndex(V3_INDEX_NAME, 0L, v3Config);
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
-    verify(indexBuilder, never()).createIndex(any(OperationContext.class), anyString(), any());
-    verify(indexBuilder, never())
-        .createAliasedIndex(any(OperationContext.class), anyString(), anyString(), any(), any());
+    verifyNoIndexCreated();
+    verifyNoAliasedIndexCreated();
     verify(indexBuilder, never()).markMigrationIncomplete(any(OperationContext.class), anyString());
-    verify(indexBuilder, never())
-        .buildIndexIncremental(any(OperationContext.class), any(), anyString());
+    verifyNoIncrementalBuild();
     assertTrue(IncrementalReindexState.getStatus(persistedState(), V3_INDEX_NAME).isEmpty());
   }
 
   @Test
   public void testUnmarkedPopulatedV3WithV2OnlyOnTheClusterIsRebuilt() throws Throwable {
-    IndexConvention convention = opContext.getSearchContext().getIndexConvention();
-    String v3 = convention.getEntityIndexNameV3(opContext, "dataset");
-    String v2 = convention.getEntityIndexName(opContext, "dataset");
-    ReindexConfig v3Config = mockReindexConfig(v3, false);
-    when(v3Config.currentMappings())
-        .thenReturn(docIdScheme.stampedMappings(Map.of("properties", Map.of())));
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(v3Config));
-    when(updateIndicesService.indicesFilledFromPrimaryStorage(any(OperationContext.class)))
-        .thenReturn(Set.of(v3));
-    when(indexBuilder.getCount(any(OperationContext.class), eq(v3))).thenReturn(4L);
-    when(indexBuilder.indexExistsOnV2Cluster(any(OperationContext.class), eq(v2))).thenReturn(true);
+    PairedIndices dataset = datasetIndices();
+    ReindexConfig v3Config = currentSchemeConfig(dataset.v3Name());
+    stubFilledIndex(dataset.v3Name(), 4L, v3Config);
+    when(indexBuilder.indexExistsOnV2Cluster(any(OperationContext.class), eq(dataset.v2Name())))
+        .thenReturn(true);
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
@@ -1724,44 +1486,32 @@ public class BuildIndicesIncrementalStepTest {
 
   @Test
   public void testUnmarkedPopulatedV3WithRetiredV2OnTheClusterIsLeftAlone() throws Throwable {
-    IndexConvention convention = opContext.getSearchContext().getIndexConvention();
-    String v3 = convention.getEntityIndexNameV3(opContext, "dataset");
-    String v2 = convention.getEntityIndexName(opContext, "dataset");
-    ReindexConfig v3Config = mockReindexConfig(v3, false);
-    when(v3Config.currentMappings())
-        .thenReturn(docIdScheme.stampedMappings(Map.of("properties", Map.of())));
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(v3Config));
-    when(updateIndicesService.indicesFilledFromPrimaryStorage(any(OperationContext.class)))
-        .thenReturn(Set.of(v3));
-    when(indexBuilder.getCount(any(OperationContext.class), eq(v3))).thenReturn(4L);
-    when(indexBuilder.indexExistsOnV2Cluster(any(OperationContext.class), eq(v2))).thenReturn(true);
-    when(indexBuilder.v2CutoverRetired(any(OperationContext.class), eq(v2))).thenReturn(true);
+    PairedIndices dataset = datasetIndices();
+    ReindexConfig v3Config = currentSchemeConfig(dataset.v3Name());
+    stubFilledIndex(dataset.v3Name(), 4L, v3Config);
+    when(indexBuilder.indexExistsOnV2Cluster(any(OperationContext.class), eq(dataset.v2Name())))
+        .thenReturn(true);
+    when(indexBuilder.v2CutoverRetired(any(OperationContext.class), eq(dataset.v2Name())))
+        .thenReturn(true);
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
-    verify(indexBuilder, never()).createIndex(any(OperationContext.class), anyString(), any());
+    verifyNoIndexCreated();
   }
 
   @Test
   public void testUnmarkedPopulatedV3WithRetiredV2InTheBuildListIsLeftAlone() throws Throwable {
-    IndexConvention convention = opContext.getSearchContext().getIndexConvention();
-    String v3 = convention.getEntityIndexNameV3(opContext, "dataset");
-    String v2 = convention.getEntityIndexName(opContext, "dataset");
-    ReindexConfig v3Config = mockReindexConfig(v3, false);
-    when(v3Config.currentMappings())
-        .thenReturn(docIdScheme.stampedMappings(Map.of("properties", Map.of())));
-    ReindexConfig v2Config = mockReindexConfig(v2, false);
+    PairedIndices dataset = datasetIndices();
+    ReindexConfig v3Config = currentSchemeConfig(dataset.v3Name());
+    ReindexConfig v2Config = mockReindexConfig(dataset.v2Name(), false);
     when(v2Config.currentMappings()).thenReturn(Map.of("_meta", Map.of("v3Cutover", "retired")));
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(v3Config, v2Config));
-    when(updateIndicesService.indicesFilledFromPrimaryStorage(any(OperationContext.class)))
-        .thenReturn(Set.of(v3));
-    when(indexBuilder.getCount(any(OperationContext.class), eq(v3))).thenReturn(4L);
+    stubFilledIndex(dataset.v3Name(), 4L, v3Config, v2Config);
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
-    verify(indexBuilder, never()).createIndex(any(OperationContext.class), anyString(), any());
+    verifyNoIndexCreated();
   }
 
   @Test
@@ -1774,28 +1524,20 @@ public class BuildIndicesIncrementalStepTest {
             IndexMigrationStamp.stamped(
                 docIdScheme.stampedMappings(Map.of("properties", Map.of())),
                 IndexMigrationStamp.INCOMPLETE));
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(v3Config));
-    when(indexBuilder.getCount(any(OperationContext.class), eq(V3_INDEX_NAME))).thenReturn(42L);
+    stubFilledIndex(V3_INDEX_NAME, 42L, v3Config);
     when(indexBuilder.getBackingIndices(any(OperationContext.class), eq(V3_INDEX_NAME)))
         .thenReturn(Set.of("primaryindex_v3_old"));
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
-    ArgumentCaptor<String> next = ArgumentCaptor.forClass(String.class);
-    verify(indexBuilder).createIndex(any(OperationContext.class), next.capture(), eq(v3Config));
-    assertTrue(next.getValue().startsWith(V3_INDEX_NAME + "_"));
-    verify(indexBuilder).markMigrationIncomplete(any(OperationContext.class), eq(next.getValue()));
-    verify(indexBuilder, never())
-        .buildIndexIncremental(any(OperationContext.class), any(), anyString());
+    String nextIndex = verifyNextV3IndexCreated(v3Config);
+    verify(indexBuilder).markMigrationIncomplete(any(OperationContext.class), eq(nextIndex));
+    verifyNoIncrementalBuild();
     Map<String, String> state = persistedState();
-    assertEquals(
-        IncrementalReindexState.getStatus(state, V3_INDEX_NAME),
-        Optional.of(IncrementalReindexState.Status.BACKFILL_PENDING));
-    assertEquals(
-        IncrementalReindexState.get(
-            state, V3_INDEX_NAME, IncrementalReindexState.BACKFILL_TARGET_INDEX),
-        Optional.of(next.getValue()));
+    assertStatus(state, V3_INDEX_NAME, IncrementalReindexState.Status.BACKFILL_PENDING);
+    assertStateValue(
+        state, V3_INDEX_NAME, IncrementalReindexState.BACKFILL_TARGET_INDEX, nextIndex);
     assertTrue(IncrementalReindexState.isOldBackingIndexIncompleteMigration(state, V3_INDEX_NAME));
     assertFalse(IncrementalReindexState.isOldBackingIndexIdSchemeStale(state, V3_INDEX_NAME));
   }
@@ -1805,10 +1547,7 @@ public class BuildIndicesIncrementalStepTest {
     PairedIndices paired = firstPairedIndices();
     ReindexConfig v3Config = currentSchemeConfig(paired.v3Name());
     ReindexConfig v2Config = mockReindexConfig(paired.v2Name(), false);
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(v3Config, v2Config));
-    when(updateIndicesService.indicesFilledFromPrimaryStorage(any(OperationContext.class)))
-        .thenReturn(Set.of(paired.v3Name()));
-    when(indexBuilder.getCount(any(OperationContext.class), eq(paired.v3Name()))).thenReturn(42L);
+    stubFilledIndex(paired.v3Name(), 42L, v3Config, v2Config);
     when(indexBuilder.getBackingIndices(any(OperationContext.class), eq(paired.v3Name())))
         .thenReturn(Set.of(paired.v3Name() + "_old"));
 
@@ -1817,8 +1556,7 @@ public class BuildIndicesIncrementalStepTest {
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
     verify(indexBuilder).createIndex(any(OperationContext.class), anyString(), eq(v3Config));
     verify(indexBuilder).markMigrationIncomplete(any(OperationContext.class), anyString());
-    verify(indexBuilder, never())
-        .buildIndexIncremental(any(OperationContext.class), any(), anyString());
+    verifyNoIncrementalBuild();
   }
 
   @Test
@@ -1826,10 +1564,7 @@ public class BuildIndicesIncrementalStepTest {
     PairedIndices paired = firstPairedIndices();
     ReindexConfig v3Config = currentSchemeConfig(paired.v3Name());
     ReindexConfig v2Config = mockReindexConfig(paired.v2Name(), false);
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(v3Config, v2Config));
-    when(updateIndicesService.indicesFilledFromPrimaryStorage(any(OperationContext.class)))
-        .thenReturn(Set.of(paired.v3Name()));
-    when(indexBuilder.getCount(any(OperationContext.class), eq(paired.v3Name()))).thenReturn(42L);
+    stubFilledIndex(paired.v3Name(), 42L, v3Config, v2Config);
     Map<String, String> previous =
         IncrementalReindexState.setPhase1State(
             null,
@@ -1841,15 +1576,12 @@ public class BuildIndicesIncrementalStepTest {
             null,
             false,
             IncrementalReindexState.Status.COMPLETED);
-    DataHubUpgradeResult previousResult = new DataHubUpgradeResult();
-    previousResult.setState(DataHubUpgradeState.SUCCEEDED);
-    previousResult.setResult(new StringMap(previous));
-    when(upgrade.getUpgradeResult(any(), any(), any())).thenReturn(Optional.of(previousResult));
+    stubPreviousResult(DataHubUpgradeState.SUCCEEDED, previous);
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
-    verify(indexBuilder, never()).createIndex(any(OperationContext.class), anyString(), any());
+    verifyNoIndexCreated();
     verify(indexBuilder, never()).markMigrationIncomplete(any(OperationContext.class), anyString());
   }
 
@@ -1858,6 +1590,13 @@ public class BuildIndicesIncrementalStepTest {
     when(config.currentMappings())
         .thenReturn(docIdScheme.stampedMappings(Map.of("properties", Map.of())));
     return config;
+  }
+
+  private PairedIndices datasetIndices() {
+    IndexConvention convention = opContext.getSearchContext().getIndexConvention();
+    return new PairedIndices(
+        convention.getEntityIndexNameV3(opContext, "dataset"),
+        convention.getEntityIndexName(opContext, "dataset"));
   }
 
   /** A V3 index and one V2 entity index whose documents live in it. */
@@ -1878,17 +1617,14 @@ public class BuildIndicesIncrementalStepTest {
   @Test
   public void testPopulatedCurrentSchemeFilledIndexNeedsNothing() throws Throwable {
     ReindexConfig v3Config = currentSchemeV3Config(false);
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(v3Config));
-    when(indexBuilder.getCount(any(OperationContext.class), eq(V3_INDEX_NAME))).thenReturn(42L);
+    stubFilledIndex(V3_INDEX_NAME, 42L, v3Config);
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
-    verify(indexBuilder, never()).createIndex(any(OperationContext.class), anyString(), any());
-    verify(indexBuilder, never())
-        .createAliasedIndex(any(OperationContext.class), anyString(), anyString(), any(), any());
-    verify(indexBuilder, never())
-        .buildIndexIncremental(any(OperationContext.class), any(), anyString());
+    verifyNoIndexCreated();
+    verifyNoAliasedIndexCreated();
+    verifyNoIncrementalBuild();
   }
 
   @Test
@@ -1920,37 +1656,29 @@ public class BuildIndicesIncrementalStepTest {
   }
 
   private void assertEmptyIndexIsRebuiltIntoANextIndex(ReindexConfig v3Config) throws Throwable {
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(v3Config));
-    when(indexBuilder.getCount(any(OperationContext.class), eq(V3_INDEX_NAME))).thenReturn(0L);
+    stubFilledIndex(V3_INDEX_NAME, 0L, v3Config);
     when(indexBuilder.getBackingIndices(any(OperationContext.class), eq(V3_INDEX_NAME)))
         .thenReturn(Set.of("primaryindex_v3_old"));
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
-    ArgumentCaptor<String> next = ArgumentCaptor.forClass(String.class);
-    verify(indexBuilder).createIndex(any(OperationContext.class), next.capture(), eq(v3Config));
-    assertTrue(next.getValue().startsWith(V3_INDEX_NAME + "_"));
+    String nextIndex = verifyNextV3IndexCreated(v3Config);
     // Neither the empty-source _reindex swap, which would complete the row with no fill, nor an
     // in-place apply touches the live index.
-    verify(indexBuilder, never())
-        .buildIndexIncremental(any(OperationContext.class), any(), anyString());
+    verifyNoIncrementalBuild();
     verify(indexBuilder, never()).buildIndex(any(OperationContext.class), eq(v3Config));
-    verify(indexBuilder, never())
-        .createAliasedIndex(any(OperationContext.class), anyString(), anyString(), any(), any());
+    verifyNoAliasedIndexCreated();
 
     Map<String, String> state = persistedState();
-    assertEquals(
-        IncrementalReindexState.getStatus(state, V3_INDEX_NAME),
-        Optional.of(IncrementalReindexState.Status.BACKFILL_PENDING));
-    assertEquals(
-        IncrementalReindexState.get(
-            state, V3_INDEX_NAME, IncrementalReindexState.BACKFILL_TARGET_INDEX),
-        Optional.of(next.getValue()));
-    assertEquals(
-        IncrementalReindexState.get(
-            state, V3_INDEX_NAME, IncrementalReindexState.OLD_BACKING_INDEX_NAME),
-        Optional.of("primaryindex_v3_old"));
+    assertStatus(state, V3_INDEX_NAME, IncrementalReindexState.Status.BACKFILL_PENDING);
+    assertStateValue(
+        state, V3_INDEX_NAME, IncrementalReindexState.BACKFILL_TARGET_INDEX, nextIndex);
+    assertStateValue(
+        state,
+        V3_INDEX_NAME,
+        IncrementalReindexState.OLD_BACKING_INDEX_NAME,
+        "primaryindex_v3_old");
     assertFalse(
         IncrementalReindexState.isOldBackingIndexIdSchemeStale(state, V3_INDEX_NAME),
         "the old index's ids are current, so rollback writes may reach it");
@@ -1964,8 +1692,7 @@ public class BuildIndicesIncrementalStepTest {
     // index; its write gap is replayed by catch-up per entity type. No fill row is planned.
     String v3Next = V3_INDEX_NAME + "_0_14_0-0_1679000000000";
     ReindexConfig v3Config = currentSchemeV3Config(true);
-    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(v3Config));
-    when(indexBuilder.getCount(any(OperationContext.class), eq(V3_INDEX_NAME))).thenReturn(42L);
+    stubFilledIndex(V3_INDEX_NAME, 42L, v3Config);
     when(indexBuilder.buildIndexIncremental(
             any(OperationContext.class), eq(v3Config), eq(UPGRADE_VERSION)))
         .thenReturn(
@@ -1985,12 +1712,9 @@ public class BuildIndicesIncrementalStepTest {
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
     verify(indexBuilder)
         .validateAndSwapAlias(any(OperationContext.class), eq(V3_INDEX_NAME), eq(v3Next), eq(42L));
-    verify(indexBuilder, never())
-        .createAliasedIndex(any(OperationContext.class), anyString(), anyString(), any(), any());
+    verifyNoAliasedIndexCreated();
     Map<String, String> state = persistedState();
-    assertEquals(
-        IncrementalReindexState.getStatus(state, V3_INDEX_NAME),
-        Optional.of(IncrementalReindexState.Status.COMPLETED));
+    assertStatus(state, V3_INDEX_NAME, IncrementalReindexState.Status.COMPLETED);
     assertEquals(
         IncrementalReindexState.getIndexVersion(state, V3_INDEX_NAME), EntityIndexVersion.V3);
     assertFalse(
@@ -2019,19 +1743,14 @@ public class BuildIndicesIncrementalStepTest {
         IncrementalReindexState.key(
             V3_INDEX_NAME, IncrementalReindexState.OLD_BACKING_INDEX_ID_SCHEME_STALE),
         "true");
-    DataHubUpgradeResult previousResult = new DataHubUpgradeResult();
-    previousResult.setState(DataHubUpgradeState.FAILED);
-    previousResult.setResult(new StringMap(previous));
-    when(upgrade.getUpgradeResult(any(), any(), any())).thenReturn(Optional.of(previousResult));
+    stubPreviousResult(DataHubUpgradeState.FAILED, previous);
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
     verify(indexBuilder).createIndex(any(OperationContext.class), anyString(), eq(v3Config));
     Map<String, String> state = persistedState();
-    assertEquals(
-        IncrementalReindexState.getStatus(state, V3_INDEX_NAME),
-        Optional.of(IncrementalReindexState.Status.BACKFILL_PENDING));
+    assertStatus(state, V3_INDEX_NAME, IncrementalReindexState.Status.BACKFILL_PENDING);
     assertTrue(IncrementalReindexState.getBackfillCheckpoint(state, V3_INDEX_NAME).isEmpty());
     assertTrue(
         IncrementalReindexState.get(
@@ -2050,16 +1769,12 @@ public class BuildIndicesIncrementalStepTest {
     Map<String, String> previous =
         IncrementalReindexState.setBackfillPending(
             null, V3_INDEX_NAME, V3_INDEX_NAME + "_0_14_0-0_1679000000000", 1000L);
-    DataHubUpgradeResult previousResult = new DataHubUpgradeResult();
-    previousResult.setState(DataHubUpgradeState.IN_PROGRESS);
-    previousResult.setResult(new StringMap(previous));
-    when(upgrade.getUpgradeResult(any(), any(), any())).thenReturn(Optional.of(previousResult));
+    stubPreviousResult(DataHubUpgradeState.IN_PROGRESS, previous);
 
     UpgradeStepResult result = step.executable().apply(upgradeContext);
 
     assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
-    verify(indexBuilder, never()).createIndex(any(OperationContext.class), anyString(), any());
-    verify(indexBuilder, never())
-        .buildIndexIncremental(any(OperationContext.class), any(), anyString());
+    verifyNoIndexCreated();
+    verifyNoIncrementalBuild();
   }
 }
