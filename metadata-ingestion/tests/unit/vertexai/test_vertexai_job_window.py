@@ -183,6 +183,9 @@ class FakeJobs(FakeVertex):
         self.job_filters: List[str] = []
         self.pipeline_filters: List[str] = []
         self.job_list_error: Optional[GoogleAPICallError] = None
+        self.dataset_ids = ["900"]
+        self.dataset_lists = 0
+        self.dataset_list_error: Optional[GoogleAPICallError] = None
 
     def list_custom_jobs(self, request: Dict[str, Any], **_: Any) -> Any:
         self._call()
@@ -222,18 +225,24 @@ class FakeJobs(FakeVertex):
 
     def list_datasets(self, request: Dict[str, Any], **_: Any) -> Any:
         self._call()
+        self.dataset_lists += 1
+        if self.dataset_list_error:
+            raise self.dataset_list_error
         schemas = aiplatform.TabularDataset._supported_metadata_schema_uris
         assert schemas
-        dataset = DatasetProto(
-            name=f"{PARENT}/datasets/900",
-            display_name="input",
-            metadata_schema_uri=schemas[0],
-            create_time=ago(days=30),
-        )
+        datasets = [
+            DatasetProto(
+                name=f"{PARENT}/datasets/{dataset_id}",
+                display_name="input",
+                metadata_schema_uri=schemas[0],
+                create_time=ago(days=30),
+            )
+            for dataset_id in self.dataset_ids
+        ]
         return ListDatasetsPager(
             method=self.list_datasets,
             request=ListDatasetsRequest(request),
-            response=ListDatasetsResponse(datasets=[dataset]),
+            response=ListDatasetsResponse(datasets=datasets),
         )
 
     def get_model(self, name: str, **_: Any) -> Any:
@@ -449,21 +458,33 @@ def test_automl_dataset_leaves_when_its_job_is_deleted(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("switch", [{}, SWITCH_OFF], ids=["on", "off"])
-def test_automl_dataset_stays_while_the_limit_leaves_out_its_job(
-    switch: Dict[str, Any], tmp_path: Path
+@pytest.mark.parametrize("lost", [None, ServiceUnavailable("x"), PermissionDenied("x")])
+def test_job_limit_removes_only_automl_datasets_that_are_gone(
+    lost: Optional[GoogleAPICallError],
+    switch: Dict[str, Any],
+    tmp_path: Path,
+    retries_run_out: None,
 ) -> None:
-    def next_ingestion(day: int, jobs: List[JobProto], **config: Any) -> Result:
-        vertex = FakeJobs(jobs, now=NOW + timedelta(days=day))
-        return read(tmp_path, vertex, **config, **switch)
+    kind = TrainingJobTypes.AUTOML_TABULAR_TRAINING_JOB
+    jobs = [
+        job(kind, f"job-{dataset_id}", CREATED, dataset_id=dataset_id)
+        for dataset_id in ("exists", "deleted", "job-deleted")
+    ]
+    vertex = FakeJobs(jobs)
+    vertex.dataset_ids = ["exists", "deleted", "job-deleted"]
+    first = read(tmp_path, vertex, **switch)
+    urns = {urn for urn, _ in first.aspects("datasetProperties")}
+    assert len(urns) == 3
 
-    automl = past_cap(TrainingJobTypes.AUTOML_TABULAR_TRAINING_JOB, dataset_id="900")
-    (dataset,) = {
-        urn for urn, _ in next_ingestion(0, automl).aspects("datasetProperties")
-    }
-    limit = {"max_training_jobs_per_type": 1}
-    assert dataset not in next_ingestion(1, automl, **limit).soft_deleted
-    # No custom job names a dataset, so leaving one out keeps none.
-    assert dataset in next_ingestion(2, past_cap(CUSTOM_JOB), **limit).soft_deleted
+    vertex = FakeJobs(jobs[:2], now=NOW + timedelta(days=1))
+    vertex.dataset_ids = ["exists", "job-deleted"]
+    vertex.dataset_list_error = lost
+    result = read(tmp_path, vertex, max_training_jobs_per_type=0, **switch)
+    gone = {urn for urn in urns if "deleted" in urn}
+    assert urns & set(result.soft_deleted) == (set() if lost else gone)
+    assert left_out(result)
+    if lost is None:
+        assert vertex.dataset_lists == 1
 
 
 @pytest.mark.parametrize("job_type", ONE_OF_EACH_LIST)

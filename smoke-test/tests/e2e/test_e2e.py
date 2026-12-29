@@ -545,28 +545,38 @@ def test_frontend_user_info(auth_session):
 
 @pytest.mark.p0
 @pytest.mark.parametrize(
-    "platform,dataset_name,env",
+    "platform,dataset_name,expected_name,expected_qualified_name,env",
     [
         (
             # This one tests the bootstrap sample data.
             "urn:li:dataPlatform:kafka",
             "SampleKafkaDataset",
+            "SampleKafkaDataset",
+            None,
             "PROD",
         ),
         (
             # This one tests BigQuery ingestion.
             "urn:li:dataPlatform:bigquery",
             "bigquery-public-data.covid19_geotab_mobility_impact.us_border_wait_times",
+            "us_border_wait_times",
+            "bigquery-public-data.covid19_geotab_mobility_impact.us_border_wait_times",
             "PROD",
         ),
     ],
 )
-def test_frontend_datasets(auth_session, platform, dataset_name, env):
+def test_frontend_datasets(
+    auth_session, platform, dataset_name, expected_name, expected_qualified_name, env
+):
     urn = f"urn:li:dataset:({platform},{dataset_name},{env})"
     query = """query getDataset($urn: String!) {
         dataset(urn: $urn) {
             urn
             name
+            properties {
+                name
+                qualifiedName
+            }
             description
             platform {
                 urn
@@ -583,7 +593,12 @@ def test_frontend_datasets(auth_session, platform, dataset_name, env):
 
     assert res_data["data"]["dataset"]
     assert res_data["data"]["dataset"]["urn"] == urn
-    assert res_data["data"]["dataset"]["name"] == dataset_name
+    assert res_data["data"]["dataset"]["name"] == expected_name
+    if expected_qualified_name is not None:
+        assert (
+            res_data["data"]["dataset"]["properties"]["qualifiedName"]
+            == expected_qualified_name
+        )
     assert res_data["data"]["dataset"]["platform"]["urn"] == platform
 
 

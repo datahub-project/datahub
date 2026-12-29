@@ -2,14 +2,18 @@ import time
 import unittest
 from concurrent.futures import Future
 from datetime import datetime, timedelta, timezone
-from typing import Dict, List
+from typing import Any, Dict, List
 from unittest.mock import MagicMock, call, patch
 
+import pytest
+import requests
 import time_machine
 
+from datahub.configuration.common import GraphError
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.graph.filters import RemovedStatusFilter, SearchFilterRule
+from datahub.ingestion.source.gc.datahub_gc import DataHubGcSource
 from datahub.ingestion.source.gc.dataprocess_cleanup import (
     DataJobEntity,
     DataProcessCleanup,
@@ -24,6 +28,27 @@ from datahub.ingestion.source.gc.soft_deleted_entity_cleanup import (
 from datahub.utilities.urns._urn_base import Urn
 
 FROZEN_TIME = "2021-12-07 07:00:00"
+
+
+def test_truncate_is_not_forced_when_the_reply_is_not_json(requests_mock: Any) -> None:
+    requests_mock.post(
+        "http://localhost:8080/operations?action=truncateTimeseriesAspect",
+        text="<html></html>",
+    )
+    graph = DataHubGraph.__new__(DataHubGraph)
+    graph._gms_server = "http://localhost:8080"
+    source = DataHubGcSource.__new__(DataHubGcSource)
+    source.graph = graph
+
+    with requests.Session() as session:
+        graph._session = session
+        with pytest.raises(GraphError):
+            source.truncate_timeseries_util(
+                aspect="datasetProfile", days_ago=30, dry_run=False
+            )
+
+    assert requests_mock.call_count == 1
+    assert "forceDeleteByQuery" not in requests_mock.last_request.json()
 
 
 class TestSoftDeletedEntitiesCleanup(unittest.TestCase):

@@ -30,6 +30,7 @@ public class MultiEntitySettingsBuilder implements SettingsBuilder {
   public final Map<String, Object> settings;
   private final Map<String, Object> analyzerConfiguration;
   private final Integer maxFieldsLimit;
+  private final int minTokenLength;
   @Nonnull private final SearchGroupIndexSettingsConfiguration defaultSearchGroupSettings;
   @Nonnull private final Map<String, SearchGroupIndexSettingsConfiguration> searchGroupSettings;
   @Nonnull private final IndexConvention indexConvention;
@@ -75,6 +76,7 @@ public class MultiEntitySettingsBuilder implements SettingsBuilder {
     this.searchClientShim = searchClientShim;
     this.semanticSearchConfiguration = semanticSearchConfiguration;
     this.maxFieldsLimit = entityIndexConfiguration.getV3().getMaxFieldsLimit();
+    this.minTokenLength = entityIndexConfiguration.getV3().getMinTokenLength();
     this.defaultSearchGroupSettings =
         Optional.ofNullable(entityIndexConfiguration.getV3().getDefaultSettings())
             .orElseGet(SearchGroupIndexSettingsConfiguration::new);
@@ -190,6 +192,14 @@ public class MultiEntitySettingsBuilder implements SettingsBuilder {
     Map<String, Object> legacyAnalysis =
         new V2LegacySettingsBuilder(indexConfiguration, indexConvention, false)
             .buildAnalysisSettings(indexConfiguration, false);
+    legacyAnalysis =
+        mergeAnalysisSections(
+            legacyAnalysis,
+            Map.of(
+                V2LegacySettingsBuilder.FILTER,
+                Map.of(
+                    V2LegacySettingsBuilder.MIN_LENGTH,
+                    Map.of("type", "length", "min", minTokenLength))));
     if (analyzerConfiguration == null || analyzerConfiguration.isEmpty()) {
       return withRichTextAnalyzers(new HashMap<>(legacyAnalysis));
     }

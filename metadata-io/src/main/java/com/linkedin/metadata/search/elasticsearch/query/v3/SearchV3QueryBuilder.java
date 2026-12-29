@@ -608,7 +608,8 @@ public class SearchV3QueryBuilder {
             normalization.mediumFuzzyEdits());
     int fuzzyMaxExpansions =
         SearchClauseBudget.fuzzyExpansions(sanitized, operatorEscaped, fieldCounts, fuzzyCandidate);
-    String fuzzy = fuzzyMaxExpansions > 0 ? fuzzyCandidate : sanitized;
+    String fuzzy =
+        fuzzyMaxExpansions > 0 ? fuzzyCandidate : V3SearchQueryBuilder.withoutShortWords(sanitized);
     // A spaceless id is a lookup. Edit distance would turn orderz_20240101 into orderz~1.
     if (SearchTemplateQueryShape.stopOnEmptyLight(shape.raw)) {
       fuzzy = sanitized;
@@ -783,7 +784,9 @@ public class SearchV3QueryBuilder {
     context.put(SearchTemplateContextVariables.RAW, shape.raw);
     context.put(SearchTemplateContextVariables.ESCAPED, shape.escaped);
     context.put(SearchTemplateContextVariables.NORMALIZED, shape.unsplit);
-    context.put(SearchTemplateContextVariables.ALPHANUMERIC_SPLIT, shape.normalized);
+    context.put(
+        SearchTemplateContextVariables.ALPHANUMERIC_SPLIT,
+        V3SearchQueryBuilder.withoutRepeatedWords(shape.normalized));
     context.put(SearchTemplateContextVariables.UNQUOTED_QUERY, unquoted);
     context.put(SearchTemplateContextVariables.UNQUOTED, unquoted);
     context.put(SearchTemplateContextVariables.FUZZY_QUERY, fuzzy);

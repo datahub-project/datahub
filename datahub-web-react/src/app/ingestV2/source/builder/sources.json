@@ -875,6 +875,16 @@
         "isPopular": false
     },
     {
+        "urn": "urn:li:dataPlatform:opensearch",
+        "name": "opensearch",
+        "displayName": "OpenSearch",
+        "description": "Import Indices, Index Templates, and Data Streams from OpenSearch and Amazon OpenSearch Service.",
+        "docsUrl": "https://docs.datahub.com/docs/generated/ingestion/sources/opensearch/",
+        "recipe": "source:\n    type: opensearch\n    config:\n        # Coordinates\n        host: # Your OpenSearch host and port, e.g. localhost:9200\n\n        # Credentials\n        # Add secret in Secrets Tab with relevant names for each variable\n        username: null # Your OpenSearch username, e.g. admin\n        password: \"${OPENSEARCH_PASSWORD}\"\n\n        # SSL (enable both for HTTPS clusters)\n        use_ssl: false\n        verify_certs: false\n\n        # Options\n        index_pattern:\n            deny:\n                - '^\\..*'\n        ingest_index_templates: false\n        stateful_ingestion:\n            enabled: true",
+        "category": "Database",
+        "isPopular": false
+    },
+    {
         "urn": "urn:li:dataPlatform:iceberg",
         "name": "iceberg",
         "displayName": "Iceberg",

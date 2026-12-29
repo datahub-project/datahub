@@ -14,6 +14,7 @@ from typing import Any
 
 from utils.datetime_utils import duration_seconds, parse_dt
 from utils.github.gh_client import GitHubAPIClient
+from utils.github.workflow_args import add_run_arguments
 
 _FAILED_CONCLUSIONS = {"failure", "timed_out"}
 
@@ -74,9 +75,7 @@ def main() -> int:
 
 def _parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--run-id", required=True, help="Workflow run ID")
-    parser.add_argument("--attempt", required=True, type=int, help="Run attempt number")
-    parser.add_argument("--repo", required=True, help="Repository in owner/repo format")
+    add_run_arguments(parser)
     parser.add_argument("--output", required=True, help="Path to write the JSON output")
     parser.add_argument(
         "--conclusion",

@@ -14,6 +14,8 @@ Import markdown and text files from a GitHub repository into DataHub as Context 
 
 By default, imports are **Native** (editable in DataHub). Switch **Document import mode** to **External** for read-only documents linked to GitHub. On **DataHub Cloud**, you can optionally enable **sync-back** to push DataHub edits back to the same repository (Native mode).
 
+To have each change checked, tested and reviewed in a pull request before it is published, manage the repository with [Context as Code (ctx)](./context-as-code.md) instead of importing it. Use one or the other: don't also import a repository that ctx publishes, or the two will overwrite each other.
+
 ## Prerequisites
 
 - Access to the target repository via the tenant **GitHub App** (recommended) or a personal access token (read access; write access if using sync-back on DataHub Cloud)

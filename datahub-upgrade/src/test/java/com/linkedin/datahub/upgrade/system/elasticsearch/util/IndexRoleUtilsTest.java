@@ -8,10 +8,14 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.io.IOException;
 import java.time.Duration;
+import org.apache.http.HttpEntity;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
+import org.mockito.stubbing.OngoingStubbing;
+import org.mockito.verification.VerificationMode;
 import org.opensearch.client.Request;
+import org.opensearch.client.Response;
 import org.opensearch.client.ResponseException;
 import org.testng.annotations.AfterClass;
 import org.testng.annotations.BeforeClass;
@@ -68,19 +72,13 @@ public class IndexRoleUtilsTest {
     String roleName = "test_role";
     String prefix = "test_";
 
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(200, "OK"));
+    stubResponse(200, "OK");
 
     // Act
     IndexRoleUtils.createElasticsearchCloudRole(operationContext, esComponents, roleName, prefix);
 
     // Assert
-    Mockito.verify(searchClient)
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test
@@ -89,19 +87,13 @@ public class IndexRoleUtilsTest {
     String roleName = "existing_role";
     String prefix = "test_";
 
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(409, "Conflict"));
+    stubResponse(409, "Conflict");
 
     // Act
     IndexRoleUtils.createElasticsearchCloudRole(operationContext, esComponents, roleName, prefix);
 
     // Assert
-    Mockito.verify(searchClient)
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test
@@ -110,22 +102,13 @@ public class IndexRoleUtilsTest {
     String roleName = "existing_role";
     String prefix = "test_";
 
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(createStatusLine(409, "Conflict"));
+    stubResponseException(409, "Conflict");
 
     // Act
     IndexRoleUtils.createElasticsearchCloudRole(operationContext, esComponents, roleName, prefix);
 
     // Assert
-    Mockito.verify(searchClient)
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test(expectedExceptions = IOException.class)
@@ -134,14 +117,7 @@ public class IndexRoleUtilsTest {
     String roleName = "test_role";
     String prefix = "test_";
 
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(createStatusLine(500, "Internal Server Error"));
+    stubResponseException(500, "Internal Server Error");
 
     // Act
     IndexRoleUtils.createElasticsearchCloudRole(operationContext, esComponents, roleName, prefix);
@@ -154,11 +130,7 @@ public class IndexRoleUtilsTest {
     String prefix = "test_";
 
     // Mock 5 consecutive failures to trigger retry exhaustion
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(400, "Bad Request"));
+    stubResponse(400, "Bad Request");
 
     // Act
     IndexRoleUtils.createElasticsearchCloudRole(operationContext, esComponents, roleName, prefix);
@@ -175,11 +147,7 @@ public class IndexRoleUtilsTest {
     String prefix = "test_";
 
     // Mock successful role creation
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(200, "OK"));
+    stubResponse(200, "OK");
 
     // Act
     IndexRoleUtils.createElasticsearchCloudUser(
@@ -187,9 +155,7 @@ public class IndexRoleUtilsTest {
 
     // Assert
     // Should make 2 calls: one for role creation, one for user creation
-    Mockito.verify(searchClient, Mockito.times(2))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(2));
   }
 
   @Test
@@ -201,11 +167,7 @@ public class IndexRoleUtilsTest {
     String prefix = "test_";
 
     // Mock role already exists (409), then successful user creation
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse)
-        .thenReturn(rawResponse);
+    whenRequest().thenReturn(rawResponse).thenReturn(rawResponse);
     Mockito.when(rawResponse.getStatusLine())
         .thenReturn(createStatusLine(409, "Conflict"))
         .thenReturn(createStatusLine(200, "OK"));
@@ -215,9 +177,7 @@ public class IndexRoleUtilsTest {
         operationContext, esComponents, roleName, username, password, prefix);
 
     // Assert
-    Mockito.verify(searchClient, Mockito.times(2))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(2));
   }
 
   @Test(expectedExceptions = IOException.class)
@@ -229,11 +189,7 @@ public class IndexRoleUtilsTest {
     String prefix = "test_";
 
     // Mock role creation failure
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(400, "Bad Request"));
+    stubResponse(400, "Bad Request");
 
     // Act
     IndexRoleUtils.createElasticsearchCloudUser(
@@ -248,19 +204,13 @@ public class IndexRoleUtilsTest {
     String roleName = "test_role";
     String prefix = "test_";
 
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(200, "OK"));
+    stubResponse(200, "OK");
 
     // Act
     IndexRoleUtils.createAwsOpenSearchRole(operationContext, esComponents, roleName, prefix);
 
     // Assert
-    Mockito.verify(searchClient)
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test
@@ -269,19 +219,13 @@ public class IndexRoleUtilsTest {
     String roleName = "existing_role";
     String prefix = "test_";
 
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(409, "Conflict"));
+    stubResponse(409, "Conflict");
 
     // Act
     IndexRoleUtils.createAwsOpenSearchRole(operationContext, esComponents, roleName, prefix);
 
     // Assert
-    Mockito.verify(searchClient)
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test
@@ -290,22 +234,13 @@ public class IndexRoleUtilsTest {
     String roleName = "existing_role";
     String prefix = "test_";
 
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(createStatusLine(409, "Conflict"));
+    stubResponseException(409, "Conflict");
 
     // Act
     IndexRoleUtils.createAwsOpenSearchRole(operationContext, esComponents, roleName, prefix);
 
     // Assert
-    Mockito.verify(searchClient)
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test(expectedExceptions = IOException.class)
@@ -314,14 +249,7 @@ public class IndexRoleUtilsTest {
     String roleName = "test_role";
     String prefix = "test_";
 
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(createStatusLine(500, "Internal Server Error"));
+    stubResponseException(500, "Internal Server Error");
 
     // Act
     IndexRoleUtils.createAwsOpenSearchRole(operationContext, esComponents, roleName, prefix);
@@ -334,11 +262,7 @@ public class IndexRoleUtilsTest {
     String prefix = "test_";
 
     // Mock 5 consecutive failures to trigger retry exhaustion
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(400, "Bad Request"));
+    stubResponse(400, "Bad Request");
 
     // Act
     IndexRoleUtils.createAwsOpenSearchRole(operationContext, esComponents, roleName, prefix);
@@ -354,11 +278,7 @@ public class IndexRoleUtilsTest {
     String password = "test_password";
 
     // Mock successful user creation only (role should be created separately)
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(200, "OK")); // PUT user
+    stubResponse(200, "OK"); // PUT user
 
     // Act
     IndexRoleUtils.createAwsOpenSearchUser(
@@ -366,9 +286,7 @@ public class IndexRoleUtilsTest {
 
     // Assert
     // Should make calls for user creation
-    Mockito.verify(searchClient, Mockito.atLeast(1))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.atLeast(1));
   }
 
   @Test
@@ -379,10 +297,7 @@ public class IndexRoleUtilsTest {
     String password = "test_password";
 
     // Mock user already exists (409)
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
+    whenRequest().thenReturn(rawResponse);
     Mockito.when(rawResponse.getStatusLine())
         .thenReturn(createStatusLine(409, "Conflict")); // PUT user - already exists
 
@@ -392,9 +307,7 @@ public class IndexRoleUtilsTest {
 
     // Assert
     // User creation attempted
-    Mockito.verify(searchClient, Mockito.atLeast(1))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.atLeast(1));
   }
 
   // ==================== AWS OpenSearch Role Mapping Tests ====================
@@ -405,20 +318,14 @@ public class IndexRoleUtilsTest {
     String roleName = "test_role";
     String iamRoleArn = "arn:aws:iam::123456789012:role/test-role";
 
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(200, "OK"));
+    stubResponse(200, "OK");
 
     // Act
     IndexRoleUtils.createAwsOpenSearchRoleMapping(
         operationContext, esComponents, roleName, iamRoleArn);
 
     // Assert
-    Mockito.verify(searchClient)
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test
@@ -427,20 +334,14 @@ public class IndexRoleUtilsTest {
     String roleName = "existing_role";
     String iamRoleArn = "arn:aws:iam::123456789012:role/test-role";
 
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(409, "Conflict"));
+    stubResponse(409, "Conflict");
 
     // Act
     IndexRoleUtils.createAwsOpenSearchRoleMapping(
         operationContext, esComponents, roleName, iamRoleArn);
 
     // Assert
-    Mockito.verify(searchClient)
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test(expectedExceptions = IOException.class)
@@ -449,14 +350,7 @@ public class IndexRoleUtilsTest {
     String roleName = "test_role";
     String iamRoleArn = "arn:aws:iam::123456789012:role/test-role";
 
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(createStatusLine(500, "Internal Server Error"));
+    stubResponseException(500, "Internal Server Error");
 
     // Act
     IndexRoleUtils.createAwsOpenSearchRoleMapping(
@@ -472,23 +366,14 @@ public class IndexRoleUtilsTest {
     String prefix = "test_";
 
     // Mock transient failure (400) followed by success (200)
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse)
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(createStatusLine(400, "Bad Request"))
-        .thenReturn(createStatusLine(200, "OK"));
+    stubRetryThen(200, "OK");
 
     // Act
     IndexRoleUtils.createElasticsearchCloudRole(operationContext, esComponents, roleName, prefix);
 
     // Assert
     // Should retry once and succeed on second attempt
-    Mockito.verify(searchClient, Mockito.times(2))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(2));
   }
 
   @Test
@@ -498,23 +383,14 @@ public class IndexRoleUtilsTest {
     String prefix = "test_";
 
     // Mock transient failure (400) followed by conflict (409)
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse)
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(createStatusLine(400, "Bad Request"))
-        .thenReturn(createStatusLine(409, "Conflict"));
+    stubRetryThen(409, "Conflict");
 
     // Act
     IndexRoleUtils.createElasticsearchCloudRole(operationContext, esComponents, roleName, prefix);
 
     // Assert
     // Should retry once and succeed on second attempt (409 is considered success)
-    Mockito.verify(searchClient, Mockito.times(2))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(2));
   }
 
   // ==================== Endpoint Verification Tests ====================
@@ -525,11 +401,7 @@ public class IndexRoleUtilsTest {
     String roleName = "test_role";
     String prefix = "test_";
 
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(200, "OK"));
+    stubResponse(200, "OK");
 
     // Act
     IndexRoleUtils.createElasticsearchCloudRole(operationContext, esComponents, roleName, prefix);
@@ -550,11 +422,7 @@ public class IndexRoleUtilsTest {
     String roleName = "test_role";
     String prefix = "test_";
 
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(200, "OK"));
+    stubResponse(200, "OK");
 
     // Act
     IndexRoleUtils.createAwsOpenSearchRole(operationContext, esComponents, roleName, prefix);
@@ -578,22 +446,13 @@ public class IndexRoleUtilsTest {
     String prefix = "test_";
 
     // Mock ResponseException with 409 status in the outer catch block
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(createStatusLine(409, "Conflict"));
+    stubResponseException(409, "Conflict");
 
     // Act
     IndexRoleUtils.createElasticsearchCloudRole(operationContext, esComponents, roleName, prefix);
 
     // Assert - Should handle 409 gracefully without throwing exception
-    Mockito.verify(searchClient)
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test(expectedExceptions = IOException.class)
@@ -603,14 +462,7 @@ public class IndexRoleUtilsTest {
     String prefix = "test_";
 
     // Mock ResponseException with 500 status in the outer catch block
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(createStatusLine(500, "Internal Server Error"));
+    stubResponseException(500, "Internal Server Error");
 
     // Act
     IndexRoleUtils.createElasticsearchCloudRole(operationContext, esComponents, roleName, prefix);
@@ -625,23 +477,14 @@ public class IndexRoleUtilsTest {
     String roleName = "test_role";
 
     // Mock ResponseException with 409 status in the outer catch block
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(createStatusLine(409, "Conflict"));
+    stubResponseException(409, "Conflict");
 
     // Act
     IndexRoleUtils.createElasticsearchCloudUser(
         operationContext, esComponents, roleName, username, password, "test_");
 
     // Assert - Should handle 409 gracefully without throwing exception
-    Mockito.verify(searchClient, Mockito.atLeast(1))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.atLeast(1));
   }
 
   @Test(expectedExceptions = IOException.class)
@@ -653,14 +496,7 @@ public class IndexRoleUtilsTest {
     String roleName = "test_role";
 
     // Mock ResponseException with 500 status in the outer catch block
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(createStatusLine(500, "Internal Server Error"));
+    stubResponseException(500, "Internal Server Error");
 
     // Act
     IndexRoleUtils.createElasticsearchCloudUser(
@@ -674,22 +510,13 @@ public class IndexRoleUtilsTest {
     String prefix = "test_";
 
     // Mock ResponseException with 409 status in the outer catch block
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(createStatusLine(409, "Conflict"));
+    stubResponseException(409, "Conflict");
 
     // Act
     IndexRoleUtils.createAwsOpenSearchRole(operationContext, esComponents, roleName, prefix);
 
     // Assert - Should handle 409 gracefully without throwing exception
-    Mockito.verify(searchClient)
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test(expectedExceptions = IOException.class)
@@ -699,14 +526,7 @@ public class IndexRoleUtilsTest {
     String prefix = "test_";
 
     // Mock ResponseException with 500 status in the outer catch block
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(createStatusLine(500, "Internal Server Error"));
+    stubResponseException(500, "Internal Server Error");
 
     // Act
     IndexRoleUtils.createAwsOpenSearchRole(operationContext, esComponents, roleName, prefix);
@@ -720,23 +540,14 @@ public class IndexRoleUtilsTest {
     String roleName = "test_role";
 
     // Mock ResponseException with 409 status in the outer catch block
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(createStatusLine(409, "Conflict"));
+    stubResponseException(409, "Conflict");
 
     // Act
     IndexRoleUtils.createAwsOpenSearchUser(
         operationContext, esComponents, username, password, roleName, null);
 
     // Assert - Should handle 409 gracefully without throwing exception
-    Mockito.verify(searchClient, Mockito.atLeast(1))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.atLeast(1));
   }
 
   @Test(expectedExceptions = IOException.class)
@@ -747,14 +558,7 @@ public class IndexRoleUtilsTest {
     String roleName = "test_role";
 
     // Mock ResponseException with 500 status in the outer catch block
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(createStatusLine(500, "Internal Server Error"));
+    stubResponseException(500, "Internal Server Error");
 
     // Act
     IndexRoleUtils.createAwsOpenSearchUser(
@@ -773,11 +577,7 @@ public class IndexRoleUtilsTest {
     String prefix = "test_";
 
     // Mock successful user creation only (role should be created separately)
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(200, "OK")); // PUT user
+    stubResponse(200, "OK"); // PUT user
 
     // Act
     IndexRoleUtils.createAwsOpenSearchUser(
@@ -785,9 +585,7 @@ public class IndexRoleUtilsTest {
 
     // Assert
     // Should make calls for user creation
-    Mockito.verify(searchClient, Mockito.atLeast(1))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.atLeast(1));
   }
 
   @Test
@@ -800,11 +598,7 @@ public class IndexRoleUtilsTest {
     String prefix = "test_";
 
     // Mock successful user creation only (role should be created separately)
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(200, "OK")); // PUT user
+    stubResponse(200, "OK"); // PUT user
 
     // Act
     IndexRoleUtils.createAwsOpenSearchUser(
@@ -812,9 +606,7 @@ public class IndexRoleUtilsTest {
 
     // Assert
     // Should make calls for user creation
-    Mockito.verify(searchClient, Mockito.atLeast(1))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.atLeast(1));
   }
 
   @Test
@@ -827,11 +619,7 @@ public class IndexRoleUtilsTest {
     String prefix = "test_";
 
     // Mock successful user creation only (role should be created separately)
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(200, "OK")); // PUT user
+    stubResponse(200, "OK"); // PUT user
 
     // Act
     IndexRoleUtils.createAwsOpenSearchUser(
@@ -839,9 +627,7 @@ public class IndexRoleUtilsTest {
 
     // Assert
     // Should make calls for user creation
-    Mockito.verify(searchClient, Mockito.atLeast(1))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.atLeast(1));
   }
 
   // ==================== AWS OpenSearch User Error Logging Tests ====================
@@ -854,14 +640,7 @@ public class IndexRoleUtilsTest {
     String password = "test_password";
 
     // Mock error response with response body
-    org.apache.http.HttpEntity mockEntity = Mockito.mock(org.apache.http.HttpEntity.class);
-
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(400, "Bad Request"));
-    Mockito.when(rawResponse.getEntity()).thenReturn(mockEntity);
+    HttpEntity mockEntity = stubBadRequestEntity();
 
     try {
       Mockito.when(mockEntity.getContent())
@@ -884,18 +663,7 @@ public class IndexRoleUtilsTest {
     String password = "test_password";
 
     // Mock ResponseException with response body
-    org.opensearch.client.Response mockResponse =
-        Mockito.mock(org.opensearch.client.Response.class);
-    org.apache.http.HttpEntity mockEntity = Mockito.mock(org.apache.http.HttpEntity.class);
-
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse()).thenReturn(mockResponse);
-    Mockito.when(mockResponse.getStatusLine())
-        .thenReturn(createStatusLine(500, "Internal Server Error"));
-    Mockito.when(mockResponse.getEntity()).thenReturn(mockEntity);
+    HttpEntity mockEntity = stubServerErrorEntity();
 
     try {
       Mockito.when(mockEntity.getContent())
@@ -916,15 +684,7 @@ public class IndexRoleUtilsTest {
     String username = "test_user";
     String password = "test_password";
 
-    org.apache.http.HttpEntity mockEntity = Mockito.mock(org.apache.http.HttpEntity.class);
-
-    // Mock retryable error (400) returned repeatedly
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(400, "Bad Request"));
-    Mockito.when(rawResponse.getEntity()).thenReturn(mockEntity);
+    HttpEntity mockEntity = stubBadRequestEntity();
 
     try {
       Mockito.when(mockEntity.getContent())
@@ -948,14 +708,7 @@ public class IndexRoleUtilsTest {
     String iamRoleArn = "arn:aws:iam::123456789012:role/test-role";
 
     // Mock error response with response body
-    org.apache.http.HttpEntity mockEntity = Mockito.mock(org.apache.http.HttpEntity.class);
-
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(400, "Bad Request"));
-    Mockito.when(rawResponse.getEntity()).thenReturn(mockEntity);
+    HttpEntity mockEntity = stubBadRequestEntity();
 
     try {
       Mockito.when(mockEntity.getContent())
@@ -978,18 +731,7 @@ public class IndexRoleUtilsTest {
     String iamRoleArn = "arn:aws:iam::123456789012:role/test-role";
 
     // Mock ResponseException with response body
-    org.opensearch.client.Response mockResponse =
-        Mockito.mock(org.opensearch.client.Response.class);
-    org.apache.http.HttpEntity mockEntity = Mockito.mock(org.apache.http.HttpEntity.class);
-
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse()).thenReturn(mockResponse);
-    Mockito.when(mockResponse.getStatusLine())
-        .thenReturn(createStatusLine(500, "Internal Server Error"));
-    Mockito.when(mockResponse.getEntity()).thenReturn(mockEntity);
+    HttpEntity mockEntity = stubServerErrorEntity();
 
     try {
       Mockito.when(mockEntity.getContent())
@@ -1013,11 +755,7 @@ public class IndexRoleUtilsTest {
     String password = "test_password";
 
     // Mock error response without entity
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(400, "Bad Request"));
+    stubResponse(400, "Bad Request");
     // No entity set, so extractResponseBody should return "No response body"
 
     // Act
@@ -1033,14 +771,7 @@ public class IndexRoleUtilsTest {
     String password = "test_password";
 
     // Mock error response with entity that throws exception on read
-    org.apache.http.HttpEntity mockEntity = Mockito.mock(org.apache.http.HttpEntity.class);
-
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(400, "Bad Request"));
-    Mockito.when(rawResponse.getEntity()).thenReturn(mockEntity);
+    HttpEntity mockEntity = stubBadRequestEntity();
 
     try {
       // Entity throws exception when reading
@@ -1080,5 +811,56 @@ public class IndexRoleUtilsTest {
         return new org.apache.http.ProtocolVersion("HTTP", 1, 1);
       }
     };
+  }
+
+  private HttpEntity stubBadRequestEntity() throws IOException {
+    HttpEntity mockEntity = Mockito.mock(HttpEntity.class);
+
+    stubResponse(400, "Bad Request");
+    Mockito.when(rawResponse.getEntity()).thenReturn(mockEntity);
+    return mockEntity;
+  }
+
+  private HttpEntity stubServerErrorEntity() throws IOException {
+    Response mockResponse = Mockito.mock(Response.class);
+    HttpEntity mockEntity = Mockito.mock(HttpEntity.class);
+
+    whenRequest().thenThrow(responseException);
+    Mockito.when(responseException.getResponse()).thenReturn(mockResponse);
+    Mockito.when(mockResponse.getStatusLine())
+        .thenReturn(createStatusLine(500, "Internal Server Error"));
+    Mockito.when(mockResponse.getEntity()).thenReturn(mockEntity);
+    return mockEntity;
+  }
+
+  private void stubRetryThen(int code, String reason) throws IOException {
+    whenRequest().thenReturn(rawResponse).thenReturn(rawResponse);
+    Mockito.when(rawResponse.getStatusLine())
+        .thenReturn(createStatusLine(400, "Bad Request"))
+        .thenReturn(createStatusLine(code, reason));
+  }
+
+  private OngoingStubbing<RawResponse> whenRequest() throws IOException {
+    return Mockito.when(
+        searchClient.performLowLevelRequest(
+            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)));
+  }
+
+  private void stubResponse(int code, String reason) throws IOException {
+    whenRequest().thenReturn(rawResponse);
+    Mockito.when(rawResponse.getStatusLine()).thenReturn(createStatusLine(code, reason));
+  }
+
+  private void stubResponseException(int code, String reason) throws IOException {
+    whenRequest().thenThrow(responseException);
+    Mockito.when(responseException.getResponse()).thenReturn(Mockito.mock(Response.class));
+    Mockito.when(responseException.getResponse().getStatusLine())
+        .thenReturn(createStatusLine(code, reason));
+  }
+
+  private void verifyRequests(VerificationMode mode) throws IOException {
+    Mockito.verify(searchClient, mode)
+        .performLowLevelRequest(
+            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
   }
 }
