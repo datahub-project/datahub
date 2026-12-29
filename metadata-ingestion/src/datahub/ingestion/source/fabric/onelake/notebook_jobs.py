@@ -1,4 +1,3 @@
-import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from http import HTTPStatus
@@ -31,6 +30,10 @@ from datahub.ingestion.source.fabric.common.utils import (
     parse_iso_datetime,
 )
 from datahub.ingestion.source.fabric.onelake.client import OneLakeClient
+from datahub.ingestion.source.fabric.onelake.notebook_code_lineage import (
+    extract_notebook_code_lineage,
+    reconcile_spark_lineage,
+)
 from datahub.ingestion.source.fabric.onelake.notebook_spark_lineage import (
     SparkTableRef,
     analyze_spark_run,
@@ -47,7 +50,6 @@ from datahub.sdk.entity import Entity
 
 OwnersFn = Callable[[Optional[str]], Optional[List[Tuple[CorpUserUrn, str]]]]
 
-logger = logging.getLogger(__name__)
 
 _PLATFORM = "fabric-onelake"
 
@@ -96,6 +98,8 @@ class PendingNotebook:
     description: Optional[str]
     owner_user_principal_name: Optional[str]
     language: Optional[str]
+    # Kept only when notebook_execution.reconcile_code is on.
+    content: Optional[str] = None
 
 
 # Called with a URN predicate; keeps the last run's matching URNs.
@@ -111,6 +115,7 @@ class NotebookProcessEmitter:
         platform_instance: Optional[str],
         env: str,
         execution_history_days: int,
+        reconcile_code: bool = False,
         report: FabricOneLakeSourceReport,
         client: OneLakeClient,
         normalize_name: Callable[[str], str],
@@ -121,6 +126,7 @@ class NotebookProcessEmitter:
         self._platform_instance = platform_instance
         self._env = env
         self._execution_history_days = execution_history_days
+        self._reconcile_code = reconcile_code
         self._report = report
         self._client = client
         # Copies matching URNs from the last checkpoint into this run's state,
@@ -413,6 +419,48 @@ class NotebookProcessEmitter:
             self._report.report_notebook_spark_writes_unmapped(
                 f"{nb.workspace_name}/{nb.display_name}", unmapped_writes
             )
+
+        # Plans credit every earlier read to the next write. The notebook
+        # source says which of those reads each write actually uses.
+        if self._reconcile_code and nb.content and nb.language in (None, "python"):
+            # Reconciliation only narrows plan lineage, so any failure (for
+            # example RecursionError on a very long method chain) keeps the
+            # plan lineage rather than failing the notebook or the run.
+            try:
+                code_lineage = extract_notebook_code_lineage(nb.content)
+                if code_lineage is None:
+                    self._report.report_notebook_code_unparseable(nb.display_name)
+                elif code_lineage and raw:
+                    result = reconcile_spark_lineage(
+                        code_lineage, raw, self._normalize_name
+                    )
+                    narrowed = sum(
+                        1
+                        for output in result.attributed
+                        if result.lineage[output] != raw[output]
+                    )
+                    not_attributed = sorted(
+                        f"{output.schema}.{output.table}"
+                        if output.schema
+                        else output.table
+                        for output in result.lineage
+                        if output not in result.attributed
+                    )
+                    raw = result.lineage
+                    self._report.report_notebook_code_reconciled(
+                        nb.display_name, narrowed, not_attributed
+                    )
+            except Exception as e:
+                self._report.warning(
+                    title="Notebook Code Lineage Failed",
+                    message=(
+                        "Could not read the notebook source to narrow its lineage. "
+                        "The Spark plan lineage is used unchanged."
+                    ),
+                    context=f"notebook={nb.display_name}",
+                    exc=e,
+                    log=False,
+                )
 
         # Case/space variants of one output table normalize to a single URN and
         # job id, so merge their input sets by that URN. Otherwise each variant

@@ -12,6 +12,7 @@ from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.fabric.common.models import FabricWorkspace
 from datahub.ingestion.source.fabric.onelake import client as client_module
 from datahub.ingestion.source.fabric.onelake.client import OneLakeClient
+from datahub.ingestion.source.fabric.onelake.config import NotebookExecutionConfig
 from datahub.ingestion.source.fabric.onelake.notebooks import (
     NOTEBOOK_CONTENT_MAX_CHARS,
     NOTEBOOK_CONTENT_TRUNCATION_MARKER,
@@ -318,7 +319,7 @@ def test_failed_notebook_listing_keeps_the_workspace_notebooks(
 
     list(source._process_notebooks(FabricWorkspace(id="ws-1", name="analytics")))
 
-    # The notebook's pipeline and jobs from include_notebook_execution are kept
+    # The notebook's pipeline and jobs from notebook_execution are kept
     # too; tables, other workspaces' notebooks and other platforms' flows keep
     # normal stale-entity removal.
     assert current_state.urns == [notebook, flow, job]
@@ -382,3 +383,30 @@ def test_incremental_lineage_drops_empty_io_aspect() -> None:
         ),
     )
     assert list(convert([wu])) == []
+
+
+@pytest.mark.parametrize("reconcile_code", [True, False])
+def test_queued_notebook_keeps_full_source_only_for_code_reconciliation(
+    reconcile_code: bool,
+) -> None:
+    source, workspace, _notebook = _notebook_source(AllowDenyPattern.allow_all())
+    long_source = "x" * (NOTEBOOK_CONTENT_MAX_CHARS + 10)
+    source.client.get_notebook_definition.return_value = _definition(
+        "notebook-content.py", long_source
+    )
+    source.config.notebook_execution = NotebookExecutionConfig(
+        enabled=True, reconcile_code=reconcile_code
+    )
+    source._pending_notebooks = []
+    source._queue_notebook_execution = (
+        FabricOneLakeSource._queue_notebook_execution.__get__(
+            source, FabricOneLakeSource
+        )
+    )
+
+    list(FabricOneLakeSource._process_notebooks(source, workspace))
+
+    [pending] = source._pending_notebooks
+    # Reconciliation parses the whole source, not the truncated stored copy.
+    assert pending.content == (long_source if reconcile_code else None)
+    assert pending.language == "python"
