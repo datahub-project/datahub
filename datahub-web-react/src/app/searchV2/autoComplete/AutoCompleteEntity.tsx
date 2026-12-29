@@ -9,6 +9,7 @@ import { SuggestionText } from '@app/searchV2/autoComplete/styledComponents';
 import { getAutoCompleteEntityText } from '@app/searchV2/autoComplete/utils';
 import ParentEntities from '@app/searchV2/filters/ParentEntities';
 import { getParentEntities } from '@app/searchV2/filters/utils';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { Entity, EntityType } from '@types';
@@ -117,7 +118,7 @@ export default function AutoCompleteEntity({ query, entity, siblings, hasParentT
                     </Typography.Text>
                 </SuggestionText>
             </ContentWrapper>
-            {subtype && <Subtype>{subtype.toLocaleLowerCase()}</Subtype>}
+            {subtype && <Subtype>{getSubTypeDisplayName(subtype)?.toLocaleLowerCase()}</Subtype>}
         </AutoCompleteEntityWrapper>
     );
 }

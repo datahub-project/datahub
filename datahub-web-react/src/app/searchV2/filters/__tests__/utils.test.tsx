@@ -206,6 +206,15 @@ describe('filter utils - getFilterIconAndLabel', () => {
         expect(label).toBe('PROD');
     });
 
+    it('should use readable labels for constant-style subtypes', () => {
+        expect(getFilterIconAndLabel('_entityType␞typeNames', 'API␞GRPC_METHOD', mockEntityRegistry, null).label).toBe(
+            'gRPC Methods',
+        );
+        expect(getFilterIconAndLabel('typeNames', 'SERVICE_ACCOUNT', mockEntityRegistry, null).label).toBe(
+            'Service Accounts',
+        );
+    });
+
     it('should get the correct icon and label for browse v2 filters', () => {
         const { icon, label } = getFilterIconAndLabel(
             'browsePathV2',

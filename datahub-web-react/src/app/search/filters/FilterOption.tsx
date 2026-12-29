@@ -22,7 +22,7 @@ import {
     TYPE_NAMES_FILTER_NAME,
 } from '@app/search/utils/constants';
 import { formatNumber } from '@app/sharedV2/formatNumber';
-import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { Entity, EntityType, Tag } from '@types';
@@ -180,7 +180,7 @@ export default function FilterOption({
                         {(shouldShowIcon || shouldShowTagColor) && <IconSpacer />}
                         <LabelCountWrapper>
                             <Label ellipsis={{ tooltip: finalLabel }} style={{ maxWidth: 150 }}>
-                                {isSubTypeFilter ? capitalizeFirstLetterOnly(finalLabel as string) : finalLabel}
+                                {isSubTypeFilter ? getSubTypeDisplayName(finalLabel as string) : finalLabel}
                             </Label>
                             <CountText>{countText}</CountText>
                             {nestedOptions && nestedOptions.length > 0 && (

@@ -5,7 +5,7 @@
  * needed. SearchPage constructed in beforeEach with logger.
  */
 
-import { test } from '../../fixtures/base-test';
+import { test, expect } from '../../fixtures/base-test';
 import { SearchPage } from '../../pages/search.page';
 import { GLOBAL_FEATURE_FLAGS } from '../../utils/test-feature-flags';
 import { DomainTag, TestTag } from '../../utils/test-tags';
@@ -50,6 +50,14 @@ test.describe('Search Filters V2', () => {
     await searchPage.clearAllFilters();
     await searchPage.expectUrlNotContains('filter_platform');
     await searchPage.expectActiveFilterNotVisible('HDFS');
+  });
+
+  test('shows a readable label for a constant-style subtype', { tag: [DomainTag.Catalog] }, async () => {
+    // The seeded user's subtype is stored as SERVICE_ACCOUNT.
+    await searchPage.search('Playwright Search Service Account');
+    await searchPage.selectFilterOption('Type', 'Service Accounts');
+    await searchPage.expectActiveFilter('Service Account');
+    await expect(searchPage.searchResults.getByText('Playwright Search Service Account')).toBeVisible();
   });
 
   test('should filter by type and verify results', { tag: [DomainTag.Catalog] }, async () => {

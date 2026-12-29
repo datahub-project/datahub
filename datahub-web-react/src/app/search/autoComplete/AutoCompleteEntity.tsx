@@ -11,6 +11,7 @@ import ParentEntities from '@app/search/filters/ParentEntities';
 import { getParentEntities } from '@app/search/filters/utils';
 import AutoCompleteEntityIcon from '@app/searchV2/autoComplete/AutoCompleteEntityIcon';
 import AutoCompletePlatformNames from '@app/searchV2/autoComplete/AutoCompletePlatformNames';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { Entity, EntityType } from '@types';
@@ -121,7 +122,7 @@ export default function AutoCompleteEntity({ query, entity, siblings, hasParentT
                     </Typography.Text>
                 </SuggestionText>
             </ContentWrapper>
-            {subtype && <Subtype>{subtype.toLocaleLowerCase()}</Subtype>}
+            {subtype && <Subtype>{getSubTypeDisplayName(subtype)?.toLocaleLowerCase()}</Subtype>}
         </AutoCompleteEntityWrapper>
     );
 }

@@ -18,7 +18,7 @@ import {
 } from '@app/ingestV2/executions/constants';
 import { isExecutionRequestActive } from '@app/ingestV2/executions/utils';
 import { DEFAULT_EXECUTOR_ID, SourceBuilderState, SourceConfig } from '@app/ingestV2/source/builder/types';
-import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import dayjs from '@utils/dayjs';
 
 import {
@@ -505,7 +505,7 @@ export const extractEntityTypeCountsFromFacets = (
                     count: agg.count,
                     displayName: i18next.t('ingestion:source.entityTypeNameCount', {
                         count: agg.count,
-                        type: capitalizeFirstLetterOnly(agg.value) || '',
+                        type: getSubTypeDisplayName(agg.value) || '',
                     }),
                 }),
             );

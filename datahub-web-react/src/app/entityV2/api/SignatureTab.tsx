@@ -7,7 +7,7 @@ import styled from 'styled-components';
 import { useBaseEntity } from '@app/entityV2/shared/EntityContext';
 import TypeLabel from '@app/entityV2/shared/tabs/Dataset/Schema/components/TypeLabel';
 import PlatformIcon from '@app/sharedV2/icons/PlatformIcon';
-import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { GetApiQuery } from '@graphql/api.generated';
@@ -121,7 +121,7 @@ function DatasetRefs({ datasets }: { datasets: DatasetRefType[] }) {
         <DatasetRefRow data-testid="api-signature-dataset-refs">
             <EmptyText>{t('api.signature.definedByDataset', { count: datasets.length })}:</EmptyText>
             {datasets.map((dataset) => {
-                const subType = capitalizeFirstLetterOnly(dataset.subTypes?.typeNames?.[0]);
+                const subType = getSubTypeDisplayName(dataset.subTypes?.typeNames?.[0]);
                 return (
                     <DatasetRef key={dataset.urn}>
                         <Pill

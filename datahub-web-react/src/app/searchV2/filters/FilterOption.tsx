@@ -13,15 +13,9 @@ import {
     isAnyOptionSelected,
     isFilterOptionSelected,
 } from '@app/searchV2/filters/utils';
-import {
-    DOMAINS_FILTER_NAME,
-    ENTITY_SUB_TYPE_FILTER_NAME,
-    MAX_COUNT_VAL,
-    TYPE_NAMES_FILTER_NAME,
-} from '@app/searchV2/utils/constants';
+import { DOMAINS_FILTER_NAME, ENTITY_SUB_TYPE_FILTER_NAME, MAX_COUNT_VAL } from '@app/searchV2/utils/constants';
 import { formatNumber } from '@app/sharedV2/formatNumber';
 import { EntitySelectOption } from '@app/sharedV2/select/EntitySelectOption';
-import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { Entity, EntityType } from '@types';
@@ -111,7 +105,6 @@ export default function FilterOption({
     const entityRegistry = useEntityRegistry();
     const { label } = getFilterIconAndLabel(field, value, entityRegistry, entity || null, 14, filterOption.displayName);
     const showParentEntityPath = field === DOMAINS_FILTER_NAME && entity?.type === EntityType.Domain;
-    const isSubTypeFilter = field === TYPE_NAMES_FILTER_NAME;
     const parentEntities: Entity[] = getParentEntities(entity as Entity) || [];
     const isSelected = isFilterOptionSelected(selectedFilterOptions, value);
     const isIndeterminate = isAnyOptionSelected(
@@ -148,9 +141,7 @@ export default function FilterOption({
                             {filterOption.entity ? (
                                 <EntitySelectOption entity={filterOption.entity} />
                             ) : (
-                                <Label style={{ maxWidth: 150 }}>
-                                    {isSubTypeFilter ? capitalizeFirstLetterOnly(label as string) : label}
-                                </Label>
+                                <Label style={{ maxWidth: 150 }}>{label}</Label>
                             )}
                             {nestedOptions && nestedOptions.length > 0 && (
                                 <ArrowButton

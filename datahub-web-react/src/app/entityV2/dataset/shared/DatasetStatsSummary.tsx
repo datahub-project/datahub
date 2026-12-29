@@ -9,6 +9,7 @@ import { StatsSummary } from '@app/entityV2/shared/components/styled/StatsSummar
 import { PercentileLabel } from '@app/entityV2/shared/stats/PercentileLabel';
 import LastUpdated from '@app/sharedV2/LastUpdated';
 import { formatNumber, formatNumberWithoutAbbreviation } from '@app/sharedV2/formatNumber';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import { countFormatter, needsFormatting } from '@utils/formatter';
 
 const StatText = styled.span<{ color: string }>`
@@ -130,7 +131,7 @@ export const DatasetStatsSummary = ({
                     platformName={platformName}
                     platformLogoUrl={platformLogoUrl || undefined}
                     // eslint-disable-next-line i18next/no-literal-string -- (untranslated-text) programmatic subtype identifier fallback, not user-facing copy
-                    typeName={subTypes?.[0] || 'dataset'}
+                    typeName={getSubTypeDisplayName(subTypes?.[0]) || 'dataset'}
                 />
             </StatText>
         ),

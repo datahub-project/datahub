@@ -55,7 +55,7 @@ import { getEnvironmentLabel } from '@app/sharedV2/customFabricType/customFabric
 import getTypeIcon from '@app/sharedV2/icons/getTypeIcon';
 import LogicalPlatformDefaultIcon from '@app/sharedV2/logical/LogicalPlatformDefaultIcon';
 import { stripMarkdown } from '@app/sharedV2/stripMarkdown';
-import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import {
     DATE_TYPE_URN,
     NUMBER_TYPE_URN,
@@ -200,7 +200,7 @@ const SubTypeIcon = styled.span`
 
 // The label the Type filter shows for a subtype, e.g. "Databases" for "Database".
 export function getSubTypeLabel(subType: string): string | undefined {
-    return capitalizeFirstLetterOnly(i18next.t('search:filters.pluralizedTypeLabel', { type: subType }));
+    return i18next.t('search:filters.pluralizedTypeLabel', { type: getSubTypeDisplayName(subType) });
 }
 
 function getEntitySubtypeFilterIconAndLabel(filterValue: string, entityRegistry: EntityRegistry, size?: number) {

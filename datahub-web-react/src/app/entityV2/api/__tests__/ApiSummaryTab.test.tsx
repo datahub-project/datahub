@@ -33,7 +33,7 @@ describe('ApiSummaryTab', () => {
             properties: { externalUrl: 'https://docs.example.com/tool' },
         });
 
-        expect(screen.getByText('MCP_TOOL')).toBeInTheDocument();
+        expect(screen.getByText('MCP Tool')).toBeInTheDocument();
         expect(screen.getByText('langchain')).toBeInTheDocument();
         // Signature is always promoted into the landing tab.
         expect(screen.getByTestId('signature')).toBeInTheDocument();
@@ -57,7 +57,7 @@ describe('ApiSummaryTab', () => {
             properties: {},
         });
 
-        expect(screen.getByText('REST_ENDPOINT')).toBeInTheDocument();
+        expect(screen.getByText('REST Endpoint')).toBeInTheDocument();
         expect(screen.getByText('POST')).toBeInTheDocument();
         expect(screen.getByText('/orders')).toBeInTheDocument();
     });

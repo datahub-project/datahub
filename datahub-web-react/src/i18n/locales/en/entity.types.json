@@ -387,5 +387,17 @@
     "tab.outputPorts": "Output Ports",
     "dataProduct.outputPortsToggle": "Output ports · {{count}}",
     "dataProduct.allAssetsToggle": "All assets · {{count}}",
-    "container.workbookSheets": "Sheets"
+    "container.workbookSheets": "Sheets",
+    "subType.serviceAccount": "Service Account",
+    "subType.mcpTool": "MCP Tool",
+    "subType.restEndpoint": "REST Endpoint",
+    "subType.grpcMethod": "gRPC Method",
+    "subType.graphqlOperation": "GraphQL Operation",
+    "subType.function": "Function",
+    "subType.mcpServer": "MCP Server",
+    "subType.mcp": "MCP",
+    "subType.restApi": "REST API",
+    "subType.grpc": "gRPC",
+    "subType.graphql": "GraphQL",
+    "subType.service": "Service"
 }

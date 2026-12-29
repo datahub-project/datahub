@@ -61,6 +61,7 @@ import {
 import { useShowDatasetSummaryPage } from '@app/entityV2/summary/useShowDatasetSummaryPage';
 import { MatchedFieldList } from '@app/searchV2/matches/MatchedFieldList';
 import { matchedFieldPathsRenderer } from '@app/searchV2/matches/matchedFieldPathsRenderer';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
 import { useAppConfig } from '@app/useAppConfig';
 import { FeatureFlags } from '@src/appConfigContext';
@@ -432,7 +433,7 @@ export class DatasetEntity implements Entity<Dataset> {
         return {
             name: dataset && this.displayName(dataset),
             externalUrl: dataset?.properties?.externalUrl,
-            entityTypeOverride: subTypes ? capitalizeFirstLetterOnly(subTypes.typeNames?.[0]) : '',
+            entityTypeOverride: subTypes ? getSubTypeDisplayName(subTypes.typeNames?.[0]) : '',
             properties: extendedProperties,
             lineageUrn,
             lineageSiblingIcon,
