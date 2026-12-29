@@ -268,9 +268,20 @@ def test_to_outside_the_view_header_is_not_a_target(definition: str) -> None:
     assert _source()._extract_to_table_urn(_urn("db.mv"), definition, "db") is None
 
 
-def test_unparseable_materialized_view_has_no_to_target() -> None:
-    definition = "CREATE MATERIALIZED VIEW db.mv TO db.target AS SELECT FROM WHERE ((("
-    assert _source()._extract_to_table_urn(_urn("db.mv"), definition, "db") is None
+@pytest.mark.parametrize(
+    "select",
+    [
+        pytest.param("SELECT FROM WHERE (((", id="syntax-error"),
+        # Rejected by the nesting guard before sqlglot, which can segfault on
+        # deep input on Python 3.12+.
+        pytest.param("SELECT " + "(" * 600 + "1" + ")" * 600, id="too-deep"),
+    ],
+)
+def test_unparseable_materialized_view_has_no_to_target(select: str) -> None:
+    source = _source()
+    definition = f"CREATE MATERIALIZED VIEW db.mv TO db.target AS {select}"
+    assert source._extract_to_table_urn(_urn("db.mv"), definition, "db") is None
+    assert source.report.num_mv_to_target_parse_errors == 1
 
 
 def test_plain_views_register_once() -> None:
