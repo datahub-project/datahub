@@ -32,7 +32,7 @@ public class MigrateAspectsTest {
   @Test
   public void testDisabledFlagProducesNoSteps() {
     AspectMigrationMutator mutator = mutatorFor("testAspect", 1L, 2L);
-    AspectMigrationMutatorChain chain = new AspectMigrationMutatorChain(List.of(mutator));
+    AspectMigrationMutatorChain chain = new AspectMigrationMutatorChain(List.of(mutator), true);
 
     MigrateAspects upgrade =
         new MigrateAspects(
@@ -43,7 +43,7 @@ public class MigrateAspectsTest {
 
   @Test
   public void testEmptyChainProducesNoSteps() {
-    AspectMigrationMutatorChain emptyChain = new AspectMigrationMutatorChain(List.of());
+    AspectMigrationMutatorChain emptyChain = new AspectMigrationMutatorChain(List.of(), true);
 
     MigrateAspects upgrade =
         new MigrateAspects(
@@ -75,7 +75,7 @@ public class MigrateAspectsTest {
   @Test
   public void testEnabledChainWithMutatorsProducesTwoSteps() {
     AspectMigrationMutator mutator = mutatorFor("testAspect", 1L, 2L);
-    AspectMigrationMutatorChain chain = new AspectMigrationMutatorChain(List.of(mutator));
+    AspectMigrationMutatorChain chain = new AspectMigrationMutatorChain(List.of(mutator), true);
 
     MigrateAspects upgrade =
         new MigrateAspects(
@@ -87,7 +87,7 @@ public class MigrateAspectsTest {
 
   @Test
   public void testIdIsFullyQualifiedClassName() {
-    AspectMigrationMutatorChain chain = new AspectMigrationMutatorChain(List.of());
+    AspectMigrationMutatorChain chain = new AspectMigrationMutatorChain(List.of(), true);
 
     MigrateAspects upgrade =
         new MigrateAspects(
@@ -99,7 +99,7 @@ public class MigrateAspectsTest {
   @Test
   public void testStepIdEncodesUpgradeVersion() {
     AspectMigrationMutator mutatorV2 = mutatorFor("aspectA", 1L, 2L);
-    AspectMigrationMutatorChain chain = new AspectMigrationMutatorChain(List.of(mutatorV2));
+    AspectMigrationMutatorChain chain = new AspectMigrationMutatorChain(List.of(mutatorV2), true);
 
     MigrateAspects upgrade =
         new MigrateAspects(

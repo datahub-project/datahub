@@ -71,12 +71,7 @@ public class AspectMigrationMutatorChain extends MutationHook {
    * v3→v4) are bridged at runtime by advancing the version marker without transforming the payload.
    * Each gap is logged once at INFO level here, at construction time, since the set of registered
    * mutators is fixed for the lifetime of the chain.
-   */
-  public AspectMigrationMutatorChain(@Nonnull List<AspectMigrationMutator> mutators) {
-    this(mutators, true);
-  }
-
-  /**
+   *
    * @param enabled whether the read and write paths migrate. {@link #upgrade} uses the mutators
    *     either way, so a patch never lands on a stored value it can't read correctly.
    */

@@ -583,7 +583,7 @@ public class AspectMigrationMutatorChainTest {
   // ── Helpers ────────────────────────────────────────────────────────────────
 
   private AspectMigrationMutatorChain chain(List<AspectMigrationMutator> mutators) {
-    AspectMigrationMutatorChain c = new AspectMigrationMutatorChain(mutators);
+    AspectMigrationMutatorChain c = new AspectMigrationMutatorChain(mutators, true);
     c.setConfig(
         AspectPluginConfig.builder()
             .className(AspectMigrationMutatorChain.class.getName())
