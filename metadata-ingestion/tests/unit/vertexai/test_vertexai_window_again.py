@@ -34,6 +34,7 @@ from datahub.metadata.schema_classes import (
 )
 from tests.integration.vertexai.mock_vertexai import StoredAspectsGraph
 from tests.test_helpers.graph_helpers import MockDataHubGraph
+from tests.unit.vertexai import test_vertexai_daily_producers as daily_producers
 from tests.unit.vertexai.test_vertexai_daily_producers import (
     CREATED,
     Maker,
@@ -402,6 +403,23 @@ def test_refused_every_day_stops_after_14_days_and_warns(tmp_path: Path) -> None
     # It still tries for the days after that.
     result = world.ingest(DAY[23] + timedelta(days=16))
     assert reads(result, "newest-23") is False and reads(result, "newest-25")
+
+
+@pytest.mark.parametrize("first", [False, True])
+def test_refused_every_day_stops_when_no_new_run_comes(
+    first: bool, tmp_path: Path
+) -> None:
+    world = world_of(tmp_path, jobs=[], **({"saved": None} if first else {}))
+    if not first:
+        world.ingest(DAY[22])
+    last = daily_producers.newest_run(DAY[23])
+    with patch.object(daily_producers, "newest_run", return_value=last):
+        results = [
+            world.ingest(DAY[23] + timedelta(days=days), refuses=everything)
+            for days in range(16)
+        ]
+    assert [reads(result, "run-1") for result in results] == [True] * 15 + [False]
+    assert any("pipeline runs" in line for r in results for line in given_up(r))
 
 
 def test_first_ingestion_refused_every_day_stops_after_14_days_and_warns(

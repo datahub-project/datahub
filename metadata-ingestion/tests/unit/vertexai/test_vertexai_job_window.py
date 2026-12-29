@@ -477,6 +477,24 @@ def test_automl_dataset_leaves_when_its_job_is_deleted(tmp_path: Path) -> None:
     assert dataset in last.soft_deleted
 
 
+@pytest.mark.parametrize("switch", [{}, SWITCH_OFF], ids=["on", "off"])
+def test_automl_dataset_stays_while_the_limit_leaves_out_its_job(
+    switch: Dict[str, Any], tmp_path: Path
+) -> None:
+    def next_ingestion(day: int, jobs: List[JobProto], **config: Any) -> Result:
+        vertex = FakeJobs(jobs, now=NOW + timedelta(days=day))
+        return read(tmp_path, vertex, **config, **switch)
+
+    automl = past_cap(TrainingJobTypes.AUTOML_TABULAR_TRAINING_JOB, dataset_id="900")
+    (dataset,) = {
+        urn for urn, _ in next_ingestion(0, automl).aspects("datasetProperties")
+    }
+    limit = {"max_training_jobs_per_type": 1}
+    assert dataset not in next_ingestion(1, automl, **limit).soft_deleted
+    # No custom job names a dataset, so leaving one out keeps none.
+    assert dataset in next_ingestion(2, past_cap(CUSTOM_JOB), **limit).soft_deleted
+
+
 @pytest.mark.parametrize("job_type", ONE_OF_EACH_LIST)
 def test_job_window_starts_ten_minutes_below_the_ingestion_start(
     job_type: str, tmp_path: Path
@@ -1169,7 +1187,8 @@ def test_switch_off_old_job_does_not_move_the_job_window_back(tmp_path: Path) ->
         job(CUSTOM_JOB, "long", ago(days=40), state="RUNNING"),
         job(CUSTOM_JOB, "short", CREATED, state="RUNNING"),
     ]
-    first = read(tmp_path, FakeJobs(running), **SWITCH_OFF)
+    # The lookback of the recipe counts only with the switch on.
+    first = read(tmp_path, FakeJobs(running), initial_lookback_days=90, **SWITCH_OFF)
     assert first.written_runs == {"long", "short"}
     assert window_start(first) == HELD
 

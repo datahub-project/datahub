@@ -173,8 +173,12 @@ def start_again(
         return AgainStart(
             SavedWindow(start_millis=one_window_back, own_start_millis=own)
         )
+    newest = own
+    if own <= saved.own_start_millis:
+        # No new run moves `own` on, and the limit still has to pass.
+        newest = max(own, saved.refused_millis or 0)
     # The last window is always read again in full, however long it was.
-    oldest = min(own - limit_millis, saved.own_start_millis)
+    oldest = min(own, newest - limit_millis, saved.own_start_millis)
     in_limit = saved.start_millis >= oldest
     older_refused = saved.read_all and refused
     start = min(own, saved.start_millis)
