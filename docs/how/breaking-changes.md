@@ -41,6 +41,29 @@ the one you are on and the one you are moving to, not just the target.
 - Rebuild existing Search V3 indexes with `ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX=true`, which rebuilds **every index with a pending mapping change**, then re-index `schemaMetadata`, `apiSignature`, and `inputFields` from the database (see [Search and Graph Reindexing](./restore-indices.md)). A mapping rebuild alone copies the old documents and cannot create leaf names.
 - Rewrite any saved `fieldPaths` substring, prefix, suffix, or regex filters that matched raw v2 path markers (`[version=2.0]`, `[type=...]`, `[key=...]`) to use clean paths, and use `name_1` if you want leaf-only filtering on nested columns.
 
+### Search V3: a dataset's key no longer counts as its name ([#22493](https://github.com/datahub-project/datahub/pull/22493))
+
+**Affected:** deployments that read from Search V3 and have datasets without
+`datasetProperties.name`. Search V2 does not change.
+
+**Before:** the name in the dataset URN was indexed as both the dataset's id and its name.
+
+**Now:** it is indexed as the id only. A dataset without `datasetProperties.name` has no name in
+search, so:
+
+- Autocomplete does not suggest it.
+- Search does not match the start of a word in its key. For the key
+  `bigquery-public-data.covid19_geotab_mobility_impact.us_border_wait_times`, `covid` finds nothing
+  without `qualifiedName`. Whole words, including `covid19` and `geotab`, and the full key still
+  match.
+- Sorting by name puts it last in both directions.
+
+Datasets that have a name can also rank lower than before against other entity types, because a word
+in both the name and the key no longer counts twice.
+
+**Action:** have ingestion send `datasetProperties.name`, and `qualifiedName` if users search by the
+full path. Existing Search V3 indices need a reindex to pick up this change.
+
 ### Hard delete: deleting a form can fail on assets that keep it ([#22465](https://github.com/datahub-project/datahub/pull/22465))
 
 - **Affected:** deployments with `RELIABLE_HARD_DELETE_ENABLED` (`featureFlags.reliableHardDelete`) on, for form deletes; deployments on pgQueue, for async writes; and every deployment, for post-commit side effects.
@@ -48,6 +71,38 @@ the one you are on and the one you are moving to, not just the target.
 - **pgQueue:** an async write that could not be enqueued now fails the call instead of being dropped.
 - **Post-commit side effects:** when the async write of a side effect (an aspect that another write causes) cannot be produced, the call still succeeds, because the write that caused it is already committed. Before, the call failed and the remaining side effects were skipped. The failure is logged at ERROR with the urn and aspect of every side effect in the failed batch, and counted per side effect in the `post_commit_side_effect_produce_failed` metric. A failed side-effect delete is counted in `post_commit_side_effect_delete_failed`.
 - **Action:** to remove a deleted form from the assets that kept it, run `datahub delete references --urn <form-urn>` once they accept the change. It finds those assets by search, so it works after the form itself is gone, including after a delete from the UI. Side effects that were not produced are not replayed: the ERROR log names each urn and aspect to check.
+
+### Search V3: two-character words are searchable ([#22492](https://github.com/datahub-project/datahub/pull/22492))
+
+**Affected:** deployments using Search V3. Search V2 is unchanged.
+
+**Now:**
+
+- **Two-character words:** every Search V3 field keeps words of at least 2 characters, so `Q4` or `db` finds names, descriptions and document bodies that contain them. The new `ELASTICSEARCH_ENTITY_INDEX_V3_MIN_TOKEN_LENGTH` (default 2) sets this, and `ELASTICSEARCH_MIN_SEARCH_FILTER_LENGTH` now applies to Search V2 only. Set it to 3 to keep dropping two-character words. Single characters and stop words, such as `IT`, are still dropped.
+- **Identifiers:** a two-character part of an identifier now matches like a longer part does. `customer_id` still ranks a table of that name first, but its results and facet counts now also include other tables with an `id` part, such as `glue_id`.
+- **Advanced (`/q`) queries:** a two-character word is now required or excluded like any other word. `revenue AND q4` no longer matches a table that lacks `q4`, and `revenue AND NOT q4` no longer returns one that has it.
+- **Quoted phrases:** a phrase in a `/q` query ignores synonyms, so `"db.sales.orders_daily"` does not match `database.sales.orders_daily` or `db.sales.orders_hourly`.
+
+**Action:** Search V3 indices must be reindexed, which system-update does on upgrade. An index keeps its previous behavior until then.
+
+### Search V3: reconciled `@Searchable` annotations and field mappings
+
+**Affected:** deployments using Search V3, and any custom entity models that reuse the field names listed below. Search V2 mappings, filters, and default search fields are unchanged.
+
+**Now:**
+
+- **Aspect-level `copy_to`:** Search V3 copies opted-in fields into `other` from `_aspects.<aspect>.<field>` instead of the shared document root, so opting one entity's field into free text no longer exposes fields of the same name on other entities.
+- **Enums, types, states, and statuses removed from unqualified free text:** `AssertionResult.type`, `IncidentInfo.type`, `DataHubConnectionDetails.type`, `DataHubViewInfo.type`, `PostInfo.type`, `IncidentStatus.state`, `IncidentStatus.stage`, `DataContractStatus.state`, `DataProcessInstanceRunEvent.status`, `DatasetAssertionInfo.scope`, `DatasetAssertionInfo.aggregation`, `FreshnessAssertionInfo.scheduleType`, `IncidentSource.type`, `MLModelDeploymentProperties.status`, and `QueryProperties.source` are no longer matched by unqualified Search V3 queries. Explicit filters and fielded queries on those fields continue to work. `MLModelProperties.type` and `ERModelRelationshipProperties.source` remain searchable in free text via `copyToOther`.
+- **Glossary relationships filter independently:** `isRelatedTerms`, `hasRelatedTerms`, `values`, and `relatedTerms` on `GlossaryRelatedTerms` now use their own Search V3 URN fields instead of sharing `glossaryTerms` and setting `hasGlossaryTerms`.
+- **URN and date mappings corrected:**
+  - `MetricInfo.semanticModel`, `StructuredPropertyDefinition.allowedPlatforms`, and `ERModelRelationshipProperties.destination` copy their parsed entity or platform name into `other` instead of indexing raw URNs as text.
+  - `StructuredPropertyDefinition.entityTypes`, `InviteToken.role`, `PostInfo.target`, `VersionSetProperties.latest`, `DataProcessInstanceRelationships.parentTemplate`, `DataProcessInstanceRelationships.parentInstance`, `DataHubActorFilter.roles`, `IncidentInfo.entities`, and `SchemaFieldInfo.schemaFieldAliases` are mapped as exact URN fields (`<field>_urn`) and are no longer matched in unqualified free text.
+  - `IncidentInfo.startedAt` is mapped as a `date` field on Search V3 so date range filters and sorts work.
+- **Document curated text and write-time stamps:** `SemanticText.text` (`semanticText`) now feeds the `text` shared label (weight 1.0) instead of `other` (weight 0.5). `lastModifiedSettings` on `StructuredPropertySettings` and `DocumentSettings` is disabled on Search V3 (use `_system.modified.time`).
+
+**Custom models:** The following field names changed their Search V3 root type: `entity`, `entityTypes`, `allowedPlatforms`, `role`, `target`, `latest`, `parentTemplate`, `parentInstance`, `destination` (now URN via `v3.mappings`), `startedAt` (now `DATETIME`), and `isRelatedTerms`, `hasRelatedTerms`, `values`, `relatedTerms` (now `"fieldType": "URN"` without explicit `v3.mappings`). If a custom entity model declares any of these `fieldName`s with a different Search V3 root type — for example, `"fieldType": "URN"` alone where OSS uses `"v3": { "mappings": [{ "type": "URN" }] }`, or vice versa — Search V3 mapping or `SearchFieldResolver` startup will fail until the custom model's annotation is aligned.
+
+**Action:** Search V3 indices must be reindexed (and `restore-indices` run for existing documents that need newly projected `__urn_name` fields such as `allowedPlatforms` or `destination`).
 
 ### dbt: runs that can't read part of the project now fail ([#21994](https://github.com/datahub-project/datahub/pull/21994))
 

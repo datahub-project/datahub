@@ -6,8 +6,8 @@ set -euo pipefail
 repo=$(mktemp -d)
 trap 'rm -rf -- "$repo"' EXIT
 mkdir -p "$repo/.github/scripts" "$repo/smoke-test/venv"
-cp .jscpd.json .github/actions/smoke-test-jscpd-check/check.sh "$repo/"
-cp .github/scripts/{check_smoke_duplicates.sh,report_smoke_duplicates.py} "$repo/.github/scripts/"
+cp .jscpd.json .github/actions/jscpd-check/check.sh "$repo/"
+cp .github/scripts/{check_duplicates.sh,check_smoke_duplicates.sh,report_smoke_duplicates.py} "$repo/.github/scripts/"
 cd "$repo"
 log="$repo/log"
 summary="$repo/summary"
@@ -52,6 +52,7 @@ count() {
 git init -q -b main
 git config user.name Tester
 git config user.email tester@example.org
+export JSCPD_SCOPE=smoke
 export TARGET_REPO=example/project PR_HEAD_REPO=example/project
 export GITHUB_ACTIONS=true GITHUB_STEP_SUMMARY=$summary
 for i in {1..30}; do echo "value_$i = transform($i, scale=10)"; done > smoke-test/a.py
@@ -97,6 +98,10 @@ for output in "$summary" "$log"; do
   has "$output" 'Extract the shared code or update both copies'
   has "$output" "^BASE=$PR_BASE bash \.github/scripts/check_smoke_duplicates\.sh$"
 done
+mv 'smoke-test/b,c.py' saved.py
+run bash check.sh
+has "$log" '^New pairs: 0 '
+mv saved.py 'smoke-test/b,c.py'
 run env -u PR_HEAD_REPO GITHUB_STEP_SUMMARY="$repo/unknown" bash check.sh
 has "$log" 'informational: unknown PR origin'
 has "$repo/unknown" 'informational: unknown PR origin'

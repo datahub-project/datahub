@@ -414,6 +414,11 @@ public class MultiEntityMappingsUtils {
       searchProperties.put(
           V3SearchFields.OTHER, V3SearchFields.mapping(V3SearchFields.OTHER, true));
     }
+    if (V3SearchFields.isFed(entitySpecs, V3SearchFields.ENTITY_NAME)) {
+      searchProperties.putIfAbsent(
+          V3SearchFields.ENTITY_NAME,
+          new HashMap<>(FieldTypeMapper.getMappingsForKeywordWithIgnoreAbove()));
+    }
     for (String destination : copyToDestinations) {
       searchProperties.putIfAbsent(
           destination, new HashMap<>(FieldTypeMapper.getMappingsForKeywordWithIgnoreAbove()));

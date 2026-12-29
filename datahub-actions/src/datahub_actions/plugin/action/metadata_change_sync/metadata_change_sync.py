@@ -36,6 +36,15 @@ class MetadataChangeEmitterConfig(BaseModel):
     entity_type_to_exclude: List[str] = Field(default_factory=list)
     extra_headers: Optional[Dict[str, str]] = None
     urn_regex: Optional[str] = None
+    include_version_snapshots: bool = Field(
+        default=False,
+        description="If enabled, also sync change logs of version snapshots: frozen "
+        "copies of a live entity, marked with systemMetadata.properties."
+        "versionSnapshot. This action does not forward system metadata, so the "
+        "destination stores them as ordinary entities, not as snapshots. Version "
+        "sets are synced either way, so with snapshots skipped a set's `latest` "
+        "can name a snapshot the destination does not have.",
+    )
 
     @model_validator(mode="after")
     def _validate_auth_exclusive(self) -> "MetadataChangeEmitterConfig":
@@ -95,6 +104,9 @@ class MetadataChangeSyncAction(Action):
             f"MetadataChangeSyncAction configured to emit mcp to gms server {self.config.gms_server} with extra headers {extra_headers_keys} and aspects to exclude {self.aspects_exclude_set} and aspects to include {self.aspects_include_set}"
         )
         self.urn_regex = self.config.urn_regex
+
+    def applies_to_version_snapshots(self) -> bool:
+        return self.config.include_version_snapshots
 
     def act(self, event: EventEnvelope) -> None:
         """
