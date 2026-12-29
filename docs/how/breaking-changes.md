@@ -15,6 +15,14 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Redshift: profiles, usage and operations move to the dataset's own URN for mixed-case names ([#22590](https://github.com/datahub-project/datahub/pull/22590))
+
+- **Affected:** Redshift recipes whose `database` value, or whose schema or table names, contain upper-case letters (for example on a cluster with `enable_case_sensitive_identifier` on), with profiling, usage statistics or operational stats enabled. Names that are already all lower case, recipes that set `convert_urns_to_lowercase: true`, and deployments that set `DATAHUB_DATASET_URN_TO_LOWER=true`, are not affected.
+- **Before:** profiles (`datasetProfile`), usage statistics (`datasetUsageStatistics`) and operations (`operation`) were written to a URN built from the lower-cased `database.schema.table`, while the dataset itself (schema, properties, lineage) uses the name as written in the recipe and catalog. The dataset's Stats and Usage tabs stayed empty, and a second, otherwise empty dataset held the numbers. With `include_tables: false`, the profiler also wrote `container` and `dataPlatformInstance` to that lower-cased URN.
+- **Now:** these aspects are written to the same URN as the rest of the dataset's metadata.
+- **Action:** none needed for new runs. With stateful ingestion and `remove_stale_metadata` on, the next successful run soft-deletes the lower-cased duplicate datasets left by earlier runs. If the renamed URNs are a larger share of the previous run's entities than `stateful_ingestion.fail_safe_threshold` (75% by default), which is likely with `include_tables: false` and a mixed-case `database`, runs skip the cleanup and report a failure until you raise the threshold for one run. Without stateful ingestion, the duplicates keep their old profiles and usage; delete them (for example with `datahub delete --urn <urn>`). With stateful profiling, the time a table was last profiled is kept per URN, so the first run profiles the affected tables again even if they have not changed.
+- **Patterns:** the profiler now matches `table_pattern` and `profile_pattern` against `database.schema.table` as written, the same name ingestion already matches `table_pattern` against. This only matters for patterns with `ignoreCase: false`.
+
 ### Search V3: split column names (`qualifiedName_1` / `name_1`) and opt-in column search ([#22469](https://github.com/datahub-project/datahub/pull/22469))
 
 **Affected:** deployments running Search V3 that filter, facet, or search on `fieldPaths`, or have wide schemas. Search V2/V2.5 mappings, documents, queries, and graph edges are unchanged.
