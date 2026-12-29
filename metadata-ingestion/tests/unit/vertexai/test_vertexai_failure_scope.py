@@ -3064,7 +3064,7 @@ def test_experiment_list_failure_through_the_extractor_keeps_every_container(
     patches = [
         patch(f"{_EXPERIMENT_MODULE}.rate_limited_gapic_list", side_effect=error),
         patch.object(extractor, "_metadata_store_parent", return_value="p"),
-        patch(f"{_PIPELINE_MODULE}.rate_limited_gapic_list", return_value=[]),
+        serve_listings(_PIPELINE_MODULE, return_value=[]),
     ]
 
     _run_source(source, *patches)
@@ -3310,7 +3310,7 @@ def _read_pipelines(source: VertexAISource, jobs: Any) -> List[MetadataWorkUnit]
     kwargs = (
         {"side_effect": jobs} if isinstance(jobs, Exception) else {"return_value": jobs}
     )
-    with patch(f"{_PIPELINE_MODULE}.rate_limited_gapic_list", **kwargs):
+    with serve_listings(_PIPELINE_MODULE, **kwargs):
         return list(source.pipeline_extractor.get_workunits())
 
 
@@ -3372,7 +3372,7 @@ def test_pipeline_flow_of_failed_project_stays_in_checkpoint() -> None:
         ),
         patch("datahub.ingestion.source.vertexai.vertexai.aiplatform.init"),
         patch.object(source, "_gen_project_workunits", return_value=iter([])),
-        patch(f"{_PIPELINE_MODULE}.rate_limited_gapic_list", side_effect=gapic_list),
+        serve_listings(_PIPELINE_MODULE, side_effect=gapic_list),
     ):
         workunits = list(source.get_workunits_internal())
 
@@ -3419,7 +3419,7 @@ def test_pipeline_lookup_stop_keeps_that_pipelines_container() -> None:
 
     _run_source(
         source,
-        patch(f"{_PIPELINE_MODULE}.rate_limited_gapic_list", side_effect=gapic_list),
+        serve_listings(_PIPELINE_MODULE, side_effect=gapic_list),
     )
 
     # No model step runs to keep containers, so the kept pipeline keeps its own.
@@ -3439,7 +3439,7 @@ def test_pipeline_task_details_transient_holds_back_that_regions_models() -> Non
 
     run = _run_source(
         source,
-        patch(f"{_PIPELINE_MODULE}.rate_limited_gapic_list", side_effect=gapic_list),
+        serve_listings(_PIPELINE_MODULE, side_effect=gapic_list),
     )
 
     assert run.model_step_regions == [REGIONS[1]]

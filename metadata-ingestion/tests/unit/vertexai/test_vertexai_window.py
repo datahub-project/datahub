@@ -1,6 +1,7 @@
+import gc
 import json
 from contextlib import ExitStack, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
@@ -30,6 +31,7 @@ from google.cloud.aiplatform_v1.types import (
     PipelineState,
     PipelineTaskDetail,
 )
+from google.rpc.status_pb2 import Status
 
 from datahub.configuration.common import OperationalError
 from datahub.emitter.mce_builder import make_data_flow_urn, make_data_job_urn_with_flow
@@ -48,7 +50,11 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
 )
 from datahub.ingestion.source.vertexai.vertexai_models import PipelineContainerKey
 from datahub.ingestion.source.vertexai.vertexai_pipeline_extractor import (
+    PackedRun,
+    PipelineWindow,
     VertexAIPipelineExtractor,
+    pack_run,
+    unpack_run,
 )
 from datahub.ingestion.source.vertexai.vertexai_read_ledger import ReadLedger
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
@@ -152,6 +158,19 @@ def pipeline_run(
     return run
 
 
+def with_unreadable_name(run: PipelineJobProto) -> PipelineJobProto:
+    """Its `pipelineInfo` is a protobuf value of no kind, which raises when read."""
+    PipelineJobProto.pb(run).pipeline_spec.fields["pipelineInfo"].Clear()
+    return run
+
+
+def without_a_urn(run_id: str, updated: datetime) -> PipelineJobProto:
+    """A run without a compiled name, whose display name is only a timestamp."""
+    run = pipeline_run(run_id, updated, pipeline="-20261101000000")
+    PipelineJobProto.pb(run).ClearField("pipeline_spec")
+    return run
+
+
 class FakeVertex:
     """Answers the pipeline reads. It sorts by the order each page request asks
     for, pages by offset, and moves its own clock on with every page, so a run can
@@ -175,6 +194,7 @@ class FakeVertex:
         self.host_ahead = host_ahead
         self.list_requests: List[ListPipelineJobsRequest] = []
         self.gets: List[str] = []
+        # By region, by parent or by page token.
         self.list_errors: Dict[str, GoogleAPICallError] = {}
         self.get_errors: Dict[str, GoogleAPICallError] = {}
         # What GetPipelineJob answers when it differs from the listed run.
@@ -197,7 +217,7 @@ class FakeVertex:
         self._call()
         self.list_requests.append(ListPipelineJobsRequest(request))
         region = request.parent.rsplit("/", 1)[-1]
-        for place in (region, request.parent):
+        for place in (region, request.parent, request.page_token):
             if place in self.list_errors:
                 raise self.list_errors[place]
         listed = [r for r in self.runs.values() if r.name.startswith(request.parent)]
@@ -931,6 +951,189 @@ def test_newest_copy_of_a_run_listed_twice_is_kept(
     assert vertex.read == ["r1"]
     assert result.saved_millis == millis(T2)
     assert result.pair().runs_in_flight == {}
+
+
+def test_labels_of_a_run_with_lost_details_keep_the_order_of_the_list(
+    tmp_path: Path,
+) -> None:
+    # Protobuf keeps no order of a map: `step` and `team` swap when a run is packed.
+    labels = {"team": "t7", "step": "76", "run": "12"}
+    runs = [pipeline_run("r1", T1, labels=labels)]
+    parent = f"projects/{PROJECT}/locations/{REGION}"
+    (listed,) = FakeVertex(runs).list_pipeline_jobs(
+        {"parent": parent, "order_by": "create_time desc"}
+    )
+    vertex = FakeVertex(runs)
+    vertex.get_errors[run_name("r1")] = PermissionDenied("x")
+    ((_, page),) = ingest(tmp_path, vertex).pages
+    assert page["customProperties"]["labels"] == ",".join(
+        f"{name}:{value}" for name, value in listed.labels.items()
+    )
+
+
+class CountingVertex(FakeVertex):
+    """Notes how many pipeline runs the connector holds at each request, and at each
+    call of `count`."""
+
+    def __init__(self, runs: Iterable[PipelineJobProto], **options: Any) -> None:
+        super().__init__(runs, **options)
+        self.held: List[int] = []
+
+    def _call(self) -> None:
+        super()._call()
+        self.count()
+
+    def count(self) -> None:
+        self.held.append(sum(isinstance(o, PipelineJob) for o in gc.get_objects()))
+
+
+@pytest.mark.parametrize("switch", [True, False])
+def test_listed_and_read_runs_are_not_held(switch: bool, tmp_path: Path) -> None:
+    runs = [pipeline_run(f"r{n}", ago(minutes=n)) for n in range(1, 21)]
+    vertex = CountingVertex(runs, page_size=2)
+    flow_run = VertexAIPipelineExtractor._flow_run
+
+    def counted(extractor: VertexAIPipelineExtractor, run: PipelineJob) -> Any:
+        vertex.count()
+        return flow_run(extractor, run)
+
+    # The last look at the listed runs makes no request.
+    last_look = patch.object(VertexAIPipelineExtractor, "_flow_run", counted)
+    first_run(
+        tmp_path,
+        vertex,
+        earlier_state=False,
+        skip_unchanged_runs=switch,
+        patches=[last_look],
+    )
+    assert (len(vertex.list_requests), len(vertex.gets)) == (10, 20)
+    assert max(vertex.held) - vertex.held[0] <= 3
+
+
+def test_runs_of_one_pipeline_share_its_spec(tmp_path: Path) -> None:
+    runs = [pipeline_run(f"r{n}", ago(hours=n)) for n in range(1, 4)]
+    for run, keys in zip(runs, ("abcdefgh", "hgfedcba", "badcfehg"), strict=True):
+        spec = PipelineJobProto.pb(run).pipeline_spec
+        spec["deploymentSpec"] = {"image": run.name}
+        for key in keys:
+            spec[key] = key
+    windows: List[PipelineWindow] = []
+    from_list: List[PackedRun] = []
+    choose = VertexAIPipelineExtractor._choose_runs
+
+    def noted(extractor: VertexAIPipelineExtractor, window: PipelineWindow) -> Any:
+        windows.append(replace(window))
+        from_list.extend(run.packed for run in window.listed)
+        return choose(extractor, window)
+
+    noting = patch.object(VertexAIPipelineExtractor, "_choose_runs", noted)
+    vertex = FakeVertex(runs)
+    for name, run in vertex.runs.items():
+        vertex.single_reads[name] = PipelineJobProto(run)
+        PipelineJobProto.pb(vertex.single_reads[name]).pipeline_spec["new"] = "x"
+    # What is noted of a run is replaced by what its own read says.
+    first_run(tmp_path, vertex, earlier_state=False, patches=[noting])
+    assert len(vertex.gets) == 3
+    (listed,) = [window.listed for window in windows if window.listed]
+    assert len(listed) == 3
+    for packed in (from_list, [run.packed for run in listed]):
+        assert len({id(run.spec) for run in packed}) == 1
+
+
+def test_unpacked_run_is_without_its_deployment_and_task_details() -> None:
+    message = pipeline_run("r1", T2, created=T1, labels={"team": "a"}, nested=True)
+    PipelineJobProto.pb(message).pipeline_spec["deploymentSpec"] = {"image": "a"}
+    message.error = Status(code=3, message="x")
+    packed = pack_run(Mock(gca_resource=message), {})
+    assert "pipeline_spec" not in PipelineJobProto.deserialize(packed.message)
+    with (
+        patch("google.auth.default", return_value=(None, None)),
+        patch.object(initializer.global_config, "create_client"),
+    ):
+        unpacked = unpack_run(PipelineJob, packed)
+    del PipelineJobProto.pb(message).pipeline_spec["deploymentSpec"]
+    PipelineJobProto.pb(message).ClearField("job_detail")
+    assert unpacked.gca_resource == message
+    assert unpacked.resource_name == message.name
+
+
+def test_list_lost_partway_sets_no_window(
+    tmp_path: Path, retries_run_out: None
+) -> None:
+    runs = [without_a_urn("r1", ago(hours=1))]
+    runs += [pipeline_run(f"r{n}", ago(hours=n)) for n in range(2, 4)]
+    vertex = FakeVertex(runs, page_size=2)
+    vertex.list_errors["2"] = ServiceUnavailable("x")
+    result = first_run(tmp_path, vertex, earlier_state=True)
+    assert vertex.gets == []
+    assert result.soft_deleted == set()
+    # The list is what was lost, not a run on a page that came before.
+    warnings = result.pipeline.source.get_report().warnings
+    assert not [c for w in warnings for c in w.context if "item=r1" in c]
+    assert ingest(tmp_path, FakeVertex(runs)).vertex.filters == [""]
+
+
+@pytest.mark.parametrize("error", [PermissionDenied("x"), NotFound("x")])
+def test_run_with_lost_details_is_written_as_listed(
+    error: GoogleAPICallError, tmp_path: Path
+) -> None:
+    runs = [pipeline_run("r1", T1, labels={"team": "one"})]
+    runs.append(pipeline_run("r2", T2, labels={"team": "two"}, nested=True))
+    vertex = FakeVertex(runs)
+    vertex.get_errors[run_name("r2")] = error
+    result = later_run(tmp_path, vertex)
+    assert len(vertex.list_requests) == 1
+    assert result.written_runs == {"r1", "r2"}
+    # It keeps its place in the order of the runs, so it writes the pipeline.
+    ((_, page),) = result.pages
+    assert page["customProperties"]["labels"] == "team:two"
+    assert result.steps == [step_urn("outer"), step_urn("outer.inner")]
+    assert result.saved_millis == millis(T2)
+
+
+def test_run_without_an_update_time_is_placed_by_its_create_time(
+    tmp_path: Path,
+) -> None:
+    old = pipeline_run("old", None, created=ago(days=60))
+    new = pipeline_run("new", None, created=ago(days=1))
+    # A run that cannot be placed is read.
+    timeless = pipeline_run("timeless", None)
+    timeless.create_time = None
+    vertex = FakeVertex([pipeline_run("r1", ago(days=1)), old, new, timeless])
+    first_run(tmp_path, vertex, earlier_state=False)
+    assert vertex.read == ["r1", "new", "timeless"]
+
+
+def test_first_run_reads_one_old_run_of_those_without_a_pipeline_urn(
+    tmp_path: Path,
+) -> None:
+    vertex = FakeVertex([without_a_urn(f"u{n}", ago(days=60 + n)) for n in range(3)])
+    first_run(tmp_path, vertex, earlier_state=False)
+    assert vertex.read == ["u0"]
+
+
+@pytest.mark.parametrize("stateful", [False, True])
+def test_other_runs_are_written_when_a_spec_is_unreadable(
+    stateful: bool, tmp_path: Path
+) -> None:
+    vertex = FakeVertex(
+        [with_unreadable_name(pipeline_run("bad", T2)), pipeline_run("good", T1)]
+    )
+    off: Dict[str, Any] = {
+        "skip_unchanged_runs": False,
+        "stateful_ingestion": {"enabled": False},
+    }
+    result = ingest(tmp_path, vertex, **({} if stateful else off))
+    assert result.written_runs == {"good"}
+    # Only stale removal needs to know the pipeline of every run.
+    assert bool(result.pipeline.source.get_report().failures) == stateful
+
+
+def test_every_old_run_with_an_unreadable_spec_is_read(tmp_path: Path) -> None:
+    runs = [pipeline_run(f"bad{n}", ago(days=60 + n)) for n in range(2)]
+    vertex = FakeVertex(map(with_unreadable_name, runs))
+    first_run(tmp_path, vertex, earlier_state=False)
+    assert vertex.read == ["bad0", "bad1"]
 
 
 R1 = pipeline_run("r1", ago(hours=1), created=ago(hours=9), labels={"team": "one"})

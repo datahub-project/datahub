@@ -2,13 +2,14 @@ import functools
 import logging
 import time
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from typing import (
     Any,
     Callable,
     Dict,
     Iterable,
+    Iterator,
     List,
     Mapping,
     NamedTuple,
@@ -208,11 +209,11 @@ def rate_limited_paged_call(
 class ListedMessages:
     """What one list request returned, before any SDK class is built from it."""
 
-    protos: List[Any]
+    protos: Iterable[Any]
     credentials: Optional[Credentials]
 
 
-def list_messages(
+def _request_messages(
     cls: Type[Any],
     caller: VertexCaller,
     *,
@@ -222,7 +223,8 @@ def list_messages(
     parent: Optional[str] = None,
 ) -> ListedMessages:
     """One list request through `cls`'s list method, with one rate-limit token
-    per page fetch."""
+    per page fetch. A page is fetched when it is reached, so the messages can be
+    walked only once."""
     # sdk_cls typed as Any to access SDK private class attributes (_empty_constructor,
     # _list_method) that are not in the public type.
     sdk_cls: Any = cls
@@ -236,10 +238,16 @@ def list_messages(
     pager = rate_limited_paged_call(
         gapic_fn, request.model_dump(exclude_none=True), caller, kind=kind
     )
-    return ListedMessages(protos=list(pager), credentials=resource.credentials)
+    return ListedMessages(protos=pager, credentials=resource.credentials)
 
 
-def build_listed(cls: Type[T], listed: ListedMessages) -> List[T]:
+def list_messages(cls: Type[Any], caller: VertexCaller, *, kind: str) -> ListedMessages:
+    """The messages of every page, for a listing that several classes share."""
+    listed = _request_messages(cls, caller, kind=kind)
+    return replace(listed, protos=list(listed.protos))
+
+
+def build_listed(cls: Type[T], listed: ListedMessages) -> Iterator[T]:
     """The SDK objects of `cls`, built from the listed messages of its schema."""
     # sdk_cls typed as Any to access SDK private class attributes
     # (_construct_sdk_resource_from_gapic) that are not in the public type.
@@ -254,13 +262,37 @@ def build_listed(cls: Type[T], listed: ListedMessages) -> List[T]:
             return p.metadata_schema_uri in supported_uris
         return True
 
-    return [
+    return (
         sdk_cls._construct_sdk_resource_from_gapic(
             proto, credentials=listed.credentials
         )
         for proto in listed.protos
         if proto_filter(proto)
-    ]
+    )
+
+
+def rate_limited_gapic_iter(
+    cls: Type[T],
+    caller: VertexCaller,
+    *,
+    kind: str,
+    order_by: Optional[str] = None,
+    filter_str: Optional[str] = None,
+    parent: Optional[str] = None,
+) -> Iterator[T]:
+    """List SDK resources via GAPIC with one rate-limit token per page fetch, holding
+    one page at a time."""
+    return build_listed(
+        cls,
+        _request_messages(
+            cls,
+            caller,
+            kind=kind,
+            order_by=order_by,
+            filter_str=filter_str,
+            parent=parent,
+        ),
+    )
 
 
 def rate_limited_gapic_list(
@@ -272,17 +304,15 @@ def rate_limited_gapic_list(
     filter_str: Optional[str] = None,
     parent: Optional[str] = None,
 ) -> List[T]:
-    """List SDK resources via GAPIC with one rate-limit token per page fetch."""
-    return build_listed(
-        cls,
-        list_messages(
+    return list(
+        rate_limited_gapic_iter(
             cls,
             caller,
             kind=kind,
             order_by=order_by,
             filter_str=filter_str,
             parent=parent,
-        ),
+        )
     )
 
 

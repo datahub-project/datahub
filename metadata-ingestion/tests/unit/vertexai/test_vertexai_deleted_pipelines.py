@@ -65,6 +65,7 @@ from tests.unit.vertexai.test_vertexai_window import (
     run_name,
     save_states,
     step_urn,
+    with_unreadable_name,
 )
 
 OTHER_PROJECT = "other-project"
@@ -387,6 +388,35 @@ def test_listed_run_without_a_pipeline_urn_keeps_every_pipeline(tmp_path: Path) 
     assert checked.full_lists == 1
     assert checked.gone == set()
     assert checked.saved() == {"pipe-b": ["b1"]}
+
+
+@pytest.mark.parametrize("bad_age", [29, 31], ids=["listed_first", "listed_last"])
+def test_listed_run_with_an_unreadable_spec_keeps_every_pipeline(
+    bad_age: int, tmp_path: Path
+) -> None:
+    bad = with_unreadable_name(pipeline_run("x1", ago(days=bad_age)))
+    runs = [bad, pipeline_run("b1", OLD, pipeline="pipe-b")]
+    checked = later(tmp_path, FakeVertex(runs), {FLOW: ["r1"]})
+    assert checked.full_lists == 1
+    assert checked.gone == set()
+    assert checked.kept >= PIPELINE
+
+
+@pytest.mark.parametrize("switch", [True, False])
+def test_pipeline_that_only_the_runs_own_read_names_stays(
+    switch: bool, tmp_path: Path
+) -> None:
+    named = pipeline_run("r1", ago(days=3))
+    other = pipeline_run("b1", ago(hours=6), pipeline="pipe-b")
+    # Not saved: the own read of the newer run shows the same step.
+    older = pipeline_run("r0", ago(days=4))
+    listed = without_compiled_name(pipeline_run("r1", ago(days=3)))
+    vertex = FakeVertex([listed, older, other])
+    vertex.single_reads[named.name] = named
+    first = check(tmp_path, vertex, skip_unchanged_runs=switch)
+    assert first.saved() == {FLOW: ["r1"], "pipe-b": ["b1"]}
+    second = check(tmp_path, FakeVertex([named, other], now=NOW + timedelta(days=1)))
+    assert second.gone == set()
 
 
 def test_first_list_without_compiled_names_removes_nothing_on_later_runs(
