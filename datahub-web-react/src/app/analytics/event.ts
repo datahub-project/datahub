@@ -1299,13 +1299,13 @@ export interface FileDownloadViewEvent extends BaseEvent {
 export interface FileUploadLatencyEvent extends BaseEvent {
     type: EventType.FileUploadLatencyEvent;
     url: string;
-    duration: number;
+    duration: string;
 }
 
 export interface FileDownloadLatencyEvent extends BaseEvent {
     type: EventType.FileDownloadLatencyEvent;
     url: string;
-    duration: number;
+    duration: string;
 }
 
 /**
