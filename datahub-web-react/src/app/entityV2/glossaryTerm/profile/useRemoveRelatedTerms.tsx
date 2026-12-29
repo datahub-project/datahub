@@ -14,7 +14,12 @@ import { useEntityRegistry } from '@app/useEntityRegistry';
 import { useRemoveRelatedTermsMutation } from '@graphql/glossaryTerm.generated';
 import { DataHubPageModuleType, TermRelationshipType } from '@types';
 
-function useRemoveRelatedTerms(termUrn: string, relationshipType: TermRelationshipType, displayName: string) {
+function useRemoveRelatedTerms(
+    termUrn: string,
+    relationshipType: TermRelationshipType,
+    displayName: string,
+    isIncoming: boolean,
+) {
     const { t } = useTranslation('entity.types');
     const { urn, entityType, entityData } = useEntityData();
     const entityRegistry = useEntityRegistry();
@@ -28,11 +33,10 @@ function useRemoveRelatedTerms(termUrn: string, relationshipType: TermRelationsh
     function handleRemoveRelatedTerms() {
         removeRelatedTerms({
             variables: {
-                input: {
-                    urn,
-                    termUrns: [termUrn],
-                    relationshipType,
-                },
+                // An incoming relationship is stored on the other term, so remove this term from that term's list.
+                input: isIncoming
+                    ? { urn: termUrn, termUrns: [urn], relationshipType }
+                    : { urn, termUrns: [termUrn], relationshipType },
             },
         })
             .then(() => {
