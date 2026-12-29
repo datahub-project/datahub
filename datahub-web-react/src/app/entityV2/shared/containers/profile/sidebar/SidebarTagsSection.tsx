@@ -9,6 +9,7 @@ import EmptySectionText from '@app/entityV2/shared/containers/profile/sidebar/Em
 import SectionActionButton from '@app/entityV2/shared/containers/profile/sidebar/SectionActionButton';
 import { SidebarSection } from '@app/entityV2/shared/containers/profile/sidebar/SidebarSection';
 import { useEntityDataExtractor } from '@app/entityV2/shared/containers/profile/sidebar/hooks/useEntityDataExtractor';
+import { useIsReadOnly } from '@app/entityV2/shared/useIsReadOnly';
 import { ENTITY_PROFILE_TAGS_ID } from '@app/onboarding/config/EntityProfileOnboardingConfig';
 import AddTagTerm from '@app/sharedV2/tags/AddTagTerm';
 import TagTermGroup from '@app/sharedV2/tags/TagTermGroup';
@@ -32,6 +33,7 @@ export const SidebarTagsSection = ({ readOnly, properties }: Props) => {
     const { entityType, entityData } = useEntityData();
     const refetch = useRefetch();
     const mutationUrn = useMutationUrn();
+    const isReadOnly = useIsReadOnly();
 
     const [showAddModal, setShowAddModal] = useState(false);
     const [addModalType, setAddModalType] = useState<EntityType | undefined>(undefined);
@@ -57,7 +59,7 @@ export const SidebarTagsSection = ({ readOnly, properties }: Props) => {
                             <TagTermGroup
                                 editableTags={tags}
                                 canAddTag
-                                canRemove
+                                canRemove={!isReadOnly}
                                 showEmptyMessage
                                 entityUrn={mutationUrn}
                                 entityType={entityType}

@@ -18,6 +18,7 @@ import EntityActions, { EntityActionItem } from '@app/entityV2/shared/entity/Ent
 import { DomainColoredIcon } from '@app/entityV2/shared/links/DomainColoredIcon';
 import { EntitySubHeaderSection, GenericEntityProperties } from '@app/entityV2/shared/types';
 import VersioningBadge from '@app/entityV2/shared/versioning/VersioningBadge';
+import { isReadOnlyEntity } from '@app/entityV2/shared/versioning/utils';
 import GlossaryColoredIcon from '@app/glossaryV2/GlossaryColoredIcon';
 import { resolveGlossaryEntityColor, useGenerateGlossaryColorFromPalette } from '@app/glossaryV2/colorUtils';
 import ContextPath from '@app/previewV2/ContextPath';
@@ -147,6 +148,7 @@ export const DefaultEntityHeader = ({
     displayProperties,
 }: Props) => {
     const [showIconPicker, setShowIconPicker] = useState(false);
+    const isReadOnly = isReadOnlyEntity(entityData);
     const entityRegistry = useEntityRegistry();
     const generateGlossaryColor = useGenerateGlossaryColorFromPalette();
     const generateDomainColor = useGenerateDomainColorFromPalette();
@@ -238,13 +240,18 @@ export const DefaultEntityHeader = ({
                                             <DeprecationIcon
                                                 urn={urn}
                                                 deprecation={entityData?.deprecation}
-                                                showUndeprecate
+                                                showUndeprecate={!isReadOnly}
                                                 refetch={refetch}
                                                 showText={false}
                                             />
                                         )}
                                         {entityData?.health && (
-                                            <HealthIcon urn={urn} health={entityData.health} baseUrl={entityUrl} />
+                                            <HealthIcon
+                                                urn={urn}
+                                                health={entityData.health}
+                                                baseUrl={entityUrl}
+                                                isSnapshot={entityData.versionProperties?.isSnapshot}
+                                            />
                                         )}
                                         {entityData?.status?.lifecycleStage ? (
                                             <LifecycleStageBadge lifecycleStage={entityData.status.lifecycleStage} />

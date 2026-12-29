@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next';
 
 import { SidebarSection } from '@app/entityV2/shared/containers/profile/sidebar/SidebarSection';
 import { StyledDivider } from '@app/entityV2/shared/tabs/Dataset/Schema/components/SchemaFieldDrawer/components';
+import { useIsReadOnly } from '@app/entityV2/shared/useIsReadOnly';
 import BusinessAttributeGroup from '@app/sharedV2/businessAttribute/BusinessAttributeGroup';
 import { useBusinessAttributesFlag } from '@app/useAppConfig';
 
@@ -16,6 +17,7 @@ interface Props {
 export default function FieldBusinessAttribute({ expandedField, refetch }: Props) {
     const { t } = useTranslation('entity.profile.schema');
     const businessAttributesFlag = useBusinessAttributesFlag();
+    const isReadOnly = useIsReadOnly();
 
     if (!businessAttributesFlag) {
         return null;
@@ -24,9 +26,9 @@ export default function FieldBusinessAttribute({ expandedField, refetch }: Props
     const businessAttributeContent = (
         <BusinessAttributeGroup
             businessAttribute={expandedField?.schemaFieldEntity?.businessAttributes?.businessAttribute || undefined}
-            canRemove
+            canRemove={!isReadOnly}
             buttonProps={{ size: 'small' }}
-            canAddAttribute
+            canAddAttribute={!isReadOnly}
             entityUrn={expandedField?.schemaFieldEntity?.urn}
             entityType={EntityType.Dataset}
             entitySubresource={expandedField.fieldPath}

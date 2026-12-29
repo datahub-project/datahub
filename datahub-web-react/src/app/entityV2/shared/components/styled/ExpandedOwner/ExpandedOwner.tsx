@@ -7,6 +7,7 @@ import analytics, { EntityActionType, EventType } from '@app/analytics';
 import { useUserContext } from '@app/context/useUserContext';
 import { useEntityData } from '@app/entityV2/shared/EntityContext';
 import { getNameFromType } from '@app/entityV2/shared/containers/profile/sidebar/Ownership/ownershipUtils';
+import { useIsReadOnly } from '@app/entityV2/shared/useIsReadOnly';
 import { ConfirmationModal } from '@app/sharedV2/modals/ConfirmationModal';
 import ActorPill from '@app/sharedV2/owners/ActorPill';
 import { useReloadableContext } from '@app/sharedV2/reloadableContext/hooks/useReloadableContext';
@@ -31,6 +32,7 @@ export const ExpandedOwner = ({ entityUrn, owner, refetch, readOnly, hideHoverCa
     const { t } = useTranslation('entity.shared.components');
     const entityRegistry = useEntityRegistry();
     const { entityType } = useEntityData();
+    const isPageReadOnly = useIsReadOnly();
     const [removeOwnerMutation] = useRemoveOwnerMutation();
     const [showRemoveOwnerModal, setShowRemoveOwnerModal] = useState(false);
     const { reloadByKeyType } = useReloadableContext();
@@ -100,7 +102,7 @@ export const ExpandedOwner = ({ entityUrn, owner, refetch, readOnly, hideHoverCa
             <OwnerWrapper>
                 <ActorPill
                     actor={owner.owner}
-                    onClose={!readOnly ? onClose : undefined}
+                    onClose={readOnly || isPageReadOnly ? undefined : onClose}
                     hideLink={readOnly}
                     propagationDetails={propagationDetails}
                     hideHoverCard={hideHoverCard}

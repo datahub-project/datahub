@@ -14,6 +14,7 @@ import ViewInPlatform from '@app/entityV2/shared/externalUrl/ViewInPlatform';
 import CompactMarkdownViewer from '@app/entityV2/shared/tabs/Documentation/components/CompactMarkdownViewer';
 import ShortMarkdownViewer from '@app/entityV2/shared/tabs/Documentation/components/ShortMarkdownViewer';
 import { GenericEntityProperties } from '@app/entityV2/shared/types';
+import { useIsReadOnly } from '@app/entityV2/shared/useIsReadOnly';
 import { DashboardLastUpdatedMs, DatasetLastUpdatedMs } from '@app/entityV2/shared/utils';
 import ColoredBackgroundPlatformIconGroup from '@app/previewV2/ColoredBackgroundPlatformIconGroup';
 import { CompactView } from '@app/previewV2/CompactView';
@@ -393,7 +394,9 @@ export default function DefaultPreviewCard({
 export function useRemoveRelationship(entityType: EntityType) {
     const { t } = useTranslation('entity.preview');
     const { setShouldRefetchEmbeddedListSearch } = useEntityContext();
-    const { showRemovalFromList, onRemove, removeText } = useSearchCardContext();
+    const { showRemovalFromList: isInRemovableList, onRemove, removeText } = useSearchCardContext();
+    const isPageReadOnly = useIsReadOnly();
+    const showRemovalFromList = isInRemovableList && !isPageReadOnly;
     const { removeDomain, confirmState: domainConfirmState } = useRemoveDomainAssets(
         setShouldRefetchEmbeddedListSearch,
     );

@@ -21,6 +21,7 @@ import EditLogicalModelColumnModal from '@app/entityV2/shared/logicalModels/Edit
 import { isLogicalModel } from '@app/entityV2/shared/logicalModels/logicalModels.utils';
 import { useSchemaRefetch } from '@app/entityV2/shared/tabs/Dataset/Schema/SchemaContext';
 import { generateSchemaFieldUrn } from '@app/entityV2/shared/tabs/Lineage/utils';
+import { useIsReadOnly } from '@app/entityV2/shared/useIsReadOnly';
 import { useAppConfig } from '@app/useAppConfig';
 
 import { SchemaField, SchemaFieldDataType, SubResourceType } from '@types';
@@ -39,6 +40,7 @@ export default function MenuColumn({ field }: Props) {
     const { t: te } = useTranslation('entity.shared.entityDropdown');
     const routeToTab = useRouteToTab();
     const { urn, entityType, entityData } = useEntityData();
+    const isReadOnly = useIsReadOnly();
     const mutationUrn = useMutationUrn();
     const refetch = useRefetch();
     // A column's deprecation is carried by the schema query, which the entity refetch doesn't cover,
@@ -50,7 +52,10 @@ export default function MenuColumn({ field }: Props) {
     // Editing columns runs through updateLogicalModelSchema, which requires the
     // CREATE_LOGICAL_MODELS platform privilege — hide the actions from users who lack it.
     const showLogicalActions =
-        logicalModelsEnabled && isLogicalModel(entityType, entityData) && !!platformPrivileges?.createLogicalModels;
+        logicalModelsEnabled &&
+        !isReadOnly &&
+        isLogicalModel(entityType, entityData) &&
+        !!platformPrivileges?.createLogicalModels;
     const childCount = entityData?.physicalChildren?.total ?? 0;
     const [editOpen, setEditOpen] = useState(false);
     const [deleteOpen, setDeleteOpen] = useState(false);

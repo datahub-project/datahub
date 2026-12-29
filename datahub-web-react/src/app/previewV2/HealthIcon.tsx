@@ -33,9 +33,10 @@ interface Props {
     health: Health[];
     baseUrl: string;
     className?: string;
+    isSnapshot?: boolean;
 }
 
-const HealthIcon = ({ urn, health, baseUrl, className }: Props) => {
+const HealthIcon = ({ urn, health, baseUrl, className, isSnapshot }: Props) => {
     let icon: JSX.Element;
     if (isUnhealthy(health)) {
         icon = <UnhealthyIcon weight="regular" />;
@@ -47,7 +48,7 @@ const HealthIcon = ({ urn, health, baseUrl, className }: Props) => {
 
     return (
         <Popover
-            content={<HealthPopover health={health} baseUrl={baseUrl} />}
+            content={<HealthPopover health={health} baseUrl={baseUrl} isSnapshot={isSnapshot} />}
             placement="bottom"
             showArrow={false}
             overlayStyle={popoverStyles}

@@ -4,10 +4,14 @@
     "latest": "Latest",
     "latestVersion": "Latest version",
     "live": "Live",
+    "liveOnlyDescription": "Lineage, related assets, queries, data quality and incidents are only shown on the live version.",
+    "liveOnlyTitle": "Not available for a version snapshot",
     "noteColumn": "Note",
     "searchPlaceholder": "Search versions by name...",
+    "snapshotBanner": "You are viewing version {{version}}, a read-only snapshot",
     "syncedToDataHub": "Synced to DataHub",
     "versionsTitle": "Versions",
     "viewHistory": "View change history",
+    "viewLiveVersion": "View live version",
     "viewing": "Viewing"
 }

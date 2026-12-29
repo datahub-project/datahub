@@ -12,6 +12,8 @@ import MoveEntityMenuAction from '@app/entityV2/shared/EntityDropdown/MoveEntity
 import RaiseIncidentMenuAction from '@app/entityV2/shared/EntityDropdown/RaiseIncidentMenuAction';
 import UpdateDeprecationMenuAction from '@app/entityV2/shared/EntityDropdown/UpdateDeprecationMenuAction';
 import { canCreateTermVersion } from '@app/entityV2/shared/EntityDropdown/utils';
+import { GenericEntityProperties } from '@app/entityV2/shared/types';
+import { isReadOnlyEntity } from '@app/entityV2/shared/versioning/utils';
 import EntitySidebarContext from '@app/sharedV2/EntitySidebarContext';
 import ShareMenuAction from '@app/sharedV2/share/v2/ShareMenuAction';
 import { useAppConfig } from '@src/app/useAppConfig';
@@ -33,6 +35,18 @@ export enum EntityMenuItems {
     CHANGE_HISTORY,
     LIFECYCLE_STAGE,
     NEW_VERSION,
+}
+
+const READ_ONLY_MENU_ITEMS = [EntityMenuItems.COPY_URL, EntityMenuItems.SHARE, EntityMenuItems.CHANGE_HISTORY];
+
+/** The given items without those that would change a read-only entity. */
+export function getAvailableMenuItems(
+    menuItems: Set<EntityMenuItems>,
+    entityData: GenericEntityProperties | null,
+): Set<EntityMenuItems> {
+    return isReadOnlyEntity(entityData)
+        ? new Set(READ_ONLY_MENU_ITEMS.filter((item) => menuItems.has(item)))
+        : menuItems;
 }
 
 export const MenuIcon = styled(DotsThreeVertical)<{ fontSize?: number }>`
@@ -67,11 +81,12 @@ interface Props {
 }
 
 function EntityMenuActions(props: Props) {
-    const { menuItems, onDeleteEntity: onDelete, options, shouldExternalLinksFillAllAvailableSpace } = props;
+    const { onDeleteEntity: onDelete, options, shouldExternalLinksFillAllAvailableSpace } = props;
 
     const { isClosed } = useContext(EntitySidebarContext);
 
     const { urn, entityType, entityData } = useEntityData();
+    const menuItems = getAvailableMenuItems(props.menuItems, entityData);
 
     const refetch = useRefetch();
 

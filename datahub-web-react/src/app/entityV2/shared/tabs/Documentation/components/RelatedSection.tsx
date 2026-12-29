@@ -18,6 +18,7 @@ import {
     hasRelatedContent,
 } from '@app/entityV2/shared/tabs/Documentation/components/relatedSectionUtils';
 import { useResourcesDocuments } from '@app/entityV2/shared/tabs/Documentation/components/useResourcesDocuments';
+import { useIsReadOnly } from '@app/entityV2/shared/useIsReadOnly';
 import { useLinkPermission } from '@app/entityV2/summary/links/useLinkPermission';
 import { ConfirmationModal } from '@app/sharedV2/modals/ConfirmationModal';
 import { useIsContextDocumentsEnabled } from '@app/useAppConfig';
@@ -68,6 +69,7 @@ export const RelatedSection: React.FC = () => {
     const { t } = useTranslation('entity.profile.documentation');
     const { t: ta } = useTranslation('common.actions');
     const { urn, entityData, entityType } = useEntityData();
+    const isReadOnly = useIsReadOnly();
     const entityRegistry = useEntityRegistry();
     const [isAddLinkModalVisible, setIsAddLinkModalVisible] = useState(false);
     const [selectedDocumentUrn, setSelectedDocumentUrn] = useState<string | null>(null);
@@ -186,7 +188,7 @@ export const RelatedSection: React.FC = () => {
                         )}
                     </HeaderLeft>
                     <HeaderRight>
-                        {supportsRelatedDocuments && menuItems.length > 0 && (
+                        {supportsRelatedDocuments && !isReadOnly && menuItems.length > 0 && (
                             <Popover
                                 open={showAddContextPopover}
                                 trigger="click"

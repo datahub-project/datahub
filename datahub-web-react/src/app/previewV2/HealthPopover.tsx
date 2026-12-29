@@ -63,9 +63,11 @@ const Icon = styled.div`
 interface Props {
     health: Health[];
     baseUrl: string;
+    /** A snapshot keeps the health its entity had when the version was created. */
+    isSnapshot?: boolean;
 }
 
-export default function HealthPopover({ health, baseUrl }: Props) {
+export default function HealthPopover({ health, baseUrl, isSnapshot }: Props) {
     const linkProps = useEmbeddedProfileLinkProps();
     return (
         <Content data-testid="assertions-details">
@@ -75,6 +77,7 @@ export default function HealthPopover({ health, baseUrl }: Props) {
                     <Message>{healthMessage(item)}</Message>
                 </StyledLink>
             ))}
+            {isSnapshot && <Message>{i18next.t('entity.preview:health.asOfThisVersion')}</Message>}
         </Content>
     );
 }

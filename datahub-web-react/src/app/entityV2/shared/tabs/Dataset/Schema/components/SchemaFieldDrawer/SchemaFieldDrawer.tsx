@@ -3,7 +3,7 @@ import { ChartBar } from '@phosphor-icons/react/dist/csr/ChartBar';
 import { Code } from '@phosphor-icons/react/dist/csr/Code';
 import { ListBullets } from '@phosphor-icons/react/dist/csr/ListBullets';
 import { Drawer, Typography } from 'antd';
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
@@ -24,6 +24,8 @@ import { SchemaTimelineSection } from '@app/entityV2/shared/tabs/Dataset/Timelin
 import { generateSchemaFieldUrn } from '@app/entityV2/shared/tabs/Lineage/utils';
 import { PropertiesTab } from '@app/entityV2/shared/tabs/Properties/PropertiesTab';
 import { TabRenderType } from '@app/entityV2/shared/types';
+import { useIsReadOnly } from '@app/entityV2/shared/useIsReadOnly';
+import SchemaEditableContext from '@app/sharedV2/SchemaEditableContext';
 
 import { GetDatasetQuery, useGetDataProfilesLazyQuery } from '@graphql/dataset.generated';
 import { useGetEntitiesNotesQuery } from '@graphql/relationships.generated';
@@ -125,6 +127,8 @@ export default function SchemaFieldDrawer({
     defaultSelectedTabKey = DEFAULT_SELECTED_TAB_KEY,
 }: Props) {
     const { t } = useTranslation('entity.profile.schema');
+    const isReadOnly = useIsReadOnly();
+    const isSchemaEditable = useContext(SchemaEditableContext) && !isReadOnly;
     const expandedFieldIndex = useMemo(
         () => displayedRows.findIndex((row) => row.fieldPath === expandedDrawerFieldPath),
         [expandedDrawerFieldPath, displayedRows],
@@ -287,10 +291,12 @@ export default function SchemaFieldDrawer({
                             <Body onKeyDown={(e) => e.stopPropagation()}>
                                 {selectedTab && (
                                     <Content>
-                                        <selectedTab.component
-                                            properties={selectedTab.properties}
-                                            renderType={TabRenderType.COMPACT}
-                                        />
+                                        <SchemaEditableContext.Provider value={isSchemaEditable}>
+                                            <selectedTab.component
+                                                properties={selectedTab.properties}
+                                                renderType={TabRenderType.COMPACT}
+                                            />
+                                        </SchemaEditableContext.Provider>
                                     </Content>
                                 )}
 

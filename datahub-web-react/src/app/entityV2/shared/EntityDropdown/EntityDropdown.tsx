@@ -30,7 +30,7 @@ import CreateGlossaryEntityModal from '@app/entityV2/shared/EntityDropdown/Creat
 import CreateGlossaryTermVersionModal from '@app/entityV2/shared/EntityDropdown/CreateGlossaryTermVersionModal';
 import { DeprecatedMenuIcon } from '@app/entityV2/shared/EntityDropdown/DeprecatedMenuIcon';
 import EditGlossaryEntityModal from '@app/entityV2/shared/EntityDropdown/EditGlossaryEntityModal';
-import { EntityMenuItems } from '@app/entityV2/shared/EntityDropdown/EntityMenuActions';
+import { EntityMenuItems, getAvailableMenuItems } from '@app/entityV2/shared/EntityDropdown/EntityMenuActions';
 import LifecycleStageModal from '@app/entityV2/shared/EntityDropdown/LifecycleStageModal';
 import MoveEntityModal from '@app/entityV2/shared/EntityDropdown/MoveEntityModal';
 import { UpdateDeprecationModal } from '@app/entityV2/shared/EntityDropdown/UpdateDeprecationModal';
@@ -60,6 +60,7 @@ import { IncidentAction } from '@app/entityV2/shared/tabs/Incident/constant';
 import { DrawerType, GenericEntityProperties } from '@app/entityV2/shared/types';
 import { useIsSeparateSiblingsMode } from '@app/entityV2/shared/useIsSeparateSiblingsMode';
 import { getFirstSubType } from '@app/entityV2/shared/utils';
+import { isReadOnlyEntity } from '@app/entityV2/shared/versioning/utils';
 import useGlossaryCreatePrivileges from '@app/glossaryV2/useGlossaryCreatePrivileges';
 import { getEntityProfileDeleteRedirectPath } from '@app/sharedV2/deleteUtils';
 import { useAppConfig, useIsNestedDomainsEnabled } from '@app/useAppConfig';
@@ -109,7 +110,6 @@ const EntityDropdown = (props: Props) => {
         urn,
         entityData: entityDataProp,
         entityType,
-        menuItems,
         refetchForEntity,
         refetchForTerms,
         refetchForNodes,
@@ -122,6 +122,8 @@ const EntityDropdown = (props: Props) => {
     const { entityData, onMenuOpenChange, childCountPending } = useDataProductChildren(urn, entityType, entityDataProp);
     const { urn: entityProfileUrn, setDrawer } = useEntityContext();
     const onEntityProfile = entityProfileUrn === urn;
+    const isReadOnly = isReadOnlyEntity(entityData);
+    const menuItems = getAvailableMenuItems(props.menuItems, entityData);
 
     const me = useUserContext();
     const entityRegistry = useEntityRegistry();
@@ -403,7 +405,7 @@ const EntityDropdown = (props: Props) => {
         });
     }
 
-    if (onEntityProfile && entityData?.versionProperties?.isLatest) {
+    if (onEntityProfile && entityData?.versionProperties?.isLatest && !isReadOnly) {
         menuItemsList.push({
             type: 'item' as const,
             key: 'unlink',

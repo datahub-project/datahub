@@ -12,6 +12,7 @@ import { EmptyTab } from '@app/entityV2/shared/components/styled/EmptyTab';
 import { EntityTabPath } from '@app/entityV2/shared/constants';
 import { SectionContainer, SummaryTabHeaderTitle } from '@app/entityV2/shared/summary/HeaderComponents';
 import { ResourceLinkPill } from '@app/entityV2/shared/tabs/Documentation/components/ResourceLinkPill';
+import { useIsReadOnly } from '@app/entityV2/shared/useIsReadOnly';
 import { Editor } from '@app/sharedV2/editor/Editor';
 import { Button } from '@src/alchemy-components';
 
@@ -59,6 +60,7 @@ export default function SummaryAboutSection() {
     const { t } = useTranslation('entity.shared.profile');
     const { t: tc } = useTranslation('common.actions');
     const { entityData } = useEntityData();
+    const isReadOnly = useIsReadOnly();
     const routeToTab = useRouteToTab();
     const links = entityData?.institutionalMemory?.elements || [];
     const { editingMetadata, isEditModalOpen, onEdit, onCloseEditModal, handleDeleteLink } = useLinkListActions();
@@ -91,15 +93,22 @@ export default function SummaryAboutSection() {
                 )}
                 {!description && (
                     <EmptyTab tab="documentation" hideImage>
-                        <AddLinkModal />
-                        <Button
-                            data-testid="add-documentation"
-                            onClick={() =>
-                                routeToTab({ tabName: EntityTabPath.DOCUMENTATION, tabParams: { editing: true } })
-                            }
-                        >
-                            <PencilSimple /> {t('summary.addDocumentation')}
-                        </Button>
+                        {!isReadOnly && (
+                            <>
+                                <AddLinkModal />
+                                <Button
+                                    data-testid="add-documentation"
+                                    onClick={() =>
+                                        routeToTab({
+                                            tabName: EntityTabPath.DOCUMENTATION,
+                                            tabParams: { editing: true },
+                                        })
+                                    }
+                                >
+                                    <PencilSimple /> {t('summary.addDocumentation')}
+                                </Button>
+                            </>
+                        )}
                     </EmptyTab>
                 )}
                 {links.length > 0 && (

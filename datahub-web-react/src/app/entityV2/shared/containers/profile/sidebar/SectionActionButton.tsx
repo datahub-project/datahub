@@ -5,6 +5,8 @@ import styled from 'styled-components';
 
 import type { IconProps } from '@components/components/Icon/types';
 
+import { useIsReadOnly } from '@app/entityV2/shared/useIsReadOnly';
+
 export const ActionButton = styled.div<{ privilege: boolean }>`
     color: ${(props) => (props.privilege ? props.theme.colors.textBrand : props.theme.colors.textDisabled)};
     border: 1px solid
@@ -40,6 +42,9 @@ type Props = {
 
 const SectionActionButton = ({ tip, icon, button, onClick, actionPrivilege = true, dataTestId }: Props) => {
     const { t } = useTranslation('entity.shared.containers');
+    const isReadOnly = useIsReadOnly();
+    if (isReadOnly) return null;
+
     const tooltipTitle = tip ?? (!actionPrivilege ? t('sidebar.noPermissionTooltip') : undefined);
     // Wrapper needed so the Tooltip has a hover target: the disabled inner control gets
     // `pointer-events: none`, which swallows mouse events and prevents the Tooltip from

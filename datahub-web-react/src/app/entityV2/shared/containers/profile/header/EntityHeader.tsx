@@ -8,6 +8,7 @@ import { DefaultEntityHeader } from '@app/entityV2/shared/containers/profile/hea
 import { EntityActionItem } from '@app/entityV2/shared/entity/EntityActions';
 import { withLogicalModelHeaderItems } from '@app/entityV2/shared/logicalModels/logicalModels.utils';
 import { EntitySubHeaderSection, GenericEntityProperties } from '@app/entityV2/shared/types';
+import { isReadOnlyEntity } from '@app/entityV2/shared/versioning/utils';
 import { useAppConfig } from '@app/useAppConfig';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
@@ -59,7 +60,9 @@ export const EntityHeader = ({
     const { config } = useAppConfig();
 
     const entityUrl = entityRegistry.getEntityUrl(entityType, urn);
-    const canEdit = getCanEditEntityProperties(entityType, entityData, me?.platformPrivileges as PlatformPrivileges);
+    const isReadOnly = isReadOnlyEntity(entityData);
+    const canEdit =
+        !isReadOnly && getCanEditEntityProperties(entityType, entityData, me?.platformPrivileges as PlatformPrivileges);
     // Logical models (logical-platform datasets) get a Delete action; regular datasets are unaffected.
     const effectiveDropdownItems = withLogicalModelHeaderItems(
         entityType,
@@ -81,7 +84,7 @@ export const EntityHeader = ({
                 isColorEditable={isColorEditable && canEdit}
                 isIconEditable={isIconEditable && canEdit}
                 displayProperties={displayProperties}
-                headerActionItems={headerActionItems}
+                headerActionItems={isReadOnly ? undefined : headerActionItems}
                 headerDropdownItems={effectiveDropdownItems}
                 subHeader={subHeader}
             />

@@ -1,6 +1,9 @@
 import React, { memo, useMemo } from 'react';
 
+import { useEntityData } from '@app/entityV2/shared/EntityContext';
 import { lazyProfileComponent } from '@app/entityV2/shared/lazyEntityProfile';
+import LiveVersionOnlyNotice from '@app/entityV2/shared/versioning/LiveVersionOnlyNotice';
+import { isLiveOnlyModule } from '@app/entityV2/shared/versioning/LiveVersionOnlyNotice.utils';
 import AiContextModule from '@app/entityV2/summary/modules/aiContext/AiContextModule';
 import AssetsModule from '@app/entityV2/summary/modules/assets/AssetsModule';
 import ChildHierarchyModule from '@app/entityV2/summary/modules/childHierarchy/ChildHierarchyModule';
@@ -59,6 +62,9 @@ type Props = ModuleProps & {
 
 function Module({ onHiddenChange, ...props }: Props) {
     const { module } = props;
+    const { entityType, entityData } = useEntityData();
+    const isLiveOnly =
+        !!entityData?.versionProperties?.isSnapshot && isLiveOnlyModule(module.properties.type, entityType);
 
     // Memoize component selection to prevent re-evaluation on every render
     const Component = useMemo(() => {
@@ -96,7 +102,13 @@ function Module({ onHiddenChange, ...props }: Props) {
     return (
         <ModuleErrorBoundary {...props}>
             <ModuleProvider {...props} onHiddenChange={onHiddenChange}>
-                <Component {...props} />
+                {isLiveOnly ? (
+                    <LargeModule {...props}>
+                        <LiveVersionOnlyNotice />
+                    </LargeModule>
+                ) : (
+                    <Component {...props} />
+                )}
             </ModuleProvider>
         </ModuleErrorBoundary>
     );
