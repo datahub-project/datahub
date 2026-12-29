@@ -111,12 +111,12 @@ describe('FilesUploadingDownloadingLatencyTracker', () => {
         expect(analytics.event).toHaveBeenCalledWith({
             type: EventType.FileUploadLatencyEvent,
             url: mockUploadEntry.name,
-            duration: mockUploadEntry.duration,
+            duration: String(mockUploadEntry.duration),
         });
         expect(analytics.event).toHaveBeenCalledWith({
             type: EventType.FileDownloadLatencyEvent,
             url: mockDownloadEntry.name,
-            duration: mockDownloadEntry.duration,
+            duration: String(mockDownloadEntry.duration),
         });
     });
 
@@ -177,7 +177,7 @@ describe('FilesUploadingDownloadingLatencyTracker', () => {
         expect(analytics.event).toHaveBeenCalledWith({
             type: EventType.FileUploadLatencyEvent,
             url: mockUploadEntry.name,
-            duration: mockUploadEntry.duration,
+            duration: String(mockUploadEntry.duration),
         });
     });
 
@@ -214,7 +214,7 @@ describe('FilesUploadingDownloadingLatencyTracker', () => {
         expect(analytics.event).toHaveBeenCalledWith({
             type: EventType.FileDownloadLatencyEvent,
             url: mockDownloadEntry.name,
-            duration: mockDownloadEntry.duration,
+            duration: String(mockDownloadEntry.duration),
         });
     });
 
@@ -306,7 +306,7 @@ describe('FilesUploadingDownloadingLatencyTracker', () => {
         expect(analytics.event).toHaveBeenCalledWith({
             type: EventType.FileUploadLatencyEvent,
             url: mockS3RegionalUpload.name,
-            duration: mockS3RegionalUpload.duration,
+            duration: String(mockS3RegionalUpload.duration),
         });
     });
 
