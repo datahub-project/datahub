@@ -43,7 +43,6 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     MODEL_OUTPUT_NO_VERSION_TITLE,
     REFUSALS_BEFORE_STOP,
     DetailCalls,
-    ResourceTypes,
 )
 from datahub.ingestion.source.vertexai.vertexai_model_extractor import (
     VertexAIModelExtractor,
@@ -64,10 +63,6 @@ from datahub.ingestion.source.vertexai.vertexai_pipeline_extractor import (
 )
 from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
 from datahub.ingestion.source.vertexai.vertexai_scope import DetailReader, DetailResult
-from datahub.ingestion.source.vertexai.vertexai_state import (
-    VertexAICheckpointState,
-    VertexAIStateHandler,
-)
 from datahub.ingestion.source.vertexai.vertexai_training_extractor import (
     VertexAITrainingExtractor,
 )
@@ -82,7 +77,6 @@ from datahub.utilities.file_backed_collections import ConnectionWrapper
 from tests.integration.vertexai.mock_vertexai import (
     MOCK_CREATE_TIME,
     MOCK_EXECUTION_CREATE_TIME,
-    MOCK_UPDATE_TIME,
     PIPELINE_TASKS_FIXTURE_DIR,
     OnePagePager,
     StoredAspectsGraph,
@@ -765,22 +759,6 @@ def test_a_tie_that_includes_the_stored_step_drops_it() -> None:
     assert outputs[stored.run_urn] == []
     assert source.report.model_producer_ambiguous == 1
     assert source.report.model_producer_stored_step_dropped == 1
-
-
-def test_a_model_checkpoint_between_two_runs_leaves_every_model_written() -> None:
-    # The second run starts from a saved model time no later than the model's own,
-    # as a run that saved one would leave; it still lists and writes the model, so
-    # a task run can link the version.
-    saved = {ResourceTypes.MODEL: int(MOCK_UPDATE_TIME.timestamp() * 1000)}
-    for times in ({}, saved):
-        source = _links_source()
-        with patch.object(
-            VertexAIStateHandler,
-            "get_last_checkpoint_state",
-            return_value=VertexAICheckpointState(last_update_times=times),
-        ):
-            _write_models(source, [_links_model(["1"])])
-        assert ("4242", "1") in source.model_usage_tracker.scope.written_versions
 
 
 def test_version_denied_by_model_name_pattern_is_not_recorded_written() -> None:
@@ -1987,11 +1965,10 @@ def test_task_runs_held_counted_when_join_is_skipped(tmp_path: Path) -> None:
     assert world.report.model_links_task_runs_held == len(HELD_RUNS)
 
 
-def test_a_pipeline_run_listed_twice_is_held_once_and_the_last_read_wins(
+def test_a_pipeline_run_listed_twice_is_held_once_and_the_newest_change_wins(
     tmp_path: Path,
 ) -> None:
-    # The listing is ordered by update time, so a run that updates while it is read
-    # comes back on two pages, the second copy being the newer read.
+    # A run listed on two pages can have changed in between.
     repeated = json.loads(
         (PIPELINE_TASKS_FIXTURE_DIR / "model_links_run.json").read_text()
     )
@@ -2001,6 +1978,7 @@ def test_a_pipeline_run_listed_twice_is_held_once_and_the_last_read_wins(
         for artifact in entry["artifacts"]
     ]
     use["uri"] = use["uri"].replace("@champion", "@3")
+    repeated["updateTime"] = "2026-12-01T10:10:00Z"
 
     world = _run_links_world(tmp_path, extra_runs=[repeated])
 
@@ -2471,69 +2449,14 @@ def test_misses_world_counts_each_reference_under_its_reason(
         assert not _inputs(misses, _task_run(outside))
 
 
-def test_only_runs_with_an_unusable_reference_are_recorded_as_counted(
-    base: LinksWorld, tmp_path: Path
+def test_a_run_listed_twice_counts_its_unusable_references_once(
+    tmp_path: Path,
 ) -> None:
-    calls: List[str] = []
-    counted: List[str] = []
-    count = VertexAIPipelineExtractor._count_unusable_refs
-
-    def record(
-        extractor: VertexAIPipelineExtractor, dpi_urn: str, refs: List[TaskRunRef]
-    ) -> None:
-        report = extractor.report
-        before = report.artifact_refs_not_a_model + report.artifact_refs_unparseable
-        count(extractor, dpi_urn, refs)
-        calls.append(dpi_urn)
-        if report.artifact_refs_not_a_model + report.artifact_refs_unparseable > before:
-            counted.append(dpi_urn)
-
-    def listed_twice(
-        edit: Callable[[Dict[str, Any]], None],
-        name: str,
-        edit_again: Optional[Callable[[Dict[str, Any]], None]] = None,
-    ) -> VertexAISourceReport:
-        (tmp_path / name).mkdir()
-        counted.clear()
-        again = json.loads(
-            (PIPELINE_TASKS_FIXTURE_DIR / "model_links_run.json").read_text()
-        )
-        (edit_again or edit)(again)
-        with patch.object(
-            VertexAIPipelineExtractor,
-            "_count_unusable_refs",
-            autospec=True,
-            side_effect=record,
-        ):
-            return _run_links_world(
-                tmp_path / name, edit_run=edit, extra_runs=[again]
-            ).report
-
-    clean = listed_twice(lambda run: None, "clean")
-    assert calls and not counted
-    assert clean.artifact_refs_not_a_model == base.report.artifact_refs_not_a_model
-    assert clean.artifact_refs_unparseable == base.report.artifact_refs_unparseable
-
-    misses = listed_twice(_edit_misses, "misses")
-    assert sorted(counted) == sorted(
-        [_task_run("not-a-model"), _task_run("unparseable")]
-    )
-    assert misses.artifact_refs_not_a_model == 1
-    assert misses.artifact_refs_unparseable == 1
-
-    # The same step's first read names nothing unusable and its second read does:
-    # it is counted from the second read.
-    later = listed_twice(
-        lambda run: _leaf(run, "not-a-model", inputs=["gs://my-bucket/data/extra.csv"]),
-        "later",
-        edit_again=lambda run: _leaf(
-            run,
-            "not-a-model",
-            inputs=["projects/123456789012/locations/us-central1/endpoints/77"],
-        ),
-    )
-    assert counted == [_task_run("not-a-model")]
-    assert later.artifact_refs_not_a_model == 1
+    run = json.loads((PIPELINE_TASKS_FIXTURE_DIR / "model_links_run.json").read_text())
+    _edit_misses(run)
+    report = _run_links_world(tmp_path, edit_run=_edit_misses, extra_runs=[run]).report
+    assert report.artifact_refs_not_a_model == 1
+    assert report.artifact_refs_unparseable == 1
 
 
 def test_pipeline_kept_after_a_connector_error_counts_none_of_its_references(

@@ -21,7 +21,7 @@ The source supports ingesting across multiple GCP projects by specifying `projec
 
 **Rate limiting**: If you see `429 Quota Exceeded` errors, or the report shows quota waits, turn on rate limiting with `rate_limit: true`. With it on, `requests_per_min` (default 600) is one budget for the whole run, covering every Vertex AI request and retry attempt across all projects and regions together. With it off, requests are not limited. Google's quota of 600 resource management requests per minute applies per project, per region. Lower `requests_per_min` (e.g. `300`) if other workloads share that quota.
 
-Enabling `stateful_ingestion` soft-deletes entities that were deleted from Vertex AI since the previous run. Entities the connector could not read in a run are kept, and the report says why. `stateful_ingestion.ignore_old_state: true` turns soft-deletion off for that run.
+Enabling `stateful_ingestion` soft-deletes entities that were deleted from Vertex AI since the previous run. Entities the connector could not read in a run are kept, and the report says why. A Vertex AI dataset that an AutoML job names stays while it exists in Vertex AI, also when `max_training_jobs_per_type` leaves that job out. `stateful_ingestion.ignore_old_state: true` turns soft-deletion off for that run.
 
 For improved organization in the DataHub UI:
 
