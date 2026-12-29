@@ -1381,12 +1381,14 @@ def test_get_tables_for_dataset_query_selection(
             report=BigQueryV2Report(),
             with_partitions=with_partitions,
             use_legacy_table_stats=use_legacy_table_stats,
+            location="europe-west1",
         )
     )
 
     executed_query = query_mock.call_args[0][0]
     assert expected_marker in executed_query
     assert forbidden_marker not in executed_query
+    assert query_mock.call_args.kwargs["location"] == "europe-west1"
 
 
 @patch.object(BigQuerySchemaApi, "get_query_result")
@@ -1422,11 +1424,13 @@ def test_get_views_and_snapshots_legacy_tables_selection(
             dataset_name="test-dataset",
             use_legacy_table_stats=use_legacy_table_stats,
             report=BigQueryV2Report(),
+            location="europe-west1",
         )
     )
 
     executed_query = query_mock.call_args[0][0]
     assert ("__TABLES__" in executed_query) is use_legacy_table_stats
+    assert query_mock.call_args.kwargs["location"] == "europe-west1"
 
 
 def test_list_tables_uses_large_page_size() -> None:
@@ -3460,7 +3464,8 @@ def test_get_sharded_table_stats_sums_each_family_in_bounded_queries() -> None:
     families = {events[-1]: events, "logs_20250102": ["logs_20250101", "logs_20250102"]}
     queries: List[str] = []
 
-    def run(query: str) -> List[SimpleNamespace]:
+    def run(query: str, *, location: str) -> List[SimpleNamespace]:
+        assert location == "europe-west1"
         queries.append(query)
         return [
             _partition_row(name, 10, 100, 60, 40)
@@ -3475,7 +3480,7 @@ def test_get_sharded_table_stats_sums_each_family_in_bounded_queries() -> None:
     )
     with patch.object(schema_api, "get_query_result", side_effect=run):
         totals = schema_api.get_sharded_table_stats(
-            "test-project", "test-dataset", families
+            "test-project", "test-dataset", families, location="europe-west1"
         )
 
     assert len(queries) == 2
@@ -3536,6 +3541,7 @@ def test_table_batch_attaches_shard_totals_or_warns(
                     "events_20250102": ["events_20250101", "events_20250102"],
                     "other_20250102": ["other_20250101", "other_20250102"],
                 },
+                location="europe-west1",
             )
         )
 
@@ -3543,6 +3549,7 @@ def test_table_batch_attaches_shard_totals_or_warns(
     assert stats_mock.call_args.args[2] == {
         "events_20250102": ["events_20250101", "events_20250102"]
     }
+    assert stats_mock.call_args.kwargs["location"] == "europe-west1"
     assert latest.sharded_table_stats == (None if fails else totals)
     assert plain.sharded_table_stats is None
     assert len(tables) == 2

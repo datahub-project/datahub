@@ -348,6 +348,7 @@ class BigqueryTable(BaseTable):
     # Totals across every shard of a collapsed sharded table. The other stats describe
     # its latest shard, which is the data that profiling and classification read.
     sharded_table_stats: Optional[ShardedTableStats] = None
+    dataset_location: Optional[str] = None
 
 
 @dataclass
@@ -659,6 +660,8 @@ class BigQuerySchemaApi:
         report: BigQueryV2Report,
         with_partitions: bool = False,
         use_legacy_table_stats: bool = False,
+        *,
+        location: Optional[str] = None,
     ) -> Iterator[BigqueryTable]:
         with PerfTimer() as current_timer:
             filter_clause: str = ", ".join(f"'{table}'" for table in tables)
@@ -682,13 +685,14 @@ class BigQuerySchemaApi:
                         else ""
                     ),
                 ),
+                location=location,
             )
 
             for table in cur:
                 try:
                     with current_timer.pause():
                         yield BigQuerySchemaApi._make_bigquery_table(
-                            table, tables.get(table.table_name)
+                            table, tables.get(table.table_name), location=location
                         )
                 except Exception as e:
                     table_name = f"{project_id}.{dataset_name}.{table.table_name}"
@@ -706,6 +710,8 @@ class BigQuerySchemaApi:
         project_id: str,
         dataset_name: str,
         shard_families: Dict[str, List[str]],
+        *,
+        location: Optional[str] = None,
     ) -> Dict[str, ShardedTableStats]:
         """Sum PARTITIONS stats over every shard of each family.
 
@@ -727,7 +733,7 @@ class BigQuerySchemaApi:
                 dataset_name=dataset_name,
                 table_filter=", ".join(f"'{name}'" for name in chunk),
             )
-            for row in self.get_query_result(query):
+            for row in self.get_query_result(query, location=location):
                 stats = totals.setdefault(
                     family_of[row.table_name], ShardedTableStats()
                 )
@@ -739,7 +745,10 @@ class BigQuerySchemaApi:
 
     @staticmethod
     def _make_bigquery_table(
-        table: bigquery.Row, table_basic: Optional[TableListItem]
+        table: bigquery.Row,
+        table_basic: Optional[TableListItem],
+        *,
+        location: Optional[str] = None,
     ) -> BigqueryTable:
         # Some properties we want to capture are only available from the TableListItem
         # we get from an earlier query of the list of tables.
@@ -758,6 +767,7 @@ class BigQuerySchemaApi:
         )
         return BigqueryTable(
             name=table.table_name,
+            dataset_location=location,
             created=table.created,
             table_type=table.table_type,
             last_altered=parse_ts_millis(table.get("last_altered")),
@@ -791,6 +801,8 @@ class BigQuerySchemaApi:
         dataset_name: str,
         use_legacy_table_stats: bool,
         report: BigQueryV2Report,
+        *,
+        location: Optional[str] = None,
     ) -> Iterator[BigqueryView]:
         with PerfTimer() as current_timer:
             if use_legacy_table_stats:
@@ -798,12 +810,14 @@ class BigQuerySchemaApi:
                     BigqueryQuery.views_for_dataset_with_legacy_stats.format(
                         project_id=project_id, dataset_name=dataset_name
                     ),
+                    location=location,
                 )
             else:
                 cur = self.get_query_result(
                     BigqueryQuery.views_for_dataset_without_stats.format(
                         project_id=project_id, dataset_name=dataset_name
                     ),
+                    location=location,
                 )
 
             for table in cur:
@@ -984,6 +998,8 @@ class BigQuerySchemaApi:
         project_id: str,
         dataset_name: str,
         report: BigQueryV2Report,
+        *,
+        location: Optional[str] = None,
     ) -> Optional[Dict[str, List[BigqueryTableConstraint]]]:
         constraints: Dict[str, List[BigqueryTableConstraint]] = defaultdict(list)
         with PerfTimer() as timer:
@@ -991,7 +1007,8 @@ class BigQuerySchemaApi:
                 cur = self.get_query_result(
                     BigqueryQuery.constraints_for_table.format(
                         project_id=project_id, dataset_name=dataset_name
-                    )
+                    ),
+                    location=location,
                 )
             except Exception as e:
                 report.warning(
@@ -1047,6 +1064,8 @@ class BigQuerySchemaApi:
         run_optimized_column_query: bool = False,
         extract_policy_tags_from_catalog: bool = False,
         rate_limiter: Optional[RateLimiter] = None,
+        *,
+        location: Optional[str] = None,
     ) -> Optional[FileBackedDict[List[BigqueryColumn]]]:
         # File-backed so a dataset with very many columns - e.g. hundreds of
         # date shards times hundreds of nested field paths - does not have to
@@ -1075,6 +1094,7 @@ class BigQuerySchemaApi:
                 run_optimized_column_query=run_optimized_column_query,
                 extract_policy_tags_from_catalog=extract_policy_tags_from_catalog,
                 rate_limiter=rate_limiter,
+                location=location,
             )
         except Exception:
             columns.close()
@@ -1090,6 +1110,7 @@ class BigQuerySchemaApi:
         run_optimized_column_query: bool,
         extract_policy_tags_from_catalog: bool,
         rate_limiter: Optional[RateLimiter],
+        location: Optional[str],
     ) -> Optional["FileBackedDict[List[BigqueryColumn]]"]:
         with PerfTimer() as timer:
             try:
@@ -1105,6 +1126,7 @@ class BigQuerySchemaApi:
                             column_limit=column_limit,
                         )
                     ),
+                    location=location,
                 )
             except Exception as e:
                 report.warning(
@@ -1241,6 +1263,8 @@ class BigQuerySchemaApi:
         dataset_name: str,
         use_legacy_table_stats: bool,
         report: BigQueryV2Report,
+        *,
+        location: Optional[str] = None,
     ) -> Iterator[BigqueryTableSnapshot]:
         with PerfTimer() as current_timer:
             if use_legacy_table_stats:
@@ -1248,12 +1272,14 @@ class BigQuerySchemaApi:
                     BigqueryQuery.snapshots_for_dataset_with_legacy_stats.format(
                         project_id=project_id, dataset_name=dataset_name
                     ),
+                    location=location,
                 )
             else:
                 cur = self.get_query_result(
                     BigqueryQuery.snapshots_for_dataset_without_stats.format(
                         project_id=project_id, dataset_name=dataset_name
                     ),
+                    location=location,
                 )
 
             for table in cur:

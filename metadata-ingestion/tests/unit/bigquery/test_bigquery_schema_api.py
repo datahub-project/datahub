@@ -355,11 +355,12 @@ class TestConstraints:
             ),
             constraint_row("customers", "PRIMARY KEY", "id"),
         ]
-        with patch.object(api, "get_query_result", return_value=rows):
+        with patch.object(api, "get_query_result", return_value=rows) as run_query:
             constraints = api.get_table_constraints_for_dataset(
-                PROJECT, DATASET, report
+                PROJECT, DATASET, report, location="europe-west1"
             )
 
+        assert run_query.call_args.kwargs["location"] == "europe-west1"
         assert constraints is not None
         assert set(constraints) == {"orders", "customers"}
         pk, fk = constraints["orders"]
@@ -401,17 +402,24 @@ class TestColumns:
             **extra,
         )
 
-    def test_rows_are_grouped_per_table(self) -> None:
+    @pytest.mark.parametrize("optimized", [False, True])
+    def test_rows_are_grouped_per_table(self, optimized: bool) -> None:
         api = make_api()
         report = BigQueryV2Report()
         rows = [self._column_row("wide", f"c{i}", i) for i in range(3)] + [
             self._column_row("narrow", "c0", 1, is_partitioning_column="YES")
         ]
-        with patch.object(api, "get_query_result", return_value=rows):
+        with patch.object(api, "get_query_result", return_value=rows) as run_query:
             columns = api.get_columns_for_dataset(
-                PROJECT, DATASET, column_limit=10, report=report
+                PROJECT,
+                DATASET,
+                column_limit=10,
+                report=report,
+                run_optimized_column_query=optimized,
+                location="europe-west1",
             )
 
+        assert run_query.call_args.kwargs["location"] == "europe-west1"
         assert columns is not None
         assert [c.name for c in columns["wide"]] == ["c0", "c1", "c2"]
         assert columns["narrow"][0].is_partition_column is True
