@@ -317,6 +317,8 @@ class VertexAITrainingExtractor:
             )
             max_jobs = self.config.max_training_jobs_per_type
             if max_jobs is not None and len(jobs) > max_jobs:
+                if not windowed:
+                    self._keep_named_datasets(jobs)
                 self.report.warning(
                     title=TRAINING_JOBS_LEFT_OUT_TITLE,
                     message=TRAINING_JOBS_LEFT_OUT + TRAINING_JOBS_SKIPPED_LATER
@@ -464,6 +466,15 @@ class VertexAITrainingExtractor:
             self._carry.keep_urn(self.urn_builder.make_dataset_urn(dataset_id))
             self.model_usage_tracker.scope.kept_dataset_ids.add(dataset_id)
         self._track_listed_output_model(job, job_config, dataset_id)
+
+    def _keep_named_datasets(self, jobs: Iterable[VertexAiResourceNoun]) -> None:
+        """Keeps the datasets that these AutoML jobs name and Vertex AI still has."""
+        for job in jobs:
+            dataset = self._search_dataset(
+                job.gca_resource.input_data_config.dataset_id
+            )
+            if dataset is not None:
+                self._carry.keep_urn(self.urn_builder.make_dataset_urn(dataset.name))
 
     def _track_listed_output_model(
         self,

@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import Field, field_validator, model_validator
 
-from datahub.configuration.common import AllowDenyPattern
+from datahub.configuration.common import AllowDenyPattern, HiddenFromDocs
 from datahub.configuration.source_common import (
     EnvConfigMixin,
     LowerCaseDatasetUrnConfigMixin,
@@ -234,15 +234,15 @@ class VertexAIConfig(
         default=None,
         description="Stateful ingestion configuration for tracking and removing stale metadata.",
     )
-    skip_unchanged_runs: bool = Field(
+    skip_unchanged_runs: HiddenFromDocs[bool] = Field(
         default=False,
-        description="Off by default, and not ready for use yet: with it on, a model version can lose the pipeline step that made it, or show a wrong one. When on, an ingestion skips the pipeline runs and custom training jobs that have not changed since the last ingestion, instead of reading the whole history every time. This needs a connection to DataHub (a `datahub-rest` sink, or `datahub_api`) and stateful ingestion, which is on by default when the recipe has that connection and a `pipeline_name`. If either is missing, every ingestion reads the whole history.",
+        description="Not available yet, so it has no effect: every ingestion reads all pipeline runs and training jobs.",
     )
-    initial_lookback_days: int = Field(
+    initial_lookback_days: HiddenFromDocs[int] = Field(
         default=DEFAULT_LOOKBACK_DAYS,
         ge=1,
         le=90,
-        description="Has no effect while `skip_unchanged_runs` is off, or without stateful ingestion or a DataHub connection. With it on, the number of days to look back in a project and region where no earlier ingestion saved its progress: the ingestion reads the pipeline runs that changed, and the custom training jobs that were created, in that time. Pipeline runs still in progress are read whatever their age, and on a first install the newest run of each older pipeline is read too. Later ingestions continue from the saved progress and ignore this value.",
+        description="Has no effect yet, because `skip_unchanged_runs` is not available.",
     )
 
     @field_validator("project_ids", mode="before")

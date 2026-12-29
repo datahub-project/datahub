@@ -96,6 +96,10 @@ class VertexAIStateHandler(
     Saves, per project and region, up to when its runs and jobs were read.
     """
 
+    # Until the links of model versions are safe with it on, `skip_unchanged_runs` has
+    # no effect and no progress is saved.
+    AVAILABLE = False
+
     @property
     def job_id(self) -> JobId:
         # Not "vertexai-checkpoint-state": older versions read that job and fail on a
@@ -131,7 +135,7 @@ class VertexAIStateHandler(
 
     @lru_cache(maxsize=1)
     def is_checkpointing_enabled(self) -> bool:
-        return self.state_provider.is_stateful_ingestion_configured()
+        return self.AVAILABLE and self.state_provider.is_stateful_ingestion_configured()
 
     def skips_unchanged(self) -> bool:
         """Whether `skip_unchanged_runs` is in effect. Nothing else decides it."""
