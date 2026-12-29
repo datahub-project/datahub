@@ -14,11 +14,7 @@ record PostInfo {
   /**
    * Type of the Post.
    */
-  @Searchable = {
-    "v3": {
-      "queryByDefault": true
-    }
-  }
+  @Searchable = {}
   type: PostType
 
   /**
@@ -74,7 +70,9 @@ record PostInfo {
   }
   @Searchable = {
     "v3": {
-      "queryByDefault": true
+      "mappings": [
+        { "type": "URN" }
+      ]
     }
   }
   target: optional Urn

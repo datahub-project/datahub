@@ -20,8 +20,9 @@ entity_analyzer_config:
           # signs of Indic and Thai scripts are marks) or an underscore, in any script, fold case
           # and accents, add the parts of an identifier such as customer_id next to it (after
           # the synonyms on the search side, so they see whole identifiers), and drop stop words
-          # and words shorter than ELASTICSEARCH_MIN_SEARCH_FILTER_LENGTH on both sides, as V2
-          # does; db_id stays whole although its parts are short. The index analyzers also split
+          # and words shorter than entityIndex.v3.minTokenLength (2) on both sides, so two-character
+          # words such as q4 stay. Every field drops the same
+          # words: an AND query over several fields requires a word that any one of them keeps. The index analyzers also split
           # a camelCase token into its words while keeping the whole token. The search analyzers
           # do not: a synonym filter cannot parse its rules through that graph. datahub_stop_words,
           # default_syn_graph, stem_override and min_length are the V2 filters that V3 indices
@@ -78,6 +79,33 @@ entity_analyzer_config:
               - stem_override
               - snowball
               - min_length
+          # Quoted phrases on the same fields. They have no synonyms and no v3_underscore_parts, whose
+          # parts share a position with the whole identifier, so "orders_daily" does not match
+          # orders_hourly. v3_camel_words replaces a camelCase token with its words, which the index
+          # holds at consecutive positions. Keeping the whole token too would make a token graph, and
+          # a phrase that continues after one does not match.
+          v3_text_phrase:
+            tokenizer: v3_word_tokenizer
+            filter:
+              - v3_max_token_length
+              - asciifolding
+              - v3_camel_words
+              - lowercase
+              - datahub_stop_words
+              - stop
+              - min_length
+          v3_stemmed_phrase:
+            tokenizer: v3_word_tokenizer
+            filter:
+              - v3_max_token_length
+              - asciifolding
+              - v3_camel_words
+              - lowercase
+              - datahub_stop_words
+              - stop
+              - stem_override
+              - snowball
+              - min_length
         filter:
           # 10,922 chars is under Lucene's 32,766-byte term limit at 3 bytes per char.
           v3_max_token_length:
@@ -100,6 +128,15 @@ entity_analyzer_config:
             preserve_original: true
             split_on_case_change: true
             split_on_numerics: false
+            type_table:
+              - "_ => ALPHANUM"
+          # The same words without the whole token, for the phrase analyzers
+          v3_camel_words:
+            type: word_delimiter_graph
+            preserve_original: false
+            split_on_case_change: true
+            split_on_numerics: false
+            stem_english_possessive: false
             type_table:
               - "_ => ALPHANUM"
         tokenizer:

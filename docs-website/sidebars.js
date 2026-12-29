@@ -228,6 +228,10 @@ module.exports = {
           label: "Context",
           type: "category",
           collapsed: true,
+          link: {
+            type: "doc",
+            id: "docs/features/feature-guides/context/overview",
+          },
           items: [
             {
               label: "Build a Data Agent",
@@ -422,6 +426,10 @@ module.exports = {
               label: "Ontology",
               type: "category",
               collapsed: true,
+              link: {
+                type: "doc",
+                id: "docs/features/feature-guides/ontology/overview",
+              },
               items: [
                 {
                   label: "What is an Ontology?",
@@ -967,7 +975,7 @@ module.exports = {
                   id: "docs/features/feature-guides/metrics-and-semantic-models-best-practices",
                 },
                 {
-                  label: "Ossie Compatibility",
+                  label: "Load an Ossie Model",
                   type: "doc",
                   id: "docs/features/feature-guides/ossie-compatibility",
                 },
