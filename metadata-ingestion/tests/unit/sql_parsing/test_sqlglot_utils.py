@@ -171,6 +171,25 @@ class QueryGeneralizationTestMode(Enum):
             "SELECT a, b FROM books",
             QueryGeneralizationTestMode.BOTH,
         ),
+        # Comment markers inside quotes are not comments.
+        (
+            "SELECT a FROM foo WHERE b <> '--' AND c = '/*' AND d = '*/' -- it's a comment",
+            "redshift",
+            "SELECT a FROM foo WHERE b <> %s AND c = %s AND d = %s",
+            QueryGeneralizationTestMode.BOTH,
+        ),
+        (
+            'SELECT "a--b", "c/*d*/" /* it\'s a comment */ FROM foo',
+            "redshift",
+            'SELECT "a--b", "c/*d*/" FROM foo',
+            QueryGeneralizationTestMode.BOTH,
+        ),
+        (
+            "SELECT `a--b` FROM foo -- `comment`",
+            "databricks",
+            "SELECT `a--b` FROM foo",
+            QueryGeneralizationTestMode.BOTH,
+        ),
         # Parameter normalization.
         (
             "UPDATE  \"books\" SET page_count = page_count + 1, author_count = author_count + 1 WHERE book_title = 'My New Book'",
@@ -290,6 +309,21 @@ def test_query_fingerprint():
     assert get_query_fingerprint(
         "select 1 + 1", platform="postgres"
     ) != get_query_fingerprint("select 2", platform="postgres")
+
+
+@pytest.mark.parametrize("fast", [True, False])
+@pytest.mark.parametrize("literal", ["'--'", "'/*'", "'it\\'s --'"])
+def test_query_fingerprint_comment_marker_in_literal(literal: str, fast: bool) -> None:
+    def fingerprint(table: str, comment: str) -> str:
+        return get_query_fingerprint(
+            f"SELECT a FROM foo WHERE b <> {literal} "
+            f"UNION ALL SELECT a FROM {table} /* don't {comment} */",
+            platform="snowflake",
+            fast=fast,
+        )
+
+    assert fingerprint("bar", "run x") != fingerprint("baz", "run x")
+    assert fingerprint("bar", "run x") == fingerprint("bar", "run y")
 
 
 @pytest.mark.parametrize(
