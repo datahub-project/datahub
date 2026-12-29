@@ -49,6 +49,11 @@ def test_workspace_apis_mode_accepts_lowercase_and_enrichment_flags() -> None:
             "filter_dataset_endorsements",
             id="endorsement_filter",
         ),
+        pytest.param(
+            {"extract_sensitivity_label": {"enabled": True}},
+            "extract_sensitivity_label",
+            id="sensitivity_labels",
+        ),
         pytest.param({"environment": "GOVERNMENT"}, "COMMERCIAL", id="gcc"),
     ],
 )
@@ -153,6 +158,14 @@ def test_workspace_apis_rejects_admin_only_features(
             },
             "extract_report_field_usage",
             id="visuals_need_field_usage",
+        ),
+        pytest.param(
+            {
+                "metadata_api_mode": "workspace_apis",
+                "emit_visual_page_report_lineage": True,
+            },
+            "extract_report_visuals",
+            id="visual_to_page_lineage_needs_visuals",
         ),
     ],
 )

@@ -28,16 +28,23 @@ from typing import (
     Type,
     Union,
 )
+from urllib.parse import urlsplit
 
 import progressbar
 from avro.schema import RecordSchema
 from pydantic import BaseModel
-from requests.models import HTTPError
+from requests.models import HTTPError, Response
 from typing_extensions import deprecated
 
 from datahub.cli import config_utils
 from datahub.cli.cli_utils import guess_frontend_url_from_gms_url
-from datahub.configuration.common import ConfigModel, GraphError, OperationalError
+from datahub.configuration.common import (
+    ConfigModel,
+    GraphError,
+    GraphQLErrorDetail,
+    GraphQLQueryError,
+    OperationalError,
+)
 from datahub.emitter.aspect import TIMESERIES_ASPECT_MAP
 from datahub.emitter.emit_mode import EmitMode
 from datahub.emitter.mce_builder import DEFAULT_ENV, Aspect, make_ts_millis
@@ -228,6 +235,31 @@ class _NumericResultField(NamedTuple):
     value: Optional[Union[float, int]]
 
 
+def _parse_graphql_errors(value: object) -> Tuple[GraphQLErrorDetail, ...]:
+    """Turn the response's ``errors`` into ``GraphQLErrorDetail`` entries.
+
+    Entries that are not in the standard GraphQL form are left out: an entry needs a
+    text ``message``, and its ``extensions``, if any, must be a dict. A ``null``
+    ``extensions`` counts as none. Returns an empty tuple if the value is not a list.
+    """
+    if not isinstance(value, list):
+        return ()
+    details: List[GraphQLErrorDetail] = []
+    for entry in value:
+        if not isinstance(entry, dict) or not isinstance(entry.get("message"), str):
+            continue
+        extensions = entry.get("extensions")
+        if extensions is None:
+            extensions = {}
+        if isinstance(extensions, dict):
+            details.append(
+                GraphQLErrorDetail(
+                    message=entry["message"], extensions=dict(extensions)
+                )
+            )
+    return tuple(details)
+
+
 class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
     # Redefine for backwards compatibility
     RelationshipDirection = RelationshipDirection
@@ -409,11 +441,28 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             graph._session.headers.pop("Authorization", None)
         return graph
 
+    @staticmethod
+    def _parse_json(response: Response) -> Dict:
+        try:
+            return response.json()
+        except ValueError as e:
+            # The frontend answers paths it does not know with its HTML page and a 200.
+            # Not an OperationalError: some callers retry those, one with a forced delete.
+            parts = urlsplit(response.url)
+            host = parts.netloc.rpartition("@")[2]
+            raise GraphError(
+                "DataHub returned a response that is not JSON from "
+                f"{parts.scheme}://{host}{parts.path} (status {response.status_code}, "
+                f"content type {response.headers.get('Content-Type')}). Please check that "
+                "the server URL points to DataHub GMS (usually <datahub-gms-host>:8080) or "
+                "the Frontend GMS API (usually <frontend>:9002/api/gms)."
+            ) from e
+
     def _send_restli_request(self, method: str, url: str, **kwargs: Any) -> Dict:
         try:
             response = self._session.request(method, url, **kwargs)
             response.raise_for_status()
-            return response.json()
+            return self._parse_json(response)
         except HTTPError as e:
             try:
                 info = response.json()
@@ -534,7 +583,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             # not found
             return None
         response.raise_for_status()
-        response_json = response.json()
+        response_json = self._parse_json(response)
 
         # Figure out what field to look in.
         record_schema: RecordSchema = aspect_type.RECORD_SCHEMA
@@ -793,7 +842,7 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
 
         response = self._session.get(endpoint)
         response.raise_for_status()
-        return response.json()
+        return self._parse_json(response)
 
     @deprecated(
         "Use get_aspect for a single aspect or get_entity_semityped for a full entity."
@@ -1578,7 +1627,10 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
             query: The GraphQL query string.
             variables: Optional variables for the query.
             operation_name: Optional GraphQL operation name.
-            format_exception: If True, format GraphQL errors into a readable message.
+            format_exception: If True (the default), the error message is readable
+                text. If False, the error message is the raw ``errors`` list from the
+                response. Either way, the raised :class:`GraphQLQueryError` has the
+                errors in its ``errors`` attribute.
             strip_unsupported_fields: Controls schema-compatibility projection.
                 When True, fields and types not present in the server's schema are
                 automatically removed so the query succeeds. Callers should treat
@@ -1660,10 +1712,13 @@ class DataHubGraph(DatahubRestEmitter, OpenApiAPI, EntityVersioningAPI):
         )
         result = self._post_generic(url, body)
         if result.get("errors"):
+            errors = _parse_graphql_errors(result["errors"])
             if format_exception:
-                raise GraphError(f"Error executing graphql query: {result['errors']}")
+                raise GraphQLQueryError(
+                    f"Error executing graphql query: {result['errors']}", errors
+                )
             else:
-                raise GraphError(result["errors"])
+                raise GraphQLQueryError(result["errors"], errors)
 
         return result["data"]
 

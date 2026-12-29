@@ -3205,6 +3205,67 @@ public class ReindexConfigTest {
     Assert.assertNotEquals(hashedConfigComparedBy(otherRules).targetStateHash(), strict);
   }
 
+  @Test
+  void testMovingCopyToFromRootToAspectRequiresReindexNotPutMapping() {
+    Map<String, Object> before =
+        Map.of(
+            "properties",
+            Map.of(
+                "type",
+                Map.of("type", "keyword", "ignore_above", 8191, "copy_to", List.of("other")),
+                "_aspects",
+                Map.of(
+                    "properties",
+                    Map.of(
+                        "mlModelProperties",
+                        Map.of(
+                            "properties",
+                            Map.of(
+                                "type",
+                                Map.of(
+                                    "type", "keyword", "index", false, "doc_values", false)))))));
+    Map<String, Object> after =
+        Map.of(
+            "properties",
+            Map.of(
+                "type",
+                Map.of("type", "keyword", "ignore_above", 8191),
+                "_aspects",
+                Map.of(
+                    "properties",
+                    Map.of(
+                        "mlModelProperties",
+                        Map.of(
+                            "properties",
+                            Map.of(
+                                "type",
+                                Map.of(
+                                    "type",
+                                    "keyword",
+                                    "index",
+                                    false,
+                                    "doc_values",
+                                    false,
+                                    "copy_to",
+                                    List.of("other"))))))));
+
+    ReindexConfig moved =
+        ReindexConfig.builder()
+            .name("entityindex_v3")
+            .exists(true)
+            .currentMappings(before)
+            .targetMappings(after)
+            .currentSettings(Settings.EMPTY)
+            .targetSettings(new HashMap<>())
+            .enableIndexMappingsReindex(true)
+            .build();
+
+    Assert.assertTrue(moved.requiresApplyMappings());
+    Assert.assertFalse(moved.isPureMappingsAddition());
+    Assert.assertFalse(moved.isInPlaceMappingParameterUpdate());
+    Assert.assertTrue(moved.requiresReindex());
+  }
+
   private static ReindexConfig hashedConfigComparedBy(SearchClientShim<?> comparison) {
     return ReindexConfig.builder()
         .name(TEST_INDEX_NAME)

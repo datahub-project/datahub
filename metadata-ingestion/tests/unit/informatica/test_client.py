@@ -1,5 +1,6 @@
 import io
 import json
+import logging
 import zipfile
 from typing import Any, Callable, Dict, Iterator, List
 from unittest.mock import MagicMock, patch
@@ -998,6 +999,17 @@ class TestParseTaskflowXml:
             b"<foo>&xxe;</foo>"
         )
         assert parse_taskflow_xml(xxe) is None
+
+    def test_rejects_dtd_without_entities(self, caplog):
+        # An internal subset with only an ATTLIST declaration passes the
+        # entity checks, so the DOCTYPE itself must be refused.
+        xml = (
+            b"<!DOCTYPE x [<!ATTLIST taskflow a CDATA #IMPLIED>]>\n"
+            + self.EMPTY_TASKFLOW_XML
+        )
+        with caplog.at_level(logging.WARNING):
+            assert parse_taskflow_xml(xml) is None
+        assert "DTDForbidden" in caplog.text
 
 
 def _iter_bytes(

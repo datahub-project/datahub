@@ -106,7 +106,8 @@ public class PgQueueEventProducer extends EventProducer {
     final String topicName = getMetadataChangeLogTopicName(aspectSpec);
     try {
       GenericRecord record = EventUtils.pegasusToAvroMCL(metadataChangeLog);
-      return enqueueConfluentGenericRecord(opContext, topicName, urn.toString(), record, "MCL");
+      return enqueueConfluentGenericRecord(
+          opContext, topicName, urn.toString(), record, "MCL", false);
     } catch (IOException e) {
       log.error("Failed to convert Pegasus MCL to Avro: urn={}", urn, e);
       return CompletableFuture.failedFuture(
@@ -129,7 +130,8 @@ public class PgQueueEventProducer extends EventProducer {
     final String topicName = topicConvention.getMetadataChangeProposalTopicName();
     try {
       GenericRecord record = EventUtils.pegasusToAvroMCP(metadataChangeProposal);
-      return enqueueConfluentGenericRecord(opContext, topicName, urn.toString(), record, "MCP");
+      return enqueueConfluentGenericRecord(
+          opContext, topicName, urn.toString(), record, "MCP", true);
     } catch (IOException e) {
       log.error("Failed to convert Pegasus MCP to Avro: urn={}", urn, e);
       return CompletableFuture.failedFuture(
@@ -154,7 +156,7 @@ public class PgQueueEventProducer extends EventProducer {
       fmcp.setMetadataChangeProposal(mcp);
       GenericRecord record = EventUtils.pegasusToAvroFailedMCP(fmcp);
       return enqueueConfluentGenericRecord(
-          opContext, topicName, failedProposalKey(mcp), record, "FMCP");
+          opContext, topicName, failedProposalKey(mcp), record, "FMCP", false);
     } catch (IOException e) {
       log.error("Failed to convert FailedMetadataChangeProposal to Avro", e);
       return CompletableFuture.failedFuture(
@@ -174,7 +176,7 @@ public class PgQueueEventProducer extends EventProducer {
     try {
       GenericRecord record = EventUtils.pegasusToAvroPE(payload);
       return enqueueConfluentGenericRecord(
-          opContext, topicName, routingKey, record, "platform event");
+          opContext, topicName, routingKey, record, "platform event", false);
     } catch (IOException e) {
       log.error("Failed to convert Pegasus Platform Event to Avro: {}", payload, e);
       return CompletableFuture.failedFuture(
@@ -198,15 +200,20 @@ public class PgQueueEventProducer extends EventProducer {
       @Nonnull GenericRecord record,
       @Nonnull String debugLabel) {
     return enqueueConfluentGenericRecord(
-        null, topicName, routingKey != null ? routingKey : "", record, debugLabel);
+        null, topicName, routingKey != null ? routingKey : "", record, debugLabel, false);
   }
 
+  /**
+   * @param failDropped when true, a skipped or failed enqueue returns a failed future instead of a
+   *     completed one, so the caller learns the write was not queued
+   */
   private Future<?> enqueueConfluentGenericRecord(
       @Nullable OperationContext opContext,
       String topicName,
       String routingKey,
       GenericRecord record,
-      String debugLabel) {
+      String debugLabel,
+      boolean failDropped) {
     Optional<Integer> schemaIdOpt = schemaRegistryService.getSchemaIdForTopic(topicName);
     if (schemaIdOpt.isEmpty()) {
       log.warn(
@@ -214,7 +221,10 @@ public class PgQueueEventProducer extends EventProducer {
               + "Verify SchemaRegistryService is available.",
           debugLabel,
           topicName);
-      return CompletableFuture.completedFuture(null);
+      return failDropped
+          ? CompletableFuture.failedFuture(
+              new IllegalStateException("schema-registry has no id for topic " + topicName))
+          : CompletableFuture.completedFuture(null);
     }
     try {
       byte[] inner = encodeConfluentAvro(record, schemaIdOpt.get());
@@ -227,7 +237,9 @@ public class PgQueueEventProducer extends EventProducer {
           new ModelConversionException("Failed to encode Avro payload", e));
     } catch (Exception e) {
       log.error("Failed to enqueue {} to pgQueue topic {}", debugLabel, topicName, e);
-      return CompletableFuture.completedFuture(null);
+      return failDropped
+          ? CompletableFuture.failedFuture(e)
+          : CompletableFuture.completedFuture(null);
     }
   }
 

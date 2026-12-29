@@ -33,6 +33,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     ReportFilter,
     ReportType,
     Tile,
+    Visual,
     Workspace,
 )
 from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
@@ -1110,3 +1111,45 @@ def test_created_source_validates_mapping_and_closes_cleanly(
     source.validate_dataset_type_mapping()
     assert source.get_workunit_processors()
     source.close()
+
+
+@pytest.mark.parametrize("chained", [True, False])
+def test_report_patch_unlists_visuals_only_when_they_chain_through_pages(
+    chained: bool,
+) -> None:
+    """patch_metadata is on by default and only adds charts, so visuals listed
+    by an earlier run must be removed or they keep a direct edge to the report."""
+    page = Page(id="r-1.p1", displayName="Overview", name="p1", order=0)
+    page.visuals = [Visual(name="v1", page_id=page.id)]
+    report = make_report(_dataset(), pages=[page])
+    workspace = make_workspace()
+    workspace.reports = {report.id: report}
+    source = _source(
+        powerbi_config(
+            metadata_api_mode="workspace_apis",
+            extract_report_field_usage=True,
+            extract_report_visuals=True,
+            emit_visual_page_report_lineage=chained,
+        ),
+        workspace,
+    )
+
+    [patch] = [
+        wu.metadata
+        for wu in source.get_workspace_workunit(workspace)
+        if isinstance(wu.metadata, MetadataChangeProposalClass)
+        and wu.metadata.aspectName == "dashboardInfo"
+    ]
+    assert patch.aspect is not None
+    chart_ops = {
+        (op["op"], op["path"].removeprefix("/charts/"))
+        for op in json.loads(patch.aspect.value)
+        if op["path"].startswith("/charts/")
+    }
+    assert chart_ops == {
+        ("add", "urn:li:chart:(powerbi,pages.r-1.p1)"),
+        (
+            "remove" if chained else "add",
+            "urn:li:chart:(powerbi,visuals.r-1.p1.v1)",
+        ),
+    }

@@ -29,6 +29,15 @@ tasks.withType(Exec).configureEach {
   }
 }
 
+// These tasks write generated sources and test reports under metadata-ingestion/, which these images copy and the docker
+// task tracks as inputs. Without an ordering rule Gradle rejects running one of them and docker in the same invocation.
+tasks.withType(Exec).configureEach {
+  if (name == 'docker') {
+    mustRunAfter(['lineageGen', 'connectorRegistry', 'testScripts', 'testQuick', 'testPerformance', 'testFull']
+        .collect { ":metadata-ingestion:${it}".toString() })
+  }
+}
+
 // Layering: custom = from-scratch (requires pipExtraIndexUrl); existing profile =
 // copy + optional EXTRA_INDEX_URLS. Non-vanilla pipMirrorUrl rejected on existing profiles.
 ext.resolveUvBuildArgs = { Map args ->

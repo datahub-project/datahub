@@ -30,11 +30,8 @@ record SchemaFieldInfo {
     */
     @Searchable = {
         "/*": {
-          "v3": {
-            "queryByDefault": true
-          },
             "fieldType": "URN",
-            "queryByDefault": true,
+            "queryByDefault": true
         }
     }
     schemaFieldAliases: optional array[Urn]

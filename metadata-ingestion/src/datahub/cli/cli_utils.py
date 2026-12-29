@@ -14,6 +14,7 @@ from requests.sessions import Session, SessionRedirectMixin
 import datahub._version as datahub_version
 from datahub.cli import config_utils
 from datahub.configuration import env_vars
+from datahub.configuration.common import GraphQLQueryError
 
 # Re-exported: the helper moved to datahub.configuration.gms_url so that
 # DatahubClientConfig can apply it without an import cycle; callers that
@@ -503,6 +504,13 @@ def ensure_has_system_metadata(
     props = metadata.properties
     props["clientId"] = datahub_version.__package_name__
     props["clientVersion"] = datahub_version.__version__
+
+
+def graphql_error_message(error: Exception) -> Optional[str]:
+    """The message of the first GraphQL error in ``error``, or None if it has none."""
+    if isinstance(error, GraphQLQueryError) and error.errors:
+        return error.errors[0].message
+    return None
 
 
 def enable_auto_decorators(main_group: click.Group) -> None:

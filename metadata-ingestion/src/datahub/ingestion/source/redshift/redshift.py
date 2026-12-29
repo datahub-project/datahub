@@ -51,6 +51,7 @@ from datahub.ingestion.source.redshift.datashares import RedshiftDatasharesHelpe
 from datahub.ingestion.source.redshift.exception import handle_redshift_exceptions_yield
 from datahub.ingestion.source.redshift.lineage import RedshiftSqlLineage
 from datahub.ingestion.source.redshift.profile import RedshiftProfiler
+from datahub.ingestion.source.redshift.query_retry import RedshiftQueryRetry
 from datahub.ingestion.source.redshift.redshift_data_reader import RedshiftDataReader
 from datahub.ingestion.source.redshift.redshift_schema import (
     RedshiftColumn,
@@ -253,7 +254,10 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
 
             test_report.capability_report = {}
             try:
-                RedshiftDataDictionary.get_schemas(connection, database=config.database)
+                RedshiftDataDictionary(
+                    is_serverless=config.is_serverless,
+                    query_retry=RedshiftQueryRetry.disabled(),
+                ).get_schemas(connection, database=config.database)
                 test_report.capability_report[SourceCapability.SCHEMA_METADATA] = (
                     CapabilityReport(capable=True)
                 )
@@ -310,7 +314,13 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
             )
 
         self.data_dictionary = RedshiftDataDictionary(
-            is_serverless=self.config.is_serverless
+            is_serverless=self.config.is_serverless,
+            query_retry=RedshiftQueryRetry(
+                max_attempts=self.config.query_retry_max_attempts,
+                initial_backoff_seconds=self.config.query_retry_initial_backoff_seconds,
+                on_retry=self.report.record_query_retry,
+                on_exhausted=self.report.record_query_retries_exhausted,
+            ),
         )
 
         self.db: Optional[RedshiftDatabase] = None
@@ -462,6 +472,7 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
         with RedshiftSqlLineage(
             config=self.config,
             report=self.report,
+            data_dictionary=self.data_dictionary,
             context=self.ctx,
             database=database,
             redundant_run_skip_handler=self.redundant_lineage_run_skip_handler,
@@ -1052,6 +1063,7 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
                 config=self.config,
                 connection=connection,
                 report=self.report,
+                data_dictionary=self.data_dictionary,
                 dataset_urn_builder=self.gen_dataset_urn,
                 redundant_run_skip_handler=redundant_usage_run_skip_handler,
                 context=self.ctx,

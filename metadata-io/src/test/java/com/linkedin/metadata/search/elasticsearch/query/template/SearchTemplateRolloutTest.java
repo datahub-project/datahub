@@ -23,6 +23,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ForkJoinPool;
 import org.opensearch.index.query.QueryBuilder;
+import org.springframework.core.env.StandardEnvironment;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.Test;
 
@@ -163,10 +164,13 @@ public class SearchTemplateRolloutTest {
   public void testTheShippedSemanticSearchSlotBindsTheShippedSemanticTemplate() throws Exception {
     open();
     String shippedSlot =
-        new YAMLMapper()
-            .readTree(applicationYaml().toFile())
-            .at("/elasticsearch/search/v3/templates/surfaces/semanticSearch/fulltext/default")
-            .asText();
+        new StandardEnvironment()
+            .resolveRequiredPlaceholders(
+                new YAMLMapper()
+                    .readTree(applicationYaml().toFile())
+                    .at(
+                        "/elasticsearch/search/v3/templates/surfaces/semanticSearch/fulltext/default")
+                    .asText());
     harness
         .templates
         .getSurfaces()

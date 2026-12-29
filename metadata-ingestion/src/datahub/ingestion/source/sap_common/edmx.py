@@ -59,7 +59,7 @@ def parse_edmx_document(xml_text: str) -> Tuple[Optional[Element], Optional[str]
     proxy/error-page payload, so both are caught here and surfaced as a structured
     error rather than escaping to a generic handler."""
     try:
-        return ET.fromstring(xml_text), None
+        return ET.fromstring(xml_text, forbid_dtd=True), None
     except (ET.ParseError, DefusedXmlException) as e:
         return None, f"Malformed or unsafe EDMX XML: {e}"
 
