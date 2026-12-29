@@ -9,7 +9,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import cached_property
-from typing import Any, Dict, Iterable, List, Optional, Set, Union
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 import pydantic
 from typing_extensions import Self
@@ -140,6 +140,7 @@ class _DownstreamTarget:
     downstream: Optional[UrnStr]
     column_lineage: Optional[List[ColumnLineageInfo]]
     secondary_id: Optional[str]
+    has_unusable_column_lineage: bool = False
 
     def __post_init__(self) -> None:
         if (self.downstream is None) != (self.column_lineage is None):
@@ -1010,12 +1011,12 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
             query_id=res["query_id"],
         )
 
-        if objects_modified and not targets:
-            self.structured_reporter.warning(
-                "All downstream objects failed; falling back to SQL-based lineage",
-                context=f"query_id={res['query_id']}, "
-                f"num_objects={len(objects_modified)}",
-            )
+        if self._should_fallback_downstream_targets(
+            objects_modified,
+            targets,
+            is_multi_target,
+            query_id=res["query_id"],
+        ):
             yield ObservedQuery(
                 query=query_text,
                 session_id=res["session_id"],
@@ -1152,30 +1153,55 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                 if is_multi_target:
                     secondary_id = f"{secondary_id or ''}_{object_name}"
 
+                column_lineage, has_unusable_column_lineage = (
+                    self._build_downstream_column_lineage(
+                        obj.get("columns"),
+                        obj_downstream,
+                        context=f"query_id={query_id}, object={object_name}",
+                    )
+                )
                 targets.append(
                     _DownstreamTarget(
                         downstream=obj_downstream,
-                        column_lineage=self._build_downstream_column_lineage(
-                            obj.get("columns"),
-                            obj_downstream,
-                            context=f"query_id={query_id}, object={object_name}",
-                        ),
+                        column_lineage=column_lineage,
                         secondary_id=secondary_id,
+                        has_unusable_column_lineage=has_unusable_column_lineage,
                     )
                 )
 
         return targets
 
+    def _should_fallback_downstream_targets(
+        self,
+        objects_modified: List[Dict[str, Any]],
+        targets: List[_DownstreamTarget],
+        is_multi_target: bool,
+        query_id: str,
+    ) -> bool:
+        if objects_modified and not targets:
+            self.structured_reporter.warning(
+                "All downstream objects failed; falling back to SQL-based lineage",
+                context=f"query_id={query_id}, num_objects={len(objects_modified)}",
+            )
+            return True
+        return (
+            not is_multi_target
+            and len(targets) == 1
+            and targets[0].has_unusable_column_lineage
+            and not any(col.upstreams for col in targets[0].column_lineage or [])
+        )
+
     def _build_downstream_column_lineage(
         self, columns: Any, downstream: UrnStr, context: str
-    ) -> List[ColumnLineageInfo]:
+    ) -> Tuple[List[ColumnLineageInfo], bool]:
         if not isinstance(columns, list):
             self.structured_reporter.warning(
                 "Invalid downstream columns in audit log", context=context
             )
-            return []
+            return [], True
 
-        lineage = []
+        lineage: List[ColumnLineageInfo] = []
+        has_unusable_column_lineage = False
         for i, modified_column in enumerate(columns):
             try:
                 if not isinstance(modified_column, dict):
@@ -1185,6 +1211,7 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                     raise ValueError("Expected a non-empty column name")
                 sources = modified_column.get("directSources")
                 if sources is None:
+                    has_unusable_column_lineage = True
                     continue
                 if not isinstance(sources, list):
                     raise TypeError("Expected a list of direct sources")
@@ -1214,12 +1241,13 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                     )
                 )
             except (AttributeError, KeyError, TypeError, ValueError) as e:
+                has_unusable_column_lineage = True
                 self.structured_reporter.warning(
                     "Failed to process downstream column",
                     context=f"{context}, column_index={i}",
                     exc=e,
                 )
-        return lineage
+        return lineage, has_unusable_column_lineage
 
     @staticmethod
     def _get_ddl_property(properties: dict, key: str) -> str:
