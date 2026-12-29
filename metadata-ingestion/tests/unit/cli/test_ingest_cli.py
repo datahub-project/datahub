@@ -1,11 +1,14 @@
 """Tests for ingest_cli module."""
 
-from typing import Any, Dict
+from typing import Any, Dict, Iterator
 from unittest.mock import MagicMock, patch
 
 import pytest
+from click.testing import CliRunner
 
-from datahub.cli.ingest_cli import _setup_recording
+from datahub.cli.ingest_cli import _setup_recording, ingest
+from datahub.configuration.common import GraphQLQueryError, OperationalError
+from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.recording.recorder import IngestionRecorder
 
 
@@ -429,3 +432,39 @@ class TestSetupRecording:
 
         assert recorder.recipe == raw_config
         assert recorder.recipe.get("custom") == "value"
+
+
+@pytest.fixture
+def deploy_graph() -> Iterator[MagicMock]:
+    graph = MagicMock(spec=DataHubGraph)
+    with (
+        patch("datahub.upgrade.upgrade.check_upgrade_post"),
+        patch("datahub.cli.ingest_cli.deploy_source_vars", return_value={}),
+        patch("datahub.cli.ingest_cli.get_default_graph", return_value=graph),
+    ):
+        yield graph
+
+
+def test_deploy_prints_the_graphql_error_message(
+    deploy_graph: MagicMock, graphql_error_with_quote: GraphQLQueryError
+) -> None:
+    deploy_graph.execute_graphql.side_effect = graphql_error_with_quote
+
+    result = CliRunner().invoke(ingest, ["deploy", "-c", "recipe.yml"])
+
+    assert result.exit_code == 1
+    assert result.stderr == "Field 'nope' in type 'Mutation' is undefined\n"
+
+
+def test_deploy_prints_the_whole_error_on_an_http_error(
+    deploy_graph: MagicMock, http_error: OperationalError
+) -> None:
+    deploy_graph.execute_graphql.side_effect = http_error
+
+    result = CliRunner().invoke(ingest, ["deploy", "-c", "recipe.yml"])
+
+    assert result.exit_code == 1
+    assert result.stderr == (
+        "Could not create ingestion source:\n"
+        "('Unable to get metadata from DataHub', {'status': 503})\n"
+    )

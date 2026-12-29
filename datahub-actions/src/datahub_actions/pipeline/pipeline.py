@@ -20,6 +20,7 @@ from typing import Callable, List, Optional
 from datahub_actions.action.action import Action
 from datahub_actions.event.event_envelope import EventEnvelope
 from datahub_actions.filter.filter import Filter
+from datahub_actions.filter.version_snapshot_filter import VersionSnapshotFilter
 from datahub_actions.pipeline.pipeline_config import FailureMode, PipelineConfig
 from datahub_actions.pipeline.pipeline_stats import PipelineStats
 from datahub_actions.pipeline.pipeline_util import (
@@ -136,9 +137,6 @@ class Pipeline:
         # Build the filter list from the new `filters:` section.
         filters = create_filters(config.filters, ctx)
 
-        # Always push filters to the source; no-op for sources that don't override set_filters.
-        event_source.set_filters(filters)
-
         # Create Transforms
         transforms = []
         if config.filter is not None:
@@ -155,6 +153,11 @@ class Pipeline:
 
         # Create Action
         action = create_action(config.action, ctx)
+        if not action.applies_to_version_snapshots():
+            filters.append(VersionSnapshotFilter())
+
+        # Always push filters to the source; no-op for sources that don't override set_filters.
+        event_source.set_filters(filters)
 
         # Finally, create Pipeline.
         return cls(
@@ -253,14 +256,15 @@ class Pipeline:
             try:
                 # First, apply pipeline filters.
                 if not self._execute_filters(enveloped_event):
-                    return retval
+                    return self.action.on_skipped_event(enveloped_event)
 
                 # Then, transform the event.
                 transformed_event = self._execute_transformers(enveloped_event)
+                if transformed_event is None:
+                    return self.action.on_skipped_event(enveloped_event)
 
-                # Then, invoke the action if the event is non-null.
-                if transformed_event is not None:
-                    retval = self._execute_action(transformed_event)
+                # Then, invoke the action.
+                retval = self._execute_action(transformed_event)
 
                 # Short circuit - processing has succeeded.
                 return retval

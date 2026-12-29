@@ -1,5 +1,6 @@
 package com.linkedin.datahub.upgrade.loadindices;
 
+import static com.linkedin.datahub.upgrade.UpgradeStepAssertions.runStep;
 import static org.mockito.Mockito.*;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
@@ -10,6 +11,7 @@ import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 import static org.testng.Assert.fail;
 
+import com.linkedin.container.Container;
 import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeReport;
 import com.linkedin.datahub.upgrade.UpgradeStepResult;
@@ -24,6 +26,7 @@ import com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs;
 import com.linkedin.metadata.entity.storage.PrimaryStorageResolver;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.models.SearchableFieldSpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.BackfillHeaders;
 import com.linkedin.metadata.service.UpdateIndicesService;
@@ -50,9 +53,12 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.mockito.verification.VerificationMode;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -104,8 +110,7 @@ public class LoadIndicesStepTest {
     when(mockEntityRegistry.findAspectSpec(any(), any())).thenCallRealMethod();
     when(defaultEntitySpec.getAspectSpec("container")).thenReturn(containerAspectSpec);
     when(defaultEntitySpec.getAspectSpec("ownership")).thenReturn(ownershipAspectSpec);
-    when(containerAspectSpec.getDataTemplateClass())
-        .thenReturn((Class) com.linkedin.container.Container.class);
+    when(containerAspectSpec.getDataTemplateClass()).thenReturn((Class) Container.class);
     when(ownershipAspectSpec.getDataTemplateClass())
         .thenReturn((Class) com.linkedin.common.Ownership.class);
 
@@ -145,49 +150,164 @@ public class LoadIndicesStepTest {
 
   private void setupTestDatabase() {
     // Insert a few test rows to simulate real data
-    insertTestRow(
-        "urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleDataset1,PROD)",
-        "container",
-        0,
-        Instant.now(),
-        "testUser");
-    insertTestRow(
-        "urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleDataset2,PROD)",
-        "container",
-        0,
-        Instant.now(),
-        "testUser");
-    insertTestRow(
-        "urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleDataset3,PROD)",
-        "ownership",
-        0,
-        Instant.now(),
-        "testUser");
+    insertTestRow("urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleDataset1,PROD)", "container");
+    insertTestRow("urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleDataset2,PROD)", "container");
+    insertTestRow("urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleDataset3,PROD)", "ownership");
   }
 
-  private void insertTestRow(
-      String urn, String aspect, int version, Instant createdTime, String createdBy) {
+  private void insertTestRow(String urn, String aspect) {
+    insertRow(urn, aspect, "{}", "testUser");
+  }
+
+  private void insertContainerRow(String urn) {
+    insertRow(
+        urn, "container", "{\"container\":{\"urn\":\"" + urn + "\"}}", "urn:li:corpuser:testUser");
+  }
+
+  private void insertRow(String urn, String aspect, String metadata, String createdBy) {
     EbeanAspectV2 aspectV2 = new EbeanAspectV2();
     aspectV2.setUrn(urn);
     aspectV2.setAspect(aspect);
-    aspectV2.setVersion(version);
-    aspectV2.setMetadata("{}"); // Required field
-    aspectV2.setCreatedOn(Timestamp.from(createdTime.truncatedTo(ChronoUnit.MILLIS)));
+    aspectV2.setVersion(0);
+    aspectV2.setMetadata(metadata);
+    aspectV2.setCreatedOn(Timestamp.from(Instant.now().truncatedTo(ChronoUnit.MILLIS)));
     aspectV2.setCreatedBy(createdBy);
     database.save(aspectV2);
   }
 
-  private void insertTestRowWithValidData(
-      String urn, String aspect, int version, Instant createdTime, String createdBy) {
-    EbeanAspectV2 aspectV2 = new EbeanAspectV2();
-    aspectV2.setUrn(urn);
-    aspectV2.setAspect(aspect);
-    aspectV2.setVersion(version);
-    // Provide valid container aspect JSON data
-    aspectV2.setMetadata("{\"container\":{\"urn\":\"" + urn + "\"}}");
-    aspectV2.setCreatedOn(Timestamp.from(createdTime.truncatedTo(ChronoUnit.MILLIS)));
-    aspectV2.setCreatedBy(createdBy);
-    database.save(aspectV2);
+  private static LoadIndicesArgs loadArgs(int batchSize, int limit, String... aspectNames) {
+    LoadIndicesArgs args = new LoadIndicesArgs();
+    args.batchSize = batchSize;
+    args.limit = limit;
+    args.aspectNames = List.of(aspectNames);
+    return args;
+  }
+
+  private LoadIndicesResult load(LoadIndicesArgs args) {
+    return load(args, msg -> null);
+  }
+
+  private LoadIndicesResult load(LoadIndicesArgs args, Function<String, Void> report) {
+    return loader.load(
+        mockOperationContext, args, report, null, mockUpdateIndicesService::handleChangeEvents);
+  }
+
+  private void assertLoadDrains(LoadIndicesArgs args) {
+    assertNotNull(load(args));
+    verify(mockUpdateIndicesService, atLeastOnce()).flushAndWait();
+  }
+
+  private static Function<String, Void> collectInto(List<String> messages) {
+    return msg -> {
+      messages.add(msg);
+      return null;
+    };
+  }
+
+  private void stubParsedArgs(String limit, String aspectNames) {
+    when(mockUpgradeContext.parsedArgs())
+        .thenReturn(
+            Map.of(
+                LoadIndices.LIMIT_ARG_NAME,
+                Optional.of(limit),
+                LoadIndices.ASPECT_NAMES_ARG_NAME,
+                Optional.of(aspectNames)));
+  }
+
+  private static void failRowClassification() {
+    UnknownDataHandling failingClassification = mock(UnknownDataHandling.class);
+    when(failingClassification.admitUrn(any(), any(), any(), any(), any()))
+        .thenThrow(new IllegalStateException("cannot classify"));
+    UnknownDataHandlingsForTests.use(failingClassification);
+  }
+
+  // The reflective calls below let InvocationTargetException through: tests inspect its cause.
+
+  private LoadIndicesArgs getArgs() throws Exception {
+    var method = LoadIndicesStep.class.getDeclaredMethod("getArgs", UpgradeContext.class);
+    method.setAccessible(true);
+    return (LoadIndicesArgs) method.invoke(loadIndicesStep, mockUpgradeContext);
+  }
+
+  @SuppressWarnings("unchecked")
+  private Set<String> getDefaultAspectNames(OperationContext opContext) throws Exception {
+    var method =
+        AspectIndexLoader.class.getDeclaredMethod("getDefaultAspectNames", OperationContext.class);
+    method.setAccessible(true);
+    return (Set<String>) method.invoke(loader, opContext);
+  }
+
+  private RestoreIndicesArgs convertToRestoreIndicesArgs(LoadIndicesArgs args) throws Exception {
+    var method =
+        AspectIndexLoader.class.getDeclaredMethod(
+            "convertToRestoreIndicesArgs", LoadIndicesArgs.class, int.class);
+    method.setAccessible(true);
+    return (RestoreIndicesArgs) method.invoke(loader, args, 1000);
+  }
+
+  private MetadataChangeLog convertToBaselineChangeLog(EbeanAspectV2 aspect) throws Exception {
+    var method =
+        AspectIndexLoader.class.getDeclaredMethod(
+            "convertToMetadataChangeLog",
+            OperationContext.class,
+            EbeanAspectV2.class,
+            LoadIndicesArgs.class,
+            boolean.class);
+    method.setAccessible(true);
+    LoadIndicesArgs args = new LoadIndicesArgs();
+    args.v3BackfillMode = BackfillHeaders.MODE_BASELINE;
+    return (MetadataChangeLog) method.invoke(loader, mockOperationContext, aspect, args, false);
+  }
+
+  private void writeBatchWithRetry(List<MetadataChangeLog> batch) throws Exception {
+    var method =
+        AspectIndexLoader.class.getDeclaredMethod(
+            "writeBatchWithRetry",
+            OperationContext.class,
+            List.class,
+            Function.class,
+            AspectIndexLoader.BatchWriter.class,
+            int.class);
+    method.setAccessible(true);
+    method.invoke(
+        loader,
+        mockOperationContext,
+        batch,
+        (Function<String, Void>) msg -> null,
+        (AspectIndexLoader.BatchWriter) mockUpdateIndicesService::handleChangeEvents,
+        0);
+  }
+
+  private static List<MetadataChangeLog> mockBatch(int size) {
+    return Stream.generate(() -> mock(MetadataChangeLog.class))
+        .limit(size)
+        .collect(Collectors.toCollection(ArrayList::new));
+  }
+
+  private static EbeanAspectV2 containerAspect() {
+    EbeanAspectV2 aspect = new EbeanAspectV2();
+    aspect.setKey(
+        new EbeanAspectV2.PrimaryKey(
+            "urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleDataset,PROD)", "container", 0));
+    aspect.setMetadata("{\"container\":{\"urn\":\"urn:li:container:test\"}}");
+    aspect.setCreatedOn(Timestamp.from(Instant.now()));
+    aspect.setCreatedBy("testUser");
+    return aspect;
+  }
+
+  private void stubDatasetWithOnlyContainer() {
+    EntitySpec entitySpec = mock(EntitySpec.class);
+    AspectSpec aspectSpec = mock(AspectSpec.class);
+    when(entitySpec.getAspectSpec("container")).thenReturn(aspectSpec);
+    when(aspectSpec.getDataTemplateClass()).thenReturn((Class) Container.class);
+    when(mockEntityRegistry.getEntitySpec("dataset")).thenReturn(entitySpec);
+  }
+
+  private static void assertRestatesDatasetContainer(MetadataChangeLog event) {
+    assertNotNull(event);
+    assertEquals(event.getEntityType(), "dataset");
+    assertEquals(event.getChangeType(), ChangeType.RESTATE);
+    assertEquals(event.getAspectName(), "container");
   }
 
   private static final String PAGED_URN_PREFIX = "urn:li:dataset:(urn:li:dataPlatform:paged,";
@@ -195,9 +315,17 @@ public class LoadIndicesStepTest {
   private void seedPagedEntities(int count) {
     for (int i = 0; i < count; i++) {
       String urn = PAGED_URN_PREFIX + "entity" + i + ",PROD)";
-      insertTestRow(urn, "container", 0, Instant.now(), "testUser");
-      insertTestRow(urn, "ownership", 0, Instant.now(), "testUser");
+      insertTestRow(urn, "container");
+      insertTestRow(urn, "ownership");
     }
+  }
+
+  private static LoadIndicesArgs pagedArgs(int batchSize, int limit) {
+    LoadIndicesArgs args = new LoadIndicesArgs();
+    args.batchSize = batchSize;
+    args.limit = limit;
+    args.urnLike = PAGED_URN_PREFIX + "%";
+    return args;
   }
 
   private List<List<MetadataChangeLog>> loadPaged(LoadIndicesArgs args) {
@@ -220,10 +348,7 @@ public class LoadIndicesStepTest {
   @Test
   public void testPagesHoldWholeEntitiesAndStampThemComplete() {
     seedPagedEntities(3);
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 3;
-    args.limit = Integer.MAX_VALUE;
-    args.urnLike = PAGED_URN_PREFIX + "%";
+    LoadIndicesArgs args = pagedArgs(3, Integer.MAX_VALUE);
 
     List<List<MetadataChangeLog>> batches = loadPaged(args);
 
@@ -247,10 +372,7 @@ public class LoadIndicesStepTest {
   @Test
   public void testResumeFromACheckpointReReadsTheCheckpointedEntityWhole() {
     seedPagedEntities(3);
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 100;
-    args.limit = Integer.MAX_VALUE;
-    args.urnLike = PAGED_URN_PREFIX + "%";
+    LoadIndicesArgs args = pagedArgs(100, Integer.MAX_VALUE);
     // A checkpoint names the last entity written; the resume starts at its first row so a
     // partially written entity is rewritten whole, and nothing before it is read again.
     args.lastUrn = PAGED_URN_PREFIX + "entity1,PROD)";
@@ -272,11 +394,8 @@ public class LoadIndicesStepTest {
   @Test
   public void testAspectFilterLeavesEntitiesUnstamped() {
     seedPagedEntities(2);
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 100;
-    args.limit = Integer.MAX_VALUE;
+    LoadIndicesArgs args = loadArgs(100, Integer.MAX_VALUE, "container");
     args.urnLike = PAGED_URN_PREFIX + "%";
-    args.aspectNames = List.of("container");
 
     List<List<MetadataChangeLog>> batches = loadPaged(args);
 
@@ -288,10 +407,7 @@ public class LoadIndicesStepTest {
   @Test
   public void testRowLimitDoesNotCompleteTheTruncatedEntity() {
     seedPagedEntities(2);
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 100;
-    args.limit = 1;
-    args.urnLike = PAGED_URN_PREFIX + "%";
+    LoadIndicesArgs args = pagedArgs(100, 1);
 
     List<List<MetadataChangeLog>> batches = loadPaged(args);
 
@@ -314,31 +430,17 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testExecutableSuccess() throws IOException {
-    var executable = loadIndicesStep.executable();
-    assertNotNull(executable);
-    when(mockUpgradeContext.parsedArgs())
-        .thenReturn(
-            Map.of(
-                LoadIndices.LIMIT_ARG_NAME,
-                Optional.of("0"),
-                LoadIndices.ASPECT_NAMES_ARG_NAME,
-                Optional.of("nonexistent")));
+    stubParsedArgs("0", "nonexistent");
 
     // Mock successful index manager operations
     doNothing().when(mockIndexManager).optimizeForBulkOperations(any(OperationContext.class));
     when(mockIndexManager.isSettingsOptimized()).thenReturn(true);
     doNothing().when(mockIndexManager).restoreFromConfiguration(any(OperationContext.class));
 
-    // Execute the step
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.stepId(), "LoadIndicesStep");
-    assertTrue(result.result() == DataHubUpgradeState.SUCCEEDED);
+    runStep(loadIndicesStep, mockUpgradeContext, "LoadIndicesStep", DataHubUpgradeState.SUCCEEDED);
 
     // Verify index manager was called
-    verify(mockIndexManager, times(1)).optimizeForBulkOperations(any(OperationContext.class));
-    verify(mockIndexManager, times(1)).restoreFromConfiguration(any(OperationContext.class));
+    verifyOptimizedAndRestored();
   }
 
   @Test
@@ -350,13 +452,7 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testExecutableDrainsAfterExhaustedWriteFailure() throws IOException {
-    when(mockUpgradeContext.parsedArgs())
-        .thenReturn(
-            Map.of(
-                LoadIndices.LIMIT_ARG_NAME,
-                Optional.of("1"),
-                LoadIndices.ASPECT_NAMES_ARG_NAME,
-                Optional.of("container")));
+    stubParsedArgs("1", "container");
     doThrow(new RuntimeException("write failed"))
         .when(mockUpdateIndicesService)
         .handleChangeEvents(any(), any());
@@ -372,13 +468,7 @@ public class LoadIndicesStepTest {
   }
 
   private void assertExecutableFailsAfterDrain() {
-    when(mockUpgradeContext.parsedArgs())
-        .thenReturn(
-            Map.of(
-                LoadIndices.LIMIT_ARG_NAME,
-                Optional.of("0"),
-                LoadIndices.ASPECT_NAMES_ARG_NAME,
-                Optional.of("nonexistent")));
+    stubParsedArgs("0", "nonexistent");
 
     UpgradeStepResult result = loadIndicesStep.executable().apply(mockUpgradeContext);
 
@@ -388,20 +478,12 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testExecutableWithIndexManagerDisableFailure() throws IOException {
-    var executable = loadIndicesStep.executable();
-    assertNotNull(executable);
-
     // Mock index manager disable failure
     doThrow(new IOException("Failed to optimize settings"))
         .when(mockIndexManager)
         .optimizeForBulkOperations(any(OperationContext.class));
 
-    // Execute the step
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.stepId(), "LoadIndicesStep");
-    assertTrue(result.result() == DataHubUpgradeState.FAILED);
+    runStep(loadIndicesStep, mockUpgradeContext, "LoadIndicesStep", DataHubUpgradeState.FAILED);
 
     // Verify index manager was called
     verify(mockIndexManager, times(1)).optimizeForBulkOperations(any(OperationContext.class));
@@ -410,15 +492,7 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testExecutableWithIndexManagerRestoreFailure() throws IOException {
-    var executable = loadIndicesStep.executable();
-    assertNotNull(executable);
-    when(mockUpgradeContext.parsedArgs())
-        .thenReturn(
-            Map.of(
-                LoadIndices.LIMIT_ARG_NAME,
-                Optional.of("0"),
-                LoadIndices.ASPECT_NAMES_ARG_NAME,
-                Optional.of("nonexistent")));
+    stubParsedArgs("0", "nonexistent");
 
     // Mock successful optimization but failed restore
     doNothing().when(mockIndexManager).optimizeForBulkOperations(any(OperationContext.class));
@@ -427,18 +501,12 @@ public class LoadIndicesStepTest {
         .when(mockIndexManager)
         .restoreFromConfiguration(any(OperationContext.class));
 
-    // Execute the step
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.stepId(), "LoadIndicesStep");
     // The step should still succeed even if restore fails, as it logs the error but doesn't fail
     // the step
-    assertTrue(result.result() == DataHubUpgradeState.SUCCEEDED);
+    runStep(loadIndicesStep, mockUpgradeContext, "LoadIndicesStep", DataHubUpgradeState.SUCCEEDED);
 
     // Verify index manager was called
-    verify(mockIndexManager, times(1)).optimizeForBulkOperations(any(OperationContext.class));
-    verify(mockIndexManager, times(1)).restoreFromConfiguration(any(OperationContext.class));
+    verifyOptimizedAndRestored();
   }
 
   @Test
@@ -446,24 +514,13 @@ public class LoadIndicesStepTest {
     // Test the processAllDataDirectly method directly
     // This method processes data from the database and calls updateIndicesService
 
-    // Mock the updateIndicesService to not throw exceptions
     doNothing().when(mockUpdateIndicesService).handleChangeEvents(any(), any());
 
     // Create test args
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 100;
-    args.limit = 10;
-    args.aspectNames = java.util.List.of("container", "ownership");
-
-    // Call the method via reflection since it's private - it takes 3 parameters
+    LoadIndicesArgs args = loadArgs(100, 10, "container", "ownership");
 
     // This should complete successfully with our test data
-    loader.load(
-        mockOperationContext,
-        args,
-        msg -> null,
-        null,
-        mockUpdateIndicesService::handleChangeEvents);
+    load(args);
 
     // The loader drains through the service once the run is over.
     verify(mockUpdateIndicesService, atLeastOnce()).flushAndWait();
@@ -474,27 +531,13 @@ public class LoadIndicesStepTest {
     // "status" resolves to a spec whose data-template class cannot be loaded, so
     // convertToMetadataChangeLog throws - a stand-in for a corrupt/unconvertible aspect.
     stubUnconvertibleAspect("status");
-    insertTestRow(
-        "urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleBadAspect,PROD)",
-        "status",
-        0,
-        Instant.now(),
-        "testUser");
+    insertTestRow("urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleBadAspect,PROD)", "status");
     doNothing().when(mockUpdateIndicesService).handleChangeEvents(any(), any());
 
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 100;
-    args.limit = 10;
-    args.aspectNames = java.util.List.of("status");
+    LoadIndicesArgs args = loadArgs(100, 10, "status");
     args.skipConversionErrors = true;
 
-    LoadIndicesResult result =
-        loader.load(
-            mockOperationContext,
-            args,
-            msg -> null,
-            null,
-            mockUpdateIndicesService::handleChangeEvents);
+    LoadIndicesResult result = load(args);
 
     assertEquals(result.conversionErrorsSkipped, 1L);
   }
@@ -502,26 +545,13 @@ public class LoadIndicesStepTest {
   @Test
   public void testProcessAllDataDirectlyFailsHardOnConversionErrorByDefault() throws Exception {
     stubUnconvertibleAspect("status");
-    insertTestRow(
-        "urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleBadAspect,PROD)",
-        "status",
-        0,
-        Instant.now(),
-        "testUser");
+    insertTestRow("urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleBadAspect,PROD)", "status");
 
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 100;
-    args.limit = 10;
-    args.aspectNames = java.util.List.of("status");
+    LoadIndicesArgs args = loadArgs(100, 10, "status");
     // skipConversionErrors defaults to false - the run must fail loudly.
 
     try {
-      loader.load(
-          mockOperationContext,
-          args,
-          msg -> null,
-          null,
-          mockUpdateIndicesService::handleChangeEvents);
+      load(args);
       fail("Expected conversion error to fail the run when skipConversionErrors is off");
     } catch (RuntimeException expected) {
     }
@@ -532,30 +562,13 @@ public class LoadIndicesStepTest {
       throws Exception {
     // Classifying the row (known vs a newer version's) throws: skipConversionErrors keeps the run
     // going past it, as it does for a row that can't be converted.
-    UnknownDataHandling failingClassification = mock(UnknownDataHandling.class);
-    when(failingClassification.admitUrn(any(), any(), any(), any(), any()))
-        .thenThrow(new IllegalStateException("cannot classify"));
-    UnknownDataHandlingsForTests.use(failingClassification);
-    insertTestRow(
-        "urn:li:dataset:(urn:li:dataPlatform:hdfs,UnclassifiableRow,PROD)",
-        "status",
-        0,
-        Instant.now(),
-        "testUser");
+    failRowClassification();
+    insertTestRow("urn:li:dataset:(urn:li:dataPlatform:hdfs,UnclassifiableRow,PROD)", "status");
 
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 100;
-    args.limit = 10;
-    args.aspectNames = java.util.List.of("status");
+    LoadIndicesArgs args = loadArgs(100, 10, "status");
     args.skipConversionErrors = true;
 
-    LoadIndicesResult result =
-        loader.load(
-            mockOperationContext,
-            args,
-            msg -> null,
-            null,
-            mockUpdateIndicesService::handleChangeEvents);
+    LoadIndicesResult result = load(args);
 
     assertEquals(result.conversionErrorsSkipped, 1L);
     assertEquals(result.unknownToRegistrySkipped, 0L);
@@ -564,46 +577,24 @@ public class LoadIndicesStepTest {
   @Test
   public void testProcessAllDataDirectlyFailsOnARowThatCannotBeClassifiedByDefault()
       throws Exception {
-    UnknownDataHandling failingClassification = mock(UnknownDataHandling.class);
-    when(failingClassification.admitUrn(any(), any(), any(), any(), any()))
-        .thenThrow(new IllegalStateException("cannot classify"));
-    UnknownDataHandlingsForTests.use(failingClassification);
-    insertTestRow(
-        "urn:li:dataset:(urn:li:dataPlatform:hdfs,UnclassifiableRow,PROD)",
-        "status",
-        0,
-        Instant.now(),
-        "testUser");
+    failRowClassification();
+    insertTestRow("urn:li:dataset:(urn:li:dataPlatform:hdfs,UnclassifiableRow,PROD)", "status");
 
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 100;
-    args.limit = 10;
-    args.aspectNames = java.util.List.of("status");
+    LoadIndicesArgs args = loadArgs(100, 10, "status");
 
-    expectThrows(
-        RuntimeException.class,
-        () ->
-            loader.load(
-                mockOperationContext,
-                args,
-                msg -> null,
-                null,
-                mockUpdateIndicesService::handleChangeEvents));
+    expectThrows(RuntimeException.class, () -> load(args));
   }
 
   @Test
   public void testGetArgsSkipConversionErrors() throws Exception {
-    var method = LoadIndicesStep.class.getDeclaredMethod("getArgs", UpgradeContext.class);
-    method.setAccessible(true);
-
     when(mockUpgradeContext.parsedArgs()).thenReturn(new HashMap<>());
-    LoadIndicesArgs defaults = (LoadIndicesArgs) method.invoke(loadIndicesStep, mockUpgradeContext);
+    LoadIndicesArgs defaults = getArgs();
     assertFalse(defaults.skipConversionErrors);
 
     Map<String, Optional<String>> parsedArgs = new HashMap<>();
     parsedArgs.put(LoadIndices.SKIP_CONVERSION_ERRORS_ARG_NAME, Optional.of("true"));
     when(mockUpgradeContext.parsedArgs()).thenReturn(parsedArgs);
-    LoadIndicesArgs enabled = (LoadIndicesArgs) method.invoke(loadIndicesStep, mockUpgradeContext);
+    LoadIndicesArgs enabled = getArgs();
     assertTrue(enabled.skipConversionErrors);
   }
 
@@ -623,29 +614,15 @@ public class LoadIndicesStepTest {
     // Rows written by a newer version: an aspect unknown on a known entity type, and a shared
     // aspect name on an entity type this registry does not know. Neither may fail the run, even
     // with skipConversionErrors off.
-    insertTestRow(
-        "urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleFuture,PROD)",
-        "futureAspect",
-        0,
-        Instant.now(),
-        "testUser");
-    insertTestRow("urn:li:futureEntity:fe1", "ownership", 0, Instant.now(), "testUser");
+    insertTestRow("urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleFuture,PROD)", "futureAspect");
+    insertTestRow("urn:li:futureEntity:fe1", "ownership");
     when(mockEntityRegistry.getEntitySpec("futureEntity"))
         .thenThrow(new IllegalArgumentException("Failed to find entity with name futureEntity"));
     doNothing().when(mockUpdateIndicesService).handleChangeEvents(any(), any());
 
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 100;
-    args.limit = 10;
-    args.aspectNames = java.util.List.of("container", "ownership", "futureAspect");
+    LoadIndicesArgs args = loadArgs(100, 10, "container", "ownership", "futureAspect");
 
-    LoadIndicesResult result =
-        loader.load(
-            mockOperationContext,
-            args,
-            msg -> null,
-            null,
-            mockUpdateIndicesService::handleChangeEvents);
+    LoadIndicesResult result = load(args);
 
     assertEquals(result.unknownToRegistrySkipped, 2L);
     assertEquals(result.conversionErrorsSkipped, 0L);
@@ -655,27 +632,13 @@ public class LoadIndicesStepTest {
   public void testStrictHandlingDoesNotSkipRowsUnknownToRegistry() throws Exception {
     // Without tolerance an unknown aspect is not skipped up front; it fails conversion as before.
     UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
-    insertTestRow(
-        "urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleFuture,PROD)",
-        "futureAspect",
-        0,
-        Instant.now(),
-        "testUser");
+    insertTestRow("urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleFuture,PROD)", "futureAspect");
     doNothing().when(mockUpdateIndicesService).handleChangeEvents(any(), any());
 
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 100;
-    args.limit = 10;
-    args.aspectNames = java.util.List.of("futureAspect");
+    LoadIndicesArgs args = loadArgs(100, 10, "futureAspect");
     args.skipConversionErrors = true;
 
-    LoadIndicesResult result =
-        loader.load(
-            mockOperationContext,
-            args,
-            msg -> null,
-            null,
-            mockUpdateIndicesService::handleChangeEvents);
+    LoadIndicesResult result = load(args);
 
     assertEquals(result.unknownToRegistrySkipped, 0L);
     assertEquals(result.conversionErrorsSkipped, 1L);
@@ -684,16 +647,12 @@ public class LoadIndicesStepTest {
   @Test
   public void testGetDefaultAspectNames() throws Exception {
     // Test the getDefaultAspectNames method
-    var method =
-        AspectIndexLoader.class.getDeclaredMethod("getDefaultAspectNames", OperationContext.class);
-    method.setAccessible(true);
 
     // Mock entity registry to return some entity specs
     Map<String, EntitySpec> entitySpecs = new HashMap<>();
     when(mockEntityRegistry.getEntitySpecs()).thenReturn(entitySpecs);
 
-    @SuppressWarnings("unchecked")
-    Set<String> result = (Set<String>) method.invoke(loader, mockOperationContext);
+    Set<String> result = getDefaultAspectNames(mockOperationContext);
 
     assertNotNull(result);
     // Result should be empty since we have no entity specs
@@ -705,11 +664,7 @@ public class LoadIndicesStepTest {
     // Test with null operation context - should throw NullPointerException wrapped in
     // RuntimeException
     try {
-      var method =
-          AspectIndexLoader.class.getDeclaredMethod(
-              "getDefaultAspectNames", OperationContext.class);
-      method.setAccessible(true);
-      method.invoke(loader, (OperationContext) null);
+      getDefaultAspectNames(null);
       fail("Expected RuntimeException to be thrown");
     } catch (Exception e) {
       // The actual exception will be wrapped in InvocationTargetException
@@ -727,11 +682,7 @@ public class LoadIndicesStepTest {
     when(mockOperationContext.getEntityRegistry()).thenReturn(null);
 
     try {
-      var method =
-          AspectIndexLoader.class.getDeclaredMethod(
-              "getDefaultAspectNames", OperationContext.class);
-      method.setAccessible(true);
-      method.invoke(loader, mockOperationContext);
+      getDefaultAspectNames(mockOperationContext);
       fail("Expected RuntimeException to be thrown");
     } catch (Exception e) {
       // The actual exception will be wrapped in InvocationTargetException
@@ -777,15 +728,12 @@ public class LoadIndicesStepTest {
   @Test
   public void testGetArgs() throws Exception {
     // Test the getArgs method
-    var method = LoadIndicesStep.class.getDeclaredMethod("getArgs", UpgradeContext.class);
-    method.setAccessible(true);
 
     // Test with empty parsed args
     Map<String, Optional<String>> parsedArgs = new HashMap<>();
     when(mockUpgradeContext.parsedArgs()).thenReturn(parsedArgs);
 
-    @SuppressWarnings("unchecked")
-    LoadIndicesArgs result = (LoadIndicesArgs) method.invoke(loadIndicesStep, mockUpgradeContext);
+    LoadIndicesArgs result = getArgs();
 
     assertNotNull(result);
     assertEquals(result.batchSize, 10000); // Default batch size
@@ -796,9 +744,6 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testGetArgsWithAllArguments() throws Exception {
-    var method = LoadIndicesStep.class.getDeclaredMethod("getArgs", UpgradeContext.class);
-    method.setAccessible(true);
-
     // Test with all arguments provided
     Map<String, Optional<String>> parsedArgs = new HashMap<>();
     parsedArgs.put(LoadIndices.BATCH_SIZE_ARG_NAME, Optional.of("5000"));
@@ -813,8 +758,7 @@ public class LoadIndicesStepTest {
 
     when(mockUpgradeContext.parsedArgs()).thenReturn(parsedArgs);
 
-    @SuppressWarnings("unchecked")
-    LoadIndicesArgs result = (LoadIndicesArgs) method.invoke(loadIndicesStep, mockUpgradeContext);
+    LoadIndicesArgs result = getArgs();
 
     assertNotNull(result);
     assertEquals(result.batchSize, 5000);
@@ -832,15 +776,12 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testGetArgsRejectsInvalidV3BackfillMode() throws Exception {
-    var method = LoadIndicesStep.class.getDeclaredMethod("getArgs", UpgradeContext.class);
-    method.setAccessible(true);
-
     Map<String, Optional<String>> parsedArgs = new HashMap<>();
     parsedArgs.put(LoadIndices.V3_BACKFILL_MODE_ARG_NAME, Optional.of("invalid"));
     when(mockUpgradeContext.parsedArgs()).thenReturn(parsedArgs);
 
     try {
-      method.invoke(loadIndicesStep, mockUpgradeContext);
+      getArgs();
       fail("Expected invalid v3BackfillMode to be rejected");
     } catch (Exception e) {
       assertTrue(e.getCause() instanceof IllegalArgumentException);
@@ -849,15 +790,11 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testGetArgsWithLimitMaxValue() throws Exception {
-    var method = LoadIndicesStep.class.getDeclaredMethod("getArgs", UpgradeContext.class);
-    method.setAccessible(true);
-
     Map<String, Optional<String>> parsedArgs = new HashMap<>();
     parsedArgs.put(LoadIndices.LIMIT_ARG_NAME, Optional.of(String.valueOf(Integer.MAX_VALUE)));
     when(mockUpgradeContext.parsedArgs()).thenReturn(parsedArgs);
 
-    @SuppressWarnings("unchecked")
-    LoadIndicesArgs result = (LoadIndicesArgs) method.invoke(loadIndicesStep, mockUpgradeContext);
+    LoadIndicesArgs result = getArgs();
 
     assertEquals(result.limit, Integer.MAX_VALUE);
     verify(mockUpgradeReport).addLine("limit is not applied (processing all matching records)");
@@ -865,9 +802,6 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testGetArgsWithDefaultAspectNames() throws Exception {
-    var method = LoadIndicesStep.class.getDeclaredMethod("getArgs", UpgradeContext.class);
-    method.setAccessible(true);
-
     // Mock entity registry with searchable aspects
     Map<String, EntitySpec> entitySpecs = new HashMap<>();
     EntitySpec mockEntitySpec = mock(EntitySpec.class);
@@ -885,8 +819,7 @@ public class LoadIndicesStepTest {
     Map<String, Optional<String>> parsedArgs = new HashMap<>();
     when(mockUpgradeContext.parsedArgs()).thenReturn(parsedArgs);
 
-    @SuppressWarnings("unchecked")
-    LoadIndicesArgs result = (LoadIndicesArgs) method.invoke(loadIndicesStep, mockUpgradeContext);
+    LoadIndicesArgs result = getArgs();
 
     assertNotNull(result.aspectNames);
     // Since we have no searchable aspects, the result should be empty
@@ -946,18 +879,13 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testConvertToRestoreIndicesArgs() throws Exception {
-    var method =
-        AspectIndexLoader.class.getDeclaredMethod(
-            "convertToRestoreIndicesArgs", LoadIndicesArgs.class, int.class);
-    method.setAccessible(true);
-
     LoadIndicesArgs args = new LoadIndicesArgs();
     args.aspectNames = Arrays.asList("container", "ownership");
     args.urnLike = "urn:li:dataset:%";
     args.gePitEpochMs = 1640908800000L;
     args.lePitEpochMs = 1640995200000L;
 
-    RestoreIndicesArgs result = (RestoreIndicesArgs) method.invoke(loader, args, 1000);
+    RestoreIndicesArgs result = convertToRestoreIndicesArgs(args);
 
     assertNotNull(result);
     assertEquals(result.aspectNames, Arrays.asList("container", "ownership"));
@@ -971,15 +899,10 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testConvertToRestoreIndicesArgsWithNulls() throws Exception {
-    var method =
-        AspectIndexLoader.class.getDeclaredMethod(
-            "convertToRestoreIndicesArgs", LoadIndicesArgs.class, int.class);
-    method.setAccessible(true);
-
     LoadIndicesArgs args = new LoadIndicesArgs();
     // All fields are null
 
-    RestoreIndicesArgs result = (RestoreIndicesArgs) method.invoke(loader, args, 1000);
+    RestoreIndicesArgs result = convertToRestoreIndicesArgs(args);
 
     assertNotNull(result);
     assertTrue(result.aspectNames == null || result.aspectNames.isEmpty());
@@ -993,87 +916,33 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testConvertToMetadataChangeLog() throws Exception {
-    var method =
-        AspectIndexLoader.class.getDeclaredMethod(
-            "convertToMetadataChangeLog",
-            OperationContext.class,
-            EbeanAspectV2.class,
-            LoadIndicesArgs.class,
-            boolean.class);
-    method.setAccessible(true);
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.v3BackfillMode = BackfillHeaders.MODE_BASELINE;
-
     // Create test aspect with proper key
-    EbeanAspectV2 aspect = new EbeanAspectV2();
-    EbeanAspectV2.PrimaryKey key =
-        new EbeanAspectV2.PrimaryKey(
-            "urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleDataset,PROD)", "container", 0);
-    aspect.setKey(key);
-    aspect.setMetadata("{\"container\":{\"urn\":\"urn:li:container:test\"}}");
-    aspect.setCreatedOn(Timestamp.from(Instant.now()));
-    aspect.setCreatedBy("testUser");
+    EbeanAspectV2 aspect = containerAspect();
 
     // Mock entity registry
-    EntitySpec mockEntitySpec = mock(EntitySpec.class);
-    AspectSpec mockAspectSpec = mock(AspectSpec.class);
-    when(mockEntitySpec.getAspectSpec("container")).thenReturn(mockAspectSpec);
-    when(mockAspectSpec.getDataTemplateClass())
-        .thenReturn((Class) com.linkedin.container.Container.class);
-    when(mockEntityRegistry.getEntitySpec("dataset")).thenReturn(mockEntitySpec);
+    stubDatasetWithOnlyContainer();
 
-    MetadataChangeLog result =
-        (MetadataChangeLog) method.invoke(loader, mockOperationContext, aspect, args, false);
+    MetadataChangeLog result = convertToBaselineChangeLog(aspect);
 
-    assertNotNull(result);
-    assertEquals(result.getEntityType(), "dataset");
-    assertEquals(result.getChangeType(), ChangeType.RESTATE);
-    assertEquals(result.getAspectName(), "container");
+    assertRestatesDatasetContainer(result);
     assertEquals(
         result.getHeaders().get(BackfillHeaders.MODE_HEADER_NAME), BackfillHeaders.MODE_BASELINE);
   }
 
   @Test
   public void testConvertToMetadataChangeLogWithSystemMetadata() throws Exception {
-    var method =
-        AspectIndexLoader.class.getDeclaredMethod(
-            "convertToMetadataChangeLog",
-            OperationContext.class,
-            EbeanAspectV2.class,
-            LoadIndicesArgs.class,
-            boolean.class);
-    method.setAccessible(true);
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.v3BackfillMode = BackfillHeaders.MODE_BASELINE;
-
     // Create test aspect with proper key and system metadata
-    EbeanAspectV2 aspect = new EbeanAspectV2();
-    EbeanAspectV2.PrimaryKey key =
-        new EbeanAspectV2.PrimaryKey(
-            "urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleDataset,PROD)", "container", 0);
-    aspect.setKey(key);
-    aspect.setMetadata("{\"container\":{\"urn\":\"urn:li:container:test\"}}");
-    aspect.setCreatedOn(Timestamp.from(Instant.now()));
-    aspect.setCreatedBy("testUser");
+    EbeanAspectV2 aspect = containerAspect();
 
     // Set system metadata to test the systemMetadata handling
     aspect.setSystemMetadata("{\"lastObserved\":1234567890,\"runId\":\"test-run-id\"}");
 
     // Mock entity registry
-    EntitySpec mockEntitySpec = mock(EntitySpec.class);
-    AspectSpec mockAspectSpec = mock(AspectSpec.class);
-    when(mockEntitySpec.getAspectSpec("container")).thenReturn(mockAspectSpec);
-    when(mockAspectSpec.getDataTemplateClass())
-        .thenReturn((Class) com.linkedin.container.Container.class);
-    when(mockEntityRegistry.getEntitySpec("dataset")).thenReturn(mockEntitySpec);
+    stubDatasetWithOnlyContainer();
 
-    MetadataChangeLog result =
-        (MetadataChangeLog) method.invoke(loader, mockOperationContext, aspect, args, false);
+    MetadataChangeLog result = convertToBaselineChangeLog(aspect);
 
-    assertNotNull(result);
-    assertEquals(result.getEntityType(), "dataset");
-    assertEquals(result.getChangeType(), ChangeType.RESTATE);
-    assertEquals(result.getAspectName(), "container");
+    assertRestatesDatasetContainer(result);
 
     // Verify that systemMetadata was properly set
     assertNotNull(result.getSystemMetadata());
@@ -1083,45 +952,18 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testConvertToMetadataChangeLogWithNullSystemMetadata() throws Exception {
-    var method =
-        AspectIndexLoader.class.getDeclaredMethod(
-            "convertToMetadataChangeLog",
-            OperationContext.class,
-            EbeanAspectV2.class,
-            LoadIndicesArgs.class,
-            boolean.class);
-    method.setAccessible(true);
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.v3BackfillMode = BackfillHeaders.MODE_BASELINE;
-
     // Create test aspect with proper key but no system metadata
-    EbeanAspectV2 aspect = new EbeanAspectV2();
-    EbeanAspectV2.PrimaryKey key =
-        new EbeanAspectV2.PrimaryKey(
-            "urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleDataset,PROD)", "container", 0);
-    aspect.setKey(key);
-    aspect.setMetadata("{\"container\":{\"urn\":\"urn:li:container:test\"}}");
-    aspect.setCreatedOn(Timestamp.from(Instant.now()));
-    aspect.setCreatedBy("testUser");
+    EbeanAspectV2 aspect = containerAspect();
 
     // Explicitly set systemMetadata to null to test the null handling
     aspect.setSystemMetadata(null);
 
     // Mock entity registry
-    EntitySpec mockEntitySpec = mock(EntitySpec.class);
-    AspectSpec mockAspectSpec = mock(AspectSpec.class);
-    when(mockEntitySpec.getAspectSpec("container")).thenReturn(mockAspectSpec);
-    when(mockAspectSpec.getDataTemplateClass())
-        .thenReturn((Class) com.linkedin.container.Container.class);
-    when(mockEntityRegistry.getEntitySpec("dataset")).thenReturn(mockEntitySpec);
+    stubDatasetWithOnlyContainer();
 
-    MetadataChangeLog result =
-        (MetadataChangeLog) method.invoke(loader, mockOperationContext, aspect, args, false);
+    MetadataChangeLog result = convertToBaselineChangeLog(aspect);
 
-    assertNotNull(result);
-    assertEquals(result.getEntityType(), "dataset");
-    assertEquals(result.getChangeType(), ChangeType.RESTATE);
-    assertEquals(result.getAspectName(), "container");
+    assertRestatesDatasetContainer(result);
 
     // Verify that systemMetadata is null when input is null
     assertNull(result.getSystemMetadata());
@@ -1129,17 +971,6 @@ public class LoadIndicesStepTest {
 
   @Test(expectedExceptions = Exception.class)
   public void testConvertToMetadataChangeLogWithInvalidUrn() throws Exception {
-    var method =
-        AspectIndexLoader.class.getDeclaredMethod(
-            "convertToMetadataChangeLog",
-            OperationContext.class,
-            EbeanAspectV2.class,
-            LoadIndicesArgs.class,
-            boolean.class);
-    method.setAccessible(true);
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.v3BackfillMode = BackfillHeaders.MODE_BASELINE;
-
     // Create test aspect with invalid URN
     EbeanAspectV2 aspect = new EbeanAspectV2();
     aspect.setUrn("invalid-urn");
@@ -1149,58 +980,23 @@ public class LoadIndicesStepTest {
     aspect.setCreatedOn(Timestamp.from(Instant.now()));
     aspect.setCreatedBy("testUser");
 
-    method.invoke(loader, mockOperationContext, aspect, args, false);
+    convertToBaselineChangeLog(aspect);
   }
 
   @Test
   public void testWriteBatchWithRetrySuccess() throws Exception {
-    var method =
-        AspectIndexLoader.class.getDeclaredMethod(
-            "writeBatchWithRetry",
-            OperationContext.class,
-            List.class,
-            java.util.function.Function.class,
-            AspectIndexLoader.BatchWriter.class,
-            int.class);
-    method.setAccessible(true);
-
-    List<MetadataChangeLog> batch = new ArrayList<>();
-    batch.add(mock(MetadataChangeLog.class));
-
-    LoadIndicesResult result = new LoadIndicesResult();
+    List<MetadataChangeLog> batch = mockBatch(1);
 
     doNothing().when(mockUpdateIndicesService).handleChangeEvents(any(), any());
 
-    method.invoke(
-        loader,
-        mockOperationContext,
-        batch,
-        (java.util.function.Function<String, Void>) msg -> null,
-        (AspectIndexLoader.BatchWriter) mockUpdateIndicesService::handleChangeEvents,
-        0);
+    writeBatchWithRetry(batch);
 
     verify(mockUpdateIndicesService, times(1)).handleChangeEvents(any(), any());
   }
 
   @Test
   public void testWriteBatchWithRetryFailureAndSplit() throws Exception {
-    var method =
-        AspectIndexLoader.class.getDeclaredMethod(
-            "writeBatchWithRetry",
-            OperationContext.class,
-            List.class,
-            java.util.function.Function.class,
-            AspectIndexLoader.BatchWriter.class,
-            int.class);
-    method.setAccessible(true);
-
-    List<MetadataChangeLog> batch = new ArrayList<>();
-    batch.add(mock(MetadataChangeLog.class));
-    batch.add(mock(MetadataChangeLog.class));
-    batch.add(mock(MetadataChangeLog.class));
-    batch.add(mock(MetadataChangeLog.class));
-
-    LoadIndicesResult result = new LoadIndicesResult();
+    List<MetadataChangeLog> batch = mockBatch(4);
 
     // First call fails, second succeeds
     doThrow(new RuntimeException("First attempt fails"))
@@ -1208,13 +1004,7 @@ public class LoadIndicesStepTest {
         .when(mockUpdateIndicesService)
         .handleChangeEvents(any(), any());
 
-    method.invoke(
-        loader,
-        mockOperationContext,
-        batch,
-        (java.util.function.Function<String, Void>) msg -> null,
-        (AspectIndexLoader.BatchWriter) mockUpdateIndicesService::handleChangeEvents,
-        0);
+    writeBatchWithRetry(batch);
 
     // Should have been called multiple times due to retry and split
     verify(mockUpdateIndicesService, atLeast(2)).handleChangeEvents(any(), any());
@@ -1222,23 +1012,7 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testWriteBatchWithRetryMaxRetriesExceeded() throws Exception {
-    var method =
-        AspectIndexLoader.class.getDeclaredMethod(
-            "writeBatchWithRetry",
-            OperationContext.class,
-            List.class,
-            java.util.function.Function.class,
-            AspectIndexLoader.BatchWriter.class,
-            int.class);
-    method.setAccessible(true);
-
-    List<MetadataChangeLog> batch = new ArrayList<>();
-    batch.add(mock(MetadataChangeLog.class));
-    batch.add(mock(MetadataChangeLog.class));
-    batch.add(mock(MetadataChangeLog.class));
-    batch.add(mock(MetadataChangeLog.class));
-
-    LoadIndicesResult result = new LoadIndicesResult();
+    List<MetadataChangeLog> batch = mockBatch(4);
 
     // Always fail
     doThrow(new RuntimeException("Always fails"))
@@ -1246,13 +1020,7 @@ public class LoadIndicesStepTest {
         .handleChangeEvents(any(), any());
 
     try {
-      method.invoke(
-          loader,
-          mockOperationContext,
-          batch,
-          (java.util.function.Function<String, Void>) msg -> null,
-          (AspectIndexLoader.BatchWriter) mockUpdateIndicesService::handleChangeEvents,
-          0);
+      writeBatchWithRetry(batch);
       fail("Expected exhausted batch writes to fail");
     } catch (Exception e) {
       assertTrue(e.getCause() instanceof RuntimeException);
@@ -1263,21 +1031,7 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testWriteBatchWithRetrySuccessAfterRetries() throws Exception {
-    var method =
-        AspectIndexLoader.class.getDeclaredMethod(
-            "writeBatchWithRetry",
-            OperationContext.class,
-            List.class,
-            java.util.function.Function.class,
-            AspectIndexLoader.BatchWriter.class,
-            int.class);
-    method.setAccessible(true);
-
-    List<MetadataChangeLog> batch = new ArrayList<>();
-    batch.add(mock(MetadataChangeLog.class));
-    batch.add(mock(MetadataChangeLog.class));
-
-    LoadIndicesResult result = new LoadIndicesResult();
+    List<MetadataChangeLog> batch = mockBatch(2);
 
     // Fail first 2 times, succeed on 3rd attempt
     doThrow(new RuntimeException("Fail attempt 1"))
@@ -1286,34 +1040,14 @@ public class LoadIndicesStepTest {
         .when(mockUpdateIndicesService)
         .handleChangeEvents(any(), any());
 
-    method.invoke(
-        loader,
-        mockOperationContext,
-        batch,
-        (java.util.function.Function<String, Void>) msg -> null,
-        (AspectIndexLoader.BatchWriter) mockUpdateIndicesService::handleChangeEvents,
-        0);
+    writeBatchWithRetry(batch);
 
     verify(mockUpdateIndicesService, times(4)).handleChangeEvents(any(), any());
   }
 
   @Test
   public void testWriteBatchWithRetryMaxRetriesExceededWithSmallBatch() throws Exception {
-    var method =
-        AspectIndexLoader.class.getDeclaredMethod(
-            "writeBatchWithRetry",
-            OperationContext.class,
-            List.class,
-            java.util.function.Function.class,
-            AspectIndexLoader.BatchWriter.class,
-            int.class);
-    method.setAccessible(true);
-
-    List<MetadataChangeLog> batch = new ArrayList<>();
-    batch.add(mock(MetadataChangeLog.class));
-    batch.add(mock(MetadataChangeLog.class));
-
-    LoadIndicesResult result = new LoadIndicesResult();
+    List<MetadataChangeLog> batch = mockBatch(2);
 
     // Always fail - should exceed max retries (3) and split batch
     doThrow(new RuntimeException("Always fails"))
@@ -1321,13 +1055,7 @@ public class LoadIndicesStepTest {
         .handleChangeEvents(any(), any());
 
     try {
-      method.invoke(
-          loader,
-          mockOperationContext,
-          batch,
-          (java.util.function.Function<String, Void>) msg -> null,
-          (AspectIndexLoader.BatchWriter) mockUpdateIndicesService::handleChangeEvents,
-          0);
+      writeBatchWithRetry(batch);
       fail("Expected exhausted split writes to fail");
     } catch (Exception e) {
       assertTrue(e.getCause() instanceof RuntimeException);
@@ -1338,23 +1066,7 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testWriteBatchWithRetryBatchSplitting() throws Exception {
-    var method =
-        AspectIndexLoader.class.getDeclaredMethod(
-            "writeBatchWithRetry",
-            OperationContext.class,
-            List.class,
-            java.util.function.Function.class,
-            AspectIndexLoader.BatchWriter.class,
-            int.class);
-    method.setAccessible(true);
-
-    List<MetadataChangeLog> batch = new ArrayList<>();
-    batch.add(mock(MetadataChangeLog.class));
-    batch.add(mock(MetadataChangeLog.class));
-    batch.add(mock(MetadataChangeLog.class));
-    batch.add(mock(MetadataChangeLog.class));
-
-    LoadIndicesResult result = new LoadIndicesResult();
+    List<MetadataChangeLog> batch = mockBatch(4);
 
     // Fail on full batch, succeed on split batches
     doThrow(new RuntimeException("Full batch fails"))
@@ -1363,13 +1075,7 @@ public class LoadIndicesStepTest {
         .when(mockUpdateIndicesService)
         .handleChangeEvents(any(), any());
 
-    method.invoke(
-        loader,
-        mockOperationContext,
-        batch,
-        (java.util.function.Function<String, Void>) msg -> null,
-        (AspectIndexLoader.BatchWriter) mockUpdateIndicesService::handleChangeEvents,
-        0);
+    writeBatchWithRetry(batch);
 
     // Should have been called 3 times: 1 full batch failure + 2 successful split batches
     verify(mockUpdateIndicesService, times(3)).handleChangeEvents(any(), any());
@@ -1377,23 +1083,7 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testWriteBatchWithRetryFirstHalfFailure() throws Exception {
-    var method =
-        AspectIndexLoader.class.getDeclaredMethod(
-            "writeBatchWithRetry",
-            OperationContext.class,
-            List.class,
-            java.util.function.Function.class,
-            AspectIndexLoader.BatchWriter.class,
-            int.class);
-    method.setAccessible(true);
-
-    List<MetadataChangeLog> batch = new ArrayList<>();
-    batch.add(mock(MetadataChangeLog.class));
-    batch.add(mock(MetadataChangeLog.class));
-    batch.add(mock(MetadataChangeLog.class));
-    batch.add(mock(MetadataChangeLog.class));
-
-    LoadIndicesResult result = new LoadIndicesResult();
+    List<MetadataChangeLog> batch = mockBatch(4);
 
     // Fail on full batch and first half, succeed on second half
     doThrow(new RuntimeException("Full batch fails"))
@@ -1402,33 +1092,14 @@ public class LoadIndicesStepTest {
         .when(mockUpdateIndicesService)
         .handleChangeEvents(any(), any());
 
-    method.invoke(
-        loader,
-        mockOperationContext,
-        batch,
-        (java.util.function.Function<String, Void>) msg -> null,
-        (AspectIndexLoader.BatchWriter) mockUpdateIndicesService::handleChangeEvents,
-        0);
+    writeBatchWithRetry(batch);
 
     verify(mockUpdateIndicesService, times(5)).handleChangeEvents(any(), any());
   }
 
   @Test
   public void testWriteBatchWithRetrySingleItemFailure() throws Exception {
-    var method =
-        AspectIndexLoader.class.getDeclaredMethod(
-            "writeBatchWithRetry",
-            OperationContext.class,
-            List.class,
-            java.util.function.Function.class,
-            AspectIndexLoader.BatchWriter.class,
-            int.class);
-    method.setAccessible(true);
-
-    List<MetadataChangeLog> batch = new ArrayList<>();
-    batch.add(mock(MetadataChangeLog.class));
-
-    LoadIndicesResult result = new LoadIndicesResult();
+    List<MetadataChangeLog> batch = mockBatch(1);
 
     // Always fail
     doThrow(new RuntimeException("Always fails"))
@@ -1436,13 +1107,7 @@ public class LoadIndicesStepTest {
         .handleChangeEvents(any(), any());
 
     try {
-      method.invoke(
-          loader,
-          mockOperationContext,
-          batch,
-          (java.util.function.Function<String, Void>) msg -> null,
-          (AspectIndexLoader.BatchWriter) mockUpdateIndicesService::handleChangeEvents,
-          0);
+      writeBatchWithRetry(batch);
       fail("Expected exhausted single-event write to fail");
     } catch (Exception e) {
       assertTrue(e.getCause() instanceof RuntimeException);
@@ -1453,31 +1118,16 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testProcessAllDataDirectlyFailsWithConversionIdentity() throws Exception {
-
-    // Mock the updateIndicesService to not throw exceptions
     doNothing().when(mockUpdateIndicesService).handleChangeEvents(any(), any());
 
     // Create test args with limit
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 100;
-    args.limit = 10;
-    args.aspectNames = java.util.List.of("invalidAspect");
+    LoadIndicesArgs args = loadArgs(100, 10, "invalidAspect");
 
     // Add a test row with invalid metadata to cause conversion error
-    insertTestRow(
-        "urn:li:dataset:(urn:li:dataPlatform:hdfs,InvalidDataset,PROD)",
-        "invalidAspect",
-        0,
-        Instant.now(),
-        "testUser");
+    insertTestRow("urn:li:dataset:(urn:li:dataPlatform:hdfs,InvalidDataset,PROD)", "invalidAspect");
 
     try {
-      loader.load(
-          mockOperationContext,
-          args,
-          msg -> null,
-          null,
-          mockUpdateIndicesService::handleChangeEvents);
+      load(args);
       fail("Expected conversion failure");
     } catch (RuntimeException e) {
       assertTrue(e.getMessage().contains("urn:li:dataset:"));
@@ -1491,24 +1141,13 @@ public class LoadIndicesStepTest {
     RuntimeException drainFailure = new RuntimeException("drain failed");
     doThrow(drainFailure).when(mockUpdateIndicesService).flushAndWait();
 
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 100;
-    args.limit = 10;
-    args.aspectNames = java.util.List.of("invalidAspect");
+    LoadIndicesArgs args = loadArgs(100, 10, "invalidAspect");
     insertTestRow(
         "urn:li:dataset:(urn:li:dataPlatform:hdfs,InvalidSuppressionDataset,PROD)",
-        "invalidAspect",
-        0,
-        Instant.now(),
-        "testUser");
+        "invalidAspect");
 
     try {
-      loader.load(
-          mockOperationContext,
-          args,
-          msg -> null,
-          null,
-          mockUpdateIndicesService::handleChangeEvents);
+      load(args);
       fail("Expected processing failure");
     } catch (RuntimeException e) {
       Throwable processingFailure = e;
@@ -1521,171 +1160,78 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testProcessAllDataDirectlyWithLimit() throws Exception {
-
     doNothing().when(mockUpdateIndicesService).handleChangeEvents(any(), any());
 
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 100;
-    args.limit = 1; // Very small limit
-    args.aspectNames = java.util.List.of("container");
+    LoadIndicesArgs args = loadArgs(100, 1, "container"); // Very small limit
 
-    Object result =
-        loader.load(
-            mockOperationContext,
-            args,
-            msg -> null,
-            null,
-            mockUpdateIndicesService::handleChangeEvents);
-
-    assertNotNull(result);
-    verify(mockUpdateIndicesService, atLeastOnce()).flushAndWait();
+    assertLoadDrains(args);
   }
 
   @Test
   public void testProcessAllDataDirectlyWithUrnLike() throws Exception {
-
     doNothing().when(mockUpdateIndicesService).handleChangeEvents(any(), any());
 
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 100;
-    args.limit = 10;
+    LoadIndicesArgs args = loadArgs(100, 10, "container");
     args.urnLike = "urn:li:dataset:%";
-    args.aspectNames = java.util.List.of("container");
 
-    Object result =
-        loader.load(
-            mockOperationContext,
-            args,
-            msg -> null,
-            null,
-            mockUpdateIndicesService::handleChangeEvents);
-
-    assertNotNull(result);
-    verify(mockUpdateIndicesService, atLeastOnce()).flushAndWait();
+    assertLoadDrains(args);
   }
 
   @Test
   public void testProcessAllDataDirectlyWithTimeFilters() throws Exception {
-
     doNothing().when(mockUpdateIndicesService).handleChangeEvents(any(), any());
 
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 100;
-    args.limit = 10;
+    LoadIndicesArgs args = loadArgs(100, 10, "container");
     args.gePitEpochMs = Instant.now().minusSeconds(3600).toEpochMilli(); // 1 hour ago
     args.lePitEpochMs = Instant.now().toEpochMilli(); // now
-    args.aspectNames = java.util.List.of("container");
 
-    Object result =
-        loader.load(
-            mockOperationContext,
-            args,
-            msg -> null,
-            null,
-            mockUpdateIndicesService::handleChangeEvents);
-
-    assertNotNull(result);
-    verify(mockUpdateIndicesService, atLeastOnce()).flushAndWait();
+    assertLoadDrains(args);
   }
 
   @Test
   public void testProcessAllDataDirectlyWithLastUrn() throws Exception {
-
     doNothing().when(mockUpdateIndicesService).handleChangeEvents(any(), any());
 
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 100;
-    args.limit = 10;
+    LoadIndicesArgs args = loadArgs(100, 10, "container");
     args.lastUrn = "urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleDataset1,PROD)";
-    args.aspectNames = java.util.List.of("container");
 
-    Object result =
-        loader.load(
-            mockOperationContext,
-            args,
-            msg -> null,
-            null,
-            mockUpdateIndicesService::handleChangeEvents);
-
-    assertNotNull(result);
-    verify(mockUpdateIndicesService, atLeastOnce()).flushAndWait();
+    assertLoadDrains(args);
   }
 
   @Test
   public void testProcessAllDataDirectlyWithEmptyBatch() throws Exception {
-
     doNothing().when(mockUpdateIndicesService).handleChangeEvents(any(), any());
 
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 100;
-    args.limit = 10;
-    args.aspectNames = java.util.List.of("nonexistent"); // No matching aspects
+    LoadIndicesArgs args = loadArgs(100, 10, "nonexistent"); // No matching aspects
 
-    Object result =
-        loader.load(
-            mockOperationContext,
-            args,
-            msg -> null,
-            null,
-            mockUpdateIndicesService::handleChangeEvents);
-
-    assertNotNull(result);
-    verify(mockUpdateIndicesService, atLeastOnce()).flushAndWait();
+    assertLoadDrains(args);
   }
 
   @Test
   public void testProcessAllDataDirectlyWithFinalFlushFailure() throws Exception {
-
     // Mock successful batch processing but fail on final flush
     doNothing().when(mockUpdateIndicesService).handleChangeEvents(any(), any());
-    doThrow(new RuntimeException("Flush failed")).when(mockUpdateIndicesService).flushAndWait();
-
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 100;
-    args.limit = 10;
-    args.aspectNames = java.util.List.of("container");
-
-    try {
-      loader.load(
-          mockOperationContext,
-          args,
-          msg -> null,
-          null,
-          mockUpdateIndicesService::handleChangeEvents);
-      fail("Expected final flush failure");
-    } catch (RuntimeException expected) {
-    }
-    verify(mockUpdateIndicesService, times(2)).flushAndWait();
+    assertFlushFailurePropagates(times(2));
   }
 
   @Test
   public void testGetDefaultAspectNamesWithSearchableAspects() throws Exception {
-    var method =
-        AspectIndexLoader.class.getDeclaredMethod("getDefaultAspectNames", OperationContext.class);
-    method.setAccessible(true);
-
     // Create mock entity specs with searchable aspects
-    com.linkedin.metadata.models.EntitySpec mockEntitySpec1 =
-        mock(com.linkedin.metadata.models.EntitySpec.class);
-    com.linkedin.metadata.models.EntitySpec mockEntitySpec2 =
-        mock(com.linkedin.metadata.models.EntitySpec.class);
+    EntitySpec mockEntitySpec1 = mock(EntitySpec.class);
+    EntitySpec mockEntitySpec2 = mock(EntitySpec.class);
 
     // Create mock aspect specs
-    com.linkedin.metadata.models.AspectSpec mockAspectSpec1 =
-        mock(com.linkedin.metadata.models.AspectSpec.class);
-    com.linkedin.metadata.models.AspectSpec mockAspectSpec2 =
-        mock(com.linkedin.metadata.models.AspectSpec.class);
-    com.linkedin.metadata.models.AspectSpec mockKeyAspectSpec =
-        mock(com.linkedin.metadata.models.AspectSpec.class);
+    AspectSpec mockAspectSpec1 = mock(AspectSpec.class);
+    AspectSpec mockAspectSpec2 = mock(AspectSpec.class);
+    AspectSpec mockKeyAspectSpec = mock(AspectSpec.class);
 
     // Create mock searchable field specs
-    com.linkedin.metadata.models.SearchableFieldSpec mockSearchableFieldSpec =
-        mock(com.linkedin.metadata.models.SearchableFieldSpec.class);
+    SearchableFieldSpec mockSearchableFieldSpec = mock(SearchableFieldSpec.class);
 
     // Setup entity registry mock
     when(mockEntityRegistry.getEntitySpecs())
         .thenReturn(
-            java.util.Map.of(
+            Map.of(
                 "dataset", mockEntitySpec1,
                 "chart", mockEntitySpec2));
 
@@ -1693,29 +1239,25 @@ public class LoadIndicesStepTest {
     when(mockEntityRegistry.getEntitySpec("chart")).thenReturn(mockEntitySpec2);
 
     // Setup entity specs
-    when(mockEntitySpec1.getAspectSpecs())
-        .thenReturn(java.util.List.of(mockAspectSpec1, mockKeyAspectSpec));
-    when(mockEntitySpec2.getAspectSpecs()).thenReturn(java.util.List.of(mockAspectSpec2));
+    when(mockEntitySpec1.getAspectSpecs()).thenReturn(List.of(mockAspectSpec1, mockKeyAspectSpec));
+    when(mockEntitySpec2.getAspectSpecs()).thenReturn(List.of(mockAspectSpec2));
 
     // Setup aspect specs - first has searchable fields, second doesn't
     when(mockAspectSpec1.getName()).thenReturn("datasetProperties");
-    when(mockAspectSpec1.getSearchableFieldSpecs())
-        .thenReturn(java.util.List.of(mockSearchableFieldSpec));
+    when(mockAspectSpec1.getSearchableFieldSpecs()).thenReturn(List.of(mockSearchableFieldSpec));
 
     when(mockAspectSpec2.getName()).thenReturn("chartInfo");
-    when(mockAspectSpec2.getSearchableFieldSpecs()).thenReturn(java.util.List.of());
+    when(mockAspectSpec2.getSearchableFieldSpecs()).thenReturn(List.of());
 
     when(mockKeyAspectSpec.getName()).thenReturn("datasetKey");
-    when(mockKeyAspectSpec.getSearchableFieldSpecs()).thenReturn(java.util.List.of());
+    when(mockKeyAspectSpec.getSearchableFieldSpecs()).thenReturn(List.of());
 
     // Setup key aspect names
     when(mockEntitySpec1.getKeyAspectName()).thenReturn("datasetKey");
     when(mockEntitySpec2.getKeyAspectName()).thenReturn("chartKey");
 
     // Execute method
-    @SuppressWarnings("unchecked")
-    java.util.Set<String> result =
-        (java.util.Set<String>) method.invoke(loader, mockOperationContext);
+    Set<String> result = getDefaultAspectNames(mockOperationContext);
 
     // Verify results
     assertNotNull(result);
@@ -1727,32 +1269,24 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testGetDefaultAspectNamesWithEntityProcessingError() throws Exception {
-    var method =
-        AspectIndexLoader.class.getDeclaredMethod("getDefaultAspectNames", OperationContext.class);
-    method.setAccessible(true);
-
     // Create mock entity specs
-    com.linkedin.metadata.models.EntitySpec mockEntitySpec1 =
-        mock(com.linkedin.metadata.models.EntitySpec.class);
-    com.linkedin.metadata.models.EntitySpec mockEntitySpec2 =
-        mock(com.linkedin.metadata.models.EntitySpec.class);
+    EntitySpec mockEntitySpec1 = mock(EntitySpec.class);
+    EntitySpec mockEntitySpec2 = mock(EntitySpec.class);
 
     // Setup entity registry mock
     when(mockEntityRegistry.getEntitySpecs())
         .thenReturn(
-            java.util.Map.of(
+            Map.of(
                 "dataset", mockEntitySpec1,
                 "chart", mockEntitySpec2));
 
     // First entity works fine
     when(mockEntityRegistry.getEntitySpec("dataset")).thenReturn(mockEntitySpec1);
-    com.linkedin.metadata.models.AspectSpec mockAspectSpec1 =
-        mock(com.linkedin.metadata.models.AspectSpec.class);
-    when(mockEntitySpec1.getAspectSpecs()).thenReturn(java.util.List.of(mockAspectSpec1));
+    AspectSpec mockAspectSpec1 = mock(AspectSpec.class);
+    when(mockEntitySpec1.getAspectSpecs()).thenReturn(List.of(mockAspectSpec1));
     when(mockAspectSpec1.getName()).thenReturn("datasetProperties");
     when(mockAspectSpec1.getSearchableFieldSpecs())
-        .thenReturn(
-            java.util.List.of(mock(com.linkedin.metadata.models.SearchableFieldSpec.class)));
+        .thenReturn(List.of(mock(SearchableFieldSpec.class)));
     when(mockEntitySpec1.getKeyAspectName()).thenReturn("datasetKey");
 
     // Second entity throws exception
@@ -1760,9 +1294,7 @@ public class LoadIndicesStepTest {
         .thenThrow(new RuntimeException("Entity processing failed"));
 
     // Execute method - should not throw exception
-    @SuppressWarnings("unchecked")
-    java.util.Set<String> result =
-        (java.util.Set<String>) method.invoke(loader, mockOperationContext);
+    Set<String> result = getDefaultAspectNames(mockOperationContext);
 
     // Verify results - should still include aspects from first entity
     assertNotNull(result);
@@ -1772,31 +1304,22 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testGetDefaultAspectNamesWithNoSearchableAspects() throws Exception {
-    var method =
-        AspectIndexLoader.class.getDeclaredMethod("getDefaultAspectNames", OperationContext.class);
-    method.setAccessible(true);
-
     // Create mock entity spec with no searchable aspects
-    com.linkedin.metadata.models.EntitySpec mockEntitySpec =
-        mock(com.linkedin.metadata.models.EntitySpec.class);
-    com.linkedin.metadata.models.AspectSpec mockAspectSpec =
-        mock(com.linkedin.metadata.models.AspectSpec.class);
+    EntitySpec mockEntitySpec = mock(EntitySpec.class);
+    AspectSpec mockAspectSpec = mock(AspectSpec.class);
 
     // Setup entity registry mock
-    when(mockEntityRegistry.getEntitySpecs())
-        .thenReturn(java.util.Map.of("dataset", mockEntitySpec));
+    when(mockEntityRegistry.getEntitySpecs()).thenReturn(Map.of("dataset", mockEntitySpec));
     when(mockEntityRegistry.getEntitySpec("dataset")).thenReturn(mockEntitySpec);
 
     // Setup aspect spec with no searchable fields
-    when(mockEntitySpec.getAspectSpecs()).thenReturn(java.util.List.of(mockAspectSpec));
+    when(mockEntitySpec.getAspectSpecs()).thenReturn(List.of(mockAspectSpec));
     when(mockAspectSpec.getName()).thenReturn("datasetProperties");
-    when(mockAspectSpec.getSearchableFieldSpecs()).thenReturn(java.util.List.of());
+    when(mockAspectSpec.getSearchableFieldSpecs()).thenReturn(List.of());
     when(mockEntitySpec.getKeyAspectName()).thenReturn("datasetKey");
 
     // Execute method
-    @SuppressWarnings("unchecked")
-    java.util.Set<String> result =
-        (java.util.Set<String>) method.invoke(loader, mockOperationContext);
+    Set<String> result = getDefaultAspectNames(mockOperationContext);
 
     // Verify results - should be empty since no searchable aspects
     assertNotNull(result);
@@ -1805,47 +1328,25 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testProcessAllDataDirectlyWithNonEmptyBatchButAllConversionErrors() throws Exception {
-
-    // Mock the updateIndicesService to not throw exceptions
     doNothing().when(mockUpdateIndicesService).handleChangeEvents(any(), any());
 
     // Create test args with small batch size to ensure we hit the batch processing logic
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 2; // Small batch size to trigger batch processing
-    args.limit = 10;
-    args.aspectNames = java.util.List.of("invalidAspect");
+    LoadIndicesArgs args =
+        loadArgs(2, 10, "invalidAspect"); // Small batch size to trigger batch processing
 
     // Rows of an aspect whose data-template class cannot be resolved, so conversion fails
     // This will create a batch that is not empty but all aspects fail conversion
     insertTestRow(
-        "urn:li:dataset:(urn:li:dataPlatform:hdfs,InvalidDataset1,PROD)",
-        "invalidAspect",
-        0,
-        Instant.now(),
-        "testUser");
+        "urn:li:dataset:(urn:li:dataPlatform:hdfs,InvalidDataset1,PROD)", "invalidAspect");
 
     insertTestRow(
-        "urn:li:dataset:(urn:li:dataPlatform:hdfs,InvalidDataset2,PROD)",
-        "invalidAspect",
-        0,
-        Instant.now(),
-        "testUser");
+        "urn:li:dataset:(urn:li:dataPlatform:hdfs,InvalidDataset2,PROD)", "invalidAspect");
 
     // Add a valid row to ensure we have some data to process
-    insertTestRow(
-        "urn:li:dataset:(urn:li:dataPlatform:hdfs,ValidDataset,PROD)",
-        "invalidAspect",
-        0,
-        Instant.now(),
-        "testUser");
+    insertTestRow("urn:li:dataset:(urn:li:dataPlatform:hdfs,ValidDataset,PROD)", "invalidAspect");
 
     try {
-      loader.load(
-          mockOperationContext,
-          args,
-          msg -> null,
-          null,
-          mockUpdateIndicesService::handleChangeEvents);
+      load(args);
       fail("Expected conversion failure");
     } catch (RuntimeException expected) {
     }
@@ -1853,200 +1354,73 @@ public class LoadIndicesStepTest {
 
   @Test
   public void testProcessAllDataDirectlyWithBatchProcessing() throws Exception {
-
-    // Mock the updateIndicesService to not throw exceptions
     doNothing().when(mockUpdateIndicesService).handleChangeEvents(any(), any());
 
     // Setup entity registry mock for dataset entity
-    EntitySpec mockEntitySpec = mock(EntitySpec.class);
-    AspectSpec mockAspectSpec = mock(AspectSpec.class);
-    when(mockEntityRegistry.getEntitySpec("dataset")).thenReturn(mockEntitySpec);
-    when(mockEntitySpec.getAspectSpec("container")).thenReturn(mockAspectSpec);
-    when(mockAspectSpec.getDataTemplateClass())
-        .thenReturn((Class) com.linkedin.container.Container.class);
+    stubDatasetWithOnlyContainer();
 
     // Create test args with small batch size to ensure batch processing is triggered
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 2; // Small batch size to trigger batch processing
-    args.limit = 5;
-    args.aspectNames = java.util.List.of("container");
+    LoadIndicesArgs args =
+        loadArgs(2, 5, "container"); // Small batch size to trigger batch processing
 
     // Add test rows with valid aspect data to ensure we have data to process
-    insertTestRowWithValidData(
-        "urn:li:dataset:(urn:li:dataPlatform:hdfs,TestDataset1,PROD)",
-        "container",
-        0,
-        Instant.now(),
-        "urn:li:corpuser:testUser");
+    insertContainerRow("urn:li:dataset:(urn:li:dataPlatform:hdfs,TestDataset1,PROD)");
 
-    insertTestRowWithValidData(
-        "urn:li:dataset:(urn:li:dataPlatform:hdfs,TestDataset2,PROD)",
-        "container",
-        0,
-        Instant.now(),
-        "urn:li:corpuser:testUser");
+    insertContainerRow("urn:li:dataset:(urn:li:dataPlatform:hdfs,TestDataset2,PROD)");
 
     // Call the method
-    Object result =
-        loader.load(
-            mockOperationContext,
-            args,
-            msg -> null,
-            null,
-            mockUpdateIndicesService::handleChangeEvents);
+    assertLoadDrains(args);
 
-    assertNotNull(result);
-    verify(mockUpdateIndicesService, atLeastOnce()).flushAndWait();
-
-    // Verify that the method completed successfully
-    LoadIndicesResult loadResult = (LoadIndicesResult) result;
-    assertNotNull(loadResult);
     // The key test is that the method doesn't throw an exception when processing batches
     // This tests the !mclBatch.isEmpty() logic path
   }
 
   @Test
   public void testProcessAllDataDirectlyWithProgressReporting() throws Exception {
-
-    // Mock the updateIndicesService to not throw exceptions
     doNothing().when(mockUpdateIndicesService).handleChangeEvents(any(), any());
 
     // Setup entity registry mock for dataset entity
-    EntitySpec mockEntitySpec = mock(EntitySpec.class);
-    AspectSpec mockAspectSpec = mock(AspectSpec.class);
-    when(mockEntityRegistry.getEntitySpec("dataset")).thenReturn(mockEntitySpec);
-    when(mockEntitySpec.getAspectSpec("container")).thenReturn(mockAspectSpec);
-    when(mockAspectSpec.getDataTemplateClass())
-        .thenReturn((Class) com.linkedin.container.Container.class);
+    stubDatasetWithOnlyContainer();
 
     // Create test args with small batch size to trigger progress reporting
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 2; // Small batch size to trigger batch processing
-    args.limit = 10;
-    args.aspectNames = java.util.List.of("container");
+    LoadIndicesArgs args =
+        loadArgs(2, 10, "container"); // Small batch size to trigger batch processing
 
     // Add multiple test rows with valid aspect data
     for (int i = 0; i < 5; i++) {
-      insertTestRowWithValidData(
-          "urn:li:dataset:(urn:li:dataPlatform:hdfs,TestDataset" + i + ",PROD)",
-          "container",
-          0,
-          Instant.now(),
-          "urn:li:corpuser:testUser");
+      insertContainerRow("urn:li:dataset:(urn:li:dataPlatform:hdfs,TestDataset" + i + ",PROD)");
     }
 
-    // Track progress messages
-    java.util.List<String> progressMessages = new java.util.ArrayList<>();
-    java.util.function.Function<String, Void> reportFunction =
-        msg -> {
-          progressMessages.add(msg);
-          return null;
-        };
-
-    // Call the method
-    Object result =
-        loader.load(
-            mockOperationContext,
-            args,
-            reportFunction,
-            null,
-            mockUpdateIndicesService::handleChangeEvents);
-
-    assertNotNull(result);
-    verify(mockUpdateIndicesService, atLeastOnce()).flushAndWait();
-
-    // Verify that progress messages were generated
-    assertTrue(progressMessages.size() > 0);
-
-    // Check that we have "Last URN processed" messages
-    boolean hasLastUrnMessage = progressMessages.stream().anyMatch(msg -> msg.contains("Last URN"));
-    assertTrue(hasLastUrnMessage, "Should have 'Last URN' messages");
+    assertReportsProgress(args, "Last URN");
   }
 
   @Test
   public void testProcessAllDataDirectlyWithLargeDatasetETA() throws Exception {
-
-    // Mock the updateIndicesService to not throw exceptions
     doNothing().when(mockUpdateIndicesService).handleChangeEvents(any(), any());
 
     // Create test args that will trigger ETA calculation (>50000 processed)
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 1000; // Larger batch size
-    args.limit = 60000; // Set limit to trigger ETA calculation
-    args.aspectNames = java.util.List.of("container");
+    LoadIndicesArgs args =
+        loadArgs(1000, 60000, "container"); // Set limit to trigger ETA calculation
 
     // Add many test rows to simulate large dataset
     for (int i = 0; i < 100; i++) {
       insertTestRow(
-          "urn:li:dataset:(urn:li:dataPlatform:hdfs,LargeDataset" + i + ",PROD)",
-          "container",
-          0,
-          Instant.now(),
-          "testUser");
+          "urn:li:dataset:(urn:li:dataPlatform:hdfs,LargeDataset" + i + ",PROD)", "container");
     }
 
-    // Track progress messages
-    java.util.List<String> progressMessages = new java.util.ArrayList<>();
-    java.util.function.Function<String, Void> reportFunction =
-        msg -> {
-          progressMessages.add(msg);
-          return null;
-        };
-
-    // Call the method
-    Object result =
-        loader.load(
-            mockOperationContext,
-            args,
-            reportFunction,
-            null,
-            mockUpdateIndicesService::handleChangeEvents);
-
-    assertNotNull(result);
-    verify(mockUpdateIndicesService, atLeastOnce()).flushAndWait();
-
-    // Verify that progress messages were generated
-    assertTrue(progressMessages.size() > 0);
-
-    // Check for ETA-related messages (though they may not appear due to test data size)
-    boolean hasProgressMessage =
-        progressMessages.stream().anyMatch(msg -> msg.contains("aspects/sec"));
-    assertTrue(hasProgressMessage, "Should have throughput messages");
+    assertReportsProgress(args, "aspects/sec");
   }
 
   @Test
   public void testProcessAllDataDirectlyWithFlushFailure() throws Exception {
-
     doNothing().when(mockUpdateIndicesService).handleChangeEvents(any(), any());
-    doThrow(new RuntimeException("Flush failed")).when(mockUpdateIndicesService).flushAndWait();
-
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 100;
-    args.limit = 10;
-    args.aspectNames = java.util.List.of("container");
-
-    try {
-      loader.load(
-          mockOperationContext,
-          args,
-          msg -> null,
-          null,
-          mockUpdateIndicesService::handleChangeEvents);
-      fail("Expected flush failure");
-    } catch (RuntimeException expected) {
-    }
-    verify(mockUpdateIndicesService, atLeastOnce()).flushAndWait();
+    assertFlushFailurePropagates(atLeastOnce());
   }
 
   @Test
   public void testLoadReportsEachBatchWithCumulativeCountsAndDistinctUrns() {
     // SampleDataset1 already has a container row; a second aspect on it must not count twice.
-    insertTestRow(
-        "urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleDataset1,PROD)",
-        "ownership",
-        0,
-        Instant.now(),
-        "testUser");
+    insertTestRow("urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleDataset1,PROD)", "ownership");
     List<long[]> batches = new ArrayList<>();
     List<String> lastUrns = new ArrayList<>();
     AspectIndexLoader.BatchListener listener = mock(AspectIndexLoader.BatchListener.class);
@@ -2061,10 +1435,7 @@ public class LoadIndicesStepTest {
         .when(listener)
         .onBatch(any(), anyLong(), anyLong());
 
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 2;
-    args.limit = Integer.MAX_VALUE;
-    args.aspectNames = List.of("container", "ownership");
+    LoadIndicesArgs args = loadArgs(2, Integer.MAX_VALUE, "container", "ownership");
 
     LoadIndicesResult result =
         loader.load(
@@ -2095,10 +1466,7 @@ public class LoadIndicesStepTest {
   @Test
   public void testLoadStopsAfterTheReportedBatchOnceTheDeadlineHasPassed() {
     List<String> checkpointed = new ArrayList<>();
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 1;
-    args.limit = Integer.MAX_VALUE;
-    args.aspectNames = List.of("container", "ownership");
+    LoadIndicesArgs args = loadArgs(1, Integer.MAX_VALUE, "container", "ownership");
     args.deadlineEpochMs = System.currentTimeMillis() - 1;
 
     try {
@@ -2124,10 +1492,7 @@ public class LoadIndicesStepTest {
   @SuppressWarnings("unchecked")
   public void testTargetIndexTravelsOnEveryBaselineEvent() {
     List<MetadataChangeLog> written = new ArrayList<>();
-    LoadIndicesArgs args = new LoadIndicesArgs();
-    args.batchSize = 100;
-    args.limit = Integer.MAX_VALUE;
-    args.aspectNames = List.of("container");
+    LoadIndicesArgs args = loadArgs(100, Integer.MAX_VALUE, "container");
     args.v3TargetIndex = "primaryindex_v3_0_14_0-0_1679000000000";
 
     loader.load(
@@ -2146,5 +1511,36 @@ public class LoadIndicesStepTest {
     for (MetadataChangeLog event : written) {
       assertFalse(event.getHeaders().containsKey(BackfillHeaders.TARGET_INDEX_HEADER_NAME));
     }
+  }
+
+  private void verifyOptimizedAndRestored() throws IOException {
+    verify(mockIndexManager, times(1)).optimizeForBulkOperations(any(OperationContext.class));
+    verify(mockIndexManager, times(1)).restoreFromConfiguration(any(OperationContext.class));
+  }
+
+  private void assertFlushFailurePropagates(VerificationMode expectedFlushes) throws Exception {
+    doThrow(new RuntimeException("Flush failed")).when(mockUpdateIndicesService).flushAndWait();
+
+    LoadIndicesArgs args = loadArgs(100, 10, "container");
+
+    try {
+      load(args);
+      fail("Expected flush failure");
+    } catch (RuntimeException expected) {
+    }
+    verify(mockUpdateIndicesService, expectedFlushes).flushAndWait();
+  }
+
+  private void assertReportsProgress(LoadIndicesArgs args, String expectedText) throws Exception {
+    List<String> progressMessages = new ArrayList<>();
+
+    Object result = load(args, collectInto(progressMessages));
+
+    assertNotNull(result);
+    verify(mockUpdateIndicesService, atLeastOnce()).flushAndWait();
+    assertTrue(progressMessages.size() > 0);
+    assertTrue(
+        progressMessages.stream().anyMatch(msg -> msg.contains(expectedText)),
+        "Should report '" + expectedText + "'");
   }
 }

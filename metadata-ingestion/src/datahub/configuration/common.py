@@ -44,14 +44,29 @@ REDACT_KEYS = {
     # A connection string embeds credentials (e.g. an Azure ``AccountKey=...`` /
     # storage account master key) but matches none of the suffixes below.
     "connection_string",
+    # Kafka schema registry credentials, in "<api key>:<api secret>" form.
+    "basic.auth.user.info",
+    # librdkafka's inline PEM private keys, and the passphrase for the
+    # OAuth JWT-bearer assertion key.
+    "ssl.key.pem",
+    "sasl.oauthbearer.assertion.private.key.pem",
+    "sasl.oauthbearer.assertion.private.key.passphrase",
 }
 REDACT_SUFFIXES = {
     "_password",
     "-password",
+    # Dotted client properties, e.g. Kafka's "sasl.password" or
+    # "sasl.oauthbearer.client.secret" in consumer_config / producer_config.
+    ".password",
     "_secret",
     "-secret",
+    ".secret",
     "_token",
     "-token",
+    ".token",
+    # Prefixed schema registry credentials, e.g. Kafka Connect's
+    # "value.converter.basic.auth.user.info".
+    ".basic.auth.user.info",
     "_key",
     "-key",
     "_key_id",
@@ -415,6 +430,49 @@ class OperationalError(GraphError):
     def __init__(self, message: str, info: Optional[dict] = None):
         self.message = message
         self.info = info or {}
+
+
+@dataclasses.dataclass(frozen=True)
+class GraphQLErrorDetail:
+    """One error from the ``errors`` list of a GraphQL response."""
+
+    message: str
+    extensions: Dict[str, object] = dataclasses.field(default_factory=dict, hash=False)
+
+    @property
+    def code(self) -> Optional[int]:
+        """The error code in ``extensions.code``, such as 403 or 404.
+
+        None if the error has no code, for example when the query itself is invalid.
+        """
+        code = self.extensions.get("code")
+        if isinstance(code, int) and not isinstance(code, bool):
+            return code
+        return None
+
+
+class GraphQLQueryError(GraphError):
+    """The DataHub server answered a GraphQL request with errors.
+
+    ``errors`` lists the errors the server sent, in order. Each has a ``message``
+    and, if the server sent one, a ``code``. Entries that are not in the standard
+    GraphQL form are left out.
+
+    Other failures of the same request raise other errors:
+
+    - The server answers with an HTTP error status, such as 400, 429 or 503:
+      :class:`OperationalError`, with no ``errors``.
+    - The server cannot be reached, or the request times out: a ``requests``
+      exception.
+
+    ``GraphQLQueryError`` and ``OperationalError`` are both a ``GraphError``.
+    """
+
+    def __init__(
+        self, message: object, errors: Sequence[GraphQLErrorDetail] = ()
+    ) -> None:
+        super().__init__(message)
+        self.errors: Tuple[GraphQLErrorDetail, ...] = tuple(errors)
 
 
 class ConfigurationError(MetaError):

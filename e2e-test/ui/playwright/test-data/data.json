@@ -169,6 +169,7 @@
     "aspectName": "datasetProperties",
     "aspect": {
       "json": {
+        "name": "SamplePlaywrightHdfsDataset",
         "customProperties": {
           "encoding": "utf-8"
         },

@@ -159,6 +159,11 @@
                     <exclude name=".*" />
                 </methods>
             </class>
+            <class name="com.linkedin.metadata.structuredproperties.validators.StructuredPropertiesValidatorTest">
+                <methods>
+                    <exclude name=".*" />
+                </methods>
+            </class>
             <class name="com.linkedin.metadata.timeseries.search.TimeseriesAspectServiceUnitTest">
                 <methods>
                     <exclude name=".*" />

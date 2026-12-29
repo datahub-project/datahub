@@ -137,6 +137,26 @@ public final class SearchTemplateMustache {
     context.put(
         SearchTemplateContextVariables.COLUMN_NAME_FIELD,
         SearchTemplateFields.keywordPath("name_1"));
+    context.put(
+        SearchTemplateContextVariables.COLUMN_QUALIFIED_NAME_FIELD,
+        SearchTemplateFields.keywordPath("qualifiedName_1"));
+    context.put(
+        SearchTemplateContextVariables.COLUMN_NAME_TEXT, SearchTemplateFields.textPath("name_1"));
+    context.put(
+        SearchTemplateContextVariables.COLUMN_NAME_STEMMED,
+        "name_1" + V3SearchFields.STEMMED_SUFFIX);
+    context.put(
+        SearchTemplateContextVariables.COLUMN_QUALIFIED_NAME_TEXT,
+        SearchTemplateFields.textPath("qualifiedName_1"));
+    context.put(
+        SearchTemplateContextVariables.COLUMN_QUALIFIED_NAME_STEMMED,
+        "qualifiedName_1" + V3SearchFields.STEMMED_SUFFIX);
+    context.put(
+        SearchTemplateContextVariables.COLUMN_DESCRIPTION_TEXT,
+        SearchTemplateFields.textPath("description_1"));
+    context.put(
+        SearchTemplateContextVariables.COLUMN_DESCRIPTION_STEMMED,
+        "description_1" + V3SearchFields.STEMMED_SUFFIX);
     context.put(SearchTemplateContextVariables.URN_FIELD, "urn");
     context.put(SearchTemplateContextVariables.URN_EXACT_FIELD, "urn");
     context.put(SearchTemplateContextVariables.URN_FOLDED_FIELD, "urn.lowercase");

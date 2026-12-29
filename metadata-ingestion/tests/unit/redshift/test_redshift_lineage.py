@@ -14,6 +14,7 @@ from datahub.ingestion.source.redshift.lineage import (
     RedshiftSqlLineage,
     parse_alter_table_rename,
 )
+from datahub.ingestion.source.redshift.query_retry import RedshiftQueryRetry
 from datahub.ingestion.source.redshift.redshift_schema import (
     RedshiftDataDictionary,
     RedshiftSchema,
@@ -197,7 +198,14 @@ def get_lineage_extractor() -> RedshiftSqlLineage:
     report = RedshiftReport()
 
     lineage_extractor = RedshiftSqlLineage(
-        config, report, PipelineContext(run_id="foo"), config.database
+        config,
+        report,
+        PipelineContext(run_id="foo"),
+        config.database,
+        data_dictionary=RedshiftDataDictionary(
+            is_serverless=config.is_serverless,
+            query_retry=RedshiftQueryRetry.disabled(),
+        ),
     )
 
     return lineage_extractor
@@ -226,7 +234,14 @@ def test_user_urn_is_local_part_regardless_of_email_domain():
         end_time=datetime(2024, 1, 10, 12, 0, 0).isoformat() + "Z",
     )
     extractor = RedshiftSqlLineage(
-        config, RedshiftReport(), PipelineContext(run_id="foo"), config.database
+        config,
+        RedshiftReport(),
+        PipelineContext(run_id="foo"),
+        config.database,
+        data_dictionary=RedshiftDataDictionary(
+            is_serverless=config.is_serverless,
+            query_retry=RedshiftQueryRetry.disabled(),
+        ),
     )
     assert str(extractor._user_urn("bob")) == "urn:li:corpuser:bob"
 
@@ -245,7 +260,14 @@ def test_table_pattern_filters_aggregator_usage():
         end_time=datetime(2024, 1, 10, 12, 0, 0).isoformat() + "Z",
     )
     extractor = RedshiftSqlLineage(
-        config, RedshiftReport(), PipelineContext(run_id="foo"), config.database
+        config,
+        RedshiftReport(),
+        PipelineContext(run_id="foo"),
+        config.database,
+        data_dictionary=RedshiftDataDictionary(
+            is_serverless=config.is_serverless,
+            query_retry=RedshiftQueryRetry.disabled(),
+        ),
     )
     # Mark both tables as known so they aren't treated as temp tables (temp
     # tables are filtered before is_allowed_table is consulted).
@@ -284,7 +306,14 @@ def test_query_usage_statistics_emitted_without_column_usage():
         end_time=datetime(2024, 1, 10, 12, 0, 0).isoformat() + "Z",
     )
     extractor = RedshiftSqlLineage(
-        config, RedshiftReport(), PipelineContext(run_id="foo"), config.database
+        config,
+        RedshiftReport(),
+        PipelineContext(run_id="foo"),
+        config.database,
+        data_dictionary=RedshiftDataDictionary(
+            is_serverless=config.is_serverless,
+            query_retry=RedshiftQueryRetry.disabled(),
+        ),
     )
     assert extractor.generate_query_usage is True
     assert extractor.run_unified_queries is True
@@ -327,7 +356,14 @@ def test_query_usage_statistics_accepts_naive_utc_timestamps():
         end_time=datetime(2024, 1, 10, 12, 0, 0).isoformat() + "Z",
     )
     extractor = RedshiftSqlLineage(
-        config, RedshiftReport(), PipelineContext(run_id="foo"), config.database
+        config,
+        RedshiftReport(),
+        PipelineContext(run_id="foo"),
+        config.database,
+        data_dictionary=RedshiftDataDictionary(
+            is_serverless=config.is_serverless,
+            query_retry=RedshiftQueryRetry.disabled(),
+        ),
     )
     extractor.known_urns = {
         "urn:li:dataset:(urn:li:dataPlatform:redshift,dev.public.events,PROD)",
@@ -366,7 +402,14 @@ def test_query_usage_statistics_disabled_when_flag_off():
         end_time=datetime(2024, 1, 10, 12, 0, 0).isoformat() + "Z",
     )
     extractor = RedshiftSqlLineage(
-        config, RedshiftReport(), PipelineContext(run_id="foo"), config.database
+        config,
+        RedshiftReport(),
+        PipelineContext(run_id="foo"),
+        config.database,
+        data_dictionary=RedshiftDataDictionary(
+            is_serverless=config.is_serverless,
+            query_retry=RedshiftQueryRetry.disabled(),
+        ),
     )
     assert extractor.generate_query_usage is False
     assert extractor.aggregator.generate_query_usage_statistics is False
@@ -409,7 +452,14 @@ def test_unified_queries_failure_is_reported_as_failure(monkeypatch):
         end_time=datetime(2024, 1, 10, 12, 0, 0).isoformat() + "Z",
     )
     extractor = RedshiftSqlLineage(
-        config, RedshiftReport(), PipelineContext(run_id="foo"), config.database
+        config,
+        RedshiftReport(),
+        PipelineContext(run_id="foo"),
+        config.database,
+        data_dictionary=RedshiftDataDictionary(
+            is_serverless=config.is_serverless,
+            query_retry=RedshiftQueryRetry.disabled(),
+        ),
     )
 
     def boom(conn, query, parameters=None):
@@ -760,7 +810,14 @@ def test_populate_unified_queries_produces_column_level_usage(monkeypatch):
     )
     report = RedshiftReport()
     lineage_extractor = RedshiftSqlLineage(
-        config, report, PipelineContext(run_id="test-unified"), config.database
+        config,
+        report,
+        PipelineContext(run_id="test-unified"),
+        config.database,
+        data_dictionary=RedshiftDataDictionary(
+            is_serverless=config.is_serverless,
+            query_retry=RedshiftQueryRetry.disabled(),
+        ),
     )
 
     # Register the schema for dev.public.t1 so SELECT * would also resolve, and
@@ -857,7 +914,14 @@ def test_populate_unified_queries_produces_lineage(monkeypatch):
     )
     report = RedshiftReport()
     lineage_extractor = RedshiftSqlLineage(
-        config, report, PipelineContext(run_id="test-lineage"), config.database
+        config,
+        report,
+        PipelineContext(run_id="test-lineage"),
+        config.database,
+        data_dictionary=RedshiftDataDictionary(
+            is_serverless=config.is_serverless,
+            query_retry=RedshiftQueryRetry.disabled(),
+        ),
     )
 
     src_urn = "urn:li:dataset:(urn:li:dataPlatform:redshift,dev.public.src,PROD)"
@@ -967,7 +1031,14 @@ def _run_unified_query(
         end_time="2021-09-16T00:00:00Z",
     )
     lineage_extractor = RedshiftSqlLineage(
-        config, RedshiftReport(), PipelineContext(run_id="test-literal-newline"), "dev"
+        config,
+        RedshiftReport(),
+        PipelineContext(run_id="test-literal-newline"),
+        "dev",
+        data_dictionary=RedshiftDataDictionary(
+            is_serverless=config.is_serverless,
+            query_retry=RedshiftQueryRetry.disabled(),
+        ),
     )
 
     def _make_schema(name: str) -> m.SchemaMetadataClass:
@@ -1103,7 +1174,14 @@ def test_usage_only_via_sql_parsing_no_lineage_edges(monkeypatch):
     )
     report = RedshiftReport()
     lineage_extractor = RedshiftSqlLineage(
-        config, report, PipelineContext(run_id="test-usage-only"), config.database
+        config,
+        report,
+        PipelineContext(run_id="test-usage-only"),
+        config.database,
+        data_dictionary=RedshiftDataDictionary(
+            is_serverless=config.is_serverless,
+            query_retry=RedshiftQueryRetry.disabled(),
+        ),
     )
 
     # Aggregator must not generate lineage when all lineage flags are off.
