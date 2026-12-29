@@ -820,7 +820,6 @@ def test_a_lost_checkpoint_read_fails_the_run_naming_datahub_only_for_datahub(
     def connected(stack: ExitStack) -> None:
         enter_world(stack, resources)
         connect_to_datahub(stack)
-        stack.enter_context(patch.object(VertexAIStateHandler, "AVAILABLE", True))
 
     def checkpoint_read_lost(stack: ExitStack) -> None:
         connected(stack)

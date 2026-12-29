@@ -4,6 +4,7 @@ import threading
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import (
+    AbstractSet,
     Annotated,
     Dict,
     FrozenSet,
@@ -133,16 +134,27 @@ class WrittenVersion:
     billing_id: Optional[str]
     create_millis: Optional[int]
 
+    def made_since(self, millis: int) -> bool:
+        return (self.create_millis or 0) >= millis
+
 
 @dataclass(frozen=True)
 class ProducerPick:
     producer_urn: Optional[str]
     # Only when there is no producer.
-    reason: Optional[Literal["run_not_read", "ambiguous", "no_label_no_candidate"]] = (
-        None
-    )
+    reason: Optional[
+        Literal[
+            "run_not_read",
+            "ambiguous",
+            "no_label_no_candidate",
+            # The one step that fits may not be the only one: older runs were not read.
+            "guess_not_confirmed",
+        ]
+    ] = None
     # The steps an ambiguous pick could not choose between.
     tied: FrozenSet[str] = frozenset()
+    # Every step read today that may have made a version without a label.
+    fitting: FrozenSet[str] = frozenset()
 
 
 # A join reads held runs a page at a time, so a large scope is never loaded whole.
@@ -895,7 +907,15 @@ class ModelUsageTracker(BaseModel):
             and run.start_millis <= version.create_millis <= run.end_millis
         )
 
-    def pick_producer(self, version: WrittenVersion) -> ProducerPick:
+    def pick_producer(
+        self,
+        version: WrittenVersion,
+        window_start_millis: Optional[int] = None,
+        shown: AbstractSet[str] = frozenset(),
+    ) -> ProducerPick:
+        """The step or run that made the version. With `window_start_millis`, only the
+        runs that changed since then were read: a step then counts by its times alone
+        only for a version made since then, or when it is one of the `shown` steps."""
         if version.billing_id is not None:
             record = self.scope.pipeline_runs.get(version.billing_id)
             if record is None:
@@ -914,12 +934,17 @@ class ModelUsageTracker(BaseModel):
             self.scope.held.with_output_model(version.model_id),
             timed=True,
         )
+        fitting = frozenset(run.run_urn for run in candidates)
         if len(candidates) == 1:
-            return ProducerPick(candidates[0].run_urn)
+            if (
+                window_start_millis is None
+                or version.made_since(window_start_millis)
+                or fitting <= shown
+            ):
+                return ProducerPick(candidates[0].run_urn, fitting=fitting)
+            return ProducerPick(None, "guess_not_confirmed", fitting=fitting)
         if candidates:
-            return ProducerPick(
-                None, "ambiguous", frozenset(run.run_urn for run in candidates)
-            )
+            return ProducerPick(None, "ambiguous", tied=fitting, fitting=fitting)
         return ProducerPick(None, "no_label_no_candidate")
 
     def unjoined_runs(self) -> int:

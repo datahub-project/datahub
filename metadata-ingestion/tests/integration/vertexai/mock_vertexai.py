@@ -68,7 +68,11 @@ from datahub.ingestion.source.vertexai.vertexai_utils import (
     RateLimiterLike,
     VertexCaller,
 )
-from datahub.metadata.schema_classes import SystemMetadataClass
+from datahub.metadata.schema_classes import (
+    ExecutionRequestResultClass,
+    StructuredExecutionReportClass,
+    SystemMetadataClass,
+)
 from tests.test_helpers.graph_helpers import MockDataHubGraph
 
 PIPELINE_TASKS_FIXTURE_DIR = Path(__file__).parent / "pipeline_tasks"
@@ -191,7 +195,7 @@ def datahub_http_error(status: int) -> requests.exceptions.HTTPError:
 
 class StoredAspectsGraph(MockDataHubGraph):
     """A DataHub that holds `entity_graph` and records each batched read; a read
-    raises `read_error` when set."""
+    raises `read_error` when set. It took every record of the last ingestion."""
 
     def __init__(
         self, entity_graph: Optional[Dict[str, Dict[str, Any]]] = None
@@ -205,6 +209,20 @@ class StoredAspectsGraph(MockDataHubGraph):
 
     def test_connection(self) -> None:
         return None
+
+    def get_aspect(
+        self, entity_urn: str, aspect_type: Type[_Aspect], version: int = 0
+    ) -> Any:
+        if aspect_type is ExecutionRequestResultClass:
+            return ExecutionRequestResultClass(
+                status="SUCCESS",
+                structuredReport=StructuredExecutionReportClass(
+                    type="CLI_INGEST",
+                    serializedValue='{"sink": {"report": {"failures": []}}}',
+                    contentType="application/json",
+                ),
+            )
+        return super().get_aspect(entity_urn, aspect_type, version)
 
     def get_entities(
         self,

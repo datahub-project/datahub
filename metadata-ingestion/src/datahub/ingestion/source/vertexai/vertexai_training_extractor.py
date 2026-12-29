@@ -36,6 +36,7 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     PIPELINE_BILLING_LABEL,
     TRAINING_JOBS_LEFT_OUT,
     TRAINING_JOBS_LEFT_OUT_TITLE,
+    TRAINING_JOBS_LIMIT_FIRST,
     TRAINING_JOBS_SKIPPED_LATER,
     DatasetTypes,
     DetailCalls,
@@ -170,9 +171,12 @@ class JobWindow:
             self.newest_listed_millis = max(self.newest_listed_millis or 0, newest)
         return sorted(inside, key=self.listed_before)
 
-    def hold(self, job: VertexAiResourceNoun) -> None:
-        # An older job was read only because every job is.
-        if self.start_millis is not None and _created_millis(job) >= self.start_millis:
+    def hold(self, job: VertexAiResourceNoun, in_progress: bool = False) -> None:
+        # An older job in progress is not followed until it ends.
+        if self.start_millis is not None and (
+            _created_millis(job) >= self.start_millis
+            or (self.reads_all and not in_progress)
+        ):
             self.holding_millis.append(_created_millis(job))
 
 
@@ -287,7 +291,7 @@ class VertexAITrainingExtractor:
             kind=ResourceReads.TRAINING_JOBS,
             filter_str=(
                 time_filter(CREATE_TIME_FIELD, ts_millis_to_datetime(start))
-                if start is not None and not window.reads_all
+                if start and not window.reads_all
                 else None
             ),
         )
@@ -317,13 +321,18 @@ class VertexAITrainingExtractor:
             )
             max_jobs = self.config.max_training_jobs_per_type
             if max_jobs is not None and len(jobs) > max_jobs:
-                if not windowed:
+                message = TRAINING_JOBS_LEFT_OUT
+                if windowed:
+                    message += (
+                        TRAINING_JOBS_LIMIT_FIRST
+                        if window.reads_all
+                        else TRAINING_JOBS_SKIPPED_LATER
+                    )
+                else:
                     self._keep_named_datasets(jobs)
                 self.report.warning(
                     title=TRAINING_JOBS_LEFT_OUT_TITLE,
-                    message=TRAINING_JOBS_LEFT_OUT + TRAINING_JOBS_SKIPPED_LATER
-                    if windowed and not window.reads_all
-                    else TRAINING_JOBS_LEFT_OUT,
+                    message=message,
                     context=replace(self._get_scope(), kind=class_name).context(),
                 )
                 self.report.report_training_jobs_skipped_by_cap(len(jobs) - max_jobs)
@@ -331,7 +340,7 @@ class VertexAITrainingExtractor:
             for job_count, job in enumerate(jobs, start=1):
                 log_progress(job_count, max_jobs, class_name)
                 if windowed and in_flight(job):
-                    window.hold(job)
+                    window.hold(job, in_progress=True)
                 held_job = self._as_held_job(job) if holds_backing_jobs else None
                 if held_job is not None:
                     self._held_jobs.append(held_job)

@@ -710,20 +710,22 @@ def test_an_automl_job_naming_an_unwritten_version_replaces_a_stored_step() -> N
 
 
 @pytest.mark.parametrize(
-    ("version_id", "steps", "counter"),
+    ("version_id", "steps", "counter", "count"),
     [
-        pytest.param("2", (), "model_producer_run_not_read", id="run_not_read"),
+        pytest.param("2", (), "model_producer_run_not_read", 1, id="run_not_read"),
         pytest.param(
             "1",
             ("upload-a", "upload-b"),
             "model_producer_ambiguous",
+            1,
             id="ambiguous",
         ),
-        pytest.param("1", (), "model_versions_without_producer", id="no_candidate"),
+        # DataHub shows a maker, so the version is not one without.
+        pytest.param("1", (), "model_versions_without_producer", 0, id="no_candidate"),
     ],
 )
 def test_no_producer_pick_keeps_the_stored_source_run(
-    version_id: str, steps: Tuple[str, ...], counter: str
+    version_id: str, steps: Tuple[str, ...], counter: str, count: int
 ) -> None:
     source = _source_storing(version_id, [_OLD_STEP])
     for step in steps:
@@ -734,7 +736,7 @@ def test_no_producer_pick_keeps_the_stored_source_run(
     written = _properties(_write_models(source, [_links_model([version_id])]))
 
     assert written[_version_urn(version_id)].trainingJobs == [_OLD_STEP]
-    assert getattr(source.report, counter) == 1
+    assert getattr(source.report, counter) == count
     assert source.report.model_producer_stored_step_dropped == 0
 
 
