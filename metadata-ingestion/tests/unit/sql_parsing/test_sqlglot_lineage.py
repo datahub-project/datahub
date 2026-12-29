@@ -9,8 +9,11 @@ from datahub.metadata.urns import DatasetUrn
 from datahub.sql_parsing.schema_resolver import SchemaResolver
 from datahub.sql_parsing.sqlglot_lineage import (
     _CLICKHOUSE_DICTIONARY_FUNCTIONS,
+    _column_name_from_node_name,
+    _sqlglot_lineage_nocache,
     sqlglot_lineage,
 )
+from datahub.sql_parsing.sqlglot_utils import _parse_statement, get_dialect
 from datahub.testing.check_sql_parser_result import assert_sql_result
 from datahub.utilities.cooperative_timeout import CooperativeTimeoutError
 
@@ -3469,3 +3472,78 @@ GROUP BY date
         dialect="clickhouse",
         expected_file=RESOURCE_DIR / "test_clickhouse_materialized_view_to.json",
     )
+
+
+def test_column_names_are_parsed_once_per_distinct_name() -> None:
+    _column_name_from_node_name.cache_clear()
+
+    result = _sqlglot_lineage_nocache(
+        'SELECT "Odd.Name" AS x, "Odd.Name" || b AS y, b AS z FROM my_schema.events',
+        schema_resolver=SchemaResolver(platform="postgres"),
+    )
+
+    assert result.column_lineage is not None
+    assert [
+        [upstream.column for upstream in column.upstreams]
+        for column in result.column_lineage
+    ] == [["Odd.Name"], ["Odd.Name", "b"], ["b"]]
+    cache_info = _column_name_from_node_name.cache_info()
+    assert (cache_info.misses, cache_info.hits) == (2, 2)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT a, b FROM my_schema.events WHERE c IN (1, 2)",
+        "INSERT INTO my_schema.target (x) SELECT a FROM my_schema.events",
+        "CREATE TABLE my_schema.target AS WITH s AS (SELECT * FROM my_schema.events) SELECT a FROM s",
+        "UPDATE my_schema.target SET x = e.a FROM my_schema.events e WHERE target.id = e.id",
+        "MERGE INTO my_schema.target t USING (SELECT a, id FROM my_schema.events) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET x = s.a",
+    ],
+)
+def test_lineage_leaves_cached_tree_untouched(sql: str) -> None:
+    resolver = SchemaResolver(platform="snowflake")
+    cached = _parse_statement(sql, get_dialect("snowflake"))
+    before = repr(cached)
+
+    first = _sqlglot_lineage_nocache(sql, schema_resolver=resolver)
+    second = _sqlglot_lineage_nocache(sql, schema_resolver=resolver)
+
+    assert first.debug_info.error is None
+    assert _parse_statement(sql, get_dialect("snowflake")) is cached
+    assert repr(cached) == before
+    assert first == second
+
+
+def test_merge_source_is_resolved_apart_from_its_alias() -> None:
+    # `src` is the alias of the USING subquery, so it isn't a source inside of it.
+    # The optimizer must not see that alias, which sits on the select's parent.
+    result = sqlglot_lineage(
+        """
+        MERGE INTO my_schema.target AS t
+        USING (SELECT src.y AS k FROM my_schema.events) AS src
+        ON t.k = src.k
+        WHEN MATCHED THEN UPDATE SET k = src.k
+        """,
+        schema_resolver=SchemaResolver(platform="postgres"),
+    )
+
+    assert result.column_lineage is not None
+    assert [u.column for c in result.column_lineage for u in c.upstreams] == ["src.y"]
+
+
+def test_lateral_join_inside_cte_is_listed() -> None:
+    result = sqlglot_lineage(
+        """
+        WITH recent AS (
+            SELECT e.id, o.total
+            FROM my_schema.events e,
+            LATERAL (SELECT total FROM my_schema.orders WHERE orders.id = e.id) o
+        )
+        SELECT id, total FROM recent
+        """,
+        schema_resolver=SchemaResolver(platform="postgres"),
+    )
+
+    assert result.joins is not None
+    assert "LATERAL JOIN" in [join.join_type for join in result.joins]

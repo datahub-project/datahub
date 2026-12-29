@@ -67,6 +67,29 @@ def test_is_dialect_instance():
     assert is_dialect_instance(redshift, ["postgres", "snowflake"])
 
 
+def test_is_dialect_instance_builds_dialects_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snowflake = get_dialect("snowflake")
+    redshift = get_dialect("redshift")
+    built = []
+
+    def _counting_get_dialect(platform: str) -> sqlglot.Dialect:
+        built.append(platform)
+        return get_dialect(platform)
+
+    monkeypatch.setattr(sqlglot_utils, "get_dialect", _counting_get_dialect)
+    sqlglot_utils._is_dialect_subclass.cache_clear()
+
+    for _ in range(3):
+        assert is_dialect_instance(snowflake, "snowflake")
+        # A different instance and a different iterable type share the entry.
+        assert is_dialect_instance(get_dialect("snowflake"), ["snowflake"])
+        assert not is_dialect_instance(redshift, "snowflake")
+
+    assert built == ["snowflake", "snowflake"]
+
+
 def test_mysql_compatible_dialects():
     # TiDB and MariaDB speak the MySQL wire protocol; they must resolve to the
     # MySQL dialect, otherwise sqlglot raises "Unknown dialect" and view/query
@@ -244,6 +267,19 @@ def test_query_generalization(
         assert generalize_query_fast(
             query, dialect=dialect, change_table_names=True
         ) == re.sub(PLACEHOLDER_BACKWARD_FINGERPRINT_NORMALIZATION, "?", expected)
+
+
+def test_generalize_query_leaves_input_tree_untouched() -> None:
+    expression = sqlglot.parse_one(
+        "SELECT a FROM t WHERE b IN (1, 2, c) AND d IS NOT NULL -- note",
+        dialect="postgres",
+    )
+    before = repr(expression)
+
+    first = generalize_query(expression, dialect="postgres")
+
+    assert repr(expression) == before
+    assert generalize_query(expression, dialect="postgres") == first
 
 
 def test_query_fingerprint():
