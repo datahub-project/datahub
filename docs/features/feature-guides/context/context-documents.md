@@ -59,6 +59,8 @@ graph LR
   <img width="70%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/context/context-document-new.png"/>
 </p>
 
+You can also keep documents as Markdown files in a git repository, review each change in a pull request, and publish them to DataHub on merge, with [Context as Code (ctx)](./context-as-code.md). Documents published that way are edited in git: the next deploy replaces changes made to them in DataHub.
+
 ## Guardrails for Specific Tables
 
 Some knowledge belongs to one table: "amounts are in cents", "always filter out `is_test`", "this is a daily snapshot, so never sum across days." Put it in a document and relate the document to the table.

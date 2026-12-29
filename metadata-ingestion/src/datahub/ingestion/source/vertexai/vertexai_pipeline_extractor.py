@@ -239,8 +239,6 @@ class PipelineWindow:
     reads_all: bool = False
     # What the last ingestion saved for this project and region.
     prior: Optional[VertexAIPairState] = None
-    # Whether an earlier ingestion wrote this project and region.
-    earlier_state: bool = False
     # Each listed run once, the one that changed last first.
     listed: List[ListedRun] = field(default_factory=list)
     # Set when the runs were listed without a filter.
@@ -694,8 +692,6 @@ class VertexAIPipelineExtractor:
         window = PipelineWindow(
             start_millis=None,
             reads_all=reads_all,
-            earlier_state=not reads_all
-            and self._state_handler.has_earlier_state(project_id, region, self._carry),
             requested_millis=get_sys_time(),
         )
         filter_str = None
@@ -729,11 +725,7 @@ class VertexAIPipelineExtractor:
         for run in listed:
             newest.setdefault(run.pipeline_id, run)
         writers = {run.resource_name for run in listed if window.covers(run)}
-        writers.update(
-            run.resource_name
-            for run in newest.values()
-            if run.in_flight or not window.earlier_state
-        )
+        writers.update(run.resource_name for run in newest.values())
         return [
             *((run, True) for run in listed if run.resource_name in writers),
             *(
@@ -927,7 +919,9 @@ class VertexAIPipelineExtractor:
             if stateful is not None and stateful.remove_stale_metadata
             else None
         )
-        if not (self.window.earlier_state if stored is None else urn in stored):
+        prior = self.window.prior
+        written_before = prior is not None and prior.pipeline_time_millis is not None
+        if not (written_before if stored is None else urn in stored):
             return False
         self._carry.keep_urn(urn)
         return True

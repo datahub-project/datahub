@@ -770,7 +770,7 @@ class VertexAISource(StatefulIngestionSourceBase):
             if (
                 not has_saved_state
                 and (self.config.include_pipelines or self.config.include_training_jobs)
-                and self._carry.project_ingested_before(project_id)
+                and self._carry.last_urns()
             ):
                 self.state_handler.note_full_read()
         resources = iter(self._gen_project_resource_workunits(project_id))
