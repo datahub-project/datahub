@@ -2645,6 +2645,23 @@ def _simplify_select_into(statement: sqlglot.exp.Expression) -> sqlglot.exp.Expr
     return create
 
 
+def _alias_bare_snowflake_stages(statement: sqlglot.exp.Expression) -> None:
+    # qualify_tables aliases each source by re-parsing its name with
+    # parse_identifier, which reads a bare stage like `@stg` as a Parameter. The
+    # compiled sqlglot[c] build enforces the Identifier return type and raises
+    # TypeError (https://github.com/tobymao/sqlglot/issues/9685). An existing
+    # alias skips that re-parse. Quoting the stage text matches the alias qualify
+    # already gives a stage with a path (`@stg/p AS "@stg/p"`).
+    for table in statement.find_all(sqlglot.exp.Table):
+        if is_snowflake_stage_table(table) and not table.alias:
+            table.set(
+                "alias",
+                sqlglot.exp.TableAlias(
+                    this=sqlglot.exp.to_identifier(table.name, quoted=True)
+                ),
+            )
+
+
 def _sqlglot_lineage_inner(
     sql: sqlglot.exp.ExpOrStr,
     schema_resolver: SchemaResolverInterface,
@@ -2694,6 +2711,7 @@ def _sqlglot_lineage_inner(
     # )
 
     statement = _simplify_select_into(statement)
+    _alias_bare_snowflake_stages(statement)
 
     # Make sure the tables are resolved with the default db / schema.
     # This only works for Unionable statements. For other types of statements,

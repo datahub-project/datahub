@@ -7,8 +7,10 @@ import pytest
 
 from datahub.metadata.urns import DatasetUrn
 from datahub.sql_parsing.schema_resolver import SchemaResolver
+from datahub.sql_parsing.sql_parsing_common import QueryType
 from datahub.sql_parsing.sqlglot_lineage import (
     _CLICKHOUSE_DICTIONARY_FUNCTIONS,
+    create_lineage_sql_parsed_result,
     sqlglot_lineage,
 )
 from datahub.testing.check_sql_parser_result import assert_sql_result
@@ -3210,6 +3212,90 @@ def test_snowflake_copy_into_from_stage_select() -> None:
         default_schema="schema",
         expected_file=RESOURCE_DIR / "test_snowflake_copy_into_from_stage_select.json",
     )
+
+
+def test_snowflake_copy_into_from_bare_stage_select() -> None:
+    # A stage with no path used to crash the compiled sqlglot[c] build in qualify.
+    assert_sql_result(
+        "COPY INTO t FROM (SELECT $1 FROM @stg)",
+        dialect="snowflake",
+        default_db="db",
+        default_schema="schema",
+        expected_file=RESOURCE_DIR
+        / "test_snowflake_copy_into_from_bare_stage_select.json",
+    )
+
+
+# The crash only shows with the compiled sqlglot[c] build, which enforces
+# parse_identifier's Identifier return type. Under pure-Python sqlglot
+# (DATAHUB_SQLGLOT_DISABLE_C=1) these cases pass even without the fix.
+@pytest.mark.parametrize(
+    ("sql", "expected_type", "expected_in", "expected_out"),
+    [
+        ("INSERT INTO t SELECT $1 FROM @stg", QueryType.INSERT, [], "db.schema.t"),
+        (
+            "COPY INTO IDENTIFIER('db.s.t') FROM (SELECT $1 FROM @stg)",
+            QueryType.INSERT,
+            [],
+            "db.s.t",
+        ),
+        (
+            'COPY INTO t FROM (SELECT $1 FROM @"my stg")',
+            QueryType.INSERT,
+            [],
+            "db.schema.t",
+        ),
+        (
+            "WITH x AS (SELECT $1 FROM @stg) INSERT INTO t SELECT * FROM x",
+            QueryType.INSERT,
+            [],
+            "db.schema.t",
+        ),
+        (
+            "CREATE TABLE t AS SELECT $1 FROM @stg",
+            QueryType.CREATE_TABLE_AS_SELECT,
+            [],
+            "db.schema.t",
+        ),
+        (
+            "INSERT INTO t SELECT $1, b.c FROM @stg JOIN src b ON $2 = b.id",
+            QueryType.INSERT,
+            ["db.schema.src"],
+            "db.schema.t",
+        ),
+        (
+            "INSERT INTO t SELECT $1 FROM @stg UNION ALL SELECT c FROM src",
+            QueryType.INSERT,
+            ["db.schema.src"],
+            "db.schema.t",
+        ),
+        # Control: a stage with a path never hit the crash.
+        (
+            "COPY INTO t FROM (SELECT $1 FROM @stg/p)",
+            QueryType.INSERT,
+            [],
+            "db.schema.t",
+        ),
+    ],
+)
+def test_snowflake_bare_stage_source_is_a_write(
+    sql: str, expected_type: QueryType, expected_in: List[str], expected_out: str
+) -> None:
+    result = create_lineage_sql_parsed_result(
+        query=sql,
+        platform="snowflake",
+        platform_instance=None,
+        env="PROD",
+        default_db="db",
+        default_schema="schema",
+    )
+
+    assert result.debug_info.error is None
+    assert result.query_type == expected_type
+    assert result.in_tables == [
+        DatasetUrn("snowflake", name, "PROD").urn() for name in expected_in
+    ]
+    assert result.out_tables == [DatasetUrn("snowflake", expected_out, "PROD").urn()]
 
 
 def test_snowflake_copy_unload_to_stage() -> None:
