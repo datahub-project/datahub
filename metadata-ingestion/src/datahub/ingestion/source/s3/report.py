@@ -16,6 +16,8 @@ class DataLakeSourceReport(StaleEntityRemovalSourceReport):
 
     objects_listed: int = 0
     folders_scanned: int = 0
+    # Buckets or folders under a wildcard that could not be listed.
+    num_listings_skipped: int = 0
     # Number of tables for which tags were fetched (one get_s3_tags call each,
     # which may issue multiple AWS requests internally), not a literal API count.
     tables_tagged: int = 0

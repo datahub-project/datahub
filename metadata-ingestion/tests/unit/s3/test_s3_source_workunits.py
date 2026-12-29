@@ -8,10 +8,11 @@ from typing import Any, Iterable, Optional, Type
 from unittest.mock import create_autospec, patch
 
 import pytest
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ConnectionClosedError
 from mypy_boto3_s3 import S3Client
 
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.source.aws import s3_boto_utils
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.schema_inference import avro, csv_tsv, json, parquet
 from datahub.metadata.schema_classes import (
@@ -492,3 +493,51 @@ def test_missing_bucket_in_templated_path_is_warned_not_raised() -> None:
 
     assert list(source.get_workunits_internal()) == []
     assert "Missing bucket" in log_messages(source.report.warnings)
+
+
+@pytest.mark.parametrize(
+    "include",
+    [
+        pytest.param("s3://*/data/{table}/*.csv", id="while-resolving-wildcards"),
+        pytest.param("s3://*/{table}/*.csv", id="while-listing-table-folders"),
+    ],
+)
+def test_unreadable_bucket_under_a_wildcard_is_skipped_and_fails_the_run(
+    s3_client: S3Client, include: str
+) -> None:
+    key = include.removeprefix("s3://*/").replace("{table}", "t").replace("*", "f")
+    for bucket in ("bucket-a", "bucket-b", "bucket-c"):
+        s3_client.create_bucket(Bucket=bucket)
+        s3_client.put_object(Bucket=bucket, Key=key, Body=CSV_BODY.encode())
+    source = make_s3_source({"include": include}, aws_config=AWS_CONFIG)
+    list_folders = s3_boto_utils.list_folders
+
+    def drop_connection(bucket_name: str, *args: Any) -> Iterable[str]:
+        if bucket_name == "bucket-b":
+            raise ConnectionClosedError(endpoint_url="https://bucket-b.example.com")
+        return list_folders(bucket_name, *args)
+
+    with patch.object(s3_boto_utils, "list_folders", drop_connection):
+        urns = dataset_urns(aspects_by_urn(source.get_workunits_internal()))
+
+    assert len(urns) == 2
+    assert "bucket-a" in urns[0]
+    assert "bucket-c" in urns[1]
+    assert source.report.num_listings_skipped == 1
+    assert [f.title for f in source.report.failures] == ["Skipped an unreadable path"]
+
+
+def test_unreadable_named_bucket_still_stops_the_run(s3_client: S3Client) -> None:
+    source = make_s3_source(
+        {"include": "s3://bucket-a/*/{table}/*.csv"}, aws_config=AWS_CONFIG
+    )
+
+    with (
+        patch.object(
+            s3_boto_utils,
+            "list_folders",
+            side_effect=ConnectionClosedError(endpoint_url="https://example.com"),
+        ),
+        pytest.raises(ConnectionClosedError),
+    ):
+        list(source.get_workunits_internal())
