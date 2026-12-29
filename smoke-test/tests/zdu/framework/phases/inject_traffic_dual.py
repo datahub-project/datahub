@@ -14,13 +14,13 @@ from __future__ import annotations
 import logging
 import time
 from datetime import datetime
-from typing import Any
 
 from .base import Phase, PhaseResult
-from ..context import IndexState, TestContext
+from ..context import TestContext
 from ..datahub_client import DataHubClient
 from ..es_client import ElasticsearchClient
 from ..mysql_client import MySQLClient
+from ..traffic_checks import check_dashboard_writes
 
 log = logging.getLogger(__name__)
 
@@ -119,52 +119,4 @@ class InjectTrafficDualPhase(Phase):
         Best-effort — relies on a real Phase 1 reindex having run. Returns
         warning strings; doesn't fail the phase.
         """
-        if not ctx.upgrade_blocking or not ctx.upgrade_blocking.indices:
-            return []
-
-        target = self._find_dashboard_index(ctx.upgrade_blocking.indices)
-        if target is None:
-            return []
-        old_idx = target.old_backing_index_name
-        new_idx = target.next_index_name
-        if old_idx is None or new_idx is None or old_idx == new_idx:
-            self._sanity_check_single_index(old_idx or new_idx, urns)
-            return []
-
-        warnings: list[str] = []
-        for urn in urns:
-            doc_id = urn  # get_doc looks the doc up by its urn field.
-            old_doc = self._safe_get_doc(old_idx, doc_id)
-            new_doc = self._safe_get_doc(new_idx, doc_id)
-            if old_doc is None:
-                warnings.append(f"{urn}: missing from OLD index {old_idx}")
-            if new_doc is None:
-                warnings.append(f"{urn}: missing from NEW index {new_idx}")
-        return warnings
-
-    def _find_dashboard_index(self, indices: list[IndexState]) -> IndexState | None:
-        for idx in indices:
-            if "dashboard" in idx.alias.lower():
-                return idx
-        return None
-
-    def _sanity_check_single_index(
-        self, index_name: str | None, urns: list[str]
-    ) -> None:
-        if index_name is None or not urns:
-            return
-        first_urn = urns[0]
-        doc = self._safe_get_doc(index_name, first_urn)
-        if doc is None:
-            log.warning(
-                "InjectTrafficDual sanity: %s not in single-image index %s",
-                first_urn,
-                index_name,
-            )
-
-    def _safe_get_doc(self, index_name: str, doc_id: str) -> dict[str, Any] | None:
-        try:
-            return self._es.get_doc(index_name, doc_id)
-        except Exception as exc:
-            log.warning("ES get_doc failed for %s/%s: %s", index_name, doc_id, exc)
-            return None
+        return check_dashboard_writes(ctx, urns, self._es, log, dual=True)

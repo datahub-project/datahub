@@ -100,6 +100,18 @@ public class SearchUtils {
     }
   }
 
+  /**
+   * The search template {@code view} names, or null. A search through the View applies it with
+   * {@link OperationContext#withViewSearchTemplate}, after the request's flags, so a template the
+   * request names itself wins.
+   */
+  @Nullable
+  public static Urn viewSearchTemplate(@Nullable final DataHubViewInfo view) {
+    return view != null && view.hasDefinition() && view.getDefinition().hasSearchTemplate()
+        ? view.getDefinition().getSearchTemplate()
+        : null;
+  }
+
   //  Assumption is that filter values for degree are either null, 3+, 2, or 1.
   public static Integer getMaxHops(List<FacetFilterInput> filters) {
     Set<String> degreeFilterValues =

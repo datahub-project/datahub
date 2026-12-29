@@ -2417,6 +2417,36 @@ def test_physically_bound_assertions_use_physical_column_names(
     assert paths == {"customer_id"}
 
 
+def test_tag_prefix_reaches_schema_assertion_field_tags(
+    tmp_path: pathlib.Path,
+) -> None:
+    body = _VALID_CONTRACT_BODY.replace(
+        "        logicalType: number\n",
+        "        logicalType: number\n        tags: [uid]\n",
+    )
+    contract_file = _write(tmp_path / "c.odcs.yaml", body)
+    src = _make_source(tmp_path, path=str(contract_file), tag_prefix="odcs.")
+    workunits = list(src.get_workunits_internal())
+
+    def field_tags(schema: SchemaMetadataClass) -> Dict[str, Set[str]]:
+        return {
+            f.fieldPath: {t.tag for t in (f.globalTags.tags if f.globalTags else [])}
+            for f in schema.fields
+        }
+
+    [dataset_schema] = _aspects_of(workunits, SchemaMetadataClass)
+    [schema_assertion] = [
+        info.schemaAssertion
+        for info in _aspects_of(workunits, AssertionInfoClass)
+        if info.schemaAssertion is not None
+    ]
+    column_tags = field_tags(dataset_schema)
+    # The assertion pins the dataset's columns, so its tags must be the same
+    # entities; the prefixed urn guards against both sides losing the prefix.
+    assert field_tags(schema_assertion.schema) == column_tags
+    assert set().union(*column_tags.values()) == {"urn:li:tag:odcs.uid"}
+
+
 def _field_assertion_paths(workunits: List) -> Set[str]:
     paths = set()
     for info in _aspects_of(workunits, AssertionInfoClass):

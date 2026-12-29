@@ -30,6 +30,7 @@ from sqlalchemy.exc import NoSuchTableError, ProgrammingError
 from sqlalchemy.pool import Pool, QueuePool
 from sqlalchemy.sql import sqltypes as types
 from sqlalchemy.types import TypeDecorator, TypeEngine
+from typing_extensions import deprecated
 
 from datahub.configuration.common import AllowDenyPattern
 from datahub.emitter.mce_builder import (
@@ -118,6 +119,7 @@ from datahub.metadata.schema_classes import (
 from datahub.sql_parsing.schema_resolver import SchemaResolver
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
 from datahub.telemetry import telemetry
+from datahub.utilities.deprecation import deprecation_message, warn_deprecated_once
 from datahub.utilities.registries.domain_registry import DomainRegistry
 from datahub.utilities.sqlalchemy_type_converter import (
     get_native_data_type_for_sqlalchemy_type,
@@ -135,8 +137,20 @@ if TYPE_CHECKING:
 logger: logging.Logger = logging.getLogger(__name__)
 
 
+@deprecated(
+    (
+        "SqlWorkUnit is deprecated and will be removed no earlier than June 2027. "
+        "Use MetadataWorkUnit instead."
+    ),
+    category=None,
+)
 class SqlWorkUnit(MetadataWorkUnit):
-    pass
+    # Hidden from type checkers so they keep checking MetadataWorkUnit's typed constructors.
+    if not TYPE_CHECKING:
+
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            warn_deprecated_once(deprecation_message(SqlWorkUnit))
+            super().__init__(*args, **kwargs)
 
 
 _field_type_mapping: Dict[Type[TypeEngine], Type] = {

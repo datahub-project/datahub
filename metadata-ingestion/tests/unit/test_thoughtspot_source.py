@@ -128,6 +128,10 @@ def _aspect_as(wu: MetadataWorkUnit, cls: Type[_AspectT]) -> _AspectT:
     return mcp.aspect
 
 
+def _input_urns(chart_info: ChartInfoClass) -> List[str]:
+    return [edge.destinationUrn for edge in chart_info.inputEdges or []]
+
+
 def _make_tml_stubbed_client(
     items: List[Dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> ThoughtSpotClient:
@@ -1162,16 +1166,16 @@ class TestThoughtSpotSourceLineageExtraction:
 
         workunits = list(source.get_workunits_internal())
 
-        # SDK V2 puts lineage in chartInfo.inputs (not separate upstreamLineage aspect)
+        # SDK V2 puts lineage in chartInfo.inputEdges (not separate upstreamLineage aspect)
         chart_info_wus = [wu for wu in workunits if _mcp(wu).aspectName == "chartInfo"]
 
         assert len(chart_info_wus) > 0
 
-        # Verify upstream datasets are in inputs
-        chart_info = _aspect_as(chart_info_wus[0], ChartInfoClass)
-        assert len(chart_info.inputs or []) == 2
-        assert any("tbl1" in urn for urn in chart_info.inputs or [])
-        assert any("tbl2" in urn for urn in chart_info.inputs or [])
+        # Verify upstream datasets are in inputEdges
+        inputs = _input_urns(_aspect_as(chart_info_wus[0], ChartInfoClass))
+        assert len(inputs) == 2
+        assert any("tbl1" in urn for urn in inputs)
+        assert any("tbl2" in urn for urn in inputs)
 
     @patch("datahub.ingestion.source.thoughtspot.source.ThoughtSpotClient")
     def test_answer_column_lineage_extracted_from_search_query(self, mock_client_class):
@@ -1274,9 +1278,9 @@ class TestThoughtSpotSourceLineageExtraction:
         # chartInfo should have empty or None inputs
         chart_info_wus = [wu for wu in workunits if _mcp(wu).aspectName == "chartInfo"]
         assert len(chart_info_wus) > 0
-        inputs = _aspect_as(chart_info_wus[0], ChartInfoClass).inputs
-        # SDK V2 may return None or empty list for no lineage
-        assert inputs is None or len(inputs) == 0
+        chart_info = _aspect_as(chart_info_wus[0], ChartInfoClass)
+        assert not chart_info.inputs
+        assert not chart_info.inputEdges
 
 
 class TestThoughtSpotSourceContainerHierarchy:
@@ -1702,8 +1706,12 @@ class TestThoughtSpotSourceLiveboardVisualizationReferences:
         mock_client.get_workspaces.return_value = []
         liveboard = LiveboardResponse(id="lb1", name="Sales Dashboard")
         liveboard.visualizations = [
-            VisualizationResponse(id="viz1", name="viz1", answer_id="ans1"),
-            VisualizationResponse(id="viz2", name="viz2", answer_id="ans2"),
+            VisualizationResponse(
+                id="viz1", name="viz1", answer_id="ans1", source_table_ids=["tbl-a"]
+            ),
+            VisualizationResponse(
+                id="viz2", name="viz2", answer_id="ans2", source_table_ids=["tbl-b"]
+            ),
         ]
         mock_client.iter_liveboards.return_value = [liveboard]
 
@@ -1729,13 +1737,13 @@ class TestThoughtSpotSourceLiveboardVisualizationReferences:
         # Should have 2 chart entities (one per visualization)
         assert len(chart_info_wus) == 2
 
-        # Verify visualizations have lineage to their answers
+        # Each visualization has exactly one upstream: its source table.
+        expected_table = {"viz1": "tbl-a", "viz2": "tbl-b"}
         for chart_info_wu in chart_info_wus:
-            chart_info = _aspect_as(chart_info_wu, ChartInfoClass)
-            if chart_info.inputs:
-                # Each visualization with answer_id should have upstream lineage
-                assert len(chart_info.inputs or []) == 1
-                assert "ans" in chart_info.inputs[0]  # Should reference ans1 or ans2
+            inputs = _input_urns(_aspect_as(chart_info_wu, ChartInfoClass))
+            assert len(inputs) == 1
+            viz_id = next(v for v in expected_table if v in chart_info_wu.get_urn())
+            assert expected_table[viz_id] in inputs[0]
 
     @patch("datahub.ingestion.source.thoughtspot.source.ThoughtSpotClient")
     def test_liveboard_with_no_visualizations_has_empty_charts_list(
@@ -2607,13 +2615,12 @@ class TestThoughtSpotModels:
         chart_info_wus = [wu for wu in workunits if _mcp(wu).aspectName == "chartInfo"]
         assert len(chart_info_wus) == 1
 
-        chart_info = _aspect_as(chart_info_wus[0], ChartInfoClass)
-        assert chart_info.inputs is not None
-        assert len(chart_info.inputs or []) == 1
+        inputs = _input_urns(_aspect_as(chart_info_wus[0], ChartInfoClass))
+        assert len(inputs) == 1
 
         # Upstream should be a dataset URN, not a chart URN — that's the
         # whole point of the Chart→Dataset hierarchy.
-        upstream_urn = chart_info.inputs[0]
+        upstream_urn = inputs[0]
         assert "urn:li:dataset:" in upstream_urn
         assert "worksheet-abc" in upstream_urn
 

@@ -32,6 +32,7 @@ export const useSidebarFilters = (): SidebarFilters => {
         query: latestQuery,
         orFilters: latestOrFilters,
         viewUrn: latestViewUrn,
+        searchTemplate: latestSearchTemplate,
     } = useGetSearchQueryInputs(excludedFilterFields);
 
     const latestSidebarFilters = useMemo(
@@ -41,8 +42,17 @@ export const useSidebarFilters = (): SidebarFilters => {
             query: latestQuery,
             orFilters: applyOrFilterOverrides(latestOrFilters, filterOverrides),
             viewUrn: latestViewUrn,
+            searchTemplate: latestSearchTemplate,
         }),
-        [entityType, filterOverrides, latestEntityFilters, latestOrFilters, latestQuery, latestViewUrn],
+        [
+            entityType,
+            filterOverrides,
+            latestEntityFilters,
+            latestOrFilters,
+            latestQuery,
+            latestViewUrn,
+            latestSearchTemplate,
+        ],
     );
 
     const [sidebarFilters, setSidebarFilters] = useState(latestSidebarFilters);

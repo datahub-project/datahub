@@ -2,6 +2,12 @@
 
 The `dbt-cloud` module ingests metadata from Dbt into DataHub. It is intended for production ingestion workflows and module-specific capabilities are documented below.
 
+#### Sources are named by their `identifier`
+
+A dbt source's dataset name and URN, on the dbt platform and on the target platform, come from its `identifier`, the physical table name, not its logical `name`. The two differ only when the source sets `identifier`; dbt otherwise defaults it to `name`. The identifier is used as written: if it is upper case and `convert_urns_to_lowercase` is `false`, the URN keeps that case.
+
+Before [#19522](https://github.com/datahub-project/datahub/pull/19522), the identifier was used only with the deprecated `use_identifiers` flag. Upgrading moves each renamed source to a new URN once, and stale-entity removal soft-deletes the dbt entity at the old URN. Target-platform entities are never soft-deleted by the dbt source. Update any references to the old source URNs.
+
 ### Prerequisites
 
 Before running ingestion, ensure network connectivity to the source, valid authentication credentials, and read permissions for metadata APIs required by this module.

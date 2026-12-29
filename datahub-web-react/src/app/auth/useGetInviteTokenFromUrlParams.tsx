@@ -1,9 +1,8 @@
-import * as QueryString from 'query-string';
 import { useLocation } from 'react-router-dom';
+
+import { INVITE_TOKEN_PARAM, getAuthTokenFromUrl } from '@app/auth/authTokenUrl';
 
 export default function useGetInviteTokenFromUrlParams() {
     const location = useLocation();
-    const params = QueryString.parse(location.search, { arrayFormat: 'comma' });
-    const inviteToken: string = params.invite_token as string;
-    return inviteToken;
+    return getAuthTokenFromUrl(location, INVITE_TOKEN_PARAM) as string;
 }

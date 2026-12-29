@@ -190,6 +190,11 @@ public class AuthorizationUtils {
     return AuthUtil.isAuthorized(context.getOperationContext(), PoliciesConfig.MANAGE_GLOBAL_VIEWS);
   }
 
+  public static boolean canManageGlobalSearchTemplates(@Nonnull QueryContext context) {
+    return AuthUtil.isAuthorized(
+        context.getOperationContext(), PoliciesConfig.MANAGE_GLOBAL_SEARCH_TEMPLATES);
+  }
+
   public static boolean canManageGlobalSettings(@Nonnull QueryContext context) {
     return AuthUtil.isAuthorized(
         context.getOperationContext(), PoliciesConfig.MANAGE_GLOBAL_SETTINGS);
@@ -475,7 +480,11 @@ public class AuthorizationUtils {
                                   if (nestedEntity == null) {
                                     return null;
                                   } else {
-                                    return restrictEntity(nestedEntity, getter.getReturnType());
+                                    // Not getter.getReturnType(): a field typed as an
+                                    // interface (Entity, e.g. SchemaFieldEntity.parent or
+                                    // Incident.entity) returns the interface, which has no
+                                    // constructor.
+                                    return restrictEntity(nestedEntity, nestedEntity.getClass());
                                   }
                                 }
                                 log.error(

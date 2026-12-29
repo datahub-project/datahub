@@ -624,9 +624,9 @@
                     "actor": "urn:li:corpuser:john.doe"
                 }
             },
-            "inputs": [
+            "inputEdges": [
                 {
-                    "string": "urn:li:dataset:(urn:li:dataPlatform:thoughtspot,prod.worksheet-1,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:thoughtspot,prod.worksheet-1,PROD)"
                 }
             ]
         }
@@ -774,9 +774,9 @@
                     "actor": "urn:li:corpuser:john.doe"
                 }
             },
-            "inputs": [
+            "inputEdges": [
                 {
-                    "string": "urn:li:dataset:(urn:li:dataPlatform:thoughtspot,prod.worksheet-2,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:thoughtspot,prod.worksheet-2,PROD)"
                 }
             ]
         }

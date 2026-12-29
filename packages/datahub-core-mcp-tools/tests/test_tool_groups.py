@@ -335,3 +335,14 @@ async def test_the_writes_switch_removes_the_ingestion_groups_writes(
         "list_ingestion_run_entities",
     }
     assert all(t.annotations.read_only_hint for t in tools)
+
+
+def test_domain_note_needs_both_get_entities_and_search():
+    # The note follows the membersHint only get_entities returns, with a search.
+    both = build_instructions(InstructionSize.LARGE, {"search", "get_entities"})
+    no_get = build_instructions(InstructionSize.LARGE, {"search"})
+    no_search = build_instructions(InstructionSize.LARGE, {"get_entities"})
+
+    assert both is not None and "membersHint" in both
+    assert no_get is not None and "membersHint" not in no_get
+    assert no_search is not None and "membersHint" not in no_search

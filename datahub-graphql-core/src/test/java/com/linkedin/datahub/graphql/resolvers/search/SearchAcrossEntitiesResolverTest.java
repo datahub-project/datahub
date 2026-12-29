@@ -66,6 +66,7 @@ public class SearchAcrossEntitiesResolverTest {
 
   private static final Urn TEST_VIEW_URN = UrnUtils.getUrn("urn:li:dataHubView:test");
   private static final Urn TEST_USER_URN = UrnUtils.getUrn("urn:li:corpuser:test");
+  private static final Urn VIEW_TEMPLATE_URN = UrnUtils.getUrn("urn:li:searchTemplate:view-own");
 
   @Test
   public static void testApplyViewNullBaseFilter() throws Exception {
@@ -1294,6 +1295,111 @@ public class SearchAcrossEntitiesResolverTest {
     Assert.assertFalse(failure.getCause() instanceof DataHubGraphQLException, failure.toString());
     Mockito.verify(mockClient, Mockito.times(2))
         .searchAcrossEntities(any(), any(), any(), any(), anyInt(), anyInt(), any(), any());
+  }
+
+  @Test
+  public static void testAViewsSearchTemplateServesASearchThatNamesNone() throws Exception {
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+    Mockito.when(
+            mockClient.searchAcrossEntities(
+                any(), any(), any(), any(), anyInt(), anyInt(), any(), any()))
+        .thenReturn(emptySearchResult());
+    SearchAcrossEntitiesResolver resolver =
+        new SearchAcrossEntitiesResolver(
+            mockClient, initMockViewService(TEST_VIEW_URN, viewNamingTemplate(VIEW_TEMPLATE_URN)));
+    SearchAcrossEntitiesInput input = namedTemplateSearch(null);
+    input.setSearchFlags(null);
+    input.setViewUrn(TEST_VIEW_URN.toString());
+
+    resolver.get(environment(input)).get();
+
+    OperationContext searched = capturedSearchContext(mockClient);
+    Assert.assertEquals(
+        searched.getSearchContext().getSearchFlags().getSearchTemplate(), VIEW_TEMPLATE_URN);
+    Assert.assertTrue(searched.getSearchContext().isSearchTemplateFromView());
+  }
+
+  @Test
+  public static void testATemplateTheRequestNamesWinsOverTheViews() throws Exception {
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+    Mockito.when(
+            mockClient.searchAcrossEntities(
+                any(), any(), any(), any(), anyInt(), anyInt(), any(), any()))
+        .thenReturn(emptySearchResult());
+    SearchAcrossEntitiesResolver resolver =
+        new SearchAcrossEntitiesResolver(
+            mockClient, initMockViewService(TEST_VIEW_URN, viewNamingTemplate(VIEW_TEMPLATE_URN)));
+    SearchAcrossEntitiesInput input = namedTemplateSearch("urn:li:searchTemplate:semantic");
+    input.setViewUrn(TEST_VIEW_URN.toString());
+
+    resolver.get(environment(input)).get();
+
+    OperationContext searched = capturedSearchContext(mockClient);
+    Assert.assertEquals(
+        searched.getSearchContext().getSearchFlags().getSearchTemplate(),
+        UrnUtils.getUrn("urn:li:searchTemplate:semantic"));
+    Assert.assertFalse(searched.getSearchContext().isSearchTemplateFromView());
+  }
+
+  @Test
+  public static void testTheKeywordFallbackTreatsAViewsTemplateAsNamed() throws Exception {
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+    Mockito.when(
+            mockClient.searchAcrossEntities(
+                any(), any(), any(), any(), anyInt(), anyInt(), any(), any()))
+        .thenThrow(embeddingFailure(QueryEmbeddingException.REJECTED))
+        .thenReturn(emptySearchResult());
+    SearchAcrossEntitiesResolver resolver =
+        new SearchAcrossEntitiesResolver(
+            mockClient, initMockViewService(TEST_VIEW_URN, viewNamingTemplate(VIEW_TEMPLATE_URN)));
+    SearchFlags flags = new SearchFlags();
+    flags.setKeywordFallbackOnEmbeddingFailure(true);
+    SearchAcrossEntitiesInput input = namedTemplateSearch(null);
+    input.setSearchFlags(flags);
+    input.setViewUrn(TEST_VIEW_URN.toString());
+
+    SearchResults result = resolver.get(environment(input)).get();
+
+    Assert.assertEquals(result.getKeywordFallback(), QueryEmbeddingException.REJECTED);
+    ArgumentCaptor<OperationContext> contexts = ArgumentCaptor.forClass(OperationContext.class);
+    Mockito.verify(mockClient, Mockito.times(2))
+        .searchAcrossEntities(
+            contexts.capture(), any(), any(), any(), anyInt(), anyInt(), any(), any());
+    Assert.assertEquals(
+        contexts.getAllValues().get(0).getSearchContext().getSearchFlags().getSearchTemplate(),
+        VIEW_TEMPLATE_URN);
+    Assert.assertFalse(
+        contexts.getAllValues().get(1).getSearchContext().getSearchFlags().hasSearchTemplate());
+  }
+
+  private static DataHubViewInfo viewNamingTemplate(Urn template) {
+    return new DataHubViewInfo()
+        .setName("test")
+        .setType(DataHubViewType.GLOBAL)
+        .setCreated(new AuditStamp().setTime(0L).setActor(TEST_USER_URN))
+        .setLastModified(new AuditStamp().setTime(0L).setActor(TEST_USER_URN))
+        .setDefinition(
+            new DataHubViewDefinition()
+                .setEntityTypes(new StringArray())
+                .setFilter(new Filter().setOr(new ConjunctiveCriterionArray()))
+                .setSearchTemplate(template));
+  }
+
+  private static SearchResult emptySearchResult() {
+    return new SearchResult()
+        .setEntities(new SearchEntityArray())
+        .setNumEntities(0)
+        .setFrom(0)
+        .setPageSize(10)
+        .setMetadata(new SearchResultMetadata());
+  }
+
+  private static OperationContext capturedSearchContext(EntityClient mockClient) throws Exception {
+    ArgumentCaptor<OperationContext> context = ArgumentCaptor.forClass(OperationContext.class);
+    Mockito.verify(mockClient, Mockito.times(1))
+        .searchAcrossEntities(
+            context.capture(), any(), any(), any(), anyInt(), anyInt(), any(), any());
+    return context.getValue();
   }
 
   /** A keyword search that names {@code template} in the searchTemplate flag. */

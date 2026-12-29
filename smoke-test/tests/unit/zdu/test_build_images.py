@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from pathlib import Path
 from unittest.mock import MagicMock, call, patch
 
@@ -26,6 +27,40 @@ def phase(tmp_path: Path) -> BuildImagesPhase:
         ),
         gradle_cmd=["./gradlew"],
     )
+
+
+@contextmanager
+def _resolved_images(phase: BuildImagesPhase, missing: str | None):
+    with (
+        patch.object(phase, "_ensure_worktree", side_effect=["abc12345", "def09876"]),
+        patch.object(
+            phase, "_run_git", return_value="def0987654321def0987654321def09876543"
+        ),
+        patch.object(phase, "_first_missing_image", return_value=missing),
+    ):
+        yield
+
+
+@contextmanager
+def _mock_builds(phase: BuildImagesPhase, missing: str | None):
+    with (
+        _resolved_images(phase, missing),
+        patch.object(phase, "_build_old") as old,
+        patch.object(phase, "_build_new") as new,
+    ):
+        yield old, new
+
+
+@contextmanager
+def _gradle_build(phase: BuildImagesPhase, old: Path, new: Path):
+    with (
+        patch.object(phase, "_worktree_paths", return_value=(old, new)),
+        patch.object(
+            phase, "_run_gradle", return_value=MagicMock(returncode=0)
+        ) as gradle,
+        patch.object(phase, "_verify_image_tagged"),
+    ):
+        yield gradle
 
 
 class TestSkipsWhenDisabled:
@@ -66,19 +101,7 @@ class TestCacheHit:
         # All images already exist locally with the computed tags.
         cfg = ZDUTestConfig(build_images=True)
         ctx = TestContext()
-        with (
-            patch.object(
-                phase, "_ensure_worktree", side_effect=["abc12345", "def09876"]
-            ),
-            patch.object(
-                phase,
-                "_run_git",
-                return_value="def0987654321def0987654321def09876543",
-            ),
-            patch.object(phase, "_first_missing_image", return_value=None),
-            patch.object(phase, "_build_old") as mock_old,
-            patch.object(phase, "_build_new") as mock_new,
-        ):
+        with _mock_builds(phase, None) as (mock_old, mock_new):
             result = phase.run(ctx, cfg)
         assert result.status == "passed"
         assert ctx.image_build is not None
@@ -93,22 +116,9 @@ class TestCacheMissBuildsBothSides:
     def test_cache_miss_builds_both_sides(self, phase: BuildImagesPhase) -> None:
         cfg = ZDUTestConfig(build_images=True)
         ctx = TestContext()
-        with (
-            patch.object(
-                phase, "_ensure_worktree", side_effect=["abc12345", "def09876"]
-            ),
-            patch.object(
-                phase,
-                "_run_git",
-                return_value="def0987654321def0987654321def09876543",
-            ),
-            patch.object(
-                phase,
-                "_first_missing_image",
-                return_value="acryldata/datahub-gms:zdu-old-abc12345",
-            ),
-            patch.object(phase, "_build_old") as mock_old,
-            patch.object(phase, "_build_new") as mock_new,
+        with _mock_builds(phase, "acryldata/datahub-gms:zdu-old-abc12345") as (
+            mock_old,
+            mock_new,
         ):
             result = phase.run(ctx, cfg)
         assert result.status == "passed"
@@ -134,19 +144,7 @@ class TestCacheMissLogIsDiagnostic:
         cfg = ZDUTestConfig(build_images=True)
         ctx = TestContext()
         missing_ref = "acryldata/datahub-upgrade:zdu-old-abc12345"
-        with (
-            patch.object(
-                phase, "_ensure_worktree", side_effect=["abc12345", "def09876"]
-            ),
-            patch.object(
-                phase,
-                "_run_git",
-                return_value="def0987654321def0987654321def09876543",
-            ),
-            patch.object(phase, "_first_missing_image", return_value=missing_ref),
-            patch.object(phase, "_build_old"),
-            patch.object(phase, "_build_new"),
-        ):
+        with _mock_builds(phase, missing_ref):
             with caplog.at_level(
                 "INFO", logger="tests.zdu.framework.phases.build_images"
             ):
@@ -191,17 +189,7 @@ class TestMutatesConfigTags:
     def test_run_sets_config_image_tags(self, phase: BuildImagesPhase) -> None:
         cfg = ZDUTestConfig(build_images=True)
         ctx = TestContext()
-        with (
-            patch.object(
-                phase, "_ensure_worktree", side_effect=["abc12345", "def09876"]
-            ),
-            patch.object(
-                phase,
-                "_run_git",
-                return_value="def0987654321def0987654321def09876543",
-            ),
-            patch.object(phase, "_first_missing_image", return_value=None),
-        ):
+        with _resolved_images(phase, None):
             phase.run(ctx, cfg)
         assert cfg.old_image_tag == "zdu-old-abc12345"
         assert cfg.new_image_tag == "zdu-new-def09876"
@@ -211,15 +199,9 @@ class TestWorktreeLifecycle:
     def test_build_old_uses_persistent_worktree(
         self, phase: BuildImagesPhase, tmp_path: Path
     ) -> None:
-        with (
-            patch.object(phase, "_worktree_paths") as mock_paths,
-            patch.object(phase, "_run_gradle") as mock_gradle,
-            patch.object(phase, "_verify_image_tagged"),
-        ):
-            old_wt = tmp_path / "zdu-images" / "old"
-            new_wt = tmp_path / "zdu-images" / "new"
-            mock_paths.return_value = (old_wt, new_wt)
-            mock_gradle.return_value = MagicMock(returncode=0)
+        old_wt = tmp_path / "zdu-images" / "old"
+        new_wt = tmp_path / "zdu-images" / "new"
+        with _gradle_build(phase, old_wt, new_wt) as mock_gradle:
             phase._build_old("zdu-old-abc12345")
 
         # Gradle invoked once for each service in services_to_build (2).
@@ -399,13 +381,7 @@ class TestGradleTagPropertyName:
     def test_build_old_passes_ptag_flag(
         self, phase: BuildImagesPhase, tmp_path: Path
     ) -> None:
-        with (
-            patch.object(phase, "_worktree_paths") as mock_paths,
-            patch.object(phase, "_run_gradle") as mock_gradle,
-            patch.object(phase, "_verify_image_tagged"),
-        ):
-            mock_paths.return_value = (tmp_path / "old", tmp_path / "new")
-            mock_gradle.return_value = MagicMock(returncode=0)
+        with _gradle_build(phase, tmp_path / "old", tmp_path / "new") as mock_gradle:
             phase._build_old("zdu-old-abc12345")
 
         # Every gradle call must include exactly -Ptag=<tag>, never -PdockerVersion.
@@ -422,13 +398,7 @@ class TestGradleTagPropertyName:
     def test_build_new_passes_ptag_flag(
         self, phase: BuildImagesPhase, tmp_path: Path
     ) -> None:
-        with (
-            patch.object(phase, "_worktree_paths") as mock_paths,
-            patch.object(phase, "_run_gradle") as mock_gradle,
-            patch.object(phase, "_verify_image_tagged"),
-        ):
-            mock_paths.return_value = (tmp_path / "old", tmp_path / "new")
-            mock_gradle.return_value = MagicMock(returncode=0)
+        with _gradle_build(phase, tmp_path / "old", tmp_path / "new") as mock_gradle:
             phase._build_new("zdu-new-def09876")
 
         for gradle_call in mock_gradle.call_args_list:

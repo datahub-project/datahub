@@ -163,6 +163,20 @@ public class SearchableAnnotation {
   boolean v3HasValues;
 
   /**
+   * Whether Search V3 normalizes values as schema field paths (stripping v2 annotations and
+   * indexing each distinct clean path) and applies the field-path array cap. Derived from the
+   * field's {@code SchemaFieldPath} typeref, not from the annotation. Leaf names are indexed only
+   * when {@link #v3LeafSearchLabel} is also set. V2 never reads this.
+   */
+  boolean v3FieldPath;
+
+  /**
+   * Shared label that receives the leaf name of each {@code SchemaFieldPath} value, at this field's
+   * degree. Empty means no leaf names are extracted. V2 never reads this.
+   */
+  Optional<String> v3LeafSearchLabel;
+
+  /**
    * Constructor for annotations with no V3 overlay. Search V2 uses these settings. Search V3 leaves
    * the field out of an unqualified query until {@code v3.queryByDefault} is set.
    */
@@ -222,7 +236,9 @@ public class SearchableAnnotation {
         false,
         Optional.empty(),
         false,
-        true);
+        true,
+        false,
+        Optional.empty());
   }
 
   /**
@@ -275,7 +291,9 @@ public class SearchableAnnotation {
         copyToOther,
         v3HasValuesFieldName,
         v3Lowercase,
-        v3HasValues);
+        v3HasValues,
+        v3FieldPath,
+        v3LeafSearchLabel);
   }
 
   /**
@@ -406,6 +424,22 @@ public class SearchableAnnotation {
       @Nonnull final String schemaFieldName,
       @Nonnull final DataSchema.Type schemaDataType,
       @Nonnull final String context) {
+    return fromPegasusAnnotationObject(
+        annotationObj, schemaFieldName, schemaDataType, context, false);
+  }
+
+  /**
+   * @param isSchemaFieldPath whether the field is typed {@code
+   *     com.linkedin.dataset.SchemaFieldPath}. Search V3 normalizes such fields as schema field
+   *     paths; no annotation key opts in.
+   */
+  @Nonnull
+  public static SearchableAnnotation fromPegasusAnnotationObject(
+      @Nonnull final Object annotationObj,
+      @Nonnull final String schemaFieldName,
+      @Nonnull final DataSchema.Type schemaDataType,
+      @Nonnull final String context,
+      final boolean isSchemaFieldPath) {
     if (!Map.class.isAssignableFrom(annotationObj.getClass())) {
       throw new ModelValidationException(
           String.format(
@@ -491,6 +525,27 @@ public class SearchableAnnotation {
         v3Overlay
             .flatMap(overlay -> AnnotationUtils.getField(overlay, "hasValues", Boolean.class))
             .orElse(true);
+    final boolean v3FieldPath = isSchemaFieldPath;
+    if (v3FieldPath
+        && resolvedFieldType != FieldType.TEXT
+        && resolvedFieldType != FieldType.TEXT_PARTIAL
+        && resolvedFieldType != FieldType.KEYWORD) {
+      throw new ModelValidationException(
+          String.format(
+              "Failed to validate @%s annotation declared at %s: a SchemaFieldPath field can only"
+                  + " be indexed as TEXT, TEXT_PARTIAL, or KEYWORD, but fieldType is %s",
+              ANNOTATION_NAME, context, resolvedFieldType));
+    }
+    final Optional<String> v3LeafSearchLabel =
+        v3Overlay.flatMap(
+            overlay -> AnnotationUtils.getField(overlay, "leafSearchLabel", String.class));
+    if (v3LeafSearchLabel.isPresent() && !v3FieldPath) {
+      throw new ModelValidationException(
+          String.format(
+              "Failed to validate @%s annotation declared at %s: v3.leafSearchLabel requires a"
+                  + " SchemaFieldPath-typed field",
+              ANNOTATION_NAME, context));
+    }
     if (!v3HasValues && v3HasValuesFieldName.isPresent()) {
       throw new ModelValidationException(
           String.format(
@@ -542,6 +597,7 @@ public class SearchableAnnotation {
     // Validate new fields
     validateSearchIndexed(searchIndexed, resolvedFieldType, context);
     validateElasticsearchFieldName(v3SearchLabel, "searchLabel", context);
+    validateElasticsearchFieldName(v3LeafSearchLabel, "v3.leafSearchLabel", context);
     validateElasticsearchFieldName(v3HasValuesFieldName, "v3.hasValuesFieldName", context);
     validateElasticsearchFieldName(entityFieldName, "entityFieldName", context);
     validateEagerGlobalOrdinals(eagerGlobalOrdinals, resolvedFieldType, context);
@@ -581,7 +637,9 @@ public class SearchableAnnotation {
         copyToOther,
         v3HasValuesFieldName,
         v3Lowercase,
-        v3HasValues);
+        v3HasValues,
+        v3FieldPath,
+        v3LeafSearchLabel);
   }
 
   /**

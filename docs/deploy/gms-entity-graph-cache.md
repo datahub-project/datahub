@@ -186,6 +186,27 @@ Membership call sites use [`BoundMembershipAccess`](../../metadata-io/src/main/j
 
 Sync invalidation maps `groupMembership`, `nativeGroupMembership`, and `roleMembership` aspect changes on `corpuser` / `corpGroup` to the membership graph (see bundled `entity-graph-cache.yaml` edges).
 
+### Bundled domain data product graph (`domainDataProduct@search`)
+
+A **FULL** graph of `dataProduct → domain` `AssociatedWith` edges. It serves only domain Within filters with `SEARCH_SERVICE_FILTER_DOMAIN_EXPANSION_INCLUDE_DATA_PRODUCTS` on: after the domain walk, `DomainExpansionRewriter` reads the data products of the expanded domains with a `REVERSE` expand on this graph and also matches their assets on `dataProduct`.
+
+| Property     | Value                                                                                                                |
+| ------------ | -------------------------------------------------------------------------------------------------------------------- |
+| Graph id     | `domainDataProduct`                                                                                                  |
+| Build source | `search` (the `domains` field of data products)                                                                      |
+| Scope        | `FULL`                                                                                                               |
+| Population   | `LAZY`, `rebuildExecution: BACKGROUND`, `intervalSeconds: 600`                                                       |
+| Invalidation | `SUBMIT_BOUND`, `marginSeconds: 1`, `maxWalkSeconds: 120` (see [Invalidation visibility](#invalidation-visibility))  |
+| Bounds       | `maxVertices: 5000`, `maxEdges: 7500` (data products plus their domains; raise via `ENTITY_GRAPH_CACHE_CONFIG_JSON`) |
+
+Sync-gated writes of a data product's `domains` aspect (including `createDataProduct` with a domain) record a visibility watermark instead of dropping the graph. The graph is LAZY, so the first read after a write starts its rebuild; dropping at write time would let that rebuild scroll the index before its refresh and keep the pre-write graph for `intervalSeconds`.
+
+Writes that do not pass the sync gate (ingestion, SDK, OpenAPI without the sync-index header) do not touch the graph, as for every graph (see [Async ingestion staleness window](#async-ingestion-staleness-window)). Domain Within filters can lag such a write by up to `intervalSeconds` (600 by default): a data product added to a domain this way is not matched yet, and one removed from it still is. This includes a domain's first data product: until the next rebuild, the domain is not in the graph and counts as having no data products whenever another domain of the filter is.
+
+Nothing is built until the option is used. Until the background build finishes, and on any other `Miss` (including `TRUNCATED` and `OVER_LIMIT`), the rewriter falls back to a `GraphRetriever` scroll reported in the `datahub.filter_rewrite` metrics. It also falls back when the graph returns more data products than the expansion limit leaves, so the scroll decides what to keep and logs the truncation.
+
+The graph holds only domains that have data products, and an expand reports `ABSENT` when any root is missing from it. The rewriter therefore expands each domain on its own and treats an `ABSENT` domain as having no data products, as long as at least one other domain of the filter was found in the graph. When none was found, `ABSENT` can also mean that no snapshot is loaded, so the rewriter falls back to the scroll.
+
 ## Enabling
 
 **Default:** on (`ENTITY_GRAPH_CACHE_ENABLED=true`) with bundled classpath `entity-graph-cache.yaml`.
@@ -353,7 +374,7 @@ Operators define **which graphs exist** (edges, `buildSource`, scope, population
 
 **REVERSE self-only expand:** a root with no descendants returns **`EmptyHit(emptySet)`** — a valid result, not a cache miss. Call sites must not treat this as a miss.
 
-**Seed coverage (all scopes):** when **any** requested seed URN is absent from the materialized snapshot, `expand()` returns **`Miss(ABSENT)`** so callers fall back to the live graph (or aspect walk). A partial HIT that expands only present seeds would under-restrict VBAC / policy ancestor expansion and hierarchy reads for newly created or re-parented roots still outside the snapshot. PARTIAL multi-root requests also fail closed earlier when any root is not cache-ready (see [PARTIAL components](#partial-components)).
+**Seed coverage (all scopes):** when **any** requested seed URN is absent from the materialized snapshot, `expand()` returns **`Miss(ABSENT)`** so callers fall back to the live graph (or aspect walk). A partial HIT that expands only present seeds would under-restrict VBAC / policy ancestor expansion and hierarchy reads for newly created or re-parented roots still outside the snapshot. PARTIAL multi-root requests also fail closed earlier when any root is not cache-ready (see [PARTIAL components](#partial-components)). Ancestor walks (for example `parentDomains`) follow the same rule on every scope: a seed missing from the loaded snapshot returns **`Miss(ABSENT)`** instead of an empty chain, and the caller reads the parent chain from aspects. The snapshot holds only entities that have edges, so a root domain with no children is never in it, and neither is an entity written after the build.
 
 **LAZY rebuild latency:** missing or stale keys rebuild on the request thread when `rebuildExecution` is `SYNC` (default). **`SCHEDULED`** rebuilds run on `entity-graph-scheduler` (bundled `domain@search` and `membership@graph`). A scheduled FULL read serves the previous snapshot after `intervalSeconds`, including before the scheduler claims `BUILDING`. **`BACKGROUND`** (LAZY + FULL only) enqueues an async rebuild and cached reads return **`Miss(STALE_BLOCKED)`** until fresh. **`STALE_WHILE_REVALIDATE`** (LAZY + PARTIAL only; bundled `container`) serves the previous component snapshot and rebuilds that same partial component in the background. It does not build a FULL graph. A missing snapshot, and a failure tombstone, still rebuild on the request thread. A `BUILDING` tombstone misses `STALE_BLOCKED`. A failed refresh does not tombstone a snapshot that is already stored: reads keep that component, and the next rebuild waits out `intervalSeconds` after a transient failure, or until invalidation after `OVER_LIMIT` / `INVALID`, including when the refresh throws a configuration exception. Turn it off by overlaying `rebuildExecution: SYNC` for `container` via `ENTITY_GRAPH_CACHE_CONFIG_JSON`. Scheduled FULL refreshes keep a stored snapshot the same way.
 
@@ -368,6 +389,8 @@ Operators define **which graphs exist** (edges, `buildSource`, scope, population
 | `entity.graph.cache.rebuild.duration`  | same `execution` tag                                                       |
 | `entity.graph.cache.rebuild.enqueued`  | `execution` `background` or `stale_while_revalidate`                       |
 | `entity.graph.cache.entries`           | `graphId` `full` or `container`; sampled on the memory-pressure interval   |
+
+`reason=ABSENT` on a read miss covers both a cold key (no snapshot loaded) and a seed missing from a loaded snapshot.
 
 ### Traversal coverage
 
@@ -487,9 +510,9 @@ Each write's time is kept in a short list per graph in the `entityGraphVisibilit
 
 Until then reads keep serving the previous snapshot. A build that finishes late is still accepted, and it is superseded rather than trusted for `intervalSeconds`. A published snapshot is never replaced by one that read its source earlier. On PARTIAL graphs, once a snapshot is TTL-stale or superseded, the rebuild walks from the requested roots at the same cache key rather than merging prior edges, re-walking every direction the old snapshot covered so a root's children or a leaf's ancestors are not lost (other roots from a split component lazily rebuild on their next read). When a rebuild produces the same topology as the stored snapshot, the stored snapshot's build time is moved forward instead of republishing; a rebuild that disagrees does not extend it.
 
-`publishFullWalk` write-backs should set `walkStartedAtMillis`. Without it, a graph with this option rejects the walk with `REJECTED_START_UNKNOWN` when a write became searchable within the last `invalidation.maxWalkSeconds` (the rebuild lease, `max(5, intervalSeconds)` seconds, when unset), because the walk may have read the index before that write. Bundled `glossary` and `container` set 120. A write that is still pending needs no start time: the walk finishes before it becomes searchable and is superseded when it does. When `publishFullWalk` targets a TTL-stale or superseded snapshot, it replaces rather than merges prior edges (and evicts the stale entry if the walk found zero edges).
+`publishFullWalk` write-backs should set `walkStartedAtMillis`. Without it, a graph with this option rejects the walk with `REJECTED_START_UNKNOWN` when a write became searchable within the last `invalidation.maxWalkSeconds` (the rebuild lease, `max(5, intervalSeconds)` seconds, when unset), because the walk may have read the index before that write. Bundled `glossary`, `container` and `domainDataProduct` set 120. A write that is still pending needs no start time: the walk finishes before it becomes searchable and is superseded when it does. When `publishFullWalk` targets a TTL-stale or superseded snapshot, it replaces rather than merges prior edges (and evicts the stale entry if the walk found zero edges).
 
-A `COOLDOWN` tombstone is dropped immediately so its retry suppression does not outlive the write. Surgical vertex removal on status changes and `deleteAspectWithoutMCL` invalidation stay immediate. Bundled `glossary` and `container` use `SUBMIT_BOUND`; `domain` and `membership` use `NONE` because they rebuild on a schedule.
+A `COOLDOWN` tombstone is dropped immediately so its retry suppression does not outlive the write. Surgical vertex removal on status changes and `deleteAspectWithoutMCL` invalidation stay immediate. Bundled `glossary`, `container` and `domainDataProduct` use `SUBMIT_BOUND`; `domain` and `membership` use `NONE` because they rebuild on a schedule.
 
 #### For implementers
 

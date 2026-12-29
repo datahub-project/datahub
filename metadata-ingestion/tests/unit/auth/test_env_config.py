@@ -11,6 +11,7 @@ import pytest
 import yaml
 
 import datahub.ingestion.sink.datahub_rest as sink_mod
+from datahub.cli import cli_utils
 from datahub.cli.config_utils import MissingConfigError, load_client_config
 from datahub.configuration.common import ConfigurationError
 from datahub.emitter.rest_emitter import DataHubRestEmitter
@@ -232,6 +233,7 @@ def test_explicit_sink_env_auth_requires_matching_server(monkeypatch, caplog):
     # Env OAuth applies only to the env-configured server: a credential-less
     # sink pointing at a different origin must not receive env-minted bearer
     # tokens (audience scoping limits use, not disclosure).
+    monkeypatch.setattr(cli_utils, "_ENV_AUTH_SKIPPED_SERVERS", set())
     monkeypatch.setenv("DATAHUB_GMS_URL", "http://gms:8080")
     monkeypatch.setenv("DATAHUB_AUTH_TYPE", "oidc_client_credentials")
     monkeypatch.setenv("DATAHUB_AUTH_TOKEN_ENDPOINT", "https://idp/token")
@@ -247,6 +249,7 @@ def test_explicit_sink_env_auth_requires_matching_server(monkeypatch, caplog):
 def test_explicit_sink_env_auth_skipped_without_env_server(monkeypatch, caplog):
     # Without DATAHUB_GMS_URL there is no env-configured server to match, so
     # env OAuth is not merged into an explicit sink — loudly.
+    monkeypatch.setattr(cli_utils, "_ENV_AUTH_SKIPPED_SERVERS", set())
     monkeypatch.setenv("DATAHUB_AUTH_TYPE", "oidc_client_credentials")
     monkeypatch.setenv("DATAHUB_AUTH_TOKEN_ENDPOINT", "https://idp/token")
     monkeypatch.setenv("DATAHUB_AUTH_CLIENT_ID", "cid")

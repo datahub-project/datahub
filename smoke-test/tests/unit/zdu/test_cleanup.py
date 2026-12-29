@@ -28,6 +28,27 @@ def phase() -> CleanupPhase:
     )
 
 
+def _run_cleanup(phase, ctx: TestContext, *, image: str, healthy: bool):
+    phase._docker.get_all_service_images.return_value = {"datahub-gms-debug": image}
+    with patch.object(phase, "_wait_for_health", return_value=healthy):
+        return phase.run(ctx)
+
+
+def _prepared_context(
+    *, old_image_tag: str, current_images: dict[str, str], recreated_services: list[str]
+) -> TestContext:
+    ctx = TestContext()
+    ctx.prepare_old_stack = PrepareOldStackResult(
+        old_image_tag=old_image_tag,
+        current_images=current_images,
+        services_inspected=["datahub-gms-debug"],
+        recreated_services=recreated_services,
+        health_check_passed=True,
+        duration_s=0.0,
+    )
+    return ctx
+
+
 class TestSkipsWhenNoSnapshot:
     def test_skips_when_prepare_old_stack_is_none(self, phase) -> None:
         ctx = TestContext()  # ctx.prepare_old_stack = None
@@ -42,21 +63,15 @@ class TestDigestFallsBackToRestTag:
     the user on whatever the test left running."""
 
     def test_digest_pre_test_image_uses_rest_tag(self, phase) -> None:
-        ctx = TestContext()
-        ctx.prepare_old_stack = PrepareOldStackResult(
+        ctx = _prepared_context(
             old_image_tag="zdu-old-abc12345",
             current_images={"datahub-gms-debug": "sha256:abc12345"},
-            services_inspected=["datahub-gms-debug"],
             recreated_services=[],
-            health_check_passed=True,
-            duration_s=0.0,
         )
         # Current GMS is on a NEW tag, NOT on debug — so cleanup should restore.
-        phase._docker.get_all_service_images.return_value = {
-            "datahub-gms-debug": "acryldata/datahub-gms:zdu-new-deadbeef",
-        }
-        with patch.object(phase, "_wait_for_health", return_value=True):
-            result = phase.run(ctx)
+        result = _run_cleanup(
+            phase, ctx, image="acryldata/datahub-gms:zdu-new-deadbeef", healthy=True
+        )
         assert result.status == "passed"
         assert result.details["original_tag"] == "debug"
         assert "rest_tag fallback" in result.details["tag_source"]
@@ -69,24 +84,18 @@ class TestZduArtifactFallsBackToRestTag:
     """
 
     def test_pretest_zdu_new_artifact_falls_back_to_rest_tag(self, phase) -> None:
-        ctx = TestContext()
-        ctx.prepare_old_stack = PrepareOldStackResult(
+        # Pre-test state was itself a previous ZDU run's NEW image.
+        ctx = _prepared_context(
             old_image_tag="zdu-old-abc12345",
-            # Pre-test state was itself a previous ZDU run's NEW image.
             current_images={
                 "datahub-gms-debug": "acryldata/datahub-gms:zdu-new-deadbeef"
             },
-            services_inspected=["datahub-gms-debug"],
             recreated_services=["datahub-gms-debug"],
-            health_check_passed=True,
-            duration_s=0.0,
         )
         # Post-test, GMS is on yet another NEW tag.
-        phase._docker.get_all_service_images.return_value = {
-            "datahub-gms-debug": "acryldata/datahub-gms:zdu-new-cafebabe",
-        }
-        with patch.object(phase, "_wait_for_health", return_value=True):
-            result = phase.run(ctx)
+        result = _run_cleanup(
+            phase, ctx, image="acryldata/datahub-gms:zdu-new-cafebabe", healthy=True
+        )
         assert result.status == "passed"
         # Must restore to "debug" (rest_tag), not zdu-new-deadbeef.
         assert result.details["original_tag"] == "debug"
@@ -96,22 +105,16 @@ class TestZduArtifactFallsBackToRestTag:
         assert env["DATAHUB_GMS_VERSION"] == "debug"
 
     def test_pretest_zdu_old_artifact_also_falls_back(self, phase) -> None:
-        ctx = TestContext()
-        ctx.prepare_old_stack = PrepareOldStackResult(
+        ctx = _prepared_context(
             old_image_tag="zdu-old-cafe1234",
             current_images={
                 "datahub-gms-debug": "acryldata/datahub-gms:zdu-old-deadbeef"
             },
-            services_inspected=["datahub-gms-debug"],
             recreated_services=["datahub-gms-debug"],
-            health_check_passed=True,
-            duration_s=0.0,
         )
-        phase._docker.get_all_service_images.return_value = {
-            "datahub-gms-debug": "acryldata/datahub-gms:zdu-new-cafebabe",
-        }
-        with patch.object(phase, "_wait_for_health", return_value=True):
-            result = phase.run(ctx)
+        result = _run_cleanup(
+            phase, ctx, image="acryldata/datahub-gms:zdu-new-cafebabe", healthy=True
+        )
         assert result.status == "passed"
         assert result.details["original_tag"] == "debug"
 
@@ -134,14 +137,10 @@ class TestZduArtifactFallsBackToRestTag:
             timeout_s=10,
             rest_tag="v1.5.0",  # custom
         )
-        ctx = TestContext()
-        ctx.prepare_old_stack = PrepareOldStackResult(
+        ctx = _prepared_context(
             old_image_tag="zdu-old-abc",
             current_images={"datahub-gms-debug": "acryldata/datahub-gms:zdu-new-y"},
-            services_inspected=["datahub-gms-debug"],
             recreated_services=["datahub-gms-debug"],
-            health_check_passed=True,
-            duration_s=0.0,
         )
         with patch.object(phase, "_wait_for_health", return_value=True):
             result = phase.run(ctx)
@@ -152,14 +151,10 @@ class TestNoOpWhenAlreadyOnOriginal:
     def test_passes_without_recreate_when_gms_already_on_original_tag(
         self, phase
     ) -> None:
-        ctx = TestContext()
-        ctx.prepare_old_stack = PrepareOldStackResult(
+        ctx = _prepared_context(
             old_image_tag="zdu-old-abc12345",
             current_images={"datahub-gms-debug": "acryldata/datahub-gms:debug"},
-            services_inspected=["datahub-gms-debug"],
             recreated_services=[],
-            health_check_passed=True,
-            duration_s=0.0,
         )
         # `get_all_service_images` returns the CURRENT (post-test) state.
         phase._docker.get_all_service_images.return_value = {
@@ -176,20 +171,14 @@ class TestNoOpWhenAlreadyOnOriginal:
         phase._docker.get_service_env.return_value["ZDU_TEST_FRAMEWORK_ENABLED"] = (
             "true"
         )
-        ctx = TestContext()
-        ctx.prepare_old_stack = PrepareOldStackResult(
+        ctx = _prepared_context(
             old_image_tag="zdu-old-abc12345",
             current_images={"datahub-gms-debug": "acryldata/datahub-gms:debug"},
-            services_inspected=["datahub-gms-debug"],
             recreated_services=[],
-            health_check_passed=True,
-            duration_s=0.0,
         )
-        phase._docker.get_all_service_images.return_value = {
-            "datahub-gms-debug": "acryldata/datahub-gms:debug",
-        }
-        with patch.object(phase, "_wait_for_health", return_value=True):
-            result = phase.run(ctx)
+        result = _run_cleanup(
+            phase, ctx, image="acryldata/datahub-gms:debug", healthy=True
+        )
         assert result.details["restored"] is True
         env = phase._docker.recreate_service.call_args.kwargs["compose_env"]
         assert env["DATAHUB_ENV_JOB_DIR"] == ""
@@ -197,22 +186,16 @@ class TestNoOpWhenAlreadyOnOriginal:
 
 class TestRestoresWhenMismatched:
     def test_recreates_with_original_tag_and_full_passthrough(self, phase) -> None:
-        ctx = TestContext()
-        ctx.prepare_old_stack = PrepareOldStackResult(
+        # Pre-test state was on the "debug" tag.
+        ctx = _prepared_context(
             old_image_tag="zdu-old-abc12345",
-            # Pre-test state was on the "debug" tag.
             current_images={"datahub-gms-debug": "acryldata/datahub-gms:debug"},
-            services_inspected=["datahub-gms-debug"],
             recreated_services=["datahub-gms-debug"],
-            health_check_passed=True,
-            duration_s=0.0,
         )
         # Post-test, GMS is on a NEW tag (the test left it there).
-        phase._docker.get_all_service_images.return_value = {
-            "datahub-gms-debug": "acryldata/datahub-gms:zdu-new-deadbeef",
-        }
-        with patch.object(phase, "_wait_for_health", return_value=True):
-            result = phase.run(ctx)
+        result = _run_cleanup(
+            phase, ctx, image="acryldata/datahub-gms:zdu-new-deadbeef", healthy=True
+        )
         assert result.status == "passed"
         assert result.details["original_tag"] == "debug"
         assert result.details["restored"] is True
@@ -233,20 +216,14 @@ class TestRestoresWhenMismatched:
 
 class TestHealthCheckTimeout:
     def test_fails_when_gms_does_not_come_back_healthy(self, phase) -> None:
-        ctx = TestContext()
-        ctx.prepare_old_stack = PrepareOldStackResult(
+        ctx = _prepared_context(
             old_image_tag="zdu-old-abc12345",
             current_images={"datahub-gms-debug": "acryldata/datahub-gms:debug"},
-            services_inspected=["datahub-gms-debug"],
             recreated_services=["datahub-gms-debug"],
-            health_check_passed=True,
-            duration_s=0.0,
         )
-        phase._docker.get_all_service_images.return_value = {
-            "datahub-gms-debug": "acryldata/datahub-gms:zdu-new-deadbeef",
-        }
-        with patch.object(phase, "_wait_for_health", return_value=False):
-            result = phase.run(ctx)
+        result = _run_cleanup(
+            phase, ctx, image="acryldata/datahub-gms:zdu-new-deadbeef", healthy=False
+        )
         assert result.status == "failed"
         assert "did not come back healthy" in (result.error or "")
 
@@ -258,16 +235,12 @@ class TestHealthCheckLogging:
     """
 
     def test_success_logs_health_confirmation(self, phase, caplog) -> None:
-        ctx = TestContext()
-        ctx.prepare_old_stack = PrepareOldStackResult(
+        ctx = _prepared_context(
             old_image_tag="zdu-old-abc12345",
             current_images={
                 "datahub-gms-debug": "acryldata/datahub-gms:zdu-new-deadbeef"
             },
-            services_inspected=["datahub-gms-debug"],
             recreated_services=["datahub-gms-debug"],
-            health_check_passed=True,
-            duration_s=0.0,
         )
         phase._docker.get_all_service_images.return_value = {
             "datahub-gms-debug": "acryldata/datahub-gms:zdu-new-deadbeef",
@@ -290,14 +263,10 @@ class TestHealthCheckLogging:
         ), f"missing GMS-healthy log line in {[r.message for r in caplog.records]}"
 
     def test_timeout_logs_failure(self, phase, caplog) -> None:
-        ctx = TestContext()
-        ctx.prepare_old_stack = PrepareOldStackResult(
+        ctx = _prepared_context(
             old_image_tag="zdu-old-abc12345",
             current_images={"datahub-gms-debug": "acryldata/datahub-gms:debug"},
-            services_inspected=["datahub-gms-debug"],
             recreated_services=["datahub-gms-debug"],
-            health_check_passed=True,
-            duration_s=0.0,
         )
         # Force a fresh recreate path so _wait_for_health is invoked.
         phase._docker.get_all_service_images.return_value = {

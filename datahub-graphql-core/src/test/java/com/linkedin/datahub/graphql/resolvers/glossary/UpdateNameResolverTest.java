@@ -226,6 +226,45 @@ public class UpdateNameResolverTest {
   }
 
   @Test
+  public void testRejectsBlankDataProductName() throws Exception {
+    EntityService<?> mockService = getMockEntityService();
+    Mockito.when(
+            mockService.exists(
+                any(OperationContext.class), eq(Urn.createFromString(DATA_PRODUCT_URN)), eq(true)))
+        .thenReturn(true);
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    Mockito.when(mockEnv.getArgument("input"))
+        .thenReturn(new UpdateNameInput("   ", DATA_PRODUCT_URN));
+    QueryContext mockContext = getMockAllowContext();
+    Mockito.when(mockContext.getAuthentication()).thenReturn(Mockito.mock(Authentication.class));
+    Mockito.when(mockContext.getActorUrn()).thenReturn(TEST_ACTOR_URN.toString());
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+    // Stored like the success case, so only the blank-name check can stop the write.
+    Mockito.when(
+            mockService.getAspect(
+                any(OperationContext.class),
+                eq(Urn.createFromString(DATA_PRODUCT_URN)),
+                eq(DATA_PRODUCT_PROPERTIES_ASPECT_NAME),
+                eq(0L)))
+        .thenReturn(new DataProductProperties().setName("test data product"));
+    Domains domains = new Domains();
+    domains.setDomains(new UrnArray(Urn.createFromString(DOMAIN_URN)));
+    Mockito.when(
+            mockService.getAspect(
+                any(OperationContext.class),
+                eq(Urn.createFromString(DATA_PRODUCT_URN)),
+                eq(DOMAINS_ASPECT_NAME),
+                eq(0L)))
+        .thenReturn(domains);
+
+    UpdateNameResolver resolver =
+        new UpdateNameResolver(mockService, Mockito.mock(EntityClient.class));
+
+    assertThrows(CompletionException.class, () -> resolver.get(mockEnv).join());
+    verifyNoIngestProposal(mockService);
+  }
+
+  @Test
   public void testGetDeniedForDataProductWithoutPrivilege() throws Exception {
     EntityService<?> mockService = getMockEntityService();
     EntityClient mockClient = Mockito.mock(EntityClient.class);

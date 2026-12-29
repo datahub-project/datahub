@@ -36,8 +36,8 @@ OpenSearch 3.x, use `./gradlew quickstartOS3` (`quickstart-opensearch3` profile)
 `quickstartDebug` default to OpenSearch 3.x and store search data in the `os3data` volume. An
 existing 2.x `osdata` volume is not migrated, so the search index starts empty. To keep that data,
 use `./gradlew quickstartOS2` or `quickstartOS2Debug`. These Gradle tasks start the unversioned
-compose profiles directly. They are separate from `datahub docker quickstart` with no `--version`,
-which runs the v1.9.0 compose on OpenSearch 2.19.3.
+compose profiles directly. `datahub docker quickstart` with no `--version` uses the same master
+compose, and the CLI keeps an existing 2.x `osdata` install on OpenSearch 2.x.
 
 ## Reloading
 

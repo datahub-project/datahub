@@ -19,7 +19,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.function.Function;
 import java.util.stream.Collectors;
-import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.Builder;
@@ -129,6 +128,13 @@ public class SearchContext implements ContextInterface {
   @Nullable private final String searchSurface;
 
   /**
+   * Whether {@code searchFlags.searchTemplate} came from the View the search runs through rather
+   * than from the caller. Selection reads it only to set the engine slot, {@code view} rather than
+   * {@code caller}. Not part of {@link #getCacheKeyComponent()}; the resolved template URN is.
+   */
+  private final boolean searchTemplateFromView;
+
+  /**
    * Template chosen for this search invocation. Selection does not read it. Each invocation
    * overwrites it. Included in {@link #getCacheKeyComponent()} by URN and parent-chain {@code
    * lastModified}.
@@ -153,32 +159,29 @@ public class SearchContext implements ContextInterface {
     return SearchContext.withLineageFlagDefaults(this, flagDefaults);
   }
 
-  /**
-   * Currently relying on the consistent hashing of String
-   *
-   * @return
-   */
+  /** The search flags, lineage flags, resolved template and caller-filter markers, as strings. */
   @Override
-  public Optional<Integer> getCacheKeyComponent() {
+  public Optional<String> getCacheKeyComponent() {
     // The index-name prefix is intentionally NOT part of this key. It is resolved per operation
     // (see IndexPrefixResolver) and this context carries no OperationFingerprint to resolve it.
     // Here the prefix is a static deploy-wide constant (contributes nothing distinguishing); a
     // deployment that scopes the prefix per operation MUST fold that discriminator into the
     // OperationContext-level cache key via its enrichment, not here.
-    // Absent resolution contributes 0, so templates that are off do not move existing cache keys.
+    // Absent resolution contributes an empty template part.
     String templateKey =
         resolvedSearchTemplate == null ? "" : resolvedSearchTemplate.cacheKeyComponent();
     return Optional.of(
-        Stream.of(
-                keySearchFlags().toString(),
-                keyLineageFlags(),
-                templateKey,
-                Optional.ofNullable(callerOptionalFilterFields).orElse(Set.of()).stream()
+        String.join(
+            "\n",
+            "flags=" + keySearchFlags(),
+            "lineage=" + keyLineageFlags(),
+            "template=" + templateKey,
+            "callerOptionalFilterFields="
+                + Optional.ofNullable(callerOptionalFilterFields).orElse(Set.of()).stream()
                     .sorted()
                     .collect(Collectors.joining(",")),
-                Optional.ofNullable(callerFiltered).map(String::valueOf).orElse(""))
-            .mapToInt(String::hashCode)
-            .sum());
+            "callerFiltered="
+                + Optional.ofNullable(callerFiltered).map(String::valueOf).orElse("")));
   }
 
   /**
@@ -275,6 +278,7 @@ public class SearchContext implements ContextInterface {
           this.callerFiltered,
           this.anchorFilter,
           this.searchSurface,
+          this.searchTemplateFromView,
           this.resolvedSearchTemplate,
           this.skipTemplateExecution);
     }

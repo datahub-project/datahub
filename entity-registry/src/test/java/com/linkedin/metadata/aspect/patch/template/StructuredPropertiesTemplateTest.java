@@ -3,6 +3,7 @@ package com.linkedin.metadata.aspect.patch.template;
 import com.linkedin.common.MetadataAttribution;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
+import com.linkedin.metadata.aspect.patch.builder.StructuredPropertiesPatchBuilder;
 import com.linkedin.metadata.aspect.patch.template.common.GenericPatchTemplate;
 import com.linkedin.metadata.aspect.patch.template.common.StructuredPropertiesTemplate;
 import com.linkedin.structured.PrimitivePropertyValue;
@@ -252,5 +253,37 @@ public class StructuredPropertiesTemplateTest {
     // A plain add at the property level replaces the entire sub-map for propX.
     long propXCount = propUrns.stream().filter("urn:li:structuredProperty:propX"::equals).count();
     Assert.assertEquals(propXCount, 1L, "plain add at property level replaces all entries");
+  }
+
+  @Test
+  public void testBuilderSetReplacesEntryWrittenByAnotherSource() throws Exception {
+    StructuredProperties initial = new StructuredProperties();
+    initial.setProperties(
+        new StructuredPropertyValueAssignmentArray(
+            attributedAssignment("urn:li:structuredProperty:propX", "urn:li:dataHubAction:srcA"),
+            attributedAssignment("urn:li:structuredProperty:propY", "urn:li:dataHubAction:srcB")));
+
+    GenericJsonPatch patch =
+        new StructuredPropertiesPatchBuilder()
+            .urn(UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,PROD)"))
+            .setStringProperty(UrnUtils.getUrn("urn:li:structuredProperty:propX"), "newValue")
+            .getJsonPatch();
+
+    StructuredProperties result =
+        GenericPatchTemplate.<StructuredProperties>builder()
+            .genericJsonPatch(patch)
+            .templateType(StructuredProperties.class)
+            .templateDefault(new StructuredPropertiesTemplate().getDefault())
+            .build()
+            .applyPatch(initial);
+
+    Map<String, List<StructuredPropertyValueAssignment>> byUrn =
+        result.getProperties().stream()
+            .collect(Collectors.groupingBy(p -> p.getPropertyUrn().toString()));
+    List<StructuredPropertyValueAssignment> propX = byUrn.get("urn:li:structuredProperty:propX");
+    Assert.assertEquals(propX.size(), 1, "the set replaces the entry instead of adding one");
+    Assert.assertEquals(propX.get(0).getValues().get(0).getString(), "newValue");
+    Assert.assertFalse(propX.get(0).hasAttribution());
+    Assert.assertEquals(byUrn.get("urn:li:structuredProperty:propY").size(), 1);
   }
 }

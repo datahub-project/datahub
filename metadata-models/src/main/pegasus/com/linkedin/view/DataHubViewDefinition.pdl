@@ -1,5 +1,6 @@
 namespace com.linkedin.view
 
+import com.linkedin.common.Urn
 import com.linkedin.metadata.query.filter.Filter
 
 /**
@@ -22,4 +23,21 @@ record DataHubViewDefinition {
    * arbitrary nesting. This string is used to restore the UI for this logical predicate.
    */
   json: optional string
+
+  /**
+   * The search template, a {@code searchTemplate} URN, that searches through this View use, as if
+   * the caller had named it. A search that names its own template keeps it. A global View may name
+   * only a system or global template; a personal View may also name a personal template its
+   * creator owns. Indexed so a template's Views can be found.
+   */
+  @Relationship = {
+    "name": "UsesSearchTemplate",
+    "entityTypes": [ "searchTemplate" ]
+  }
+  @Searchable = {
+    "fieldName": "searchTemplate",
+    "fieldType": "URN",
+    "queryByDefault": false
+  }
+  searchTemplate: optional Urn
 }

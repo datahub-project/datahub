@@ -15,10 +15,7 @@ from datahub.emitter.mce_builder import (
     make_ml_model_urn,
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
-from datahub.ingestion.api.common import PipelineContext, RecordEnvelope
-from datahub.ingestion.api.sink import NoopWriteCallback
 from datahub.ingestion.graph.client import DataHubGraph
-from datahub.ingestion.sink.file import FileSink, FileSinkConfig
 from datahub.metadata.schema_classes import (
     ChangeAuditStampsClass,
     ChartInfoClass,
@@ -39,6 +36,7 @@ from tests.e2e.utils import (
     with_test_retry,
 )
 from utilities.domains import Domain
+from utilities.file_emitter import FileEmitter
 
 logger = logging.getLogger(__name__)
 
@@ -97,23 +95,6 @@ mutation deleteDomain($urn: String!) {
   deleteDomain(urn: $urn)
 }
 """
-
-
-class FileEmitter:
-    def __init__(self, filename: str) -> None:
-        self.sink: FileSink = FileSink(
-            ctx=PipelineContext(run_id="create_test_data"),
-            config=FileSinkConfig(filename=filename),
-        )
-
-    def emit(self, event):
-        self.sink.write_record_async(
-            record_envelope=RecordEnvelope(record=event, metadata={}),
-            write_callback=NoopWriteCallback(),
-        )
-
-    def close(self):
-        self.sink.close()
 
 
 def create_test_data(filename: str):
@@ -177,7 +158,7 @@ def create_test_data(filename: str):
         ),
     ]
 
-    file_emitter = FileEmitter(filename)
+    file_emitter = FileEmitter(filename, run_id="create_test_data")
     for mcps in [domain_mcp] + dataset_mcps + heterogeneous_asset_mcps:
         file_emitter.emit(mcps)
 

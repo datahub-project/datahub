@@ -11,16 +11,26 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.JsonNodeFactory;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import com.google.common.collect.ImmutableMap;
+import com.linkedin.businessattribute.BusinessAttributeAssociation;
+import com.linkedin.businessattribute.BusinessAttributes;
+import com.linkedin.common.AuditStamp;
 import com.linkedin.common.UrnArray;
+import com.linkedin.common.urn.BusinessAttributeUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.DataMap;
 import com.linkedin.data.schema.DataSchema;
 import com.linkedin.data.schema.DataSchemaConstants;
 import com.linkedin.data.template.SetMode;
 import com.linkedin.datahub.DataHubSearchConfig;
+import com.linkedin.entity.Aspect;
+import com.linkedin.metadata.aspect.AspectRetriever;
+import com.linkedin.metadata.aspect.GraphRetriever;
+import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.config.search.EntityIndexConfiguration;
 import com.linkedin.metadata.config.search.EntityIndexVersionConfiguration;
 import com.linkedin.metadata.config.search.IndexConfiguration;
+import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.SearchableFieldSpec;
@@ -40,6 +50,7 @@ import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
+import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.io.IOException;
 import java.net.URISyntaxException;
@@ -100,7 +111,8 @@ public class MultiEntityMappingsBuilderTest {
     // We'll work with the real SearchContext it provides
 
     mappingsBuilder =
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of());
+        new MultiEntityMappingsBuilder(
+            mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false);
   }
 
   @Test
@@ -111,7 +123,7 @@ public class MultiEntityMappingsBuilderTest {
   @Test
   public void testConstructorWithNullConfiguration() {
     try {
-      new MultiEntityMappingsBuilder(null, null, ESUtils.KEYWORD_MAXLENGTH, List.of());
+      new MultiEntityMappingsBuilder(null, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false);
       fail("Constructor should not accept null EntityIndexConfiguration");
     } catch (Exception e) {
       assertTrue(
@@ -139,7 +151,8 @@ public class MultiEntityMappingsBuilderTest {
   public void testGetIndexMappingsMergesMappingContributorRootFields() throws IOException {
     V3MappingContributor contributor =
         () -> Collections.singletonMap("_ext", FieldTypeMapper.getMappingsForKeyword());
-    mappingsBuilder = new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(contributor));
+    mappingsBuilder =
+        new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(contributor), false);
 
     IndexMapping mapping = mappingsBuilder.getIndexMappings(operationContext).iterator().next();
     @SuppressWarnings("unchecked")
@@ -154,7 +167,8 @@ public class MultiEntityMappingsBuilderTest {
         () -> Collections.singletonMap("_ext", FieldTypeMapper.getMappingsForKeyword());
     V3MappingContributor second =
         () -> Collections.singletonMap("_ext", FieldTypeMapper.getMappingsForKeyword());
-    mappingsBuilder = new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(first, second));
+    mappingsBuilder =
+        new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(first, second), false);
 
     IndexMapping mapping = mappingsBuilder.getIndexMappings(operationContext).iterator().next();
     @SuppressWarnings("unchecked")
@@ -169,7 +183,8 @@ public class MultiEntityMappingsBuilderTest {
     V3MappingContributor first =
         () -> Collections.singletonMap("_ext", FieldTypeMapper.getMappingsForKeyword());
     V3MappingContributor second = () -> Collections.singletonMap("_ext", other);
-    mappingsBuilder = new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(first, second));
+    mappingsBuilder =
+        new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(first, second), false);
 
     expectThrows(
         IllegalArgumentException.class, () -> mappingsBuilder.getIndexMappings(operationContext));
@@ -185,7 +200,8 @@ public class MultiEntityMappingsBuilderTest {
     Map<String, Object> different = new HashMap<>(FieldTypeMapper.getMappingsForKeyword());
     different.put("eager_global_ordinals", true);
     V3MappingContributor contributor = () -> Collections.singletonMap("testField", different);
-    mappingsBuilder = new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(contributor));
+    mappingsBuilder =
+        new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(contributor), false);
 
     expectThrows(
         IllegalArgumentException.class, () -> mappingsBuilder.getIndexMappings(operationContext));
@@ -201,7 +217,8 @@ public class MultiEntityMappingsBuilderTest {
     OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
 
     Collection<IndexMapping> mappings =
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext);
 
     assertFalse(mappings.isEmpty());
@@ -245,7 +262,8 @@ public class MultiEntityMappingsBuilderTest {
     ObjectMapper objectMapper = new ObjectMapper();
 
     Collection<IndexMapping> mappings =
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext);
 
     assertFalse(mappings.isEmpty());
@@ -280,7 +298,8 @@ public class MultiEntityMappingsBuilderTest {
 
     Map<String, Map<String, Object>> propertiesByIndex = new HashMap<>();
     for (IndexMapping mapping :
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)) {
       propertiesByIndex.put(mapping.getIndexName(), getProperties(mapping.getMappings()));
     }
@@ -318,6 +337,7 @@ public class MultiEntityMappingsBuilderTest {
                   : annotation.getFieldName();
           assertTrue(aspectFields.containsKey(fieldName), where + fieldName);
           annotation
+              .resolvedForV3()
               .getHasValuesFieldName()
               .ifPresent(
                   name -> {
@@ -375,7 +395,8 @@ public class MultiEntityMappingsBuilderTest {
     OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
 
     Collection<IndexMapping> mappings =
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext);
 
     assertFalse(mappings.isEmpty());
@@ -404,7 +425,8 @@ public class MultiEntityMappingsBuilderTest {
     OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
     Map<String, Map<String, Object>> propertiesByIndex = new HashMap<>();
     for (IndexMapping mapping :
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)) {
       propertiesByIndex.put(mapping.getIndexName(), getProperties(mapping.getMappings()));
     }
@@ -445,7 +467,7 @@ public class MultiEntityMappingsBuilderTest {
           checked++;
         }
       }
-      // Independently of the query's view: every string field V2 queries by default reaches a
+      // Independently of the query's view: every string field V3 queries by default reaches a
       // shared field
       for (AspectSpec aspectSpec : entitySpec.getAspectSpecs()) {
         if (STRUCTURED_PROPERTIES_ASPECT_NAME.equals(aspectSpec.getName())) {
@@ -454,8 +476,8 @@ public class MultiEntityMappingsBuilderTest {
         for (SearchableFieldSpec fieldSpec : aspectSpec.getSearchableFieldSpecs()) {
           SearchableAnnotation annotation = fieldSpec.getSearchableAnnotation();
           if (annotation.isV3Searchable()
-              && annotation.isQueryByDefault()
-              && V3SearchFields.isStringFieldType(annotation.getFieldType())) {
+              && annotation.resolvedForV3().isQueryByDefault()
+              && V3SearchFields.isStringFieldType(annotation.resolvedForV3().getFieldType())) {
             String fieldName = annotation.getFieldName();
             if (V3SearchFields.dedicatedParsedNameRoot(fieldName, searchable)) {
               assertFalse(
@@ -550,7 +572,8 @@ public class MultiEntityMappingsBuilderTest {
   public void testChildCopyAndSharedRecordUseTheirOwnDegree() throws IOException {
     OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
     Map<String, Object> properties =
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)
             .iterator()
             .next()
@@ -634,7 +657,8 @@ public class MultiEntityMappingsBuilderTest {
     OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
 
     IndexMapping mapping =
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)
             .iterator()
             .next();
@@ -644,7 +668,15 @@ public class MultiEntityMappingsBuilderTest {
     assertEquals(instructions.get("type"), "keyword");
     assertEquals(instructions.get("index"), Boolean.FALSE);
     assertEquals(instructions.get("doc_values"), Boolean.FALSE);
-    assertTrue(((Collection<?>) instructions.get("copy_to")).contains("other"));
+    assertFalse(
+        instructions.containsKey("copy_to"),
+        "Root instructions does not copy_to; its aspect copy carries copy_to");
+    Map<String, Object> aspectInstructions =
+        getAspectFieldMapping(properties, "agentSkillInfo", "instructions");
+    assertEquals(aspectInstructions.get("type"), "keyword");
+    assertEquals(aspectInstructions.get("index"), Boolean.FALSE);
+    assertEquals(aspectInstructions.get("doc_values"), Boolean.FALSE);
+    assertTrue(((Collection<?>) aspectInstructions.get("copy_to")).contains("other"));
     assertTrue(
         ((Map<String, Object>) ((Map<String, Object>) properties.get("other")).get("fields"))
             .containsKey("text"),
@@ -688,7 +720,8 @@ public class MultiEntityMappingsBuilderTest {
 
     Map<String, Map<String, Object>> propertiesByIndex = new HashMap<>();
     for (IndexMapping mapping :
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)) {
       Map<String, Object> properties = getProperties(mapping.getMappings());
       propertiesByIndex.put(mapping.getIndexName(), properties);
@@ -756,10 +789,12 @@ public class MultiEntityMappingsBuilderTest {
         ((Collection<?>) getAspectFieldMapping(chartProperties, "tagKey", "id").get("copy_to"))
             .contains("name"),
         "The tag key id copies to name");
-    assertTrue(
-        ((Collection<?>) getAspectFieldMapping(chartProperties, "datasetKey", "id").get("copy_to"))
+    assertFalse(
+        ((Collection<?>)
+                getAspectFieldMapping(chartProperties, "datasetKey", "id")
+                    .getOrDefault("copy_to", List.of()))
             .contains("name"),
-        "The dataset key id copies to name");
+        "The dataset key id is labeled id, not copied to name");
     assertTrue(
         ((Collection<?>)
                 getAspectFieldMapping(chartProperties, "chartInfo", "createdAt").get("copy_to"))
@@ -788,18 +823,9 @@ public class MultiEntityMappingsBuilderTest {
     Map<String, Object> businessAttributeRef =
         (Map<String, Object>)
             propertiesByIndex.get("schemafieldindex_v3").get("businessAttributeRef");
-    assertTrue(
-        ((Map<String, Object>) businessAttributeRef.get("properties")).containsKey("urn"),
-        businessAttributeRef.toString());
-    // The referenced entity's fields queried by default copy into other, as V2 searches
-    // them, and never into the shared fields that name the referencing entity
-    Map<String, Object> referencedName =
-        (Map<String, Object>)
-            ((Map<String, Object>) businessAttributeRef.get("properties")).get("name");
-    assertEquals(referencedName.get("copy_to"), List.of("other"), referencedName.toString());
-    assertEquals(
-        ((Map<String, Object>) businessAttributeRef.get("properties")).get("urn"),
-        Map.of("type", "keyword"));
+    // Expansion is off by default: SearchDocumentTransformer emits the raw URN string, so both the
+    // root field and _aspects.businessAttributes.businessAttributeRef stay plain keyword fields.
+    assertEquals(businessAttributeRef, Map.of("type", "keyword"), businessAttributeRef.toString());
     Map<String, Object> schemaFieldAspects =
         (Map<String, Object>)
             ((Map<String, Object>) propertiesByIndex.get("schemafieldindex_v3").get("_aspects"))
@@ -811,8 +837,9 @@ public class MultiEntityMappingsBuilderTest {
             "businessAttributes",
             "businessAttributeRef");
     assertEquals(
-        ((Map<String, Object>) aspectBusinessAttributeRef.get("properties")).get("urn"),
-        Map.of("type", "keyword"));
+        aspectBusinessAttributeRef,
+        FieldTypeMapper.getMappingsForUrn(),
+        aspectBusinessAttributeRef.toString());
     Map<String, Object> platform = (Map<String, Object>) datasetProperties.get("platform");
     assertEquals(platform.get("type"), "keyword", platform.toString());
     assertEquals(platform.get("normalizer"), "keyword_normalizer", platform.toString());
@@ -942,8 +969,8 @@ public class MultiEntityMappingsBuilderTest {
             + " full-text identity comes from key fields and annotated URN references");
     expectedDifferences.put(
         "businessAttributeRef",
-        "a reference field keeps the referenced entity's fields unanalyzed; they never copy"
-            + " into the shared fields");
+        "V3 maps businessAttributeRef as a keyword URN by default unless"
+            + " businessAttributeExpansionEnabled is set; V2 always expands the referenced entity");
     expectedDifferences.put(
         "ownerTypes",
         "object fields are mapped under _aspects only; no query reads them at the root");
@@ -960,6 +987,8 @@ public class MultiEntityMappingsBuilderTest {
         "createdAt", "access-token times are dates on V3; V2 counted them as longs");
     expectedDifferences.put(
         "expiresAt", "access-token times are dates on V3; V2 counted them as longs");
+    expectedDifferences.put(
+        "startedAt", "incident start time is a date on V3; V2 mapped it as text");
     Set<String> v2SystemModifiedSidecars =
         Set.of(
             "termsModifiedAt",
@@ -969,7 +998,8 @@ public class MultiEntityMappingsBuilderTest {
     OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
     Map<String, Map<String, Object>> v3PropertiesByIndex = new HashMap<>();
     for (IndexMapping mapping :
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)) {
       v3PropertiesByIndex.put(mapping.getIndexName(), getProperties(mapping.getMappings()));
     }
@@ -1268,7 +1298,8 @@ public class MultiEntityMappingsBuilderTest {
     OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
 
     for (IndexMapping mapping :
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)) {
       Map<String, Object> root = mapping.getMappings();
       forEachAlias(
@@ -1284,7 +1315,8 @@ public class MultiEntityMappingsBuilderTest {
   public void testGetIndexMappingsRejectsReservedSystemField() throws IOException {
     V3MappingContributor contributor =
         () -> Collections.singletonMap("_system", FieldTypeMapper.getMappingsForKeyword());
-    mappingsBuilder = new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(contributor));
+    mappingsBuilder =
+        new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(contributor), false);
 
     expectThrows(
         IllegalArgumentException.class, () -> mappingsBuilder.getIndexMappings(operationContext));
@@ -1307,7 +1339,8 @@ public class MultiEntityMappingsBuilderTest {
             return Map.of();
           }
         };
-    mappingsBuilder = new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(contributor));
+    mappingsBuilder =
+        new MultiEntityMappingsBuilder(mockConfig, null, 512, List.of(contributor), false);
     mappingsBuilder.getIndexMappings(operationContext);
     assertEquals(seenKey.get(), "testEntity");
   }
@@ -1319,7 +1352,8 @@ public class MultiEntityMappingsBuilderTest {
     when(mockConfig.getV3()).thenReturn(mockV3Config);
 
     mappingsBuilder =
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of());
+        new MultiEntityMappingsBuilder(
+            mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false);
 
     Collection<IndexMapping> mappings = mappingsBuilder.getIndexMappings(operationContext);
 
@@ -1751,7 +1785,8 @@ public class MultiEntityMappingsBuilderTest {
   public void testGeneratedRootUrnIsKeywordCopiedToOtherSearchField() throws IOException {
     when(mockV3Config.getMappingConfig()).thenReturn("search_entity_mapping_config.yaml");
     mappingsBuilder =
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of());
+        new MultiEntityMappingsBuilder(
+            mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false);
 
     EntitySpec entitySpec = createMockEntitySpec("chart", "title", FieldType.WORD_GRAM);
     when(entitySpec.getSearchGroup()).thenReturn("primary");
@@ -1808,7 +1843,8 @@ public class MultiEntityMappingsBuilderTest {
 
     Map<String, Object> properties =
         getProperties(
-            new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+            new MultiEntityMappingsBuilder(
+                    mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
                 .getIndexMappings(registryContext)
                 .iterator()
                 .next()
@@ -1994,7 +2030,8 @@ public class MultiEntityMappingsBuilderTest {
     OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
     Map<String, Object> aspectBoolean = null;
     for (IndexMapping mapping :
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)) {
       Map<String, Object> properties = getProperties(mapping.getMappings());
       Map<String, Object> aspects = (Map<String, Object>) properties.get("_aspects");
@@ -2026,7 +2063,8 @@ public class MultiEntityMappingsBuilderTest {
     OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
     Map<String, Object> datasetProperties = null;
     for (IndexMapping mapping :
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)) {
       Map<String, Object> properties = getProperties(mapping.getMappings());
       Map<String, Object> aspects = (Map<String, Object>) properties.get("_aspects");
@@ -2064,7 +2102,8 @@ public class MultiEntityMappingsBuilderTest {
     Map<String, Object> dataProductBoolean = null;
     Map<String, Object> dataProductProperties = null;
     for (IndexMapping mapping :
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)) {
       Map<String, Object> properties = getProperties(mapping.getMappings());
       if (properties.containsKey("hasParent") && properties.containsKey("hasParentNode")) {
@@ -2136,7 +2175,8 @@ public class MultiEntityMappingsBuilderTest {
   public void testProjectorRootKeysAreMappedFields() throws IOException {
     when(mockV3Config.getMappingConfig()).thenReturn("search_entity_mapping_config.yaml");
     mappingsBuilder =
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of());
+        new MultiEntityMappingsBuilder(
+            mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false);
 
     EntitySpec entitySpec = createMockEntitySpec("dataset", "name", FieldType.KEYWORD);
     when(mockEntityRegistry.getSearchGroups()).thenReturn(Collections.singleton("default"));
@@ -2280,7 +2320,7 @@ public class MultiEntityMappingsBuilderTest {
     when(mockConfig.getV3()).thenReturn(mockV3Config);
 
     try {
-      new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of());
+      new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false);
       fail("Constructor should fail with invalid mapping configuration");
     } catch (IOException e) {
       // Expected behavior - should throw IOException for invalid resource
@@ -2344,7 +2384,8 @@ public class MultiEntityMappingsBuilderTest {
     Set<String> allReferencedAnalyzers = new HashSet<>();
     Set<String> allReferencedNormalizers = new HashSet<>();
     for (IndexMapping mapping :
-        new MultiEntityMappingsBuilder(mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of())
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
             .getIndexMappings(registryContext)) {
       Set<String> referencedAnalyzers = new HashSet<>();
       Set<String> referencedNormalizers = new HashSet<>();
@@ -3052,6 +3093,561 @@ public class MultiEntityMappingsBuilderTest {
                 new HashMap<>(FieldTypeMapper.getMappingsForKeyword()),
                 "name",
                 List.of(keywordSpec(true), keywordSpec(false))));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testBusinessAttributeRefExpandsToObjectWhenExpansionEnabled() throws IOException {
+    when(mockV3Config.getMappingConfig()).thenReturn("search_entity_mapping_config.yaml");
+    OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
+    String schemaFieldIndexName =
+        registryContext
+            .getSearchContext()
+            .getIndexConvention()
+            .getEntityIndexNameV3(
+                registryContext,
+                V3IndexKeys.resolve(
+                    registryContext.getEntityRegistry().getEntitySpec("schemaField")));
+    MultiEntityMappingsBuilder builder =
+        new MultiEntityMappingsBuilder(
+            mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), true);
+
+    Map<String, Object> schemaFieldProperties =
+        builder.getIndexMappings(registryContext).stream()
+            .filter(mapping -> mapping.getIndexName().equals(schemaFieldIndexName))
+            .findFirst()
+            .map(mapping -> getProperties(mapping.getMappings()))
+            .orElseThrow();
+
+    Map<String, Object> businessAttributeRef =
+        (Map<String, Object>) schemaFieldProperties.get("businessAttributeRef");
+    assertTrue(
+        ((Map<String, Object>) businessAttributeRef.get("properties")).containsKey("urn"),
+        businessAttributeRef.toString());
+    Map<String, Object> referencedName =
+        (Map<String, Object>)
+            ((Map<String, Object>) businessAttributeRef.get("properties")).get("name");
+    assertEquals(referencedName.get("copy_to"), List.of("other"), referencedName.toString());
+    assertEquals(
+        ((Map<String, Object>) businessAttributeRef.get("properties")).get("urn"),
+        Map.of("type", "keyword"));
+    Map<String, Object> aspectBusinessAttributeRef =
+        getAspectFieldMapping(schemaFieldProperties, "businessAttributes", "businessAttributeRef");
+    assertEquals(
+        ((Map<String, Object>) aspectBusinessAttributeRef.get("properties")).get("urn"),
+        Map.of("type", "keyword"));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testBusinessAttributeRefDocumentShapeMatchesMappingForBothExpansionSettings()
+      throws Exception {
+    when(mockV3Config.getMappingConfig()).thenReturn("search_entity_mapping_config.yaml");
+    OperationContext baseContext = TestOperationContexts.systemContextNoSearchAuthorization();
+    EntityRegistry entityRegistry = baseContext.getEntityRegistry();
+
+    AspectRetriever aspectRetriever = mock(AspectRetriever.class);
+    when(aspectRetriever.getEntityRegistry()).thenReturn(entityRegistry);
+    when(aspectRetriever.getLatestAspectObject(any(), any(), anyString()))
+        .thenReturn(new Aspect(new DataMap()));
+    OperationContext opContext =
+        TestOperationContexts.systemContextNoSearchAuthorization(
+            RetrieverContext.builder()
+                .aspectRetriever(aspectRetriever)
+                .cachingAspectRetriever(
+                    TestOperationContexts.emptyActiveUsersAspectRetriever(() -> entityRegistry))
+                .graphRetriever(mock(GraphRetriever.class))
+                .searchRetriever(mock(SearchRetriever.class))
+                .build());
+    String schemaFieldIndexName =
+        opContext
+            .getSearchContext()
+            .getIndexConvention()
+            .getEntityIndexNameV3(
+                opContext, V3IndexKeys.resolve(entityRegistry.getEntitySpec("schemaField")));
+
+    Urn schemaFieldUrn =
+        UrnUtils.getUrn(
+            "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:bigquery,db.table,PROD),col)");
+    BusinessAttributeUrn attributeUrn =
+        BusinessAttributeUrn.createFromString("urn:li:businessAttribute:revenue");
+    BusinessAttributes businessAttributes =
+        new BusinessAttributes()
+            .setBusinessAttribute(
+                new BusinessAttributeAssociation().setBusinessAttributeUrn(attributeUrn));
+    EntitySpec schemaFieldSpec = entityRegistry.getEntitySpec("schemaField");
+    AspectSpec businessAttributesSpec = schemaFieldSpec.getAspectSpec("businessAttributes");
+    SystemAspect storedAspect = mock(SystemAspect.class);
+    when(storedAspect.getUrn()).thenReturn(schemaFieldUrn);
+    when(storedAspect.getEntitySpec()).thenReturn(schemaFieldSpec);
+    when(storedAspect.getAspectSpec()).thenReturn(businessAttributesSpec);
+    when(storedAspect.getRecordTemplate()).thenReturn(businessAttributes);
+    when(storedAspect.getAuditStamp())
+        .thenReturn(
+            new AuditStamp()
+                .setTime(1700000000000L)
+                .setActor(UrnUtils.getUrn("urn:li:corpuser:datahub")));
+
+    for (boolean expansionEnabled : new boolean[] {false, true}) {
+      SearchDocumentTransformer transformer =
+          new SearchDocumentTransformer(1000, 1000, 1000, false, ESUtils.KEYWORD_MAXLENGTH);
+      transformer.setV3BusinessAttributeExpansionEnabled(expansionEnabled);
+      V3SearchDocumentProjector projector = new V3SearchDocumentProjector(transformer);
+      V3SearchDocumentProjector.ProjectedAspect projected =
+          projector.projectSystemAspect(opContext, storedAspect).orElseThrow();
+
+      MultiEntityMappingsBuilder builder =
+          new MultiEntityMappingsBuilder(
+              mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), expansionEnabled);
+      Map<String, Object> properties =
+          builder.getIndexMappings(opContext).stream()
+              .filter(mapping -> mapping.getIndexName().equals(schemaFieldIndexName))
+              .findFirst()
+              .map(mapping -> getProperties(mapping.getMappings()))
+              .orElseThrow();
+
+      Map<String, Object> rootMapping =
+          (Map<String, Object>) properties.get("businessAttributeRef");
+      Map<String, Object> aspectMapping =
+          getAspectFieldMapping(properties, "businessAttributes", "businessAttributeRef");
+
+      if (expansionEnabled) {
+        assertTrue(projected.rootFields().get("businessAttributeRef").isObject());
+        assertEquals(
+            projected.rootFields().get("businessAttributeRef").get("urn").asText(),
+            attributeUrn.toString());
+        assertTrue(projected.aspectFields().get("businessAttributeRef").isObject());
+        assertTrue(rootMapping.containsKey("properties"), rootMapping.toString());
+        assertTrue(aspectMapping.containsKey("properties"), aspectMapping.toString());
+      } else {
+        assertTrue(projected.rootFields().get("businessAttributeRef").isTextual());
+        assertEquals(
+            projected.rootFields().get("businessAttributeRef").asText(), attributeUrn.toString());
+        assertTrue(projected.aspectFields().get("businessAttributeRef").isTextual());
+        assertEquals(rootMapping.get("type"), "keyword", rootMapping.toString());
+        assertFalse(rootMapping.containsKey("properties"), rootMapping.toString());
+        assertEquals(aspectMapping.get("type"), "keyword", aspectMapping.toString());
+        assertFalse(aspectMapping.containsKey("properties"), aspectMapping.toString());
+      }
+    }
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testSharedFieldNameCopiesToOtherOnlyFromOptedInAspectForBothFlags() {
+    for (boolean useCopyToOther : new boolean[] {false, true}) {
+      EntitySpec optedIn =
+          createMockEntitySpecWithOptIn(
+              "entity1",
+              "sharedType",
+              FieldType.KEYWORD,
+              "aspect1",
+              !useCopyToOther,
+              useCopyToOther,
+              Optional.empty(),
+              null);
+      EntitySpec optedOut =
+          createMockEntitySpecWithOptIn(
+              "entity2",
+              "sharedType",
+              FieldType.KEYWORD,
+              "aspect2",
+              false,
+              false,
+              Optional.empty(),
+              null);
+      when(optedIn.getSearchGroup()).thenReturn("default");
+      when(optedOut.getSearchGroup()).thenReturn("default");
+      when(mockEntityRegistry.getSearchGroups()).thenReturn(Collections.singleton("default"));
+      when(mockEntityRegistry.getEntitySpecsBySearchGroup("default"))
+          .thenReturn(ImmutableMap.of("entity1", optedIn, "entity2", optedOut));
+      stubEntitySpecs(optedIn, optedOut);
+
+      Map<String, Object> properties =
+          getProperties(
+              mappingsBuilder.getIndexMappings(operationContext).iterator().next().getMappings());
+
+      Map<String, Object> rootField = (Map<String, Object>) properties.get("sharedType");
+      Map<String, Object> aspect1Field = getAspectFieldMapping(properties, "aspect1", "sharedType");
+      Map<String, Object> aspect2Field = getAspectFieldMapping(properties, "aspect2", "sharedType");
+
+      assertFalse(
+          rootField.containsKey("copy_to"),
+          "Shared root must not carry copy_to (useCopyToOther="
+              + useCopyToOther
+              + "): "
+              + rootField);
+      assertEquals(
+          aspect1Field.get("copy_to"),
+          List.of("other"),
+          "Opted-in aspect must copy_to other (useCopyToOther=" + useCopyToOther + ")");
+      assertFalse(
+          aspect2Field.containsKey("copy_to"),
+          "Opted-out aspect must not copy_to other (useCopyToOther=" + useCopyToOther + ")");
+    }
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testSharedFieldNameBetweenUrnAndTextNeverCopiesRawUrnToOther() {
+    EntitySpec urnEntity =
+        createMockEntitySpecWithOptIn(
+            "entity1", "sharedRef", FieldType.URN, "aspect1", true, false, Optional.empty(), null);
+    EntitySpec textEntity =
+        createMockEntitySpecWithOptIn(
+            "entity2", "sharedRef", FieldType.TEXT, "aspect2", true, false, Optional.empty(), null);
+    when(urnEntity.getSearchGroup()).thenReturn("default");
+    when(textEntity.getSearchGroup()).thenReturn("default");
+    when(mockEntityRegistry.getSearchGroups()).thenReturn(Collections.singleton("default"));
+    when(mockEntityRegistry.getEntitySpecsBySearchGroup("default"))
+        .thenReturn(ImmutableMap.of("entity1", urnEntity, "entity2", textEntity));
+    stubEntitySpecs(urnEntity, textEntity);
+
+    Map<String, Object> properties =
+        getProperties(
+            mappingsBuilder.getIndexMappings(operationContext).iterator().next().getMappings());
+
+    Map<String, Object> rootField = (Map<String, Object>) properties.get("sharedRef");
+    Map<String, Object> urnAspectField = getAspectFieldMapping(properties, "aspect1", "sharedRef");
+    Map<String, Object> textAspectField = getAspectFieldMapping(properties, "aspect2", "sharedRef");
+
+    assertFalse(rootField.containsKey("copy_to"), rootField.toString());
+    assertFalse(
+        ((Collection<?>) urnAspectField.getOrDefault("copy_to", List.of())).contains("other"),
+        "Raw URN field must never copy_to other: " + urnAspectField);
+    assertEquals(textAspectField.get("copy_to"), List.of("other"), textAspectField.toString());
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testLabeledFieldWithCopyToOtherCopiesFromAspectNotRoot() {
+    EntitySpec sameNameLabel =
+        createMockEntitySpecWithOptIn(
+            "entity1",
+            "email",
+            FieldType.TEXT,
+            "corpUserInfo",
+            true,
+            true,
+            Optional.of("email"),
+            null);
+    EntitySpec renamedLabel =
+        createMockEntitySpecWithOptIn(
+            "entity2",
+            "externalUrl",
+            FieldType.KEYWORD,
+            "dataFlowInfo",
+            false,
+            true,
+            Optional.of("location"),
+            null);
+    when(sameNameLabel.getSearchGroup()).thenReturn("default");
+    when(renamedLabel.getSearchGroup()).thenReturn("default");
+    when(mockEntityRegistry.getSearchGroups()).thenReturn(Collections.singleton("default"));
+    when(mockEntityRegistry.getEntitySpecsBySearchGroup("default"))
+        .thenReturn(ImmutableMap.of("entity1", sameNameLabel, "entity2", renamedLabel));
+    stubEntitySpecs(sameNameLabel, renamedLabel);
+
+    Map<String, Object> properties =
+        getProperties(
+            mappingsBuilder.getIndexMappings(operationContext).iterator().next().getMappings());
+
+    Map<String, Object> rootEmail = (Map<String, Object>) properties.get("email");
+    Map<String, Object> aspectEmail = getAspectFieldMapping(properties, "corpUserInfo", "email");
+    Map<String, Object> aspectUrl =
+        getAspectFieldMapping(properties, "dataFlowInfo", "externalUrl");
+
+    assertFalse(rootEmail.containsKey("copy_to"), rootEmail.toString());
+    assertEquals(aspectEmail.get("copy_to"), List.of("other"), aspectEmail.toString());
+    assertEquals(aspectUrl.get("copy_to"), List.of("location", "other"), aspectUrl.toString());
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testCustomPropertiesInTwoAspectsOfOneEntityCopyFromBothAspects() {
+    SearchableFieldSpec spec1 =
+        createMockSearchableFieldSpec(
+            "customProperties", FieldType.KEYWORD, false, true, Optional.empty(), null);
+    SearchableFieldSpec spec2 =
+        createMockSearchableFieldSpec(
+            "customProperties", FieldType.KEYWORD, false, true, Optional.empty(), null);
+    AspectSpec aspect1 = mock(AspectSpec.class);
+    when(aspect1.getName()).thenReturn("datasetProperties");
+    when(aspect1.getSearchableFieldSpecs()).thenReturn(List.of(spec1));
+    when(aspect1.getSearchableRefFieldSpecs()).thenReturn(List.of());
+    AspectSpec aspect2 = mock(AspectSpec.class);
+    when(aspect2.getName()).thenReturn("editableDatasetProperties");
+    when(aspect2.getSearchableFieldSpecs()).thenReturn(List.of(spec2));
+    when(aspect2.getSearchableRefFieldSpecs()).thenReturn(List.of());
+
+    EntitySpec entitySpec = mock(EntitySpec.class);
+    when(entitySpec.getName()).thenReturn("dataset");
+    when(entitySpec.getSearchGroup()).thenReturn("default");
+    EntityAnnotation entityAnnotation = mock(EntityAnnotation.class);
+    when(entityAnnotation.getName()).thenReturn("dataset");
+    when(entitySpec.getEntityAnnotation()).thenReturn(entityAnnotation);
+    when(entitySpec.getAspectSpecs()).thenReturn(List.of(aspect1, aspect2));
+    when(entitySpec.getSearchableFieldSpecs()).thenReturn(List.of(spec1, spec2));
+    when(entitySpec.getSearchableRefFieldSpecs()).thenReturn(List.of());
+
+    when(mockEntityRegistry.getSearchGroups()).thenReturn(Collections.singleton("default"));
+    when(mockEntityRegistry.getEntitySpecsBySearchGroup("default"))
+        .thenReturn(ImmutableMap.of("dataset", entitySpec));
+    stubEntitySpecs(entitySpec);
+
+    Map<String, Object> properties =
+        getProperties(
+            mappingsBuilder.getIndexMappings(operationContext).iterator().next().getMappings());
+
+    Map<String, Object> rootCustomProps = (Map<String, Object>) properties.get("customProperties");
+    Map<String, Object> aspect1Props =
+        getAspectFieldMapping(properties, "datasetProperties", "customProperties");
+    Map<String, Object> aspect2Props =
+        getAspectFieldMapping(properties, "editableDatasetProperties", "customProperties");
+
+    assertFalse(rootCustomProps.containsKey("copy_to"), rootCustomProps.toString());
+    assertEquals(aspect1Props.get("copy_to"), List.of("other"), aspect1Props.toString());
+    assertEquals(aspect2Props.get("copy_to"), List.of("other"), aspect2Props.toString());
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testEntityNameFallbackCopiesFromAspectToName() {
+    EntitySpec entitySpec =
+        createMockEntitySpecWithOptIn(
+            "widget",
+            "displayName",
+            FieldType.TEXT,
+            "widgetProperties",
+            true,
+            false,
+            Optional.empty(),
+            "_entityName");
+    when(entitySpec.getSearchGroup()).thenReturn("default");
+    when(mockEntityRegistry.getSearchGroups()).thenReturn(Collections.singleton("default"));
+    when(mockEntityRegistry.getEntitySpecsBySearchGroup("default"))
+        .thenReturn(ImmutableMap.of("widget", entitySpec));
+    stubEntitySpecs(entitySpec);
+
+    Map<String, Object> properties =
+        getProperties(
+            mappingsBuilder.getIndexMappings(operationContext).iterator().next().getMappings());
+
+    Map<String, Object> rootDisplayName = (Map<String, Object>) properties.get("displayName");
+    Map<String, Object> aspectDisplayName =
+        getAspectFieldMapping(properties, "widgetProperties", "displayName");
+    Map<String, Object> entityNameAlias = (Map<String, Object>) properties.get("_entityName");
+
+    assertTrue(properties.containsKey("name"), properties.keySet().toString());
+    assertEquals(entityNameAlias.get("type"), "alias");
+    assertEquals(entityNameAlias.get("path"), "name");
+    assertFalse(rootDisplayName.containsKey("copy_to"), rootDisplayName.toString());
+    assertEquals(aspectDisplayName.get("copy_to"), List.of("name"), aspectDisplayName.toString());
+  }
+
+  private EntitySpec createMockEntitySpecWithOptIn(
+      String entityName,
+      String fieldName,
+      FieldType fieldType,
+      String aspectName,
+      boolean queryByDefault,
+      boolean copyToOther,
+      Optional<String> searchLabel,
+      String fieldNameAlias) {
+    SearchableFieldSpec spec =
+        createMockSearchableFieldSpec(
+            fieldName, fieldType, queryByDefault, copyToOther, searchLabel, fieldNameAlias);
+    AspectSpec aspectSpec = mock(AspectSpec.class);
+    when(aspectSpec.getName()).thenReturn(aspectName);
+    when(aspectSpec.getSearchableFieldSpecs()).thenReturn(List.of(spec));
+    when(aspectSpec.getSearchableRefFieldSpecs()).thenReturn(List.of());
+
+    EntitySpec entitySpec = mock(EntitySpec.class);
+    when(entitySpec.getName()).thenReturn(entityName);
+    EntityAnnotation entityAnnotation = mock(EntityAnnotation.class);
+    when(entityAnnotation.getName()).thenReturn(entityName);
+    when(entitySpec.getEntityAnnotation()).thenReturn(entityAnnotation);
+    when(entitySpec.getAspectSpecs()).thenReturn(List.of(aspectSpec));
+    when(entitySpec.getSearchableFieldSpecs()).thenReturn(List.of(spec));
+    when(entitySpec.getSearchableRefFieldSpecs()).thenReturn(List.of());
+    return entitySpec;
+  }
+
+  private SearchableFieldSpec createMockSearchableFieldSpec(
+      String fieldName,
+      FieldType fieldType,
+      boolean queryByDefault,
+      boolean copyToOther,
+      Optional<String> searchLabel,
+      String fieldNameAlias) {
+    SearchableAnnotation annotation = mock(SearchableAnnotation.class);
+    when(annotation.getFieldName()).thenReturn(fieldName);
+    when(annotation.getFieldType()).thenReturn(fieldType);
+    when(annotation.isV3Searchable()).thenReturn(true);
+    when(annotation.resolvedForV3()).thenReturn(annotation);
+    when(annotation.isQueryByDefault()).thenReturn(queryByDefault);
+    when(annotation.isCopyToOther()).thenReturn(copyToOther);
+    when(annotation.getSearchLabel()).thenReturn(searchLabel);
+    when(annotation.indexedFieldName()).thenReturn(searchLabel);
+    when(annotation.getEntityFieldName()).thenReturn(Optional.empty());
+    when(annotation.getBoostScore()).thenReturn(1.0);
+    when(annotation.getHasValuesFieldName()).thenReturn(Optional.empty());
+    when(annotation.indexedHasValuesFieldName()).thenReturn(Optional.empty());
+    when(annotation.indexedSharedHasValuesFieldName()).thenReturn(Optional.empty());
+    when(annotation.getNumValuesFieldName()).thenReturn(Optional.empty());
+    when(annotation.getEagerGlobalOrdinals()).thenReturn(Optional.empty());
+    when(annotation.getFieldNameAliases())
+        .thenReturn(fieldNameAlias == null ? List.of() : List.of(fieldNameAlias));
+    SearchableFieldSpec spec = mock(SearchableFieldSpec.class);
+    when(spec.getSearchableAnnotation()).thenReturn(annotation);
+    when(spec.getPath()).thenReturn(new com.linkedin.data.schema.PathSpec(fieldName));
+    return spec;
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testReconciledMasterAnnotations() throws IOException {
+    when(mockV3Config.getMappingConfig()).thenReturn("search_entity_mapping_config.yaml");
+    OperationContext registryContext = TestOperationContexts.systemContextNoSearchAuthorization();
+    Map<String, Map<String, Object>> propertiesByEntity = new HashMap<>();
+    Map<String, Map<String, Object>> propertiesByIndex = new HashMap<>();
+    for (IndexMapping mapping :
+        new MultiEntityMappingsBuilder(
+                mockConfig, null, ESUtils.KEYWORD_MAXLENGTH, List.of(), false)
+            .getIndexMappings(registryContext)) {
+      propertiesByIndex.put(mapping.getIndexName(), getProperties(mapping.getMappings()));
+    }
+    for (EntitySpec entitySpec : registryContext.getEntityRegistry().getEntitySpecs().values()) {
+      String indexName =
+          registryContext
+              .getSearchContext()
+              .getIndexConvention()
+              .getEntityIndexNameV3(registryContext, V3IndexKeys.resolve(entitySpec));
+      if (propertiesByIndex.containsKey(indexName)) {
+        propertiesByEntity.put(entitySpec.getName(), propertiesByIndex.get(indexName));
+      }
+    }
+
+    // M1: MetricInfo.semanticModel copies parsed name to other
+    Map<String, Object> metricProps = propertiesByEntity.get("metric");
+    assertNotNull(metricProps.get("semanticModel_urn"));
+    assertTrue(
+        aspectBooleanCopyTo(metricProps, "metricInfo", "semanticModel__urn_name")
+            .contains(V3SearchFields.OTHER));
+
+    // M4 & M5: StructuredPropertyDefinition entityTypes (URN only) and allowedPlatforms (URN +
+    // copyToOther)
+    Map<String, Object> spProps = propertiesByEntity.get("structuredProperty");
+    assertNotNull(spProps.get("entityTypes_urn"));
+    assertFalse(
+        aspectBooleanCopyTo(spProps, "propertyDefinition", "entityTypes")
+            .contains(V3SearchFields.OTHER));
+    assertNotNull(spProps.get("allowedPlatforms_urn"));
+    assertTrue(
+        aspectBooleanCopyTo(spProps, "propertyDefinition", "allowedPlatforms__urn_name")
+            .contains(V3SearchFields.OTHER));
+
+    // F8: InviteToken.role mapped as URN without copying to other
+    Map<String, Object> inviteProps = propertiesByEntity.get("inviteToken");
+    assertNotNull(inviteProps.get("role_urn"));
+    assertFalse(
+        aspectBooleanCopyTo(inviteProps, "inviteToken", "role").contains(V3SearchFields.OTHER));
+
+    // M7-M10: GlossaryRelatedTerms fields keep their own URN roots instead of glossaryTerms
+    Map<String, Object> glossaryProps = propertiesByEntity.get("glossaryTerm");
+    for (String field : List.of("isRelatedTerms", "hasRelatedTerms", "values", "relatedTerms")) {
+      assertNotNull(glossaryProps.get(field + "_urn"), field);
+      assertFalse(
+          aspectBooleanCopyTo(glossaryProps, "glossaryRelatedTerms", field)
+              .contains("glossaryTerms_urn"),
+          field);
+    }
+
+    // M11-M16: type enums do not copy to other; MLModelProperties.type copies to other
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("assertion"), "assertionRunEvent", "type")
+            .contains(V3SearchFields.OTHER));
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("incident"), "incidentInfo", "type")
+            .contains(V3SearchFields.OTHER));
+    assertFalse(
+        aspectBooleanCopyTo(
+                propertiesByEntity.get("dataHubConnection"), "dataHubConnectionDetails", "type")
+            .contains(V3SearchFields.OTHER));
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("dataHubView"), "dataHubViewInfo", "type")
+            .contains(V3SearchFields.OTHER));
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("post"), "postInfo", "type")
+            .contains(V3SearchFields.OTHER));
+    assertTrue(
+        aspectBooleanCopyTo(propertiesByEntity.get("mlModel"), "mlModelProperties", "type")
+            .contains(V3SearchFields.OTHER));
+
+    // M17-M26: enums do not copy to other; M39: erModelRelationship.source stays in other
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("incident"), "incidentInfo", "state")
+            .contains(V3SearchFields.OTHER));
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("incident"), "incidentInfo", "stage")
+            .contains(V3SearchFields.OTHER));
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("dataContract"), "dataContractStatus", "state")
+            .contains(V3SearchFields.OTHER));
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("query"), "queryProperties", "source")
+            .contains(V3SearchFields.OTHER));
+    assertTrue(
+        aspectBooleanCopyTo(
+                propertiesByEntity.get("erModelRelationship"),
+                "erModelRelationshipProperties",
+                "source")
+            .contains(V3SearchFields.OTHER));
+
+    // M30-M33: URN fields mapped as URN without copying raw URNs to other
+    assertNotNull(propertiesByEntity.get("post").get("target_urn"));
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("post"), "postInfo", "target")
+            .contains(V3SearchFields.OTHER));
+    assertNotNull(propertiesByEntity.get("versionSet").get("latest_urn"));
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("versionSet"), "versionSetProperties", "latest")
+            .contains(V3SearchFields.OTHER));
+    Map<String, Object> dpiProps = propertiesByEntity.get("dataProcessInstance");
+    assertNotNull(dpiProps.get("parentTemplate_urn"));
+    assertNotNull(dpiProps.get("parentInstance_urn"));
+    assertFalse(
+        aspectBooleanCopyTo(dpiProps, "dataProcessInstanceRelationships", "parentTemplate")
+            .contains(V3SearchFields.OTHER));
+    assertFalse(
+        aspectBooleanCopyTo(dpiProps, "dataProcessInstanceRelationships", "parentInstance")
+            .contains(V3SearchFields.OTHER));
+
+    // M34: IncidentInfo.startedAt mapped as date
+    Map<String, Object> startedAt =
+        (Map<String, Object>) propertiesByEntity.get("incident").get("startedAt");
+    assertEquals(startedAt.get("type"), "date");
+    assertFalse(
+        aspectBooleanCopyTo(propertiesByEntity.get("incident"), "incidentInfo", "startedAt")
+            .contains(V3SearchFields.OTHER));
+
+    // M36-M37: lastModifiedSettings disabled on V3
+    assertFalse(spProps.containsKey("lastModifiedSettings"));
+    assertFalse(propertiesByEntity.get("document").containsKey("lastModifiedSettings"));
+
+    // M38: SemanticText.text copies to text instead of other
+    Map<String, Object> docProps = propertiesByEntity.get("document");
+    assertTrue(aspectBooleanCopyTo(docProps, "semanticText", "semanticText").contains("text"));
+    assertFalse(
+        aspectBooleanCopyTo(docProps, "semanticText", "semanticText")
+            .contains(V3SearchFields.OTHER));
+
+    // M40: ERModelRelationshipProperties.destination mapped as URN with copyToOther
+    Map<String, Object> erProps = propertiesByEntity.get("erModelRelationship");
+    assertNotNull(erProps.get("destination_urn"));
+    assertTrue(
+        aspectBooleanCopyTo(erProps, "erModelRelationshipProperties", "destination__urn_name")
+            .contains(V3SearchFields.OTHER));
   }
 
   private static SearchableFieldSpec keywordSpec(boolean lowercase) {

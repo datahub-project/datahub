@@ -40,12 +40,13 @@ from datetime import datetime
 from typing import Sequence
 
 from ._shared import old_image_window, read_token_passthrough
-from .base import Phase, PhaseResult
+from .base import PhaseResult
+from .sweep_env import MigrationSweepPhase, launch_sweep, migration_env
 from ..constants import REPO_ROOT
 from ..context import KillSwitchCapture, TestContext
 from ..datahub_client import DataHubClient
 from ..docker_compose import DockerComposeClient
-from ..host_mounts import worktree_mount_env
+from ..host_mounts import upgrade_compose_env, worktree_mount_env
 from ..mysql_client import MySQLClient
 
 log = logging.getLogger(__name__)
@@ -74,7 +75,8 @@ _RESUME_LOG_PATTERNS = (
 _REST_SEED_LOG_EVERY = 100  # log every Nth row to keep stdout readable
 
 
-class KillSwitchSweepPhase(Phase):
+class KillSwitchSweepPhase(MigrationSweepPhase):
+    revision = _MIGRATE_REVISION
     name = "kill_switch_sweep"
 
     def __init__(
@@ -424,34 +426,9 @@ class KillSwitchSweepPhase(Phase):
             self._docker, self._gms_service, purpose="kill_switch_sweep"
         )
         mount_env = worktree_mount_env(REPO_ROOT, self._build_images_root, "new")
-        compose_env = {
-            "DATAHUB_UPDATE_VERSION": self._new_image_tag,
-            "DATAHUB_VERSION": self._new_image_tag,
-            **(mount_env or {}),
-            **token_env,
-        }
+        compose_env = upgrade_compose_env(self._new_image_tag, mount_env, token_env)
         env_overrides = {
-            **token_env,
-            "ELASTICSEARCH_BUILD_INDICES_INCREMENTAL_REINDEX_ENABLED": "true",
-            "SYSTEM_UPDATE_MIGRATE_ASPECTS_ENABLED": "true",
-            # Give this sweep its own upgrade id so its state/cursor assertions
-            # describe its own job. MigrateAspects ids are
-            # "migrate-aspects-<gitVersion>-<revision>" and the framework controls
-            # only the revision, so a private one separates this sweep from the
-            # boot-time run (revision 0), the upgrade phases (1) and the other
-            # sweeps. Without it MigrateAspectsStep short-circuits on whichever
-            # sweep finished first and left a SUCCEEDED result.
-            "DATAHUB_REVISION": _MIGRATE_REVISION,
-            # The upgrade container starts with this false by default; passing
-            # it explicitly registers the AspectMigrationMutator Spring beans
-            # so MigrateAspects doesn't short-circuit with "no mutators
-            # registered". Verified runtime requirement from existing phases.
-            "ASPECT_MIGRATION_MUTATOR_ENABLED": "true",
-            # ZDU test-framework switch — loads ZduTestMutatorConfiguration,
-            # which contributes the 4 fake aspect-migration mutator beans
-            # to the chain. Independent flag from ASPECT_MIGRATION_MUTATOR_ENABLED
-            # above (defence in depth: production never sets this).
-            "ZDU_TEST_FRAMEWORK_ENABLED": "true",
+            **migration_env(token_env, _MIGRATE_REVISION),
             # Small batch + per-batch delay so the MySQL cursor advances
             # frequently and we can observe partial migration.
             "SYSTEM_UPDATE_MIGRATE_ASPECTS_BATCH_SIZE": "50",
@@ -461,37 +438,12 @@ class KillSwitchSweepPhase(Phase):
             # needs to catch the sweep mid-execution. Lower values (e.g.
             # 50ms) make the sweep finish in ~5s before we can kill.
         }
-        return self._docker.run_upgrade_job(
-            env_overrides=env_overrides,
-            service=self._upgrade_service,
-            extra_args=["-u", "SystemUpdateNonBlocking"],
-            compose_env=compose_env,
-            container_name=container_name,
-        )
-
-    def _find_migrate_result(self) -> tuple[str | None, dict | None]:
-        """Locate this phase's own ``migrate-aspects-*`` upgrade result.
-
-        Matched by the private ``DATAHUB_REVISION`` this phase runs its sweep
-        under (324). MigrateAspects derives its upgrade id as
-        ``migrate-aspects-<gitVersion>-<revision>``
-        (``NonBlockingConfigs.java``), and the framework knows only the
-        revision half — so the revision is the suffix we match on. Note
-        ``SYSTEM_UPDATE_MIGRATE_ASPECTS_UPGRADE_VERSION`` is NOT a way to do
-        this: no such property exists in application.yaml, so setting it has no
-        effect at all.
-        """
-        return self._mysql.find_upgrade_result_by_urn_prefix_suffix(
-            "migrate-aspects-", f"-{_MIGRATE_REVISION}"
-        )
-
-    def _fail(self, started_at: datetime, duration_s: float, error: str) -> PhaseResult:
-        return PhaseResult(
-            phase_name=self.name,
-            status="failed",
-            started_at=started_at,
-            duration_s=duration_s,
-            error=error,
+        return launch_sweep(
+            self._docker,
+            self._upgrade_service,
+            env_overrides,
+            compose_env,
+            container_name,
         )
 
 

@@ -1,7 +1,9 @@
 package com.linkedin.metadata.search.elasticsearch.query.template;
 
 import static com.linkedin.metadata.Constants.CORP_USER_KEY_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.DATAHUB_VIEW_INFO_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.OWNERSHIP_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_EXACT_URN;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_FULLTEXT_URN;
@@ -23,6 +25,7 @@ import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotEquals;
 
 import com.linkedin.common.AuditStamp;
+import com.linkedin.common.Ownership;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -82,6 +85,7 @@ import com.linkedin.search.template.SearchTemplateScope;
 import com.linkedin.search.template.StructuredPropertyClause;
 import com.linkedin.search.template.StructuredPropertyQuery;
 import com.linkedin.structured.StructuredPropertyDefinition;
+import com.linkedin.view.DataHubViewInfo;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ResolvedSearchTemplate;
 import io.datahubproject.metadata.context.RetrieverContext;
@@ -166,6 +170,11 @@ abstract class SearchTemplateFixture {
   protected final Map<Urn, SearchTemplateProperties> stored = new HashMap<>();
   protected final Map<Urn, Long> writtenAt = new HashMap<>();
   protected final Map<Urn, StructuredPropertyDefinition> definitions = new HashMap<>();
+
+  /** Stored {@code ownership} of a template, and stored {@code dataHubViewInfo} of a View. */
+  protected final Map<Urn, Ownership> ownerships = new HashMap<>();
+
+  protected final Map<Urn, DataHubViewInfo> views = new HashMap<>();
   protected CachingAspectRetriever retriever;
   protected OperationContext opContext;
   protected final AtomicLong clock = new AtomicLong();
@@ -178,6 +187,8 @@ abstract class SearchTemplateFixture {
     stored.clear();
     writtenAt.clear();
     definitions.clear();
+    ownerships.clear();
+    views.clear();
     registry = TestOperationContexts.systemContextNoSearchAuthorization().getEntityRegistry();
     retriever = mock(CachingAspectRetriever.class);
     when(retriever.getEntityRegistry()).thenReturn(registry);
@@ -189,6 +200,14 @@ abstract class SearchTemplateFixture {
               if (STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME.equals(aspect)) {
                 StructuredPropertyDefinition definition = definitions.get(urn);
                 return definition == null ? null : new Aspect(definition.data().copy());
+              }
+              if (OWNERSHIP_ASPECT_NAME.equals(aspect)) {
+                Ownership ownership = ownerships.get(urn);
+                return ownership == null ? null : new Aspect(ownership.data().copy());
+              }
+              if (DATAHUB_VIEW_INFO_ASPECT_NAME.equals(aspect)) {
+                DataHubViewInfo view = views.get(urn);
+                return view == null ? null : new Aspect(view.data().copy());
               }
               SearchTemplateProperties properties = stored.get(urn);
               return properties == null ? null : new Aspect(properties.data().copy());
@@ -228,6 +247,15 @@ abstract class SearchTemplateFixture {
                               .data()));
                 }
                 for (String aspect : aspects) {
+                  if (SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME.equals(aspect)
+                      && stored.containsKey(urn)) {
+                    byAspect.put(aspect, new Aspect(stored.get(urn).data().copy()));
+                  } else if (OWNERSHIP_ASPECT_NAME.equals(aspect) && ownerships.containsKey(urn)) {
+                    byAspect.put(aspect, new Aspect(ownerships.get(urn).data().copy()));
+                  } else if (DATAHUB_VIEW_INFO_ASPECT_NAME.equals(aspect)
+                      && views.containsKey(urn)) {
+                    byAspect.put(aspect, new Aspect(views.get(urn).data().copy()));
+                  }
                   if (!STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME.equals(aspect)) {
                     continue;
                   }

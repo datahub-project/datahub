@@ -87,7 +87,8 @@ function EntityName(props: Props) {
     };
 
     const handleChangeName = (name: string) => {
-        if (name === entityName) {
+        // antd trims the input, so clearing the field or entering only spaces arrives as ''.
+        if (name === entityName || !name.trim()) {
             setIsEditing(false);
             return;
         }

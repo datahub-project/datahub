@@ -36,7 +36,7 @@ _NO_PARENT = (
 )
 _UNITY_NEEDS_PARENT = (
     "unity-catalog matches catalog_pattern and schema_pattern against the full "
-    "id (`[metastore.]catalog[.schema]`); pass the containing names with "
+    "id (`catalog[.schema]`); pass the containing names with "
     "--parent, outermost first, for exact verdicts. Judged on the bare name "
     "instead."
 )
@@ -306,10 +306,8 @@ def test_the_sql_hook_answers_tables_and_views_and_leaves_containers_bare(
     [
         ({}, "Catalog", (), "my_cat", []),
         ({}, "Schema", ("my cat",), "my_cat.my_cat", []),
-        ({"include_metastore": True}, "Schema", ("meta", "c"), "meta.c.my_cat", []),
         ({"catalogs": ["only cat"]}, "Schema", (), "only_cat.my_cat", []),
         ({}, "Schema", (), "my cat", [_UNITY_NEEDS_PARENT]),
-        ({"include_metastore": True}, "Catalog", (), "my cat", [_UNITY_NEEDS_PARENT]),
         ({}, "Table", ("cat", "sch"), "cat.sch.my cat", []),
         ({}, "Table", (), None, [_NO_PARENT]),
     ],

@@ -354,4 +354,26 @@ public class ElasticSearchClustersTest {
     assertEquals(CopyMode.fromConfig("EXTERNAL"), CopyMode.EXTERNAL);
     assertEquals(CopyMode.fromConfig(" inprocess "), CopyMode.IN_PROCESS);
   }
+
+  @Test
+  public void testMalformedBatchSizeOverridesFailStartup() {
+    ElasticSearchConfiguration config =
+        base()
+            .clusters(primaryAndSecondary())
+            .index(IndexConfiguration.builder().batchSizeOverrides("{\"dataset_v2\": 0}").build())
+            .build();
+
+    assertThrows(IllegalArgumentException.class, config::normalizeClusters);
+  }
+
+  @Test
+  public void testValidBatchSizeOverridesStartUp() {
+    ElasticSearchConfiguration config =
+        base()
+            .clusters(primaryAndSecondary())
+            .index(IndexConfiguration.builder().batchSizeOverrides("{\"dataset_v2\": 50}").build())
+            .build();
+
+    config.normalizeClusters();
+  }
 }

@@ -24,6 +24,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 
 @Slf4j
 @RequiredArgsConstructor
@@ -46,6 +47,10 @@ public class UpdateDataProductResolver implements DataFetcher<CompletableFuture<
 
     return GraphQLConcurrencyUtils.supplyAsync(
         () -> {
+          // A null name leaves the current name unchanged.
+          if (input.getName() != null && StringUtils.isBlank(input.getName())) {
+            throw new IllegalArgumentException("Data Product name must not be blank");
+          }
           if (!_dataProductService.verifyEntityExists(
               context.getOperationContext(), dataProductUrn)) {
             throw new IllegalArgumentException("The Data Product provided dos not exist");

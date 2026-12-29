@@ -268,7 +268,8 @@ public class FabricTypeNameCompatTest {
                     V2_V3_ENABLED_ENTITY_INDEX_CONFIGURATION,
                     null,
                     ESUtils.KEYWORD_MAXLENGTH,
-                    List.of())));
+                    List.of(),
+                    false)));
     // V2 indices are per entity. V3 indices share one mapping across entity types, so a single
     // representative covers them (asserted below).
     Set<String> kept =

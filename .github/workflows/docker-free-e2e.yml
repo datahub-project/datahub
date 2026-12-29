@@ -1,10 +1,10 @@
 name: "Docker-free E2E"
 
 # End-to-end tests on the Docker-free stack (`datahub-dev.sh start --local`): the pytest
-# smoke suite and the Playwright suite. A lane of e2e-tests.yml, which calls it on
-# pushes to master (pull requests later, once the lane has a record of stable runs).
-# The pytest jobs are shaped like docker-unified.yml's smoke_test_matrix and pytest_tests, so
-# the PR path (smart testing, batch plan, PR comment) is ready for that. The Playwright job
+# smoke suite and the Playwright suite. A lane of e2e-tests.yml, which calls it on its
+# daily schedule, on release, on dispatch and on labelled pull requests (see docker_free
+# there). The pytest jobs are shaped like docker-unified.yml's smoke_test_matrix and
+# pytest_tests (smart testing, batch plan, PR comment). The Playwright job
 # follows resusable-playwright-tests.yml. run_pytest and run_playwright pick the suites.
 #
 # Test failures fail the run.

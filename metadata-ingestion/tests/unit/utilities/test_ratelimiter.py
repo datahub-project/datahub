@@ -1,12 +1,17 @@
 import logging
+import threading
 import time
 from collections import defaultdict
+from contextlib import contextmanager
 from datetime import datetime
-from typing import Callable, Dict, List
+from functools import partial
+from types import SimpleNamespace
+from typing import Callable, Dict, Iterator, List
 
 import pytest
 import time_machine
 
+from datahub.utilities import ratelimiter as ratelimiter_module
 from datahub.utilities.ratelimiter import (
     DailyCallBudget,
     DailyCallBudgetExceeded,
@@ -19,8 +24,8 @@ def _make_deterministic_sleep(
     clock: List[float], sleep_calls: List[float]
 ) -> Callable[[float], None]:
     """Return a ``time.sleep`` replacement that records the requested sleep and
-    advances a deterministic ``time.monotonic`` clock by the same amount, so the
-    token-bucket wait math is exercised without real sleeping."""
+    advances the fake ``clock`` by the same amount, so the wait math is
+    exercised without real sleeping."""
 
     def _sleep(seconds: float) -> None:
         sleep_calls.append(seconds)
@@ -42,6 +47,287 @@ def test_rate_is_limited():
     assert len(actual_calls) == round(TOTAL_CALLS / MAX_CALLS_PER_SEC)
     assert all(calls <= MAX_CALLS_PER_SEC for calls in actual_calls.values())
     assert sum(actual_calls.values()) == TOTAL_CALLS
+
+
+def test_concurrent_calls_stay_within_window() -> None:
+    max_calls = 10
+    period = 0.5
+    total_calls = 40
+    workers = 4
+    limiter = RateLimiter(max_calls=max_calls, period=period)
+    arrivals: List[float] = []
+
+    def call(index: int) -> None:
+        with limiter:
+            # A request can reach the server anywhere inside the call: early for
+            # odd calls, late for even ones.
+            if index % 2:
+                arrivals.append(time.monotonic())
+                time.sleep(0.02)
+            else:
+                time.sleep(0.02)
+                arrivals.append(time.monotonic())
+
+    def work(first: int) -> None:
+        for index in range(first, total_calls, workers):
+            call(index)
+
+    # Daemon threads and a bounded join: a slot that is never freed fails the
+    # test instead of hanging the run.
+    threads = [
+        threading.Thread(target=work, args=(first,), daemon=True)
+        for first in range(workers)
+    ]
+    for thread in threads:
+        thread.start()
+    deadline = time.monotonic() + _PATIENCE_S
+    for thread in threads:
+        thread.join(max(0.0, deadline - time.monotonic()))
+    assert not any(thread.is_alive() for thread in threads)
+
+    # Exact, no margin: a call's slot is held from its start to a period after
+    # its end, so max_calls + 1 arrivals never fit inside one period.
+    arrivals.sort()
+    assert len(arrivals) == total_calls
+    for i in range(total_calls - max_calls):
+        assert arrivals[i + max_calls] - arrivals[i] >= period
+
+
+def _use_fake_time(
+    monkeypatch: pytest.MonkeyPatch,
+    clock: List[float],
+    sleep: Callable[[float], None],
+) -> None:
+    fake_time = SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep)
+    monkeypatch.setattr(ratelimiter_module, "time", fake_time)
+
+
+@contextmanager
+def _slot_held_on_another_thread(limiter: RateLimiter) -> Iterator[None]:
+    """Hold one slot of the limiter, on a thread of its own, for the block."""
+    entered = threading.Event()
+    release = threading.Event()
+
+    def hold() -> None:
+        with limiter:
+            entered.set()
+            release.wait(_PATIENCE_S)
+
+    holder = threading.Thread(target=hold)
+    holder.start()
+    assert entered.wait(_PATIENCE_S)
+    try:
+        yield
+    finally:
+        release.set()
+        holder.join(_PATIENCE_S)
+
+
+# Real-time bound for threads in these tests: long enough that a starved runner
+# never trips it, short enough that a broken limiter fails instead of hanging.
+_PATIENCE_S = 60
+
+
+class _WouldSleep(Exception):
+    pass
+
+
+def _stop_at_sleep(sleep_calls: List[float], seconds: float) -> None:
+    """As time.sleep: records the wait a call asked for and stops it there."""
+    sleep_calls.append(seconds)
+    raise _WouldSleep
+
+
+def test_wait_lasts_until_the_oldest_call_leaves_the_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = [1000.0]
+    sleep_calls: List[float] = []
+
+    _use_fake_time(monkeypatch, clock, partial(_stop_at_sleep, sleep_calls))
+    limiter = RateLimiter(max_calls=3, period=10)
+
+    for _ in range(3):
+        with limiter:
+            pass
+        clock[0] += 1
+    clock[0] += 2  # now 1005; calls started at 1000, 1001 and 1002
+    with pytest.raises(_WouldSleep), limiter:
+        pass
+    assert sleep_calls == [5]
+
+
+def test_lock_is_released_during_sleep(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [1000.0]
+    sleep_calls: List[float] = []
+    lock_held_during_sleep: List[bool] = []
+    advance = _make_deterministic_sleep(clock, sleep_calls)
+    limiter = RateLimiter(max_calls=1, period=10)
+
+    def sleep(seconds: float) -> None:
+        # The lock is private and there is no other way to observe it.
+        lock_held_during_sleep.append(limiter._lock.locked())
+        advance(seconds)
+
+    _use_fake_time(monkeypatch, clock, sleep)
+
+    with limiter:
+        pass
+    with limiter:
+        pass
+    assert lock_held_during_sleep == [False]
+
+
+def test_a_waiter_that_wakes_early_sleeps_again_for_the_rest_of_the_window(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = [1000.0]
+    sleep_calls: List[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleep_calls.append(seconds)
+        # The first sleep wakes halfway through.
+        clock[0] += seconds / 2 if len(sleep_calls) == 1 else seconds
+
+    _use_fake_time(monkeypatch, clock, sleep)
+    limiter = RateLimiter(max_calls=1, period=10)
+
+    with limiter:
+        pass
+    with limiter:
+        pass
+
+    # After the early wake, 5 s of the window remain.
+    assert sleep_calls == [10, 5]
+    assert list(limiter.calls) == [1010.0]
+
+
+def test_slot_in_flight_counts_however_long_it_lasts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = [1000.0]
+    sleep_calls: List[float] = []
+
+    _use_fake_time(monkeypatch, clock, partial(_stop_at_sleep, sleep_calls))
+    limiter = RateLimiter(max_calls=2, period=10)
+
+    with _slot_held_on_another_thread(limiter):
+        clock[0] += 25  # this call outlasts a whole period
+        with _slot_held_on_another_thread(limiter):
+            with pytest.raises(_WouldSleep), limiter:
+                pass
+    assert sleep_calls == [10]
+
+    # Both calls ended just now; their slots stay taken for one more period.
+    with pytest.raises(_WouldSleep), limiter:
+        pass
+    assert sleep_calls == [10, 10]
+
+
+def test_nested_use_on_one_thread_takes_its_own_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sleep_calls: List[float] = []
+
+    _use_fake_time(monkeypatch, [1000.0], partial(_stop_at_sleep, sleep_calls))
+    limiter = RateLimiter(max_calls=1, period=60)
+
+    with limiter, pytest.raises(_WouldSleep), limiter:
+        pass
+    assert sleep_calls == [60]
+
+
+def test_a_waiter_stalled_for_three_periods_warns_once_per_limiter(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    clock = [1000.0]
+    sleep_calls: List[float] = []
+
+    def sleep(seconds: float) -> None:
+        sleep_calls.append(seconds)
+        # Each waiter gives up at its fifth sleep instead of waiting forever.
+        if len(sleep_calls) % 5 == 0:
+            raise _WouldSleep
+        clock[0] += seconds
+
+    _use_fake_time(monkeypatch, clock, sleep)
+    limiter = RateLimiter(max_calls=1, period=60)
+
+    with caplog.at_level(logging.WARNING, logger=ratelimiter_module.__name__):
+        with _slot_held_on_another_thread(limiter):
+            for _ in range(2):
+                with pytest.raises(_WouldSleep), limiter:
+                    pass
+    assert sleep_calls == [60] * 10
+    stalls = [r for r in caplog.records if r.name == ratelimiter_module.__name__]
+    assert len(stalls) == 1
+    # max_calls, minutes waited, max_calls, period
+    assert stalls[0].args == (1, 3.0, 1, 60)
+
+
+def test_exit_on_another_thread_releases_the_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = [1000.0]
+    sleep_calls: List[float] = []
+
+    _use_fake_time(monkeypatch, clock, partial(_stop_at_sleep, sleep_calls))
+    limiter = RateLimiter(max_calls=1, period=10)
+    errors: List[Exception] = []
+
+    def close() -> None:
+        try:
+            limiter.__exit__(None, None, None)
+        except Exception as e:
+            errors.append(e)
+
+    # A generator that holds the slot across a yield, closed on another thread.
+    limiter.__enter__()
+    closer = threading.Thread(target=close)
+    closer.start()
+    closer.join(_PATIENCE_S)
+    assert errors == []
+
+    # The slot ended at 1000, so one period later the window is free again.
+    clock[0] += 10
+    with limiter:
+        pass
+    assert sleep_calls == []
+    with pytest.raises(_WouldSleep), limiter:
+        pass
+    assert sleep_calls == [10]
+
+
+def test_idle_gap_longer_than_period_does_not_sleep(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = [1000.0]
+    sleep_calls: List[float] = []
+
+    _use_fake_time(monkeypatch, clock, _make_deterministic_sleep(clock, sleep_calls))
+    limiter = RateLimiter(max_calls=3, period=10)
+
+    for _ in range(3):
+        with limiter:
+            pass
+    assert sleep_calls == []
+
+    # Positive control: a call inside the full window sleeps, so the fake clock
+    # does drive the limiter.
+    clock[0] += 2
+    with limiter:
+        pass
+    assert len(sleep_calls) == 1
+
+    # Refill the window, then stay idle for longer than a period.
+    for _ in range(2):
+        with limiter:
+            pass
+    assert len(sleep_calls) == 1
+    clock[0] += 25
+    with limiter:
+        pass
+    assert len(sleep_calls) == 1
 
 
 def test_token_bucket_allows_burst_then_paces_to_rate() -> None:

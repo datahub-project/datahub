@@ -36,9 +36,7 @@ def _table(
     column_count: int = 2,
     updated_at: Optional[datetime] = None,
 ) -> Table:
-    catalog = Catalog(
-        id="main", name="main", comment=None, metastore=None, owner=None, type=None
-    )
+    catalog = Catalog(id="main", name="main", comment=None, owner=None, type=None)
     schema = Schema(
         id="main.sales", name="sales", catalog=catalog, comment=None, owner=None
     )

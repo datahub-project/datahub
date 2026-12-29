@@ -74,6 +74,16 @@ public class CreateDataProductResolverTest {
   }
 
   @Test
+  public void testRejectsBlankNameBeforeWriting() {
+    DataFetchingEnvironment environment = environment(DOMAIN_URN.toString(), null);
+    CreateDataProductInput input = environment.getArgument("input");
+    input.getProperties().setName("   ");
+
+    assertThrows(CompletionException.class, () -> resolver.get(environment).join());
+    verify(dataProductService, never()).createDataProduct(any(), any(), any(), any(), any());
+  }
+
+  @Test
   public void testRejectsNonDomainUrnBeforeWriting() {
     // The domain privilege check accepts EDIT_ENTITY on whatever URN it is given, and a non-domain
     // URN is only rejected by setDomain, after dataProductProperties has been committed.

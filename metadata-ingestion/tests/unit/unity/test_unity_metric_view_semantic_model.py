@@ -5,7 +5,10 @@ from unittest.mock import Mock, patch
 
 import pytest
 
-from datahub.emitter.mce_builder import make_schema_field_urn
+from datahub.emitter.mce_builder import (
+    make_dataplatform_instance_urn,
+    make_schema_field_urn,
+)
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -47,6 +50,7 @@ from datahub.metadata.schema_classes import (
 )
 from datahub.sdk._attribution import KnownAttribution, change_default_attribution
 from datahub.sdk.semantic_model import SemanticModel
+from tests.unit.unity.conftest import final_browse_paths
 
 VIEW = "c.s.revenue"
 
@@ -107,9 +111,7 @@ def _table(
     columns: Tuple[str, ...] = (),
 ) -> Tuple[Table, Schema]:
     # No metastore keeps the URNs to catalog.schema.table.
-    catalog = Catalog(
-        id="c", name="c", metastore=None, comment=None, owner=None, type=None
-    )
+    catalog = Catalog(id="c", name="c", comment=None, owner=None, type=None)
     schema = Schema(id="c.s", name="s", catalog=catalog, comment=None, owner=None)
     table_id = f"c.s.{name}"
     table = Table(
@@ -174,7 +176,7 @@ def _physical(name: str) -> str:
 
 
 def _ref(name: str) -> TableReference:
-    return TableReference(metastore=None, catalog="c", schema="s", table=name)
+    return TableReference(catalog="c", schema="s", table=name)
 
 
 def _metric(name: str) -> str:
@@ -429,6 +431,38 @@ def test_logical_dataset_browse_path_stops_at_semantic_model(
         aspect = browse_paths[_dataset(alias)]
         assert isinstance(aspect, BrowsePathsV2Class)
         assert aspect.path[-1].urn == model_urn
+
+
+@pytest.mark.parametrize("platform_instance", [None, "my_instance"])
+def test_semantic_model_browse_paths_start_with_the_instance_once(
+    platform_instance: Optional[str],
+) -> None:
+    with _source(
+        emit_semantic_model_entities=True, platform_instance=platform_instance
+    ) as source:
+        workunits = _emit(source, STAR_SCHEMA)
+        (model_urn,) = _aspects(workunits, SemanticModelInfoClass)
+        emitted = _aspects(workunits, BrowsePathsV2Class)
+        paths = final_browse_paths(source, workunits)
+
+    logical = [urn for urn, aspect in paths.items() if aspect.path[-1].urn == model_urn]
+    assert len(logical) == 6  # three logical datasets and three metrics
+    for urn in (model_urn, *logical):
+        urns = [entry.urn for entry in paths[urn].path]
+        if platform_instance:
+            instance_urn = make_dataplatform_instance_urn(
+                "databricks", platform_instance
+            )
+            assert urns[0] == instance_urn
+            assert urns.count(instance_urn) == 1
+            # Also without the processor (generate_browse_path_v2: false).
+            raw = emitted[urn]
+            assert isinstance(raw, BrowsePathsV2Class)
+            assert raw.path[0].urn == instance_urn
+        else:
+            assert not any(
+                u and u.startswith("urn:li:dataPlatformInstance") for u in urns
+            )
 
 
 def test_unqualified_join_condition_is_not_guessed(
@@ -742,8 +776,6 @@ def test_genie_points_metric_views_at_logical_datasets(
             client=client,
             report=source.report,
             table_urn_builder=source.gen_dataset_urn,
-            platform_instance=None,
-            metastore=None,
             preserve_urn=lambda urn: None,
             preserve_all_urns=lambda: None,
             metric_view_urns_builder=metric_view_urns,

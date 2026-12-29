@@ -804,9 +804,9 @@
                     "actor": "urn:li:corpuser:unknown"
                 }
             },
-            "inputs": [
+            "inputEdges": [
                 {
-                    "string": "urn:li:dataset:(urn:li:dataPlatform:cube,cube_demo.orders_view.orders,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:cube,cube_demo.orders_view.orders,PROD)"
                 }
             ]
         }
@@ -882,9 +882,9 @@
                     "actor": "urn:li:corpuser:unknown"
                 }
             },
-            "inputs": [
+            "inputEdges": [
                 {
-                    "string": "urn:li:dataset:(urn:li:dataPlatform:cube,cube_demo.orders,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:cube,cube_demo.orders,PROD)"
                 }
             ]
         }

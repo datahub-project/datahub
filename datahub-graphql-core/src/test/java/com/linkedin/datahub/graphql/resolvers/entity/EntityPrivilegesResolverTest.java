@@ -21,11 +21,16 @@ import com.linkedin.datahub.graphql.generated.Entity;
 import com.linkedin.datahub.graphql.generated.EntityPrivileges;
 import com.linkedin.datahub.graphql.generated.GlossaryNode;
 import com.linkedin.datahub.graphql.generated.GlossaryTerm;
+import com.linkedin.datahub.graphql.generated.QueryEntity;
 import com.linkedin.domain.Domains;
 import com.linkedin.entity.Aspect;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.AspectRetriever;
+import com.linkedin.metadata.authorization.PoliciesConfig;
+import com.linkedin.query.QuerySubject;
+import com.linkedin.query.QuerySubjectArray;
+import com.linkedin.query.QuerySubjects;
 import com.linkedin.r2.RemoteInvocationException;
 import graphql.schema.DataFetchingEnvironment;
 import io.datahubproject.metadata.context.OperationContext;
@@ -49,6 +54,7 @@ public class EntityPrivilegesResolverTest {
   final String domainUrn = "urn:li:domain:test-domain";
   final String dataProductUrn = "urn:li:dataProduct:test-product";
   final String productDomainUrn = "urn:li:domain:product-domain";
+  final String queryUrn = "urn:li:query:test-query";
 
   private DataFetchingEnvironment setUpTestWithPermissions(Entity entity) {
     QueryContext mockContext = getMockAllowContext();
@@ -525,6 +531,35 @@ public class EntityPrivilegesResolverTest {
   }
 
   @Test
+  public void testCanEditDataContractWithEditDataContractPrivilege() throws Exception {
+    final Dataset dataset = new Dataset();
+    dataset.setUrn(datasetUrn);
+
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+    DataFetchingEnvironment mockEnv =
+        setUpTestWithContext(dataset, contextGrantingOnly("EDIT_ENTITY_DATA_CONTRACT"));
+
+    EntityPrivilegesResolver resolver = new EntityPrivilegesResolver(mockClient);
+    EntityPrivileges result = resolver.get(mockEnv).get();
+
+    assertTrue(result.getCanEditDataContract());
+  }
+
+  @Test
+  public void testCannotEditDataContractWithoutPrivilege() throws Exception {
+    final Dataset dataset = new Dataset();
+    dataset.setUrn(datasetUrn);
+
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+    DataFetchingEnvironment mockEnv = setUpTestWithContext(dataset, contextGrantingOnly());
+
+    EntityPrivilegesResolver resolver = new EntityPrivilegesResolver(mockClient);
+    EntityPrivileges result = resolver.get(mockEnv).get();
+
+    assertFalse(result.getCanEditDataContract());
+  }
+
+  @Test
   public void testGetDomainCanManageDataProductsWithManageDataProductsPrivilege() throws Exception {
     Domain domain = new Domain();
     domain.setUrn(domainUrn);
@@ -606,6 +641,41 @@ public class EntityPrivilegesResolverTest {
             withAspectRetriever(contextGrantingOnly("EDIT_ENTITY"), aspectRetriever));
 
     assertFalse(result.getCanManageEntity());
+  }
+
+  @Test
+  public void testQueryCanEditDescriptionViaEditQueriesOnSubject() throws Exception {
+    EntityPrivileges result =
+        getQueryPrivileges(contextGrantingOnly(PoliciesConfig.EDIT_QUERIES_PRIVILEGE.getType()));
+
+    assertTrue(result.getCanEditDescription());
+  }
+
+  @Test
+  public void testQueryCannotEditDescriptionWithoutEditQueriesOnSubject() throws Exception {
+    EntityPrivileges result = getQueryPrivileges(contextGrantingOnly());
+
+    assertFalse(result.getCanEditDescription());
+  }
+
+  private EntityPrivileges getQueryPrivileges(QueryContext context) throws Exception {
+    Urn query = UrnUtils.getUrn(queryUrn);
+    QuerySubjects subjects =
+        new QuerySubjects()
+            .setSubjects(
+                new QuerySubjectArray(
+                    List.of(new QuerySubject().setEntity(UrnUtils.getUrn(datasetUrn)))));
+    AspectRetriever aspectRetriever = Mockito.mock(AspectRetriever.class);
+    Mockito.when(
+            aspectRetriever.getLatestAspectObject(
+                any(), Mockito.eq(query), Mockito.eq(Constants.QUERY_SUBJECTS_ASPECT_NAME)))
+        .thenReturn(new Aspect(subjects.data()));
+
+    QueryEntity queryEntity = new QueryEntity();
+    queryEntity.setUrn(queryUrn);
+    DataFetchingEnvironment mockEnv =
+        setUpTestWithContext(queryEntity, withAspectRetriever(context, aspectRetriever));
+    return new EntityPrivilegesResolver(Mockito.mock(EntityClient.class)).get(mockEnv).get();
   }
 
   private EntityPrivileges getDataProductPrivilegesInDomain(QueryContext context) throws Exception {

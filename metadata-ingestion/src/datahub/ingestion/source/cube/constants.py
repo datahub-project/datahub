@@ -16,6 +16,11 @@ CUBE_PLATFORM = "cube"
 # REST (JSON) API endpoint exposed by both Cube Core and Cube Cloud.
 # Returns cubes/views with their measures, dimensions, segments and joins.
 API_ENDPOINT_META = "v1/meta"
+# Compiles a query to SQL without running it; the response names the data
+# source the query's cube runs on.
+API_ENDPOINT_SQL = "v1/sql"
+# Cube's name for the data source a cube uses when it sets no `data_source`.
+DEFAULT_DATA_SOURCE = "default"
 
 # Cube Cloud "Metadata API" endpoints. These are only available on Cube Cloud
 # and additionally expose data lineage (table/column references).

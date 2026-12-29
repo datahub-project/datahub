@@ -5,8 +5,8 @@ import { Trans, useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
 import analytics, { EventType } from '@app/analytics';
+import { RESET_TOKEN_PARAM, buildAuthTokenLink } from '@app/auth/authTokenUrl';
 import { PageRoutes } from '@conf/Global';
-import { resolveRuntimePath } from '@utils/runtimeBasePath';
 
 import { useCreateNativeUserResetTokenMutation } from '@graphql/user.generated';
 
@@ -86,7 +86,7 @@ export default function ViewResetTokenModal({ open, userUrn, username, onClose }
 
     const resetToken = createNativeUserResetTokenData?.createNativeUserResetToken?.resetToken || '';
 
-    const inviteLink = `${baseUrl}${resolveRuntimePath(`${PageRoutes.RESET_CREDENTIALS}?reset_token=${resetToken}`)}`;
+    const inviteLink = buildAuthTokenLink(baseUrl, PageRoutes.RESET_CREDENTIALS, RESET_TOKEN_PARAM, resetToken);
 
     return (
         <Modal width={700} buttons={[]} title={t('resetToken.modalTitle')} open={open} onCancel={onClose}>

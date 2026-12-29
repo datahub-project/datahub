@@ -373,6 +373,100 @@ public class EbeanAspectDaoTest {
     assertEquals(rows, 5L, "stream should yield all 5 latest rows within the limit");
   }
 
+  @Test
+  public void testStreamAspectBatchesOrderByCreatedOnKeysetPagination() {
+    long t1 = 1_700_000_001_000L;
+    long t2 = 1_700_000_002_000L;
+    long t3 = 1_700_000_003_000L;
+    // Deliberately insert out of order and with timestamp/URN ties to exercise tie-breaking.
+    insertAspect("urn:li:test:b", "aspect2", 0, "m5", t2);
+    insertAspect("urn:li:test:a", "aspect2", 0, "m3", t2);
+    insertAspect("urn:li:test:a", "aspect1", 0, "m2", t2);
+    insertAspect("urn:li:test:z", "aspect1", 0, "m1", t1);
+    insertAspect("urn:li:test:c", "aspect1", 0, "m6", t3);
+    insertAspect("urn:li:test:b", "aspect1", 0, "m4", t2);
+
+    List<String> collected = new ArrayList<>();
+    Timestamp lastCreatedOn = null;
+    String lastUrn = null;
+    String lastAspect = null;
+    int pages = 0;
+
+    while (true) {
+      var args =
+          new com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs()
+              .batchSize(2)
+              .limit(2)
+              .gePitEpochMs(t1)
+              .lePitEpochMs(t3)
+              .urnLike("%")
+              .orderByCreatedOn(true)
+              .urnBasedPagination(true)
+              .lastCreatedOn(lastCreatedOn)
+              .lastUrn(lastUrn)
+              .lastAspect(lastAspect);
+
+      List<EbeanAspectV2> page =
+          testDao.streamAspectBatches(
+              opContext,
+              args,
+              stream ->
+                  stream.partition(2).flatMap(java.util.function.Function.identity()).toList());
+      pages++;
+      for (EbeanAspectV2 row : page) {
+        collected.add(row.getUrn() + "|" + row.getAspect());
+      }
+      if (page.size() < 2) {
+        break;
+      }
+      EbeanAspectV2 last = page.get(page.size() - 1);
+      lastCreatedOn = last.getCreatedOn();
+      lastUrn = last.getUrn();
+      lastAspect = last.getAspect();
+    }
+
+    assertEquals(
+        collected,
+        List.of(
+            "urn:li:test:z|aspect1",
+            "urn:li:test:a|aspect1",
+            "urn:li:test:a|aspect2",
+            "urn:li:test:b|aspect1",
+            "urn:li:test:b|aspect2",
+            "urn:li:test:c|aspect1"),
+        "Keyset pagination by (createdon, urn, aspect) should yield every row once in order");
+    assertEquals(pages, 4, "6 rows with page size 2 should terminate on the 4th (empty) page");
+  }
+
+  @Test
+  public void testStreamAspectBatchesOrderByCreatedOnIgnoresStartOffset() {
+    long t1 = 1_700_000_010_000L;
+    long t2 = 1_700_000_011_000L;
+    long t3 = 1_700_000_012_000L;
+    insertAspect("urn:li:test:1", "aspect1", 0, "m1", t1);
+    insertAspect("urn:li:test:2", "aspect1", 0, "m2", t2);
+    insertAspect("urn:li:test:3", "aspect1", 0, "m3", t3);
+
+    var args =
+        new com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs()
+            .start(2)
+            .batchSize(10)
+            .limit(10)
+            .gePitEpochMs(t1)
+            .lePitEpochMs(t3)
+            .orderByCreatedOn(true)
+            .urnBasedPagination(false);
+
+    List<EbeanAspectV2> rows =
+        testDao.streamAspectBatches(
+            opContext,
+            args,
+            stream ->
+                stream.partition(10).flatMap(java.util.function.Function.identity()).toList());
+    assertEquals(rows.size(), 3, "orderByCreatedOn should ignore non-zero start offset");
+    assertEquals(rows.get(0).getUrn(), "urn:li:test:1");
+  }
+
   private static long streamedRowCount(
       PartitionedStream<EbeanAspectV2> stream,
       com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs args) {

@@ -1283,7 +1283,7 @@ public class ESIndexBuilder {
             opContext,
             new String[] {indexState.name()},
             nextIndexName,
-            reindexBatchSizeFor(opContext, nextIndexName, targetShards),
+            reindexBatchSizeFor(opContext, indexState.name(), nextIndexName, targetShards),
             null,
             null,
             targetShards);
@@ -1576,16 +1576,19 @@ public class ESIndexBuilder {
                 activeTaskId,
                 taskLookup);
             if (attemptBatchSize == null) {
-              attemptBatchSize = reindexBatchSizeFor(opContext, destIndex, targetShards);
+              attemptBatchSize =
+                  reindexBatchSizeFor(opContext, sourceIndex, destIndex, targetShards);
             }
             // A task that finished with documents missing most often lost whole bulks to the
             // node's indexing-pressure limit. Resubmitting at the same size fails the same way.
+            // The attempt is its own ceiling: a retry never grows past the batch it replaces, even
+            // an override below the minimum batch.
             attemptBatchSize =
                 ReindexBatchSizer.retryBatchSize(
                     attemptBatchSize,
                     completedButShort,
                     getReindexBatchMinSize(),
-                    getReindexBatchSize());
+                    attemptBatchSize);
             if (completedButShort) {
               log.warn("Reindex retry for {} uses batch size {}", sourceIndex, attemptBatchSize);
             }
@@ -1795,7 +1798,7 @@ public class ESIndexBuilder {
             opContext,
             new String[] {sourceIndex},
             destIndex,
-            reindexBatchSizeFor(opContext, destIndex, targetShards),
+            reindexBatchSizeFor(opContext, sourceIndex, destIndex, targetShards),
             null,
             filterQuery,
             targetShards);
@@ -1899,7 +1902,7 @@ public class ESIndexBuilder {
                   opContext,
                   new String[] {indexState.name()},
                   tempIndexName,
-                  reindexBatchSizeFor(opContext, tempIndexName, targetShards),
+                  reindexBatchSizeFor(opContext, indexState.name(), tempIndexName, targetShards),
                   null,
                   null,
                   targetShards);
@@ -2168,13 +2171,25 @@ public class ESIndexBuilder {
   }
 
   /**
-   * The scroll batch for a reindex into {@code destIndex}. A destination that can hold embedding
-   * vectors gets a batch small enough for one bulk to fit the configured byte target, since a node
-   * rejects a bulk by bytes and these documents are large. Anything else gets the configured batch.
+   * The largest scroll batch for a reindex of {@code logicalName}: the configured batch, or that
+   * index's override or built-in cap. Byte sizing never raises a batch above it.
    */
-  private int reindexBatchSizeFor(
-      @Nonnull OperationContext opContext, @Nonnull String destIndex, int targetShards) {
-    final int configured = getReindexBatchSize();
+  int reindexBatchCeilingFor(@Nonnull String logicalName) {
+    return indexConfig.batchSizeFor(logicalName, getReindexBatchSize());
+  }
+
+  /**
+   * The scroll batch for a reindex of {@code logicalName} into {@code destIndex}. A destination
+   * that can hold embedding vectors gets a batch small enough for one bulk to fit the byte target,
+   * since a node rejects a bulk by bytes and these documents are large. Anything else gets the
+   * ceiling.
+   */
+  int reindexBatchSizeFor(
+      @Nonnull OperationContext opContext,
+      @Nonnull String logicalName,
+      @Nonnull String destIndex,
+      int targetShards) {
+    final int configured = reindexBatchCeilingFor(logicalName);
     final Long targetBytes = config.getBuildIndices().getReindexBatchTargetBytes();
     if (targetBytes == null || targetBytes <= 0 || !semanticSearchEnabled()) {
       return configured;
@@ -2920,7 +2935,7 @@ public class ESIndexBuilder {
         opContext,
         sourceIndices,
         destinationIndex,
-        reindexBatchSizeFor(opContext, destinationIndex, targetShards),
+        reindexBatchSizeFor(opContext, indexConfig.name(), destinationIndex, targetShards),
         targetShards,
         requestsPerSecond);
   }

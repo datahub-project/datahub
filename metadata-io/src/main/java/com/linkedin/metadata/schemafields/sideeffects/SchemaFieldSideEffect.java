@@ -36,6 +36,7 @@ import com.linkedin.metadata.entity.ebean.batch.DeleteItemImpl;
 import com.linkedin.metadata.key.SchemaFieldKey;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.SchemaFieldUtils;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.schema.SchemaField;
@@ -346,7 +347,7 @@ public class SchemaFieldSideEffect extends MCPSideEffect {
         .aspectName(STATUS_ASPECT_NAME)
         .recordTemplate(new Status().setRemoved(removed != null ? removed : false))
         .auditStamp(datasetAuditStamp)
-        .systemMetadata(datasetSystemMetadata)
+        .systemMetadata(GenericRecordUtils.copy(datasetSystemMetadata, SystemMetadata.class))
         .build(aspectRetriever);
   }
 
@@ -475,7 +476,9 @@ public class SchemaFieldSideEffect extends MCPSideEffect {
                   parentDatasetMetadataSchemaItem.getEntitySpec().getAspectSpec(STATUS_ASPECT_NAME))
               .recordTemplate(status)
               .auditStamp(parentDatasetMetadataSchemaItem.getAuditStamp())
-              .systemMetadata(parentDatasetMetadataSchemaItem.getSystemMetadata())
+              .systemMetadata(
+                  GenericRecordUtils.copy(
+                      parentDatasetMetadataSchemaItem.getSystemMetadata(), SystemMetadata.class))
               .build(aspectRetriever);
       statusSideEffects = mirrorStatusAspect(datasetStatusItem, aspectData, aspectRetriever);
     } else {
@@ -523,7 +526,10 @@ public class SchemaFieldSideEffect extends MCPSideEffect {
                             .setFieldPath(schemaField.getFieldPath())
                             .setParent(parentDatasetMetadataSchemaItem.getUrn()))
                     .auditStamp(parentDatasetMetadataSchemaItem.getAuditStamp())
-                    .systemMetadata(parentDatasetMetadataSchemaItem.getSystemMetadata())
+                    .systemMetadata(
+                        GenericRecordUtils.copy(
+                            parentDatasetMetadataSchemaItem.getSystemMetadata(),
+                            SystemMetadata.class))
                     .build(aspectRetriever));
   }
 
@@ -578,7 +584,10 @@ public class SchemaFieldSideEffect extends MCPSideEffect {
                     .recordTemplate(
                         new SchemaFieldAliases().setAliases(new UrnArray(currentAliases)))
                     .auditStamp(parentDatasetMetadataSchemaItem.getAuditStamp())
-                    .systemMetadata(parentDatasetMetadataSchemaItem.getSystemMetadata())
+                    .systemMetadata(
+                        GenericRecordUtils.copy(
+                            parentDatasetMetadataSchemaItem.getSystemMetadata(),
+                            SystemMetadata.class))
                     .build(aspectRetriever);
               }
 
@@ -730,7 +739,7 @@ public class SchemaFieldSideEffect extends MCPSideEffect {
                     .aspectName(aspectName)
                     .recordTemplate(copyAspectRecord(aspectName, record))
                     .auditStamp(parentDatasetMetadataSchemaItem.getAuditStamp())
-                    .systemMetadata(systemMetadata)
+                    .systemMetadata(GenericRecordUtils.copy(systemMetadata, SystemMetadata.class))
                     .build(aspectRetriever));
   }
 
@@ -804,7 +813,7 @@ public class SchemaFieldSideEffect extends MCPSideEffect {
                     .aspectName(aspectName)
                     .recordTemplate(copyAspectRecord(aspectName, aspectRecord))
                     .auditStamp(auditStamp)
-                    .systemMetadata(systemMetadata)
+                    .systemMetadata(GenericRecordUtils.copy(systemMetadata, SystemMetadata.class))
                     .build(aspectRetriever));
   }
 

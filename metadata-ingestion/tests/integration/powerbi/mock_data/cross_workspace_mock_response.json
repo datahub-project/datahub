@@ -63,6 +63,14 @@
                             ]
                         }
                     ],
+                    "reports": [
+                        {
+                            "id": "983481db-b7dc-4cf2-a4b8-9b6f4678a0e0",
+                            "name": "Shared Sales Report",
+                            "reportType": "PowerBIReport",
+                            "datasetId": "FE362B98-956E-4394-BA37-6367EE6435E9"
+                        }
+                    ],
                     "dashboards": [
                         {
                             "id": "A1C7204F-4D04-4E5E-B886-B30EA2C64CB3",
@@ -95,6 +103,13 @@
                     ]
                 }
             ]
+        }
+    },
+    "https://api.powerbi.com/v1.0/myorg/groups/A8D655A6-F521-477E-8C22-255018583BF4/reports/983481db-b7dc-4cf2-a4b8-9b6f4678a0e0/pages": {
+        "method": "GET",
+        "status_code": 200,
+        "json": {
+            "value": []
         }
     },
     "https://api.powerbi.com/v1.0/myorg/admin/workspaces/scanStatus/62DAF926-0B18-4FF1-982C-2A3EB6B8F0E4": {

@@ -16,7 +16,11 @@ import org.opensearch.search.sort.SortBuilder;
  * override. Null means the template request uses query-then-fetch. {@code synonyms} holds the
  * synonyms, after the synonym cap, that the body or clauses read from a synonym list as they
  * rendered: they searched each of them, so matched fields take them too. A loop in a branch the
- * query does not take reads none.
+ * query does not take reads none. {@code rescore} is the parsed raw {@code rescore}, kept for
+ * inspection. The request applier attaches a rescorer only through {@code engineStage}: the raw
+ * {@code rescore}, or the engine stage ({@code ranking.rescore}), which compiles only then. Either
+ * counts toward the leaf limit only when it is attached. It is null when the template has neither
+ * or the request scrolls.
  */
 public record RenderedSearchTemplate(
     @Nonnull QueryBuilder query,
@@ -33,7 +37,8 @@ public record RenderedSearchTemplate(
     @Nonnull List<String> matchTierFields,
     @Nonnull Map<String, List<String>> queriedFieldSources,
     @Nullable SearchTemplateSearchType searchType,
-    @Nonnull List<String> synonyms) {
+    @Nonnull List<String> synonyms,
+    @Nullable EngineStage engineStage) {
 
   public RenderedSearchTemplate {
     highlights = List.copyOf(highlights);

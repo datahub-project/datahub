@@ -150,6 +150,27 @@ async def test_request_properties_are_added() -> None:
     assert events[0][1]["auth_mode"] == "off"
 
 
+@pytest.mark.parametrize(
+    "server_id, expected",
+    [
+        (lambda: "gms-id", "gms-id"),
+        # Not known yet, or a broken lookup: the SDK's own server_id stays.
+        (lambda: None, None),
+        (lambda: 1 / 0, None),
+    ],
+)
+async def test_server_id_is_added_when_known(
+    server_id: Callable[[], Any], expected: Any
+) -> None:
+    events: list[Event] = []
+    mcp = _server(_recording_middleware(events, server_id=server_id))
+
+    async with Client(mcp) as client:
+        await client.call_tool("echo", {"text": "x"})
+
+    assert events[0][1].get("server_id") == expected
+
+
 async def test_a_slow_or_broken_ping_never_holds_up_or_fails_a_call() -> None:
     sent = threading.Event()
     release = threading.Event()

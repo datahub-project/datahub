@@ -206,9 +206,7 @@ class UnityCatalogUsageExtractor:
                 result = _LineageName(
                     _LineageNameKind.NOT_INGESTED,
                     self.table_urn_builder(
-                        TableReference(
-                            metastore=None, catalog=catalog, schema=schema, table=table
-                        )
+                        TableReference(catalog=catalog, schema=schema, table=table)
                     ),
                 )
         self._lineage_names[full_name] = result
@@ -283,8 +281,7 @@ class UnityCatalogUsageExtractor:
 
     def _is_allowed_by_patterns(self, name: str, catalogs: Set[str]) -> bool:
         # Applies the catalogs / catalog_pattern / schema_pattern / table_pattern checks
-        # the source uses when listing tables, against the escaped ids it builds (the
-        # deprecated include_metastore prefix is not known here). The name comes from
+        # the source uses when listing tables, against the escaped ids it builds. The name comes from
         # a dataset URN: reserved characters are percent-encoded and identifier quoting
         # is gone, so a catalog or schema containing dots cannot be told apart from the
         # next part. Catalog and schema filters use the leading parts, and
@@ -819,14 +816,6 @@ class UnityCatalogUsageExtractor:
                 "only for tables this recipe ingests, and it ingested none. To collect "
                 "usage without ingesting tables, set include_tables and include_views "
                 "to false; the recipe's filter patterns then scope usage.",
-            )
-        if self.config.include_metastore:
-            self.report.warning(
-                title="Usage with include_metastore is not attributed to tables",
-                message="With the deprecated include_metastore option, dataset URNs "
-                "include the metastore id while query history does not, so usage "
-                "cannot be matched to ingested tables. Disable include_metastore to "
-                "collect usage.",
             )
 
     @staticmethod

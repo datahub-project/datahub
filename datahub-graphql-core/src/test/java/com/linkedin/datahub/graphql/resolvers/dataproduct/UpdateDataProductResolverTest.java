@@ -4,6 +4,8 @@ import static com.linkedin.datahub.graphql.TestUtils.getMockAllowContext;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.expectThrows;
@@ -57,6 +59,19 @@ public class UpdateDataProductResolverTest {
 
     ReadAfterWriteTestUtils.assertSavedButUnreadable(
         expectThrows(CompletionException.class, () -> resolver.get(environment).join()));
+  }
+
+  @Test
+  public void testRejectsBlankNameBeforeWriting() throws Exception {
+    DataProductService dataProductService = committedUpdate();
+    UpdateDataProductResolver resolver =
+        new UpdateDataProductResolver(dataProductService, mock(EntityClient.class));
+    DataFetchingEnvironment environment = environment();
+    UpdateDataProductInput input = environment.getArgument("input");
+    input.setName("   ");
+
+    expectThrows(CompletionException.class, () -> resolver.get(environment).join());
+    verify(dataProductService, never()).updateDataProduct(any(), any(), any(), any(), any());
   }
 
   private static DataProductService committedUpdate() throws Exception {

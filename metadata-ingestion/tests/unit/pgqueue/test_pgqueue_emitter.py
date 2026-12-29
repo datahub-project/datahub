@@ -11,6 +11,7 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.metadata.schema_classes import (
     MetadataChangeEventClass as MetadataChangeEvent,
     MetadataChangeProposalClass as MetadataChangeProposal,
+    StatusClass,
 )
 from datahub.pgqueue.config import PgQueueConnectionConfig, PgQueueEmitterConfig
 
@@ -263,3 +264,33 @@ class TestEmitBatch:
         with patch.object(emitter, "_repo") as mock_repo:
             emitter.emit_batch([])
             mock_repo.enqueue_batch.assert_not_called()
+
+
+@patch("datahub.pgqueue.emitter.create_pgqueue_connection")
+@patch("datahub.pgqueue.emitter.AvroSerializer")
+@patch("datahub.pgqueue.emitter.SchemaRegistryClient")
+def test_emit_rejects_unreadable_urn(
+    _sr_cls: MagicMock,
+    _avro_ser_cls: MagicMock,
+    _conn_fn: MagicMock,
+    emitter_config: PgQueueEmitterConfig,
+) -> None:
+    """pgQueue payloads are consumed with Kafka's best-effort skip, so an
+    unreadable urn has to be rejected before it is enqueued."""
+    from datahub.pgqueue.emitter import DatahubPgQueueEmitter
+    from datahub.utilities.urns.error import InvalidUrnError
+
+    emitter = DatahubPgQueueEmitter(emitter_config)
+    emitter._repo = MagicMock()
+    callback = MagicMock()
+
+    emitter.emit(
+        MetadataChangeProposalWrapper(
+            entityUrn="urn:li:dashboard:(looker,my_dashboard (copy))",
+            aspect=StatusClass(removed=False),
+        ),
+        callback=callback,
+    )
+
+    assert isinstance(callback.call_args.args[0], InvalidUrnError)
+    emitter._repo.enqueue.assert_not_called()

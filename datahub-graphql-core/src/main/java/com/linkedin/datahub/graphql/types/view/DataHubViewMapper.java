@@ -93,6 +93,9 @@ public class DataHubViewMapper implements ModelMapper<EntityResponse, DataHubVie
         definition.getEntityTypes().stream()
             .map(EntityTypeMapper::getType)
             .collect(Collectors.toList()));
+    if (definition.hasSearchTemplate()) {
+      result.setSearchTemplate(definition.getSearchTemplate().toString());
+    }
     return result;
   }
 

@@ -66,8 +66,13 @@ authlib>=1.9.0
 joserfc>=1.7.4
 werkzeug>=3.1.6
 azure-core>=1.38.0
-# CVE-2026-25087: Apache Arrow C++ Use After Free; fixed in pyarrow 23.0.1. Docker minimum.
+# CVE-2026-25087: Apache Arrow C++ Use After Free; fixed in pyarrow 23.0.1.
+# CVE-2026-111497: out-of-bounds write in the Brotli decoder bundled in pyarrow; fixed in
+# 26.0.1 (Brotli 1.2.1). pyarrow 26 needs Python >=3.11 and NumPy >=2. Docker minimum.
 pyarrow>=23.0.1
+pyarrow>=26.0.1; python_version >= "3.11"
+# CVE-2026-142207: PyYAML base-60 integer parsing DoS; fixed in 6.0.5.
+pyyaml>=6.0.5
 # opentelemetry-api: CVE-2026-114603 (fixed in 1.45.1), CVE-2026-126360 (fixed in
 # 1.45.2). Transitive via google-cloud-logging / mlflow-skinny; the sdk and
 # semantic-conventions packages version-lock to the api, so they move together.

@@ -95,6 +95,13 @@ public class FullGraphScopeReadStrategy implements GraphScopeReadStrategy {
         definition, component.coverage(), TraversalDirection.FORWARD)) {
       return walkMiss(definition, ReadMissReason.INSUFFICIENT_COVERAGE);
     }
+    // The snapshot holds only vertices that have edges, and only those indexed at build time. A
+    // seed missing from it is either written after the build or a root with no children; the
+    // snapshot cannot tell them apart, so report ABSENT and let the caller read the parent chain
+    // from aspects instead of serving an empty chain as a hit.
+    if (!component.view().containsVertex(seed)) {
+      return walkMiss(definition, ReadMissReason.ABSENT);
+    }
     AncestorWalkResult hit =
         AncestorWalkResult.fromAncestors(
             component
@@ -148,7 +155,9 @@ public class FullGraphScopeReadStrategy implements GraphScopeReadStrategy {
     AncestorWalkResult fromCache =
         readBackend.tryWalkOrderedForwardAncestorsFromFreshCache(
             definition, cacheKey, seed, maxDepth);
-    if (fromCache != null && fromCache.isHit()) {
+    // A fresh snapshot answers either with the chain or with ABSENT for a seed it does not hold;
+    // only an unusable snapshot (null) needs a live build.
+    if (fromCache != null) {
       return fromCache;
     }
     return readBackend.walkOrderedForwardAncestorsFromLiveFullBuild(

@@ -10,6 +10,7 @@ import com.linkedin.metadata.graph.GraphFilters;
 import com.linkedin.metadata.search.elasticsearch.update.ESBulkProcessor;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
 import io.datahubproject.metadata.context.OperationContext;
+import java.util.Set;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.RequiredArgsConstructor;
@@ -19,6 +20,7 @@ import org.opensearch.action.update.UpdateRequest;
 import org.opensearch.common.xcontent.XContentType;
 import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
+import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.index.reindex.BulkByScrollResponse;
 import org.opensearch.script.Script;
 
@@ -98,9 +100,40 @@ public class ESGraphWriteDAO {
       log.warn(READ_ONLY_LOG);
       return null;
     }
+    // Soft-deleting an owner marks its edges removed; they must still go when it is hard-deleted.
+    final OperationContext queryContext =
+        lifecycleOwner == null
+            ? opContext
+            : opContext.withSearchFlags(flags -> flags.setIncludeSoftDeleted(true));
     BoolQueryBuilder finalQuery =
-        buildQuery(opContext, graphQueryConfiguration, graphFilters, lifecycleOwner);
+        buildQuery(queryContext, graphQueryConfiguration, graphFilters, lifecycleOwner);
 
+    return bulkProcessor
+        .deleteByQuery(
+            opContext,
+            finalQuery,
+            indexConvention.getIndexName(opContext, SearchComponent.GRAPH, INDEX_NAME))
+        .orElse(null);
+  }
+
+  /** Deletes the matching edges, soft-deleted ones included, except the documents in keptDocIds. */
+  @Nullable
+  public BulkByScrollResponse deleteByQueryExcept(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final GraphFilters graphFilters,
+      @Nonnull final Set<String> keptDocIds) {
+    if (!canWrite) {
+      log.warn(READ_ONLY_LOG);
+      return null;
+    }
+    final BoolQueryBuilder finalQuery =
+        buildQuery(
+            opContext.withSearchFlags(flags -> flags.setIncludeSoftDeleted(true)),
+            graphQueryConfiguration,
+            graphFilters);
+    if (!keptDocIds.isEmpty()) {
+      finalQuery.mustNot(QueryBuilders.idsQuery().addIds(keptDocIds.toArray(String[]::new)));
+    }
     return bulkProcessor
         .deleteByQuery(
             opContext,

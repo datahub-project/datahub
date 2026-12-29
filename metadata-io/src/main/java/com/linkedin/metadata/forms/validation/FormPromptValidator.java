@@ -171,7 +171,9 @@ public class FormPromptValidator extends AspectPayloadValidator {
     ScrollResult scrollResult =
         searchRetriever.scroll(
             Collections.singletonList(FORM_ENTITY_NAME),
-            FilterUtils.createValuesFilter(PROMPT_ID_FIELD, promptIds),
+            // Prompt IDs must be unique among live forms only; a version snapshot is a copy.
+            FilterUtils.excludeVersionSnapshots(
+                FilterUtils.createValuesFilter(PROMPT_ID_FIELD, promptIds)),
             null,
             10,
             new ArrayList<>(),

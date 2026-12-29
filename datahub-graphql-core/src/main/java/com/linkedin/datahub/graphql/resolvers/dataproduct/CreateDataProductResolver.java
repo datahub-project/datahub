@@ -48,6 +48,9 @@ public class CreateDataProductResolver implements DataFetcher<CompletableFuture<
 
     return GraphQLConcurrencyUtils.supplyAsync(
         () -> {
+          if (StringUtils.isBlank(input.getProperties().getName())) {
+            throw new IllegalArgumentException("Data Product name must not be blank");
+          }
           if (domainUrn != null) {
             // The privilege check below accepts EDIT_ENTITY on whatever URN it is given, and the
             // dataProductProperties write is committed before setDomain rejects a non-domain URN,

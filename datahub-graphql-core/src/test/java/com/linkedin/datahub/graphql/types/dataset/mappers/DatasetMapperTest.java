@@ -67,6 +67,41 @@ public class DatasetMapperTest {
   }
 
   @Test
+  public void testDocumentationMapped() {
+    final com.linkedin.common.Documentation input =
+        new com.linkedin.common.Documentation()
+            .setDocumentations(
+                new com.linkedin.common.DocumentationAssociationArray(
+                    new com.linkedin.common.DocumentationAssociation()
+                        .setDocumentation("Written by a lineage producer")
+                        .setAttribution(
+                            new com.linkedin.common.MetadataAttribution()
+                                .setTime(5L)
+                                .setActor(TEST_CREATED_ACTOR_URN)
+                                .setSource(UrnUtils.getUrn("urn:li:dataPlatform:openlineage")))));
+    final EntityResponse response =
+        new EntityResponse()
+            .setEntityName(Constants.DATASET_ENTITY_NAME)
+            .setUrn(TEST_DATASET_URN)
+            .setAspects(
+                new EnvelopedAspectMap(
+                    Map.of(
+                        Constants.DOCUMENTATION_ASPECT_NAME,
+                        new com.linkedin.entity.EnvelopedAspect()
+                            .setValue(new Aspect(input.data())))));
+
+    final Dataset actual = DatasetMapper.map(null, response);
+
+    Assert.assertEquals(actual.getDocumentation().getDocumentations().size(), 1);
+    Assert.assertEquals(
+        actual.getDocumentation().getDocumentations().get(0).getDocumentation(),
+        "Written by a lineage producer");
+    Assert.assertEquals(
+        actual.getDocumentation().getDocumentations().get(0).getAttribution().getTime(),
+        Long.valueOf(5L));
+  }
+
+  @Test
   public void testDatasetPropertiesMapperWithCreatedAndLastModified() {
     final com.linkedin.dataset.DatasetProperties input =
         new com.linkedin.dataset.DatasetProperties();

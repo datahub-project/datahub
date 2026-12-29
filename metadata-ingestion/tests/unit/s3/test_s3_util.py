@@ -84,3 +84,57 @@ def test_env_casing_preserved() -> None:
 def test_non_s3_uri_raises() -> None:
     with pytest.raises(ValueError):
         make_s3_urn("gs://my-bucket/k", "PROD")
+
+
+@pytest.mark.parametrize(
+    "s3_uri, remove_extension, env, expected_urn",
+    [
+        (
+            "s3://my-bucket/data/file.parquet",
+            True,
+            "PROD",
+            "urn:li:dataset:(urn:li:dataPlatform:s3,lake.my-bucket/data/file_parquet,PROD)",
+        ),
+        (
+            "s3a://my-bucket/data/",
+            False,
+            "DEV",
+            "urn:li:dataset:(urn:li:dataPlatform:s3,lake.my-bucket/data,DEV)",
+        ),
+        # Reserved characters are encoded the same way as without an instance.
+        (
+            "s3://my-bucket/data/a,b/",
+            False,
+            "PROD",
+            "urn:li:dataset:(urn:li:dataPlatform:s3,lake.my-bucket/data/a%2Cb,PROD)",
+        ),
+    ],
+)
+def test_make_s3_urn_with_platform_instance(
+    s3_uri: str, remove_extension: bool, env: str, expected_urn: str
+) -> None:
+    assert (
+        make_s3_urn(
+            s3_uri, env, remove_extension=remove_extension, platform_instance="lake"
+        )
+        == expected_urn
+    )
+
+
+@pytest.mark.parametrize(
+    "s3_uri, expected_name",
+    [
+        # Lineage URNs keep the extension and drop the trailing slash.
+        ("s3://my-bucket/data/file.parquet", "my-bucket/data/file.parquet"),
+        ("s3n://my-bucket/data/", "my-bucket/data"),
+        ("s3://my-bucket/data/folder(1)/", "my-bucket/data/folder(1)"),
+    ],
+)
+def test_make_s3_urn_for_lineage_with_platform_instance_matches_s3_source_urn(
+    s3_uri: str, expected_name: str
+) -> None:
+    # The S3 source builds its dataset URNs with make_dataset_urn_with_platform_instance;
+    # lineage URNs must be identical for the same name, instance and env.
+    assert make_s3_urn_for_lineage(
+        s3_uri, "DEV", platform_instance="lake"
+    ) == make_dataset_urn_with_platform_instance("s3", expected_name, "lake", "DEV")

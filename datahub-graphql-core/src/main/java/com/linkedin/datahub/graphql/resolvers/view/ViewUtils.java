@@ -1,5 +1,7 @@
 package com.linkedin.datahub.graphql.resolvers.view;
 
+import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_ENTITY_NAME;
+
 import com.google.common.collect.ImmutableList;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -22,6 +24,7 @@ import com.linkedin.metadata.service.ViewService;
 import com.linkedin.view.DataHubViewDefinition;
 import com.linkedin.view.DataHubViewInfo;
 import com.linkedin.view.DataHubViewType;
+import java.net.URISyntaxException;
 import java.util.List;
 import java.util.Objects;
 import java.util.stream.Collectors;
@@ -110,7 +113,30 @@ public class ViewUtils {
             input.getEntityTypes().stream()
                 .map(EntityTypeMapper::getName)
                 .collect(Collectors.toList())));
+    if (input.getSearchTemplate() != null && !input.getSearchTemplate().isBlank()) {
+      result.setSearchTemplate(mapSearchTemplate(input.getSearchTemplate()));
+    }
     return result;
+  }
+
+  /**
+   * Only the URN's type is checked here. Whether the View may name the template is decided by the
+   * View's aspect validator, on every API.
+   */
+  @Nonnull
+  private static Urn mapSearchTemplate(@Nonnull String value) {
+    final Urn urn;
+    try {
+      urn = Urn.createFromString(value);
+    } catch (URISyntaxException e) {
+      throw new IllegalArgumentException(
+          String.format("Invalid View searchTemplate URN: %s", value), e);
+    }
+    if (!SEARCH_TEMPLATE_ENTITY_NAME.equals(urn.getEntityType())) {
+      throw new IllegalArgumentException(
+          String.format("View searchTemplate must be a searchTemplate URN: %s", value));
+    }
+    return urn;
   }
 
   /**

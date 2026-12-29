@@ -15,7 +15,7 @@ from datahub.emitter.kafka_emitter import (
     KafkaEmitterConfig,
     KafkaOnDelivery,
 )
-from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.mcp import MetadataChangeProposalWrapper, validate_emitted_mcp
 from datahub.ingestion.api.closeable import Closeable
 from datahub.metadata.schema_classes import (
     MetadataChangeEventClass as MetadataChangeEvent,
@@ -94,6 +94,7 @@ class DatahubPgQueueEmitter(Closeable, Emitter):
                 raise ValueError(
                     "MetadataChangeProposal requires entityUrn for pgQueue routing key"
                 )
+            validate_emitted_mcp(item)
             key = urn
             serializer = self._mcp_serializer
             payload_obj = item

@@ -8,7 +8,7 @@ The DataHub integration for Elasticsearch covers metadata entities and operation
 
 | Source Concept                | DataHub Concept                                                            | Notes                                                                  |
 | ----------------------------- | -------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
-| `"elasticsearch"`             | [Data Platform](../../metamodel/entities/dataPlatform.md) (subtype: —)     | Also used for OpenSearch clusters.                                     |
+| `"elasticsearch"`             | [Data Platform](../../metamodel/entities/dataPlatform.md) (subtype: —)     | Use the `opensearch` source to ingest under the `opensearch` platform. |
 | Index                         | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Index`)          | Aliases, shard and replica counts as properties.                       |
 | Data stream                   | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Datastream`)     | Backing indices are collapsed into one dataset with a partition count. |
 | Index template                | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Index Template`) | When `ingest_index_templates` is enabled.                              |

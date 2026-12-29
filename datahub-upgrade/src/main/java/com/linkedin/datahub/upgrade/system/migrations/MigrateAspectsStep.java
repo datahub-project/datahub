@@ -1,16 +1,14 @@
 package com.linkedin.datahub.upgrade.system.migrations;
 
-import static com.linkedin.metadata.Constants.APP_SOURCE;
-import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
 import static com.linkedin.metadata.aspect.validation.ConditionalWriteValidator.HTTP_HEADER_IF_VERSION_MATCH;
 import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
 
 import com.google.common.annotations.VisibleForTesting;
-import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeStep;
 import com.linkedin.datahub.upgrade.UpgradeStepResult;
 import com.linkedin.datahub.upgrade.impl.DefaultUpgradeStepResult;
+import com.linkedin.datahub.upgrade.system.SystemUpdateMetadata;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.boot.BootstrapStep;
@@ -22,7 +20,6 @@ import com.linkedin.metadata.entity.ebean.PartitionedStream;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.validation.ValidationException;
-import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.upgrade.DataHubUpgradeResult;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import io.datahubproject.metadata.context.OperationContext;
@@ -281,7 +278,7 @@ public class MigrateAspectsStep implements UpgradeStep {
           .aspectSpec(systemAspect.getAspectSpec())
           .recordTemplate(systemAspect.getRecordTemplate())
           .auditStamp(systemAspect.getAuditStamp())
-          .systemMetadata(withAppSource(systemAspect.getSystemMetadata()))
+          .systemMetadata(SystemUpdateMetadata.fromStored(systemAspect.getSystemMetadata()))
           .headers(versionHeaders(systemAspect.getSystemMetadata().getVersion()))
           .build(opContext.getAspectRetriever());
     } catch (ValidationException e) {
@@ -319,22 +316,5 @@ public class MigrateAspectsStep implements UpgradeStep {
     Map<String, String> headers = new HashMap<>();
     headers.put(HTTP_HEADER_IF_VERSION_MATCH, version);
     return headers;
-  }
-
-  private static SystemMetadata withAppSource(@Nullable SystemMetadata systemMetadata) {
-    SystemMetadata result;
-    try {
-      result =
-          systemMetadata != null
-              ? new SystemMetadata(systemMetadata.copy().data())
-              : new SystemMetadata();
-    } catch (CloneNotSupportedException e) {
-      throw new RuntimeException(e);
-    }
-    StringMap properties = result.getProperties();
-    StringMap map = properties != null ? new StringMap(properties.data()) : new StringMap();
-    map.put(APP_SOURCE, SYSTEM_UPDATE_SOURCE);
-    result.setProperties(map);
-    return result;
   }
 }

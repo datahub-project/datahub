@@ -84,23 +84,18 @@ def test_postgres_navigation_resolves_database_qualified_urn() -> None:
     ]
 
 
-def test_databricks_single_step_navigation_with_metastore_prefix() -> None:
+def test_databricks_single_step_navigation() -> None:
     """Power BI Desktop can emit catalog, schema and table in one navigation
-    record; a configured Unity Catalog metastore is prepended to the URN."""
+    record."""
     lineages, _ = m_query_lineages(
         'let\n Source = DatabricksMultiCloud.Catalogs("abc.cloud.databricks.com", '
         '"/sql/abc", [Catalog="data_analysis", Database="summary"]),\n'
         ' committee = Source{[Item="committee_data",Schema="summary",Catalog="data_analysis"]}[Data]\n'
         "in\n committee",
-        config_overrides={
-            "server_to_platform_instance": {
-                "abc.cloud.databricks.com": {"metastore": "primary_metastore"}
-            }
-        },
     )
     assert upstream_urns(lineages) == [
         "urn:li:dataset:(urn:li:dataPlatform:databricks,"
-        "primary_metastore.data_analysis.summary.committee_data,PROD)"
+        "data_analysis.summary.committee_data,PROD)"
     ]
 
 

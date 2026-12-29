@@ -81,7 +81,7 @@ FULL_SUITE_PATTERNS = (
     re.compile(rf"^{PLAYWRIGHT_DIR}/test-data/"),
     re.compile(rf"^{TESTS_DIR}/.+\.json$"),
     re.compile(
-        r"^\.github/(scripts/(plan_playwright_tier|split_playwright_tests)\.py"
+        r"^\.github/(scripts/(plan_playwright_tier|split_playwright_tests|utils/test_sharding)\.py"
         r"|workflows/(resusable-playwright-tests|reusable-playwright-report)\.yml)$"
     ),
 )
@@ -91,7 +91,9 @@ SEED_DATA = re.compile(rf"^{TESTS_DIR}/([^/]+)/fixtures/data\.json$")
 # featureName -> specs (relative to the tests dir) outside tests/<featureName>/ that
 # seed from it. check_playwright_p0.py fails on any spec seeding from another
 # directory without an entry here.
-SEED_BORROWERS: dict[str, tuple[str, ...]] = {}
+SEED_BORROWERS: dict[str, tuple[str, ...]] = {
+    "catalog-matrix": ("search/type-filter-subtype-search.spec.ts",),
+}
 
 P0_TAG = "p0"  # Playwright's JSON reporter lists tags without their leading '@'
 

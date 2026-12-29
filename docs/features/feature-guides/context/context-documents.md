@@ -31,7 +31,7 @@ Context Documents are first-class citizens in DataHub. You can:
 
 - **Classify by type** — Runbook, FAQ, Policy, Decision Log, and more
 - **Organize with metadata** — Domains, Tags, Glossary Terms, Owners, and Structured Properties
-- **Link related assets** — Connect to the tables, dashboards, charts, domains, data products, and glossary terms they describe. Agents see related documents whenever they look up those assets.
+- **Link related assets** — Connect to the tables, dashboards, charts, metrics, semantic models, domains, data products, and glossary terms they describe. Agents see related documents whenever they look up those assets.
 - **Control visibility** — Publish to share with your organization and AI agents, or keep as draft
 - **Track version history** — See changes over time and restore previous versions
 - **Import from external sources** — Bring in docs from Notion, Confluence, GitHub, or GitLab
@@ -59,6 +59,8 @@ graph LR
   <img width="70%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/context/context-document-new.png"/>
 </p>
 
+You can also keep documents as Markdown files in a git repository, review each change in a pull request, and publish them to DataHub on merge, with [Context as Code (ctx)](./context-as-code.md). Documents published that way are edited in git: the next deploy replaces changes made to them in DataHub.
+
 ## Guardrails for Specific Tables
 
 Some knowledge belongs to one table: "amounts are in cents", "always filter out `is_test`", "this is a daily snapshot, so never sum across days." Put it in a document and relate the document to the table.
@@ -66,7 +68,7 @@ Some knowledge belongs to one table: "amounts are in cents", "always filter out 
 - From the document, add the table under **Related Assets**.
 - Or, from the table's page, use **Add related link or context**.
 
-Related documents travel with the asset. When an agent looks up the table, it gets the guardrails along with the schema, without having to know to search for them. The same works for dashboards, domains, data products, and glossary terms.
+Related documents travel with the asset. When an agent looks up the table, it gets the guardrails along with the schema, without having to know to search for them. The same works for dashboards, metrics, semantic models, domains, data products, and glossary terms.
 
 ## Importing Documents
 

@@ -104,6 +104,57 @@ describe('SimpleSelect empty state', () => {
     });
 });
 
+describe('SimpleSelect dropdown width', () => {
+    // jsdom lays nothing out, so give every element a layout width.
+    beforeEach(() => {
+        vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(320);
+    });
+
+    it('opens at least as wide as the field when it opens on mount', () => {
+        render(
+            <ThemeProvider theme={themeV2}>
+                <SimpleSelect options={OPTIONS} placeholder="Select an asset" dataTestId="asset-select" defaultOpen />
+            </ThemeProvider>,
+        );
+
+        expect(screen.getByTestId('asset-select-dropdown')).toHaveStyle({ minWidth: '320px' });
+    });
+
+    it('opens at least as wide as the field when clicked open', () => {
+        render(
+            <ThemeProvider theme={themeV2}>
+                <SimpleSelect options={OPTIONS} placeholder="Select an asset" dataTestId="asset-select" />
+            </ThemeProvider>,
+        );
+
+        toggle();
+        expect(screen.getByTestId('asset-select-dropdown')).toHaveStyle({ minWidth: '320px' });
+    });
+
+    it('follows the field while open, as a multi-select grows with pills', () => {
+        let resize: () => void = () => {};
+        vi.stubGlobal(
+            'ResizeObserver',
+            vi.fn((callback: () => void) => {
+                resize = callback;
+                return { observe: vi.fn(), unobserve: vi.fn(), disconnect: vi.fn() };
+            }),
+        );
+        render(
+            <ThemeProvider theme={themeV2}>
+                <SimpleSelect options={OPTIONS} placeholder="Select an asset" dataTestId="asset-select" />
+            </ThemeProvider>,
+        );
+        toggle();
+
+        vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(480);
+        act(() => resize());
+
+        expect(screen.getByTestId('asset-select-dropdown')).toHaveStyle({ minWidth: '480px' });
+        vi.unstubAllGlobals();
+    });
+});
+
 describe('SimpleSelect outside clicks', () => {
     it("stays open for clicks in a date picker's calendar, which portals outside the dropdown", () => {
         const onOpenChange = vi.fn();

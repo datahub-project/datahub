@@ -524,6 +524,14 @@ source:
 
 [Experimental] It's also possible to use `skip_sources_in_lineage: true` without disabling sources entirely. If you do this, sources will not participate in the lineage graph - they'll have upstreams but no downstreams. However, they will still contribute to docs, tags, etc to the warehouse entity.
 
+#### Filtering with `node_name_pattern`
+
+`node_name_pattern` matches the dbt unique id of each node: models, seeds, snapshots, sources and tests (`model.<package>.<name>`, `source.<package>.<source>.<name>`), semantic models (`semantic_model.<package>.<name>`), metrics (`metric.<package>.<name>`) and exposures (`exposure.<package>.<name>`). A filtered node is not ingested.
+
+Filtering a node never removes what depends on it, and their lineage still points at the filtered node. A model keeps its lineage to a filtered upstream, and a test on a filtered model is still ingested against it. An exposure keeps its edge to a filtered model. A metric built on a filtered semantic model keeps its lineage to that semantic model's dataset, and a metric derived from a filtered metric keeps its `derivedFrom` edge to it. Metrics are emitted as part of the project's semantic model, so when every semantic model is filtered no metric is emitted, and the ingestion report says so. To leave out the dependents too, deny them by name as well, such as `metric\.my_project\..*`.
+
+A `create_metric: true` measure is ingested as the metric dbt generates for it, so deny that metric (`metric.<package>.<measure name>`) to leave it out. Filtered metrics and exposures are listed in the ingestion report's `nodes_filtered`, with the other filtered nodes.
+
 #### Semantic Views
 
 DataHub can ingest dbt models that have been materialized as `semantic_view` objects, a pattern used to define a semantic layer directly in warehouses like Snowflake.

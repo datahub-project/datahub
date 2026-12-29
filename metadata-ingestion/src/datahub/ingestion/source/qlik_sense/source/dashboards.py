@@ -23,9 +23,6 @@ from datahub.ingestion.source.qlik_sense.data_classes import (
     ChartInputs,
     Sheet,
 )
-from datahub.ingestion.source.qlik_sense.datahub_io import (
-    patch_workunits,
-)
 from datahub.ingestion.source.qlik_sense.field_lineage import (
     gen_schema_field,
 )
@@ -259,7 +256,7 @@ class DashboardMixin(AppTablesMixin):
                 # same patch so the two can't be applied to different bases.
                 for urn in self._stale_sheet_edges(dashboard_urn, sheet_urns):
                     patch.remove_dashboard(urn)
-            yield from patch_workunits(patch, is_primary_source=True)
+            yield from patch.as_workunits(is_primary_source=True)
         yield MetadataChangeProposalWrapper(
             entityUrn=dashboard_urn,
             aspect=SubTypes(typeNames=[BIAssetSubTypes.QLIK_APP_DASHBOARD]),

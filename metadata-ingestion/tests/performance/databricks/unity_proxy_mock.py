@@ -1,7 +1,7 @@
 import uuid
 from collections import defaultdict
 from datetime import datetime, timezone
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, List
 
 from databricks.sdk.service.catalog import ColumnTypeName
 from databricks.sdk.service.sql import QueryStatementType
@@ -10,7 +10,6 @@ from datahub.ingestion.source.unity.proxy_types import (
     Catalog,
     CatalogType,
     Column,
-    Metastore,
     Query,
     Schema,
     ServicePrincipal,
@@ -44,30 +43,14 @@ class UnityCatalogApiProxyMock:
     def check_basic_connectivity(self) -> bool:
         return True
 
-    def assigned_metastore(self) -> Metastore:
-        container = self.seed_metadata.containers[0][0]
-        return Metastore(
-            id=container.name,
-            name=container.name,
-            global_metastore_id=container.name,
-            metastore_id=container.name,
-            comment=None,
-            owner=None,
-            cloud=None,
-            region=None,
-        )
-
-    def catalogs(self, metastore: Optional[Metastore]) -> Iterable[Catalog]:
+    def catalogs(self) -> Iterable[Catalog]:
         for container in self.seed_metadata.containers[1]:
-            if not container.parent or (
-                metastore and metastore.name != container.parent.name
-            ):
+            if not container.parent:
                 continue
 
             yield Catalog(
-                id=f"{metastore.id}.{container.name}" if metastore else container.name,
+                id=container.name,
                 name=container.name,
-                metastore=metastore,
                 comment=None,
                 owner=None,
                 type=CatalogType.MANAGED_CATALOG,

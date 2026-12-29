@@ -35,6 +35,7 @@ export default function CreateMarketplaceDataProductModal({ open, onClose, onCre
     const [createDataProductMutation, { loading: isCreating }] = useCreateDataProductMutation();
 
     const domainUrn = selectedDomainUrns[0];
+    const name = builderState.name.trim();
 
     useEffect(() => {
         if (open) {
@@ -54,7 +55,7 @@ export default function CreateMarketplaceDataProductModal({ open, onClose, onCre
                 input: {
                     domainUrn: domainUrn || undefined,
                     properties: {
-                        name: builderState.name,
+                        name,
                         description: builderState.description || undefined,
                         parentDataProduct: builderState.parentDataProductUrn || undefined,
                     },
@@ -92,7 +93,7 @@ export default function CreateMarketplaceDataProductModal({ open, onClose, onCre
                     text: tc('create'),
                     onClick: createDataProduct,
                     variant: 'filled',
-                    disabled: !builderState.name || isCreating,
+                    disabled: !name || isCreating,
                     isLoading: isCreating,
                     buttonDataTestId: 'submit-button',
                 },

@@ -28,11 +28,19 @@ REPLACEMENTS = [
 ]
 
 # ---- CLEAN HTML DANGEROUS TAGS ----
+# Anything that looks like a tag, with or without text after the name: `<T>`,
+# but also Python reprs such as `<not given>`, the default Python 3.12 shows for
+# `names` in every Enum class signature. MDX reads those as JSX elements and
+# fails on the missing closing tag, so escape every one that isn't real HTML.
+_TAG_LIKE = re.compile(r"<([a-zA-Z0-9_-]+)(\s[^<>]*)?>")
+
+
 def sanitize_mdx_unsafe_tags(content: str) -> str:
-    return re.sub(
-        r"<([a-zA-Z0-9_-]+)>",
-        lambda m: f"<{m.group(1)}>" if m.group(1).lower() in HTML_TAGS else f"&lt;{m.group(1)}&gt;",
-        content
+    return _TAG_LIKE.sub(
+        lambda m: m.group(0)
+        if m.group(1).lower() in HTML_TAGS
+        else f"&lt;{m.group(1)}{m.group(2) or ''}&gt;",
+        content,
     )
 
 # ---- DEMOTE AUTO-LINKED URNs BACK TO INLINE CODE ----

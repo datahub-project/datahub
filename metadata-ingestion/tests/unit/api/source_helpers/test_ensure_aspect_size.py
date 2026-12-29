@@ -13,7 +13,7 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.rest_emitter import INGEST_MAX_PAYLOAD_BYTES
 from datahub.emitter.serialization_helper import pre_json_transform
 from datahub.ingestion.api.incremental_lineage_helper import (
-    convert_upstream_lineage_to_patch,
+    convert_upstream_lineage_to_patch_mcp,
 )
 from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -1627,11 +1627,13 @@ def upstream_lineage_patch_workunit(
             for i in reversed(range(num_columns))
         ],
     )
-    return convert_upstream_lineage_to_patch(
+    patch = convert_upstream_lineage_to_patch_mcp(
         downstream,
         lineage,
         SystemMetadataClass(lastObserved=1700000000000, runId="test-run"),
     )
+    assert patch.mcp is not None
+    return MetadataWorkUnit.from_metadata(patch.mcp)
 
 
 def patch_operations(wu: MetadataWorkUnit) -> list:
@@ -1719,11 +1721,13 @@ def test_upstream_lineage_patch_keeps_dataset_level_before_field_set_level(proce
             ),
         ],
     )
-    wu = convert_upstream_lineage_to_patch(
+    patch = convert_upstream_lineage_to_patch_mcp(
         downstream,
         lineage,
         SystemMetadataClass(lastObserved=1700000000000, runId="test-run"),
     )
+    assert patch.mcp is not None
+    wu = MetadataWorkUnit.from_metadata(patch.mcp)
     upstream_op, field_set_op, dataset_op = sorted(
         patch_operations(wu), key=lambda op: op["path"].startswith("/fine")
     )

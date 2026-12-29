@@ -3,6 +3,7 @@ package com.linkedin.datahub.graphql.resolvers.structuredproperties;
 import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.bindArgument;
 import static com.linkedin.datahub.graphql.resolvers.mutate.MutationUtils.buildMetadataChangeProposalWithUrn;
 import static com.linkedin.metadata.Constants.*;
+import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
 
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -189,6 +190,17 @@ public class UpdateStructuredPropertyResolver
         propertyUrn, STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME, existingSettings);
   }
 
+  /**
+   * A cardinality only a newer version defines is shown as MULTIPLE, so the edit form sends
+   * setCardinalityAsMultiple for it; writing MULTIPLE would replace what the newer version stored.
+   */
+  private static boolean keepsUnknownCardinality(
+      @Nullable final StructuredPropertyDefinition existingDefinition) {
+    return handling().toleratesUnknownEnum()
+        && existingDefinition != null
+        && existingDefinition.getCardinality() == PropertyCardinality.$UNKNOWN;
+  }
+
   private MetadataChangeProposal updateDefinition(
       @Nonnull final UpdateStructuredPropertyInput input,
       @Nonnull final QueryContext context,
@@ -229,7 +241,8 @@ public class UpdateStructuredPropertyResolver
       hasUpdatedDefinition = true;
     }
     if (input.getSetCardinalityAsMultiple() != null
-        && input.getSetCardinalityAsMultiple().equals(true)) {
+        && input.getSetCardinalityAsMultiple().equals(true)
+        && !keepsUnknownCardinality(existingDefinition)) {
       builder.setCardinality(PropertyCardinality.MULTIPLE);
       hasUpdatedDefinition = true;
     }

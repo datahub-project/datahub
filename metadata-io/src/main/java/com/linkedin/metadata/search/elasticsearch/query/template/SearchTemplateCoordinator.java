@@ -8,7 +8,6 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.entity.Aspect;
 import com.linkedin.metadata.config.search.ElasticSearchConfiguration;
 import com.linkedin.metadata.config.search.EntityIndexConfiguration;
-import com.linkedin.metadata.config.search.SearchComponent;
 import com.linkedin.metadata.config.search.SearchTemplateConfiguration;
 import com.linkedin.metadata.config.search.SearchTemplateRolloutConfiguration;
 import com.linkedin.metadata.config.search.VectorStoreConfiguration;
@@ -33,6 +32,7 @@ import com.linkedin.search.template.SearchTemplateLadder;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ResolvedSearchTemplate;
 import io.datahubproject.metadata.context.SearchTemplateRuntime;
+import io.datahubproject.metadata.exception.ActorAccessException;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -62,6 +62,7 @@ import org.opensearch.index.query.BoolQueryBuilder;
 import org.opensearch.index.query.QueryBuilder;
 import org.opensearch.index.query.QueryBuilders;
 import org.opensearch.search.builder.SearchSourceBuilder;
+import org.opensearch.search.rescore.QueryRescorerBuilder;
 
 /** Selects and renders templates when keyword read and {@code templates.enabled} are both on. */
 @Slf4j
@@ -119,6 +120,12 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
     return loader.load(opContext, urn);
   }
 
+  /** Like {@link #load} but null when the template is neither stored nor shipped. */
+  @Nullable
+  public MergedSearchTemplate find(@Nonnull OperationContext opContext, @Nonnull String urn) {
+    return loader.find(opContext, urn);
+  }
+
   public double hybridKeywordScale() {
     return templates(elasticSearchConfiguration).getHybridKeywordScale();
   }
@@ -128,9 +135,13 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
   }
 
   public boolean active() {
-    SearchTemplateConfiguration templates = templates(elasticSearchConfiguration);
-    return templates.isEnabled()
-        && EntitySearchIndexResolver.shouldReadV3(elasticSearchConfiguration.getEntityIndex());
+    return active(elasticSearchConfiguration);
+  }
+
+  /** The feature switch for a configuration, for callers that have no coordinator. */
+  public static boolean active(@Nonnull ElasticSearchConfiguration configuration) {
+    return templates(configuration).isEnabled()
+        && EntitySearchIndexResolver.shouldReadV3(configuration.getEntityIndex());
   }
 
   /**
@@ -161,6 +172,8 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
   /**
    * Resolves and renders the template the request would serve. The rendered body is discarded.
    * Nothing is sent to the search engine. Failures are counted and do not fail the Java query.
+   * Unless it scrolls, the rescorer is attached as on a page in relevance order, so one over the
+   * leaf limit, or an engine stage this build cannot run, counts as a shadow failure.
    *
    * @param walks the request walks a ladder, as a page search does. A filter, aggregation, or count
    *     does not, so, as when it executes, a scope that leaves out a requested type fails it. A
@@ -185,7 +198,7 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
       for (EntitySpec entitySpec : entitySpecs) {
         names.add(entitySpec.getName());
       }
-      SearchTemplateDryRender preview = preview(rendered, query, names, scroll, null);
+      SearchTemplateDryRender preview = preview(rendered, query, names, scroll, null, true);
       if (!walks || scroll) {
         SearchTemplateCapabilities.requireWholeScope(
             loader.load(rendered, preview.resolvedUrn()), names);
@@ -193,6 +206,9 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
       lastShadowDsl = preview.queryDsl();
       SearchTemplateMetrics.shadow(
           opContext, preview.resolvedUrn(), opContext.getSearchContext().getSearchSurface());
+    } catch (ActorAccessException e) {
+      // The caller may not read the template it named; the search is served without it
+      lastShadowDsl = null;
     } catch (RuntimeException e) {
       lastShadowDsl = null;
       log.warn("Search template shadow render failed", e);
@@ -327,7 +343,11 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
 
   /**
    * Resolves and renders a template for {@code query} without executing search. {@code engineType}
-   * null uses the engine on the operation context, the same choice a live search would make.
+   * null uses the engine on the operation context, the same choice a live search would make. Unless
+   * it scrolls, a template whose sections this build runs attaches its rescorer as a page in
+   * relevance order does: one over the leaf limit fails the preview, and the clause count includes
+   * the rescorer's leaves. An engine stage this build cannot run is reported by the {@code
+   * sections} decision instead.
    */
   @Nonnull
   public SearchTemplateDryRender preview(
@@ -336,6 +356,23 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
       @Nonnull List<String> entityNames,
       boolean scroll,
       @Nullable SearchClientShim.SearchEngineType engineType) {
+    return preview(opContext, query, entityNames, scroll, engineType, false);
+  }
+
+  /**
+   * The dry render, for a caller or for a shadow.
+   *
+   * @param shadow attach the rescorer whatever the sections decision, so a shadow fails where the
+   *     search, which rejects such sections at bind, would fail
+   */
+  @Nonnull
+  private SearchTemplateDryRender preview(
+      @Nonnull OperationContext opContext,
+      @Nonnull String query,
+      @Nonnull List<String> entityNames,
+      boolean scroll,
+      @Nullable SearchClientShim.SearchEngineType engineType,
+      boolean shadow) {
     if (entityNames.isEmpty()) {
       throw new SearchTemplateException("Search template preview requires an entity type");
     }
@@ -386,7 +423,18 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
     capabilities.add(
         new SearchTemplateDryRender.CapabilityDecision(
             "sections", rejection == null, rejection == null ? "runnable" : rejection));
+    // As a page in relevance order attaches it, so a rescorer over the leaf limit fails the preview
+    // as it would fail the search
+    QueryRescorerBuilder rescorer =
+        scroll || rendered.engineStage() == null || (rejection != null && !shadow)
+            ? null
+            : rendered.engineStage().attach();
     String dsl = rendered.query().toString();
+    int leaves =
+        SearchTemplateJson.countLeaves(dsl)
+            + (rescorer == null
+                ? 0
+                : SearchTemplateJson.countLeaves(rescorer.getRescoreQuery().toString()));
     return new SearchTemplateDryRender(
         resolved.getUrn(),
         template.getChain(),
@@ -394,7 +442,7 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
         resolved.getEngineSlot() == null ? "default" : resolved.getEngineSlot(),
         dsl,
         rendered.queriedFields(),
-        SearchTemplateJson.countLeaves(dsl),
+        leaves,
         rendered.estimatedClauses(),
         capabilities,
         rungs);
@@ -1051,24 +1099,12 @@ public class SearchTemplateCoordinator implements SearchTemplateRuntime {
 
   @Nullable
   private static SearchClientShim.SearchEngineType engineType(@Nonnull OperationContext opContext) {
-    try {
-      return opContext
-          .getSearchContext()
-          .requireSearchClusterAccess()
-          .engineTypeFor(SearchComponent.SEARCH_V3);
-    } catch (RuntimeException e) {
-      return null;
-    }
+    return SearchTemplateSeeds.engineType(opContext);
   }
 
   @Nonnull
   private static SearchTemplateConfiguration templates(
       @Nonnull ElasticSearchConfiguration configuration) {
-    if (configuration.getSearch() == null
-        || configuration.getSearch().getV3() == null
-        || configuration.getSearch().getV3().getTemplates() == null) {
-      return new SearchTemplateConfiguration();
-    }
-    return configuration.getSearch().getV3().getTemplates();
+    return SearchTemplateSeeds.templates(configuration);
   }
 }

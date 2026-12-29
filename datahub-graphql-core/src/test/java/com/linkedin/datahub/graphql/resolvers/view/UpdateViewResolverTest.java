@@ -66,7 +66,8 @@ public class UpdateViewResolverTest {
                       new FacetFilterInput(
                           "test2", ImmutableList.of("value1", "value2"), true, FilterOperator.IN)),
                   null,
-                  null)));
+                  null),
+              null));
 
   @Test
   public void testGetSuccessGlobalViewIsCreator() throws Exception {

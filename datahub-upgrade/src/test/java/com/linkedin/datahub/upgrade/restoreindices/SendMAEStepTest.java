@@ -1,6 +1,7 @@
 package com.linkedin.datahub.upgrade.restoreindices;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.startsWith;
 import static org.mockito.Mockito.*;
 import static org.testng.Assert.*;
 
@@ -28,6 +29,7 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class SendMAEStepTest {
@@ -502,5 +504,274 @@ public class SendMAEStepTest {
     assertEquals(result.result(), DataHubUpgradeState.FAILED);
     assertEquals(result.stepId(), sendMAEStep.id());
     assertEquals(result.action(), UpgradeStepResult.Action.CONTINUE);
+  }
+
+  @Test
+  public void testExecutableWithOrderByCreatedOnPagination() {
+    parsedArgs.put(RestoreIndices.ORDER_BY_CREATED_ON_ARG_NAME, Optional.of("true"));
+    parsedArgs.put(RestoreIndices.BATCH_SIZE_ARG_NAME, Optional.of("2"));
+    parsedArgs.put(RestoreIndices.GE_PIT_EPOCH_MS_ARG_NAME, Optional.of("1700000000000"));
+    parsedArgs.put(RestoreIndices.LE_PIT_EPOCH_MS_ARG_NAME, Optional.of("1700000099000"));
+
+    when(mockEntityService.countAspect(
+            any(OperationContext.class), any(RestoreIndicesArgs.class), any()))
+        .thenReturn(3);
+
+    Timestamp t1 = Timestamp.from(Instant.parse("2026-12-17T00:00:01.123456Z"));
+    Timestamp t2 = Timestamp.from(Instant.parse("2026-12-17T00:00:02.654321Z"));
+
+    RestoreIndicesResult batch1 = new RestoreIndicesResult();
+    batch1.rowsMigrated = 2;
+    batch1.lastCreatedOn = t1;
+    batch1.lastUrn = "urn:li:test:1";
+    batch1.lastAspect = "aspectA";
+
+    RestoreIndicesResult batch2 = new RestoreIndicesResult();
+    batch2.rowsMigrated = 1;
+    batch2.lastCreatedOn = t2;
+    batch2.lastUrn = "urn:li:test:2";
+    batch2.lastAspect = "aspectB";
+
+    when(mockEntityService.restoreIndices(eq(mockOpContext), any(RestoreIndicesArgs.class), any()))
+        .thenReturn(Collections.singletonList(batch1))
+        .thenReturn(Collections.singletonList(batch2))
+        .thenReturn(Collections.emptyList());
+
+    UpgradeStepResult result = sendMAEStep.executable().apply(mockContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+
+    ArgumentCaptor<RestoreIndicesArgs> argsCaptor =
+        ArgumentCaptor.forClass(RestoreIndicesArgs.class);
+    verify(mockEntityService, times(3))
+        .restoreIndices(eq(mockOpContext), argsCaptor.capture(), any());
+
+    var calls = argsCaptor.getAllValues();
+    assertTrue(calls.get(0).orderByCreatedOn);
+    assertNull(calls.get(0).lastCreatedOn);
+    assertEquals(calls.get(0).lastUrn, "");
+    assertEquals(calls.get(0).lastAspect, "");
+    assertEquals(calls.get(0).start, 0);
+
+    assertEquals(calls.get(1).lastCreatedOn, t1);
+    assertEquals(calls.get(1).lastUrn, "urn:li:test:1");
+    assertEquals(calls.get(1).lastAspect, "aspectA");
+    assertEquals(calls.get(1).start, 0);
+
+    assertEquals(calls.get(2).lastCreatedOn, t2);
+    assertEquals(calls.get(2).lastUrn, "urn:li:test:2");
+    assertEquals(calls.get(2).lastAspect, "aspectB");
+    assertEquals(calls.get(2).start, 0);
+  }
+
+  @Test
+  public void testExecutableWithOrderByCreatedOnResumeArgs() {
+    String isoCursor = "2026-12-17T01:02:03.456789Z";
+    parsedArgs.put(RestoreIndices.ORDER_BY_CREATED_ON_ARG_NAME, Optional.of("true"));
+    parsedArgs.put(RestoreIndices.LAST_CREATED_ON_ARG_NAME, Optional.of(isoCursor));
+    parsedArgs.put(RestoreIndices.LAST_URN_ARG_NAME, Optional.of("urn:li:test:resume"));
+    parsedArgs.put(RestoreIndices.LAST_ASPECT_ARG_NAME, Optional.of("resumeAspect"));
+
+    when(mockEntityService.countAspect(
+            any(OperationContext.class), any(RestoreIndicesArgs.class), any()))
+        .thenReturn(0);
+    when(mockEntityService.restoreIndices(eq(mockOpContext), any(RestoreIndicesArgs.class), any()))
+        .thenReturn(Collections.emptyList());
+
+    UpgradeStepResult isoResult = sendMAEStep.executable().apply(mockContext);
+    assertEquals(isoResult.result(), DataHubUpgradeState.SUCCEEDED);
+
+    ArgumentCaptor<RestoreIndicesArgs> isoCaptor =
+        ArgumentCaptor.forClass(RestoreIndicesArgs.class);
+    verify(mockEntityService).restoreIndices(eq(mockOpContext), isoCaptor.capture(), any());
+    assertEquals(isoCaptor.getValue().lastCreatedOn, Timestamp.from(Instant.parse(isoCursor)));
+    assertEquals(isoCaptor.getValue().lastUrn, "urn:li:test:resume");
+    assertEquals(isoCaptor.getValue().lastAspect, "resumeAspect");
+
+    // Also verify numeric epoch-ms resume cursor
+    reset(mockEntityService);
+    long epochMs = 1_700_000_005_000L;
+    parsedArgs.put(RestoreIndices.LAST_CREATED_ON_ARG_NAME, Optional.of(Long.toString(epochMs)));
+    when(mockEntityService.countAspect(
+            any(OperationContext.class), any(RestoreIndicesArgs.class), any()))
+        .thenReturn(0);
+    when(mockEntityService.restoreIndices(eq(mockOpContext), any(RestoreIndicesArgs.class), any()))
+        .thenReturn(Collections.emptyList());
+
+    UpgradeStepResult epochResult = sendMAEStep.executable().apply(mockContext);
+    assertEquals(epochResult.result(), DataHubUpgradeState.SUCCEEDED);
+
+    ArgumentCaptor<RestoreIndicesArgs> epochCaptor =
+        ArgumentCaptor.forClass(RestoreIndicesArgs.class);
+    verify(mockEntityService).restoreIndices(eq(mockOpContext), epochCaptor.capture(), any());
+    assertEquals(
+        epochCaptor.getValue().lastCreatedOn, Timestamp.from(Instant.ofEpochMilli(epochMs)));
+  }
+
+  @Test
+  public void testExecutableWithOrderByCreatedOnNonAdvancingCursorFails() {
+    parsedArgs.put(RestoreIndices.ORDER_BY_CREATED_ON_ARG_NAME, Optional.of("true"));
+
+    Timestamp t1 = Timestamp.from(Instant.parse("2026-12-17T00:00:01Z"));
+    RestoreIndicesResult stalled = new RestoreIndicesResult();
+    stalled.rowsMigrated = 1;
+    stalled.lastCreatedOn = t1;
+    stalled.lastUrn = "urn:li:test:1";
+    stalled.lastAspect = "aspectA";
+
+    when(mockEntityService.countAspect(
+            any(OperationContext.class), any(RestoreIndicesArgs.class), any()))
+        .thenReturn(2);
+    when(mockEntityService.restoreIndices(eq(mockOpContext), any(RestoreIndicesArgs.class), any()))
+        .thenReturn(Collections.singletonList(stalled))
+        .thenReturn(Collections.singletonList(stalled));
+
+    UpgradeStepResult result = sendMAEStep.executable().apply(mockContext);
+    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    verify(mockEntityService, times(2)).restoreIndices(eq(mockOpContext), any(), any());
+  }
+
+  @Test
+  public void testExecutableOrderByCreatedOnPrecedenceOverUrnBasedPagination() {
+    parsedArgs.put(RestoreIndices.ORDER_BY_CREATED_ON_ARG_NAME, Optional.of("true"));
+    parsedArgs.put(RestoreIndices.URN_BASED_PAGINATION_ARG_NAME, Optional.of("true"));
+
+    when(mockEntityService.countAspect(
+            any(OperationContext.class), any(RestoreIndicesArgs.class), any()))
+        .thenReturn(0);
+    when(mockEntityService.restoreIndices(eq(mockOpContext), any(RestoreIndicesArgs.class), any()))
+        .thenReturn(Collections.emptyList());
+
+    UpgradeStepResult result = sendMAEStep.executable().apply(mockContext);
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+
+    verify(mockReport)
+        .addLine(
+            "Both orderByCreatedOn and urnBasedPagination are enabled; orderByCreatedOn takes precedence.");
+  }
+
+  @DataProvider(name = "paginationModes")
+  public Object[][] paginationModes() {
+    return new Object[][] {
+      {RestoreIndices.ORDER_BY_CREATED_ON_ARG_NAME},
+      {RestoreIndices.URN_BASED_PAGINATION_ARG_NAME},
+      {null}
+    };
+  }
+
+  @Test(dataProvider = "paginationModes")
+  public void testFailedBatchFailsTheStepInEveryPaginationMode(String modeArg) {
+    if (modeArg != null) {
+      parsedArgs.put(modeArg, Optional.of("true"));
+    }
+    when(mockEntityService.countAspect(
+            any(OperationContext.class), any(RestoreIndicesArgs.class), any()))
+        .thenReturn(5);
+
+    RestoreIndicesResult failedBatch = new RestoreIndicesResult();
+    failedBatch.failed = true;
+    when(mockEntityService.restoreIndices(eq(mockOpContext), any(RestoreIndicesArgs.class), any()))
+        .thenReturn(Collections.singletonList(failedBatch));
+
+    UpgradeStepResult result = sendMAEStep.executable().apply(mockContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+  }
+
+  @Test
+  public void testKeysetFailedBatchReportsTheCursorItStartsAfter() {
+    parsedArgs.put(RestoreIndices.ORDER_BY_CREATED_ON_ARG_NAME, Optional.of("true"));
+    Timestamp t1 = Timestamp.from(Instant.parse("2026-12-17T00:00:01Z"));
+    RestoreIndicesResult first = new RestoreIndicesResult();
+    first.rowsMigrated = 1;
+    first.lastCreatedOn = t1;
+    first.lastUrn = "urn:li:test:1";
+    first.lastAspect = "aspectA";
+    RestoreIndicesResult failedBatch = new RestoreIndicesResult();
+    failedBatch.failed = true;
+
+    when(mockEntityService.countAspect(
+            any(OperationContext.class), any(RestoreIndicesArgs.class), any()))
+        .thenReturn(5);
+    when(mockEntityService.restoreIndices(eq(mockOpContext), any(RestoreIndicesArgs.class), any()))
+        .thenReturn(Collections.singletonList(first))
+        .thenReturn(Collections.singletonList(failedBatch));
+
+    UpgradeStepResult result = sendMAEStep.executable().apply(mockContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    verify(mockReport)
+        .addLine(
+            "The failed batch starts after lastCreatedOn=2026-12-17T00:00:01Z, "
+                + "lastUrn=urn:li:test:1, lastAspect=aspectA. Resuming from here hits the same "
+                + "batch again until the offending row is fixed or excluded.");
+  }
+
+  @Test
+  public void testIgnoredRowsAreNotReportedAsUnsent() {
+    parsedArgs.put(RestoreIndices.ORDER_BY_CREATED_ON_ARG_NAME, Optional.of("true"));
+    Timestamp t1 = Timestamp.from(Instant.parse("2026-12-17T00:00:01Z"));
+    RestoreIndicesResult allIgnored = new RestoreIndicesResult();
+    allIgnored.ignored = 2;
+    allIgnored.lastCreatedOn = t1;
+    allIgnored.lastUrn = "urn:li:test:1";
+    allIgnored.lastAspect = "aspectA";
+
+    when(mockEntityService.countAspect(
+            any(OperationContext.class), any(RestoreIndicesArgs.class), any()))
+        .thenReturn(2);
+    when(mockEntityService.restoreIndices(eq(mockOpContext), any(RestoreIndicesArgs.class), any()))
+        .thenReturn(Collections.singletonList(allIgnored))
+        .thenReturn(Collections.singletonList(new RestoreIndicesResult()));
+
+    UpgradeStepResult result = sendMAEStep.executable().apply(mockContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    verify(mockReport, never()).addLine(startsWith("Failed to send MAEs"));
+  }
+
+  @DataProvider(name = "invalidKeysetCursors")
+  public Object[][] invalidKeysetCursors() {
+    String createdOn = "2026-12-17T01:02:03Z";
+    return new Object[][] {
+      {true, createdOn, null, null},
+      {true, createdOn, "urn:li:test:1", null},
+      {true, null, "urn:li:test:1", "aspectA"},
+      {true, null, "urn:li:test:1", null},
+      {false, createdOn, "urn:li:test:1", "aspectA"},
+    };
+  }
+
+  @Test(dataProvider = "invalidKeysetCursors")
+  public void testPartialOrMisplacedKeysetCursorIsRejected(
+      boolean orderByCreatedOn, String lastCreatedOn, String lastUrn, String lastAspect) {
+    if (orderByCreatedOn) {
+      parsedArgs.put(RestoreIndices.ORDER_BY_CREATED_ON_ARG_NAME, Optional.of("true"));
+    }
+    if (lastCreatedOn != null) {
+      parsedArgs.put(RestoreIndices.LAST_CREATED_ON_ARG_NAME, Optional.of(lastCreatedOn));
+    }
+    if (lastUrn != null) {
+      parsedArgs.put(RestoreIndices.LAST_URN_ARG_NAME, Optional.of(lastUrn));
+    }
+    if (lastAspect != null) {
+      parsedArgs.put(RestoreIndices.LAST_ASPECT_ARG_NAME, Optional.of(lastAspect));
+    }
+
+    UpgradeStepResult result = sendMAEStep.executable().apply(mockContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    verify(mockEntityService, never()).restoreIndices(any(), any(RestoreIndicesArgs.class), any());
+  }
+
+  @Test
+  public void testMalformedLastCreatedOnFailsTheStepInsteadOfThrowing() {
+    parsedArgs.put(RestoreIndices.ORDER_BY_CREATED_ON_ARG_NAME, Optional.of("true"));
+    parsedArgs.put(RestoreIndices.LAST_CREATED_ON_ARG_NAME, Optional.of("not-a-timestamp"));
+
+    UpgradeStepResult result = sendMAEStep.executable().apply(mockContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    verify(mockReport).addLine(eq("Invalid argument"), any(Exception.class));
   }
 }

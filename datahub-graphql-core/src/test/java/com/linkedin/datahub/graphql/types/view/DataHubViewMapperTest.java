@@ -409,6 +409,27 @@ public class DataHubViewMapperTest {
     assertEquals(result.getDefinition().getFilter().getFilters().size(), 2);
   }
 
+  @Test
+  public void testMapViewSearchTemplate() throws Exception {
+    EntityResponse withTemplate = buildViewEntityResponse(null, buildSimpleFilter());
+    new DataHubViewInfo(
+            withTemplate
+                .getAspects()
+                .get(Constants.DATAHUB_VIEW_INFO_ASPECT_NAME)
+                .getValue()
+                .data())
+        .getDefinition()
+        .setSearchTemplate(UrnUtils.getUrn("urn:li:searchTemplate:my-template"));
+
+    assertEquals(
+        DataHubViewMapper.map(null, withTemplate).getDefinition().getSearchTemplate(),
+        "urn:li:searchTemplate:my-template");
+    assertNull(
+        DataHubViewMapper.map(null, buildViewEntityResponse(null, buildSimpleFilter()))
+            .getDefinition()
+            .getSearchTemplate());
+  }
+
   // Helper methods
 
   private Filter buildSimpleFilter() {

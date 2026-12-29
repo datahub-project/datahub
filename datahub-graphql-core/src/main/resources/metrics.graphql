@@ -210,6 +210,12 @@ type Metric implements EntityWithRelationships & Entity {
   Edges extending from this entity grouped by direction in the lineage graph.
   """
   lineage(input: LineageInput!): EntityLineageResult @noAspects
+
+  """
+  Get context documents related to this entity
+  """
+  relatedDocuments(input: RelatedDocumentsInput!): RelatedDocumentsResult
+    @noAspects
 }
 
 """
@@ -365,6 +371,12 @@ type SemanticModel implements EntityWithRelationships & Entity {
   Edges extending from this entity grouped by direction in the lineage graph.
   """
   lineage(input: LineageInput!): EntityLineageResult @noAspects
+
+  """
+  Get context documents related to this entity
+  """
+  relatedDocuments(input: RelatedDocumentsInput!): RelatedDocumentsResult
+    @noAspects
 }
 
 """

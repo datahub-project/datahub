@@ -1,0 +1,26 @@
+{
+  "R1_URN_WITHOUT_MAPPING": {
+    "aliases.lowercasedUrn": "Intentionally indexed as a raw lowercased keyword for case-insensitive URN lookup",
+    "businessAttributes.businessAttribute/businessAttributeUrn": "Pre-existing exception: schemaFieldBusinessAttribute is mapped as TEXT without a V3 URN mapping",
+    "dataHubExecutionRequestInput.source/ingestionSource": "Pre-existing exception: ingestionSource is mapped as KEYWORD and filter callers read the raw URN",
+    "erModelRelationshipProperties.source": "M39: remains a URN without a V3 URN mapping because 'source' is shared with non-URN fields on other entities",
+    "status.lifecycleStage": "Pre-existing exception: filter code reads the raw URN keyword directly",
+    "versionProperties.versionSet": "Pre-existing exception: versionSet is mapped as TEXT without a V3 URN mapping"
+  },
+  "R2_UNLABELLED_URN_QUERY_BY_DEFAULT": {},
+  "R3_MIXED_URN_AND_NON_URN": {
+    "origin": "Pre-existing exception: queryProperties.origin (URN) shares field name 'origin' with FabricType keyword fields on datasets and ML models",
+    "skills": "M3 (out of scope): aiAgentDependencies.skills (URN) shares field name 'skills' with corpUserEditableInfo.skills (text); resolving requires a V2-affecting rename"
+  },
+  "C1_COPY_TO_OTHER": {},
+  "R4_ENUM_FULL_TEXT": {},
+  "R7_UNFILLED_SHARED_LABEL": {
+    "api.restApiProperties.path": "Pre-existing exception: 'path' resolves to shared label 'location', which api does not populate",
+    "assertion.assertionInfo.fieldPath": "Pre-existing exception: 'fieldPath' resolves to shared label 'id', which assertion does not populate",
+    "dataHubAccessToken.dataHubAccessTokenInfo.createdAt": "M6 (out of scope): 'createdAt' resolves to 'sourceCreatedAt'; adding the label requires changing top-level fieldType from COUNT to DATETIME (V2 change)",
+    "query.queryProperties.origin": "Pre-existing exception: 'origin' resolves to shared label 'origin' (FabricType), which query does not populate",
+    "searchTemplate.searchTemplateProperties.parent": "Pre-existing exception: 'parent' resolves to shared label 'parent', which searchTemplate does not populate",
+    "service.mcpServerProperties.url": "Pre-existing exception: 'url' resolves to shared label 'externalUrl', which service does not populate"
+  },
+  "R8_ANNOTATION_PATH_MISMATCH": {}
+}

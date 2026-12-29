@@ -2,10 +2,16 @@ import logging
 import os
 import pathlib
 from datetime import datetime, timedelta, timezone
-from typing import Annotated, Callable, Dict, List, Optional, Sequence, Union
+from typing import Annotated, Any, Callable, Dict, List, Optional, Sequence, Union
 
 import pydantic
-from pydantic import Field, field_validator, model_validator
+from pydantic import (
+    Field,
+    TypeAdapter,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 from typing_extensions import Literal
 
 from datahub.configuration.common import (
@@ -258,6 +264,31 @@ class UnityCatalogPipelineExpectationsConfig(ConfigModel):
     )
 
 
+INCLUDE_METASTORE_REMOVED_MESSAGE = (
+    "`include_metastore` was removed. Remove it from the recipe and set "
+    "`platform_instance` if you ingest several metastores; workspaces that "
+    "share a metastore must use the same `platform_instance`. "
+    "Databricks URNs change; see the breaking-changes note."
+)
+
+
+_BOOL_ADAPTER: TypeAdapter[bool] = TypeAdapter(bool)
+
+
+def _may_be_true(value: Any) -> bool:
+    """Whether pydantic would read the value as True, or cannot read it at all.
+
+    Parsed as pydantic parses a bool, so every spelling of true (`y`, `t`, `on`,
+    ...) is caught, and a value it cannot parse is refused rather than dropped.
+    """
+    if value is None:
+        return False
+    try:
+        return _BOOL_ADAPTER.validate_python(value)
+    except ValidationError:
+        return True
+
+
 class UnityCatalogSourceConfig(
     UnityCatalogConnectionConfig,
     SQLCommonConfig,
@@ -269,25 +300,28 @@ class UnityCatalogSourceConfig(
     IncrementalOwnershipConfigMixin,
     IncrementalPropertiesConfigMixin,
 ):
-    include_metastore: bool = pydantic.Field(
-        default=False,
-        description=(
-            "Whether to ingest the workspace's metastore as a container and include it in all urns."
-            " Changing this will affect the urns of all entities in the workspace."
-            " This config is deprecated and will be removed in the future,"
-            " so it is recommended to not set this to `True` for new ingestions."
-            " If you have an existing unity catalog ingestion, you'll want to avoid duplicates by soft deleting existing data."
-            " If stateful ingestion is enabled, running with `include_metastore: false` should be sufficient."
-            " Otherwise, we recommend deleting via the cli: `datahub delete --platform databricks` and re-ingesting with `include_metastore: false`."
-        ),
+    _include_metastore_removed = pydantic_removed_field(
+        "include_metastore", month="December", year=2026
     )
 
-    ingest_data_platform_instance_aspect: Optional[bool] = pydantic.Field(
-        default=False,
-        description=(
-            "Option to enable/disable ingestion of the data platform instance aspect."
-            " The default data platform instance id for a dataset is workspace_name"
-        ),
+    # Must run before _include_metastore_removed pops the key. Pydantic runs
+    # "before" model validators last-defined first, so it is defined after it;
+    # test_include_metastore_true_is_rejected fails if the order is swapped.
+    @model_validator(mode="before")
+    @classmethod
+    def reject_include_metastore(cls, values: Any) -> Any:
+        # Dropping it silently would move every URN, and stateful ingestion would
+        # then soft-delete the entities (and UI-authored metadata) on the old ones.
+        if isinstance(values, dict) and _may_be_true(values.get("include_metastore")):
+            raise ValueError(INCLUDE_METASTORE_REMOVED_MESSAGE)
+        return values
+
+    _ingest_data_platform_instance_aspect_removed = pydantic_removed_field(
+        "ingest_data_platform_instance_aspect", month="December", year=2026
+    )
+
+    _workspace_name_removed = pydantic_removed_field(
+        "workspace_name", month="December", year=2026
     )
 
     _only_ingest_assigned_metastore_removed = pydantic_removed_field(
@@ -310,7 +344,7 @@ class UnityCatalogSourceConfig(
         AllowDenyPattern, Filters(DatasetContainerSubTypes.CATALOG)
     ] = Field(
         default=AllowDenyPattern.allow_all(),
-        description="Regex patterns for catalogs to filter in ingestion. Specify regex to match the full `metastore.catalog` name.",
+        description="Regex patterns for catalogs to filter in ingestion. Specify regex to match the catalog name.",
     )
 
     # Annotated, not a bare redeclaration: pydantic v2 replaces the annotation
@@ -324,7 +358,7 @@ class UnityCatalogSourceConfig(
         default=AllowDenyPattern.allow_all(),
         # pydantic v2 skips validators on defaults, and the information_schema deny lives in one.
         validate_default=True,
-        description="Regex patterns for schemas to filter in ingestion. Specify regex to the full `metastore.catalog.schema` name. e.g. to match all tables in schema analytics, use the regex `^mymetastore\\.mycatalog\\.analytics$`. Every catalog's `information_schema` is always denied, whether or not this is set.",
+        description="Regex patterns for schemas to filter in ingestion. Specify regex to match the full `catalog.schema` name. e.g. to match all tables in schema analytics, use the regex `^mycatalog\\.analytics$`. Every catalog's `information_schema` is always denied, whether or not this is set.",
     )
 
     # also_filters: process_tables checks table_pattern first whatever the
@@ -460,7 +494,7 @@ class UnityCatalogSourceConfig(
 
     include_ownership: bool = pydantic.Field(
         default=False,
-        description="Option to enable/disable ownership generation for metastores, catalogs, schemas, and tables.",
+        description="Option to enable/disable ownership generation for catalogs, schemas, and tables.",
     )
 
     include_tags: bool = pydantic.Field(
@@ -721,11 +755,6 @@ class UnityCatalogSourceConfig(
         description="Whether to ingest legacy `hive_metastore` catalog. This requires executing queries on SQL warehouse.",
     )
 
-    workspace_name: Optional[str] = pydantic.Field(
-        default=None,
-        description="Name of the workspace. Default to deployment name present in workspace_url",
-    )
-
     def __init__(self, **data):
         # First, let the parent handle the root validators and field processing
         super().__init__(**data)
@@ -837,9 +866,8 @@ class UnityCatalogSourceConfig(
         are matched against; the SQL family's identifier for anything else.
 
         Not the bare name: UnityCatalogApiProxy builds Catalog.id and Schema.id
-        from the escaped names joined with ".", prefixed by the metastore's
-        when include_metastore is set, and process_catalogs / process_schemas
-        filter on those ids.
+        from the escaped names joined with ".", and process_catalogs /
+        process_schemas filter on those ids.
         """
         if ctx.kind == DatasetContainerSubTypes.CATALOG:
             depth = 0
@@ -847,14 +875,11 @@ class UnityCatalogSourceConfig(
             depth = 1
         else:
             return super().probe_match_target(ctx)
-        if self.include_metastore:
-            depth += 1
 
         containers = list(ctx.parent_path[-depth:]) if depth else []
         if (
             len(containers) < depth
             and ctx.kind == DatasetContainerSubTypes.SCHEMA
-            and not self.include_metastore
             and self.catalogs is not None
             and len(self.catalogs) == 1
         ):
@@ -862,7 +887,7 @@ class UnityCatalogSourceConfig(
         if len(containers) < depth:
             ctx.warn(
                 "unity-catalog matches catalog_pattern and schema_pattern "
-                "against the full id (`[metastore.]catalog[.schema]`); pass the "
+                "against the full id (`catalog[.schema]`); pass the "
                 "containing names with --parent, outermost first, for exact "
                 "verdicts. Judged on the bare name instead."
             )
@@ -870,9 +895,8 @@ class UnityCatalogSourceConfig(
         return ".".join(escape_unity_name(part) for part in [*containers, ctx.name])
 
     def probe_ancestor_kinds(self, kind: str) -> Optional[Sequence[str]]:
-        # The metastore has no pattern, so it is left out of the chain; a
-        # --parent naming it is simply not judged. Notebooks live in the
-        # workspace tree, not under a catalog, so they have no container.
+        # Notebooks live in the workspace tree, not under a catalog, so they
+        # have no container.
         if kind == DatasetSubTypes.NOTEBOOK:
             return ()
         return ancestors_in(
@@ -990,20 +1014,6 @@ class UnityCatalogSourceConfig(
         # the audit-log cache directory doesn't exist (matches Snowflake/BigQuery).
         if v is not None and not v.is_dir():
             raise ValueError(f"local_temp_path must be an existing directory, got: {v}")
-        return v
-
-    @field_validator("include_metastore", mode="after")
-    @classmethod
-    def include_metastore_warning(cls, v: bool) -> bool:
-        if v:
-            msg = (
-                "`include_metastore` is enabled."
-                " This is not recommended and this option will be removed in the future, which is a breaking change."
-                " All databricks urns will change if you re-ingest with this disabled."
-                " We recommend soft deleting all databricks data and re-ingesting with `include_metastore` set to `False`."
-            )
-            logger.warning(msg)
-            add_global_warning(msg)
         return v
 
     @model_validator(mode="after")

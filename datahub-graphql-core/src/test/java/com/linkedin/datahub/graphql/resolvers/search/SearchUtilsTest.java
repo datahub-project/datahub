@@ -2,14 +2,22 @@ package com.linkedin.datahub.graphql.resolvers.search;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableList;
+import com.linkedin.common.urn.Urn;
+import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.template.StringArray;
 import com.linkedin.datahub.graphql.exception.ValidationException;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.PartialEntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
+import com.linkedin.metadata.query.filter.Filter;
+import com.linkedin.view.DataHubViewDefinition;
+import com.linkedin.view.DataHubViewInfo;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.SearchContext;
+import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.List;
 import java.util.Optional;
 import org.mockito.Mockito;
@@ -17,6 +25,60 @@ import org.testng.Assert;
 import org.testng.annotations.Test;
 
 public class SearchUtilsTest {
+
+  private static final Urn VIEW_TEMPLATE = UrnUtils.getUrn("urn:li:searchTemplate:view-own");
+  private static final Urn REQUEST_TEMPLATE = UrnUtils.getUrn("urn:li:searchTemplate:semantic");
+
+  @Test
+  public void testAViewsTemplateIsUsedWhenTheRequestNamesNone() {
+    OperationContext searching =
+        TestOperationContexts.systemContextNoSearchAuthorization()
+            .withViewSearchTemplate(SearchUtils.viewSearchTemplate(viewNaming(VIEW_TEMPLATE)));
+
+    Assert.assertEquals(
+        searching.getSearchContext().getSearchFlags().getSearchTemplate(), VIEW_TEMPLATE);
+    Assert.assertTrue(searching.getSearchContext().isSearchTemplateFromView());
+  }
+
+  @Test
+  public void testATemplateTheRequestNamesIsKept() {
+    OperationContext requested =
+        TestOperationContexts.systemContextNoSearchAuthorization()
+            .withSearchFlags(flags -> flags.setSearchTemplate(REQUEST_TEMPLATE));
+
+    OperationContext searching =
+        requested.withViewSearchTemplate(SearchUtils.viewSearchTemplate(viewNaming(VIEW_TEMPLATE)));
+
+    Assert.assertEquals(
+        searching.getSearchContext().getSearchFlags().getSearchTemplate(), REQUEST_TEMPLATE);
+    Assert.assertFalse(searching.getSearchContext().isSearchTemplateFromView());
+  }
+
+  @Test
+  public void testAViewThatNamesNoTemplateLeavesTheFlagsAlone() {
+    OperationContext requested = TestOperationContexts.systemContextNoSearchAuthorization();
+
+    for (DataHubViewInfo view : new DataHubViewInfo[] {null, viewNaming(null)}) {
+      Assert.assertNull(SearchUtils.viewSearchTemplate(view));
+      OperationContext searching =
+          requested.withViewSearchTemplate(SearchUtils.viewSearchTemplate(view));
+      Assert.assertEquals(
+          searching.getSearchContext().getSearchFlags(),
+          requested.getSearchContext().getSearchFlags());
+      Assert.assertFalse(searching.getSearchContext().isSearchTemplateFromView());
+    }
+  }
+
+  private static DataHubViewInfo viewNaming(Urn template) {
+    DataHubViewDefinition definition =
+        new DataHubViewDefinition()
+            .setEntityTypes(new StringArray())
+            .setFilter(new Filter().setOr(new ConjunctiveCriterionArray()));
+    if (template != null) {
+      definition.setSearchTemplate(template);
+    }
+    return new DataHubViewInfo().setDefinition(definition);
+  }
 
   @Test
   public static void testApplyViewToEntityTypes() {

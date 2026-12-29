@@ -123,7 +123,9 @@ A call to a tool the server doesn't serve is counted under `tool="other"`.
 Like the DataHub CLI, the service sends anonymous usage telemetry: one event when it starts and
 one per tool call, with the tool's name, the MCP client's name and version and its HTTP user
 agent, timings, result size, the error's class when a call fails, the auth and response modes,
-and the GMS version and server type. Events never include tool
+and the GMS version, server type and anonymous telemetry id (`server_id`, as the DataHub CLI
+reports it). The service has no credential of its own, so it reads that id once, with the
+token of the first caller whose tool call it records, and keeps it. Events never include tool
 arguments, results, error messages or who called. Turn them off with
 `DATAHUB_TELEMETRY_ENABLED=false`.
 

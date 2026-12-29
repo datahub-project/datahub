@@ -193,7 +193,6 @@ class UnityCatalogPipelineExpectationsExtractor:
         report: UnityCatalogReport,
         proxy: UnityCatalogApiProxy,
         dataset_urn_builder: Callable[[TableReference], str],
-        metastore: Optional[str] = None,
         resolve_ingested_ref: Optional[
             Callable[[TableReference], Optional[TableReference]]
         ] = None,
@@ -210,9 +209,6 @@ class UnityCatalogPipelineExpectationsExtractor:
         # paging stops. When unset (unit tests), the window is open.
         self.start_time_millis = make_ts_millis(start_time) if start_time else None
         self.end_time_millis = make_ts_millis(end_time) if end_time else None
-        # Metastore id embedded in dataset URNs when `include_metastore` is on; the
-        # assertion URN must resolve to the same dataset the connector published.
-        self.metastore = metastore
         # Pipeline expectations are discovered from the event log independently of
         # table ingestion, so a pipeline can reference datasets the recipe excluded
         # (or intermediate pipeline views). The source resolves an event-log dataset
@@ -407,7 +403,7 @@ class UnityCatalogPipelineExpectationsExtractor:
         for (dataset_name, expectation), runs in by_expectation.items():
             self.report.num_pipeline_expectations_found += 1
 
-            ref = _resolve_table_ref(dataset_name, catalog, schema, self.metastore)
+            ref = _resolve_table_ref(dataset_name, catalog, schema)
             if self.resolve_ingested_ref is not None:
                 # Build the URN from the ingested ref, not the event-log ref, so a
                 # casing difference between Lakeflow and the Unity Catalog API can't
@@ -479,9 +475,7 @@ class UnityCatalogPipelineExpectationsExtractor:
         return totals.failed
 
 
-def _resolve_table_ref(
-    dataset_name: str, catalog: str, schema: str, metastore: Optional[str] = None
-) -> TableReference:
+def _resolve_table_ref(dataset_name: str, catalog: str, schema: str) -> TableReference:
     # Lakeflow reports the expectation's dataset fully-qualified (catalog.schema.table)
     # on Unity Catalog pipelines, but can report a bare or schema-qualified name on
     # older pipelines. Split on unquoted dots (identifiers may embed backtick-quoted
@@ -489,16 +483,10 @@ def _resolve_table_ref(
     # unbalanced-quote result degrades to treating the whole string as a table name.
     parts = split_databricks_identifier(dataset_name) or [dataset_name]
     if len(parts) >= 3:
-        return TableReference(
-            metastore=metastore, catalog=parts[-3], schema=parts[-2], table=parts[-1]
-        )
+        return TableReference(catalog=parts[-3], schema=parts[-2], table=parts[-1])
     if len(parts) == 2:
-        return TableReference(
-            metastore=metastore, catalog=catalog, schema=parts[0], table=parts[1]
-        )
-    return TableReference(
-        metastore=metastore, catalog=catalog, schema=schema, table=parts[0]
-    )
+        return TableReference(catalog=catalog, schema=parts[0], table=parts[1])
+    return TableReference(catalog=catalog, schema=schema, table=parts[0])
 
 
 def _raw_update_id(raw: object) -> Optional[str]:

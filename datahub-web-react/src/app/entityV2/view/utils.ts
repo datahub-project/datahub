@@ -1,6 +1,6 @@
 import { filtersToLogicalPredicate } from '@app/entityV2/view/builder/utils';
-import { ViewBuilderState } from '@app/entityV2/view/types';
-import { LogicalPredicate, PropertyPredicate } from '@app/sharedV2/queryBuilder/builder/types';
+import { DEFAULT_BUILDER_STATE, ViewBuilderState } from '@app/entityV2/view/types';
+import { LogicalOperatorType, LogicalPredicate, PropertyPredicate } from '@app/sharedV2/queryBuilder/builder/types';
 import { convertLogicalPredicateToOrFilters } from '@app/sharedV2/queryBuilder/builder/utils';
 
 import { DataHubView, DataHubViewType, EntityType, LogicalOperator } from '@types';
@@ -60,6 +60,27 @@ export const hasAtLeastOneValidCondition = (
 
 export const DEFAULT_LIST_VIEWS_PAGE_SIZE = 1000;
 
+const SEARCH_TEMPLATE_URN_PREFIX = 'urn:li:searchTemplate:';
+
+const EMPTY_LOGICAL_PREDICATE: LogicalPredicate = {
+    type: 'logical',
+    operator: LogicalOperatorType.AND,
+    operands: [],
+};
+
+/**
+ * Whether a View's search template field holds an acceptable value: empty, or a search template URN.
+ * Only the shape is checked here, as the server's View input mapping does; whether the View may use
+ * the template is decided by the server.
+ */
+export const isValidSearchTemplateInput = (value: string | null | undefined): boolean => {
+    const trimmed = value?.trim();
+    return (
+        !trimmed ||
+        (trimmed.startsWith(SEARCH_TEMPLATE_URN_PREFIX) && trimmed.length > SEARCH_TEMPLATE_URN_PREFIX.length)
+    );
+};
+
 /**
  * Parses a JSON string representation of a LogicalPredicate back to the object.
  * Used when fetching a view with the json field and needing to restore it for editing.
@@ -97,10 +118,17 @@ export const convertViewToBuilderState = (view: DataHubView): ViewBuilderState =
         logicalPredicate = filtersToLogicalPredicate(filter.operator ?? undefined, viewFilters);
     }
 
+    // A View with only a search template stores no conditions; reopen it with one blank condition,
+    // as a new View starts
+    if (!logicalPredicate || !hasAtLeastOneValidCondition(logicalPredicate)) {
+        logicalPredicate = DEFAULT_BUILDER_STATE.definition?.logicalPredicate ?? logicalPredicate;
+    }
+
     return {
         viewType: view.viewType,
         name: view.name,
         description: view.description,
+        searchTemplate: view.definition?.searchTemplate,
         definition: {
             entityTypes: view.definition?.entityTypes,
             filter: filter as any,
@@ -114,6 +142,8 @@ export const convertViewToBuilderState = (view: DataHubView): ViewBuilderState =
  * Converts ViewBuilderState into the GraphQL input for creating/updating a View.
  * Always sends the new format (orFilters + json); legacy format (operator + filters) is deprecated.
  * Assumes logicalPredicate is always populated (convertViewToBuilderState guarantees this).
+ * A View needs at least one filter condition or a search template. With only a template, the
+ * filter is empty, which the server stores as a filter that matches everything.
  */
 export const convertStateToUpdateInput = (state: ViewBuilderState) => {
     const logicalPredicate = state.definition?.logicalPredicate;
@@ -122,15 +152,22 @@ export const convertStateToUpdateInput = (state: ViewBuilderState) => {
         throw new Error('logicalPredicate must be populated. convertViewToBuilderState should ensure this.');
     }
 
+    // updateView replaces the whole definition, so an empty field clears the template
+    const searchTemplate = state.searchTemplate?.trim() || null;
+
     // Clean empty conditions before serializing to API
     const cleanedPredicate = cleanLogicalPredicate(logicalPredicate);
+    const hasConditions =
+        !!cleanedPredicate && cleanedPredicate.type === 'logical' && !!cleanedPredicate.operands?.length;
 
-    if (!cleanedPredicate || cleanedPredicate.type !== 'logical' || !cleanedPredicate.operands?.length) {
-        throw new Error('View must have at least one valid filter condition');
+    if (!hasConditions && !searchTemplate) {
+        throw new Error('View must have at least one valid filter condition or a search template');
     }
 
-    const orFilters = convertLogicalPredicateToOrFilters(cleanedPredicate);
-    const json = JSON.stringify(cleanedPredicate);
+    // With no conditions the stored predicate is an empty group, so the View reopens on Build Filters
+    const predicate = hasConditions ? cleanedPredicate : EMPTY_LOGICAL_PREDICATE;
+    const orFilters = hasConditions ? convertLogicalPredicateToOrFilters(cleanedPredicate) : [];
+    const json = JSON.stringify(predicate);
 
     return {
         viewType: state.viewType,
@@ -142,6 +179,7 @@ export const convertStateToUpdateInput = (state: ViewBuilderState) => {
                 orFilters,
                 json,
             },
+            searchTemplate,
         },
     };
 };

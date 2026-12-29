@@ -398,13 +398,13 @@ public class SearchTemplateRenderTest {
 
   /**
    * The one-word branch of nameOnly gets the sample's rules across sections too: no rescore with
-   * boost_mode replace or with a sort, and no knn with a sort.
+   * boost_mode replace or with a sort other than the score, and no knn with a sort.
    */
   @Test
   public void testWriteChecksApplyTheCrossSectionRulesToTheOneWordBranch() {
     String rescore =
         "{ \"window_size\": 10, \"query\": { \"rescore_query\": { \"match_all\": {} } } }";
-    String oneWordSort = "[ {{#nameOnly}}{ \"_score\": { \"order\": \"desc\" } }{{/nameOnly}} ]";
+    String oneWordSort = "[ {{#nameOnly}}{ \"urn\": { \"order\": \"asc\" } }{{/nameOnly}} ]";
     SearchTemplateProperties replace = template("NameOnlyReplace", "{ \"match_all\": {} }");
     replace.setFunctionScore(
         "{ \"functions\": [], \"boost_mode\":"
@@ -423,6 +423,32 @@ public class SearchTemplateRenderTest {
           SearchTemplateException.class,
           () -> SearchTemplateChecks.check(properties, 10));
     }
+  }
+
+  /**
+   * A sort of only {@code _score} descending keeps relevance order, so a raw rescore may sit beside
+   * it, in any branch, as the request path runs the two together. A sort that orders by more than
+   * the score may not.
+   */
+  @Test
+  public void testARawRescoreMaySitBesideAScoreOnlySort() {
+    String rescore =
+        "{ \"window_size\": 10, \"query\": { \"rescore_query\": { \"match_all\": {} } } }";
+    for (String sort :
+        List.of(
+            "[ { \"_score\": { \"order\": \"desc\" } } ]",
+            "[ {{#nameOnly}}{ \"_score\": { \"order\": \"desc\" } }{{/nameOnly}} ]")) {
+      SearchTemplateProperties scored = template("ScoredRescore", "{ \"match_all\": {} }");
+      scored.setRescore(rescore);
+      scored.setSort(sort);
+      SearchTemplateChecks.check(scored, 10);
+    }
+
+    SearchTemplateProperties ordered = template("OrderedRescore", "{ \"match_all\": {} }");
+    ordered.setRescore(rescore);
+    ordered.setSort(
+        "[ { \"_score\": { \"order\": \"desc\" } }, { \"urn\": { \"order\": \"asc\" } } ]");
+    assertThrows(SearchTemplateException.class, () -> SearchTemplateChecks.check(ordered, 10));
   }
 
   /**

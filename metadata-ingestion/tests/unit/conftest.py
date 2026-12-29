@@ -5,6 +5,7 @@ could use without importing that connector. Connector-family builders live in
 small helper modules beside the tests (e.g. ``tests/unit/sql_test_helpers.py``).
 """
 
+import os
 import pathlib
 import re
 import sqlite3
@@ -43,6 +44,25 @@ def isolated_masking_state():
     reset_masking_process_state()
     yield
     reset_masking_process_state()
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_credentials(monkeypatch):
+    # Unit tests must not depend on the developer's environment. The REST emitter
+    # (and thus DataHubGraph and any client built on it) resolves these from the
+    # process env, so a machine with any of them exported would change what auth
+    # tests assert. A test that wants one set uses monkeypatch.setenv, which runs
+    # after this fixture and wins.
+    for var in [v for v in os.environ if v.startswith("DATAHUB_AUTH_")] + [
+        "DATAHUB_GMS_URL",
+        "DATAHUB_GMS_HOST",
+        "DATAHUB_GMS_PORT",
+        "DATAHUB_GMS_PROTOCOL",
+        "DATAHUB_GMS_TOKEN",
+        "DATAHUB_SYSTEM_CLIENT_ID",
+        "DATAHUB_SYSTEM_CLIENT_SECRET",
+    ]:
+        monkeypatch.delenv(var, raising=False)
 
 
 # --- mocks ------------------------------------------------------------------

@@ -7,6 +7,7 @@ import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_IDENTITY_URN;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_LIGHT_URN;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_LIST_BY_URN_URN;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_LIST_URN;
+import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_SEARCH_URN;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_STRUCTURED_EXACT_URN;
 import static com.linkedin.metadata.Constants.SEARCH_TEMPLATE_STRUCTURED_URN;
@@ -931,12 +932,31 @@ public class SearchTemplateRouteTest extends SearchTemplateFixture {
   }
 
   @Test
-  public void testParentIsSearchableAndStaysOutOfTheDefaultQuery() {
-    var fields = registry.getEntitySpec(SEARCH_TEMPLATE_ENTITY_NAME).getSearchableFieldSpecs();
+  public void testNameAndDescriptionAreQueriedAndTheOtherFieldsStayOutOfTheDefaultQuery() {
+    var fields =
+        registry
+            .getEntitySpec(SEARCH_TEMPLATE_ENTITY_NAME)
+            .getAspectSpec(SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME)
+            .getSearchableFieldSpecs();
     assertEqualsNoOrder(
         fields.stream().map(field -> field.getSearchableAnnotation().getFieldName()).toArray(),
-        new String[] {"dialect", "apiVersion", "parent", "editable"});
-    assertTrue(
-        fields.stream().noneMatch(field -> field.getSearchableAnnotation().isQueryByDefault()));
+        new String[] {
+          "name",
+          "description",
+          "dialect",
+          "apiVersion",
+          "parent",
+          "editable",
+          "type",
+          "referencedTemplates"
+        });
+    // A template is found by its name or description, as a View is; the fields that administer
+    // templates are filters only
+    assertEqualsNoOrder(
+        registry.getEntitySpec(SEARCH_TEMPLATE_ENTITY_NAME).getSearchableFieldSpecs().stream()
+            .filter(field -> field.getSearchableAnnotation().isQueryByDefault())
+            .map(field -> field.getSearchableAnnotation().getFieldName())
+            .toArray(),
+        new String[] {"name", "description"});
   }
 }

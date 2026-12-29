@@ -17,7 +17,6 @@ if TYPE_CHECKING:
 
 @dataclass
 class UnityCatalogReport(SQLSourceReport, SemanticModelEmissionReport):
-    metastores: EntityFilterReport = EntityFilterReport.field(type="metastore")
     catalogs: EntityFilterReport = EntityFilterReport.field(type="catalog")
     schemas: EntityFilterReport = EntityFilterReport.field(type="schema")
     # Metric views also count as tables so soft-delete keeps tracking them.

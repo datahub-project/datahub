@@ -4,10 +4,10 @@ import { useTranslation } from 'react-i18next';
 import styled from 'styled-components/macro';
 
 import analytics, { EventType } from '@app/analytics';
+import { INVITE_TOKEN_PARAM, buildAuthTokenLink } from '@app/auth/authTokenUrl';
 import { useUserContext } from '@app/context/useUserContext';
 import SimpleSelectRole from '@app/identity/user/SimpleSelectRole';
 import { PageRoutes } from '@conf/Global';
-import { resolveRuntimePath } from '@utils/runtimeBasePath';
 
 import { useCreateInviteTokenMutation } from '@graphql/mutations.generated';
 import { useGetInviteTokenQuery } from '@graphql/role.generated';
@@ -77,11 +77,16 @@ export default function ViewInviteTokenModal({ open, onClose }: Props) {
 
     const [inviteToken, setInviteToken] = useState<string>(getInviteTokenData?.getInviteToken?.inviteToken || '');
 
+    const [expiresAt, setExpiresAt] = useState<number | null | undefined>(
+        getInviteTokenData?.getInviteToken?.expiresAt,
+    );
+
     const [createInviteTokenMutation] = useCreateInviteTokenMutation();
 
     useEffect(() => {
         if (getInviteTokenData?.getInviteToken?.inviteToken) {
             setInviteToken(getInviteTokenData.getInviteToken.inviteToken);
+            setExpiresAt(getInviteTokenData.getInviteToken.expiresAt);
         }
     }, [getInviteTokenData]);
 
@@ -100,6 +105,7 @@ export default function ViewInviteTokenModal({ open, onClose }: Props) {
                         roleUrn: inviteRoleUrn,
                     });
                     setInviteToken(data?.createInviteToken?.inviteToken || '');
+                    setExpiresAt(data?.createInviteToken?.expiresAt);
                     toast.success(t('inviteToken.generateSuccess'));
                 }
             })
@@ -111,7 +117,7 @@ export default function ViewInviteTokenModal({ open, onClose }: Props) {
             });
     };
 
-    const inviteLink = `${baseUrl}${resolveRuntimePath(`${PageRoutes.SIGN_UP}?invite_token=${inviteToken}`)}`;
+    const inviteLink = buildAuthTokenLink(baseUrl, PageRoutes.SIGN_UP, INVITE_TOKEN_PARAM, inviteToken);
 
     return (
         <Modal
@@ -165,6 +171,16 @@ export default function ViewInviteTokenModal({ open, onClose }: Props) {
                         <ModalSectionFooter color="textSecondary">
                             {t(canManagePolicies ? 'inviteToken.footerText' : 'inviteToken.footerTextNoRole')}
                         </ModalSectionFooter>
+                        {expiresAt ? (
+                            <ModalSectionFooter color="textSecondary">
+                                {t('inviteToken.expiresAt', {
+                                    date: new Date(expiresAt).toLocaleString(undefined, {
+                                        dateStyle: 'medium',
+                                        timeStyle: 'short',
+                                    }),
+                                })}
+                            </ModalSectionFooter>
+                        ) : null}
                     </>
                 )}
             </ModalSection>

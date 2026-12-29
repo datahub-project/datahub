@@ -14,6 +14,7 @@ import com.linkedin.metadata.config.entitygraph.EntityGraphCacheProperties;
 import com.linkedin.metadata.config.entitygraph.EntityGraphCacheProperties.ScopeMode;
 import com.linkedin.metadata.graph.cache.CacheStatus;
 import com.linkedin.metadata.graph.cache.GraphSnapshotSource;
+import com.linkedin.metadata.graph.cache.TraversalDirection;
 import com.linkedin.metadata.graph.cache.config.EntityGraphModel.EntityGraphDefinition;
 import com.linkedin.metadata.graph.cache.config.EntityGraphModel.EntityGraphScope;
 import com.linkedin.metadata.graph.cache.config.EntityGraphModel.GraphBounds;
@@ -291,6 +292,7 @@ public class EntityGraphDistributedStorePublishTest {
                 "domain",
                 GraphSnapshotSource.PRIMARY,
                 Set.of("urn:li:domain:root"),
+                TraversalDirection.REVERSE,
                 snap -> snap.getGeneration() == 1L ? Optional.of(cachedView) : Optional.empty())
             .orElse(null),
         cacheKey);

@@ -9,8 +9,12 @@ namespace com.linkedin.search.template
  * {@code template}. A non-empty {@code signals} list discards those patches. {@code formula}
  * unset inherits, and an empty string drops it. {@code preset} is an inline field.
  * {@code usage}, {@code usageAndMatchTier}, and {@code tokenCurve} are stored here and
- * executed only by a deployment that advertises them. A non-empty {@code signals} list is the
- * Java rescore.
+ * executed only by a deployment that advertises them.
+ *
+ * Ranking has two stages. {@code rescore} is the engine stage: it runs inside the search engine
+ * on each shard's top window. The other fields are the window stage: a post-process component
+ * reorders the fetched hits with them, reading the engine stage's score as {@code SCORE}. Either
+ * stage can be set, or both. A signal runs in the stage whose list holds it.
  */
 record SearchTemplateRanking {
   /**
@@ -36,12 +40,14 @@ record SearchTemplateRanking {
 
   /**
    * Search-template URN whose inline ranking this query uses. One hop. The target is inline.
-   * The target's query and functionScore are not used.
+   * The target's query and functionScore are not used. A child ranking that stops referencing it,
+   * by an empty {@code template} or an inline field, drops the {@code add} and {@code remove}
+   * that patched it.
    */
   template: optional string
 
   /**
-   * Stage 2 signals. Unset when {@code template} is set. A non-empty list replaces the
+   * Window-stage signals. Unset when {@code template} is set. A non-empty list replaces the
    * inherited list. Cannot be combined with {@code add} or {@code remove}.
    */
   signals: optional array[RankingSignal]
@@ -55,7 +61,8 @@ record SearchTemplateRanking {
 
   /**
    * Signal names dropped from the inherited list and from inherited {@code add}. May sit beside
-   * {@code template}. A name that is not in the resolved list is rejected.
+   * {@code template}. A name that is neither in the resolved list nor in an inherited {@code add}
+   * is rejected.
    */
   remove: optional array[string]
 
@@ -64,4 +71,31 @@ record SearchTemplateRanking {
    * Unset means the product of every contribution.
    */
   formula: optional string
+
+  /**
+   * Engine stage. Unset inherits, and an explicitly present empty record drops it, and drops an
+   * inherited raw {@code rescore} too. May sit beside {@code template}, and then merges onto the
+   * referenced engine stage. A ranking that stops referencing a template, by an empty
+   * {@code template} or an inline field, drops the sections that patched the referenced engine
+   * stage. A template cannot set both this and the raw {@code rescore} section, nor set this
+   * beside a {@code sort} other than {@code _score} descending. Across a parent chain, the engine
+   * stage nearer the served template wins; one that replaces a raw {@code rescore} must resolve to
+   * at least one signal. A section that sets a value also drops an inherited {@code sort} other
+   * than {@code _score} descending, and such a sort set by a child drops this section, inherited
+   * or referenced. Capability {@code rankingRescore} is required whenever it sets a value: a write
+   * reads the template's own {@code capabilities}, as for {@code rankingSignals}, and a load the
+   * capabilities in effect at the template that set the section.
+   *
+   * Two cases a target's edit can reach resolve on load instead of failing the referring template:
+   * beside the template's own raw {@code rescore}, the raw rescore runs and the referenced engine
+   * stage is dropped, its window stage kept; and a referenced engine stage that scores no signal
+   * does not replace an inherited raw {@code rescore}, which keeps running. A write of the
+   * referring template in either state is rejected.
+   *
+   * A release before this one does not know this section. There a ranking whose only field is
+   * {@code rescore} reads as an explicit empty ranking, so it drops the inherited window-stage
+   * ranking and {@code template} reference, and an empty record keeps an inherited raw
+   * {@code rescore}.
+   */
+  rescore: optional SearchTemplateRankingRescore
 }

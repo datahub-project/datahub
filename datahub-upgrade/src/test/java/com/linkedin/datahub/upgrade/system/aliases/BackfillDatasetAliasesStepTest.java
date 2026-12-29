@@ -3,6 +3,7 @@ package com.linkedin.datahub.upgrade.system.aliases;
 import static com.linkedin.metadata.Constants.ALIASES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.APP_SOURCE;
 import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.DATASET_KEY_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -30,8 +31,11 @@ import com.linkedin.datahub.upgrade.Upgrade;
 import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeReport;
 import com.linkedin.datahub.upgrade.UpgradeStepResult;
+import com.linkedin.metadata.aspect.AspectRetriever;
+import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.aspect.batch.MCPItem;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.query.SearchFlags;
 import com.linkedin.metadata.query.filter.Condition;
@@ -43,6 +47,7 @@ import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
 import com.linkedin.metadata.search.SearchService;
+import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.upgrade.DataHubUpgradeResult;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import io.datahubproject.metadata.context.OperationContext;
@@ -74,6 +79,10 @@ public class BackfillDatasetAliasesStepTest {
       "urn:li:dataset:(urn:li:dataPlatform:MySQL,db.ccc,PROD)";
   // Parses as a generic urn but not as a DatasetUrn: the key tuple is missing the env.
   private static final String URN_NOT_A_DATASET = "urn:li:dataset:(urn:li:dataPlatform:mysql,db.t)";
+
+  // A version snapshot of a dataset: its key row carries the snapshot marker.
+  private static final String URN_SNAPSHOT =
+      "urn:li:dataset:(urn:li:dataPlatform:MySQL,db.DDD~1,PROD)";
 
   private EntityService<?> mockEntityService;
   private SearchService mockSearchService;
@@ -397,5 +406,37 @@ public class BackfillDatasetAliasesStepTest {
             eq(DataHubUpgradeState.IN_PROGRESS),
             any());
     capturedProposals(2);
+  }
+
+  @Test
+  public void testSkipsVersionSnapshotsAndStillAdvancesTheCursor() {
+    final Urn snapshot = UrnUtils.getUrn(URN_SNAPSHOT);
+    final SystemAspect markedKey = mock(SystemAspect.class);
+    when(markedKey.getSystemMetadata())
+        .thenReturn(
+            new SystemMetadata()
+                .setProperties(
+                    new StringMap(
+                        Map.of(VersionSnapshotMarker.SYSTEM_METADATA_KEY, URN_SNAPSHOT))));
+    final AspectRetriever retriever = mock(AspectRetriever.class);
+    when(retriever.getEntityRegistry()).thenReturn(OP_CONTEXT.getEntityRegistry());
+    when(retriever.getLatestSystemAspects(any(), any()))
+        .thenReturn(Map.of(snapshot, Map.of(DATASET_KEY_ASPECT_NAME, markedKey)));
+    final OperationContext ctx =
+        TestOperationContexts.systemContextNoSearchAuthorization(retriever);
+    when(mockContext.opContext()).thenReturn(ctx);
+    stubScroll(page(null, URN_MIXED_CASE, URN_SNAPSHOT));
+
+    UpgradeStepResult result =
+        new BackfillDatasetAliasesStep(ctx, mockEntityService, mockSearchService, 1000, 0, false)
+            .executable()
+            .apply(mockContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    ArgumentCaptor<AspectsBatch> captor = ArgumentCaptor.forClass(AspectsBatch.class);
+    verify(mockEntityService).ingestProposal(eq(ctx), captor.capture(), eq(true));
+    assertEquals(
+        captor.getValue().getMCPItems().stream().map(MCPItem::getUrn).toList(),
+        List.of(UrnUtils.getUrn(URN_MIXED_CASE)));
   }
 }

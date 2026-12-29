@@ -40,6 +40,9 @@ public class AuthenticationConfiguration {
   /** The lifespan of a password reset token in milliseconds. Defaults to 24 hours. */
   private long passwordResetTokenExpirationMs;
 
+  /** Lifetime of invite links. */
+  private InviteTokenConfiguration inviteTokens = new InviteTokenConfiguration();
+
   private TokenServiceConfiguration tokenService;
 
   /** Policy for personal / service-account access token durations. */

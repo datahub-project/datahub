@@ -30,9 +30,9 @@
                     "actor": "urn:li:corpuser:unknown"
                 }
             },
-            "inputs": [
+            "inputEdges": [
                 {
-                    "string": "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.orders,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.orders,PROD)"
                 }
             ]
         }

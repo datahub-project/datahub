@@ -138,8 +138,8 @@ public class SearchAcrossEntitiesResolver implements DataFetcher<CompletableFutu
             }
 
             // Execute search and remove default filter fields from aggregations. A template the
-            // caller names may embed the query; the keyword fallback is the same search without it,
-            // so with no template named there is none.
+            // caller or its View names may embed the query; the keyword fallback is the same search
+            // without it, so with no template named there is none.
             final Filter searchFilter = combinedFilter;
             final FailableFunction<OperationContext, SearchResult, RemoteInvocationException>
                 search =
@@ -153,17 +153,22 @@ public class SearchAcrossEntitiesResolver implements DataFetcher<CompletableFutu
                             count,
                             sortCriteria,
                             structuredPropertyFacets);
+            final OperationContext searching =
+                context
+                    .getOperationContext()
+                    .withSearchFlags(flags -> searchFlags)
+                    .withCallerOptionalFilterFields(
+                        DefaultEntityFiltersUtil.callerOptionalFilterFields(baseFilter))
+                    .withCallerFiltered(callerFiltered)
+                    .withAnchorFilter(defaults.anchorFilter())
+                    .withViewSearchTemplate(viewSearchTemplate(maybeResolvedView));
             SearchResult searchResult =
                 QueryEmbeddingFailures.searchWithKeywordFallback(
-                    context
-                        .getOperationContext()
-                        .withSearchFlags(flags -> searchFlags)
-                        .withCallerOptionalFilterFields(
-                            DefaultEntityFiltersUtil.callerOptionalFilterFields(baseFilter))
-                        .withCallerFiltered(callerFiltered)
-                        .withAnchorFilter(defaults.anchorFilter()),
+                    searching,
                     search,
-                    searchFlags != null && searchFlags.hasSearchTemplate() ? search : null);
+                    searching.getSearchContext().getSearchFlags().hasSearchTemplate()
+                        ? search
+                        : null);
 
             // Cleanse aggregations to remove hidden/default filter fields
             searchResult =

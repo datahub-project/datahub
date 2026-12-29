@@ -37,6 +37,7 @@ import javax.annotation.Nullable;
 import org.opensearch.search.SearchHit;
 import org.opensearch.search.aggregations.AggregationBuilder;
 import org.opensearch.search.builder.SearchSourceBuilder;
+import org.opensearch.search.rescore.QueryRescorerBuilder;
 import org.opensearch.search.sort.FieldSortBuilder;
 import org.opensearch.search.sort.ScoreSortBuilder;
 import org.opensearch.search.sort.SortBuilder;
@@ -105,15 +106,13 @@ public final class SearchTemplateRequestApplier {
           .forEach(searchSourceBuilder::aggregation);
     }
     boolean templateSort = false;
-    if (template != null
-        && template.rescore() != null
-        && relevanceSort(sortCriteria)
-        && !scroll
-        && !countOnly) {
-      searchSourceBuilder.addRescorer(template.rescore());
-      // Rescore requires score order. The URN tie-break keeps equal scores on one page.
+    QueryRescorerBuilder rescorer =
+        ranks(sortCriteria, template, scroll, countOnly) ? rescorer(template) : null;
+    if (rescorer != null) {
+      searchSourceBuilder.addRescorer(rescorer);
+      // The engines reject any sort beside a rescore except _score alone. Equal scores keep the
+      // engine's order; the request preference keeps that order stable across pages.
       searchSourceBuilder.sort(new ScoreSortBuilder().order(SortOrder.DESC));
-      searchSourceBuilder.sort(new FieldSortBuilder("urn").order(SortOrder.ASC));
     } else {
       templateSort = sort(opContext, searchSourceBuilder, sortCriteria, template);
     }
@@ -169,16 +168,56 @@ public final class SearchTemplateRequestApplier {
     return new ArrayList<>(byName.values());
   }
 
+  /**
+   * Whether a page of hits keeps relevance order, so the template's rescore runs: the caller sorts
+   * by nothing or by the score alone, and so does the template's own sort when it applies. Any
+   * other template sort, like a caller sort, replaces the rescore: the engines reject it beside a
+   * rescore, and a child that sets one under a ranked parent keeps its order.
+   */
+  private static boolean ranks(
+      @Nullable List<SortCriterion> sortCriteria,
+      @Nullable RenderedSearchTemplate template,
+      boolean scroll,
+      boolean countOnly) {
+    return template != null
+        && !scroll
+        && !countOnly
+        && relevanceSort(sortCriteria)
+        && (!ownSortApplies(sortCriteria, template) || scoreOnly(template.sorts()));
+  }
+
+  /**
+   * The rescorer the request attaches: the raw rescore or the engine stage, whose clauses count
+   * toward the leaf limit, and which compiles, only here. A rescorer is attached only through the
+   * engine stage, so none reaches the engine without the leaf check.
+   */
+  @Nullable
+  private static QueryRescorerBuilder rescorer(@Nonnull RenderedSearchTemplate template) {
+    return template.engineStage() == null ? null : template.engineStage().attach();
+  }
+
+  /** Every sort is the score, descending. */
+  private static boolean scoreOnly(@Nonnull List<SortBuilder<?>> sorts) {
+    return sorts.stream()
+        .allMatch(sort -> sort instanceof ScoreSortBuilder && sort.order() == SortOrder.DESC);
+  }
+
+  /** The request has no sort and the template's sort section renders one. */
+  private static boolean ownSortApplies(
+      @Nullable List<SortCriterion> sortCriteria, @Nullable RenderedSearchTemplate template) {
+    return template != null
+        && (sortCriteria == null || sortCriteria.isEmpty())
+        && template.sorts() != null
+        && !template.sorts().isEmpty();
+  }
+
   /** Returns whether the template's own sort was applied. A section that renders empty is not. */
   private boolean sort(
       @Nonnull OperationContext opContext,
       @Nonnull SearchSourceBuilder searchSourceBuilder,
       @Nullable List<SortCriterion> sortCriteria,
       @Nullable RenderedSearchTemplate template) {
-    if (template != null
-        && (sortCriteria == null || sortCriteria.isEmpty())
-        && template.sorts() != null
-        && !template.sorts().isEmpty()) {
+    if (ownSortApplies(sortCriteria, template)) {
       boolean namesUrn = false;
       for (SortBuilder<?> sort : template.sorts()) {
         searchSourceBuilder.sort(sort);

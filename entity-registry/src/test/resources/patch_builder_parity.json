@@ -446,14 +446,13 @@
   "structuredProperties_add": {
     "arrayPrimaryKeys": {
       "properties": [
-        "propertyUrn",
-        "attribution\u241fsource"
+        "propertyUrn"
       ]
     },
     "patch": [
       {
         "op": "add",
-        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty/",
+        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty",
         "value": {
           "propertyUrn": "urn:li:structuredProperty:io.acryl.testProperty",
           "values": [
@@ -468,14 +467,13 @@
   "structuredProperties_add_attributed": {
     "arrayPrimaryKeys": {
       "properties": [
-        "propertyUrn",
-        "attribution\u241fsource"
+        "propertyUrn"
       ]
     },
     "patch": [
       {
         "op": "add",
-        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty/urn:li:dataHubAction:testSource",
+        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty",
         "value": {
           "propertyUrn": "urn:li:structuredProperty:io.acryl.testProperty",
           "values": [
@@ -490,8 +488,7 @@
   "structuredProperties_remove": {
     "arrayPrimaryKeys": {
       "properties": [
-        "propertyUrn",
-        "attribution\u241fsource"
+        "propertyUrn"
       ]
     },
     "patch": [
@@ -520,14 +517,13 @@
   "structuredProperties_setNumber": {
     "arrayPrimaryKeys": {
       "properties": [
-        "propertyUrn",
-        "attribution\u241fsource"
+        "propertyUrn"
       ]
     },
     "patch": [
       {
         "op": "add",
-        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty/",
+        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty",
         "value": {
           "propertyUrn": "urn:li:structuredProperty:io.acryl.testProperty",
           "values": [
@@ -542,14 +538,13 @@
   "structuredProperties_setNumberList": {
     "arrayPrimaryKeys": {
       "properties": [
-        "propertyUrn",
-        "attribution\u241fsource"
+        "propertyUrn"
       ]
     },
     "patch": [
       {
         "op": "add",
-        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty/",
+        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty",
         "value": {
           "propertyUrn": "urn:li:structuredProperty:io.acryl.testProperty",
           "values": [
@@ -567,14 +562,13 @@
   "structuredProperties_setStringList": {
     "arrayPrimaryKeys": {
       "properties": [
-        "propertyUrn",
-        "attribution\u241fsource"
+        "propertyUrn"
       ]
     },
     "patch": [
       {
         "op": "add",
-        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty/",
+        "path": "/properties/urn:li:structuredProperty:io.acryl.testProperty",
         "value": {
           "propertyUrn": "urn:li:structuredProperty:io.acryl.testProperty",
           "values": [

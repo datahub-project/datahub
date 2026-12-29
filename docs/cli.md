@@ -798,6 +798,7 @@ in [Selection order](#selection-order).
 - `DATAHUB_LOG_CONFIG_FILE` (default unset) - Path to a Python [`logging.config.fileConfig`](https://docs.python.org/3/library/logging.config.html#logging.config.fileConfig) file. When set, it replaces the CLI's default logging setup, for example to emit JSON logs. Secret masking is only supported for some configurations; see [Custom logging configuration](#custom-logging-configuration).
 - `DATAHUB_VERSION` (default `quickstart`) - Set to a specific version to run quickstart with the particular version of docker images (`quickstart`, a release `v*`, or a commit pin `sha-<short_sha>`).
 - `DATAHUB_MAX_TRANSFORM_OPERATION_LENGTH` (default unset) - Only for cases where column-level lineage aspects grow too large. Set it to N (at least `1`) to cut `transformOperation` in fine-grained lineage to its first N characters followed by `...`; values of at most N + 3 characters are kept unchanged. With `incremental_lineage`, changing the value leaves entries stored under the old value until a run with `incremental_lineage: false`.
+- `DATAHUB_INGESTION_GC_THRESHOLD` (default `50000`) - Generation 0 garbage collection threshold for `datahub ingest run`. The raised default speeds up SQL-heavy sources and can add tens of MB of peak memory. Set to `0` to keep Python's default.
 - `ACTIONS_VERSION` (default `quickstart`) - Set to a specific version to run quickstart with that image tag of `datahub-actions` container.
 - `DATAHUB_ACTIONS_IMAGE` (default `acryldata/datahub-actions`) - Set to `-slim` to run a slimmer actions container without pyspark/deequ features.
 - `DATAHUB_RECORDING_PASSWORD` - Password for encrypting/decrypting recording archives. Used by `--record` and `--replay` commands.
@@ -1521,7 +1522,11 @@ Like `dataplatform2instance`, this command migrates datasets, charts, dashboards
 When the target entity already exists, the command uses a strategy controlled by `--on-conflict`
 (see [Conflict strategies](#conflict-strategies) below).
 
-**Merge limitation**: Full aspect-level merge (via the Patch API) is only supported for **dataset** entities. For charts, dashboards, dataflows, and datajobs, the merge path falls back to overwrite when the target entity already exists.
+**Merge behavior by entity type**:
+
+- **Dataset**: the full aspect-level merge runs (additive union of ownership/tags/terms/structured properties/lineage, plus scalar conflict resolution driven by `--on-conflict`).
+- **Schema fields, glossary terms, glossary nodes, containers, domains, tags**: the union-able aspects (ownership, tags, terms, structured properties) are merged additively and every other aspect is handled conflict-aware — the target's value is kept on conflict unless you pass `--on-conflict overwrite` (or resolve interactively with `prompt`). None of these types keeps lineage in an aspect that cannot be unioned. Reference lists such as a glossary term's related terms follow `--on-conflict` like any other aspect.
+- **All other non-dataset types** are **always fully overwritten** with the source, regardless of `--on-conflict`. Charts, dashboards, dataflows, datajobs, data products, ML features and models, data process instances and semantic models keep lineage in aspects that cannot be safely unioned (for example `chartInfo`, `dataJobInputOutput`, `mlFeatureProperties`, `dataProcessInstanceInput`), so overwriting keeps the migrated source's lineage on the target. Other types (users, groups, notebooks, and so on) have not yet been checked for additive merge.
 
 **Container limitation**: Containers are migrated via a separate legacy code path that always overwrites the target. `--on-conflict`, `--skip-on-error`, and `--checkpoint-file` apply only to the entity migration (datasets, charts, dashboards, dataflows, datajobs) — not to containers. In practice this is rarely an issue: containers are a small bounded set per migration and are typically re-created by ingestion.
 
@@ -1530,8 +1535,8 @@ When the target entity already exists, the command uses a strategy controlled by
 `--on-conflict` controls what happens when the target URN already exists. It is available on all
 `migrate` commands.
 
-- `patch`: Additively merge ownership, tags, terms, and lineage. Skip scalar fields (description, custom properties) that conflict.
-- `overwrite`: Replace conflicting target aspects with source values.
+- `patch`: Additively merge ownership, tags, terms, and structured properties, plus lineage (dataset targets only). Skip scalar fields (description, custom properties) that conflict. Note: only datasets, schema fields, glossary terms, glossary nodes, containers, domains and tags are merged this way. Every other entity type is always fully overwritten, because its lineage lives in an aspect that cannot be unioned (see the merge-behavior-by-entity-type notes above).
+- `overwrite`: Replace conflicting target aspects (descriptions, custom properties, schema, view properties) with source values. Note: ownership, tags and glossary terms are set-valued and are always **unioned** onto the target — they have no scalar "conflict" to resolve, so `overwrite` adds to them rather than replacing them. Structured properties are unioned by property: a property only the source has is added, and a property both sides set to different values is a conflict, so `overwrite` replaces the target's value, `patch` keeps it and `prompt` asks.
 - `prompt`: Ask interactively for each conflict.
 - `preserve`: Leave the existing target **completely untouched** (no additive merge, no overwrite). Incoming references are still repointed to the existing target and the source is still deleted (unless `--keep`) — i.e. the existing target is _adopted_ in place of the source. Use this when the target is authoritative and you only want to redirect references and retire the source.
 

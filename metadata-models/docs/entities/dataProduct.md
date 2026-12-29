@@ -34,6 +34,10 @@ Data Products can contain a wide variety of asset types as defined in the `dataP
 - Notebooks
 - Containers (schemas, databases)
 - ML Models, ML Model Groups, ML Feature Tables, ML Features, and ML Primary Keys
+- Semantic Models and Metrics
+- Documents
+- Applications, APIs, Services, and Repositories
+- AI Agents and Agent Skills
 
 Each asset association can be marked as an **output port**, which in data mesh terminology represents a data asset that is intended to be shared and consumed by other teams. This allows Data Product owners to distinguish between:
 

@@ -124,6 +124,42 @@ class Architectures(Enum):
     m2 = "m2"
 
 
+_QUICKSTART_AI_SERVICE = "datahub-ai-service-quickstart"
+# GMS's and the AI service's MCP switches. The quickstart compose file defaults both to
+# true and passes the CLI's environment through, so either one turned off leaves /mcp
+# unserved.
+_QUICKSTART_MCP_FLAGS = ("MCP_SERVER_ENABLED", "DATAHUB_AI_MCP_ENABLED")
+_FLAG_OFF_VALUES = {"false", "0", "no", "off"}
+
+
+def _quickstart_mcp_url(services: Set[str], env: Mapping[str, str]) -> Optional[str]:
+    """The /mcp address of a running quickstart, or None when it serves none.
+
+    Compose files before v1.10.0 run no AI service, so a quickstart on one of
+    them has no /mcp to point a client at.
+    """
+    if _QUICKSTART_AI_SERVICE not in services:
+        return None
+    if any(
+        env.get(flag, "").strip().lower() in _FLAG_OFF_VALUES
+        for flag in _QUICKSTART_MCP_FLAGS
+    ):
+        return None
+    port = env.get("DATAHUB_MAPPED_FRONTEND_PORT") or "9002"
+    return f"http://localhost:{port}/mcp"
+
+
+def _echo_quickstart_mcp_hint(services: Set[str]) -> None:
+    mcp_url = _quickstart_mcp_url(services, os.environ)
+    if mcp_url:
+        click.secho(
+            f"Connect an AI assistant over MCP at {mcp_url}, for example:\n"
+            f"  claude mcp add --transport http datahub {mcp_url}\n"
+            "Authentication is off, so anyone who can reach this port can read and change your metadata.",
+            fg="green",
+        )
+
+
 @functools.lru_cache
 def _docker_subprocess_env() -> Dict[str, str]:
     # platform.machine() is equivalent to `uname -m`, as per https://stackoverflow.com/a/45124927/5004662
@@ -268,15 +304,19 @@ _OPENSEARCH2_ENV = {
 }
 
 
-def _opensearch2_kept_message(version: str) -> str:
-    # The steps repeat the requested version: an unversioned quickstart uses the v1.9.0 compose,
-    # which stays on OpenSearch 2.x, so step 3 must name the master compose the pin came from.
+def _quickstart_command(version: Optional[str]) -> str:
+    if version is None:
+        return "datahub docker quickstart"
+    return f"datahub docker quickstart --version {version.lower()}"
+
+
+def _opensearch2_kept_message(version: Optional[str]) -> str:
     return f"""
 Found OpenSearch 2.x data in the {OPENSEARCH2_VOLUME} volume, so this install stays on OpenSearch 2.x.
 New installs use OpenSearch 3.x. To move this install to OpenSearch 3.x:
 1. datahub docker quickstart --backup
 2. datahub docker nuke
-3. datahub docker quickstart --version {version.lower()}
+3. {_quickstart_command(version)}
 4. datahub docker quickstart --restore
 """
 
@@ -350,28 +390,23 @@ def _opensearch2_overrides(
     return dict(_OPENSEARCH2_ENV)
 
 
-_SEARCH_ENV_QUICKSTART_VERSIONS = frozenset({"head", "quickstart"})
+def _quickstart_honors_search_env(composefile_git_ref: str) -> bool:
+    """True when the compose file interpolates DATAHUB_SEARCH_*, which only master compose does here."""
+    return composefile_git_ref == "master"
 
 
-def _quickstart_honors_search_env(version: Optional[str]) -> bool:
-    """True when this quickstart uses master compose, which interpolates DATAHUB_SEARCH_*.
-
-    The no-version default downloads the v1.9.0 compose, which already runs OpenSearch 2.19.3 on
-    osdata and does not read DATAHUB_SEARCH_*, so the pin does not apply to it.
-    """
-    if version is None:
-        return False
-    return version.lower() in _SEARCH_ENV_QUICKSTART_VERSIONS
-
-
-def _maybe_keep_existing_opensearch2_install(version: Optional[str]) -> None:
-    if version is None or not _quickstart_honors_search_env(version):
+def _maybe_keep_existing_opensearch2_install(
+    version: Optional[str], composefile_git_ref: str
+) -> None:
+    if not _quickstart_honors_search_env(composefile_git_ref):
         return
     with get_docker_client() as client:
         _keep_existing_opensearch2_install(client, version)
 
 
-def _keep_existing_opensearch2_install(client: DockerClient, version: str) -> None:
+def _keep_existing_opensearch2_install(
+    client: DockerClient, version: Optional[str]
+) -> None:
     major = _search_container_major(client)
     if major == 3:
         return
@@ -909,7 +944,9 @@ def quickstart(
         kafka_broker_port=kafka_broker_port,
         elastic_port=elastic_port,
     )
-    _maybe_keep_existing_opensearch2_install(version)
+    _maybe_keep_existing_opensearch2_install(
+        version, quickstart_execution_plan.composefile_git_ref
+    )
 
     compose = _docker_compose_v2()
     base_command: List[str] = [
@@ -1042,6 +1079,7 @@ def quickstart(
         "or head to http://localhost:9002 (username: datahub, password: datahub) to play around with the frontend.",
         fg="green",
     )
+    _echo_quickstart_mcp_hint(status.get_containers())
     click.secho(
         "Need support? Get in touch on Slack: https://datahub.com/slack/",
         fg="magenta",

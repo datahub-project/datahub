@@ -2,8 +2,11 @@ package com.linkedin.metadata.roles.sideeffects;
 
 import static com.linkedin.metadata.Constants.ACCESS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.IF_ENTITY_EXISTS_HEADER_NAME;
+import static com.linkedin.metadata.Constants.IS_SNAPSHOT_FIELD_NAME;
 import static com.linkedin.metadata.Constants.ROLE_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.ROLE_KEY;
+import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 import static com.linkedin.metadata.utils.metrics.CascadeOperationContext.SYSTEM_METADATA_CASCADE_ID_KEY;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -13,6 +16,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertTrue;
 
@@ -33,6 +37,7 @@ import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.key.RoleKey;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
@@ -45,6 +50,7 @@ import com.linkedin.test.metadata.aspect.batch.TestMCL;
 import io.datahubproject.metadata.context.RetrieverContext;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import org.mockito.ArgumentCaptor;
@@ -54,6 +60,7 @@ import org.testng.annotations.Test;
 public class RoleReferenceDetachSideEffectTest {
 
   private static final EntityRegistry TEST_REGISTRY = new TestEntityRegistry();
+  private static final String DELETED_RUN_ID = "rolled-back-run";
   private static final Urn ROLE_URN = UrnUtils.getUrn("urn:li:role:reader");
   private static final Urn OTHER_ROLE_URN = UrnUtils.getUrn("urn:li:role:writer");
   private static final Urn ARN_ROLE_URN =
@@ -186,6 +193,25 @@ public class RoleReferenceDetachSideEffectTest {
   }
 
   @Test
+  public void testRemovePatchRequiresExistingEntityAndDropsDeleteRunId() {
+    searchReturns(DATASET_URN);
+    persistedAccess(accessAspect(ROLE_URN));
+    MCLItem roleDelete = roleKeyMcl(ChangeType.DELETE);
+    roleDelete.getSystemMetadata().setRunId(DELETED_RUN_ID);
+
+    List<MCPItem> output = run(roleDelete);
+
+    assertEquals(output.size(), 1);
+    MCPItem patch = output.get(0);
+    assertEquals(patch.getHeader(IF_ENTITY_EXISTS_HEADER_NAME), Optional.of("true"));
+    SystemMetadata written = patch.getMetadataChangeProposal().getSystemMetadata();
+    assertNotEquals(patch.getSystemMetadata().getRunId(), DELETED_RUN_ID);
+    assertNotEquals(written.getRunId(), DELETED_RUN_ID);
+    // The cascade id is attached after the header is added; it must reach the written proposal.
+    assertNotNull(written.getProperties().get(SYSTEM_METADATA_CASCADE_ID_KEY));
+  }
+
+  @Test
   public void testPatchesCarryCascadeIdWithoutTaggingTheDeleteEvent() {
     searchReturns(DATASET_URN, OTHER_DATASET_URN);
     persistedAccess(
@@ -226,6 +252,9 @@ public class RoleReferenceDetachSideEffectTest {
     assertEquals(
         filter.getValue().getOr().get(0).getAnd().get(0).getField(),
         RoleReferenceDetachSideEffect.ROLES_SEARCH_FIELD);
+    assertEquals(
+        filter.getValue().getOr().get(0).getAnd().get(1),
+        buildCriterion(IS_SNAPSHOT_FIELD_NAME, Condition.EQUAL, true, "true"));
   }
 
   @Test

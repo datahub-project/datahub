@@ -1,0 +1,925 @@
+[
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.job.mock_auto_automl_tabular_job",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceInput",
+    "aspect": {
+        "json": {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:vertexai,my-project.dataset.5150,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753622,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.job.mock_auto_automl_tabular_job",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceOutput",
+    "aspect": {
+        "json": {
+            "outputs": [],
+            "outputEdges": [
+                {
+                    "destinationUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_1,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753622,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_preprocess",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceInput",
+    "aspect": {
+        "json": {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:gcs,my-bucket/data/train.csv,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753645,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "mlModel",
+    "entityUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_1,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "mlModelProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "versionId": "1",
+                "resourceName": "projects/123456789012/locations/us-central1/models/4242"
+            },
+            "externalUrl": "https://console.cloud.google.com/vertex-ai/models/locations/us-central1/models/4242/versions/1?project=my-project",
+            "trainingJobs": [
+                "urn:li:dataProcessInstance:my-project.job.mock_auto_automl_tabular_job"
+            ],
+            "name": "my-model_1",
+            "description": "test version",
+            "created": {
+                "time": 1647878400000
+            },
+            "lastModified": {
+                "time": 1647878500000
+            },
+            "version": {
+                "versionTag": "1"
+            },
+            "type": "ML Model",
+            "tags": [],
+            "deployments": [],
+            "groups": [
+                "urn:li:mlModelGroup:(urn:li:dataPlatform:vertexai,my-project.model_group.4242,PROD)"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753664,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "mlModel",
+    "entityUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_2,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "mlModelProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "versionId": "2",
+                "resourceName": "projects/123456789012/locations/us-central1/models/4242"
+            },
+            "externalUrl": "https://console.cloud.google.com/vertex-ai/models/locations/us-central1/models/4242/versions/2?project=my-project",
+            "trainingJobs": [
+                "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_model-upload"
+            ],
+            "name": "my-model_2",
+            "description": "test version",
+            "created": {
+                "time": 1647878400000
+            },
+            "lastModified": {
+                "time": 1647878500000
+            },
+            "version": {
+                "versionTag": "2"
+            },
+            "type": "ML Model",
+            "tags": [],
+            "deployments": [],
+            "groups": [
+                "urn:li:mlModelGroup:(urn:li:dataPlatform:vertexai,my-project.model_group.4242,PROD)"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753665,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "mlModel",
+    "entityUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_3,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "mlModelProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "versionId": "3",
+                "resourceName": "projects/123456789012/locations/us-central1/models/4242"
+            },
+            "externalUrl": "https://console.cloud.google.com/vertex-ai/models/locations/us-central1/models/4242/versions/3?project=my-project",
+            "trainingJobs": [
+                "urn:li:dataProcessInstance:my-project.pipeline_run.links-pipe-20261201100000"
+            ],
+            "name": "my-model_3",
+            "description": "test version",
+            "created": {
+                "time": 1647878400000
+            },
+            "lastModified": {
+                "time": 1647878500000
+            },
+            "version": {
+                "versionTag": "3"
+            },
+            "type": "ML Model",
+            "tags": [],
+            "deployments": [],
+            "groups": [
+                "urn:li:mlModelGroup:(urn:li:dataPlatform:vertexai,my-project.model_group.4242,PROD)"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753665,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "mlModelGroup",
+    "entityUrn": "urn:li:mlModelGroup:(urn:li:dataPlatform:vertexai,my-project.model_group.4242,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "mlModelGroupProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {},
+            "trainingJobs": [
+                "urn:li:dataProcessInstance:my-project.job.mock_auto_automl_tabular_job"
+            ],
+            "externalUrl": "https://console.cloud.google.com/vertex-ai/models/locations/us-central1/models/4242?project=my-project",
+            "name": "my-model",
+            "description": "mock_prediction_model_1_description",
+            "created": {
+                "time": 1647878400000
+            },
+            "lastModified": {
+                "time": 1647878500000
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753666,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_train",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceInput",
+    "aspect": {
+        "json": {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:gcs,my-bucket/data/prepared,PROD)"
+                },
+                {
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:vertexai,my-project.dataset.5150,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753667,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_train",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceOutput",
+    "aspect": {
+        "json": {
+            "outputs": [],
+            "outputEdges": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753667,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_model-upload",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceInput",
+    "aspect": {
+        "json": {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:gcs,my-bucket/model/v2,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753667,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_model-upload",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceOutput",
+    "aspect": {
+        "json": {
+            "outputs": [],
+            "outputEdges": [
+                {
+                    "destinationUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_2,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753667,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_importer",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceInput",
+    "aspect": {
+        "json": {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_2,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753667,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_importer",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceOutput",
+    "aspect": {
+        "json": {
+            "outputs": [],
+            "outputEdges": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753667,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_use-model",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceInput",
+    "aspect": {
+        "json": {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_2,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753667,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_use-model",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceOutput",
+    "aspect": {
+        "json": {
+            "outputs": [],
+            "outputEdges": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753668,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-1",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceInput",
+    "aspect": {
+        "json": {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_2,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753668,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-1",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceOutput",
+    "aspect": {
+        "json": {
+            "outputs": [],
+            "outputEdges": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753668,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-2",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceInput",
+    "aspect": {
+        "json": {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_2,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753668,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-2",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceOutput",
+    "aspect": {
+        "json": {
+            "outputs": [],
+            "outputEdges": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753668,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-3",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceInput",
+    "aspect": {
+        "json": {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_1,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753668,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-3",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceOutput",
+    "aspect": {
+        "json": {
+            "outputs": [],
+            "outputEdges": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753668,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-4",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceInput",
+    "aspect": {
+        "json": {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_1,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753668,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-4",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceOutput",
+    "aspect": {
+        "json": {
+            "outputs": [],
+            "outputEdges": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753668,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-5",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceInput",
+    "aspect": {
+        "json": {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_1,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753669,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-5",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceOutput",
+    "aspect": {
+        "json": {
+            "outputs": [],
+            "outputEdges": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753669,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-6",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceInput",
+    "aspect": {
+        "json": {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_1,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753669,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-6",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceOutput",
+    "aspect": {
+        "json": {
+            "outputs": [],
+            "outputEdges": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753669,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-7",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceInput",
+    "aspect": {
+        "json": {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_2,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753669,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-7",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceOutput",
+    "aspect": {
+        "json": {
+            "outputs": [],
+            "outputEdges": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753669,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-8",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceInput",
+    "aspect": {
+        "json": {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_1,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753669,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-8",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceOutput",
+    "aspect": {
+        "json": {
+            "outputs": [],
+            "outputEdges": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753669,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-9",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceInput",
+    "aspect": {
+        "json": {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_2,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753669,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-9",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceOutput",
+    "aspect": {
+        "json": {
+            "outputs": [],
+            "outputEdges": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753670,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-10",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceInput",
+    "aspect": {
+        "json": {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_2,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753670,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-10",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceOutput",
+    "aspect": {
+        "json": {
+            "outputs": [],
+            "outputEdges": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753670,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-11",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceInput",
+    "aspect": {
+        "json": {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_2,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753670,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-11",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceOutput",
+    "aspect": {
+        "json": {
+            "outputs": [],
+            "outputEdges": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753670,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-12",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceInput",
+    "aspect": {
+        "json": {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_2,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753670,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-12",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceOutput",
+    "aspect": {
+        "json": {
+            "outputs": [],
+            "outputEdges": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753670,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-13",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceInput",
+    "aspect": {
+        "json": {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_2,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753670,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-13",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceOutput",
+    "aspect": {
+        "json": {
+            "outputs": [],
+            "outputEdges": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753670,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-14",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceInput",
+    "aspect": {
+        "json": {
+            "inputs": [],
+            "inputEdges": [
+                {
+                    "destinationUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_1,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753671,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_task_run.links-pipe-20261201100000_form-14",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceOutput",
+    "aspect": {
+        "json": {
+            "outputs": [],
+            "outputEdges": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753671,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "dataProcessInstance",
+    "entityUrn": "urn:li:dataProcessInstance:my-project.pipeline_run.links-pipe-20261201100000",
+    "changeType": "UPSERT",
+    "aspectName": "dataProcessInstanceOutput",
+    "aspect": {
+        "json": {
+            "outputs": [],
+            "outputEdges": [
+                {
+                    "destinationUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,my-project.model.4242_3,PROD)"
+                }
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1796226753671,
+        "runId": "vertexai-pipeline-tasks-test",
+        "lastRunId": "no-run-id-provided"
+    }
+}
+]

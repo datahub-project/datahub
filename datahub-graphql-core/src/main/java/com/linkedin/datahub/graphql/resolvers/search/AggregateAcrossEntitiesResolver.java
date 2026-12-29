@@ -113,7 +113,8 @@ public class AggregateAcrossEntitiesResolver
                         .withSearchSurface(SearchTemplateSurfaces.AGGREGATE_ENTITIES)
                         .withSearchFlags(flags -> searchFlags)
                         .withCallerFiltered(callerFiltered)
-                        .withAnchorFilter(defaults.anchorFilter()),
+                        .withAnchorFilter(defaults.anchorFilter())
+                        .withViewSearchTemplate(SearchUtils.viewSearchTemplate(maybeResolvedView)),
                     finalEntities,
                     sanitizedQuery,
                     effectiveFilter,

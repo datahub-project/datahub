@@ -16,6 +16,7 @@ REPOSITORY=""
 # other workflows (e.g. "build-and-test" for Gradle JUnit from build-and-test.yml).
 ARTIFACT_PREFIX="Test Results (smoke tests)"
 ALLOW_FAILED=false
+EVENT=""
 NO_FAIL_ON_EMPTY=false
 
 # Parse arguments
@@ -31,6 +32,7 @@ OPTIONS:
     --workflow NAME       Workflow file name (default: e2e-tests.yml)
     --repository REPO     Repository in format owner/repo (default: auto-detect from git)
     --artifact-prefix STR Artifact name prefix to download (default: "Test Results (smoke tests)")
+    --event EVENT         Only runs started by this event, e.g. push or schedule (default: any)
     --allow-failed        Also harvest completed-but-failed runs (default: off, success-only).
                           Only success and failure conclusions are selected; cancelled and
                           in-progress runs are always skipped.
@@ -74,6 +76,10 @@ while [[ $# -gt 0 ]]; do
             ;;
         --repository)
             REPOSITORY="$2"
+            shift 2
+            ;;
+        --event)
+            EVENT="$2"
             shift 2
             ;;
         --allow-failed)
@@ -138,6 +144,7 @@ echo "Repository: $REPOSITORY"
 echo "Workflow: $WORKFLOW_NAME"
 echo "Run count: $RUN_COUNT"
 echo "Artifact prefix: $ARTIFACT_PREFIX"
+echo "Event: ${EVENT:-any}"
 echo "Output directory: $OUTPUT_DIR"
 if [[ "$ALLOW_FAILED" == "true" ]]; then
     echo "Mode: success + failure runs (--allow-failed)"
@@ -164,6 +171,9 @@ resolve_args=(
     --branch master
     --run-count "$RUN_COUNT"
 )
+if [[ -n "$EVENT" ]]; then
+    resolve_args+=(--event "$EVENT")
+fi
 if [[ "$ALLOW_FAILED" == "true" ]]; then
     resolve_args+=(--allow-failed)
 fi

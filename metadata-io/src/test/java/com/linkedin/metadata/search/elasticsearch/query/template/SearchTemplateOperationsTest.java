@@ -221,6 +221,13 @@ public class SearchTemplateOperationsTest {
                 SearchTemplateComponentRegistry.empty(),
                 SearchTemplateGates.none())
             .active());
+
+    // The static form, which app config uses, follows the same switch
+    assertTrue(SearchTemplateCoordinator.active(harness.elastic()));
+    assertFalse(SearchTemplateCoordinator.active(keywordOff));
+    ElasticSearchConfiguration noTemplates = harness.elastic();
+    noTemplates.getSearch().getV3().setTemplates(null);
+    assertFalse(SearchTemplateCoordinator.active(noTemplates));
   }
 
   @Test

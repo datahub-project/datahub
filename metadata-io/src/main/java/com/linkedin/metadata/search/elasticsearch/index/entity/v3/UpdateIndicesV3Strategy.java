@@ -211,7 +211,9 @@ public class UpdateIndicesV3Strategy implements UpdateIndicesStrategy {
                   .build(),
               searchClientShim,
               ESUtils.KEYWORD_MAXLENGTH,
-              List.of());
+              List.of(),
+              searchDocumentTransformer != null
+                  && searchDocumentTransformer.isV3BusinessAttributeExpansionEnabled());
     } catch (IOException e) {
       throw new RuntimeException("Failed to initialize V3 mappings builder", e);
     }
@@ -1992,17 +1994,14 @@ public class UpdateIndicesV3Strategy implements UpdateIndicesStrategy {
               envelopedAspect.getAspect().getValue(),
               envelopedAspect.getAspect().getContentType(),
               aspectSpec);
-      if (envelopedAspect.getSystemMetadata() != null) {
-        latestSystemMetadata.add(envelopedAspect.getSystemMetadata());
+      final SystemMetadata systemMetadata =
+          envelopedAspect.hasSystemMetadata() ? envelopedAspect.getSystemMetadata() : null;
+      if (systemMetadata != null) {
+        latestSystemMetadata.add(systemMetadata);
       }
       Optional<V3SearchDocumentProjector.ProjectedAspect> projectedAspect =
           searchDocumentProjector.projectStoredAspect(
-              opContext,
-              urn,
-              entitySpec,
-              aspectSpec,
-              recordTemplate,
-              envelopedAspect.getSystemMetadata());
+              opContext, urn, entitySpec, aspectSpec, recordTemplate, systemMetadata);
       if (projectedAspect.isPresent()) {
         searchDocumentProjector.applyProjection(combinedDocument, projectedAspect.get());
         projectedAspectNames.add(entry.getKey());

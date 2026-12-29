@@ -9,9 +9,6 @@ from datahub.ingestion.source.qlik_sense.data_classes import (
     App,
     SchemaField as QlikDatasetSchemaField,
 )
-from datahub.ingestion.source.qlik_sense.datahub_io import (
-    patch_workunits,
-)
 from datahub.ingestion.source.qlik_sense.dataset_naming import qlik_app_id
 from datahub.ingestion.source.qlik_sense.field_lineage import (
     qlik_field_id,
@@ -292,7 +289,7 @@ class StoreLineageMixin(OnPremQvdMixin):
                 Upstream(dataset=urn, type=DatasetLineageType.COPY)
             )
         # Only added to: other apps, read or not, may store into the same file.
-        yield from patch_workunits(patch, is_primary_source=False)
+        yield from patch.as_workunits(is_primary_source=False)
 
     def _report_competing_stores(self, app: App, stores: List[QvdStore]) -> None:
         stored = [
@@ -463,7 +460,7 @@ class StoreLineageMixin(OnPremQvdMixin):
                         removable,
                         app_by_table,
                     )
-            yield from patch_workunits(patch, is_primary_source=True)
+            yield from patch.as_workunits(is_primary_source=True)
         # Datasets whose lineage graph was not read this run keep their
         # tables, unless the dataset is gone.
         for dataset_urn, tables_by_app in remembered.items():

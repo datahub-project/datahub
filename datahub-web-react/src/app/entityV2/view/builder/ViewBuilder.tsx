@@ -1,5 +1,4 @@
 import { useApolloClient } from '@apollo/client';
-import { toast } from '@components';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
@@ -12,6 +11,7 @@ import { updateListMyViewsCache, updateViewSelectCache } from '@app/entityV2/vie
 import { ViewBuilderState } from '@app/entityV2/view/types';
 import { DEFAULT_LIST_VIEWS_PAGE_SIZE, convertStateToUpdateInput } from '@app/entityV2/view/utils';
 import { useSearchVersion } from '@app/search/useSearchAndBrowseVersion';
+import handleGraphQLError from '@app/sharedV2/handleGraphQLError';
 
 import { useCreateViewMutation, useUpdateViewMutation } from '@graphql/view.generated';
 import { DataHubView } from '@types';
@@ -125,8 +125,10 @@ export const ViewBuilder = ({ mode, urn, initialState, onSubmit, onCancel }: Pro
                 updatedSelectedView(updatedView.urn);
                 onSubmit?.(state);
             })
-            .catch((_) => {
-                toast.error(t('builder.saveError'), { duration: 3 });
+            .catch((error) => {
+                // A refused write, such as a search template the View may not use, carries the
+                // validator's reason
+                handleGraphQLError({ error, defaultMessage: t('builder.saveError') });
             });
     };
 

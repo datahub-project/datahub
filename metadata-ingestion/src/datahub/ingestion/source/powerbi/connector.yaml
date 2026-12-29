@@ -1,3 +1,7 @@
 # Exception: powerbi_report_server source is also covered by powerbi tests.
+# The shared M-Query lineage engine has no connector of its own; Power BI is
+# its only caller, so its changes run the powerbi tests rather than the full
+# suite.
 extra_source_paths:
   - src/datahub/ingestion/source/powerbi_report_server/
+  - src/datahub/ingestion/source/common/m_query/

@@ -345,6 +345,13 @@ public class ElasticSearchSystemMetadataService
             Collections.emptyMap()));
   }
 
+  @Nonnull
+  @Override
+  public Set<String> getGlobalIndexNames(@Nonnull OperationContext opContext) {
+    return Set.of(
+        _indexConvention.getIndexName(opContext, SearchComponent.SYSTEM_METADATA, INDEX_NAME));
+  }
+
   @Override
   public void clear(@Nonnull OperationContext opContext) {
     // Instead of deleting all documents (inefficient), delete and recreate the index

@@ -55,10 +55,13 @@ def get_custom_job_result_type(state: JobState) -> Union[str, RunResultTypeClass
 
 
 def get_job_result_status(job: VertexAiResourceNoun) -> Union[str, RunResultTypeClass]:
-    if isinstance(job, _TrainingJob) and isinstance(job.state, PipelineState):
-        return get_automl_job_result_type(job.state)
-    elif isinstance(job, _RunnableJob) and isinstance(job.state, JobState):
-        return get_custom_job_result_type(job.state)
+    # Listed message, not the SDK's `state` property, which fetches.
+    if isinstance(job, _TrainingJob) and isinstance(
+        job.gca_resource.state, PipelineState
+    ):
+        return get_automl_job_result_type(job.gca_resource.state)
+    elif isinstance(job, _RunnableJob) and isinstance(job.gca_resource.state, JobState):
+        return get_custom_job_result_type(job.gca_resource.state)
     return UNKNOWN_STATUS
 
 

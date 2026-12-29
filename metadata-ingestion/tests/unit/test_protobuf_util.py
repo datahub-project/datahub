@@ -3,12 +3,13 @@ import sys
 import tempfile
 from pathlib import Path
 from types import SimpleNamespace
-from typing import List
+from typing import List, Tuple
 from unittest.mock import patch
 
 import pytest
 from google.protobuf.descriptor import FieldDescriptor
 
+from datahub.ingestion.extractor import protobuf_util
 from datahub.ingestion.extractor.protobuf_util import (
     _DESCRIPTOR_CACHE,
     ProtobufSchema,
@@ -572,6 +573,34 @@ def test_imported_schema_with_unsafe_name_is_not_written(
     assert list(descriptor.message_types_by_name) == [message_name]
 
 
+@pytest.mark.parametrize(
+    "ref_name", ["../../escaped.proto", "../../../escaped.proto", "ABSOLUTE"]
+)
+def test_annotations_do_not_write_an_imported_schema_with_an_unsafe_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ref_name: str
+) -> None:
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    # TemporaryDirectory() creates tmpdir as work_dir/<random>, so an escape lands
+    # in work_dir or tmp_path; both must stay as they were.
+    monkeypatch.setattr(tempfile, "tempdir", str(work_dir))
+    if ref_name == "ABSOLUTE":
+        ref_name = str(tmp_path / "escaped.proto")
+    message_name = f"UnsafeAnnotationRef{ref_name.count('/')}"
+    main_schema = ProtobufSchema(
+        f"{message_name}.proto",
+        _MAIN_SCHEMA_WITH_UNSAFE_REF.format(message_name=message_name),
+    )
+
+    annotations = protobuf_util.get_protobuf_annotations(
+        main_schema, [ProtobufSchema(ref_name, 'syntax = "proto3";\n')]
+    )
+
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["work"]
+    assert list(work_dir.iterdir()) == []
+    assert annotations.main_message == message_name
+
+
 def test_imported_schema_with_nested_name_compiles() -> None:
     _DESCRIPTOR_CACHE.clear()
     main_schema = ProtobufSchema(
@@ -605,6 +634,90 @@ message NestedImportDep {
         "[version=2.0].[type=NestedImportMain].[type=com_acme_NestedImportDep].dep",
         "[version=2.0].[type=NestedImportMain].[type=com_acme_NestedImportDep].dep.[type=string].id",
     ]
+
+
+def _hyphen_schemas(
+    dep_dir: str, main_name: str
+) -> Tuple[ProtobufSchema, ProtobufSchema]:
+    main_schema = ProtobufSchema(
+        f"{main_name}.proto",
+        f"""
+syntax = "proto2";
+
+import "{dep_dir}/dep.proto";
+
+message {main_name} {{
+  optional common.Dep dep = 1;
+  optional Inner inner = 2;
+
+  message Inner {{
+    optional int32 count = 1;
+  }}
+}}
+""",
+    )
+    dep_schema = ProtobufSchema(
+        f"{dep_dir}/dep.proto",
+        """
+syntax = "proto2";
+
+package common;
+
+message Dep {
+  optional string id = 1;
+}
+""",
+    )
+    return main_schema, dep_schema
+
+
+def _hyphen_field_paths(main_name: str) -> List[str]:
+    return sorted(
+        [
+            f"[version=2.0].[type={main_name}].[type=common_Dep].dep",
+            f"[version=2.0].[type={main_name}].[type=common_Dep].dep.[type=string].id",
+            f"[version=2.0].[type={main_name}].[type={main_name}_Inner].inner",
+            f"[version=2.0].[type={main_name}].[type={main_name}_Inner].inner.[type=int].count",
+        ]
+    )
+
+
+def test_imported_schema_with_hyphenated_path_compiles() -> None:
+    # protoc names generated modules after the path with "-" turned into "_", so the
+    # generated-module compile can't import a hyphenated reference.
+    _DESCRIPTOR_CACHE.clear()
+    main_schema, dep_schema = _hyphen_schemas("shared-protos/common", "HyphenMain")
+
+    fields = protobuf_schema_to_mce_fields(main_schema, [dep_schema])
+
+    assert sorted(f.fieldPath for f in fields) == _hyphen_field_paths("HyphenMain")
+
+
+def test_topics_sharing_a_hyphenated_import_all_get_fields() -> None:
+    _DESCRIPTOR_CACHE.clear()
+    for main_name in ("SharedHyphenFirst", "SharedHyphenSecond"):
+        main_schema, dep_schema = _hyphen_schemas("team-protos/shared", main_name)
+
+        fields = protobuf_schema_to_mce_fields(main_schema, [dep_schema])
+
+        assert sorted(f.fieldPath for f in fields) == _hyphen_field_paths(main_name)
+
+
+def test_hyphenated_import_returns_no_fields_when_the_fallback_fails(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    _DESCRIPTOR_CACHE.clear()
+    main_schema, dep_schema = _hyphen_schemas("failing-protos/common", "FailingMain")
+
+    with patch.object(
+        protobuf_util,
+        "_compile_with_source_info",
+        side_effect=ValueError("protoc exited with 1"),
+    ):
+        fields = protobuf_schema_to_mce_fields(main_schema, [dep_schema])
+
+    assert fields == []
+    assert "after the generated-module import failed" in caplog.text
 
 
 def test_imported_schema_with_non_proto_name_is_not_written() -> None:
@@ -677,3 +790,21 @@ def test_reference_cannot_replace_or_shadow_main_schema(variant: str) -> None:
         assert list(descriptor.message_types_by_name) == [message_name]
     finally:
         sys.modules.pop(f"guard_main_{variant}_pb2", None)
+
+
+def test_protobuf_annotations_compile_a_shared_schema_once() -> None:
+    protobuf_util._compile_descriptor_set_bytes.cache_clear()
+    content = 'syntax = "proto3";\npackage cached;\nmessage Event { string id = 1; }\n'
+    with patch.object(
+        protobuf_util.subprocess, "run", wraps=protobuf_util.subprocess.run
+    ) as run:
+        # The caller names the main file after the topic.
+        first = protobuf_util.get_protobuf_annotations(
+            ProtobufSchema("orders_v1-value.proto", content), []
+        )
+        second = protobuf_util.get_protobuf_annotations(
+            ProtobufSchema("orders_v2-value.proto", content), []
+        )
+
+    assert run.call_count == 1
+    assert first.main_message == second.main_message == "cached.Event"

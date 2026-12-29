@@ -40,6 +40,30 @@ from datahub.utilities.mapping import Constants, OperationProcessor
 
 logger = logging.getLogger(__name__)
 
+
+def get_schema_prop(props: Dict[str, Any], key: str) -> Any:
+    """`props[key]`, else the value at the dotted path `key` (`acme.event.tags`)."""
+    if key in props:
+        return props[key]
+    value: Any = props
+    for part in key.split("."):
+        if not isinstance(value, dict) or part not in value:
+            return None
+        value = value[part]
+    return value
+
+
+def get_schema_tags(props: Dict[str, Any], key: str) -> List[str]:
+    """Tag names at `key` (see `get_schema_prop`). A single string is one tag;
+    non-string list items and any other value type are ignored."""
+    raw_tags = get_schema_prop(props, key)
+    if isinstance(raw_tags, str):
+        return [raw_tags]
+    if isinstance(raw_tags, (list, tuple)):
+        return [tag for tag in raw_tags if isinstance(tag, str)]
+    return []
+
+
 # ------------------------------------------------------------------------------
 # Type aliases
 
@@ -379,8 +403,12 @@ class AvroToMceSchemaConverter:
 
                 tags: List[str] = []
                 if self._converter._schema_tags_field:
-                    for tag in merged_props.get(self._converter._schema_tags_field, []):
-                        tags.append(self._converter._tag_prefix + tag)
+                    tags += [
+                        (self._converter._tag_prefix or "") + tag
+                        for tag in get_schema_tags(
+                            merged_props, self._converter._schema_tags_field
+                        )
+                    ]
 
                 meta_tags_aspect = meta_aspects.get(Constants.ADD_TAG_OPERATION)
                 if meta_tags_aspect:

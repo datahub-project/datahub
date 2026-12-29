@@ -282,4 +282,24 @@ fragment entityPreview on Entity {
     ... on DataProduct {
         ...dataProductFields
     }
+    ... on Metric {
+        id
+        info {
+            name
+            description
+        }
+        platform {
+            ...platformFields
+        }
+    }
+    ... on SemanticModel {
+        id
+        info {
+            name
+            description
+        }
+        platform {
+            ...platformFields
+        }
+    }
 }

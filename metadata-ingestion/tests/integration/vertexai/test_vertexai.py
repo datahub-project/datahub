@@ -6,6 +6,7 @@ from unittest.mock import patch
 
 import google.cloud.aiplatform as aiplatform
 from google.cloud.aiplatform import datasets as aiplatform_datasets
+from google.cloud.aiplatform.metadata.execution import Execution
 from pytest import Config
 
 from datahub.ingestion.run.pipeline import Pipeline
@@ -21,9 +22,16 @@ from tests.integration.vertexai.mock_vertexai import (
     gen_mock_training_automl_job,
     gen_mock_training_custom_job,
     get_mock_pipeline_job,
+    run_read_fakes,
+    sdk_model_class,
+    serve_listings,
+    with_metadata_context,
+    with_metadata_node,
+    with_run_execution,
 )
 
 _EXTRACTOR_MODULES = [
+    "datahub.ingestion.source.vertexai.vertexai_experiment_extractor",
     "datahub.ingestion.source.vertexai.vertexai_model_extractor",
     "datahub.ingestion.source.vertexai.vertexai_pipeline_extractor",
     "datahub.ingestion.source.vertexai.vertexai_training_extractor",
@@ -35,9 +43,7 @@ def _patch_gapic_list(
     side_effect: Callable,
 ) -> None:
     for module in _EXTRACTOR_MODULES:
-        exit_stack.enter_context(
-            patch(f"{module}.rate_limited_gapic_list", side_effect=side_effect)
-        )
+        exit_stack.enter_context(serve_listings(module, side_effect=side_effect))
 
 
 T = TypeVar("T")
@@ -80,21 +86,25 @@ def _patch_vertexai_apis(exit_stack: contextlib.ExitStack) -> None:
     def mock_gapic_list(cls: Type, _rl: Any, **_kw: Any) -> Any:
         return class_data.get(cls, [])
 
+    for run_patch in run_read_fakes():
+        exit_stack.enter_context(run_patch)
     exit_stack.enter_context(patch("google.auth.default", return_value=(None, None)))
     exit_stack.enter_context(patch("google.cloud.aiplatform.init"))
+    run = with_metadata_node(gen_mock_experiment_run())
+    class_data[Execution] = [with_run_execution(run)]
 
     _patch_gapic_list(exit_stack, mock_gapic_list)
 
     exit_stack.enter_context(
         patch(
             "datahub.ingestion.source.vertexai.vertexai_experiment_extractor.VertexAIExperimentExtractor._list_experiments_rate_limited",
-            return_value=[gen_mock_experiment()],
+            return_value=[with_metadata_context(gen_mock_experiment())],
         )
     )
     exit_stack.enter_context(
         patch(
             "datahub.ingestion.source.vertexai.vertexai_experiment_extractor.VertexAIExperimentExtractor._list_experiment_runs_rate_limited",
-            return_value=[gen_mock_experiment_run()],
+            return_value=[run],
         )
     )
 
@@ -104,7 +114,7 @@ def _patch_vertexai_apis(exit_stack: contextlib.ExitStack) -> None:
     exit_stack.enter_context(
         patch(
             "datahub.ingestion.source.vertexai.vertexai_training_extractor.Model",
-            return_value=gen_mock_model(1),
+            new=sdk_model_class(model=gen_mock_model(1)),
         )
     )
 

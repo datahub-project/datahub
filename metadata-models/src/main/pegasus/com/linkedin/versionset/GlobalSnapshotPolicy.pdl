@@ -1,0 +1,13 @@
+namespace com.linkedin.versionset
+
+/**
+ * Settings that apply to version snapshots of every type. These are rules of their own, not
+ * defaults for the per-type policies. No setting is defined yet; the map is the place for future
+ * ones, such as a configurable URN separator.
+ */
+record GlobalSnapshotPolicy {
+  /**
+   * Global settings by name.
+   */
+  settings: map[string, string] = { }
+}

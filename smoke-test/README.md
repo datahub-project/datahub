@@ -331,20 +331,24 @@ builds the jars, the embedded OpenSearch node and the frontend bundle; each batc
 stack with the `.github/actions/docker-free-stack` action and runs `smoke.sh` with
 `SMOKE_BACKEND=local`, which deselects the tests marked `requires(...)` for what that stack lacks.
 
-`.github/workflows/e2e-tests.yml` (`E2E Tests`) owns the pull request and push triggers. It
-classifies the PR once for smart testing and calls each lane as a reusable workflow, so lane jobs
-show as `docker / …` and `docker-free / …`.
+`.github/workflows/e2e-tests.yml` (`E2E Tests`) owns the pull request, push, release, schedule and
+dispatch triggers. It classifies the PR once for smart testing and calls each lane as a reusable
+workflow, so lane jobs show as `docker / …` and `docker-free / …`.
 
-- **When it runs:** on every push to `master`, full suite in 5 batches, and on dispatch. On a pull
-  request it runs only with the `docker-free:pytests` label. Adding the label restarts the PR's
+- **When it runs:** daily at 02:30 UTC on `master`, on each published release and on a dispatch of
+  `E2E Tests` (input `lane`: `both`, `docker` or `docker-free`), always the full suite in 5
+  batches. Not on pushes. On a pull request into `master` or a `releases/` branch it runs only
+  with the `docker-free:pytests` label. Adding the label restarts the PR's
   `E2E Tests` run with both lanes; other labels start nothing. A labelled PR runs the lane as the
   Docker lane runs pytest: the same tier and smart-testing tags, with batches planned on
   `pytest_test_weights_docker_free.json` (at most 5; 2 for the fixed `p0` matrix), and its own
   sticky comment, "Smart test selection (docker-free lane)". Fork PRs run it on GitHub-hosted
-  runners with no Depot cache, smart testing off and no sticky comment. It will run on every PR
-  once it has a record of stable runs on `master`.
-- **Run a lane alone:** dispatch `docker-free-e2e.yml` (full tier, 5 batches, smart testing off) or
-  `docker-unified.yml` from the Actions tab.
+  runners with no Depot cache, smart testing off and no sticky comment. The weekly weights
+  refresh reads the daily runs.
+- **Run a lane alone:** dispatch `E2E Tests` with one `lane`, or dispatch `docker-free-e2e.yml`
+  (full tier, 5 batches, smart testing off) or `docker-unified.yml` from the Actions tab for their
+  own inputs. A dispatch of `E2E Tests` never publishes images; one of `docker-unified.yml` on
+  `master` does.
 - **Results:** each batch uploads `Test Results (docker-free smoke tests) pytests <N>` and, on failure,
   `logs-docker-free-pytests-<N>` (launcher, GMS, system-update, frontend and OpenSearch logs). The
   Boot stack step writes the boot timings to the job summary.
@@ -365,3 +369,23 @@ show as `docker / …` and `docker-free / …`.
 ---
 
 💡 **Pro Tip**: For rapid development, use `pytest tests/e2e/test_system_info.py -vv` which runs in ~30 seconds vs the full test suite which can take 30+ minutes.
+
+## Check for duplicated Python code
+
+From the repository root with Git, Python 3 and [uv](https://docs.astral.sh/uv/) installed, run the same jscpd 5.4.4 comparison as PR lint.
+
+```bash
+bash .github/scripts/check_smoke_duplicates.sh
+BASE=$(git merge-base origin/master HEAD) bash .github/scripts/check_smoke_duplicates.sh
+bash .github/scripts/check_smoke_duplicates.sh --inventory > /tmp/smoke-clones.json
+```
+
+The default compares the working tree (including untracked files) with HEAD. Set BASE to a locally available commit to compare a branch. Inventory writes the full JSON report, including source snippets, to stdout.
+
+PR lint compares the merge checkout with its first parent, falling back to the event base for a non-merge checkout. New pairs produce warnings at both locations. **Same-repository PRs fail on new pairs. Fork PRs remain informational.** If the head repository is unavailable, the check stays informational because it cannot confirm a same-repository PR. A broken scan, missing base or empty scope fails in either mode.
+
+If blocked, extract the shared code or update both copies where appropriate, then run the comparison command in the summary. Local scans report findings without failing. Locally, set `REPORT_DIR` to keep the JSON and HTML reports.
+
+The run's Summary tab shows the totals and the base, a table of new pairs with their line ranges, lines and tokens, the 20 largest existing pairs, and the command to reproduce the comparison locally. The `smoke-test-duplication-report` artifact holds jscpd's HTML report, which shows the code of every pair.
+
+The scan covers Python under smoke-test, skipping virtual environments, generated and build directories and import statements. Editing part of an existing copy can produce a new fingerprint. Inspect both locations before extracting shared setup or making a consistent change in both places. Preserve each test's assertions.

@@ -49,10 +49,8 @@ from datahub.metadata.schema_classes import (
     UpstreamLineageClass,
 )
 from datahub.sql_parsing.schema_resolver import SchemaResolver
-from datahub.utilities.urn_aliases.resolver import (
-    UrnAliasResolver,
-    lowercased_urn,
-)
+from datahub.utilities.urn_aliases.resolver import UrnAliasResolver
+from datahub.utilities.urns.urn import lowercased_urn
 
 # Snowflake convention: uppercase. BI-tool convention: lowercase.
 UPPER = make_dataset_urn("snowflake", "DB.SCHEMA.TABLE")

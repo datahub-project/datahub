@@ -154,3 +154,23 @@ describe('ViewDefinitionBuilder entity-type scope', () => {
         expect(definition?.filter?.filters?.map((f) => f.field)).toEqual(['tags']);
     });
 });
+
+describe('ViewDefinitionBuilder search template', () => {
+    const TEMPLATE = 'urn:li:searchTemplate:analysts';
+
+    it('keeps the search template when the filters are edited', () => {
+        const updateState = renderBuilder({ ...SCOPED_VIEW, searchTemplate: TEMPLATE });
+
+        act(() => captured.onChangeFilters?.(captured.filters));
+
+        expect((updateState.mock.calls.at(-1)?.[0] as ViewBuilderState).searchTemplate).toBe(TEMPLATE);
+    });
+
+    it('keeps the search template when the pinned assets change', () => {
+        const updateState = renderBuilder({ ...URN_SCOPED_VIEW, searchTemplate: TEMPLATE });
+
+        act(() => captured.onChangeSelectedUrns?.(['urn:li:container:8f2b3a']));
+
+        expect((updateState.mock.calls.at(-1)?.[0] as ViewBuilderState).searchTemplate).toBe(TEMPLATE);
+    });
+});

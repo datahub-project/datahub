@@ -83,6 +83,9 @@ public final class SearchTemplateHoles {
     if (SearchTemplateContextVariables.STRUCTURED_QUERY.equals(name)) {
       return true;
     }
+    if (SearchTemplateWordLists.isJsonReference(name)) {
+      return true;
+    }
     if (name.endsWith("Json") && SearchTemplateContextVariables.isContextName(name)) {
       return true;
     }

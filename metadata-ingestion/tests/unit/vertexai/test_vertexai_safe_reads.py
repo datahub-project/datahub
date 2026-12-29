@@ -1,5 +1,6 @@
 import logging
 from contextlib import AbstractContextManager, ExitStack
+from dataclasses import replace
 from datetime import timedelta
 from typing import Callable, Dict, List, Optional, Tuple, Type, TypeVar, cast
 from unittest.mock import MagicMock, PropertyMock, patch
@@ -41,6 +42,9 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     UNSCOPED_KEPT_TITLE,
     DetailCalls,
     ResourceTypes,
+)
+from datahub.ingestion.source.vertexai.vertexai_experiment_extractor import (
+    VertexAIExperimentExtractor,
 )
 from datahub.ingestion.source.vertexai.vertexai_scope import (
     ErrorKind,
@@ -249,9 +253,9 @@ def test_run_init_unexpected_error_skips_only_that_run() -> None:
 
 def _metrics_getter(
     failure: Exception, failing_run: str, metrics: Dict[str, float]
-) -> Callable[[ExperimentRun], MetadataArtifact]:
-    def get(self: ExperimentRun) -> MetadataArtifact:
-        if self._metadata_node.display_name == failing_run:
+) -> Callable[[VertexAIExperimentExtractor, ExperimentRun], MetadataArtifact]:
+    def get(_: VertexAIExperimentExtractor, run: ExperimentRun) -> MetadataArtifact:
+        if run._metadata_node.display_name == failing_run:
             raise failure
         return _metrics_artifact(metrics)
 
@@ -264,8 +268,8 @@ def _run_legacy_metrics_read(
     source = _experiment_source()
     nodes = [_legacy_node("run-1", {"lr": 0.1}), _legacy_node("run-2", {"lr": 0.1})]
     with patch.object(
-        ExperimentRun,
-        "_v1_get_metric_artifact",
+        VertexAIExperimentExtractor,
+        "_read_legacy_metrics_artifact",
         _metrics_getter(failure, "run-1", {"acc": 0.9}),
     ):
         return source, _list_runs_from(source, [], nodes)
@@ -327,8 +331,8 @@ def test_legacy_metrics_temporary_error_keeps_the_stored_run() -> None:
     legacy = [_legacy_node("run-1", {"lr": 0.1})]
     current = [_run_node("run-2")]
     with patch.object(
-        ExperimentRun,
-        "_v1_get_metric_artifact",
+        VertexAIExperimentExtractor,
+        "_read_legacy_metrics_artifact",
         _metrics_getter(ServiceUnavailable("down"), "run-1", {}),
     ):
         runs = _list_runs_from(source, current, legacy)
@@ -340,8 +344,8 @@ def test_legacy_metrics_temporary_error_keeps_the_stored_run() -> None:
 def test_stopped_legacy_metrics_does_not_stop_current_runs() -> None:
     source = _experiment_source()
     with patch.object(
-        ExperimentRun,
-        "_v1_get_metric_artifact",
+        VertexAIExperimentExtractor,
+        "_read_legacy_metrics_artifact",
         _metrics_getter(ServiceUnavailable("down"), "run-1", {}),
     ):
         legacy = _list_runs_from(source, [], [_legacy_node("run-1", {"lr": 0.1})])
@@ -425,20 +429,18 @@ def test_legacy_runs_share_one_info_and_record_no_loss(
     assert not source.report.failures
 
 
-def test_legacy_run_init_is_rate_limited_and_current_is_not() -> None:
+def test_current_run_init_takes_no_limiter_token() -> None:
     source = _experiment_source()
     limiter = MagicMock()
-    source.experiment_extractor.rate_limiter = limiter
+    source.experiment_extractor._caller = replace(source._caller, rate_limiter=limiter)
 
     def init(self: ExperimentRun, node: object, *a: object, **k: object) -> None:
         self._metadata_node = node  # type: ignore[assignment]
 
     with patch.object(ExperimentRun, "_initialize_experiment_run", init):
         _list_runs_from(source, [_run_node("run-1")], [])
-        assert limiter.__enter__.call_count == 0
-        _list_runs_from(source, [], [_legacy_node("run-2")])
 
-    assert limiter.__enter__.call_count == 1
+    assert limiter.__enter__.call_count == 0
 
 
 def test_legacy_run_kept_after_temporary_state_error_is_not_warned() -> None:
@@ -577,8 +579,8 @@ def test_two_projects_write_the_older_model_after_a_newer_one() -> None:
         {ResourceTypes.MODEL: int(_T0.timestamp() * 1000)}
     )
     newer, older = gen_mock_model(1), gen_mock_model(2)
-    _mock(newer).update_time = _T2
-    _mock(older).update_time = _T1
+    _mock(newer).gca_resource.update_time = _T2
+    _mock(older).gca_resource.update_time = _T1
 
     source._current_project_id = "proj-one"
     first = _read_models(source, [newer])
@@ -794,8 +796,8 @@ def _written_legacy_runs(
     artifact: Optional[MetadataArtifact] = None,
 ) -> List[MetadataWorkUnit]:
     with patch.object(
-        ExperimentRun,
-        "_v1_get_metric_artifact",
+        VertexAIExperimentExtractor,
+        "_read_legacy_metrics_artifact",
         return_value=(
             artifact if artifact is not None else _metrics_artifact({"acc": 0.9})
         ),

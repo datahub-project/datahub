@@ -22,6 +22,9 @@ import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.Container;
 import com.linkedin.datahub.graphql.generated.ContainerProperties;
+import com.linkedin.datahub.graphql.generated.DataPlatform;
+import com.linkedin.datahub.graphql.generated.EntityType;
+import com.linkedin.datahub.graphql.generated.SchemaFieldEntity;
 import com.linkedin.datahub.graphql.generated.ViewProperties;
 import com.linkedin.knowledge.DocumentInfo;
 import com.linkedin.metadata.aspect.AspectRetriever;
@@ -95,6 +98,40 @@ public class AuthorizationUtilsTest {
     assertEquals(
         AuthorizationUtils.restrictEntity(viewProperties, ViewProperties.class).toString(),
         expected);
+  }
+
+  @Test
+  public void testRestrictEntityBuildsNestedFieldsFromTheirRuntimeClass() {
+    // Nested fields are restricted recursively. A field typed as an interface declares that
+    // interface as its getter's return type: SchemaFieldEntity.getParent() returns Entity, which
+    // cannot be constructed, so the restricted copy must be built from the nested value's own
+    // class.
+    Container container =
+        Container.builder()
+            .setUrn("urn:li:container:my_schema")
+            .setType(EntityType.CONTAINER)
+            .setPlatform(
+                DataPlatform.builder()
+                    .setUrn("urn:li:dataPlatform:hive")
+                    .setType(EntityType.DATA_PLATFORM)
+                    .setName("hive")
+                    .build())
+            .setProperties(ContainerProperties.builder().setName("my_schema").build())
+            .build();
+    SchemaFieldEntity schemaField =
+        SchemaFieldEntity.builder()
+            .setUrn("urn:li:schemaField:(urn:li:container:my_schema,col_a)")
+            .setType(EntityType.SCHEMA_FIELD)
+            .setFieldPath("col_a")
+            .setParent(container)
+            .build();
+
+    SchemaFieldEntity restricted =
+        AuthorizationUtils.restrictEntity(schemaField, SchemaFieldEntity.class);
+
+    Container restrictedParent = (Container) restricted.getParent();
+    assertEquals(restrictedParent.getUrn(), "urn:li:container:my_schema");
+    assertEquals(restrictedParent.getProperties().getName(), "my_schema");
   }
 
   @Test

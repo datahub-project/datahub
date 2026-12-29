@@ -109,9 +109,7 @@ export const SidebarDomainSection = ({ readOnly, properties }: Props) => {
                                 />
                             </DomainLinkWrapper>
                         )}
-                        {(!domain || !!updateOnly) && (
-                            <>{!domain && <EmptySectionText message={EMPTY_MESSAGES.domain.title} />}</>
-                        )}
+                        {!domain && <EmptySectionText message={EMPTY_MESSAGES.domain.title} />}
                     </Content>
                 }
                 extra={

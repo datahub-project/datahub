@@ -12,11 +12,7 @@ record DataHubConnectionDetails {
   /**
    * The type of the connection. This defines the schema / encoding of the connection details.
    */
-  @Searchable = {
-    "v3": {
-      "queryByDefault": true
-    }
-  }
+  @Searchable = {}
   type: enum DataHubConnectionDetailsType {
     /**
      * A json-encoded set of connection details

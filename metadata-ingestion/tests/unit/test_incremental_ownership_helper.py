@@ -163,3 +163,33 @@ def test_enabled_converts_dataset_ownership_in_mce_to_patch():
     assert patch_mcp.aspectName == "ownership"
     assert patch_mcp.systemMetadata is not None
     assert patch_mcp.systemMetadata.runId == "test-run-id"
+
+
+def test_non_primary_mcpw_keeps_flag_after_patch_conversion():
+    """A non-primary ownership workunit must stay non-primary after conversion,
+    or stale entity removal will claim the referenced entity for this source."""
+    wu = MetadataChangeProposalWrapper(
+        entityUrn=DATASET_URN, aspect=OwnershipClass(owners=OWNERS)
+    ).as_workunit(is_primary_source=False)
+
+    processor = AutoIncrementalOwnershipProcessor(mock.MagicMock())
+    result = list(processor.process([wu]))
+
+    assert len(result) == 1
+    assert result[0].is_primary_source is False
+
+
+def test_non_primary_mce_keeps_flag_after_patch_conversion():
+    mce = MetadataChangeEventClass(
+        proposedSnapshot=DatasetSnapshotClass(
+            urn=DATASET_URN,
+            aspects=[OwnershipClass(owners=OWNERS)],
+        ),
+    )
+    wu = MetadataWorkUnit(id="mce-test", mce=mce, is_primary_source=False)
+
+    processor = AutoIncrementalOwnershipProcessor(mock.MagicMock())
+    result = list(processor.process([wu]))
+
+    assert len(result) == 1
+    assert result[0].is_primary_source is False

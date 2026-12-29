@@ -4,6 +4,10 @@ The `azure-data-factory` module ingests metadata from Azure Data Factory into Da
 
 ### Prerequisites
 
+:::note Breaking Change
+`metastore` in a `databricks_catalog_map` entry was removed in [#22290](https://github.com/datahub-project/datahub/pull/22290). A recipe that sets it still runs, with a warning, but Databricks lineage now uses `catalog.schema.table` and no platform instance derived from the workspace URL. If your Unity Catalog recipe sets `platform_instance`, set the same value in `platform_instance_map` for the linked service. See the [breaking-changes note](https://docs.datahub.com/docs/how/breaking-changes).
+:::
+
 #### Required Permissions
 
 The connector only performs **read operations**. Grant one of the following:

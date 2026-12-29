@@ -65,6 +65,7 @@ import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateB
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateCapabilities;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateContextVariables;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateCoordinator;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateDialects;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateException;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateFields;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateJson;
@@ -74,6 +75,8 @@ import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateM
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateMustache;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateQueryShape;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateRuntimes;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateSeeds;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateWordLists;
 import com.linkedin.metadata.search.embedding.EmbeddingThrottledException;
 import com.linkedin.metadata.search.embedding.VectorStore;
 import com.linkedin.metadata.search.hybrid.HybridQueryEmbeddingService;
@@ -1728,9 +1731,10 @@ public class ESSearchDAO {
   }
 
   /**
-   * Renders {@code urn:li:searchTemplate:autocomplete} for one entity. The template owns the prefix
-   * clause. This request sets the field, the limit, the caller and authorization filters, and skips
-   * aggregations and the total-hit count. It does not follow the search-surface rollout.
+   * Renders the configured autocomplete template ({@code
+   * elasticsearch.search.v3.templates.defaults.autocomplete}) for one entity. The template owns the
+   * prefix clause. This request sets the field, the limit, the caller and authorization filters,
+   * and skips aggregations and the total-hit count. It does not follow the search-surface rollout.
    */
   @VisibleForTesting
   public SearchRequest buildV3AutocompleteRequest(
@@ -1765,9 +1769,12 @@ public class ESSearchDAO {
     context.put(
         SearchTemplateContextVariables.PREFIX_MAX_EXPANSIONS,
         SearchClauseBudget.prefixExpansions(query));
+    AutocompleteBody body = autocompleteBody(opContext);
+    // A body may read the template's word lists, as a search body does.
+    context.put(SearchTemplateWordLists.LISTS, body.lists());
+    context.put(SearchTemplateWordLists.LISTS_JSON, body.listsJson());
     QueryBuilder prefix =
-        SearchTemplateJson.parseQuery(
-            SearchTemplateMustache.render(autocompleteQuery(opContext), context));
+        SearchTemplateJson.parseQuery(SearchTemplateMustache.render(body.query(), context));
     BoolQueryBuilder filterQuery =
         SearchRequestHandler.getBuilder(
                 opContext,
@@ -1788,23 +1795,73 @@ public class ESSearchDAO {
     return request;
   }
 
+  /** The autocomplete template's query and the word lists it may read. */
+  private record AutocompleteBody(
+      @Nonnull String query,
+      @Nonnull Map<String, List<String>> lists,
+      @Nonnull Map<String, String> listsJson) {}
+
   @Nonnull
-  private String autocompleteQuery(@Nonnull OperationContext opContext) {
+  private AutocompleteBody autocompleteBody(@Nonnull OperationContext opContext) {
+    SearchClientShim.SearchEngineType engineType = SearchTemplateSeeds.engineType(opContext);
+    List<String> urns =
+        SearchTemplateSeeds.candidates(
+            SearchTemplateSeeds.templates(searchConfiguration),
+            SearchTemplateSeeds.AUTOCOMPLETE,
+            engineType);
+    if (urns.isEmpty()) {
+      throw new SearchTemplateException(
+          "No search template for seed "
+              + SearchTemplateSeeds.AUTOCOMPLETE
+              + ": set elasticsearch.search.v3.templates.defaults."
+              + SearchTemplateSeeds.AUTOCOMPLETE
+              + "."
+              + SearchTemplateSeeds.DEFAULT_SLOT);
+    }
     SearchTemplateCoordinator coordinator = SearchTemplateRuntimes.coordinator(opContext);
-    if (coordinator != null) {
-      MergedSearchTemplate template =
-          coordinator.load(opContext, Constants.SEARCH_TEMPLATE_AUTOCOMPLETE_URN);
-      if (template.getQuery() != null && !template.getQuery().isBlank()) {
-        return template.getQuery();
+    String dialect = SearchTemplateDialects.requestDialect(engineType);
+    for (String urn : urns) {
+      AutocompleteBody body = candidateBody(opContext, coordinator, dialect, urn);
+      if (body != null) {
+        return body;
       }
     }
-    SearchTemplateProperties shipped =
-        SearchTemplateBootstrap.get(Constants.SEARCH_TEMPLATE_AUTOCOMPLETE_URN);
-    if (shipped == null || !shipped.hasQuery() || shipped.getQuery() == null) {
-      throw new SearchTemplateException(
-          "Search template not found: " + Constants.SEARCH_TEMPLATE_AUTOCOMPLETE_URN);
+    throw new SearchTemplateException(
+        "No search template for seed "
+            + SearchTemplateSeeds.AUTOCOMPLETE
+            + " on dialect "
+            + dialect
+            + ": tried "
+            + String.join(", ", urns));
+  }
+
+  /**
+   * The body of one candidate, or null when it is missing, not in the request's dialect, or has no
+   * query.
+   */
+  @Nullable
+  private static AutocompleteBody candidateBody(
+      @Nonnull OperationContext opContext,
+      @Nullable SearchTemplateCoordinator coordinator,
+      @Nonnull String dialect,
+      @Nonnull String urn) {
+    if (coordinator != null) {
+      MergedSearchTemplate template = coordinator.find(opContext, urn);
+      if (template != null) {
+        if (!SearchTemplateDialects.matches(template.getDialect(), dialect)) {
+          return null;
+        }
+        if (template.getQuery() != null && !template.getQuery().isBlank()) {
+          return new AutocompleteBody(
+              template.getQuery(), template.getLists(), template.getListsJson());
+        }
+      }
     }
-    return shipped.getQuery();
+    SearchTemplateProperties shipped = SearchTemplateBootstrap.get(urn);
+    if (shipped == null || !shipped.hasQuery() || shipped.getQuery() == null) {
+      return null;
+    }
+    return new AutocompleteBody(shipped.getQuery(), Map.of(), Map.of());
   }
 
   /** GraphQL sends {@code name} for the default autocomplete field, so it is not a custom pick. */

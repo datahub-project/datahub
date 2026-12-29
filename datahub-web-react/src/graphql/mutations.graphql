@@ -129,6 +129,7 @@ mutation batchAssignRole($input: BatchAssignRoleInput!) {
 mutation createInviteToken($input: CreateInviteTokenInput!) {
     createInviteToken(input: $input) {
         inviteToken
+        expiresAt
     }
 }
 

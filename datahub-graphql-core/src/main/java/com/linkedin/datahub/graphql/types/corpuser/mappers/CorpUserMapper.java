@@ -14,6 +14,7 @@ import com.linkedin.datahub.graphql.generated.CorpUserAppearanceSettings;
 import com.linkedin.datahub.graphql.generated.CorpUserHomePageSettings;
 import com.linkedin.datahub.graphql.generated.CorpUserProperties;
 import com.linkedin.datahub.graphql.generated.CorpUserViewsSettings;
+import com.linkedin.datahub.graphql.generated.CustomPropertiesEntry;
 import com.linkedin.datahub.graphql.generated.DataHubPageTemplate;
 import com.linkedin.datahub.graphql.generated.DataHubView;
 import com.linkedin.datahub.graphql.generated.EntityType;
@@ -222,8 +223,10 @@ public class CorpUserMapper {
     corpUser.setInfo(CorpUserInfoMapper.map(context, corpUserInfo));
     CorpUserProperties corpUserProperties = corpUser.getProperties();
     if (corpUserInfo.hasCustomProperties()) {
-      corpUserProperties.setCustomProperties(
-          CustomPropertiesMapper.map(corpUserInfo.getCustomProperties(), entityUrn));
+      final List<CustomPropertiesEntry> customProperties =
+          CustomPropertiesMapper.map(corpUserInfo.getCustomProperties(), entityUrn);
+      corpUserProperties.setCustomProperties(customProperties);
+      corpUser.getInfo().setCustomProperties(customProperties);
     }
     corpUser.setProperties(corpUserProperties);
   }

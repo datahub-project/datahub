@@ -95,7 +95,7 @@ def extract_initial_sql_connections(tds_xml: bytes) -> List[InitialSqlConnection
     belongs to it.
     """
     try:
-        root = fromstring(tds_xml)
+        root = fromstring(tds_xml, forbid_dtd=True)
     except Exception as e:
         logger.warning(f"Failed to parse TDS XML for Initial SQL: {e}")
         return []
@@ -120,7 +120,7 @@ def extract_initial_sql_by_datasource(
     """
     result: Dict[str, List[InitialSqlConnection]] = {}
     try:
-        root = fromstring(twb_xml)
+        root = fromstring(twb_xml, forbid_dtd=True)
     except Exception as e:
         logger.warning(f"Failed to parse workbook XML for Initial SQL: {e}")
         return result

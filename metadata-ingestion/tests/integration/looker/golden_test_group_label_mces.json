@@ -146,9 +146,9 @@
                 }
             },
             "chartUrl": "https://looker.company.com/x/",
-            "inputs": [
+            "inputEdges": [
                 {
-                    "string": "urn:li:dataset:(urn:li:dataPlatform:looker,data.explore.my_view,PROD)"
+                    "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:looker,data.explore.my_view,PROD)"
                 }
             ]
         }
