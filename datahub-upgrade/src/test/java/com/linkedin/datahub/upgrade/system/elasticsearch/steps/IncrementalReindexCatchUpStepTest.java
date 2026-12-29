@@ -217,17 +217,7 @@ public class IncrementalReindexCatchUpStepTest {
 
   @Test
   public void testCatchUpUsesConfiguredSqlPageSize() {
-    Map<String, String> phase1State =
-        IncrementalReindexState.setPhase1State(
-            null,
-            INDEX_NAME,
-            "datasetindex_v2_0_14_0-0_100",
-            null,
-            1000L,
-            0L,
-            null,
-            false,
-            IncrementalReindexState.Status.COMPLETED);
+    Map<String, String> phase1State = completedDatasetPhase1(false);
     phase1State = IncrementalReindexState.setDualWriteStartTime(phase1State, INDEX_NAME, 2000L);
     setupPhase1Result(phase1State);
 
@@ -343,17 +333,7 @@ public class IncrementalReindexCatchUpStepTest {
     // A replayed row can describe an entity that was hard-deleted and recreated after the row was
     // read; only the catch-up mark makes the V3 writer rebuild from primary storage instead of
     // overlaying the pre-delete value, so every replayed change log must carry it.
-    Map<String, String> phase1State =
-        IncrementalReindexState.setPhase1State(
-            null,
-            INDEX_NAME,
-            "datasetindex_v2_0_14_0-0_100",
-            null,
-            1000L,
-            0L,
-            null,
-            true,
-            IncrementalReindexState.Status.COMPLETED);
+    Map<String, String> phase1State = completedDatasetPhase1(true);
     phase1State = IncrementalReindexState.setDualWriteStartTime(phase1State, INDEX_NAME, 2000L);
     setupPhase1Result(phase1State);
     SystemAspect mockAspect = createMockSystemAspect("urn:li:dataset:ds1");
@@ -466,17 +446,7 @@ public class IncrementalReindexCatchUpStepTest {
 
   @Test
   public void testFlushEventProducerOnByteThresholdBeforeRowInterval() throws Exception {
-    Map<String, String> phase1State =
-        IncrementalReindexState.setPhase1State(
-            null,
-            INDEX_NAME,
-            "datasetindex_v2_0_14_0-0_100",
-            null,
-            1000L,
-            0L,
-            null,
-            true,
-            IncrementalReindexState.Status.COMPLETED);
+    Map<String, String> phase1State = completedDatasetPhase1(true);
     phase1State = IncrementalReindexState.setDualWriteStartTime(phase1State, INDEX_NAME, 2000L);
     setupPhase1Result(phase1State);
 
@@ -1196,17 +1166,7 @@ public class IncrementalReindexCatchUpStepTest {
   public void testMarksDualWriteDisabledWhenRollbackNotEnabled() {
     // When rollbackDualWriteEnabled=false, catch-up should mark completed indices as
     // DUAL_WRITE_DISABLED
-    Map<String, String> phase1State =
-        IncrementalReindexState.setPhase1State(
-            null,
-            INDEX_NAME,
-            "datasetindex_v2_0_14_0-0_100",
-            null,
-            1000L,
-            0L,
-            null,
-            true,
-            IncrementalReindexState.Status.COMPLETED);
+    Map<String, String> phase1State = completedDatasetPhase1(true);
     phase1State = IncrementalReindexState.setDualWriteStartTime(phase1State, INDEX_NAME, 2000L);
 
     DataHubUpgradeResult phase1Result = mock(DataHubUpgradeResult.class);
@@ -1294,17 +1254,7 @@ public class IncrementalReindexCatchUpStepTest {
 
   @Test
   public void testEarlyExitWhenCatchUpAlreadyComplete() {
-    Map<String, String> phase1State =
-        IncrementalReindexState.setPhase1State(
-            null,
-            INDEX_NAME,
-            "datasetindex_v2_0_14_0-0_100",
-            null,
-            1000L,
-            0L,
-            null,
-            true,
-            IncrementalReindexState.Status.COMPLETED);
+    Map<String, String> phase1State = completedDatasetPhase1(true);
     phase1State = IncrementalReindexState.setDualWriteStartTime(phase1State, INDEX_NAME, 2000L);
 
     Map<String, String> catchUpState =
@@ -1549,17 +1499,7 @@ public class IncrementalReindexCatchUpStepTest {
 
   @Test
   public void testEntityCatchUpFailureReturnsFailed() throws Exception {
-    Map<String, String> phase1State =
-        IncrementalReindexState.setPhase1State(
-            null,
-            INDEX_NAME,
-            "datasetindex_v2_0_14_0-0_100",
-            null,
-            1000L,
-            0L,
-            null,
-            true,
-            IncrementalReindexState.Status.COMPLETED);
+    Map<String, String> phase1State = completedDatasetPhase1(true);
     phase1State = IncrementalReindexState.setDualWriteStartTime(phase1State, INDEX_NAME, 2000L);
 
     setupPhase1Result(phase1State);
@@ -2286,17 +2226,7 @@ public class IncrementalReindexCatchUpStepTest {
 
   @Test
   public void testCatchUpPaginatesByCreatedOnKeysetAndResumesFromCheckpoint() throws Exception {
-    Map<String, String> phase1State =
-        IncrementalReindexState.setPhase1State(
-            null,
-            INDEX_NAME,
-            "datasetindex_v2_0_14_0-0_100",
-            null,
-            1000L,
-            0L,
-            null,
-            true,
-            IncrementalReindexState.Status.COMPLETED);
+    Map<String, String> phase1State = completedDatasetPhase1(true);
     phase1State = IncrementalReindexState.setDualWriteStartTime(phase1State, INDEX_NAME, 5000L);
     setupPhase1Result(phase1State);
 
@@ -2508,5 +2438,18 @@ public class IncrementalReindexCatchUpStepTest {
     assertNull(
         argsCaptor.getValue().lastCreatedOn,
         "Malformed checkpoint timestamp should fall back to null so the window replays cleanly");
+  }
+
+  private static Map<String, String> completedDatasetPhase1(boolean requiresDataBackfill) {
+    return IncrementalReindexState.setPhase1State(
+        null,
+        INDEX_NAME,
+        "datasetindex_v2_0_14_0-0_100",
+        null,
+        1000L,
+        0L,
+        null,
+        requiresDataBackfill,
+        IncrementalReindexState.Status.COMPLETED);
   }
 }

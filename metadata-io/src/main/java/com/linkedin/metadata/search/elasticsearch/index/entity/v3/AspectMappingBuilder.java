@@ -15,6 +15,7 @@ import com.linkedin.metadata.models.annotation.SearchableAnnotation;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -52,6 +53,7 @@ public class AspectMappingBuilder {
       @Nonnull Collection<EntitySpec> indexGroup) {
 
     Map<String, Object> aspectsMappings = new HashMap<>();
+    Set<SearchableFieldSpec> entityNameFallbacks = V3SearchFields.entityNameFallbacks(indexGroup);
 
     // Searchable fields are grouped under _aspects.aspectName. structuredProperties stays at the
     // root; its parsed URN names still need an aspect source so a later update can clear them.
@@ -70,9 +72,10 @@ public class AspectMappingBuilder {
                     .getSearchableFieldSpecs()
                     .forEach(
                         searchableFieldSpec -> {
-                          aspectFields.putAll(
+                          mergeAspectFieldMappings(
+                              aspectFields,
                               MultiEntityMappingsBuilder.getAspectMappingsForField(
-                                  searchableFieldSpec, aspectName));
+                                  searchableFieldSpec, aspectName, entityNameFallbacks));
                           copySharedHasValues(searchableFieldSpec, aspectFields);
                         });
               }
@@ -115,6 +118,60 @@ public class AspectMappingBuilder {
   }
 
   /**
+   * Merges field mappings into an aspect's properties map. When one aspect declares the same field
+   * name at two paths, {@code copy_to} destinations from both paths are combined rather than the
+   * second path overwriting the first.
+   */
+  @SuppressWarnings("unchecked")
+  private static void mergeAspectFieldMappings(
+      @Nonnull Map<String, Object> aspectFields, @Nonnull Map<String, Object> incoming) {
+    for (Map.Entry<String, Object> entry : incoming.entrySet()) {
+      String key = entry.getKey();
+      Object value = entry.getValue();
+      Object existing = aspectFields.get(key);
+      if (existing instanceof Map<?, ?> existingMap && value instanceof Map<?, ?> incomingMap) {
+        Map<String, Object> merged = new HashMap<>((Map<String, Object>) existingMap);
+        Object existingCopyTo = existingMap.get(COPY_TO);
+        Object incomingCopyTo = incomingMap.get(COPY_TO);
+        merged.putAll((Map<String, Object>) incomingMap);
+        List<String> combinedCopyTo = combineCopyTo(existingCopyTo, incomingCopyTo);
+        if (!combinedCopyTo.isEmpty()) {
+          merged.put(COPY_TO, combinedCopyTo);
+        } else {
+          merged.remove(COPY_TO);
+        }
+        aspectFields.put(key, merged);
+      } else {
+        aspectFields.put(key, value);
+      }
+    }
+  }
+
+  private static void mergeCopyTo(
+      @Nonnull Map<String, Object> fieldMapping, @Nonnull Collection<String> targets) {
+    List<String> combined = combineCopyTo(fieldMapping.get(COPY_TO), targets);
+    if (!combined.isEmpty()) {
+      fieldMapping.put(COPY_TO, combined);
+    }
+  }
+
+  @Nonnull
+  private static List<String> combineCopyTo(@Nullable Object first, @Nullable Object second) {
+    Set<String> combined = new LinkedHashSet<>();
+    addCopyToValues(combined, first);
+    addCopyToValues(combined, second);
+    return List.copyOf(combined);
+  }
+
+  private static void addCopyToValues(@Nonnull Set<String> out, @Nullable Object value) {
+    if (value instanceof Collection<?> list) {
+      list.forEach(item -> out.add(String.valueOf(item)));
+    } else if (value != null) {
+      out.add(String.valueOf(value));
+    }
+  }
+
+  /**
    * Parsed-name keyword for a URN that {@code copy_to}s a search label or {@code other}. A
    * dedicated root does not get this field.
    */
@@ -131,7 +188,7 @@ public class AspectMappingBuilder {
       if (!fullUrnTargets.isEmpty() && aspectFields.get(fieldName) instanceof Map) {
         @SuppressWarnings("unchecked")
         Map<String, Object> rawField = (Map<String, Object>) aspectFields.get(fieldName);
-        rawField.put(COPY_TO, fullUrnTargets);
+        mergeCopyTo(rawField, fullUrnTargets);
       }
       if (!V3SearchFields.keepsAspectParsedName(fieldSpec, indexGroup)) {
         continue;

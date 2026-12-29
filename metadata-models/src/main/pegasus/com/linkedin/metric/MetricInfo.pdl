@@ -99,7 +99,7 @@ record MetricInfo includes ExternalReference {
   }
   @Searchable = {
     "v3": {
-      "queryByDefault": true
+      "copyToOther": true
     },
     "fieldName": "semanticModel",
     "fieldType": "URN",

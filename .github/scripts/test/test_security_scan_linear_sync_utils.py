@@ -194,11 +194,7 @@ def test_grype_only_maven_finding_titles_like_trivy():
     assert title == "[datahub-gms] CVE-2025-55163 in io.netty:netty-codec-http2"
 
 
-def test_parse_trivy_grype_merged_filters_out_non_high_critical_grype(tmp_path: Path):
-    os_env_key = "DATAHUB_SCAN_SEVERITIES"
-    old = os.environ.get(os_env_key)
-    os.environ[os_env_key] = "CRITICAL,HIGH"
-    utils._scan_severity_allowlist_from_env.cache_clear()
+def _write_low_severity_grype(tmp_path: Path) -> Path:
     grype_doc = {
         "source": {"target": {"userInput": "acryldata/datahub-actions:tag"}},
         "matches": [
@@ -210,6 +206,15 @@ def test_parse_trivy_grype_merged_filters_out_non_high_critical_grype(tmp_path: 
     }
     gp = tmp_path / "grype.json"
     gp.write_text(json.dumps(grype_doc), encoding="utf-8")
+    return gp
+
+
+def test_parse_trivy_grype_merged_filters_out_non_high_critical_grype(tmp_path: Path):
+    os_env_key = "DATAHUB_SCAN_SEVERITIES"
+    old = os.environ.get(os_env_key)
+    os.environ[os_env_key] = "CRITICAL,HIGH"
+    utils._scan_severity_allowlist_from_env.cache_clear()
+    gp = _write_low_severity_grype(tmp_path)
     try:
         assert utils.parse_trivy_grype_merged([gp]) == {}
     finally:
@@ -223,17 +228,7 @@ def test_parse_trivy_grype_merged_filters_out_non_high_critical_grype(tmp_path: 
 def test_parse_trivy_grype_merged_allows_low_when_no_severity_filter(tmp_path: Path):
     os.environ.pop("DATAHUB_SCAN_SEVERITIES", None)
     utils._scan_severity_allowlist_from_env.cache_clear()
-    grype_doc = {
-        "source": {"target": {"userInput": "acryldata/datahub-actions:tag"}},
-        "matches": [
-            {
-                "vulnerability": {"id": "CVE-LOW", "severity": "Low"},
-                "artifact": {"name": "pkg", "version": "1.0.0", "type": "apk"},
-            }
-        ],
-    }
-    gp = tmp_path / "grype.json"
-    gp.write_text(json.dumps(grype_doc), encoding="utf-8")
+    gp = _write_low_severity_grype(tmp_path)
     groups = utils.parse_trivy_grype_merged([gp])
     assert len(groups) == 1
 

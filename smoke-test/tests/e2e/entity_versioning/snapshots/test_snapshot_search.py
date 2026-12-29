@@ -97,7 +97,12 @@ def two_snapshots(auth_session: TestSessionWrapper, orders: str) -> dict:
         auth_session,
         "dataset",
         orders,
-        {"datasetProperties": {"description": "orders v2"}},
+        {
+            "datasetProperties": {
+                **sh.dataset_names(orders),
+                "description": "orders v2",
+            }
+        },
     )
     second = sh.snapshot_ok(auth_session, orders, expected_latest="1")
     return {"first": first["urn"], "second": second["urn"]}
