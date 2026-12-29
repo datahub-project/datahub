@@ -41,6 +41,12 @@ const ScheduleContainer = styled.div`
         border-radius: 8px;
     }
 
+    /* antd 5 drew the period value at its own 12px; antd 6's value inherits the 14px above,
+       which also makes the select taller than the minute selects beside it */
+    .cron-builder-select.ant-select-single .ant-select-content {
+        font-size: 12px;
+    }
+
     .cron-builder-field {
         margin-bottom: 0;
     }

@@ -1405,9 +1405,15 @@ const GlobalThemeStyles = createGlobalStyle<{ theme: Theme }>`
     }
 
     /* ── Message ──────────────────────────────────────────── */
+    /* The coloured strip is the toast; antd's outer card would frame it in a white box */
     .ant-message .ant-message-notice {
-        background-color: ${(props) => props.theme.colors.bg};
+        padding: 0;
+        background-color: transparent;
+        box-shadow: none;
         color: ${(props) => props.theme.colors.text};
+    }
+    .ant-message .ant-message-notice-wrapper {
+        background-color: ${(props) => props.theme.colors.bg};
         box-shadow: ${(props) => props.theme.colors.shadowMd};
     }
     body .ant-message-notice .ant-message-success {

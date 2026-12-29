@@ -77,7 +77,9 @@ const UserIcon = styled.div`
 `;
 
 const SkeletonButton = styled(Skeleton.Button)`
-    &&& {
+    /* antd 6 puts className on the wrapper only; size the inner block too, as antd 5 did */
+    &&&,
+    &&& > .ant-skeleton-button {
         margin-top: 3px;
         width: 44px;
         height: 44px;

@@ -70,7 +70,10 @@ export const AssertionResultsTable = ({ assertion }: Props) => {
 
     return (
         <Container>
-            <StyledTimeline items={showLoadingSkeleton ? getLoadingTimelineItems() : timelineItems} />
+            {/* An empty antd 6 Timeline is a flex list whose margins no longer collapse */}
+            {(showLoadingSkeleton || timelineItems.length > 0) && (
+                <StyledTimeline items={showLoadingSkeleton ? getLoadingTimelineItems() : timelineItems} />
+            )}
             {!loading && visibleRuns.length === 0 && <NoResultsSummary />}
             {showMore && (
                 <ShowMoreButton

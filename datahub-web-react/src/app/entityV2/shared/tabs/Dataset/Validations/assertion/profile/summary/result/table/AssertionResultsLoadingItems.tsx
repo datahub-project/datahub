@@ -8,7 +8,9 @@ import { getResultDotIcon } from '@app/entityV2/shared/tabs/Dataset/Validations/
 import { AssertionResultType } from '@types';
 
 const ItemSkeleton = styled(Skeleton.Input)`
-    &&& {
+    /* antd 6 puts className on the wrapper only; size the inner block too, as antd 5 did */
+    &&&,
+    &&& > .ant-skeleton-input {
         width: 100%;
         border-radius: 4px;
         background-color: ${(props) => props.theme.colors.bgSurface};

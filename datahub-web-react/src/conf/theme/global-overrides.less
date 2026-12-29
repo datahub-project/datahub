@@ -113,6 +113,11 @@ body {
     height: auto;
 }
 
+// antd 6 dropped the faint text-shadow antd 5 used to make the selected tab read slightly bolder
+.ant-tabs .ant-tabs-tab.ant-tabs-tab-active .ant-tabs-tab-btn {
+    text-shadow: 0 0 0.25px currentcolor;
+}
+
 // antd 5 puts an 8px gap between every child of a button, which widens buttons built from custom
 // icons and labels. antd 4 only spaced an antd icon from its text, so restore that.
 .ant-btn {

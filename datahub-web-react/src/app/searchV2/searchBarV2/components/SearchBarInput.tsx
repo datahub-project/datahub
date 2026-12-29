@@ -137,6 +137,15 @@ const SearchBarInput = forwardRef<InputRef, Props>(
             event.stopPropagation(); // do not open the autocomplete's dropdown by clicking on the views button
         };
 
+        // antd 6's select focuses its input and opens on mousedown. Stop that, and keep focus off the
+        // views button as antd 5's mousedown handler did, or the search bar shows as focused.
+        // React bubbles events from the portalled views popover too; leave those alone so its
+        // inputs can still take focus.
+        const onViewSelectContainerMouseDownHandler = (event: React.MouseEvent) => {
+            event.stopPropagation();
+            if (event.currentTarget.contains(event.target as Node)) event.preventDefault();
+        };
+
         const onViewsClickHandler = (isOpen: boolean) => {
             setIsViewsSelectOpened?.(isOpen);
             onViewsClick?.();
@@ -169,6 +178,7 @@ const SearchBarInput = forwardRef<InputRef, Props>(
                             {viewsEnabled && (
                                 <ViewSelectContainer
                                     onClick={onViewSelectContainerClickHandler}
+                                    onMouseDown={onViewSelectContainerMouseDownHandler}
                                     id={V2_SEARCH_BAR_VIEWS}
                                 >
                                     {viewsWithPopover ? (

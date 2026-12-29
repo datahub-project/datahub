@@ -23,12 +23,12 @@ const { Option } = Select;
 export const AdvancedSearchAddFilterSelect = ({ selectedFilters, onFilterFieldSelect, isCompact }: Props) => {
     const { t } = useTranslation('search');
     const fieldToLabel = getFieldToLabel();
+    // antd 6 draws the select's border on this root element (antd 5 drew it on an inner one), so the
+    // inset that used to be padding is now a margin around the box
     const selectStyle = {
-        padding: isCompact ? 3 : 6,
+        marginInline: isCompact ? 3 : 6,
         fontWeight: 500,
         width: 'auto',
-        paddingTop: isCompact ? 0 : undefined,
-        paddingBottom: isCompact ? 0 : undefined,
     };
 
     return (

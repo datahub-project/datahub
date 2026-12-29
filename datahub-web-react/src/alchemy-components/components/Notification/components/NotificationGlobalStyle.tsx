@@ -5,17 +5,18 @@ export const NotificationGlobalStyle = createGlobalStyle`
         z-index: 1013; // one above antd modal (which is 1012)
     }
 
-    // antd 5 styles the notice under .ant-notification-notice-wrapper; matching that keeps these ahead
-    .ant-notification-notice-wrapper .datahub-notification.ant-notification-notice {
+    // antd 6 styles the notice as .ant-notification .ant-notification-notice; one more class keeps these ahead
+    .ant-notification .datahub-notification.ant-notification-notice {
         padding: 8px;
         border-radius: 8px;
     }
 
-    .ant-notification-notice-wrapper .datahub-notification .ant-notification-notice-icon {
-        height: calc(100% - 16px); // to vertically center the icon. 16px - sum of top and bottom padding (8px)
+    // antd 6 puts the icon and text in a flex wrapper inside the notice
+    .ant-notification .datahub-notification .ant-notification-notice-wrapper {
+        align-items: center;
     }
 
-    .ant-notification-notice-wrapper .datahub-notification .ant-notification-notice-close {
+    .ant-notification .datahub-notification .ant-notification-notice-close {
         top: 8px;
         height: calc(100% - 16px); // to vertically center the close icon. 16px - sum of top and bottom padding (8px)
     }

@@ -29,7 +29,9 @@ const GreetingTextWrapper = styled.div`
 `;
 
 const SmallSkeletonButton = styled(Skeleton.Button)<{ $isShowNavBarRedesign?: boolean }>`
-    &&& {
+    /* antd 6 puts className on the wrapper only; size the inner block too, as antd 5 did */
+    &&&,
+    &&& > .ant-skeleton-button {
         padding: 20px 20px 0 20px;
         width: 100%;
         min-height: 68px;
@@ -39,7 +41,9 @@ const SmallSkeletonButton = styled(Skeleton.Button)<{ $isShowNavBarRedesign?: bo
 `;
 
 const SkeletonButton = styled(Skeleton.Button)<{ $isShowNavBarRedesign?: boolean }>`
-    &&& {
+    /* antd 6 puts className on the wrapper only; size the inner block too, as antd 5 did */
+    &&&,
+    &&& > .ant-skeleton-button {
         width: 100%;
         min-height: 240px;
         border-top-left-radius: ${(props) =>

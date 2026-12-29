@@ -1,13 +1,15 @@
-.ant-message .ant-message-notice {
-    padding: 0;
-}
-
 .ant-message-notice-wrapper {
     font-size: 14px;
     font-weight: 700;
     font-family: Mulish;
     padding: 10px 20px;
     border-radius: 6px;
+}
+
+// antd 6 gives the title its own font and heading colour; keep the wrapper's status colour
+.ant-message-notice-wrapper .ant-message-notice-title {
+    font-size: 14px;
+    color: inherit;
 }
 
 .ant-message-notice .ant-message-success {

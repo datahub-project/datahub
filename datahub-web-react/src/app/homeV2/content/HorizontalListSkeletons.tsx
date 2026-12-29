@@ -39,7 +39,9 @@ const HorizontalList = styled.div`
 `;
 
 const HeaderSkeleton = styled(Skeleton.Button)<{ width?: string }>`
-    &&& {
+    /* antd 6 puts className on the wrapper only; size the inner block too, as antd 5 did */
+    &&&,
+    &&& > .ant-skeleton-button {
         height: 24px;
         width: ${(props) => props?.width};
     }

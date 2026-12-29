@@ -16,7 +16,9 @@ const Header = styled.div`
 const Body = styled.div``;
 
 const HeaderSkeleton = styled(Skeleton.Input)`
-    &&& {
+    /* antd 6 puts className on the wrapper only; size the inner block too, as antd 5 did */
+    &&&,
+    &&& > .ant-skeleton-input {
         padding: 0px 12px 12px 0px;
         height: 60px;
         border-radius: 8px;
@@ -29,7 +31,9 @@ const CardWrapper = styled.div`
 `;
 
 const CardSkeleton = styled(Skeleton.Input)`
-    &&& {
+    /* antd 6 puts className on the wrapper only; size the inner block too, as antd 5 did */
+    &&&,
+    &&& > .ant-skeleton-input {
         padding: 0px 12px 12px 0px;
         height: 60px;
         border-radius: 8px;

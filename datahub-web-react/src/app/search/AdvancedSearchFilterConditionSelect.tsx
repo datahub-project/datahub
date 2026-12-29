@@ -60,11 +60,18 @@ function getLabelsForField(field: string, t: TFunction<'search'>) {
 const StyledSelect = styled(Select)`
     border-radius: 5px;
     color: ${(props) => props.theme.colors.text};
-    background: ${(props) => props.theme.colors.bgSurface};
-    :hover {
-        background: ${(props) => props.theme.colors.border};
-    }
     width: auto;
+
+    /* antd 6 paints the select root, which the global borderless reset clears with !important */
+    &&&.ant-select-borderless {
+        background: ${(props) => props.theme.colors.bgSurface} !important;
+        /* antd 5 kept 18px after the value for the (hidden) arrow; antd 6 keeps none */
+        padding-inline-end: 19px;
+    }
+
+    &&&.ant-select-borderless:hover {
+        background: ${(props) => props.theme.colors.border} !important;
+    }
 `;
 
 export const AdvancedSearchFilterConditionSelect = ({ filter, onUpdate }: Props) => {
