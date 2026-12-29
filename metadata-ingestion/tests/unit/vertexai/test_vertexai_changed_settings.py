@@ -1,6 +1,6 @@
 from datetime import timedelta
 from pathlib import Path
-from typing import Any, Dict, List, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 from unittest.mock import MagicMock
 
 import pytest
@@ -22,6 +22,7 @@ from datahub.ingestion.source.vertexai.vertexai_state import (
     VertexAIStateHandler,
     pair_key,
 )
+from tests.unit.vertexai.test_vertexai_checkpoint import committed_stale_urns
 from tests.unit.vertexai.test_vertexai_daily_producers import (
     DAYS,
     S,
@@ -41,10 +42,13 @@ from tests.unit.vertexai.test_vertexai_deleted_pipelines import (
     urns_of,
 )
 from tests.unit.vertexai.test_vertexai_job_window import (
+    AUTOML_KINDS,
     BILLING_ID,
     CUSTOM_JOB,
+    CUSTOM_TRAINING_KINDS,
     FakeJobs,
     job,
+    only,
     read as read_jobs,
     run_of_job,
 )
@@ -59,6 +63,7 @@ from tests.unit.vertexai.test_vertexai_window import (
     older_runs_notes,
     pipeline_run,
     removal_off,
+    save_states,
 )
 from tests.unit.vertexai.test_vertexai_window_again import (
     DAY,
@@ -121,15 +126,24 @@ def shown(world: ReportedWorld) -> Dict[Tuple[str, str], Any]:
         pytest.param({}, {"platform_instance": "other"}, id="platform_instance"),
     ],
 )
+@pytest.mark.parametrize("upgrade", [False, True])
 def test_change_stores_what_a_full_read_stores(
-    before: Dict[str, Any], after: Dict[str, Any], tmp_path: Path
+    upgrade: bool, before: Dict[str, Any], after: Dict[str, Any], tmp_path: Path
 ) -> None:
     world = new_install(tmp_path)
     world.ingest(DAY[22])
     world.ingest(DAY[23], **before)
     world.ingest(DAY[24], **before)
+    if upgrade:
+        # An older version saves only the state of stale removal.
+        stale_urns = sorted(committed_stale_urns(tmp_path))
+        (tmp_path / "state.json").unlink()
+        save_states(tmp_path, stale_urns=stale_urns)
     result = world.ingest(DAY[25], **after)
     assert result.vertex.filters == [""]
+    # Without a saved hash the change cannot be named.
+    assert len(changed(result)) == (not upgrade)
+    assert len(older_runs_notes(result)) == upgrade
     assert shown(world) == world.full_read(DAY[25], **after)
 
 
@@ -239,6 +253,39 @@ def test_change_whose_records_did_not_arrive_goes_back_to_the_same_start(
     world.ingest(DAY[24], **lost, **OTHER_LIMIT)
     result = world.ingest(DAY[25], **OTHER_LIMIT)
     assert reads(result, "before") and writes(result, "job-before")
+
+
+@pytest.mark.parametrize(
+    "kind, after_raise",
+    [
+        pytest.param(CUSTOM_JOB, {"first", "recent"}, id="custom job"),
+        pytest.param(CUSTOM_TRAINING_KINDS[0], {"first", "recent"}, id="custom kind"),
+        pytest.param(AUTOML_KINDS[0], {"first", "recent", "old"}, id="AutoML"),
+    ],
+)
+def test_raised_limit_reads_the_lookback_and_a_full_ingestion_the_older_jobs(
+    kind: str, after_raise: Set[str], tmp_path: Path
+) -> None:
+    jobs = [
+        job(kind, "first", dec(21)),
+        job(kind, "recent", dec(20)),
+        job(kind, "old", dec(1)),
+    ]
+
+    def written(day: int, limit: Optional[int], **options: Any) -> Set[str]:
+        return read_jobs(
+            tmp_path,
+            FakeJobs(jobs, now=dec(day)),
+            max_training_jobs_per_type=limit,
+            **only(kind),
+            **options,
+        ).written_runs
+
+    assert written(22, 1, **SWITCH_OFF) == {"first"}
+    assert written(23, 3) == after_raise
+    # A full ingestion needs the higher limit as well.
+    assert written(24, 2, **SWITCH_OFF) == {"first", "recent"}
+    assert written(25, None, **SWITCH_OFF) == {"first", "recent", "old"}
 
 
 # --- What it keeps --------------------------------------------------------------------
@@ -472,14 +519,11 @@ def test_saved_state_holds_no_setting_value(tmp_path: Path) -> None:
     assert result.state.setting_hashes == source.config.setting_hashes()
 
 
-@pytest.mark.parametrize("known", [False, True])
-def test_state_without_hashes_or_without_one_setting_changes_nothing(
-    known: bool,
-) -> None:
+def test_setting_that_only_one_version_knows_changes_nothing() -> None:
     window = SavedWindow(start_millis=5, own_start_millis=5)
     pair = VertexAIPairState(pipeline_time_millis=9, job_window=window)
-    saved = {**hashes(), "setting_of_an_earlier_version": "x"} if known else {}
-    saved.pop("env", None)
+    saved = {**hashes(), "setting_of_an_earlier_version": "x"}
+    del saved["env"]
     state = VertexAICheckpointState(
         pairs={pair_key("p", "r"): pair.model_copy()}, setting_hashes=saved
     )

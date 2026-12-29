@@ -77,8 +77,6 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     REGION_UNKNOWN_TITLE,
     RUN_NOT_READ_AGAIN,
     RUN_NOT_READ_AGAIN_TITLE,
-    SKIP_UNCHANGED_NOT_AVAILABLE,
-    SKIP_UNCHANGED_NOT_AVAILABLE_TITLE,
     SKIPPED_MULTI_REGIONS,
     SKIPPED_NEWER_REGIONS,
     SKIPPED_UNSUPPORTED,
@@ -247,12 +245,7 @@ class VertexAISource(StatefulIngestionSourceBase):
             lookback=timedelta(days=config.initial_lookback_days),
         )
         if config.skip_unchanged_runs and not self.state_handler.skips_unchanged():
-            if not self.state_handler.AVAILABLE:
-                self.report.info(
-                    title=SKIP_UNCHANGED_NOT_AVAILABLE_TITLE,
-                    message=SKIP_UNCHANGED_NOT_AVAILABLE,
-                )
-            elif self.state_handler.is_checkpointing_enabled():
+            if self.state_handler.is_checkpointing_enabled():
                 self.report.info(
                     title=INCREMENTAL_READS_NO_CONNECTION_TITLE,
                     message=INCREMENTAL_READS_NO_CONNECTION,
@@ -777,7 +770,7 @@ class VertexAISource(StatefulIngestionSourceBase):
             if (
                 not has_saved_state
                 and (self.config.include_pipelines or self.config.include_training_jobs)
-                and self._carry.project_ingested_before(project_id)
+                and self._carry.last_urns()
             ):
                 self.state_handler.note_full_read()
         resources = iter(self._gen_project_resource_workunits(project_id))

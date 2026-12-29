@@ -437,7 +437,7 @@ def test_first_run_after_an_upgrade_removes_deleted_pipelines_from_its_one_list(
     checked = check(tmp_path, FakeVertex(runs))
     assert checked.gone == urns_of("pipe-b")
     assert checked.kept >= PIPELINE
-    assert (checked.asked, checked.full_lists) == ([], 1)
+    assert (checked.asked, checked.full_lists) == (["r1"], 1)
     assert checked.saved() == {FLOW: ["r1"]}
 
 
