@@ -802,6 +802,51 @@ def test_extract_owners_from_tags():
     )
 
 
+@pytest.mark.parametrize(
+    "tags, config",
+    [
+        pytest.param(["pii"], {"tag_pattern": "owner:"}, id="no_matching_tag"),
+        pytest.param([], {"tag_pattern": "owner:"}, id="no_tags"),
+        pytest.param(
+            ["owner:foo"],
+            {"tag_pattern": "owner:", "extract_owner_type_from_tag_pattern": True},
+            id="pattern_without_owner_type_group",
+        ),
+    ],
+)
+def test_extract_owners_from_tags_without_owners_emits_no_ownership(
+    tags: List[str], config: Dict[str, Any]
+) -> None:
+    source_ownership = make_generic_dataset_mcp(
+        aspect=OwnershipClass(
+            owners=[
+                models.OwnerClass(
+                    owner=builder.make_user_urn("source_owner"),
+                    type=OwnershipTypeClass.DATAOWNER,
+                )
+            ]
+        )
+    )
+    source_tags = make_generic_dataset_mcp(
+        aspect=GlobalTagsClass(
+            tags=[TagAssociationClass(tag=builder.make_tag_urn(tag)) for tag in tags]
+        )
+    )
+    records = [source_ownership, source_tags, EndOfStream()]
+    transformer = ExtractOwnersFromTagsTransformer.create(
+        config, PipelineContext(run_id="test")
+    )
+
+    outputs = [
+        envelope.record
+        for envelope in transformer.transform(
+            [RecordEnvelope(record, metadata={}) for record in records]
+        )
+    ]
+
+    assert outputs == records
+
+
 def test_add_dataset_browse_paths():
     dataset = make_generic_dataset()
 

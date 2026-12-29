@@ -153,12 +153,14 @@ class ExtractOwnersFromTagsTransformer(DatasetTagsTransformer):
                         )
                     )
 
-        self.owner_mcps.append(
-            MetadataChangeProposalWrapper(
-                entityUrn=entity_urn,
-                aspect=OwnershipClass(
-                    owners=owners,
-                ),
+        # An empty ownership aspect would overwrite the owners the source sent.
+        if owners:
+            self.owner_mcps.append(
+                MetadataChangeProposalWrapper(
+                    entityUrn=entity_urn,
+                    aspect=OwnershipClass(
+                        owners=owners,
+                    ),
+                )
             )
-        )
         return aspect
