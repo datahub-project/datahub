@@ -14,6 +14,8 @@ import { StructuredPopover } from '@components/components/StructuredPopover';
 import { useEntityContext, useEntityData } from '@app/entityV2/shared/EntityContext';
 import LifecycleStageBadge from '@app/entityV2/shared/containers/profile/header/LifecycleStageBadge';
 import { VersionPill } from '@app/entityV2/shared/versioning/common';
+import useVersionSetHead from '@app/entityV2/shared/versioning/useVersionSetHead';
+import { getVersionLabel } from '@app/entityV2/shared/versioning/utils';
 import { SimpleCopyLinkMenuItem } from '@app/sharedV2/share/v2/items/CopyLinkMenuItem';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 import dayjs from '@utils/dayjs';
@@ -89,10 +91,22 @@ export default function VersionsDrawer({ versionSetUrn, open }: Props) {
     const [query, setQuery] = useState<string>('');
     const [page, setPage] = useState<number>(1);
 
-    useDebounce(() => setQuery(searchInput), 200, [searchInput]);
+    useDebounce(
+        () => {
+            setQuery(searchInput);
+            setPage(1);
+        },
+        200,
+        [searchInput],
+    );
+
+    // Versions are listed newest first and HEAD sorts last. Pin it to the top of the first page instead, and keep it
+    // out of the paged results so it isn't listed twice. A search finds it like any other version.
+    const { head, loading: isHeadLoading } = useVersionSetHead(versionSetUrn, !open);
+    const isHeadPinned = !!head && !query;
 
     const { data } = useSearchAcrossVersionsQuery({
-        skip: !open,
+        skip: !open || isHeadLoading,
         variables: {
             versionSetUrn,
             input: {
@@ -107,6 +121,16 @@ export default function VersionsDrawer({ versionSetUrn, open }: Props) {
                                 condition: FilterOperator.Contain,
                                 values: [query],
                             }, // { field: 'sourceCreatedTimestamp', condition: FilterOperator.Between, values: query },
+                            ...(isHeadPinned
+                                ? [
+                                      {
+                                          field: 'urn',
+                                          condition: FilterOperator.Equal,
+                                          values: [head.urn],
+                                          negated: true,
+                                      },
+                                  ]
+                                : []),
                         ],
                     },
                 ],
@@ -115,9 +139,12 @@ export default function VersionsDrawer({ versionSetUrn, open }: Props) {
         },
     });
 
-    const tableData = data?.versionSet?.versionsSearch?.searchResults?.map((version) => {
-        const { urn, type } = version.entity;
-        const genericProps = entityRegistry.getGenericEntityProperties(type, version.entity);
+    const pageEntities = data?.versionSet?.versionsSearch?.searchResults?.map((result) => result.entity) ?? [];
+    const rowEntities = isHeadPinned && page === 1 ? [head, ...pageEntities] : pageEntities;
+
+    const tableData = rowEntities.map((entity) => {
+        const { urn, type } = entity;
+        const genericProps = entityRegistry.getGenericEntityProperties(type, entity);
         const versionProperties = genericProps?.versionProperties;
         const status = genericProps?.status;
         const isViewing = urn === entityProfileUrn;
@@ -149,10 +176,16 @@ export default function VersionsDrawer({ versionSetUrn, open }: Props) {
                 <VersionLabelCell>
                     {/* eslint-disable i18next/no-literal-string -- (untranslated-text) programmatic placeholder token, not natural-language UI */}
                     <VersionPill
-                        label={versionProperties?.version?.versionTag || '<unlabeled>'}
+                        label={getVersionLabel(versionProperties) || '<unlabeled>'}
                         isLatest={versionProperties?.isLatest}
+                        isHead={versionProperties?.isHead}
                     />
                     {/* eslint-enable i18next/no-literal-string */}
+                    {versionProperties?.isLatest && versionProperties.isSnapshot && (
+                        <Text size="md" color="gray" colorLevel={1800}>
+                            {t('latestVersion')}
+                        </Text>
+                    )}
                     <LifecycleStageBadge lifecycleStage={status?.lifecycleStage} />
                     {isViewing && (
                         <Text size="md" color="gray" colorLevel={1800} weight="semiBold">

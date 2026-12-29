@@ -40,6 +40,7 @@ import {
 } from '@app/entityV2/shared/types';
 import { useIsSeparateSiblingsMode } from '@app/entityV2/shared/useIsSeparateSiblingsMode';
 import VersionsDrawer from '@app/entityV2/shared/versioning/VersionsDrawer';
+import useResolveVersionParam from '@app/entityV2/shared/versioning/useResolveVersionParam';
 import useIsLineageMode from '@app/lineageV3/utils/useIsLineageMode';
 import { useUpdateMarketplaceEntityDataOnChange } from '@app/marketplace/useUpdateMarketplaceEntityDataOnChange';
 import { useUpdateMetricsEntityDataOnChange } from '@app/metrics/useUpdateMetricsEntityDataOnChange';
@@ -283,6 +284,9 @@ export const EntityProfile = <T, U>({
         refetch,
     } = useGetDataForProfile({ urn, entityType, useEntityQuery, getOverrideProperties, formsData });
 
+    // The URL belongs to the page, not to an entity shown in a search or lineage sidebar.
+    const isResolvingVersion = useResolveVersionParam(urn, isCompact);
+
     useUpdateGlossaryEntityDataOnChange(entityData, entityType);
     useUpdateDomainEntityDataOnChangeV2(entityData, entityType);
     useUpdateMetricsEntityDataOnChange(entityData, entityType);
@@ -394,7 +398,7 @@ export const EntityProfile = <T, U>({
                 entityType,
                 entityData,
                 rootEntityData,
-                loading,
+                loading: loading || isResolvingVersion,
                 baseEntity: dataPossiblyCombinedWithSiblings,
                 dataNotCombinedWithSiblings,
                 updateEntity,

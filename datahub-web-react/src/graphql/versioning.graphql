@@ -4,6 +4,8 @@ fragment versionProperties on VersionProperties {
         type
     }
     isLatest
+    isHead
+    isSnapshot
     version {
         versionTag
     }
@@ -108,6 +110,29 @@ mutation unlinkAssetVersion($input: UnlinkVersionInput!) {
     unlinkAssetVersion(input: $input) {
         versionsSearch(
             input: { query: "*", count: 5, searchFlags: { skipCache: true, includeHiddenLifecycleStages: true } }
+        ) {
+            ...versionsSearchResults
+        }
+    }
+}
+
+query resolveVersion($urn: String!, $version: String!) {
+    resolveVersion(urn: $urn, version: $version) {
+        urn
+        type
+    }
+}
+
+query getVersionSetHead($versionSetUrn: String!) {
+    versionSet(urn: $versionSetUrn) {
+        urn
+        versionsSearch(
+            input: {
+                query: "*"
+                count: 1
+                orFilters: [{ and: [{ field: "version", condition: EQUAL, values: ["HEAD"] }] }]
+                searchFlags: { includeHiddenLifecycleStages: true }
+            }
         ) {
             ...versionsSearchResults
         }

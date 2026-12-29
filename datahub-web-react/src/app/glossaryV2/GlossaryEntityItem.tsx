@@ -19,7 +19,11 @@ interface Props {
     displayProperties?: Maybe<DisplayProperties>;
     showAsCard?: boolean; // Currently only supported for Nodes!
     node?: GlossaryNode | GlossaryNodeFragment | RootGlossaryNodeWithFourLayersFragment;
-    versionProperties?: { version?: { versionTag?: string | null } | null; isLatest?: boolean | null } | null;
+    versionProperties?: {
+        version?: { versionTag?: string | null } | null;
+        isLatest?: boolean | null;
+        isHead?: boolean | null;
+    } | null;
     termStatus?: {
         lifecycleStage?: { urn: string; name: string; description?: string | null } | null;
     } | null;

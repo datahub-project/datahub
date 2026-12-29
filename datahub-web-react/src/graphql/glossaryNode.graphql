@@ -4,6 +4,7 @@ fragment childGlossaryTerm on GlossaryTerm {
             versionTag
         }
         isLatest
+        isHead
     }
     ...glossaryTermLifecycleFields
     urn

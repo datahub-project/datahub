@@ -10,6 +10,8 @@ import { useEntityContext, useEntityData } from '@app/entityV2/shared/EntityCont
 import LifecycleStageBadge from '@app/entityV2/shared/containers/profile/header/LifecycleStageBadge';
 import { DrawerType } from '@app/entityV2/shared/types';
 import { VersionPill } from '@app/entityV2/shared/versioning/common';
+import useVersionSetHead from '@app/entityV2/shared/versioning/useVersionSetHead';
+import { getVersionLabel } from '@app/entityV2/shared/versioning/utils';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { Entity, VersionSet } from '@types';
@@ -80,6 +82,11 @@ export default function VersionsPreview({ versionSet }: Props) {
     const theme = useTheme();
     const { urn, entityType, setDrawer } = useEntityContext();
 
+    const { head } = useVersionSetHead(versionSet?.urn);
+    const versions = versionSet?.versionsSearch?.searchResults?.map((result) => result.entity) ?? [];
+    // Versions are listed newest first and HEAD sorts last, so pin it to the top.
+    const entities = head ? [head, ...versions.filter((entity) => entity.urn !== head.urn)] : versions;
+
     const count = versionSet?.versionsSearch?.count;
     const total = versionSet?.versionsSearch?.total;
     return (
@@ -94,8 +101,8 @@ export default function VersionsPreview({ versionSet }: Props) {
                 )}
             </Header>
             <VersionsWrapper>
-                {versionSet?.versionsSearch?.searchResults?.map((result) => (
-                    <VersionPreviewRow entity={result.entity} />
+                {entities.map((entity) => (
+                    <VersionPreviewRow key={entity.urn} entity={entity} />
                 ))}
             </VersionsWrapper>
             {!!count && !!total && total > count && setDrawer && (
@@ -161,13 +168,14 @@ function VersionPreviewRow({ entity }: VersionPreviewRowProps) {
             <VersionPreviewHeader>
                 {/* eslint-disable i18next/no-literal-string -- (untranslated-text) programmatic placeholder token, not natural-language UI */}
                 <VersionPill
-                    label={versionProperties?.version?.versionTag ?? '<unlabeled>'}
+                    label={getVersionLabel(versionProperties) ?? '<unlabeled>'}
                     isLatest={versionProperties?.isLatest}
+                    isHead={versionProperties?.isHead}
                 />
                 {/* eslint-enable i18next/no-literal-string */}
                 {!!versionProperties?.isLatest && (
                     <Text size="md" style={{ color: theme.colors.textSecondary }}>
-                        {t('latest')}
+                        {versionProperties.isSnapshot ? t('latestVersion') : t('latest')}
                     </Text>
                 )}
                 <LifecycleStageBadge lifecycleStage={status?.lifecycleStage} />
