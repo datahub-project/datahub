@@ -27,6 +27,10 @@ from datahub.ingestion.source.looker.str_functions import (
 
 logger = logging.getLogger(__name__)
 
+_DERIVED_TABLE_PERSISTENCE_KEYS = frozenset(
+    {"datagroup_trigger", "sql_trigger_value", "persist_for", "interval_trigger"}
+)
+
 
 def merge_parent_and_child_fields(
     child_fields: List[dict], parent_fields: List[dict]
@@ -35,9 +39,10 @@ def merge_parent_and_child_fields(
     # fields in child_fields. This inclusion will resolve the fields according to the precedence rules mentioned
     # in the LookML documentation: https://cloud.google.com/looker/docs/reference/param-view-extends.
 
+    merged_fields: List[dict] = list(child_fields)
     # Create a map field-name vs field
     child_field_map: dict = {}
-    for field in child_fields:
+    for field in merged_fields:
         assert NAME in field, (
             "A lookml view must have a name field"
         )  # name is required field of lookml field array
@@ -56,9 +61,9 @@ def merge_parent_and_child_fields(
             # and hence not adding them to the child field.
             continue
 
-        child_fields.append(field)
+        merged_fields.append(field)
 
-    return child_fields
+    return merged_fields
 
 
 class LookerFieldContext:
@@ -271,7 +276,7 @@ class LookerViewContext:
         # Or, it could live in one of the imports.
         view = find_view_from_resolved_includes(
             connection=self.view_connection,
-            resolved_includes=self.view_file.resolved_includes,
+            resolved_includes=self.view_file.get_resolved_includes(),
             looker_viewfile_loader=self.view_file_loader,
             target_view_name=target_view_name,
             reporter=self.reporter,
@@ -451,12 +456,12 @@ class LookerViewContext:
         return self.get_including_extends(field=DIMENSION_GROUPS) or []
 
     def is_materialized_derived_view(self) -> bool:
-        for k in self.derived_table():
-            if k in ["datagroup_trigger", "sql_trigger_value", "persist_for"]:
-                return True
+        derived_table = self.derived_table()
+        if any(k in _DERIVED_TABLE_PERSISTENCE_KEYS for k in derived_table):
+            return True
 
-        if "materialized_view" in self.derived_table():
-            return self.derived_table()["materialized_view"] == "yes"
+        if "materialized_view" in derived_table:
+            return derived_table["materialized_view"] == "yes"
 
         return False
 

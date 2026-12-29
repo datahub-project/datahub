@@ -1,16 +1,19 @@
 import glob
 import logging
+import os
 import pathlib
-from dataclasses import dataclass
-from typing import Dict, List, Optional, Set
+from dataclasses import dataclass, field
+from typing import Callable, Dict, List, Optional, Set, Tuple, Union
 
 from datahub.ingestion.source.looker.looker_connection import LookerConnectionDefinition
+from datahub.ingestion.source.looker.looker_constant import IMPORTED_PROJECTS
 from datahub.ingestion.source.looker.looker_template_language import (
     load_and_preprocess_file,
 )
 from datahub.ingestion.source.looker.lookml_config import (
     BASE_PROJECT_NAME,
     EXPLORE_FILE_EXTENSION,
+    MODEL_FILE_EXTENSION,
     LookMLSourceConfig,
     LookMLSourceReport,
 )
@@ -38,8 +41,66 @@ class LookerConstant:
     value: str
 
 
+_NON_INCLUDABLE_FILENAMES = frozenset({"manifest.lkml", "manifest_lock.lkml"})
+
+
 def _is_dashboard_file(path: str) -> bool:
     return path.endswith((".dashboard", ".dashboard.lookml", ".dashboard.lkml"))
+
+
+def _is_skipped_include_file(path: str) -> bool:
+    """Return True for dashboards and manifest files skipped during include resolution."""
+    return (
+        _is_dashboard_file(path) or pathlib.Path(path).name in _NON_INCLUDABLE_FILENAMES
+    )
+
+
+def is_non_view_lkml_file(path: str) -> bool:
+    """Return True for dashboards, model files, and manifests that LookerViewFileLoader skips."""
+    return _is_skipped_include_file(path) or path.endswith(MODEL_FILE_EXTENSION)
+
+
+def _other_project_roots(
+    resolved_project_root: pathlib.Path,
+    resolved_project_name: str,
+    base_projects_folder: Dict[str, pathlib.Path],
+) -> Tuple[pathlib.Path, ...]:
+    """Return resolved roots of other projects that are not ancestors of ``resolved_project_root``."""
+    roots: List[pathlib.Path] = []
+    for other_project, other_folder in base_projects_folder.items():
+        if other_project == resolved_project_name:
+            continue
+        other_root = other_folder.resolve()
+        if (
+            other_root != resolved_project_root
+            and other_root not in resolved_project_root.parents
+        ):
+            roots.append(other_root)
+    return tuple(roots)
+
+
+def _is_in_imported_project(
+    normalized_file: pathlib.Path,
+    resolved_file: pathlib.Path,
+    normalized_project_root: pathlib.Path,
+    resolved_project_root: pathlib.Path,
+    other_project_roots: Tuple[pathlib.Path, ...],
+) -> bool:
+    """Return True if a matched file lies under an imported-project directory."""
+    for candidate, root in (
+        (normalized_file, normalized_project_root),
+        (resolved_file, resolved_project_root),
+    ):
+        try:
+            rel_parts = candidate.relative_to(root).parts
+        except ValueError:
+            rel_parts = ()
+        if rel_parts and rel_parts[0] == IMPORTED_PROJECTS:
+            return True
+    return any(
+        resolved_file == other_root or other_root in resolved_file.parents
+        for other_root in other_project_roots
+    )
 
 
 @dataclass
@@ -48,6 +109,11 @@ class LookerModel:
     includes: List[str]
     explores: List[dict]
     resolved_includes: List[ProjectInclude]
+    # Views declared in the model file itself. Only their refinements are used.
+    views: List[dict] = field(default_factory=list)
+    # Refinement sources (included files and inline model view declarations)
+    # in top-to-bottom model declaration order.
+    refinement_sources: List[Union[ProjectInclude, dict]] = field(default_factory=list)
 
     @staticmethod
     def from_looker_dict(
@@ -58,21 +124,47 @@ class LookerModel:
         path: str,
         source_config: LookMLSourceConfig,
         reporter: LookMLSourceReport,
+        declaration_order: Optional[List[Tuple[str, int]]] = None,
     ) -> "LookerModel":
         logger.debug(f"Loading model from {path}")
         connection = looker_model_dict["connection"]
         includes = looker_model_dict.get("includes", [])
-        resolved_includes = LookerModel.resolve_includes(
-            includes,
-            base_project_name,
-            root_project_name,
-            base_projects_folders,
-            path,
-            source_config,
-            reporter,
-            seen_so_far=set(),
-            traversal_path=pathlib.Path(path).stem,
-        )
+        views = looker_model_dict.get("views", [])
+        resolved_includes: List[ProjectInclude] = []
+        refinement_sources: List[Union[ProjectInclude, dict]] = []
+        model_resolved_path = str(pathlib.Path(path).resolve())
+        seen_so_far: Set[str] = {model_resolved_path}
+        if declaration_order is not None:
+            traversal_path = pathlib.Path(path).stem
+            for kind, idx in declaration_order:
+                if kind == "include" and idx < len(includes):
+                    batch = LookerModel.resolve_includes(
+                        [includes[idx]],
+                        base_project_name,
+                        root_project_name,
+                        base_projects_folders,
+                        path,
+                        source_config,
+                        reporter,
+                        seen_so_far=seen_so_far,
+                        traversal_path=traversal_path,
+                    )
+                    resolved_includes.extend(batch)
+                    refinement_sources.extend(batch)
+                elif kind == "view" and idx < len(views):
+                    refinement_sources.append(views[idx])
+        else:
+            resolved_includes = LookerModel.resolve_includes(
+                includes,
+                base_project_name,
+                root_project_name,
+                base_projects_folders,
+                path,
+                source_config,
+                reporter,
+                seen_so_far=seen_so_far,
+                traversal_path=pathlib.Path(path).stem,
+            )
         logger.debug(f"{path} has resolved_includes: {resolved_includes}")
         explores = looker_model_dict.get("explores", [])
 
@@ -105,6 +197,8 @@ class LookerModel:
             includes=includes,
             resolved_includes=resolved_includes,
             explores=explores,
+            views=views,
+            refinement_sources=refinement_sources,
         )
 
     @staticmethod
@@ -127,9 +221,9 @@ class LookerModel:
 
         resolved = []
         for inc in includes:
-            # Filter out dashboards - we get those through the looker source.
-            if _is_dashboard_file(inc):
-                logger.debug(f"include '{inc}' is a dashboard, skipping it")
+            # Filter out dashboards and manifests - dashboards come from the looker source.
+            if _is_skipped_include_file(inc):
+                logger.debug(f"include '{inc}' is skipped, ignoring it")
                 continue
 
             resolved_project_name = project_name
@@ -177,23 +271,62 @@ class LookerModel:
                 glob_expr = str(pathlib.Path(path).parent / inc)
             # "**" matches an arbitrary number of directories in LookML
             # we also resolve these paths to absolute paths so we can de-dup effectively later on
-            included_files = [
-                str(p.resolve())
-                for p in [
-                    pathlib.Path(p)
-                    for p in sorted(
-                        glob.glob(glob_expr, recursive=True)
-                        + glob.glob(f"{glob_expr}.lkml", recursive=True)
-                    )
-                ]
+            is_wildcard = glob.has_magic(inc)
+            normalized_project_root = (
+                pathlib.Path(
+                    os.path.normpath(pathlib.Path(resolved_project_folder).absolute())
+                )
+                if is_wildcard
+                else None
+            )
+            resolved_project_root = (
+                pathlib.Path(resolved_project_folder).resolve() if is_wildcard else None
+            )
+            other_project_roots = (
+                _other_project_roots(
+                    resolved_project_root,
+                    resolved_project_name,
+                    base_projects_folder,
+                )
+                if resolved_project_root is not None
+                else ()
+            )
+            included_files: List[str] = []
+            seen_in_glob: Set[str] = set()
+            for matched in sorted(
+                set(
+                    glob.glob(glob_expr, recursive=True)
+                    + glob.glob(f"{glob_expr}.lkml", recursive=True)
+                )
+            ):
+                p = pathlib.Path(matched)
                 # We don't want to match directories. The '**' glob can be used to
-                # recurse into directories.
-                if p.is_file()
-            ]
+                # recurse into directories, but LookML wildcards do not traverse
+                # imported_projects/ folders (those require explicit //project/... includes).
+                if not p.is_file():
+                    continue
+                resolved_file = p.resolve()
+                if (
+                    is_wildcard
+                    and normalized_project_root is not None
+                    and resolved_project_root is not None
+                    and _is_in_imported_project(
+                        pathlib.Path(os.path.normpath(p.absolute())),
+                        resolved_file,
+                        normalized_project_root,
+                        resolved_project_root,
+                        other_project_roots,
+                    )
+                ):
+                    continue
+                resolved_str = str(resolved_file)
+                if resolved_str not in seen_in_glob:
+                    seen_in_glob.add(resolved_str)
+                    included_files.append(resolved_str)
             logger.debug(
                 f"traversal_path={traversal_path}, included_files = {included_files}, seen_so_far: {seen_so_far}"
             )
-            if "*" not in inc and not included_files:
+            if not is_wildcard and not included_files:
                 reporter.warning(
                     title="Error Resolving Include",
                     message="Cannot resolve included file",
@@ -205,25 +338,27 @@ class LookerModel:
                     message="Did not find anything matching the wildcard include",
                     context=f"Include: {inc}, path: {path}, traversal_path: {traversal_path}",
                 )
-            # Only load files that we haven't seen so far, and drop dashboards a
-            # wildcard matched: those are ingested through the looker source and
-            # must not end up in the resolved includes either.
+            # Only load files that we haven't seen so far, and drop dashboards
+            # and manifests a wildcard matched.
             included_files = [
                 x
                 for x in included_files
-                if x not in seen_so_far and not _is_dashboard_file(x)
+                if x not in seen_so_far and not _is_skipped_include_file(x)
             ]
+            loaded_in_batch: List[str] = []
             for included_file in included_files:
+                if included_file in seen_so_far:
+                    continue
                 logger.debug(
                     f"Will be loading {included_file}, traversed here via {traversal_path}"
                 )
+                seen_so_far.add(included_file)
                 try:
                     parsed = load_and_preprocess_file(
                         path=included_file,
                         reporter=reporter,
                         source_config=source_config,
                     )
-                    seen_so_far.add(included_file)
                     if "includes" in parsed:  # we have more includes to resolve!
                         resolved.extend(
                             LookerModel.resolve_includes(
@@ -238,6 +373,7 @@ class LookerModel:
                                 traversal_path=f"{traversal_path} -> {pathlib.Path(included_file).stem}",
                             )
                         )
+                    loaded_in_batch.append(included_file)
                 except Exception as e:
                     reporter.warning(
                         title="Error Loading Include File",
@@ -251,7 +387,7 @@ class LookerModel:
             resolved.extend(
                 [
                     ProjectInclude(project=resolved_project_name, include=f)
-                    for f in included_files
+                    for f in loaded_in_batch
                 ]
             )
         return resolved
@@ -265,6 +401,16 @@ class LookerViewFile:
     resolved_includes: List[ProjectInclude]
     views: List[Dict]
     raw_file_content: str
+    _resolved_includes_loader: Optional[Callable[[], List[ProjectInclude]]] = field(
+        default=None, repr=False, compare=False
+    )
+
+    def get_resolved_includes(self) -> List[ProjectInclude]:
+        """Return resolved includes, computing them lazily on first access."""
+        if self._resolved_includes_loader is not None:
+            self.resolved_includes = self._resolved_includes_loader()
+            self._resolved_includes_loader = None
+        return self.resolved_includes
 
     @classmethod
     def from_looker_dict(
@@ -281,28 +427,34 @@ class LookerViewFile:
         logger.debug(f"Loading view file at {absolute_file_path}")
         includes = looker_view_file_dict.get("includes", [])
         resolved_path = str(pathlib.Path(absolute_file_path).resolve())
-        seen_so_far = set()
-        seen_so_far.add(resolved_path)
-        resolved_includes = LookerModel.resolve_includes(
-            includes,
-            project_name,
-            root_project_name,
-            base_projects_folder,
-            absolute_file_path,
-            source_config,
-            reporter,
-            seen_so_far=seen_so_far,
-        )
-        logger.debug(
-            f"resolved_includes for {absolute_file_path} is {resolved_includes}"
-        )
+        cached_includes: Optional[List[ProjectInclude]] = None
+
+        def _load_resolved_includes() -> List[ProjectInclude]:
+            nonlocal cached_includes
+            if cached_includes is None:
+                cached_includes = LookerModel.resolve_includes(
+                    includes,
+                    project_name,
+                    root_project_name,
+                    base_projects_folder,
+                    absolute_file_path,
+                    source_config,
+                    reporter,
+                    seen_so_far={resolved_path},
+                )
+                logger.debug(
+                    f"resolved_includes for {absolute_file_path} is {cached_includes}"
+                )
+            return cached_includes
+
         views = looker_view_file_dict.get("views", [])
 
         return cls(
             absolute_file_path=absolute_file_path,
             connection=None,
             includes=includes,
-            resolved_includes=resolved_includes,
+            resolved_includes=[],
             views=views,
             raw_file_content=raw_file_content,
+            _resolved_includes_loader=_load_resolved_includes if includes else None,
         )

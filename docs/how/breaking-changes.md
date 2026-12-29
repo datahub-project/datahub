@@ -15,6 +15,27 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### LookML: view refinements apply view-level parameters, local wildcards skip `imported_projects/`, and persisted SQL derived tables report `materialized: true` ([#20583](https://github.com/datahub-project/datahub/pull/20583))
+
+**Affected:** all LookML ingestion recipes (for local wildcard scoping and persisted SQL derived tables); LookML recipes with `process_refinements: true` (for view refinement handling).
+
+**Before:**
+
+- Local wildcard includes such as `/**/*.view` could match files under `imported_projects/` and emit their views under the wrong project.
+- SQL-based derived tables always reported `viewProperties.materialized: false`, even when persistence parameters (`persist_for`, `datagroup_trigger`, `sql_trigger_value`, `interval_trigger`, or `materialized_view: yes`) were set.
+- With `process_refinements: true`, a view refinement (`view: +name`) applied only dimensions, measures, and dimension groups, ignoring view-level parameters such as `sql_table_name` and `derived_table`, and refinements were only read from `.view.lkml` and `.explore.lkml` files.
+
+**Now:**
+
+- Local wildcard includes (such as `/**/*.view`) no longer pick up views under `imported_projects/` (or nested project dependency directories).
+- Persisted SQL-based derived tables now report `viewProperties.materialized: true`.
+- With `process_refinements: true`, view refinements apply the view parameters they set (`derived_table` is merged sub-parameter by sub-parameter; `extends` in a refinement is still not applied), and refinements are also read from the model file and from any included `.lkml` file in top-to-bottom model declaration order. Upstream dataset URNs and lineage of refined views can change on this upgrade.
+
+**What to do:**
+
+- If you relied on a local wildcard to pick up views under `imported_projects/`, add the project to `project_dependencies` and include it explicitly with `//project/...`.
+- If multiple models on the same connection refine the same view differently with `process_refinements: true` and `view_naming_pattern` omits `{model}` (including the default), the first model processed wins (DataHub now logs a warning). To emit distinct views per model, include `{model}` in `view_naming_pattern` in both your `lookml` and `looker` recipes; note that adding `{model}` to `view_naming_pattern` changes the URN of every view in the recipe, not only refined ones.
+
 ### Search V3: split column names (`qualifiedName_1` / `name_1`) and opt-in column search ([#22469](https://github.com/datahub-project/datahub/pull/22469))
 
 **Affected:** deployments running Search V3 that filter, facet, or search on `fieldPaths`, or have wide schemas. Search V2/V2.5 mappings, documents, queries, and graph edges are unchanged.

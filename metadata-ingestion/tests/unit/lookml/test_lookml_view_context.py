@@ -1,6 +1,7 @@
 """LookerViewContext / LookerFieldContext over real LookML files: view pattern
 classification, ``extends`` resolution, upstream dispatch and LookerView building."""
 
+import copy
 from typing import Callable, Dict, List, Optional
 
 import pytest
@@ -147,6 +148,8 @@ class TestViewPatternClassification:
         [
             ("sql: SELECT 1 ;; sql_trigger_value: SELECT 1 ;;", True),
             ("sql: SELECT 1 ;; datagroup_trigger: daily", True),
+            ('sql: SELECT 1 ;; persist_for: "24 hours"', True),
+            ('sql: SELECT 1 ;; interval_trigger: "3 hours"', True),
             ("sql: SELECT 1 ;; materialized_view: yes", True),
             ("sql: SELECT 1 ;; materialized_view: no", False),
             ("sql: SELECT 1 ;;", False),
@@ -212,6 +215,26 @@ view: child { extends: [first, second] }
 
         with pytest.raises(NameError):
             ctx.sql_table_name()
+
+    def test_inheriting_parent_fields_does_not_mutate_child_raw_view(
+        self, project: LookMLProject
+    ) -> None:
+        lkml = (
+            PARENT_VIEW
+            + """
+view: child {
+  extends: [parent]
+  dimension: extra { type: string sql: ${TABLE}.extra ;; }
+}
+"""
+        )
+        ctx = project.context(lkml, "child")
+        child_dims_before = copy.deepcopy(ctx.raw_view["dimensions"])
+
+        merged_dims = ctx.dimensions()
+
+        assert {d["name"] for d in merged_dims} == {"extra", "id", "shared"}
+        assert ctx.raw_view["dimensions"] == child_dims_before
 
 
 class TestViewFileName:
