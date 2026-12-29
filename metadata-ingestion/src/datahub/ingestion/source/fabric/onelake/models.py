@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import List, Literal, Optional
 
+from pydantic import BaseModel
+
 # The Fabric item types OneLake ingests.
 FabricItemType = Literal["Lakehouse", "Warehouse"]
 
@@ -115,3 +117,10 @@ class FabricQueryInsightsRow:
     login_name: Optional[str]
     row_count: Optional[int]
     program_name: Optional[str] = None
+
+
+class RefusedSchema(BaseModel, frozen=True):
+    """A lakehouse schema skipped because its table listing was refused."""
+
+    schema_name: str
+    status_code: int
