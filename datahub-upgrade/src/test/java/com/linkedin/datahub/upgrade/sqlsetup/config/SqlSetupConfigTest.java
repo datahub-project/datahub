@@ -57,6 +57,8 @@ public class SqlSetupConfigTest {
     System.clearProperty("CDC_MCL_PROCESSING_ENABLED");
     System.clearProperty("CDC_USER");
     System.clearProperty("CDC_PASSWORD");
+    System.clearProperty("ebean.createUserUsername");
+    System.clearProperty("ebean.createUserPassword");
   }
 
   @Test

@@ -24,6 +24,7 @@ from datahub.ingestion.source.common.subtypes import DatasetSubTypes
 from datahub.ingestion.source.data_lake_common.config import (
     S3DatasetLineageProviderConfigBase,
 )
+from datahub.ingestion.source.redshift.constants import QUERY_RETRY_MAX_BACKOFF_SECONDS
 from datahub.ingestion.source.sql.sql_config import (
     BasicSQLAlchemyConfig,
     sql_structural_verdict,
@@ -218,6 +219,34 @@ class RedshiftConfig(
             "Ownership is applied using OVERWRITE mode, meaning any existing ownership "
             "information (including manually added or modified owners from the UI) "
             "will be replaced."
+        ),
+    )
+
+    query_retry_max_attempts: int = Field(
+        default=3,
+        ge=1,
+        le=10,
+        description=(
+            "Maximum attempts (the first run plus retries) for a metadata, lineage or "
+            "usage query against Redshift that fails because the cluster is short of "
+            "resources: SQLSTATE class 53 (for example out of memory or disk full) and "
+            "Redshift error 1020 ('Insufficient memory to run query'). Permission, "
+            "syntax and timeout errors are never retried, and classification sampling "
+            "and profiling queries are not retried. Set to 1 to disable retries. Each "
+            "failing query gets its own attempts, so on a cluster that stays short of "
+            "resources every such query waits: 90 seconds with the defaults, and up to "
+            "45 minutes with 10 attempts and the longest backoff."
+        ),
+    )
+    query_retry_initial_backoff_seconds: float = Field(
+        default=30.0,
+        ge=0,
+        le=QUERY_RETRY_MAX_BACKOFF_SECONDS,
+        description=(
+            "Wait, in seconds, before the first retry of a query that failed for lack "
+            "of cluster resources. The wait doubles before each further retry, up to "
+            f"{QUERY_RETRY_MAX_BACKOFF_SECONDS} seconds. With the defaults a query "
+            "waits 30s and then 60s before it is given up on."
         ),
     )
 

@@ -243,4 +243,32 @@ public class TolerantHandlingTest {
     when(entitySpec.getKeyAspectSpec()).thenReturn(key);
     return entitySpec;
   }
+
+  @Test
+  public void testMergeStoredFieldsWhenEnumTolerated() {
+    final UnknownDataHandling enumsOnly = TolerantHandling.of(false, true, entityType -> true);
+    final com.linkedin.structured.StructuredPropertySettings stored =
+        new com.linkedin.structured.StructuredPropertySettings().setIsHidden(false);
+    stored.data().put("badgeColorFromN", "#E5484D");
+    final com.linkedin.structured.StructuredPropertySettings request =
+        new com.linkedin.structured.StructuredPropertySettings().setIsHidden(true);
+
+    assertEquals(enumsOnly.mergeStoredFields(request, () -> stored), 1);
+    assertEquals(request.data().get("badgeColorFromN"), "#E5484D");
+  }
+
+  @Test
+  public void testMergeStoredFieldsSkippedWhenOnlyEntityAspectTolerated() {
+    final UnknownDataHandling entitiesOnly = TolerantHandling.of(true, false, entityType -> true);
+    final com.linkedin.structured.StructuredPropertySettings request =
+        new com.linkedin.structured.StructuredPropertySettings().setIsHidden(true);
+
+    assertEquals(
+        entitiesOnly.mergeStoredFields(
+            request,
+            () -> {
+              throw new AssertionError("stored aspect read with unknown fields not tolerated");
+            }),
+        0);
+  }
 }

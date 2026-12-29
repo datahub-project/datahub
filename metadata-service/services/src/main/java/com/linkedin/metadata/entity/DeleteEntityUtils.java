@@ -18,12 +18,14 @@ import com.linkedin.data.schema.DataSchema;
 import com.linkedin.data.schema.PathSpec;
 import com.linkedin.data.schema.RecordDataSchema;
 import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.data.template.StringMap;
 import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.form.FormInfo;
 import com.linkedin.form.FormPrompt;
 import com.linkedin.form.FormPromptArray;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterion;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
@@ -34,6 +36,7 @@ import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
 import java.util.List;
 import java.util.ListIterator;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
@@ -248,6 +251,9 @@ public class DeleteEntityUtils {
     final CriterionArray completedFormsArray = new CriterionArray();
     completedFormsArray.add(
         buildCriterion("completedForms", Condition.EQUAL, deletedUrn.toString()));
+    // and those that only hold a verification of it
+    final CriterionArray verifiedFormsArray = new CriterionArray();
+    verifiedFormsArray.add(buildCriterion("verifiedForms", Condition.EQUAL, deletedUrn.toString()));
     // next, get all metadata tests created for this form
     final CriterionArray metadataTestSourceArray = new CriterionArray();
     metadataTestSourceArray.add(
@@ -258,6 +264,7 @@ public class DeleteEntityUtils {
             new ConjunctiveCriterionArray(
                 new ConjunctiveCriterion().setAnd(incompleteFormsArray),
                 new ConjunctiveCriterion().setAnd(completedFormsArray),
+                new ConjunctiveCriterion().setAnd(verifiedFormsArray),
                 new ConjunctiveCriterion().setAnd(metadataTestSourceArray)));
   }
 
@@ -294,12 +301,20 @@ public class DeleteEntityUtils {
     return null;
   }
 
+  /**
+   * Applies only if the asset still has a forms aspect ({@code If-Match: *}), so it never recreates
+   * a deleted asset.
+   */
   @Nullable
   public static MetadataChangeProposal removeFormFromFormsAspect(
       @Nonnull Forms formsAspect, @Nonnull final Urn assetUrn, @Nonnull final Urn deletedUrn) {
     final Forms updated = removeFormFromForms(formsAspect, deletedUrn);
     if (updated != null) {
-      return AspectUtils.buildMetadataChangeProposal(assetUrn, "forms", updated);
+      final MetadataChangeProposal proposal =
+          AspectUtils.buildMetadataChangeProposal(assetUrn, "forms", updated);
+      proposal.setHeaders(
+          new StringMap(Map.of(MCPItem.HTTP_HEADER_IF_MATCH, MCPItem.IF_MATCH_ANY)));
+      return proposal;
     }
     return null;
   }

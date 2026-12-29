@@ -28,22 +28,9 @@ import statistics
 import sys
 from collections import defaultdict
 
+from utils import test_sharding
+
 _SOURCE_SET_MARKERS = ("/src/test/java/", "/src/test/kotlin/", "/src/test/groovy/")
-
-
-def _canonical(path: str) -> str:
-    return os.path.normcase(os.path.abspath(path))
-
-
-def _resolve_glob(pattern: str, repo_root: str) -> str:
-    return pattern if os.path.isabs(pattern) else os.path.join(repo_root, pattern)
-
-
-def _repo_relative(path: str, repo_root: str) -> str | None:
-    rel = os.path.relpath(os.path.abspath(path), repo_root)
-    if rel == ".." or rel.startswith(".." + os.sep):
-        return None
-    return rel.replace(os.sep, "/")
 
 
 def _project_from_module_dir(module_rel: str) -> str:
@@ -53,7 +40,7 @@ def _project_from_module_dir(module_rel: str) -> str:
 
 def path_to_module_class(path: str, repo_root: str) -> tuple[str, str] | None:
     """(gradle-project, fqcn) for a test source file, or None if outside repo / not a test src."""
-    rel = _repo_relative(path, repo_root)
+    rel = test_sharding.relative_path(path, repo_root)
     if rel is None:
         return None
     normalized = "/" + rel.lstrip("/")
@@ -74,14 +61,14 @@ def discover_modules(globs: list[str], exclude_globs: list[str], repo_root: str)
     class naming — the shard runs `:module:test` whole regardless.
     """
     excluded = {
-        _canonical(p)
+        test_sharding.canonical(p)
         for pattern in exclude_globs
-        for p in glob.glob(_resolve_glob(pattern, repo_root), recursive=True)
+        for p in glob.glob(test_sharding.resolve_glob(pattern, repo_root), recursive=True)
     }
     modules: dict[str, list[str]] = defaultdict(list)
     for pattern in globs:
-        for path in glob.glob(_resolve_glob(pattern, repo_root), recursive=True):
-            if not os.path.isfile(path) or _canonical(path) in excluded:
+        for path in glob.glob(test_sharding.resolve_glob(pattern, repo_root), recursive=True):
+            if not os.path.isfile(path) or test_sharding.canonical(path) in excluded:
                 continue
             parsed = path_to_module_class(path, repo_root)
             if parsed is not None:
@@ -91,24 +78,7 @@ def discover_modules(globs: list[str], exclude_globs: list[str], repo_root: str)
 
 
 def load_weights(weights_path: str | None) -> dict[str, float]:
-    if not weights_path or not os.path.isfile(weights_path):
-        return {}
-    try:
-        with open(weights_path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
-        return {}
-    weights: dict[str, float] = {}
-    for item in data:
-        test_id = item.get("testId")
-        duration = item.get("duration", "")
-        if not test_id or not isinstance(duration, str) or not duration.endswith("s"):
-            continue
-        try:
-            weights[test_id] = float(duration[:-1])
-        except ValueError:
-            continue
-    return weights
+    return test_sharding.load_weights(weights_path, "testId")
 
 
 def module_weights(modules: dict[str, list[str]], weights: dict[str, float]) -> dict[str, float]:

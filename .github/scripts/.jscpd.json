@@ -1,0 +1,10 @@
+{
+  "format": [
+    "python",
+    "bash"
+  ],
+  "mode": "weak",
+  "minTokens": 50,
+  "minLines": 6,
+  "maxLines": 20000
+}

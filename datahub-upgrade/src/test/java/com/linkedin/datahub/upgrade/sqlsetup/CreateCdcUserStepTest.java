@@ -1,5 +1,11 @@
 package com.linkedin.datahub.upgrade.sqlsetup;
 
+import static com.linkedin.datahub.upgrade.UpgradeStepAssertions.runStep;
+import static com.linkedin.datahub.upgrade.sqlsetup.SqlSetupArgsFixture.mysqlArgs;
+import static com.linkedin.datahub.upgrade.sqlsetup.SqlSetupArgsFixture.postgresArgs;
+import static com.linkedin.datahub.upgrade.sqlsetup.SqlSetupStepTestSupport.assertContainsKeyRejectsNullKey;
+import static com.linkedin.datahub.upgrade.sqlsetup.SqlSetupStepTestSupport.assertContainsKeyRequiresValue;
+import static com.linkedin.datahub.upgrade.sqlsetup.SqlSetupStepTestSupport.stubJdbc;
 import static org.mockito.Mockito.*;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
@@ -7,8 +13,6 @@ import static org.testng.Assert.assertTrue;
 
 import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeReport;
-import com.linkedin.datahub.upgrade.UpgradeStepResult;
-import com.linkedin.metadata.config.postgres.DatabaseType;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import io.ebean.Database;
 import io.ebean.SqlUpdate;
@@ -16,7 +20,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.util.function.Function;
 import javax.sql.DataSource;
 import org.mockito.InOrder;
 import org.mockito.Mock;
@@ -40,39 +43,17 @@ public class CreateCdcUserStepTest {
   @BeforeMethod
   public void setUp() throws SQLException {
     MockitoAnnotations.openMocks(this);
-    SqlSetupArgs defaultSetupArgs =
-        new SqlSetupArgs(
-            true, // createTables
-            true, // createDatabase
-            true, // createSchema
-            false, // createUser
-            false, // iamAuthEnabled
-            DatabaseType.MYSQL, // dbType
-            true, // cdcEnabled
-            "datahub_cdc", // cdcUser
-            "datahub_cdc", // cdcPassword
-            null, // createUserUsername
-            null, // createUserPassword
-            "localhost", // host
-            3306, // port
-            "testdb", // databaseName
-            null, // postgresMetadataSchema
-            false, // createSchemaVersionIndex
-            null);
+    SqlSetupArgs defaultSetupArgs = mysqlArgs().cdcEnabled(true).build();
     createCdcUserStep = new CreateCdcUserStep(mockDatabase, defaultSetupArgs);
     when(mockUpgradeContext.report()).thenReturn(mockUpgradeReport);
 
-    // Setup mock DataSource chain for PreparedStatement approach
-    when(mockDatabase.dataSource()).thenReturn(mockDataSource);
-    when(mockDataSource.getConnection()).thenReturn(mockConnection);
-    when(mockConnection.prepareStatement(anyString())).thenReturn(mockPreparedStatement);
-    when(mockPreparedStatement.executeQuery()).thenReturn(mockResultSet);
-    when(mockPreparedStatement.executeUpdate()).thenReturn(1);
-    when(mockResultSet.next()).thenReturn(false); // Default: database doesn't exist
-
-    // Setup mock to return SqlUpdate mock when sqlUpdate is called (for table creation)
-    when(mockDatabase.sqlUpdate(anyString())).thenReturn(mockSqlUpdate);
-    when(mockSqlUpdate.execute()).thenReturn(1); // Return 1 for successful execution
+    stubJdbc(
+        mockDatabase,
+        mockDataSource,
+        mockConnection,
+        mockPreparedStatement,
+        mockResultSet,
+        mockSqlUpdate);
   }
 
   @Test
@@ -88,14 +69,8 @@ public class CreateCdcUserStepTest {
   @Test
   public void testExecutableSuccessWithCdcEnabled() throws SQLException {
 
-    Function<UpgradeContext, UpgradeStepResult> executable = createCdcUserStep.executable();
-    assertNotNull(executable);
-
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.stepId(), "CreateCdcUserStep");
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(
+        createCdcUserStep, mockUpgradeContext, "CreateCdcUserStep", DataHubUpgradeState.SUCCEEDED);
 
     verify(mockUpgradeReport).addLine("Creating CDC user...");
     verify(mockUpgradeReport).addLine("CDC user 'datahub_cdc' created successfully");
@@ -105,35 +80,11 @@ public class CreateCdcUserStepTest {
   @Test
   public void testExecutableWithCdcDisabled() throws SQLException {
     // Create a CreateCdcUserStep with CDC disabled
-    SqlSetupArgs disabledCdcArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.MYSQL,
-            false,
-            "datahub_cdc",
-            "datahub_cdc",
-            null,
-            null,
-            "localhost",
-            3306,
-            "testdb",
-            null,
-            false,
-            null);
+    SqlSetupArgs disabledCdcArgs = mysqlArgs().cdcEnabled(false).build();
     CreateCdcUserStep disabledCdcStep = new CreateCdcUserStep(mockDatabase, disabledCdcArgs);
 
-    Function<UpgradeContext, UpgradeStepResult> executable = disabledCdcStep.executable();
-    assertNotNull(executable);
-
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.stepId(), "CreateCdcUserStep");
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(
+        disabledCdcStep, mockUpgradeContext, "CreateCdcUserStep", DataHubUpgradeState.SUCCEEDED);
 
     verify(mockUpgradeReport).addLine("Creating CDC user...");
     verify(mockUpgradeReport).addLine("CDC user creation skipped or failed");
@@ -143,34 +94,10 @@ public class CreateCdcUserStepTest {
   public void testExecutableWithMysqlCdc() throws SQLException {
     // Create a CreateCdcUserStep with MySQL CDC user
     SqlSetupArgs mysqlCdcArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.MYSQL,
-            true,
-            "mysql_cdc",
-            "mysql_cdc_pass",
-            null,
-            null,
-            "localhost",
-            3306,
-            "testdb",
-            null,
-            false,
-            null);
+        mysqlArgs().cdcEnabled(true).cdcUser("mysql_cdc").cdcPassword("mysql_cdc_pass").build();
     CreateCdcUserStep mysqlCdcStep = new CreateCdcUserStep(mockDatabase, mysqlCdcArgs);
 
-    Function<UpgradeContext, UpgradeStepResult> executable = mysqlCdcStep.executable();
-    assertNotNull(executable);
-
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.stepId(), "CreateCdcUserStep");
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(mysqlCdcStep, mockUpgradeContext, "CreateCdcUserStep", DataHubUpgradeState.SUCCEEDED);
 
     verify(mockUpgradeReport).addLine("Creating CDC user...");
     verify(mockUpgradeReport).addLine("CDC user 'mysql_cdc' created successfully");
@@ -181,34 +108,15 @@ public class CreateCdcUserStepTest {
   public void testExecutableWithPostgresCdc() throws SQLException {
     // Create a CreateCdcUserStep with PostgreSQL CDC user
     SqlSetupArgs postgresCdcArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.POSTGRES,
-            true,
-            "postgres_cdc",
-            "postgres_cdc_pass",
-            null,
-            null,
-            "localhost",
-            5432,
-            "testdb",
-            "testdb",
-            false,
-            null);
+        postgresArgs()
+            .cdcEnabled(true)
+            .cdcUser("postgres_cdc")
+            .cdcPassword("postgres_cdc_pass")
+            .build();
     CreateCdcUserStep postgresCdcStep = new CreateCdcUserStep(mockDatabase, postgresCdcArgs);
 
-    Function<UpgradeContext, UpgradeStepResult> executable = postgresCdcStep.executable();
-    assertNotNull(executable);
-
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.stepId(), "CreateCdcUserStep");
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(
+        postgresCdcStep, mockUpgradeContext, "CreateCdcUserStep", DataHubUpgradeState.SUCCEEDED);
 
     verify(mockUpgradeReport).addLine("Creating CDC user...");
     verify(mockUpgradeReport).addLine("CDC user 'postgres_cdc' created successfully");
@@ -222,14 +130,7 @@ public class CreateCdcUserStepTest {
     when(mockPreparedStatement.executeUpdate())
         .thenThrow(new SQLException("CDC user creation failed"));
 
-    Function<UpgradeContext, UpgradeStepResult> executable = createCdcUserStep.executable();
-    assertNotNull(executable);
-
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.stepId(), "CreateCdcUserStep");
-    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    runStep(createCdcUserStep, mockUpgradeContext, "CreateCdcUserStep", DataHubUpgradeState.FAILED);
 
     verify(mockUpgradeReport).addLine("Creating CDC user...");
     verify(mockUpgradeReport).addLine(contains("Error during execution:"));
@@ -237,22 +138,7 @@ public class CreateCdcUserStepTest {
 
   @Test
   public void testContainsKey() {
-    java.util.Map<String, java.util.Optional<String>> testMap = new java.util.HashMap<>();
-    testMap.put("key1", java.util.Optional.of("value1"));
-    testMap.put("key2", java.util.Optional.of("value2"));
-    testMap.put("key3", java.util.Optional.empty());
-
-    // Test with existing key that has a value
-    boolean result1 = createCdcUserStep.containsKey(testMap, "key1");
-    assertTrue(result1);
-
-    // Test with existing key that has empty optional
-    boolean result2 = createCdcUserStep.containsKey(testMap, "key3");
-    assertTrue(!result2);
-
-    // Test with non-existing key
-    boolean result3 = createCdcUserStep.containsKey(testMap, "key4");
-    assertTrue(!result3);
+    assertContainsKeyRequiresValue(createCdcUserStep::containsKey);
   }
 
   @Test(expectedExceptions = NullPointerException.class)
@@ -262,44 +148,23 @@ public class CreateCdcUserStepTest {
 
   @Test
   public void testContainsKeyWithNullKey() {
-    java.util.Map<String, java.util.Optional<String>> testMap = new java.util.HashMap<>();
-    testMap.put("key1", java.util.Optional.of("value1"));
-
-    boolean result = createCdcUserStep.containsKey(testMap, null);
-    assertTrue(!result);
+    assertContainsKeyRejectsNullKey(createCdcUserStep::containsKey);
   }
 
   @Test
   public void testCdcUserCreationWithCustomValues() throws SQLException {
     // Create a CreateCdcUserStep with custom CDC user
     SqlSetupArgs customCdcArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.POSTGRES,
-            true,
-            "custom_cdc_user",
-            "custom_cdc_password",
-            null,
-            null,
-            "localhost",
-            5432,
-            "custom_db",
-            "custom_db",
-            false,
-            null);
+        postgresArgs()
+            .cdcEnabled(true)
+            .cdcUser("custom_cdc_user")
+            .cdcPassword("custom_cdc_password")
+            .databaseName("custom_db")
+            .postgresMetadataSchema("custom_db")
+            .build();
     CreateCdcUserStep customCdcStep = new CreateCdcUserStep(mockDatabase, customCdcArgs);
 
-    Function<UpgradeContext, UpgradeStepResult> executable = customCdcStep.executable();
-    assertNotNull(executable);
-
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(customCdcStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
 
     verify(mockUpgradeReport).addLine("Creating CDC user...");
     verify(mockUpgradeReport).addLine("CDC user 'custom_cdc_user' created successfully");
@@ -309,34 +174,10 @@ public class CreateCdcUserStepTest {
   @Test
   public void testCdcUserCreationWithDefaultValues() throws SQLException {
     // Create a CreateCdcUserStep with default CDC user
-    SqlSetupArgs defaultCdcArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.MYSQL,
-            true,
-            "datahub_cdc",
-            "datahub_cdc",
-            null,
-            null,
-            "localhost",
-            3306,
-            "testdb",
-            null,
-            false,
-            null);
+    SqlSetupArgs defaultCdcArgs = mysqlArgs().cdcEnabled(true).build();
     CreateCdcUserStep defaultCdcStep = new CreateCdcUserStep(mockDatabase, defaultCdcArgs);
 
-    Function<UpgradeContext, UpgradeStepResult> executable = defaultCdcStep.executable();
-    assertNotNull(executable);
-
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(defaultCdcStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
 
     verify(mockUpgradeReport).addLine("Creating CDC user...");
     verify(mockUpgradeReport).addLine("CDC user 'datahub_cdc' created successfully");
@@ -345,122 +186,30 @@ public class CreateCdcUserStepTest {
 
   @Test
   public void testGetCreateCdcUserSqlPostgres() throws Exception {
-    SqlSetupArgs postgresArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.POSTGRES,
-            true,
-            "postgres_cdc",
-            "postgres_cdc_pass",
-            null,
-            null,
-            "localhost",
-            5432,
-            "testdb",
-            "testdb",
-            false,
-            null);
-    CreateCdcUserStep postgresStep = new CreateCdcUserStep(mockDatabase, postgresArgs);
-
     // This test is now covered by DatabaseOperationsTest
     // Testing the step execution instead
-    Function<UpgradeContext, UpgradeStepResult> executable = postgresStep.executable();
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    assertCdcStepSucceeds(postgresArgs(), "postgres_cdc", "postgres_cdc_pass");
   }
 
   @Test
   public void testGetCreateCdcUserSqlMysql() throws Exception {
-    SqlSetupArgs mysqlArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.MYSQL,
-            true,
-            "mysql_cdc",
-            "mysql_cdc_pass",
-            null,
-            null,
-            "localhost",
-            3306,
-            "testdb",
-            null,
-            false,
-            null);
-    CreateCdcUserStep mysqlStep = new CreateCdcUserStep(mockDatabase, mysqlArgs);
-
     // This test is now covered by DatabaseOperationsTest
     // Testing the step execution instead
-    Function<UpgradeContext, UpgradeStepResult> executable = mysqlStep.executable();
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    assertCdcStepSucceeds(mysqlArgs(), "mysql_cdc", "mysql_cdc_pass");
   }
 
   @Test
   public void testGetGrantCdcPrivilegesSqlPostgres() throws Exception {
-    SqlSetupArgs postgresArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.POSTGRES,
-            true,
-            "postgres_cdc",
-            "postgres_cdc_pass",
-            null,
-            null,
-            "localhost",
-            5432,
-            "testdb",
-            "testdb",
-            false,
-            null);
-    CreateCdcUserStep postgresStep = new CreateCdcUserStep(mockDatabase, postgresArgs);
-
     // This test is now covered by DatabaseOperationsTest
     // Testing the step execution instead
-    Function<UpgradeContext, UpgradeStepResult> executable = postgresStep.executable();
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    assertCdcStepSucceeds(postgresArgs(), "postgres_cdc", "postgres_cdc_pass");
   }
 
   @Test
   public void testGetGrantCdcPrivilegesSqlMysql() throws Exception {
-    SqlSetupArgs mysqlArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.MYSQL,
-            true,
-            "mysql_cdc",
-            "mysql_cdc_pass",
-            null,
-            null,
-            "localhost",
-            3306,
-            "testdb",
-            null,
-            false,
-            null);
-    CreateCdcUserStep mysqlStep = new CreateCdcUserStep(mockDatabase, mysqlArgs);
-
     // This test is now covered by DatabaseOperationsTest
     // Testing the step execution instead
-    Function<UpgradeContext, UpgradeStepResult> executable = mysqlStep.executable();
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    assertCdcStepSucceeds(mysqlArgs(), "mysql_cdc", "mysql_cdc_pass");
   }
 
   @Test
@@ -471,25 +220,7 @@ public class CreateCdcUserStepTest {
         .thenThrow(new SQLException("CDC user creation failed"));
 
     try {
-      SqlSetupArgs testArgs =
-          new SqlSetupArgs(
-              true,
-              true,
-              true, // createSchema
-              false,
-              false,
-              DatabaseType.MYSQL,
-              true,
-              "datahub_cdc",
-              "datahub_cdc",
-              null,
-              null,
-              "localhost",
-              3306,
-              "testdb",
-              null,
-              false,
-              null);
+      SqlSetupArgs testArgs = mysqlArgs().cdcEnabled(true).build();
       createCdcUserStep.createCdcUser(testArgs);
       assertTrue(false, "Expected RuntimeException to be thrown");
     } catch (Exception e) {
@@ -503,35 +234,11 @@ public class CreateCdcUserStepTest {
   public void testCreateCdcUserSuccess() throws SQLException {
     when(mockConnection.getAutoCommit()).thenReturn(false);
 
-    SqlSetupArgs testArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.MYSQL,
-            true,
-            "datahub_cdc",
-            "datahub_cdc",
-            null,
-            null,
-            "localhost",
-            3306,
-            "testdb",
-            null,
-            false,
-            null);
+    SqlSetupArgs testArgs = mysqlArgs().cdcEnabled(true).build();
     SqlSetupResult result = createCdcUserStep.createCdcUser(testArgs);
 
-    assertNotNull(result);
-    assertEquals(result.isCdcUserCreated(), true);
-    assertTrue(result.getExecutionTimeMs() >= 0);
-    // Verify PreparedStatement approach - should call dataSource() and prepareStatement()
-    // MySQL: 1 createCdcUser + 5 grantCdcPrivileges statements = 6 total
-    verify(mockDatabase).dataSource();
-    verify(mockConnection, times(6)).prepareStatement(anyString());
-    verify(mockPreparedStatement, times(6)).executeUpdate();
+    // MySQL: 1 create user + 5 grants
+    assertCdcUserCreated(result, 6);
     InOrder order = inOrder(mockConnection);
     order.verify(mockConnection).getAutoCommit();
     order.verify(mockConnection).setAutoCommit(false);
@@ -543,25 +250,7 @@ public class CreateCdcUserStepTest {
   public void testCreateCdcUserSuccessWithAutoCommitTrue() throws SQLException {
     when(mockConnection.getAutoCommit()).thenReturn(true);
 
-    SqlSetupArgs testArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.MYSQL,
-            true,
-            "datahub_cdc",
-            "datahub_cdc",
-            null,
-            null,
-            "localhost",
-            3306,
-            "testdb",
-            null,
-            false,
-            null);
+    SqlSetupArgs testArgs = mysqlArgs().cdcEnabled(true).build();
     SqlSetupResult result = createCdcUserStep.createCdcUser(testArgs);
 
     assertNotNull(result);
@@ -576,25 +265,7 @@ public class CreateCdcUserStepTest {
   @Test
   public void testCreateCdcUserDisabled() throws SQLException {
 
-    SqlSetupArgs testArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.MYSQL,
-            false, // CDC disabled
-            "datahub_cdc",
-            "datahub_cdc",
-            null,
-            null,
-            "localhost",
-            3306,
-            "testdb",
-            null,
-            false,
-            null);
+    SqlSetupArgs testArgs = mysqlArgs().cdcEnabled(false).build();
     SqlSetupResult result = createCdcUserStep.createCdcUser(testArgs);
 
     assertNotNull(result);
@@ -605,69 +276,41 @@ public class CreateCdcUserStepTest {
 
   @Test
   public void testCreateCdcUserWithPostgresComplexSql() throws SQLException {
+    SqlSetupArgs testArgs = postgresArgs().cdcEnabled(true).build();
+    CreateCdcUserStep postgresStep = new CreateCdcUserStep(mockDatabase, testArgs);
+    SqlSetupResult result = postgresStep.createCdcUser(testArgs);
 
-    SqlSetupArgs testArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.MYSQL,
-            true,
-            "datahub_cdc",
-            "datahub_cdc",
-            null,
-            null,
-            "localhost",
-            3306,
-            "testdb",
-            null,
-            false,
-            null);
-    SqlSetupResult result = createCdcUserStep.createCdcUser(testArgs);
-
-    assertNotNull(result);
-    assertEquals(result.isCdcUserCreated(), true);
-    assertTrue(result.getExecutionTimeMs() >= 0);
-    // Verify PreparedStatement approach - should call dataSource() and prepareStatement()
-    // MySQL: 1 createCdcUser + 5 grantCdcPrivileges statements = 6 total
-    verify(mockDatabase).dataSource();
-    verify(mockConnection, times(6)).prepareStatement(anyString());
-    verify(mockPreparedStatement, times(6)).executeUpdate();
+    // Postgres: 1 create user + 10 grants
+    assertCdcUserCreated(result, 11);
+    verify(mockConnection).prepareStatement(contains("CREATE USER \"datahub_cdc\""));
+    verify(mockConnection).prepareStatement(contains("REPLICA IDENTITY FULL"));
+    verify(mockConnection).prepareStatement(contains("CREATE PUBLICATION dbz_publication"));
   }
 
   @Test
   public void testCreateCdcUserWithMysqlSimpleSql() throws SQLException {
 
-    SqlSetupArgs testArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.MYSQL,
-            true,
-            "datahub_cdc",
-            "datahub_cdc",
-            null,
-            null,
-            "localhost",
-            3306,
-            "testdb",
-            null,
-            false,
-            null);
+    SqlSetupArgs testArgs = mysqlArgs().cdcEnabled(true).build();
     SqlSetupResult result = createCdcUserStep.createCdcUser(testArgs);
 
+    // MySQL: 1 create user + 5 grants
+    assertCdcUserCreated(result, 6);
+  }
+
+  private void assertCdcUserCreated(SqlSetupResult result, int expectedStatements)
+      throws SQLException {
     assertNotNull(result);
     assertEquals(result.isCdcUserCreated(), true);
     assertTrue(result.getExecutionTimeMs() >= 0);
-    // Verify PreparedStatement approach - should call dataSource() and prepareStatement()
-    // MySQL: 1 createCdcUser + 5 grantCdcPrivileges statements = 6 total
     verify(mockDatabase).dataSource();
-    verify(mockConnection, times(6)).prepareStatement(anyString());
-    verify(mockPreparedStatement, times(6)).executeUpdate();
+    verify(mockConnection, times(expectedStatements)).prepareStatement(anyString());
+    verify(mockPreparedStatement, times(expectedStatements)).executeUpdate();
+  }
+
+  private void assertCdcStepSucceeds(
+      SqlSetupArgsFixture.SqlSetupArgsBuilder args, String cdcUser, String cdcPassword) {
+    SqlSetupArgs cdcArgs = args.cdcEnabled(true).cdcUser(cdcUser).cdcPassword(cdcPassword).build();
+    CreateCdcUserStep step = new CreateCdcUserStep(mockDatabase, cdcArgs);
+    runStep(step, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
   }
 }

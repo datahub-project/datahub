@@ -1,4 +1,4 @@
-from typing import List, Optional, Tuple, Union
+from typing import List, Optional, Sequence, Tuple, Union
 
 from datahub.emitter.mcp_patch_builder import MetadataPatchProposal, PatchPath
 from datahub.metadata.schema_classes import (
@@ -259,6 +259,16 @@ class DashboardPatchBuilder(
                     value=urn,
                 )
 
+        return self
+
+    def remove_charts(self, chart_urns: Sequence[str]) -> "DashboardPatchBuilder":
+        for urn in chart_urns:
+            self._add_patch(
+                aspect_name=DashboardInfo.ASPECT_NAME,
+                op="remove",
+                path=("charts", urn),
+                value={},
+            )
         return self
 
     def add_datasets(

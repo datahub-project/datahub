@@ -1052,7 +1052,7 @@ class DBTCommonConfig(
                 "For PATCH semantics consider using the datahub-rest sink or "
                 "provide a datahub_api: configuration on your ingestion recipe"
             )
-        return write_semantics
+        return write_semantics.upper()
 
     @field_validator("meta_mapping", mode="after")
     @classmethod
@@ -5181,11 +5181,23 @@ class DBTSourceBase(StatefulIngestionSourceBase):
 
                     if self.config.incremental_lineage:
                         # We only generate incremental lineage for non-dbt nodes.
-                        yield from upstream_lineage_patch_builder(
+                        patch = upstream_lineage_patch_builder(
                             urn=node_datahub_urn,
                             aspect=upstreams_lineage_class,
                             system_metadata=None,
-                        ).as_workunits(is_primary_source=False)
+                        )
+                        if patch.skipped:
+                            self.report.warning(
+                                title="Dropped part of a dataset's lineage",
+                                message=(
+                                    "Some column lineage could not be expressed "
+                                    "as a patch and was omitted."
+                                ),
+                                context=(
+                                    f"{node_datahub_urn}: {', '.join(patch.skipped)}"
+                                ),
+                            )
+                        yield from patch.builder.as_workunits(is_primary_source=False)
                     else:
                         yield MetadataChangeProposalWrapper(
                             entityUrn=node_datahub_urn,

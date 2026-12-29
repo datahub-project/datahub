@@ -61,6 +61,13 @@ public final class SearchTemplateContextVariables {
   public static final String DESCRIPTION_TEXT = "descriptionText";
   public static final String PLATFORM_FIELD = "platformField";
   public static final String COLUMN_NAME_FIELD = "columnNameField";
+  public static final String COLUMN_QUALIFIED_NAME_FIELD = "columnQualifiedNameField";
+  public static final String COLUMN_NAME_TEXT = "columnNameText";
+  public static final String COLUMN_NAME_STEMMED = "columnNameStemmed";
+  public static final String COLUMN_QUALIFIED_NAME_TEXT = "columnQualifiedNameText";
+  public static final String COLUMN_QUALIFIED_NAME_STEMMED = "columnQualifiedNameStemmed";
+  public static final String COLUMN_DESCRIPTION_TEXT = "columnDescriptionText";
+  public static final String COLUMN_DESCRIPTION_STEMMED = "columnDescriptionStemmed";
   public static final String ID_KEYWORD = "idKeyword";
   public static final String EMAIL_FIELDS = "emailFields";
   public static final String EMAIL_FIELDS_JSON = "emailFieldsJson";
@@ -189,6 +196,13 @@ public final class SearchTemplateContextVariables {
           DESCRIPTION_TEXT,
           PLATFORM_FIELD,
           COLUMN_NAME_FIELD,
+          COLUMN_QUALIFIED_NAME_FIELD,
+          COLUMN_NAME_TEXT,
+          COLUMN_NAME_STEMMED,
+          COLUMN_QUALIFIED_NAME_TEXT,
+          COLUMN_QUALIFIED_NAME_STEMMED,
+          COLUMN_DESCRIPTION_TEXT,
+          COLUMN_DESCRIPTION_STEMMED,
           ID_KEYWORD,
           EMAIL_KEYWORD,
           EMAIL_TEXT,
