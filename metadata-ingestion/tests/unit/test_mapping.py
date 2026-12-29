@@ -388,6 +388,67 @@ def test_operation_processor_institutional_memory_no_description():
     assert aspect_map == {}
 
 
+def test_operation_processor_institutional_memory_multiple_doc_links():
+    # Two add_doc_link rules matching the same entity should both land in
+    # the institutional memory aspect, not drop each other.
+    raw_props = {
+        "wiki_link": "https://wiki.example.com/model",
+        "runbook_link": "https://runbooks.example.com/model",
+    }
+    processor = OperationProcessor(
+        operation_defs={
+            "wiki_link": {
+                "match": ".*",
+                "operation": "add_doc_link",
+                "config": {"link": "{{ $match }}", "description": "Wiki"},
+            },
+            "runbook_link": {
+                "match": ".*",
+                "operation": "add_doc_link",
+                "config": {"link": "{{ $match }}", "description": "Runbook"},
+            },
+        },
+    )
+    aspect_map = processor.process(raw_props)
+    assert "add_doc_link" in aspect_map
+
+    doc_link_aspect: InstitutionalMemoryClass = aspect_map["add_doc_link"]
+    assert [(e.url, e.description) for e in doc_link_aspect.elements] == [
+        ("https://wiki.example.com/model", "Wiki"),
+        ("https://runbooks.example.com/model", "Runbook"),
+    ]
+
+
+def test_operation_processor_doc_link_missing_description_keeps_other_rules():
+    # A rule missing its description is skipped; it must not take the
+    # valid doc link rules after it down with it.
+    raw_props = {
+        "wiki_link": "https://wiki.example.com/model",
+        "runbook_link": "https://runbooks.example.com/model",
+    }
+    processor = OperationProcessor(
+        operation_defs={
+            "wiki_link": {
+                "match": ".*",
+                "operation": "add_doc_link",
+                "config": {"link": "{{ $match }}"},
+            },
+            "runbook_link": {
+                "match": ".*",
+                "operation": "add_doc_link",
+                "config": {"link": "{{ $match }}", "description": "Runbook"},
+            },
+        },
+    )
+    aspect_map = processor.process(raw_props)
+    assert "add_doc_link" in aspect_map
+
+    doc_link_aspect: InstitutionalMemoryClass = aspect_map["add_doc_link"]
+    assert [(e.url, e.description) for e in doc_link_aspect.elements] == [
+        ("https://runbooks.example.com/model", "Runbook"),
+    ]
+
+
 def test_operation_processor_matching_nested_props():
     raw_props = {
         "gdpr": {
