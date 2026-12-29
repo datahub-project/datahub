@@ -375,6 +375,11 @@ class VertexAITrainingExtractor:
                         if window.reads_all
                         else TRAINING_JOBS_SKIPPED_LATER
                     )
+                else:
+                    # A job left out may be the only one that names its dataset.
+                    self._carry.keep_kind(
+                        self._get_scope().project, [ResourceKinds.DATASET]
+                    )
                 self.report.warning(
                     title=TRAINING_JOBS_LEFT_OUT_TITLE,
                     message=message,

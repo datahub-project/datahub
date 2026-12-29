@@ -408,7 +408,10 @@ def test_pipeline_that_only_the_runs_own_read_names_stays(
 ) -> None:
     named = pipeline_run("r1", ago(days=3))
     other = pipeline_run("b1", ago(hours=6), pipeline="pipe-b")
-    vertex = FakeVertex([without_compiled_name(pipeline_run("r1", ago(days=3))), other])
+    # Not saved: the own read of the newer run shows the same step.
+    older = pipeline_run("r0", ago(days=4))
+    listed = without_compiled_name(pipeline_run("r1", ago(days=3)))
+    vertex = FakeVertex([listed, older, other])
     vertex.single_reads[named.name] = named
     first = check(tmp_path, vertex, skip_unchanged_runs=switch)
     assert first.saved() == {FLOW: ["r1"], "pipe-b": ["b1"]}

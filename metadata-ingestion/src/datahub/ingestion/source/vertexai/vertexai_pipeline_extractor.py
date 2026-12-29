@@ -774,6 +774,7 @@ class VertexAIPipelineExtractor:
         chosen = self._choose_runs(window)
 
         pending = _PendingTaskLineage()
+        specs: Dict[bytes, bytes] = {}
         try:
             for job_count, (listed, writes_pipeline) in enumerate(chosen, start=1):
                 log_progress(job_count, None, "PipelineJobs")
@@ -783,8 +784,7 @@ class VertexAIPipelineExtractor:
                 if window.full_list is None:
                     self._note_flow_run(window, pipeline)
                 else:
-                    spec = listed.packed.spec
-                    listed.packed = pack_run(pipeline, {spec: spec})
+                    listed.packed = pack_run(pipeline, specs)
                 yield from self._gen_run_workunits(
                     window,
                     pipeline,

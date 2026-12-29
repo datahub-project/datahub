@@ -2,7 +2,7 @@ import gc
 import json
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Union
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Set, Type, Union
 from unittest.mock import patch
 
 import google.cloud.aiplatform as aiplatform
@@ -268,10 +268,10 @@ class SlowJobs(FakeJobs):
 
 class PagedJobs(FakeJobs):
     """Lists one custom job per page, and notes how many listed jobs the connector
-    holds each time it asks for a page."""
+    holds each time it asks for a page. `job_list_error` comes on the second."""
 
-    def __init__(self, jobs: Sequence[JobProto]) -> None:
-        super().__init__(jobs)
+    def __init__(self, jobs: Sequence[JobProto], **options: Any) -> None:
+        super().__init__(jobs, **options)
         self.held: List[int] = []
 
     def list_custom_jobs(self, request: Dict[str, Any], **_: Any) -> Any:
@@ -288,6 +288,8 @@ class PagedJobs(FakeJobs):
             sum(isinstance(o, aiplatform.CustomJob) for o in gc.get_objects())
         )
         page = int(request.page_token or 0)
+        if page and self.job_list_error:
+            raise self.job_list_error
         more = page + 1 < len(self.jobs)
         return ListCustomJobsResponse(
             custom_jobs=[self.jobs[page]], next_page_token=str(page + 1) if more else ""
@@ -492,6 +494,24 @@ def test_automl_dataset_leaves_when_its_job_is_deleted(tmp_path: Path) -> None:
     assert dataset in last.soft_deleted
 
 
+@pytest.mark.parametrize("switch", [{}, SWITCH_OFF], ids=["on", "off"])
+def test_automl_dataset_stays_while_the_limit_leaves_out_its_job(
+    switch: Dict[str, Any], tmp_path: Path
+) -> None:
+    def next_ingestion(day: int, jobs: List[JobProto], **config: Any) -> Result:
+        vertex = FakeJobs(jobs, now=NOW + timedelta(days=day))
+        return read(tmp_path, vertex, **config, **switch)
+
+    automl = past_cap(TrainingJobTypes.AUTOML_TABULAR_TRAINING_JOB, dataset_id="900")
+    (dataset,) = {
+        urn for urn, _ in next_ingestion(0, automl).aspects("datasetProperties")
+    }
+    limit = {"max_training_jobs_per_type": 1}
+    assert dataset not in next_ingestion(1, automl, **limit).soft_deleted
+    # No custom job names a dataset, so leaving one out keeps none.
+    assert dataset in next_ingestion(2, past_cap(CUSTOM_JOB), **limit).soft_deleted
+
+
 @pytest.mark.parametrize("job_type", ONE_OF_EACH_LIST)
 def test_job_window_starts_ten_minutes_below_the_ingestion_start(
     job_type: str, tmp_path: Path
@@ -509,12 +529,17 @@ def test_job_window_starts_below_the_first_of_the_two_job_lists(tmp_path: Path) 
     assert window_start(after(tmp_path, SlowJobs([]))) == NOT_HELD
 
 
+@pytest.mark.parametrize(
+    "vertex_type", [FakeJobs, PagedJobs], ids=["first_page", "second_page"]
+)
 def test_job_times_unchanged_when_the_job_list_is_lost(
-    tmp_path: Path, retries_run_out: None
+    vertex_type: Type[FakeJobs], tmp_path: Path, retries_run_out: None
 ) -> None:
-    vertex = FakeJobs([], runs=[pipeline_run("run-1", CREATED)])
+    jobs = [job(CUSTOM_JOB, name, CREATED) for name in ("job-1", "job-2")]
+    vertex = vertex_type(jobs, runs=[pipeline_run("run-1", CREATED)])
     vertex.job_list_error = ServiceUnavailable("x")
     result = after(tmp_path, vertex, include_pipelines=True)
+    assert result.written_runs == {"run-1"}
     saved = datetime_to_ts_millis(SAVED)
     assert window_start(result) == saved
     assert result.pair().newest_job_create_millis == saved
@@ -1098,17 +1123,26 @@ def test_relisted_jobs_fill_the_cap_slots_left(tmp_path: Path) -> None:
     assert result.written_runs == {"new1", "old1"}
 
 
-@pytest.mark.parametrize("limit, written", [(0, set()), (-1, {"new1", "new2", "old1"})])
-def test_limit_of_zero_or_less(limit: int, written: Set[str], tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "limit, written, left_out",
+    [
+        (0, set(), 4),
+        (-1, {"new1", "new2", "old1"}, 5),
+        (None, {"new1", "new2", "old1", "old2"}, 0),
+    ],
+)
+def test_limit_of_zero_or_less(
+    limit: Optional[int], written: Set[str], left_out: int, tmp_path: Path
+) -> None:
     ages = {"old1": 7, "old2": 6, "new1": 4, "new2": 3}
     jobs = [job(CUSTOM_JOB, name, ago(hours=age)) for name, age in ages.items()]
     config = {"max_training_jobs_per_type": limit, **only(CUSTOM_JOB)}
     result = after(tmp_path, FakeJobs(jobs), newest_job=ago(hours=5), **config)
     assert result.written_runs == written
-    assert report(result).training_jobs_skipped_by_cap == 4 - limit
+    assert report(result).training_jobs_skipped_by_cap == left_out
     assert result.pair().newest_job_create_millis == datetime_to_ts_millis(ago(hours=3))
     without_jobs = after(tmp_path, FakeJobs([]), **config)
-    assert report(without_jobs).training_jobs_skipped_by_cap == -limit
+    assert report(without_jobs).training_jobs_skipped_by_cap == -(limit or 0)
 
 
 def test_job_list_holds_no_more_jobs_than_the_limit(tmp_path: Path) -> None:
@@ -1192,7 +1226,8 @@ def test_switch_off_old_job_does_not_move_the_job_window_back(tmp_path: Path) ->
         job(CUSTOM_JOB, "long", ago(days=40), state="RUNNING"),
         job(CUSTOM_JOB, "short", CREATED, state="RUNNING"),
     ]
-    first = read(tmp_path, FakeJobs(running), **SWITCH_OFF)
+    # The lookback of the recipe counts only with the switch on.
+    first = read(tmp_path, FakeJobs(running), initial_lookback_days=90, **SWITCH_OFF)
     assert first.written_runs == {"long", "short"}
     assert window_start(first) == HELD
 

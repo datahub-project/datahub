@@ -532,3 +532,23 @@ def test_models_only_recipe_lost_state_read_fails_the_project(
     ]
     assert not written_models(tmp_path)
     assert jobs_to_commit(pipeline) == [STALE_REMOVAL_JOB_ID]
+
+
+def test_stale_removal_state_is_not_read_when_removal_is_off(tmp_path: Path) -> None:
+    stateful = recipe(tmp_path)["source"]["config"]["stateful_ingestion"]
+    with patch.object(
+        FileIngestionCheckpointingProvider,
+        "get_latest_checkpoint",
+        autospec=True,
+        side_effect=FileIngestionCheckpointingProvider.get_latest_checkpoint,
+    ) as read:
+        run_with_file_state(
+            tmp_path,
+            prior=PRIOR_STATE,
+            config_overrides={
+                "stateful_ingestion": {**stateful, "remove_stale_metadata": False}
+            },
+        )
+    assert {call.kwargs["job_name"] for call in read.call_args_list} == {
+        VERTEXAI_JOB_ID
+    }
