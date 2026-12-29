@@ -43,14 +43,15 @@ _QUERY_LOG_TABLE_PATTERN = re.compile(r"^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+)?$")
 
 # SELECT queries recorded in system.query_log. Each row's raw query text is fed
 # to the SqlParsingAggregator as an observed query; the aggregator does the SQL
-# parsing and usage aggregation (buckets, top users/queries), so this query only
-# needs to surface the raw statement plus the user and timestamp.
+# parsing and usage aggregation (buckets, top users/queries). COLUMNS selects
+# the exact database field when present, so older custom views still work.
 CLICKHOUSE_USAGE_SQL = """\
 SELECT query_id
      , query
      , user                AS username
      , query_start_time    AS starttime
      , event_time          AS endtime
+     , COLUMNS('^current_database$')
      , normalized_query_hash
   FROM {query_log_table}
  WHERE is_initial_query
@@ -221,12 +222,10 @@ class ClickHouseUsageSource(Source):
                 session_id=row_dict.get("query_id"),
                 timestamp=timestamp,
                 user=user_urn,
-                # Don't pass a default_db. ClickHouse uses 2-level (database.table)
-                # naming, but for a 2-level dialect sqlglot slots an existing database
-                # qualifier into `db` and lets default_db fill `catalog`, over-qualifying
-                # already-qualified names into incorrect URNs like
-                # "default.analytics_marts.table".
+                # Like the ClickHouse source, use the schema slot for database.table.
+                # default_db would add a catalog to already qualified names.
                 default_db=None,
+                default_schema=row_dict.get("current_database") or None,
                 query_hash=str(row_dict.get("normalized_query_hash", "")),
             )
 

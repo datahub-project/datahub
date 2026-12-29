@@ -77,6 +77,7 @@ def test_observed_queries_mapping(monkeypatch):
                 "query_id": "q1",
                 "query": "SELECT col_a FROM my_db.events",
                 "username": "  alice  ",
+                "current_database": "other_db",
                 "starttime": datetime(2020, 4, 14, 6, 0, 0),
                 "endtime": datetime(2020, 4, 14, 6, 0, 1),
                 "normalized_query_hash": 12345,
@@ -120,6 +121,7 @@ def test_observed_queries_mapping(monkeypatch):
     assert observed[0].timestamp == datetime(2020, 4, 14, 6, 0, 0, tzinfo=timezone.utc)
     # ClickHouse is 2-level; default_db must not be passed to the parser.
     assert observed[0].default_db is None
+    assert observed[0].default_schema == "other_db"
     assert observed[0].query_hash == "12345"
 
 
@@ -149,6 +151,67 @@ def test_usage_statistics_generated_via_aggregator(monkeypatch):
     total_query_count = sum(a.totalSqlQueries or 0 for a in usage_aspects)
     assert total_query_count == 3
     source.close()
+
+
+def test_usage_resolves_tables_in_each_query_database(monkeypatch):
+    # The first two statements have identical SQL and normalized hashes.
+    rows = [
+        _FakeRow(
+            {
+                "query_id": f"q{i}",
+                "query": f"SELECT amount FROM {table}",
+                "username": "alice",
+                "starttime": datetime(2020, 4, 14, 6, i),
+                "current_database": database,
+                "normalized_query_hash": query_hash,
+            }
+        )
+        for i, (database, table, query_hash) in enumerate(
+            [
+                ("sales", "orders", 11),
+                ("audit", "orders", 11),
+                ("audit", "sales.orders", 12),
+            ]
+        )
+    ]
+    source = _make_source(rows, monkeypatch)
+    try:
+        usage = [
+            (wu.metadata.entityUrn, wu.metadata.aspect.totalSqlQueries)
+            for wu in source.get_workunits_internal()
+            if isinstance(
+                getattr(wu.metadata, "aspect", None), DatasetUsageStatisticsClass
+            )
+        ]
+        assert sorted(usage) == [
+            ("urn:li:dataset:(urn:li:dataPlatform:clickhouse,audit.orders,PROD)", 1),
+            ("urn:li:dataset:(urn:li:dataPlatform:clickhouse,sales.orders,PROD)", 2),
+        ]
+    finally:
+        source.close()
+
+
+def test_usage_view_without_database_context(monkeypatch):
+    query = "SELECT amount FROM orders"
+    rows = [
+        _FakeRow({"query": query}),
+        _FakeRow({"query": query, "current_database": ""}),
+        _FakeRow({"query": query, "current_database": None}),
+    ]
+    source = _make_source(rows, monkeypatch)
+    try:
+        # Fake rows alone cannot catch a missing or unconditional projection.
+        source.config.query_log_table = "logs.legacy_view"
+        sql = source._make_usage_query()
+        assert "FROM logs.legacy_view" in sql
+        assert "COLUMNS('^current_database$')" in sql
+        assert [q.default_schema for q in source._get_observed_queries()] == [
+            None,
+            None,
+            None,
+        ]
+    finally:
+        source.close()
 
 
 def test_observed_query_without_username_has_no_user(monkeypatch):
