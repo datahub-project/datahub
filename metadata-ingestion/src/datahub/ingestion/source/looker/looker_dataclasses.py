@@ -60,47 +60,114 @@ def is_non_view_lkml_file(path: str) -> bool:
     return _is_skipped_include_file(path) or path.endswith(MODEL_FILE_EXTENSION)
 
 
-def _other_project_roots(
+def _partition_project_roots(
+    normalized_project_root: pathlib.Path,
     resolved_project_root: pathlib.Path,
+    resolved_including_dir: Optional[pathlib.Path],
     resolved_project_name: str,
     base_projects_folder: Dict[str, pathlib.Path],
-) -> Tuple[pathlib.Path, ...]:
-    """Return resolved roots of other projects that are not ancestors of ``resolved_project_root``."""
-    roots: List[pathlib.Path] = []
+) -> Tuple[Tuple[pathlib.Path, ...], Tuple[Tuple[pathlib.Path, pathlib.Path], ...]]:
+    """Split other configured projects into excluded roots and roots containing the including file."""
+    other_roots: List[pathlib.Path] = []
+    imported_check_roots: List[Tuple[pathlib.Path, pathlib.Path]] = [
+        (normalized_project_root, resolved_project_root)
+    ]
     for other_project, other_folder in base_projects_folder.items():
         if other_project == resolved_project_name:
             continue
-        other_root = other_folder.resolve()
+        other_resolved = other_folder.resolve()
         if (
-            other_root != resolved_project_root
-            and other_root not in resolved_project_root.parents
+            other_resolved == resolved_project_root
+            or other_resolved in resolved_project_root.parents
         ):
-            roots.append(other_root)
-    return tuple(roots)
+            continue
+        if resolved_including_dir is not None and (
+            other_resolved == resolved_including_dir
+            or other_resolved in resolved_including_dir.parents
+        ):
+            other_normalized = pathlib.Path(os.path.normpath(other_folder.absolute()))
+            imported_check_roots.append((other_normalized, other_resolved))
+            continue
+        other_roots.append(other_resolved)
+    return tuple(other_roots), tuple(imported_check_roots)
 
 
 def _is_in_imported_project(
     normalized_file: pathlib.Path,
     resolved_file: pathlib.Path,
-    normalized_project_root: pathlib.Path,
-    resolved_project_root: pathlib.Path,
+    imported_check_roots: Tuple[Tuple[pathlib.Path, pathlib.Path], ...],
     other_project_roots: Tuple[pathlib.Path, ...],
 ) -> bool:
     """Return True if a matched file lies under an imported-project directory."""
-    for candidate, root in (
-        (normalized_file, normalized_project_root),
-        (resolved_file, resolved_project_root),
-    ):
-        try:
-            rel_parts = candidate.relative_to(root).parts
-        except ValueError:
-            rel_parts = ()
-        if rel_parts and rel_parts[0] == IMPORTED_PROJECTS:
-            return True
+    for normalized_root, resolved_root in imported_check_roots:
+        for candidate, root in (
+            (normalized_file, normalized_root),
+            (resolved_file, resolved_root),
+        ):
+            try:
+                rel_parts = candidate.relative_to(root).parts
+            except ValueError:
+                rel_parts = ()
+            if rel_parts and rel_parts[0] == IMPORTED_PROJECTS:
+                return True
     return any(
         resolved_file == other_root or other_root in resolved_file.parents
         for other_root in other_project_roots
     )
+
+
+def _expand_include_glob(
+    glob_expr: str,
+    is_wildcard: bool,
+    resolved_project_folder: str,
+    resolved_project_name: str,
+    resolved_including_dir: Optional[pathlib.Path],
+    base_projects_folder: Dict[str, pathlib.Path],
+) -> List[str]:
+    """Expand a LookML include glob to deduplicated, sorted resolved file paths."""
+    if is_wildcard:
+        normalized_project_root = pathlib.Path(
+            os.path.normpath(pathlib.Path(resolved_project_folder).absolute())
+        )
+        resolved_project_root = pathlib.Path(resolved_project_folder).resolve()
+        other_project_roots, imported_check_roots = _partition_project_roots(
+            normalized_project_root,
+            resolved_project_root,
+            resolved_including_dir,
+            resolved_project_name,
+            base_projects_folder,
+        )
+    else:
+        other_project_roots = ()
+        imported_check_roots = ()
+
+    included_files: List[str] = []
+    seen_in_glob: Set[str] = set()
+    for matched in sorted(
+        set(
+            glob.glob(glob_expr, recursive=True)
+            + glob.glob(f"{glob_expr}.lkml", recursive=True)
+        )
+    ):
+        p = pathlib.Path(matched)
+        # We don't want to match directories. The '**' glob can be used to
+        # recurse into directories, but LookML wildcards do not traverse
+        # imported_projects/ folders (those require explicit //project/... includes).
+        if not p.is_file():
+            continue
+        resolved_file = p.resolve()
+        if is_wildcard and _is_in_imported_project(
+            pathlib.Path(os.path.normpath(p.absolute())),
+            resolved_file,
+            imported_check_roots,
+            other_project_roots,
+        ):
+            continue
+        resolved_str = str(resolved_file)
+        if resolved_str not in seen_in_glob:
+            seen_in_glob.add(resolved_str)
+            included_files.append(resolved_str)
+    return included_files
 
 
 @dataclass
@@ -220,6 +287,7 @@ class LookerModel:
         """
 
         resolved = []
+        resolved_including_dir: Optional[pathlib.Path] = None
         for inc in includes:
             # Filter out dashboards and manifests - dashboards come from the looker source.
             if _is_skipped_include_file(inc):
@@ -272,57 +340,19 @@ class LookerModel:
             # "**" matches an arbitrary number of directories in LookML
             # we also resolve these paths to absolute paths so we can de-dup effectively later on
             is_wildcard = glob.has_magic(inc)
-            normalized_project_root = (
-                pathlib.Path(
-                    os.path.normpath(pathlib.Path(resolved_project_folder).absolute())
-                )
-                if is_wildcard
-                else None
+            is_remote_include = inc.startswith("//")
+            if is_wildcard and not is_remote_include and resolved_including_dir is None:
+                resolved_including_dir = pathlib.Path(path).parent.resolve()
+            included_files = _expand_include_glob(
+                glob_expr=glob_expr,
+                is_wildcard=is_wildcard,
+                resolved_project_folder=resolved_project_folder,
+                resolved_project_name=resolved_project_name,
+                resolved_including_dir=(
+                    None if is_remote_include else resolved_including_dir
+                ),
+                base_projects_folder=base_projects_folder,
             )
-            resolved_project_root = (
-                pathlib.Path(resolved_project_folder).resolve() if is_wildcard else None
-            )
-            other_project_roots = (
-                _other_project_roots(
-                    resolved_project_root,
-                    resolved_project_name,
-                    base_projects_folder,
-                )
-                if resolved_project_root is not None
-                else ()
-            )
-            included_files: List[str] = []
-            seen_in_glob: Set[str] = set()
-            for matched in sorted(
-                set(
-                    glob.glob(glob_expr, recursive=True)
-                    + glob.glob(f"{glob_expr}.lkml", recursive=True)
-                )
-            ):
-                p = pathlib.Path(matched)
-                # We don't want to match directories. The '**' glob can be used to
-                # recurse into directories, but LookML wildcards do not traverse
-                # imported_projects/ folders (those require explicit //project/... includes).
-                if not p.is_file():
-                    continue
-                resolved_file = p.resolve()
-                if (
-                    is_wildcard
-                    and normalized_project_root is not None
-                    and resolved_project_root is not None
-                    and _is_in_imported_project(
-                        pathlib.Path(os.path.normpath(p.absolute())),
-                        resolved_file,
-                        normalized_project_root,
-                        resolved_project_root,
-                        other_project_roots,
-                    )
-                ):
-                    continue
-                resolved_str = str(resolved_file)
-                if resolved_str not in seen_in_glob:
-                    seen_in_glob.add(resolved_str)
-                    included_files.append(resolved_str)
             logger.debug(
                 f"traversal_path={traversal_path}, included_files = {included_files}, seen_so_far: {seen_so_far}"
             )

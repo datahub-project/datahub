@@ -236,6 +236,318 @@ view: child {
         assert {d["name"] for d in merged_dims} == {"extra", "id", "shared"}
         assert ctx.raw_view["dimensions"] == child_dims_before
 
+    def test_three_level_extends_inherits_fields_across_files_without_mutating_parents(
+        self, project: LookMLProject
+    ) -> None:
+        gp_path = project.write(
+            "views/grandparent.view.lkml",
+            """
+view: grandparent {
+  sql_table_name: analytics.orders ;;
+  dimension: gp_only { type: string sql: ${TABLE}.gp_only ;; }
+  dimension: overridden_by_parent { type: string sql: ${TABLE}.gp_val ;; }
+  dimension: overridden_by_child { type: string sql: ${TABLE}.gp_child ;; }
+  dimension_group: created { type: time timeframes: [date] sql: ${TABLE}.created_at ;; }
+  measure: gp_count { type: count }
+}
+""",
+        )
+        parent_path = project.write(
+            "views/parent.view.lkml",
+            """
+include: "/views/grandparent.view.lkml"
+view: parent {
+  extends: [grandparent]
+  dimension: parent_only { type: string sql: ${TABLE}.parent_only ;; }
+  dimension: overridden_by_parent { type: string sql: ${TABLE}.parent_val ;; }
+  measure: parent_sum { type: sum sql: ${TABLE}.amount ;; }
+}
+""",
+        )
+        ctx = project.context(
+            """
+include: "/views/parent.view.lkml"
+view: child {
+  extends: [parent]
+  dimension: child_only { type: string sql: ${TABLE}.child_only ;; }
+  dimension: overridden_by_child { type: string sql: ${TABLE}.child_val ;; }
+}
+""",
+            "child",
+            file_name="views/child.view.lkml",
+        )
+
+        dims = {d["name"]: d for d in ctx.dimensions()}
+        assert set(dims) == {
+            "gp_only",
+            "parent_only",
+            "child_only",
+            "overridden_by_parent",
+            "overridden_by_child",
+        }
+        assert dims["overridden_by_parent"]["sql"] == "${TABLE}.parent_val"
+        assert dims["overridden_by_child"]["sql"] == "${TABLE}.child_val"
+        assert {m["name"] for m in ctx.measures()} == {"gp_count", "parent_sum"}
+        assert [g["name"] for g in ctx.dimension_groups()] == ["created"]
+
+        # Parent and grandparent cached view dicts remain unmutated.
+        parent_vf = project.load(parent_path)
+        gp_vf = project.load(gp_path)
+        assert parent_vf is not None and gp_vf is not None
+        assert {d["name"] for d in parent_vf.views[0]["dimensions"]} == {
+            "parent_only",
+            "overridden_by_parent",
+        }
+        assert {d["name"] for d in gp_vf.views[0]["dimensions"]} == {
+            "gp_only",
+            "overridden_by_parent",
+            "overridden_by_child",
+        }
+
+    def test_multiple_extends_collects_fields_from_all_parents_with_last_winning(
+        self, project: LookMLProject
+    ) -> None:
+        lkml = """
+view: a_base {
+  dimension: a_base_dim { type: string sql: ${TABLE}.a_base_dim ;; }
+  dimension: shared_ab { type: string sql: ${TABLE}.from_a_base ;; }
+}
+view: a {
+  extends: [a_base]
+  dimension: a_dim { type: string sql: ${TABLE}.a_dim ;; }
+  dimension: shared_ab { type: string sql: ${TABLE}.from_a ;; }
+  measure: a_measure { type: count }
+}
+view: b {
+  dimension: b_dim { type: string sql: ${TABLE}.b_dim ;; }
+  dimension: shared_ab { type: string sql: ${TABLE}.from_b ;; }
+  dimension: shared_child { type: string sql: ${TABLE}.from_b_child ;; }
+  measure: b_measure { type: sum sql: ${TABLE}.amount ;; }
+}
+view: child {
+  extends: [a, b]
+  dimension: child_dim { type: string sql: ${TABLE}.child_dim ;; }
+  dimension: shared_child { type: string sql: ${TABLE}.from_child ;; }
+}
+"""
+        ctx = project.context(lkml, "child")
+
+        dims = {d["name"]: d for d in ctx.dimensions()}
+        assert set(dims) == {
+            "a_base_dim",
+            "a_dim",
+            "b_dim",
+            "child_dim",
+            "shared_ab",
+            "shared_child",
+        }
+        assert dims["shared_ab"]["sql"] == "${TABLE}.from_b"
+        assert dims["shared_child"]["sql"] == "${TABLE}.from_child"
+        assert {m["name"] for m in ctx.measures()} == {"a_measure", "b_measure"}
+
+    def test_unresolvable_grandparent_still_returns_parent_and_child_fields(
+        self, project: LookMLProject
+    ) -> None:
+        project.write(
+            "views/parent.view.lkml",
+            """
+view: parent {
+  extends: [missing_grandparent]
+  sql_table_name: analytics.parent ;;
+  dimension: parent_dim { type: string sql: ${TABLE}.parent_dim ;; }
+}
+""",
+        )
+        ctx = project.context(
+            """
+include: "/views/parent.view.lkml"
+view: child {
+  extends: [parent]
+  dimension: child_dim { type: string sql: ${TABLE}.child_dim ;; }
+}
+""",
+            "child",
+            file_name="views/child.view.lkml",
+        )
+
+        assert {d["name"] for d in ctx.dimensions()} == {"child_dim", "parent_dim"}
+
+    def test_cyclic_extends_does_not_recurse_infinitely(
+        self, project: LookMLProject
+    ) -> None:
+        lkml = """
+view: alpha {
+  extends: [beta]
+  dimension: a_dim { type: string sql: ${TABLE}.a_dim ;; }
+}
+view: beta {
+  extends: [alpha]
+  dimension: b_dim { type: string sql: ${TABLE}.b_dim ;; }
+}
+"""
+        ctx = project.context(lkml, "alpha")
+
+        assert {d["name"] for d in ctx.dimensions()} == {"a_dim", "b_dim"}
+
+    def test_sql_table_name_and_derived_table_lookup_remain_non_recursive(
+        self, project: LookMLProject
+    ) -> None:
+        lkml = """
+view: gp_table {
+  sql_table_name: analytics.gp_table ;;
+}
+view: parent_dt {
+  extends: [gp_table]
+  derived_table: { sql: SELECT id FROM analytics.parent_src ;; }
+}
+view: child_from_dt {
+  extends: [parent_dt]
+}
+view: gp_dt {
+  derived_table: { sql: SELECT id FROM analytics.gp_dt_src ;; }
+}
+view: parent_table {
+  extends: [gp_dt]
+  sql_table_name: analytics.parent_table ;;
+}
+view: child_from_table {
+  extends: [parent_table]
+}
+"""
+        ctx_dt = project.context(lkml, "child_from_dt")
+        assert ctx_dt.derived_table()["sql"] == "SELECT id FROM analytics.parent_src"
+        assert ctx_dt._get_sql_table_name_field() is None
+
+        ctx_table = project.context(lkml, "child_from_table")
+        assert ctx_table._get_sql_table_name_field() == "analytics.parent_table"
+        assert ctx_table.get_including_extends("derived_table") is None
+
+    def test_diamond_extends_preserves_precedence_and_linear_traversal(
+        self, project: LookMLProject
+    ) -> None:
+        lkml = """
+view: base {
+  dimension: x { type: string sql: ${TABLE}.from_base ;; }
+  dimension: base_only { type: string sql: ${TABLE}.base_only ;; }
+}
+view: left {
+  extends: [base]
+  dimension: x { type: string sql: ${TABLE}.from_left ;; }
+  dimension: left_only { type: string sql: ${TABLE}.left_only ;; }
+}
+view: right {
+  extends: [base]
+  dimension: right_only { type: string sql: ${TABLE}.right_only ;; }
+}
+view: child {
+  extends: [left, right]
+}
+"""
+        ctx = project.context(lkml, "child")
+        dims = {d["name"]: d for d in ctx.dimensions()}
+        assert set(dims) == {"x", "base_only", "left_only", "right_only"}
+        # right appears after left in extends, so right's inherited base.x wins over left.x.
+        assert dims["x"]["sql"] == "${TABLE}.from_base"
+
+        # Deep diamond DAG (depth 25 -> 2^25 naive paths) must resolve instantaneously in O(V + E).
+        deep_blocks = [
+            "view: d_0 { dimension: root_dim { type: string sql: ${TABLE}.root ;; } }"
+        ]
+        for level in range(1, 26):
+            prev_a = f"d_{level - 1}_a" if level > 1 else "d_0"
+            prev_b = f"d_{level - 1}_b" if level > 1 else "d_0"
+            if level == 1:
+                deep_blocks.append("view: d_1_a { extends: [d_0] }")
+                deep_blocks.append("view: d_1_b { extends: [d_0] }")
+            else:
+                deep_blocks.append(
+                    f"view: d_{level}_a {{ extends: [{prev_a}, {prev_b}] }}"
+                )
+                deep_blocks.append(
+                    f"view: d_{level}_b {{ extends: [{prev_a}, {prev_b}] }}"
+                )
+        deep_blocks.append(
+            "view: deep_leaf { extends: [d_25_a, d_25_b] dimension: leaf_dim { type: string } }"
+        )
+        deep_ctx = project.context("\n".join(deep_blocks), "deep_leaf")
+        assert {d["name"] for d in deep_ctx.dimensions()} == {"root_dim", "leaf_dim"}
+
+    def test_multiple_extends_blocks_and_refinements_on_grandparent(
+        self, lookml_project_factory: Callable[..., LookMLProject]
+    ) -> None:
+        proj = lookml_project_factory(process_refinements=True)
+        proj.write(
+            "views/grandparent.view.lkml",
+            "view: grandparent { dimension: gp_dim { type: string } }\n",
+        )
+        proj.write(
+            "refinements/gp.layer.lkml",
+            "view: +grandparent { dimension: gp_refined_dim { type: string } }\n",
+        )
+        proj.write(
+            "views/parent_a.view.lkml",
+            'include: "/views/grandparent.view.lkml"\n'
+            "view: parent_a { extends: [grandparent] dimension: a_dim { type: string } }\n",
+        )
+        proj.write(
+            "views/parent_b.view.lkml",
+            "view: parent_b { dimension: b_dim { type: string } }\n",
+        )
+        ctx = proj.context(
+            """
+include: "/views/parent_a.view.lkml"
+include: "/views/parent_b.view.lkml"
+view: child {
+  extends: [parent_a]
+  extends: [parent_b]
+  dimension: c_dim { type: string }
+}
+""",
+            "child",
+            file_name="views/child.view.lkml",
+        )
+        assert {d["name"] for d in ctx.dimensions()} == {
+            "gp_dim",
+            "gp_refined_dim",
+            "a_dim",
+            "b_dim",
+            "c_dim",
+        }
+
+    def test_unresolvable_direct_parent_raises_on_dimensions_and_nameless_ancestor_field_is_skipped(
+        self, project: LookMLProject
+    ) -> None:
+        missing_ctx = project.context("view: child { extends: [ghost] }", "child")
+        with pytest.raises(NameError):
+            missing_ctx.dimensions()
+
+        self_ctx = project.context(
+            "view: self_loop { extends: [self_loop] }", "self_loop"
+        )
+        with pytest.raises(AssertionError):
+            self_ctx.dimensions()
+
+        lkml = """
+view: grandparent {
+  dimension: { type: string }
+  dimension: valid_gp { type: string }
+}
+view: parent {
+  extends: [grandparent]
+  dimension: valid_parent { type: string }
+}
+view: child {
+  extends: [parent]
+  dimension: valid_child { type: string }
+}
+"""
+        ctx = project.context(lkml, "child")
+        assert {d["name"] for d in ctx.dimensions()} == {
+            "valid_gp",
+            "valid_parent",
+            "valid_child",
+        }
+
 
 class TestViewFileName:
     def test_relative_to_base_folder(self, project: LookMLProject) -> None:

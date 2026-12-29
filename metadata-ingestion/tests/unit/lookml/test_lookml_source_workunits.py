@@ -1259,3 +1259,136 @@ class TestLookMLRefinementsEndToEnd:
             "urn:li:dataset:(urn:li:dataPlatform:postgres,warehouse.clean.events,PROD)"
         ]
         assert run.source.reporter.warnings.total_elements == 0
+
+    def test_three_level_extends_preserves_grandparent_columns_and_lineage_when_refinements_disabled(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        root = tmp_path / "repo"
+        write_lkml(root / "manifest.lkml", MANIFEST)
+        write_lkml(
+            root / "views" / "grandparent.view.lkml",
+            "view: grandparent {\n"
+            "  sql_table_name: analytics.orders ;;\n"
+            "  dimension: gp_id { type: number sql: ${TABLE}.gp_id ;; }\n"
+            "}\n",
+        )
+        write_lkml(
+            root / "views" / "parent.view.lkml",
+            'include: "/views/grandparent.view"\n'
+            "view: parent {\n"
+            "  extends: [grandparent]\n"
+            "  sql_table_name: analytics.orders ;;\n"
+            "  dimension: parent_col { type: string sql: ${TABLE}.parent_col ;; }\n"
+            "}\n",
+        )
+        write_lkml(
+            root / "views" / "child.view.lkml",
+            'include: "/views/parent.view"\n'
+            "view: child {\n"
+            "  extends: [parent]\n"
+            "  dimension: child_col { type: string sql: ${TABLE}.child_col ;; }\n"
+            "}\n",
+        )
+        write_lkml(
+            root / "models" / "sales.model.lkml",
+            'connection: "my_connection"\n'
+            'include: "/views/*.view"\n'
+            "explore: child {}\n",
+        )
+
+        run = run_source(base_config(root, process_refinements=False))
+        child_urn = dataset_urn("my_project.view.child")
+        schema = run.aspects(SchemaMetadataClass)[child_urn]
+        assert isinstance(schema, SchemaMetadataClass)
+        assert {f.fieldPath for f in schema.fields} == {
+            "gp_id",
+            "parent_col",
+            "child_col",
+        }
+        lineage = run.aspects(UpstreamLineageClass)[child_urn]
+        assert isinstance(lineage, UpstreamLineageClass)
+        assert lineage.fineGrainedLineages is not None
+        upstream_fields = {
+            u for fgl in lineage.fineGrainedLineages for u in (fgl.upstreams or [])
+        }
+        assert (
+            "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:postgres,warehouse.analytics.orders,PROD),gp_id)"
+            in upstream_fields
+        )
+
+    def test_unresolvable_grandparent_still_emits_child_view(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        root = tmp_path / "repo"
+        write_lkml(root / "manifest.lkml", MANIFEST)
+        write_lkml(
+            root / "views" / "parent.view.lkml",
+            "view: parent {\n"
+            "  extends: [missing_grandparent]\n"
+            "  sql_table_name: analytics.orders ;;\n"
+            "  dimension: parent_col { type: string sql: ${TABLE}.parent_col ;; }\n"
+            "}\n",
+        )
+        write_lkml(
+            root / "views" / "child.view.lkml",
+            'include: "/views/parent.view"\n'
+            "view: child {\n"
+            "  extends: [parent]\n"
+            "  dimension: child_col { type: string sql: ${TABLE}.child_col ;; }\n"
+            "}\n",
+        )
+        write_lkml(
+            root / "models" / "sales.model.lkml",
+            'connection: "my_connection"\n'
+            'include: "/views/*.view"\n'
+            "explore: child {}\n",
+        )
+
+        run = run_source(base_config(root, process_refinements=False))
+        child_urn = dataset_urn("my_project.view.child")
+        schema = run.aspects(SchemaMetadataClass)[child_urn]
+        assert isinstance(schema, SchemaMetadataClass)
+        assert {f.fieldPath for f in schema.fields} == {"parent_col", "child_col"}
+
+    def test_monorepo_project_in_project_dependencies_emits_its_own_views(
+        self, tmp_path: pathlib.Path
+    ) -> None:
+        root = tmp_path / "monorepo"
+        write_lkml(
+            root / "projects" / "a" / "views" / "orders.view.lkml",
+            "view: orders {\n"
+            "  sql_table_name: analytics.orders ;;\n"
+            "  dimension: id { type: number sql: ${TABLE}.id ;; }\n"
+            "}\n",
+        )
+        write_lkml(
+            root / "projects" / "a" / "models" / "sales.model.lkml",
+            'connection: "my_connection"\n'
+            'include: "../views/*.view.lkml"\n'
+            'include: "/**/*.view.lkml"\n'
+            "explore: orders {}\n"
+            "explore: other {}\n",
+        )
+        write_lkml(
+            root / "projects" / "b" / "views" / "other.view.lkml",
+            "view: other {\n"
+            "  sql_table_name: analytics.other ;;\n"
+            "  dimension: id { type: number sql: ${TABLE}.id ;; }\n"
+            "}\n",
+        )
+
+        run = run_source(
+            base_config(
+                root,
+                project_dependencies={
+                    "a": str(root / "projects" / "a"),
+                    "b": str(root / "projects" / "b"),
+                },
+            )
+        )
+        assert self._upstreams_for(run, dataset_urn("my_project.view.orders")) == [
+            "urn:li:dataset:(urn:li:dataPlatform:postgres,warehouse.analytics.orders,PROD)"
+        ]
+        assert dataset_urn("my_project.view.other") not in run.urns_with(
+            ViewPropertiesClass
+        )

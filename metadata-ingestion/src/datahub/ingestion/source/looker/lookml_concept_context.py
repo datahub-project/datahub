@@ -1,12 +1,9 @@
 import itertools
 import logging
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set, Tuple
 
-from datahub.ingestion.source.looker.looker_common import (
-    ViewFieldValue,
-    find_view_from_resolved_includes,
-)
+from datahub.ingestion.source.looker.looker_common import ViewFieldValue
 from datahub.ingestion.source.looker.looker_config import LookerConnectionDefinition
 from datahub.ingestion.source.looker.looker_constant import (
     DIMENSION_GROUPS,
@@ -33,27 +30,30 @@ _DERIVED_TABLE_PERSISTENCE_KEYS = frozenset(
 
 
 def merge_parent_and_child_fields(
-    child_fields: List[dict], parent_fields: List[dict]
+    child_fields: List[Dict], parent_fields: List[Dict]
 ) -> List[Dict]:
     # Fetch the fields from the parent view, i.e., the view name mentioned in view.extends, and include those
     # fields in child_fields. This inclusion will resolve the fields according to the precedence rules mentioned
     # in the LookML documentation: https://cloud.google.com/looker/docs/reference/param-view-extends.
 
-    merged_fields: List[dict] = list(child_fields)
+    merged_fields: List[Dict] = []
     # Create a map field-name vs field
-    child_field_map: dict = {}
-    for field in merged_fields:
-        assert NAME in field, (
-            "A lookml view must have a name field"
-        )  # name is required field of lookml field array
-
+    child_field_map: Dict[str, Dict] = {}
+    for field in child_fields:
+        if not isinstance(field, dict) or NAME not in field:
+            logger.warning(
+                f"Skipping LookML field missing required '{NAME}' attribute: {field}"
+            )
+            continue
         child_field_map[field[NAME]] = field
+        merged_fields.append(field)
 
     for field in parent_fields:
-        assert NAME in field, (
-            "A lookml view must have a name field"
-        )  # name is required field of lookml field array
-
+        if not isinstance(field, dict) or NAME not in field:
+            logger.warning(
+                f"Skipping LookML field missing required '{NAME}' attribute: {field}"
+            )
+            continue
         if field[NAME] in child_field_map:
             # Fields defined in the child view take higher precedence.
             # This is an override case where the child has redefined the parent field.
@@ -244,6 +244,7 @@ class LookerViewContext:
     looker_refinement_resolver: LookerRefinementResolver
     base_folder_path: str
     reporter: LookMLSourceReport
+    _inherited_views: Optional[List[Dict]]
 
     def __init__(
         self,
@@ -262,33 +263,70 @@ class LookerViewContext:
         self.looker_refinement_resolver = looker_refinement_resolver
         self.base_folder_path = base_folder_path
         self.reporter = reporter
+        self._inherited_views = None
+
+    @staticmethod
+    def _extends_list(raw_view: Dict) -> List[str]:
+        return list(
+            itertools.chain.from_iterable(
+                raw_view.get("extends", raw_view.get("extends__all", []))
+            )
+        )
+
+    def _find_view_in_file(
+        self,
+        target_view_name: str,
+        view_file: LookerViewFile,
+    ) -> Optional[Tuple[LookerViewFile, Dict]]:
+        # The view could live in the same file.
+        for raw_view in view_file.views:
+            if raw_view.get(NAME) == target_view_name:
+                return (
+                    view_file,
+                    self.looker_refinement_resolver.apply_view_refinement(raw_view),
+                )
+
+        # Or, it could live in one of the imports.
+        for include in view_file.get_resolved_includes():
+            included_viewfile = self.view_file_loader.load_viewfile(
+                include.include,
+                include.project,
+                self.view_connection,
+                self.reporter,
+            )
+            if not included_viewfile:
+                continue
+            for raw_view in included_viewfile.views:
+                if raw_view.get(NAME) == target_view_name:
+                    return (
+                        included_viewfile,
+                        self.looker_refinement_resolver.apply_view_refinement(raw_view),
+                    )
+        return None
+
+    def _resolve_extends_view(
+        self,
+        target_view_name: str,
+        view_file: LookerViewFile,
+    ) -> Optional[Tuple[LookerViewFile, Dict]]:
+        resolved = self._find_view_in_file(target_view_name, view_file)
+        if (
+            resolved is None
+            and view_file.absolute_file_path != self.view_file.absolute_file_path
+        ):
+            resolved = self._find_view_in_file(target_view_name, self.view_file)
+        if resolved is None:
+            logger.warning(
+                f"failed to resolve view {target_view_name} included from {view_file.absolute_file_path}"
+            )
+        return resolved
 
     def resolve_extends_view_name(
         self,
         target_view_name: str,
-    ) -> Optional[dict]:
-        # The view could live in the same file.
-        for raw_view in self.view_file.views:
-            raw_view_name = raw_view["name"]
-            if raw_view_name == target_view_name:
-                return self.looker_refinement_resolver.apply_view_refinement(raw_view)
-
-        # Or, it could live in one of the imports.
-        view = find_view_from_resolved_includes(
-            connection=self.view_connection,
-            resolved_includes=self.view_file.get_resolved_includes(),
-            looker_viewfile_loader=self.view_file_loader,
-            target_view_name=target_view_name,
-            reporter=self.reporter,
-        )
-
-        if view:
-            return self.looker_refinement_resolver.apply_view_refinement(view[1])
-        else:
-            logger.warning(
-                f"failed to resolve view {target_view_name} included from {self.view_file.absolute_file_path}"
-            )
-            return None
+    ) -> Optional[Dict]:
+        resolved = self._resolve_extends_view(target_view_name, self.view_file)
+        return resolved[1] if resolved is not None else None
 
     def _get_parent_attribute(
         self,
@@ -297,11 +335,7 @@ class LookerViewContext:
         """
         Search for the attribute_name in the parent views of the current view and return its value.
         """
-        extends = list(
-            itertools.chain.from_iterable(
-                self.raw_view.get("extends", self.raw_view.get("extends__all", []))
-            )
-        )
+        extends = self._extends_list(self.raw_view)
 
         # Following Looker's precedence rules.
         # reversed the view-names mentioned in `extends` attribute
@@ -320,20 +354,80 @@ class LookerViewContext:
 
         return None
 
+    def _get_inherited_views(self) -> List[Dict]:
+        """Return ``self.raw_view`` followed by all resolved ancestors in Looker precedence order."""
+        if self._inherited_views is not None:
+            return self._inherited_views
+
+        ordered: List[Dict] = []
+        visited: Set[str] = set()
+
+        def visit(
+            raw_view: Dict,
+            view_file: LookerViewFile,
+            ancestry: Set[str],
+            depth: int,
+        ) -> None:
+            ordered.append(raw_view)
+            view_name = raw_view.get(NAME)
+            if view_name is not None:
+                visited.add(view_name)
+
+            # Following Looker's precedence rules: later entries in `extends` override
+            # earlier ones, and child fields override parent fields.
+            for extend in reversed(self._extends_list(raw_view)):
+                if depth == 0:
+                    assert extend != raw_view[NAME], "a view cannot extend itself"
+                if extend in ancestry:
+                    logger.warning(
+                        f"Skipping cyclic extends reference {extend} in view {raw_view[NAME]} of"
+                        f" file {view_file.absolute_file_path}"
+                    )
+                    continue
+                if extend in visited:
+                    continue
+                resolved = self._resolve_extends_view(extend, view_file)
+                if resolved is None:
+                    if depth == 0:
+                        raise NameError(
+                            f"failed to resolve extends view {extend} in view {raw_view[NAME]} of"
+                            f" file {view_file.absolute_file_path}"
+                        )
+                    continue
+                parent_view_file, parent_raw_view = resolved
+                visit(
+                    raw_view=parent_raw_view,
+                    view_file=parent_view_file,
+                    ancestry=ancestry | {extend},
+                    depth=depth + 1,
+                )
+
+        visit(
+            raw_view=self.raw_view,
+            view_file=self.view_file,
+            ancestry={self.raw_view[NAME]},
+            depth=0,
+        )
+        self._inherited_views = ordered
+        return ordered
+
     def get_including_extends(
         self,
         field: str,
     ) -> Optional[Any]:
-        # According to Looker's inheritance rules, we need to merge the fields(i.e. dimensions, measures and
-        # dimension_groups) from both the child and parent.
+        # According to Looker's inheritance rules, we need to merge the fields (i.e. dimensions,
+        # measures and dimension_groups) recursively from every view listed in extends.
         if field in [DIMENSIONS, DIMENSION_GROUPS, MEASURES]:
-            # Get the child fields
-            child_fields = self._get_list_dict(field)
-            # merge parent and child fields
-            return merge_parent_and_child_fields(
-                child_fields=child_fields,
-                parent_fields=self._get_parent_attribute(attribute_name=field) or [],
-            )
+            merged: List[Dict] = []
+            for view in self._get_inherited_views():
+                view_fields = view.get(field)
+                if not isinstance(view_fields, list):
+                    continue
+                merged = merge_parent_and_child_fields(
+                    child_fields=merged,
+                    parent_fields=view_fields,
+                )
+            return merged
         else:
             # Return the field from the current view if it exists.
             if field in self.raw_view:
@@ -439,12 +533,6 @@ class LookerViewContext:
         return file_name.strip(
             "/"
         )  # strip / from path to make it equivalent to source_file attribute of LookerModelExplore API
-
-    def _get_list_dict(self, attribute_name: str) -> List[Dict]:
-        ans: Optional[List[Dict]] = self.raw_view.get(attribute_name)
-        if ans is not None:
-            return ans
-        return []
 
     def dimensions(self) -> List[Dict]:
         return self.get_including_extends(field=DIMENSIONS) or []

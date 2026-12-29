@@ -334,6 +334,88 @@ class TestLookerModelFromDict:
             ProjectInclude(project="foreign", include=nested_dep_refine)
         ]
 
+    def test_monorepo_project_dependency_model_resolves_its_own_relative_wildcards(
+        self, lookml_project: LookMLProject
+    ) -> None:
+        proj_a_view = lookml_project.write(
+            "projects/a/views/orders.view.lkml",
+            "view: orders { sql_table_name: db.a.orders ;; }\n",
+        )
+        lookml_project.write(
+            "projects/a/imported_projects/sub/views/sub.view.lkml",
+            "view: sub { sql_table_name: db.sub.sub ;; }\n",
+        )
+        lookml_project.write(
+            "projects/b/views/other.view.lkml",
+            "view: other { sql_table_name: db.b.other ;; }\n",
+        )
+        lookml_project.write(
+            "imported_projects/ext/views/ext.view.lkml",
+            "view: ext { sql_table_name: db.ext.ext ;; }\n",
+        )
+        lookml_project.projects["a"] = lookml_project.base_folder / "projects" / "a"
+        lookml_project.projects["b"] = lookml_project.base_folder / "projects" / "b"
+        model_a_path = lookml_project.write("projects/a/models/sales.model.lkml")
+        root_level_model_a = lookml_project.write("projects/a/sales.model.lkml")
+
+        # Relative wildcard from a model inside projects/a keeps projects/a's own views.
+        rel_resolved = lookml_project.resolve_includes(
+            ["../views/*.view.lkml"], model_a_path
+        )
+        assert [r.include for r in rel_resolved] == [proj_a_view]
+
+        # A model directly in projects/a/ (not in a subdirectory) also keeps its own views
+        # while excluding projects/a/imported_projects/.
+        root_level_resolved = lookml_project.resolve_includes(
+            ["**/*.view.lkml"], root_level_model_a
+        )
+        assert [r.include for r in root_level_resolved] == [proj_a_view]
+
+        # Root wildcard from projects/a still excludes sibling dependency projects/b
+        # and both root and subproject imported_projects/.
+        root_resolved = lookml_project.resolve_includes(
+            ["/**/*.view.lkml"], model_a_path
+        )
+        assert [r.include for r in root_resolved] == [proj_a_view]
+
+    def test_monorepo_symlinked_model_and_remote_nested_wildcard_isolation(
+        self, lookml_project: LookMLProject, tmp_path: pathlib.Path
+    ) -> None:
+        proj_a_view = lookml_project.write(
+            "projects/a/views/orders.view.lkml",
+            "view: orders { sql_table_name: db.a.orders ;; }\n",
+        )
+        sub_view = lookml_project.write(
+            "projects/a/nested/views/sub.view.lkml",
+            "view: sub { sql_table_name: db.sub.sub ;; }\n",
+        )
+        lookml_project.projects["a"] = lookml_project.base_folder / "projects" / "a"
+        lookml_project.projects["sub"] = (
+            lookml_project.base_folder / "projects" / "a" / "nested"
+        )
+
+        # Symlinked model inside projects/a/models/ still resolves projects/a's own views.
+        external_model = tmp_path / "external_sales.model.lkml"
+        external_model.write_text('connection: "c"\n')
+        models_dir = lookml_project.base_folder / "projects" / "a" / "models"
+        models_dir.mkdir(parents=True, exist_ok=True)
+        symlink_model = models_dir / "sales.model.lkml"
+        symlink_model.symlink_to(external_model)
+
+        symlink_resolved = lookml_project.resolve_includes(
+            ["../views/*.view.lkml"], str(symlink_model)
+        )
+        assert [r.include for r in symlink_resolved] == [proj_a_view]
+
+        # Remote wildcard //a/**/*.view.lkml evaluated from a file inside nested project
+        # `sub` must not leak `sub`'s views under project `a`.
+        sub_model = lookml_project.write("projects/a/nested/models/sub.model.lkml")
+        remote_resolved = lookml_project.resolve_includes(
+            ["//a/**/*.view.lkml"], sub_model
+        )
+        assert remote_resolved == [ProjectInclude(project="a", include=proj_a_view)]
+        assert all(r.include != sub_view for r in remote_resolved)
+
     def test_local_wildcard_excludes_symlinked_imported_project(
         self, lookml_project: LookMLProject, tmp_path: pathlib.Path
     ) -> None:

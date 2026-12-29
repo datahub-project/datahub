@@ -17,18 +17,20 @@ the one you are on and the one you are moving to, not just the target.
 
 ### LookML: view refinements apply view-level parameters, local wildcards skip `imported_projects/`, and persisted SQL derived tables report `materialized: true` ([#20583](https://github.com/datahub-project/datahub/pull/20583))
 
-**Affected:** all LookML ingestion recipes (for local wildcard scoping and persisted SQL derived tables); LookML recipes with `process_refinements: true` (for view refinement handling).
+**Affected:** all LookML ingestion recipes (for local wildcard scoping, persisted SQL derived tables, and inherited `extends` fields); LookML recipes with `process_refinements: true` (for view refinement handling).
 
 **Before:**
 
 - Local wildcard includes such as `/**/*.view` could match files under `imported_projects/` and emit their views under the wrong project.
 - SQL-based derived tables always reported `viewProperties.materialized: false`, even when persistence parameters (`persist_for`, `datagroup_trigger`, `sql_trigger_value`, `interval_trigger`, or `materialized_view: yes`) were set.
+- Views with multi-level `extends` or multiple extended views (`extends: [a, b]`) could miss inherited dimensions, measures, and dimension groups (and their column lineage).
 - With `process_refinements: true`, a view refinement (`view: +name`) applied only dimensions, measures, and dimension groups, ignoring view-level parameters such as `sql_table_name` and `derived_table`, and refinements were only read from `.view.lkml` and `.explore.lkml` files.
 
 **Now:**
 
-- Local wildcard includes (such as `/**/*.view`) no longer pick up views under `imported_projects/` (or nested project dependency directories).
+- Local wildcard includes (such as `/**/*.view`) no longer pick up views under `imported_projects/` (or nested project dependency directories outside the including file's project).
 - Persisted SQL-based derived tables now report `viewProperties.materialized: true`.
+- Inherited dimensions, measures, and dimension groups are now collected recursively from every view listed in `extends` (`sql_table_name` and `derived_table` lookup remains single-level), so some views will gain inherited columns and column lineage they were previously missing.
 - With `process_refinements: true`, view refinements apply the view parameters they set (`derived_table` is merged sub-parameter by sub-parameter; `extends` in a refinement is still not applied), and refinements are also read from the model file and from any included `.lkml` file in top-to-bottom model declaration order. Upstream dataset URNs and lineage of refined views can change on this upgrade.
 
 **What to do:**
