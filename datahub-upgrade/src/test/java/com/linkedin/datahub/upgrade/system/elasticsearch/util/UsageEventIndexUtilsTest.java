@@ -1,28 +1,36 @@
 package com.linkedin.datahub.upgrade.system.elasticsearch.util;
 
 import com.datahub.context.OperationFingerprint;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.gms.factory.search.BaseElasticSearchComponentsFactory;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.metadata.utils.elasticsearch.responses.RawResponse;
 import io.datahubproject.metadata.context.OperationContext;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.LongSupplier;
+import org.apache.http.HttpEntity;
 import org.apache.http.HttpVersion;
+import org.apache.http.ProtocolVersion;
+import org.apache.http.StatusLine;
 import org.apache.http.entity.ContentType;
 import org.apache.http.entity.StringEntity;
 import org.apache.http.message.BasicStatusLine;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
+import org.mockito.stubbing.OngoingStubbing;
+import org.mockito.verification.VerificationMode;
 import org.opensearch.OpenSearchStatusException;
 import org.opensearch.action.admin.indices.alias.get.GetAliasesRequest;
 import org.opensearch.client.GetAliasesResponse;
 import org.opensearch.client.Request;
 import org.opensearch.client.RequestOptions;
+import org.opensearch.client.Response;
 import org.opensearch.client.ResponseException;
 import org.opensearch.client.indices.CreateIndexRequest;
 import org.opensearch.client.indices.CreateIndexResponse;
@@ -78,78 +86,115 @@ public class UsageEventIndexUtilsTest {
     }
   }
 
+  private static StatusLine statusLine(int code, String reason) {
+    return new StatusLine() {
+      @Override
+      public int getStatusCode() {
+        return code;
+      }
+
+      @Override
+      public String getReasonPhrase() {
+        return reason;
+      }
+
+      @Override
+      public ProtocolVersion getProtocolVersion() {
+        return null;
+      }
+    };
+  }
+
+  private static StatusLine http11StatusLine(int code, String reason) {
+    return new BasicStatusLine(HttpVersion.HTTP_1_1, code, reason);
+  }
+
+  private OngoingStubbing<RawResponse> whenRequest() throws IOException {
+    return Mockito.when(
+        searchClient.performLowLevelRequest(
+            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)));
+  }
+
+  private void verifyRequests(VerificationMode mode) throws IOException {
+    Mockito.verify(searchClient, mode)
+        .performLowLevelRequest(
+            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+  }
+
+  private void stubStatus(RawResponse response, StatusLine status) {
+    Mockito.when(response.getStatusLine()).thenReturn(status);
+  }
+
+  private void stubExceptionStatus(ResponseException exception, StatusLine status) {
+    Mockito.when(exception.getResponse()).thenReturn(Mockito.mock(Response.class));
+    Mockito.when(exception.getResponse().getStatusLine()).thenReturn(status);
+  }
+
+  private void stubNotFound() {
+    Mockito.when(responseException.getMessage()).thenReturn("404 Not Found");
+    stubExceptionStatus(responseException, statusLine(404, "Not Found"));
+  }
+
+  private static void stubGetNotFound(ResponseException getException) {
+    Mockito.when(getException.getMessage()).thenReturn("404 Not Found");
+    Response getResponse = Mockito.mock(Response.class);
+    Mockito.when(getException.getResponse()).thenReturn(getResponse);
+    Mockito.when(getResponse.getStatusLine()).thenReturn(statusLine(404, "Not Found"));
+  }
+
+  private void stubExistingPolicy() throws IOException {
+    // Mock GET request - policy exists
+    whenRequest().thenReturn(rawResponse);
+    stubStatus(rawResponse, statusLine(200, "OK"));
+
+    // Mock response body for seq_no and primary_term extraction
+    HttpEntity mockEntity = Mockito.mock(HttpEntity.class);
+    Mockito.when(rawResponse.getEntity()).thenReturn(mockEntity);
+    Mockito.when(mockEntity.getContent())
+        .thenReturn(
+            new ByteArrayInputStream("{\"_seq_no\": 123, \"_primary_term\": 456}".getBytes()));
+  }
+
+  private void stubExistingPolicyWithMapper() throws IOException {
+    // Mock ObjectMapper to successfully extract seq_no and primary_term
+    Mockito.when(operationContext.getObjectMapper()).thenReturn(new ObjectMapper());
+
+    stubExistingPolicy();
+  }
+
+  private void stubMissingPolicyThenCreate(StatusLine createStatus) throws IOException {
+    whenRequest().thenReturn(rawResponse).thenReturn(rawResponse);
+    Mockito.when(rawResponse.getStatusLine())
+        .thenReturn(http11StatusLine(404, "Not Found"))
+        .thenReturn(createStatus);
+  }
+
   @Test
   public void testCreateIlmPolicy_Success() throws IOException {
     // Arrange
     String policyName = "test_policy";
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 200;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "OK";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    whenRequest().thenReturn(rawResponse);
+    stubStatus(rawResponse, statusLine(200, "OK"));
 
     // Act
     UsageEventIndexUtils.createIlmPolicy(operationContext, esComponents, policyName);
 
     // Assert
-    Mockito.verify(searchClient)
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test
   public void testCreateIlmPolicy_AlreadyExists() throws IOException {
     // Arrange
     String policyName = "test_policy";
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 409;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Conflict";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    whenRequest().thenThrow(responseException);
+    stubExceptionStatus(responseException, statusLine(409, "Conflict"));
 
     // Act
     UsageEventIndexUtils.createIlmPolicy(operationContext, esComponents, policyName);
 
     // Assert - Should not throw exception
-    Mockito.verify(searchClient)
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test
@@ -161,106 +206,38 @@ public class UsageEventIndexUtilsTest {
     // This covers the outer catch block: } catch (ResponseException e) { if
     // (e.getResponse().getStatusLine().getStatusCode() == 409) { log.info("ILM policy {} already
     // exists", policyName); } else { throw e; } }
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException); // Direct ResponseException with 409
+    whenRequest().thenThrow(responseException); // Direct ResponseException with 409
 
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 409; // Outer ResponseException with 409
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Conflict";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return new org.apache.http.ProtocolVersion("HTTP", 1, 1);
-              }
-            });
+    stubExceptionStatus(responseException, http11StatusLine(409, "Conflict"));
 
     // Act
     UsageEventIndexUtils.createIlmPolicy(operationContext, esComponents, policyName);
 
     // Assert - Should succeed due to outer catch block handling 409
     // Should make 1 call that throws ResponseException with 409
-    Mockito.verify(searchClient, Mockito.times(1))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test
   public void testCreateIlmPolicy_Conflict() throws IOException {
     // Arrange
     String policyName = "test_policy";
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 409;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Conflict";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    whenRequest().thenReturn(rawResponse);
+    stubStatus(rawResponse, statusLine(409, "Conflict"));
 
     // Act
     UsageEventIndexUtils.createIlmPolicy(operationContext, esComponents, policyName);
 
     // Assert - Should succeed on first attempt due to 409 conflict
-    Mockito.verify(searchClient, Mockito.times(1))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test(expectedExceptions = IOException.class)
   public void testCreateIlmPolicy_OtherError() throws IOException {
     // Arrange
     String policyName = "test_policy";
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 500;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Internal Server Error";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    whenRequest().thenThrow(responseException);
+    stubExceptionStatus(responseException, statusLine(500, "Internal Server Error"));
 
     // Act
     UsageEventIndexUtils.createIlmPolicy(operationContext, esComponents, policyName);
@@ -270,28 +247,8 @@ public class UsageEventIndexUtilsTest {
   public void testCreateIlmPolicy_NonSuccessStatusCode() throws IOException {
     // Arrange
     String policyName = "test_policy";
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 400; // Bad Request - not 200, 201, or 409
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Bad Request";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    whenRequest().thenReturn(rawResponse);
+    stubStatus(rawResponse, statusLine(400, "Bad Request"));
 
     // Act
     UsageEventIndexUtils.createIlmPolicy(operationContext, esComponents, policyName);
@@ -307,45 +264,10 @@ public class UsageEventIndexUtilsTest {
     String policyName = "test_policy";
     String prefix = "test_";
     // FIX: Mock GET returning 404 (doesn't exist), then PUT returning 201 (created)
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
+    whenRequest().thenReturn(rawResponse);
     Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 404; // GET: policy doesn't exist
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Not Found";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            })
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 201; // PUT: created
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Created";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+        .thenReturn(statusLine(404, "Not Found"))
+        .thenReturn(statusLine(201, "Created"));
 
     // Act
     boolean result =
@@ -353,9 +275,7 @@ public class UsageEventIndexUtilsTest {
 
     // Assert
     Assert.assertTrue(result);
-    Mockito.verify(searchClient, Mockito.times(2))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(2));
   }
 
   @Test
@@ -365,30 +285,8 @@ public class UsageEventIndexUtilsTest {
     String prefix = "test_";
 
     // Mock ResponseException with 200 status (policy already exists)
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 200;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "OK";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    whenRequest().thenThrow(responseException);
+    stubExceptionStatus(responseException, statusLine(200, "OK"));
 
     // Act
     boolean result =
@@ -396,9 +294,7 @@ public class UsageEventIndexUtilsTest {
 
     // Assert - Should succeed and attempt to update existing policy
     Assert.assertTrue(result);
-    Mockito.verify(searchClient, Mockito.atLeast(1))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.atLeast(1));
   }
 
   @Test
@@ -408,51 +304,13 @@ public class UsageEventIndexUtilsTest {
     String prefix = "test_";
 
     // Mock ResponseException with 404 status (policy doesn't exist)
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
+    whenRequest()
         .thenThrow(responseException)
         .thenReturn(rawResponse); // Mock successful PUT response
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 404;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Not Found";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    stubExceptionStatus(responseException, statusLine(404, "Not Found"));
 
     // Mock successful PUT response for policy creation
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 201;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Created";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    stubStatus(rawResponse, statusLine(201, "Created"));
 
     // Act
     boolean result =
@@ -460,9 +318,7 @@ public class UsageEventIndexUtilsTest {
 
     // Assert - Should succeed and create new policy
     Assert.assertTrue(result);
-    Mockito.verify(searchClient, Mockito.atLeast(1))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.atLeast(1));
   }
 
   @Test(
@@ -474,10 +330,7 @@ public class UsageEventIndexUtilsTest {
     String prefix = "test_";
 
     // Mock IOException during policy creation
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(new IOException("Network error"));
+    whenRequest().thenThrow(new IOException("Network error"));
 
     // Act
     boolean result =
@@ -485,9 +338,7 @@ public class UsageEventIndexUtilsTest {
 
     // Assert - Should return false due to IOException
     Assert.assertFalse(result);
-    Mockito.verify(searchClient, Mockito.times(5))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(5));
   }
 
   @Test(
@@ -499,10 +350,7 @@ public class UsageEventIndexUtilsTest {
     String prefix = "test_";
 
     // Mock unexpected exception
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(new RuntimeException("Unexpected error"));
+    whenRequest().thenThrow(new RuntimeException("Unexpected error"));
 
     // Act
     boolean result =
@@ -510,9 +358,7 @@ public class UsageEventIndexUtilsTest {
 
     // Assert - Should return false due to unexpected exception
     Assert.assertFalse(result);
-    Mockito.verify(searchClient, Mockito.times(5))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(5));
   }
 
   @Test
@@ -538,9 +384,7 @@ public class UsageEventIndexUtilsTest {
     Assert.assertFalse(result);
     // No calls to performLowLevelRequest should be made since the exception occurs before retry
     // logic
-    Mockito.verify(searchClient, Mockito.never())
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.never());
   }
 
   @Test
@@ -552,46 +396,7 @@ public class UsageEventIndexUtilsTest {
     // Mock GET request returning 404 status (policy doesn't exist)
     // This covers the code path: if (getStatusCode == 404) { return createNewPolicy(esComponents,
     // endpoint, policyJson, policyName); }
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse) // Mock successful GET response with 404
-        .thenReturn(rawResponse); // Mock successful PUT response for policy creation
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 404; // First call returns 404 (GET), second call returns 201 (PUT)
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Not Found";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return new org.apache.http.ProtocolVersion("HTTP", 1, 1);
-              }
-            })
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 201; // Second call returns 201 (PUT)
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Created";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return new org.apache.http.ProtocolVersion("HTTP", 1, 1);
-              }
-            });
+    stubMissingPolicyThenCreate(http11StatusLine(201, "Created"));
 
     // Act
     boolean result =
@@ -600,9 +405,7 @@ public class UsageEventIndexUtilsTest {
     // Assert - Should return true since policy was successfully created
     Assert.assertTrue(result);
     // Should make 2 calls: GET (404) then PUT (201)
-    Mockito.verify(searchClient, Mockito.times(2))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(2));
   }
 
   @Test(
@@ -617,30 +420,8 @@ public class UsageEventIndexUtilsTest {
     // This covers the code path: log.warn("ISM policy operation failed with status: {}. Response:
     // {}. Will retry.", statusCode, responseBody); throw new RuntimeException("Retryable error: " +
     // statusCode + " - " + responseBody);
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 400; // Retryable error status
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Bad Request";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return new org.apache.http.ProtocolVersion("HTTP", 1, 1);
-              }
-            });
+    whenRequest().thenThrow(responseException);
+    stubExceptionStatus(responseException, http11StatusLine(400, "Bad Request"));
 
     // Act
     boolean result =
@@ -649,9 +430,7 @@ public class UsageEventIndexUtilsTest {
     // Assert - Should return false due to retryable error after exhausting retries
     Assert.assertFalse(result);
     // Should make 5 calls due to retry logic
-    Mockito.verify(searchClient, Mockito.times(5))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(5));
   }
 
   @Test
@@ -666,32 +445,11 @@ public class UsageEventIndexUtilsTest {
     // existing ISM policy {} (non-fatal): {}", policyName, updateException.getMessage()); return
     // true; }
     // FIX: Set up mock sequence correctly - first call 200, second call throws RuntimeException
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
+    whenRequest()
         .thenThrow(responseException) // First call throws 200 ResponseException
         .thenThrow(new RuntimeException("Update failed")); // Second call throws exception
 
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 200; // Policy already exists
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "OK";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return new org.apache.http.ProtocolVersion("HTTP", 1, 1);
-              }
-            });
+    stubExceptionStatus(responseException, http11StatusLine(200, "OK"));
 
     // Act
     boolean result =
@@ -700,9 +458,7 @@ public class UsageEventIndexUtilsTest {
     // Assert - Should return true even though update failed (non-fatal)
     Assert.assertTrue(result);
     // Should make 2 calls: first GET (200), then GET inside updateIsmPolicy (throws exception)
-    Mockito.verify(searchClient, Mockito.times(2))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(2));
   }
 
   @Test
@@ -715,46 +471,7 @@ public class UsageEventIndexUtilsTest {
     // This will trigger createNewPolicy, but we'll mock the PUT request to return 409 Conflict
     // This covers the code path: if (createStatusCode == 409) { log.info("ISM policy {} already
     // exists", policyName); return true; }
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse) // Mock successful GET response with 404
-        .thenReturn(rawResponse); // Mock successful PUT response with 409 Conflict
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 404; // First call returns 404 (GET)
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Not Found";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return new org.apache.http.ProtocolVersion("HTTP", 1, 1);
-              }
-            })
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 409; // Second call returns 409 Conflict (PUT)
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Conflict";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return new org.apache.http.ProtocolVersion("HTTP", 1, 1);
-              }
-            });
+    stubMissingPolicyThenCreate(http11StatusLine(409, "Conflict"));
 
     // Act
     boolean result =
@@ -763,9 +480,7 @@ public class UsageEventIndexUtilsTest {
     // Assert - Should return true since 409 means policy already exists (success)
     Assert.assertTrue(result);
     // Should make 2 calls: GET (404) then PUT (409)
-    Mockito.verify(searchClient, Mockito.times(2))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(2));
   }
 
   @Test
@@ -779,46 +494,7 @@ public class UsageEventIndexUtilsTest {
     // Server Error
     // This covers the code path: log.error("ISM policy creation returned status: {}",
     // createStatusCode); return false;
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse) // Mock successful GET response with 404
-        .thenReturn(rawResponse); // Mock successful PUT response with 500
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 404; // First call returns 404 (GET)
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Not Found";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return new org.apache.http.ProtocolVersion("HTTP", 1, 1);
-              }
-            })
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 500; // Second call returns 500 (PUT) - error status
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Internal Server Error";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return new org.apache.http.ProtocolVersion("HTTP", 1, 1);
-              }
-            });
+    stubMissingPolicyThenCreate(http11StatusLine(500, "Internal Server Error"));
 
     // Act
     boolean result =
@@ -827,9 +503,7 @@ public class UsageEventIndexUtilsTest {
     // Assert - Should return false due to error status
     Assert.assertFalse(result);
     // Should make 2 calls: GET (404) then PUT (500)
-    Mockito.verify(searchClient, Mockito.times(2))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(2));
   }
 
   @Test
@@ -842,29 +516,10 @@ public class UsageEventIndexUtilsTest {
     // This will trigger createNewPolicy, but we'll mock the PUT request to throw IOException
     // This covers the code path: } catch (IOException e) { log.error("Failed to create ISM policy
     // {}: {}", policyName, e.getMessage()); return false; }
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
+    whenRequest()
         .thenReturn(rawResponse) // Mock successful GET response with 404
         .thenThrow(new IOException("Network connection failed")); // Second call throws IOException
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 404; // First call returns 404 (GET)
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Not Found";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return new org.apache.http.ProtocolVersion("HTTP", 1, 1);
-              }
-            });
+    stubStatus(rawResponse, http11StatusLine(404, "Not Found"));
 
     // Act
     boolean result =
@@ -873,9 +528,7 @@ public class UsageEventIndexUtilsTest {
     // Assert - Should return false due to IOException
     Assert.assertFalse(result);
     // Should make 2 calls: GET (404) then PUT (throws IOException)
-    Mockito.verify(searchClient, Mockito.times(2))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(2));
   }
 
   @Test(
@@ -891,30 +544,8 @@ public class UsageEventIndexUtilsTest {
     // We'll mock the response entity to throw IOException when reading content
     // This covers the code path: } catch (IOException e) { return "Error reading response body: " +
     // e.getMessage(); }
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException); // ResponseException with 400 status
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 400; // Retryable error status
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Bad Request";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return new org.apache.http.ProtocolVersion("HTTP", 1, 1);
-              }
-            });
+    whenRequest().thenThrow(responseException); // ResponseException with 400 status
+    stubExceptionStatus(responseException, http11StatusLine(400, "Bad Request"));
 
     // Mock the response entity to throw IOException when reading content
     org.opensearch.client.Response mockResponse =
@@ -932,9 +563,7 @@ public class UsageEventIndexUtilsTest {
     // Assert - Should return false due to retryable error after exhausting retries
     Assert.assertFalse(result);
     // Should make 5 calls due to retry logic
-    Mockito.verify(searchClient, Mockito.times(5))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(5));
   }
 
   @Test
@@ -944,63 +573,22 @@ public class UsageEventIndexUtilsTest {
 
     // Mock GET request returning 404 (data stream doesn't exist)
     // Then mock PUT request returning 200 (successful creation)
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
+    whenRequest()
         .thenThrow(responseException) // First call: GET returns 404
         .thenReturn(rawResponse); // Second call: PUT returns 200
 
     // Mock 404 for GET (data stream doesn't exist)
     // FIX: Production code checks e.getMessage().contains("404")
-    Mockito.when(responseException.getMessage()).thenReturn("404 Not Found");
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 404;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Not Found";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    stubNotFound();
 
     // Mock 200 for PUT (successful creation)
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 200;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "OK";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    stubStatus(rawResponse, statusLine(200, "OK"));
 
     // Act
     UsageEventIndexUtils.createDataStream(operationContext, esComponents, dataStreamName);
 
     // Assert - Should make 2 calls: GET (404) then PUT (200)
-    Mockito.verify(searchClient, Mockito.times(2))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(2));
   }
 
   @Test
@@ -1010,36 +598,14 @@ public class UsageEventIndexUtilsTest {
 
     // Mock GET request returning 200 (data stream already exists)
     // Should return early without attempting PUT
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 200;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "OK";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    whenRequest().thenReturn(rawResponse);
+    stubStatus(rawResponse, statusLine(200, "OK"));
 
     // Act
     UsageEventIndexUtils.createDataStream(operationContext, esComponents, dataStreamName);
 
     // Assert - Should make only 1 call: GET (200) and return early
-    Mockito.verify(searchClient, Mockito.times(1))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test
@@ -1049,63 +615,22 @@ public class UsageEventIndexUtilsTest {
 
     // Mock GET request returning 404 (data stream doesn't exist)
     // Then mock PUT request returning 201 (successful creation)
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
+    whenRequest()
         .thenThrow(responseException) // First call: GET returns 404
         .thenReturn(rawResponse); // Second call: PUT returns 201
 
     // Mock 404 for GET (data stream doesn't exist)
     // FIX: Production code checks e.getMessage().contains("404"), so mock getMessage()
-    Mockito.when(responseException.getMessage()).thenReturn("404 Not Found");
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 404;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Not Found";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    stubNotFound();
 
     // Mock 201 for PUT (successful creation)
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 201;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Created";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    stubStatus(rawResponse, statusLine(201, "Created"));
 
     // Act
     UsageEventIndexUtils.createDataStream(operationContext, esComponents, dataStreamName);
 
     // Assert - Should make 2 calls: GET (404) then PUT (201)
-    Mockito.verify(searchClient, Mockito.times(2))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(2));
   }
 
   @Test
@@ -1117,59 +642,21 @@ public class UsageEventIndexUtilsTest {
     // Mock GET request returning 204 (unexpected non-200 status without exception)
     // This should fall through and proceed to create the data stream
     RawResponse getResponse = Mockito.mock(RawResponse.class);
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
+    whenRequest()
         .thenReturn(getResponse) // First call: GET returns 204
         .thenReturn(rawResponse); // Second call: PUT returns 200
 
     // Mock 204 for GET (unexpected status - not 200, so doesn't return early)
-    Mockito.when(getResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 204;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "No Content";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    stubStatus(getResponse, statusLine(204, "No Content"));
 
     // Mock 200 for PUT (successful creation)
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 200;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "OK";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    stubStatus(rawResponse, statusLine(200, "OK"));
 
     // Act - Should proceed to create since GET didn't return 200
     UsageEventIndexUtils.createDataStream(operationContext, esComponents, dataStreamName);
 
     // Assert - Should make 2 calls: GET (204) then PUT (200)
-    Mockito.verify(searchClient, Mockito.times(2))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(2));
   }
 
   @Test
@@ -1179,62 +666,21 @@ public class UsageEventIndexUtilsTest {
 
     // Mock GET request returning 404 (data stream doesn't exist)
     // Then mock PUT request returning 202 (unexpected but non-error status)
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
+    whenRequest()
         .thenThrow(responseException) // First call: GET returns 404
         .thenReturn(rawResponse); // Second call: PUT returns 202
 
     // Mock 404 for GET (data stream doesn't exist)
-    Mockito.when(responseException.getMessage()).thenReturn("404 Not Found");
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 404;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Not Found";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    stubNotFound();
 
     // Mock 202 for PUT (unexpected status - triggers warning log)
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 202;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Accepted";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    stubStatus(rawResponse, statusLine(202, "Accepted"));
 
     // Act - Should complete without exception but log a warning
     UsageEventIndexUtils.createDataStream(operationContext, esComponents, dataStreamName);
 
     // Assert - Should make 2 calls: GET (404) then PUT (202)
-    Mockito.verify(searchClient, Mockito.times(2))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(2));
   }
 
   @Test(expectedExceptions = ResponseException.class)
@@ -1246,56 +692,15 @@ public class UsageEventIndexUtilsTest {
     // Create a separate ResponseException for the GET 404
     ResponseException getException = Mockito.mock(ResponseException.class);
     // FIX: Production code checks e.getMessage().contains("404")
-    Mockito.when(getException.getMessage()).thenReturn("404 Not Found");
-    org.opensearch.client.Response getResponse = Mockito.mock(org.opensearch.client.Response.class);
-    Mockito.when(getException.getResponse()).thenReturn(getResponse);
-    Mockito.when(getResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 404;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Not Found";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    stubGetNotFound(getException);
 
     // Then mock PUT request throwing ResponseException with 500
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
+    whenRequest()
         .thenThrow(getException) // First call: GET returns 404
         .thenThrow(responseException); // Second call: PUT returns 500
 
     // Mock 500 for PUT (error)
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 500;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Internal Server Error";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    stubExceptionStatus(responseException, statusLine(500, "Internal Server Error"));
     Mockito.when(responseException.getMessage()).thenReturn("Some other error");
 
     // Act
@@ -1311,30 +716,8 @@ public class UsageEventIndexUtilsTest {
     // This should propagate the error and not attempt creation
     // FIX: getMessage() must NOT contain "404" so the exception is re-thrown
     Mockito.when(responseException.getMessage()).thenReturn("500 Internal Server Error");
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 500;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Internal Server Error";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    whenRequest().thenThrow(responseException);
+    stubExceptionStatus(responseException, statusLine(500, "Internal Server Error"));
     Mockito.when(responseException.getMessage()).thenReturn("Error checking existence");
 
     // Act
@@ -1350,66 +733,23 @@ public class UsageEventIndexUtilsTest {
     // Create a separate ResponseException for the GET 404
     ResponseException getException = Mockito.mock(ResponseException.class);
     // FIX: Production code checks e.getMessage().contains("404")
-    Mockito.when(getException.getMessage()).thenReturn("404 Not Found");
-    org.opensearch.client.Response getResponse = Mockito.mock(org.opensearch.client.Response.class);
-    Mockito.when(getException.getResponse()).thenReturn(getResponse);
-    Mockito.when(getResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 404;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Not Found";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    stubGetNotFound(getException);
 
     // Then mock PUT returning resource_already_exists_exception (race condition - created between
     // GET and PUT)
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
+    whenRequest()
         .thenThrow(getException) // First call: GET returns 404
         .thenThrow(responseException); // Second call: PUT returns resource_already_exists_exception
 
     // Mock resource_already_exists_exception for PUT
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 400;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Bad Request";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    stubExceptionStatus(responseException, statusLine(400, "Bad Request"));
     Mockito.when(responseException.getMessage()).thenReturn("resource_already_exists_exception");
 
     // Act
     UsageEventIndexUtils.createDataStream(operationContext, esComponents, dataStreamName);
 
     // Assert - Should handle already exists gracefully (race condition)
-    Mockito.verify(searchClient, Mockito.times(2))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(2));
   }
 
   @Test
@@ -1693,28 +1033,8 @@ public class UsageEventIndexUtilsTest {
     String prefix = "test_";
 
     // Mock the response to simulate AWS OpenSearch Service behavior
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 400; // AWS OpenSearch Service returns 400 for ISM policies
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Bad Request";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return new org.apache.http.ProtocolVersion("HTTP", 1, 1);
-              }
-            });
+    whenRequest().thenReturn(rawResponse);
+    stubStatus(rawResponse, http11StatusLine(400, "Bad Request"));
 
     // Act - This should handle the 400 error gracefully for AWS OpenSearch Service
     boolean result =
@@ -1723,9 +1043,7 @@ public class UsageEventIndexUtilsTest {
     // Assert - The method should complete without throwing an exception and return false
     Assert.assertFalse(result, "Policy creation should return false for 400 error");
     // For 400 errors, the retry logic will attempt 5 times before giving up
-    Mockito.verify(searchClient, Mockito.times(5))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(5));
   }
 
   @Test
@@ -1733,37 +1051,15 @@ public class UsageEventIndexUtilsTest {
     // Arrange
     String templateName = "test_template";
     String prefix = "test_";
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 200;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "OK";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    whenRequest().thenReturn(rawResponse);
+    stubStatus(rawResponse, statusLine(200, "OK"));
 
     // Act
     UsageEventIndexUtils.createIndexTemplate(
         operationContext, esComponents, templateName, "policy", 1, 1, prefix);
 
     // Assert
-    Mockito.verify(searchClient)
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test
@@ -1771,37 +1067,15 @@ public class UsageEventIndexUtilsTest {
     // Arrange
     String templateName = "test_template";
     String prefix = "test_";
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 201; // Created status code
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Created";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    whenRequest().thenReturn(rawResponse);
+    stubStatus(rawResponse, statusLine(201, "Created"));
 
     // Act
     UsageEventIndexUtils.createIndexTemplate(
         operationContext, esComponents, templateName, "policy", 1, 1, prefix);
 
     // Assert
-    Mockito.verify(searchClient)
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test
@@ -1809,39 +1083,15 @@ public class UsageEventIndexUtilsTest {
     // Arrange
     String templateName = "test_template";
     String prefix = "test_";
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 409;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Conflict";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    whenRequest().thenThrow(responseException);
+    stubExceptionStatus(responseException, statusLine(409, "Conflict"));
 
     // Act
     UsageEventIndexUtils.createIndexTemplate(
         operationContext, esComponents, templateName, "policy", 1, 1, prefix);
 
     // Assert - Should not throw exception
-    Mockito.verify(searchClient)
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test(expectedExceptions = IOException.class)
@@ -1849,30 +1099,8 @@ public class UsageEventIndexUtilsTest {
     // Arrange
     String templateName = "test_template";
     String prefix = "test_";
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 500;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Internal Server Error";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    whenRequest().thenThrow(responseException);
+    stubExceptionStatus(responseException, statusLine(500, "Internal Server Error"));
 
     // Act
     UsageEventIndexUtils.createIndexTemplate(
@@ -1884,37 +1112,15 @@ public class UsageEventIndexUtilsTest {
     // Arrange
     String templateName = "test_template";
     String prefix = "test_";
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 200;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "OK";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    whenRequest().thenReturn(rawResponse);
+    stubStatus(rawResponse, statusLine(200, "OK"));
 
     // Act
     UsageEventIndexUtils.createOpenSearchIndexTemplate(
         operationContext, esComponents, templateName, 1, 1, prefix);
 
     // Assert
-    Mockito.verify(searchClient)
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test
@@ -1922,37 +1128,15 @@ public class UsageEventIndexUtilsTest {
     // Arrange
     String templateName = "test_template";
     String prefix = "test_";
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 201; // Created status code
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Created";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    whenRequest().thenReturn(rawResponse);
+    stubStatus(rawResponse, statusLine(201, "Created"));
 
     // Act
     UsageEventIndexUtils.createOpenSearchIndexTemplate(
         operationContext, esComponents, templateName, 1, 1, prefix);
 
     // Assert
-    Mockito.verify(searchClient)
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test
@@ -1960,39 +1144,15 @@ public class UsageEventIndexUtilsTest {
     // Arrange
     String templateName = "test_template";
     String prefix = "test_";
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 409;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Conflict";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    whenRequest().thenThrow(responseException);
+    stubExceptionStatus(responseException, statusLine(409, "Conflict"));
 
     // Act
     UsageEventIndexUtils.createOpenSearchIndexTemplate(
         operationContext, esComponents, templateName, 1, 1, prefix);
 
     // Assert - Should not throw exception
-    Mockito.verify(searchClient)
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test(expectedExceptions = IOException.class)
@@ -2000,30 +1160,8 @@ public class UsageEventIndexUtilsTest {
     // Arrange
     String templateName = "test_template";
     String prefix = "test_";
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 500;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Internal Server Error";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    whenRequest().thenThrow(responseException);
+    stubExceptionStatus(responseException, statusLine(500, "Internal Server Error"));
 
     // Act
     UsageEventIndexUtils.createOpenSearchIndexTemplate(
@@ -2036,47 +1174,14 @@ public class UsageEventIndexUtilsTest {
     String policyName = "test_policy";
     String prefix = "test_";
 
-    // Mock GET request - policy exists
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 200;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "OK";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
-
-    // Mock response body for seq_no and primary_term extraction
-    // FIX: Create entity mock once and reuse it (avoid Mockito chaining issue)
-    org.apache.http.HttpEntity mockEntity = Mockito.mock(org.apache.http.HttpEntity.class);
-    Mockito.when(rawResponse.getEntity()).thenReturn(mockEntity);
-    Mockito.when(mockEntity.getContent())
-        .thenReturn(
-            new java.io.ByteArrayInputStream(
-                "{\"_seq_no\": 123, \"_primary_term\": 456}".getBytes()));
+    stubExistingPolicy();
 
     // Act
     UsageEventIndexUtils.updateIsmPolicy(esComponents, policyName, prefix, operationContext);
 
     // Assert - Should make 2 calls: GET to retrieve policy, then PUT to update with concurrency
     // control
-    Mockito.verify(searchClient, Mockito.times(2))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(2));
   }
 
   @Test
@@ -2086,38 +1191,14 @@ public class UsageEventIndexUtilsTest {
     String prefix = "test_";
 
     // Mock GET request - policy doesn't exist
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 404;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Not Found";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    whenRequest().thenThrow(responseException);
+    stubExceptionStatus(responseException, statusLine(404, "Not Found"));
 
     // Act
     UsageEventIndexUtils.updateIsmPolicy(esComponents, policyName, prefix, operationContext);
 
     // Assert - Should not throw exception for 404
-    Mockito.verify(searchClient)
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test
@@ -2127,38 +1208,14 @@ public class UsageEventIndexUtilsTest {
     String prefix = "test_";
 
     // Mock GET request - other error
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenThrow(responseException);
-    Mockito.when(responseException.getResponse())
-        .thenReturn(Mockito.mock(org.opensearch.client.Response.class));
-    Mockito.when(responseException.getResponse().getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 500;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "Internal Server Error";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
+    whenRequest().thenThrow(responseException);
+    stubExceptionStatus(responseException, statusLine(500, "Internal Server Error"));
 
     // Act
     UsageEventIndexUtils.updateIsmPolicy(esComponents, policyName, prefix, operationContext);
 
     // Assert - The method should handle the error gracefully and not throw an exception
-    Mockito.verify(searchClient)
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(1));
   }
 
   @Test
@@ -2167,51 +1224,14 @@ public class UsageEventIndexUtilsTest {
     String policyName = "test_policy";
     String prefix = "test_";
 
-    // Mock ObjectMapper to successfully extract seq_no and primary_term
-    Mockito.when(operationContext.getObjectMapper())
-        .thenReturn(new com.fasterxml.jackson.databind.ObjectMapper());
-
-    // Mock GET request - policy exists with valid JSON response
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 200;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "OK";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
-
-    // Mock response body for seq_no and primary_term extraction
-    // FIX: Create entity mock once and reuse it
-    org.apache.http.HttpEntity mockEntity = Mockito.mock(org.apache.http.HttpEntity.class);
-    Mockito.when(rawResponse.getEntity()).thenReturn(mockEntity);
-    Mockito.when(mockEntity.getContent())
-        .thenReturn(
-            new java.io.ByteArrayInputStream(
-                "{\"_seq_no\": 123, \"_primary_term\": 456}".getBytes()));
+    stubExistingPolicyWithMapper();
 
     // Act
     UsageEventIndexUtils.updateIsmPolicy(esComponents, policyName, prefix, operationContext);
 
     // Assert - Should make 2 calls: GET to retrieve policy, then PUT to update with concurrency
     // control
-    Mockito.verify(searchClient, Mockito.times(2))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(2));
   }
 
   @Test
@@ -2220,51 +1240,14 @@ public class UsageEventIndexUtilsTest {
     String policyName = "test_policy";
     String prefix = "test_";
 
-    // Mock ObjectMapper to successfully extract seq_no and primary_term
-    Mockito.when(operationContext.getObjectMapper())
-        .thenReturn(new com.fasterxml.jackson.databind.ObjectMapper());
-
-    // Mock GET request - policy exists
-    Mockito.when(
-            searchClient.performLowLevelRequest(
-                Mockito.any(OperationFingerprint.class), Mockito.any(Request.class)))
-        .thenReturn(rawResponse);
-    Mockito.when(rawResponse.getStatusLine())
-        .thenReturn(
-            new org.apache.http.StatusLine() {
-              @Override
-              public int getStatusCode() {
-                return 200;
-              }
-
-              @Override
-              public String getReasonPhrase() {
-                return "OK";
-              }
-
-              @Override
-              public org.apache.http.ProtocolVersion getProtocolVersion() {
-                return null;
-              }
-            });
-
-    // Mock response body for seq_no and primary_term extraction
-    // FIX: Create entity mock once and reuse it
-    org.apache.http.HttpEntity mockEntity = Mockito.mock(org.apache.http.HttpEntity.class);
-    Mockito.when(rawResponse.getEntity()).thenReturn(mockEntity);
-    Mockito.when(mockEntity.getContent())
-        .thenReturn(
-            new java.io.ByteArrayInputStream(
-                "{\"_seq_no\": 123, \"_primary_term\": 456}".getBytes()));
+    stubExistingPolicyWithMapper();
 
     // Act
     UsageEventIndexUtils.updateIsmPolicy(esComponents, policyName, prefix, operationContext);
 
     // Assert - Should make 2 calls: GET to retrieve policy, then PUT to update
     // The PUT will fail but the method should handle it gracefully
-    Mockito.verify(searchClient, Mockito.times(2))
-        .performLowLevelRequest(
-            Mockito.any(OperationFingerprint.class), Mockito.any(Request.class));
+    verifyRequests(Mockito.times(2));
   }
 
   @Test

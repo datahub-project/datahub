@@ -1,5 +1,11 @@
 package com.linkedin.datahub.upgrade.sqlsetup;
 
+import static com.linkedin.datahub.upgrade.UpgradeStepAssertions.runStep;
+import static com.linkedin.datahub.upgrade.sqlsetup.SqlSetupArgsFixture.mysqlArgs;
+import static com.linkedin.datahub.upgrade.sqlsetup.SqlSetupArgsFixture.postgresArgs;
+import static com.linkedin.datahub.upgrade.sqlsetup.SqlSetupStepTestSupport.assertContainsKeyRejectsNullKey;
+import static com.linkedin.datahub.upgrade.sqlsetup.SqlSetupStepTestSupport.assertContainsKeyRequiresValue;
+import static com.linkedin.datahub.upgrade.sqlsetup.SqlSetupStepTestSupport.stubJdbc;
 import static org.mockito.Mockito.*;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
@@ -7,8 +13,6 @@ import static org.testng.Assert.assertTrue;
 
 import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeReport;
-import com.linkedin.datahub.upgrade.UpgradeStepResult;
-import com.linkedin.metadata.config.postgres.DatabaseType;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import io.ebean.Database;
 import io.ebean.SqlUpdate;
@@ -16,7 +20,6 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
-import java.util.function.Function;
 import javax.sql.DataSource;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
@@ -40,38 +43,21 @@ public class CreateUsersStepTest {
   public void setUp() throws SQLException {
     MockitoAnnotations.openMocks(this);
     SqlSetupArgs defaultSetupArgs =
-        new SqlSetupArgs(
-            true, // createTables
-            true, // createDatabase
-            true, // createSchema
-            true, // createUser
-            false, // iamAuthEnabled
-            DatabaseType.MYSQL, // dbType
-            false, // cdcEnabled
-            "datahub_cdc", // cdcUser
-            "datahub_cdc", // cdcPassword
-            "testuser", // createUserUsername
-            "testpass", // createUserPassword
-            "localhost", // host
-            3306, // port
-            "testdb", // databaseName
-            null, // postgresMetadataSchema
-            false, // createSchemaVersionIndex
-            null);
+        mysqlArgs()
+            .createUser(true)
+            .createUserUsername("testuser")
+            .createUserPassword("testpass")
+            .build();
     createUsersStep = new CreateUsersStep(mockDatabase, defaultSetupArgs);
     when(mockUpgradeContext.report()).thenReturn(mockUpgradeReport);
 
-    // Setup mock DataSource chain for PreparedStatement approach
-    when(mockDatabase.dataSource()).thenReturn(mockDataSource);
-    when(mockDataSource.getConnection()).thenReturn(mockConnection);
-    when(mockConnection.prepareStatement(anyString())).thenReturn(mockPreparedStatement);
-    when(mockPreparedStatement.executeQuery()).thenReturn(mockResultSet);
-    when(mockPreparedStatement.executeUpdate()).thenReturn(1);
-    when(mockResultSet.next()).thenReturn(false); // Default: database doesn't exist
-
-    // Setup mock to return SqlUpdate mock when sqlUpdate is called (for table creation)
-    when(mockDatabase.sqlUpdate(anyString())).thenReturn(mockSqlUpdate);
-    when(mockSqlUpdate.execute()).thenReturn(1); // Return 1 for successful execution
+    stubJdbc(
+        mockDatabase,
+        mockDataSource,
+        mockConnection,
+        mockPreparedStatement,
+        mockResultSet,
+        mockSqlUpdate);
   }
 
   @Test
@@ -87,14 +73,7 @@ public class CreateUsersStepTest {
   @Test
   public void testExecutableSuccess() throws SQLException {
 
-    Function<UpgradeContext, UpgradeStepResult> executable = createUsersStep.executable();
-    assertNotNull(executable);
-
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.stepId(), "CreateUsersStep");
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(createUsersStep, mockUpgradeContext, "CreateUsersStep", DataHubUpgradeState.SUCCEEDED);
 
     verify(mockUpgradeReport).addLine("Creating database users...");
     verify(mockUpgradeReport).addLine(contains("Users created:"));
@@ -104,35 +83,10 @@ public class CreateUsersStepTest {
   @Test
   public void testExecutableWithCreateUsersDisabled() throws SQLException {
     // Create a CreateUsersStep with user creation disabled
-    SqlSetupArgs disabledUserArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false,
-            false,
-            DatabaseType.MYSQL,
-            false,
-            "datahub_cdc",
-            "datahub_cdc",
-            null,
-            null,
-            "localhost",
-            3306,
-            "testdb",
-            null,
-            false,
-            null);
+    SqlSetupArgs disabledUserArgs = mysqlArgs().createUser(false).build();
     CreateUsersStep disabledUserStep = new CreateUsersStep(mockDatabase, disabledUserArgs);
 
-    Function<UpgradeContext, UpgradeStepResult> executable = disabledUserStep.executable();
-    assertNotNull(executable);
-
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.stepId(), "CreateUsersStep");
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(disabledUserStep, mockUpgradeContext, "CreateUsersStep", DataHubUpgradeState.SUCCEEDED);
 
     verify(mockUpgradeReport).addLine("Creating database users...");
     verify(mockUpgradeReport).addLine("Users created: 0");
@@ -140,50 +94,34 @@ public class CreateUsersStepTest {
 
   @Test
   public void testExecutableWithIamAuth() throws SQLException {
-
-    Function<UpgradeContext, UpgradeStepResult> executable = createUsersStep.executable();
-    assertNotNull(executable);
-
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.stepId(), "CreateUsersStep");
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    CreateUsersStep step = iamUserStep(mysqlArgs(), "testuser");
+    runStep(step, mockUpgradeContext, "CreateUsersStep", DataHubUpgradeState.SUCCEEDED);
 
     verify(mockUpgradeReport).addLine("Creating database users...");
     verify(mockUpgradeReport).addLine("Users created: 1");
+    verify(mockConnection).prepareStatement(contains("IDENTIFIED WITH AWSAuthenticationPlugin"));
   }
 
   @Test
   public void testExecutableWithPostgresTraditional() throws SQLException {
-
-    Function<UpgradeContext, UpgradeStepResult> executable = createUsersStep.executable();
-    assertNotNull(executable);
-
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.stepId(), "CreateUsersStep");
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    CreateUsersStep step = passwordUserStep(postgresArgs(), "testuser", "testpass");
+    runStep(step, mockUpgradeContext, "CreateUsersStep", DataHubUpgradeState.SUCCEEDED);
 
     verify(mockUpgradeReport).addLine("Creating database users...");
     verify(mockUpgradeReport).addLine("Users created: 1");
+    verify(mockConnection).prepareStatement(contains("WITH PASSWORD 'testpass'"));
+    verify(mockConnection, never()).prepareStatement("FLUSH PRIVILEGES");
   }
 
   @Test
   public void testExecutableWithPostgresIam() throws SQLException {
-
-    Function<UpgradeContext, UpgradeStepResult> executable = createUsersStep.executable();
-    assertNotNull(executable);
-
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.stepId(), "CreateUsersStep");
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    CreateUsersStep step = iamUserStep(postgresArgs(), "testuser");
+    runStep(step, mockUpgradeContext, "CreateUsersStep", DataHubUpgradeState.SUCCEEDED);
 
     verify(mockUpgradeReport).addLine("Creating database users...");
     verify(mockUpgradeReport).addLine("Users created: 1");
+    verify(mockConnection).prepareStatement(contains("GRANT rds_iam TO \"testuser\""));
+    verify(mockConnection, never()).prepareStatement("FLUSH PRIVILEGES");
   }
 
   @Test
@@ -193,14 +131,7 @@ public class CreateUsersStepTest {
     when(mockPreparedStatement.executeUpdate())
         .thenThrow(new SQLException("Database connection failed"));
 
-    Function<UpgradeContext, UpgradeStepResult> executable = createUsersStep.executable();
-    assertNotNull(executable);
-
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-
-    assertNotNull(result);
-    assertEquals(result.stepId(), "CreateUsersStep");
-    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    runStep(createUsersStep, mockUpgradeContext, "CreateUsersStep", DataHubUpgradeState.FAILED);
 
     verify(mockUpgradeReport).addLine("Creating database users...");
     verify(mockUpgradeReport).addLine(contains("Error during execution:"));
@@ -208,22 +139,7 @@ public class CreateUsersStepTest {
 
   @Test
   public void testContainsKey() {
-    java.util.Map<String, java.util.Optional<String>> testMap = new java.util.HashMap<>();
-    testMap.put("key1", java.util.Optional.of("value1"));
-    testMap.put("key2", java.util.Optional.of("value2"));
-    testMap.put("key3", java.util.Optional.empty());
-
-    // Test with existing key that has a value
-    boolean result1 = createUsersStep.containsKey(testMap, "key1");
-    assertTrue(result1);
-
-    // Test with existing key that has empty optional
-    boolean result2 = createUsersStep.containsKey(testMap, "key3");
-    assertTrue(!result2);
-
-    // Test with non-existing key
-    boolean result3 = createUsersStep.containsKey(testMap, "key4");
-    assertTrue(!result3);
+    assertContainsKeyRequiresValue(createUsersStep::containsKey);
   }
 
   @Test(expectedExceptions = NullPointerException.class)
@@ -233,11 +149,7 @@ public class CreateUsersStepTest {
 
   @Test
   public void testContainsKeyWithNullKey() {
-    java.util.Map<String, java.util.Optional<String>> testMap = new java.util.HashMap<>();
-    testMap.put("key1", java.util.Optional.of("value1"));
-
-    boolean result = createUsersStep.containsKey(testMap, null);
-    assertTrue(!result);
+    assertContainsKeyRejectsNullKey(createUsersStep::containsKey);
   }
 
   @Test
@@ -245,24 +157,7 @@ public class CreateUsersStepTest {
 
     SqlSetupResult result = new SqlSetupResult();
     SqlSetupArgs testArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            true,
-            true,
-            DatabaseType.MYSQL,
-            false,
-            "datahub_cdc",
-            "datahub_cdc",
-            "testuser",
-            null,
-            "localhost",
-            3306,
-            "testdb",
-            null,
-            false,
-            null);
+        mysqlArgs().createUser(true).iamAuthEnabled(true).createUserUsername("testuser").build();
     createUsersStep.createIamUser(testArgs, result);
 
     assertEquals(result.getUsersCreated(), 1);
@@ -278,24 +173,11 @@ public class CreateUsersStepTest {
 
     SqlSetupResult result = new SqlSetupResult();
     SqlSetupArgs testArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            true,
-            false,
-            DatabaseType.MYSQL,
-            false,
-            "datahub_cdc",
-            "datahub_cdc",
-            "testuser",
-            "testpass",
-            "localhost",
-            3306,
-            "testdb",
-            null,
-            false,
-            null);
+        mysqlArgs()
+            .createUser(true)
+            .createUserUsername("testuser")
+            .createUserPassword("testpass")
+            .build();
     createUsersStep.createTraditionalUser(testArgs, result);
 
     assertEquals(result.getUsersCreated(), 1);
@@ -308,31 +190,25 @@ public class CreateUsersStepTest {
 
   @Test
   public void testGetCreateIamUserSqlPostgres() throws Exception {
-    // This test is now covered by DatabaseOperationsTest
-    // Testing the step execution instead
-    Function<UpgradeContext, UpgradeStepResult> executable = createUsersStep.executable();
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    CreateUsersStep step = iamUserStep(postgresArgs(), "testuser");
+    runStep(step, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
+    verify(mockConnection).prepareStatement(contains("GRANT rds_iam TO \"testuser\""));
+    verify(mockConnection, never()).prepareStatement("FLUSH PRIVILEGES");
   }
 
   @Test
   public void testGetCreateIamUserSqlMysql() throws Exception {
-
-    // This test is now covered by DatabaseOperationsTest
-    // Testing the step execution instead
-    Function<UpgradeContext, UpgradeStepResult> executable = createUsersStep.executable();
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    CreateUsersStep step = iamUserStep(mysqlArgs(), "testuser");
+    runStep(step, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
+    verify(mockConnection).prepareStatement(contains("IDENTIFIED WITH AWSAuthenticationPlugin"));
   }
 
   @Test
   public void testGetCreateTraditionalUserSqlPostgres() throws Exception {
-
-    // This test is now covered by DatabaseOperationsTest
-    // Testing the step execution instead
-    Function<UpgradeContext, UpgradeStepResult> executable = createUsersStep.executable();
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    CreateUsersStep step = passwordUserStep(postgresArgs(), "testuser", "testpass");
+    runStep(step, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
+    verify(mockConnection).prepareStatement(contains("WITH PASSWORD 'testpass'"));
+    verify(mockConnection, never()).prepareStatement("FLUSH PRIVILEGES");
   }
 
   @Test
@@ -340,19 +216,16 @@ public class CreateUsersStepTest {
 
     // This test is now covered by DatabaseOperationsTest
     // Testing the step execution instead
-    Function<UpgradeContext, UpgradeStepResult> executable = createUsersStep.executable();
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(createUsersStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
   }
 
   @Test
   public void testGetGrantPrivilegesSqlPostgres() throws Exception {
-
-    // This test is now covered by DatabaseOperationsTest
-    // Testing the step execution instead
-    Function<UpgradeContext, UpgradeStepResult> executable = createUsersStep.executable();
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    CreateUsersStep step = passwordUserStep(postgresArgs(), "testuser", "testpass");
+    runStep(step, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
+    verify(mockConnection)
+        .prepareStatement(contains("GRANT ALL PRIVILEGES ON DATABASE \"testdb\" TO \"testuser\""));
+    verify(mockConnection, never()).prepareStatement("FLUSH PRIVILEGES");
   }
 
   @Test
@@ -360,62 +233,30 @@ public class CreateUsersStepTest {
 
     // This test is now covered by DatabaseOperationsTest
     // Testing the step execution instead
-    Function<UpgradeContext, UpgradeStepResult> executable = createUsersStep.executable();
-    UpgradeStepResult result = executable.apply(mockUpgradeContext);
-    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    runStep(createUsersStep, mockUpgradeContext, DataHubUpgradeState.SUCCEEDED);
   }
 
   @Test
   public void testCreateUsersWithIamAuth() throws SQLException {
-
     SqlSetupArgs testArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            true,
-            false,
-            DatabaseType.MYSQL,
-            false,
-            "datahub_cdc",
-            "datahub_cdc",
-            "testuser",
-            "testpass",
-            "localhost",
-            3306,
-            "testdb",
-            null,
-            false,
-            null);
+        mysqlArgs().createUser(true).iamAuthEnabled(true).createUserUsername("testuser").build();
     SqlSetupResult result = createUsersStep.createUsers(testArgs);
 
     assertNotNull(result);
     assertEquals(result.getUsersCreated(), 1);
     assertTrue(result.getExecutionTimeMs() >= 0);
+    verify(mockConnection).prepareStatement(contains("IDENTIFIED WITH AWSAuthenticationPlugin"));
   }
 
   @Test
   public void testCreateUsersWithTraditionalAuth() throws SQLException {
 
     SqlSetupArgs testArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            true,
-            false,
-            DatabaseType.MYSQL,
-            false,
-            "datahub_cdc",
-            "datahub_cdc",
-            "testuser",
-            "testpass",
-            "localhost",
-            3306,
-            "testdb",
-            null,
-            false,
-            null);
+        mysqlArgs()
+            .createUser(true)
+            .createUserUsername("testuser")
+            .createUserPassword("testpass")
+            .build();
     SqlSetupResult result = createUsersStep.createUsers(testArgs);
 
     assertNotNull(result);
@@ -427,24 +268,11 @@ public class CreateUsersStepTest {
   public void testCreateUsersDisabled() throws SQLException {
 
     SqlSetupArgs testArgs =
-        new SqlSetupArgs(
-            true,
-            true,
-            true, // createSchema
-            false, // createUser disabled
-            false,
-            DatabaseType.MYSQL,
-            false,
-            "datahub_cdc",
-            "datahub_cdc",
-            "testuser",
-            "testpass",
-            "localhost",
-            3306,
-            "testdb",
-            null,
-            false,
-            null);
+        mysqlArgs()
+            .createUser(false)
+            .createUserUsername("testuser")
+            .createUserPassword("testpass")
+            .build();
     SqlSetupResult result = createUsersStep.createUsers(testArgs);
 
     assertNotNull(result);
@@ -461,24 +289,7 @@ public class CreateUsersStepTest {
     SqlSetupResult result = new SqlSetupResult();
     try {
       SqlSetupArgs testArgs =
-          new SqlSetupArgs(
-              true,
-              true,
-              true, // createSchema
-              true,
-              true,
-              DatabaseType.MYSQL,
-              false,
-              "datahub_cdc",
-              "datahub_cdc",
-              "testuser",
-              null,
-              "localhost",
-              3306,
-              "testdb",
-              null,
-              false,
-              null);
+          mysqlArgs().createUser(true).iamAuthEnabled(true).createUserUsername("testuser").build();
       createUsersStep.createIamUser(testArgs, result);
       assertTrue(false, "Expected SQLException to be thrown");
     } catch (Exception e) {
@@ -495,28 +306,29 @@ public class CreateUsersStepTest {
     SqlSetupResult result = new SqlSetupResult();
     try {
       SqlSetupArgs testArgs =
-          new SqlSetupArgs(
-              true,
-              true,
-              true, // createSchema
-              true,
-              false,
-              DatabaseType.MYSQL,
-              false,
-              "datahub_cdc",
-              "datahub_cdc",
-              "testuser",
-              "testpass",
-              "localhost",
-              3306,
-              "testdb",
-              null,
-              false,
-              null);
+          mysqlArgs()
+              .createUser(true)
+              .createUserUsername("testuser")
+              .createUserPassword("testpass")
+              .build();
       createUsersStep.createTraditionalUser(testArgs, result);
       assertTrue(false, "Expected SQLException to be thrown");
     } catch (Exception e) {
       assertTrue(e instanceof SQLException);
     }
+  }
+
+  private CreateUsersStep iamUserStep(
+      SqlSetupArgsFixture.SqlSetupArgsBuilder args, String username) {
+    return new CreateUsersStep(
+        mockDatabase,
+        args.createUser(true).iamAuthEnabled(true).createUserUsername(username).build());
+  }
+
+  private CreateUsersStep passwordUserStep(
+      SqlSetupArgsFixture.SqlSetupArgsBuilder args, String username, String password) {
+    return new CreateUsersStep(
+        mockDatabase,
+        args.createUser(true).createUserUsername(username).createUserPassword(password).build());
   }
 }

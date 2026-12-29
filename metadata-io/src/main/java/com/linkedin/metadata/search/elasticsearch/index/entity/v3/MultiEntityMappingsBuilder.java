@@ -954,9 +954,9 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
 
   /**
    * Creates real root-level projected fields, the keyword and typed fields filters, facets and
-   * sorts read, each copying into the shared {@code _search} fields its source fields feed (see
-   * {@link V3SearchFields}). Aspect fields remain under {@code _aspects}; they do not copy into
-   * these root fields.
+   * sorts read. Shared search field copies ({@code copy_to}) live on each source field's aspect
+   * copy under {@code _aspects}, not on the shared root, so one entity's opt-in does not pull
+   * another entity's values into full text.
    */
   private static Map<String, Object> createRootProjectionFields(
       @Nonnull Collection<EntitySpec> entitySpecs,
@@ -967,10 +967,8 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
     // Collect all field paths from all entities
     Map<String, Set<String>> fieldNameToAllPaths = collectAllFieldPaths(entitySpecs);
     Map<String, Set<String>> fieldNameAliasToAllPaths = collectAllFieldNameAliasPaths(entitySpecs);
-    Set<SearchableFieldSpec> entityNameFallbacks = V3SearchFields.entityNameFallbacks(entitySpecs);
 
-    createRootFieldsForFieldNames(
-        rootFields, fieldNameToAllPaths, entitySpecs, entityNameFallbacks);
+    createRootFieldsForFieldNames(rootFields, fieldNameToAllPaths, entitySpecs);
 
     createRootFieldsForFieldNameAliases(
         rootFields, fieldNameAliasToAllPaths, fieldNameConflicts, entitySpecs);
@@ -1035,28 +1033,18 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
    * @param rootFields map to populate with root field configurations
    * @param fieldNameToAllPaths map of field names to all their paths
    * @param entitySpecs all entity specifications for type resolution
-   * @param entityNameFallbacks fields that feed the root field {@code name} without naming it
    */
   private static void createRootFieldsForFieldNames(
       @Nonnull Map<String, Object> rootFields,
       @Nonnull Map<String, Set<String>> fieldNameToAllPaths,
-      @Nonnull Collection<EntitySpec> entitySpecs,
-      @Nonnull Set<SearchableFieldSpec> entityNameFallbacks) {
+      @Nonnull Collection<EntitySpec> entitySpecs) {
 
     V3SearchFields.validateFullUrnSiblings(entitySpecs);
-    final Map<String, List<SearchableFieldSpec>> sharedFieldSources =
-        V3SearchFields.rootSourceFieldSpecs(entitySpecs);
     for (Map.Entry<String, Set<String>> entry : fieldNameToAllPaths.entrySet()) {
       String fieldName = entry.getKey();
       Set<String> allPaths = entry.getValue();
 
-      createProjectedRootFieldMapping(
-          rootFields,
-          fieldName,
-          allPaths,
-          entitySpecs,
-          entityNameFallbacks,
-          sharedFieldSources.getOrDefault(fieldName, List.of()));
+      createProjectedRootFieldMapping(rootFields, fieldName, allPaths, entitySpecs);
     }
   }
 
@@ -1110,8 +1098,7 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
               + " nothing",
           alias,
           aliasedField);
-      createProjectedRootFieldMapping(
-          rootFields, alias, allPaths, entitySpecs, Set.of(), List.of());
+      createProjectedRootFieldMapping(rootFields, alias, allPaths, entitySpecs);
     }
   }
 
@@ -1200,18 +1187,11 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
     }
   }
 
-  /**
-   * @param entityNameFallbacks fields that feed the root field {@code name} without naming it
-   * @param sharedFieldSources every source field of the root field, whose shared {@code _search}
-   *     fields it copies into (see {@link V3SearchFields#rootSourceFieldSpecs}); none for an alias
-   */
   private static void createProjectedRootFieldMapping(
       @Nonnull Map<String, Object> rootFields,
       @Nonnull String rootFieldName,
       @Nonnull Set<String> allPaths,
-      @Nonnull Collection<EntitySpec> entitySpecs,
-      @Nonnull Set<SearchableFieldSpec> entityNameFallbacks,
-      @Nonnull List<SearchableFieldSpec> sharedFieldSources) {
+      @Nonnull Collection<EntitySpec> entitySpecs) {
 
     if (V3SearchFields.omitsSourceRoot(rootFieldName, entitySpecs)) {
       log.debug(
@@ -1228,12 +1208,6 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
     }
     final Map<String, Object> rootFieldMapping =
         resolveProjectedRootFieldMapping(rootFieldName, sourceFieldSpecs, entitySpecs, allPaths);
-
-    addSearchCopyToDestinations(
-        rootFieldMapping,
-        sharedFieldSources.stream().filter(MultiEntityMappingsBuilder::writesRootField).toList(),
-        rootFieldName,
-        entityNameFallbacks);
 
     rootFields.put(rootFieldName, rootFieldMapping);
     if (V3SearchFields.isParsedUrnRoot(rootFieldName, entitySpecs)) {
@@ -1514,46 +1488,28 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
         || fieldType == FieldType.URN_PARTIAL;
   }
 
-  /**
-   * Whether this source's own value belongs in the shared root copy. A source labelled elsewhere
-   * reaches its label through its aspect copy. A root-level {@code copy_to} applies to every
-   * document of the index, so carrying that label would also copy the values of the other sources
-   * of the same root, which have no such label, into it.
-   */
-  private static boolean writesRootField(@Nonnull final SearchableFieldSpec fieldSpec) {
-    final String fieldName = fieldSpec.getSearchableAnnotation().getFieldName();
-    return fieldSpec
-        .getSearchableAnnotation()
-        .resolvedForV3()
-        .indexedFieldName()
-        .filter(label -> !label.equals(fieldName))
-        .isEmpty();
-  }
-
   private static void addSearchCopyToDestinations(
-      @Nonnull Map<String, Object> rootFieldMapping,
+      @Nonnull Map<String, Object> fieldMapping,
       @Nonnull List<SearchableFieldSpec> sourceFieldSpecs,
-      @Nonnull String rootFieldName,
+      @Nonnull String fieldName,
       @Nonnull Set<SearchableFieldSpec> entityNameFallbacks) {
-    final boolean exactUrnValue =
-        !sourceFieldSpecs.isEmpty()
-            && sourceFieldSpecs.stream().allMatch(MultiEntityMappingsBuilder::isExactUrnValue);
     // The parsed-name keyword under the aspect copies a URN. The raw value stays exact.
-    if (exactUrnValue) {
+    final List<SearchableFieldSpec> copySources =
+        sourceFieldSpecs.stream()
+            .filter(spec -> !isExactUrnValue(spec))
+            .collect(Collectors.toList());
+    if (copySources.isEmpty()) {
       return;
     }
     final List<String> copyToDestinations =
-        V3SearchFields.destinations(sourceFieldSpecs, entityNameFallbacks).stream()
+        V3SearchFields.destinations(copySources, entityNameFallbacks).stream()
             .map(V3SearchFields::path)
-            .filter(destination -> !destination.equals(rootFieldName))
+            .filter(destination -> !destination.equals(fieldName))
             .collect(Collectors.toList());
 
     if (!copyToDestinations.isEmpty()) {
-      rootFieldMapping.put(COPY_TO, copyToDestinations);
-      log.debug(
-          "Adding copy_to destinations for root projection field '{}': {}",
-          rootFieldName,
-          copyToDestinations);
+      fieldMapping.put(COPY_TO, copyToDestinations);
+      log.debug("Adding copy_to destinations for field '{}': {}", fieldName, copyToDestinations);
     }
   }
 
@@ -1610,40 +1566,60 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
         aspectName,
         includeSearchCopyTo,
         FieldTypeMapper.getMappingsForFieldType(
-            searchableFieldSpec.getSearchableAnnotation().getFieldType(), searchableFieldSpec));
+            searchableFieldSpec.getSearchableAnnotation().getFieldType(), searchableFieldSpec),
+        Set.of());
   }
 
   /**
    * Gets the mappings for a field's copy under {@code _aspects.<aspect>}, which stays unanalyzed
    * (see {@link FieldTypeMapper#mappingForAspectRoot}). A field also projected to the document root
-   * leaves this copy unindexed unless {@code v3.source} re-enables index or doc values. A field
-   * whose search label differs from its source name carries {@code copy_to} into that label, even
-   * when another entity keeps a root with the same source name.
+   * leaves this copy unindexed unless {@code v3.source} re-enables index or doc values. Any shared
+   * search field copy ({@code searchLabel} differing from the field name, {@code other}, or {@code
+   * _entityName} fallback to {@code name}) is carried here rather than on the shared root.
    */
   public static Map<String, Object> getAspectMappingsForField(
+      @Nonnull final SearchableFieldSpec searchableFieldSpec, @Nonnull final String aspectName) {
+    return getAspectMappingsForField(searchableFieldSpec, aspectName, Set.of());
+  }
+
+  public static Map<String, Object> getAspectMappingsForField(
+      @Nonnull final SearchableFieldSpec searchableFieldSpec,
+      @Nonnull final String aspectName,
+      @Nonnull final Set<SearchableFieldSpec> entityNameFallbacks) {
+    if (!searchableFieldSpec.getSearchableAnnotation().isV3Searchable()) {
+      return Map.of();
+    }
+    SearchableAnnotation annotation = searchableFieldSpec.getSearchableAnnotation().resolvedForV3();
+    FieldMapping root = FieldMapping.rootOf(FieldMapping.of(annotation));
+    return buildFieldMappings(
+        searchableFieldSpec,
+        aspectName,
+        true,
+        FieldTypeMapper.mappingForAspectRoot(root, searchableFieldSpec),
+        entityNameFallbacks);
+  }
+
+  private static Map<String, Object> getAspectMappingsForReferencedField(
       @Nonnull final SearchableFieldSpec searchableFieldSpec, @Nonnull final String aspectName) {
     if (!searchableFieldSpec.getSearchableAnnotation().isV3Searchable()) {
       return Map.of();
     }
     SearchableAnnotation annotation = searchableFieldSpec.getSearchableAnnotation().resolvedForV3();
     FieldMapping root = FieldMapping.rootOf(FieldMapping.of(annotation));
-    boolean copyToLabel =
-        annotation
-            .indexedFieldName()
-            .filter(label -> !label.equals(annotation.getFieldName()))
-            .isPresent();
     return buildFieldMappings(
         searchableFieldSpec,
         aspectName,
-        copyToLabel,
-        FieldTypeMapper.mappingForAspectRoot(root, searchableFieldSpec));
+        false,
+        FieldTypeMapper.mappingForAspectRoot(root, searchableFieldSpec),
+        Set.of());
   }
 
   private static Map<String, Object> buildFieldMappings(
       @Nonnull final SearchableFieldSpec searchableFieldSpec,
       @Nonnull final String aspectName,
       final boolean includeSearchCopyTo,
-      @Nonnull final Map<String, Object> fieldTypeMapping) {
+      @Nonnull final Map<String, Object> fieldTypeMapping,
+      @Nonnull final Set<SearchableFieldSpec> entityNameFallbacks) {
     if (!searchableFieldSpec.getSearchableAnnotation().isV3Searchable()) {
       return Map.of();
     }
@@ -1660,7 +1636,7 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
 
     if (includeSearchCopyTo) {
       addSearchCopyToDestinations(
-          mappingForField, List.of(searchableFieldSpec), baseFieldName, Set.of());
+          mappingForField, List.of(searchableFieldSpec), baseFieldName, entityNameFallbacks);
     }
 
     // An unindexed aspect copy has no ordinals. copy_to on that copy still reaches the label.
@@ -1777,7 +1753,8 @@ public class MultiEntityMappingsBuilder implements MappingsBuilder {
             searchableFieldSpec ->
                 mappingForField.putAll(
                     aspectCopy
-                        ? getAspectMappingsForField(searchableFieldSpec, "ref_" + entityType)
+                        ? getAspectMappingsForReferencedField(
+                            searchableFieldSpec, "ref_" + entityType)
                         : getMappingsForReferencedField(
                             searchableFieldSpec, entityType, queriedByDefault)));
     // Process searchable reference fields recursively

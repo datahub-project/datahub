@@ -7,7 +7,7 @@ description: "Register AI agents, skills, and tools with DataHub — from the Py
 This tutorial shows how to populate the [Agent Registry](../../features/feature-guides/agent-registry.md)
 programmatically. There are two ways in:
 
-- **Explicit registration** — describe an agent, its skills, and its tools with the Python SDK or
+- **Explicit registration** — describe an agent, its [skills](../../standards/agent-skills.md), and its tools with the Python SDK or
   the `datahub` CLI. Use this when you catalog agents from your own scripts or CI.
 - **Automatic registration** — point the **agent context kit** at an existing LangChain or Google ADK
   agent and it registers the agent, its tools, and its model for you. Use this to catalog agents from

@@ -175,23 +175,34 @@ def _mock_file_at(content_map):
     return _file_at
 
 
+def _classify_mutators(mock_mutators, mutator_java):
+    with patch.object(rac, "discover_mutator_hierarchy", return_value={}), \
+         patch.object(java_scan, "find_mutators_added_in_window",
+                      return_value=mock_mutators), \
+         patch.object(rac, "file_at", return_value=mutator_java):
+        return java_scan.classify_mutators_for_rollback("N", "N-1")
+
+
+def _classify_test_pdl(files):
+    with patch.object(rac, "file_at", _mock_file_at(files)), \
+         patch.object(rac, "pr_numbers_for_file", return_value=[]), \
+         patch.object(rac, "last_author_for_file", return_value=None):
+        return pdl_rules.classify_pdl_for_rollback("test.pdl", "N", "N-1")
+
+
 class TestClassifyPdlForRollback:
     def test_new_file_in_n_is_expected_loss(self):
-        with patch.object(rac, "file_at", _mock_file_at({
+        findings = _classify_test_pdl({
             ("N", "test.pdl"): _ASPECT_V1,
-        })), patch.object(rac, "pr_numbers_for_file", return_value=[]), \
-             patch.object(rac, "last_author_for_file", return_value=None):
-            findings = pdl_rules.classify_pdl_for_rollback("test.pdl", "N", "N-1")
+        })
         assert len(findings) == 1
         assert findings[0].risk == model.EXPECTED_LOSS
         assert "New file" in findings[0].summary
 
     def test_deleted_file_in_n_requires_attention(self):
-        with patch.object(rac, "file_at", _mock_file_at({
+        findings = _classify_test_pdl({
             ("N-1", "test.pdl"): _ASPECT_V1,
-        })), patch.object(rac, "pr_numbers_for_file", return_value=[]), \
-             patch.object(rac, "last_author_for_file", return_value=None):
-            findings = pdl_rules.classify_pdl_for_rollback("test.pdl", "N", "N-1")
+        })
         assert len(findings) == 1
         assert findings[0].risk == model.REQUIRES_ATTENTION
         assert "deleted" in findings[0].summary.lower()
@@ -207,22 +218,18 @@ class TestClassifyPdlForRollback:
         assert any("baz" in f.summary for f in lost)
 
     def test_added_required_field_is_expected_loss(self):
-        with patch.object(rac, "file_at", _mock_file_at({
+        findings = _classify_test_pdl({
             ("N", "test.pdl"): _ASPECT_V1_ADDED_REQUIRED,
             ("N-1", "test.pdl"): _ASPECT_V1,
-        })), patch.object(rac, "pr_numbers_for_file", return_value=[]), \
-             patch.object(rac, "last_author_for_file", return_value=None):
-            findings = pdl_rules.classify_pdl_for_rollback("test.pdl", "N", "N-1")
+        })
         lost = [f for f in findings if f.risk == model.EXPECTED_LOSS]
         assert any("required_field" in f.summary for f in lost)
 
     def _removed_bar(self, n_minus_1):
-        with patch.object(rac, "file_at", _mock_file_at({
+        findings = _classify_test_pdl({
             ("N", "test.pdl"): _ASPECT_V1_REMOVED_FIELD,
             ("N-1", "test.pdl"): n_minus_1,
-        })), patch.object(rac, "pr_numbers_for_file", return_value=[]), \
-             patch.object(rac, "last_author_for_file", return_value=None):
-            findings = pdl_rules.classify_pdl_for_rollback("test.pdl", "N", "N-1")
+        })
         removed = [f for f in findings if "`bar`" in f.summary]
         assert len(removed) == 1
         return removed[0], findings
@@ -244,12 +251,10 @@ class TestClassifyPdlForRollback:
         assert (f.read_impact, f.write_impact, f.data_loss) == ("ok", "ok", "yes")
 
     def _bar_change(self, n, n_minus_1=None):
-        with patch.object(rac, "file_at", _mock_file_at({
+        findings = _classify_test_pdl({
             ("N", "test.pdl"): n,
             ("N-1", "test.pdl"): n_minus_1 or _ASPECT_V1,
-        })), patch.object(rac, "pr_numbers_for_file", return_value=[]), \
-             patch.object(rac, "last_author_for_file", return_value=None):
-            findings = pdl_rules.classify_pdl_for_rollback("test.pdl", "N", "N-1")
+        })
         changed = [f for f in findings if "`bar`" in f.summary]
         assert len(changed) == 1
         return changed[0]
@@ -296,12 +301,10 @@ class TestClassifyPdlForRollback:
 
     def test_optional_to_required_is_safe(self):
         """N always writes a field it requires, so N-1 can read it."""
-        with patch.object(rac, "file_at", _mock_file_at({
+        findings = _classify_test_pdl({
             ("N", "test.pdl"): _ASPECT_V1_OPT_TO_REQ,
             ("N-1", "test.pdl"): _ASPECT_V1,
-        })), patch.object(rac, "pr_numbers_for_file", return_value=[]), \
-             patch.object(rac, "last_author_for_file", return_value=None):
-            findings = pdl_rules.classify_pdl_for_rollback("test.pdl", "N", "N-1")
+        })
         foo = [f for f in findings if "foo" in f.summary]
         assert len(foo) == 1
         assert foo[0].risk == model.SAFE
@@ -309,12 +312,10 @@ class TestClassifyPdlForRollback:
 
     def test_required_to_optional_requires_attention(self):
         """N may omit a field it made optional, which N-1 still requires."""
-        with patch.object(rac, "file_at", _mock_file_at({
+        findings = _classify_test_pdl({
             ("N", "test.pdl"): _ASPECT_V1,
             ("N-1", "test.pdl"): _ASPECT_V1_OPT_TO_REQ,
-        })), patch.object(rac, "pr_numbers_for_file", return_value=[]), \
-             patch.object(rac, "last_author_for_file", return_value=None):
-            findings = pdl_rules.classify_pdl_for_rollback("test.pdl", "N", "N-1")
+        })
         foo = [f for f in findings if "foo" in f.summary]
         assert len(foo) == 1
         assert foo[0].risk == model.REQUIRES_ATTENTION
@@ -369,12 +370,10 @@ record TestAspect {
 class TestEnumChanges:
     def test_added_enum_value_is_expected_loss(self):
         """N-1 can't trim an unknown enum symbol the way it trims unknown fields."""
-        with patch.object(rac, "file_at", _mock_file_at({
+        findings = _classify_test_pdl({
             ("N", "test.pdl"): _ASPECT_ENUM_ADDED,
             ("N-1", "test.pdl"): _ASPECT_ENUM_BASE,
-        })), patch.object(rac, "pr_numbers_for_file", return_value=[]), \
-             patch.object(rac, "last_author_for_file", return_value=None):
-            findings = pdl_rules.classify_pdl_for_rollback("test.pdl", "N", "N-1")
+        })
         archived = [f for f in findings if f.summary.startswith("Enum `Status`: added value `ARCHIVED`")]
         assert len(archived) == 1
         assert archived[0].risk == model.EXPECTED_LOSS
@@ -382,12 +381,10 @@ class TestEnumChanges:
 
     def test_removed_enum_value_is_not_reported(self):
         """N never writes a value it removed, so N-1 is unaffected."""
-        with patch.object(rac, "file_at", _mock_file_at({
+        findings = _classify_test_pdl({
             ("N", "test.pdl"): _ASPECT_ENUM_REMOVED,
             ("N-1", "test.pdl"): _ASPECT_ENUM_BASE,
-        })), patch.object(rac, "pr_numbers_for_file", return_value=[]), \
-             patch.object(rac, "last_author_for_file", return_value=None):
-            findings = pdl_rules.classify_pdl_for_rollback("test.pdl", "N", "N-1")
+        })
         assert not any("INACTIVE" in f.summary for f in findings)
 
 
@@ -434,12 +431,10 @@ class TestRecordRename:
     """Aspects are stored by aspect name, so a record rename is safe either way."""
 
     def _rename_findings(self, renamed):
-        with patch.object(rac, "file_at", _mock_file_at({
+        findings = _classify_test_pdl({
             ("N", "test.pdl"): renamed,
             ("N-1", "test.pdl"): _ORIGINAL_RECORD,
-        })), patch.object(rac, "pr_numbers_for_file", return_value=[]), \
-             patch.object(rac, "last_author_for_file", return_value=None):
-            findings = pdl_rules.classify_pdl_for_rollback("test.pdl", "N", "N-1")
+        })
         return [f for f in findings if "renamed" in f.summary.lower()]
 
     def test_rename_with_annotation_is_safe(self):
@@ -475,11 +470,7 @@ class TestClassifyMutatorsForRollback:
             "pr": "123",
             "author": "dev",
         }]
-        with patch.object(rac, "discover_mutator_hierarchy", return_value={}), \
-             patch.object(java_scan, "find_mutators_added_in_window",
-                          return_value=mock_mutators), \
-             patch.object(rac, "file_at", return_value=mutator_java):
-            findings = java_scan.classify_mutators_for_rollback("N", "N-1")
+        findings = _classify_mutators(mock_mutators, mutator_java)
         assert len(findings) == 1
         assert findings[0].risk == model.REQUIRES_ATTENTION
         assert findings[0].dimension == model.DIM_MUTATOR
@@ -500,11 +491,7 @@ class TestClassifyMutatorsForRollback:
             "pr": None,
             "author": None,
         }]
-        with patch.object(rac, "discover_mutator_hierarchy", return_value={}), \
-             patch.object(java_scan, "find_mutators_added_in_window",
-                          return_value=mock_mutators), \
-             patch.object(rac, "file_at", return_value=mutator_java):
-            findings = java_scan.classify_mutators_for_rollback("N", "N-1")
+        findings = _classify_mutators(mock_mutators, mutator_java)
         assert len(findings) == 1
         assert "v3→v5" in findings[0].summary
 
@@ -521,11 +508,7 @@ class TestClassifyMutatorsForRollback:
             {"path": "src/MyMutator.java", "class_name": "MyMutator",
              "target_aspect": "testAspect", "pr": "200", "author": "dev"},
         ]
-        with patch.object(rac, "discover_mutator_hierarchy", return_value={}), \
-             patch.object(java_scan, "find_mutators_added_in_window",
-                          return_value=mock_mutators), \
-             patch.object(rac, "file_at", return_value=mutator_java):
-            findings = java_scan.classify_mutators_for_rollback("N", "N-1")
+        findings = _classify_mutators(mock_mutators, mutator_java)
         assert len(findings) == 1
         assert "100" in findings[0].pr_number
         assert "200" in findings[0].pr_number
@@ -545,11 +528,7 @@ class TestClassifyMutatorsForRollback:
             "pr": None,
             "author": None,
         }]
-        with patch.object(rac, "discover_mutator_hierarchy", return_value={}), \
-             patch.object(java_scan, "find_mutators_added_in_window",
-                          return_value=mock_mutators), \
-             patch.object(rac, "file_at", return_value=None):
-            findings = java_scan.classify_mutators_for_rollback("N", "N-1")
+        findings = _classify_mutators(mock_mutators, None)
         assert findings == []
 
 
@@ -1145,12 +1124,10 @@ class TestComparableType:
         assert pdl_parser.comparable_type("map[string, string] = { }") == "map[string, string]"
 
     def test_enum_addition_is_reported_once_not_as_type_change(self):
-        with patch.object(rac, "file_at", _mock_file_at({
+        findings = _classify_test_pdl({
             ("N", "test.pdl"): _ASPECT_ENUM_ADDED,
             ("N-1", "test.pdl"): _ASPECT_ENUM_BASE,
-        })), patch.object(rac, "pr_numbers_for_file", return_value=[]), \
-             patch.object(rac, "last_author_for_file", return_value=None):
-            findings = pdl_rules.classify_pdl_for_rollback("test.pdl", "N", "N-1")
+        })
         assert not any(f.summary.startswith("Type change") for f in findings)
         assert not any(f.reindex_required for f in findings)
 
