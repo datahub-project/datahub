@@ -1,14 +1,23 @@
 """Unit tests for DataHubGraph: offset pagination and entity aspect specs fetch."""
 
+import dataclasses
 import json
 import pathlib
-from typing import Any, Dict, List, Optional, Union
+import pickle
+from typing import Any, Callable, Dict, List, Optional, Tuple, Union
 from unittest.mock import MagicMock
 
 import pytest
-from requests.exceptions import HTTPError
+import requests
+import requests_mock as requests_mock_lib
+from requests.exceptions import HTTPError, Timeout
 
-from datahub.configuration.common import OperationalError
+from datahub.configuration.common import (
+    GraphError,
+    GraphQLErrorDetail,
+    GraphQLQueryError,
+    OperationalError,
+)
 from datahub.emitter.emit_mode import EmitMode
 from datahub.ingestion.graph.client import _APPEND_MAX_ATTEMPTS, DataHubGraph
 from datahub.metadata.schema_classes import (
@@ -16,6 +25,7 @@ from datahub.metadata.schema_classes import (
     DatasetProfileClass,
     MetadataAttributionClass,
     MetadataChangeProposalClass,
+    StatusClass,
     StructuredPropertiesClass,
     StructuredPropertyValueAssignmentClass,
 )
@@ -28,13 +38,71 @@ def _page(elements: List[dict], total: int, count: int) -> MagicMock:
     return resp
 
 
-def _graph(session: MagicMock) -> DataHubGraph:
+def _graph(session: Union[MagicMock, requests.Session]) -> DataHubGraph:
     """A DataHubGraph wired with only the attrs these methods touch."""
     graph = DataHubGraph.__new__(DataHubGraph)
     graph._session = session
     graph._gms_server = "http://localhost:8080"
     graph._entity_aspect_specs = None
     return graph
+
+
+class TestNonJsonResponse:
+    """A server URL without /api/gms gets the frontend's HTML page with a 200."""
+
+    URN = "urn:li:dataset:(urn:li:dataPlatform:hive,my_table,PROD)"
+
+    @pytest.mark.parametrize(
+        "read",
+        [
+            pytest.param(lambda g, urn: g.get_entity_raw(urn), id="get_entity_raw"),
+            pytest.param(
+                lambda g, urn: g.get_aspect(urn, StatusClass), id="get_aspect"
+            ),
+            pytest.param(
+                lambda g, urn: g._get_generic(f"{g._gms_server}/relationships"),
+                id="get_generic",
+            ),
+        ],
+    )
+    def test_reports_the_wrong_server_url(
+        self, requests_mock: Any, read: Callable[[DataHubGraph, str], Any]
+    ) -> None:
+        requests_mock.get(
+            requests_mock_lib.ANY,
+            text="<!doctype html><html></html>",
+            headers={"Content-Type": "text/html"},
+        )
+        with (
+            requests.Session() as session,
+            pytest.raises(GraphError, match="/api/gms") as exc_info,
+        ):
+            read(_graph(session), self.URN)
+
+        # Handlers of OperationalError expect a request that failed.
+        assert not isinstance(exc_info.value, OperationalError)
+        message = str(exc_info.value)
+        assert "http://localhost:8080/" in message
+        assert "status 200" in message
+        assert "text/html" in message
+
+    def test_leaves_credentials_and_query_out_of_the_message(
+        self, requests_mock: Any
+    ) -> None:
+        requests_mock.get(requests_mock_lib.ANY, text="<html></html>")
+        with (
+            requests.Session() as session,
+            pytest.raises(GraphError) as exc_info,
+        ):
+            _graph(session)._get_generic(
+                "http://user:secret@localhost:8080/relationships",
+                params={"token": "hidden"},
+            )
+
+        message = str(exc_info.value)
+        assert "http://localhost:8080/relationships" in message
+        assert "secret" not in message
+        assert "hidden" not in message
 
 
 class TestPaginateOffset:
@@ -619,3 +687,143 @@ class TestGetStructuredPropertiesWithVersion:
         with pytest.raises(TypeError):
             graph.get_aspect_with_version(self._ENTITY, DatasetProfileClass)
         graph.get_entity_raw.assert_not_called()  # type: ignore[attr-defined]
+
+
+_GMS_ERRORS: List[Dict[str, object]] = [
+    {
+        "message": "Unauthorized to perform this action.",
+        "locations": [{"line": 1, "column": 12}],
+        "path": ["updateDataset"],
+        "extensions": {"code": 403, "type": "UNAUTHORIZED"},
+    },
+    {
+        "message": "Validation error (FieldUndefined@[nope])",
+        "locations": [{"line": 1, "column": 3}],
+        "extensions": {"classification": "ValidationError"},
+    },
+    {"message": "An unknown error occurred."},
+]
+
+
+def _graphql_graph(answer: Dict[str, object]) -> DataHubGraph:
+    session = MagicMock()
+    session.request.return_value = _json_response(answer)
+    return _graph(session)
+
+
+class TestExecuteGraphqlErrors:
+    @pytest.mark.parametrize(
+        "format_exception, expected_args",
+        [
+            (True, (f"Error executing graphql query: {_GMS_ERRORS}",)),
+            (False, (_GMS_ERRORS,)),
+        ],
+    )
+    def test_errors_answer_raises_query_error_with_unchanged_args(
+        self, format_exception: bool, expected_args: Tuple[object, ...]
+    ) -> None:
+        graph = _graphql_graph({"data": None, "errors": _GMS_ERRORS})
+
+        with pytest.raises(GraphError) as excinfo:
+            graph.execute_graphql("query { me }", format_exception=format_exception)
+
+        error = excinfo.value
+        assert isinstance(error, GraphQLQueryError)
+        assert error.args == expected_args
+        assert error.errors == (
+            GraphQLErrorDetail(
+                message="Unauthorized to perform this action.",
+                extensions={"code": 403, "type": "UNAUTHORIZED"},
+            ),
+            GraphQLErrorDetail(
+                message="Validation error (FieldUndefined@[nope])",
+                extensions={"classification": "ValidationError"},
+            ),
+            GraphQLErrorDetail(message="An unknown error occurred."),
+        )
+        assert [e.code for e in error.errors] == [403, None, None]
+
+    def test_errors_answer_that_is_not_a_list_raises_query_error_without_errors(
+        self,
+    ) -> None:
+        graph = _graphql_graph({"errors": "failed"})
+
+        with pytest.raises(GraphQLQueryError) as excinfo:
+            graph.execute_graphql("query { me }")
+
+        assert excinfo.value.args == ("Error executing graphql query: failed",)
+        assert excinfo.value.errors == ()
+
+    def test_entries_not_in_the_standard_form_are_left_out(self) -> None:
+        graph = _graphql_graph(
+            {
+                "errors": [
+                    {"extensions": {"code": 500}},
+                    {"message": "failed", "extensions": "500"},
+                    {"message": "denied", "extensions": {"code": 403}},
+                ]
+            }
+        )
+
+        with pytest.raises(GraphQLQueryError) as excinfo:
+            graph.execute_graphql("query { me }")
+
+        assert excinfo.value.errors == (
+            GraphQLErrorDetail(message="denied", extensions={"code": 403}),
+        )
+
+    def test_null_extensions_is_kept_as_empty(self) -> None:
+        graph = _graphql_graph({"errors": [{"message": "failed", "extensions": None}]})
+
+        with pytest.raises(GraphQLQueryError) as excinfo:
+            graph.execute_graphql("query { me }")
+
+        (detail,) = excinfo.value.errors
+        assert detail == GraphQLErrorDetail(message="failed", extensions={})
+        assert detail.code is None
+
+    def test_code_is_none_for_a_bool(self) -> None:
+        detail = GraphQLErrorDetail(message="denied", extensions={"code": True})
+
+        assert detail.code is None
+
+    def test_error_detail_is_frozen_and_hashable(self) -> None:
+        detail = GraphQLErrorDetail(message="denied", extensions={"code": 403})
+
+        with pytest.raises(dataclasses.FrozenInstanceError):
+            detail.message = "allowed"  # type: ignore[misc]
+        assert hash(detail) == hash(
+            GraphQLErrorDetail(message="denied", extensions={"code": 403})
+        )
+
+    def test_http_error_status_raises_operational_error(self) -> None:
+        session = MagicMock()
+        session.request.return_value = _http_error_response(503)
+
+        with pytest.raises(OperationalError) as excinfo:
+            _graph(session).execute_graphql("query { me }")
+
+        assert not isinstance(excinfo.value, GraphQLQueryError)
+
+    def test_timeout_propagates_unchanged(self) -> None:
+        timeout = Timeout("read timed out")
+        session = MagicMock()
+        session.request.side_effect = timeout
+
+        with pytest.raises(Timeout) as excinfo:
+            _graph(session).execute_graphql("query { me }")
+
+        assert excinfo.value is timeout
+
+    def test_query_error_survives_pickle(self) -> None:
+        error = GraphQLQueryError(
+            "Error executing graphql query: [...]",
+            [GraphQLErrorDetail(message="denied", extensions={"code": 403})],
+        )
+        error.hint = "retry later"  # type: ignore[attr-defined]
+
+        restored = pickle.loads(pickle.dumps(error))
+
+        assert isinstance(restored, GraphQLQueryError)
+        assert restored.args == error.args
+        assert vars(restored) == {"errors": error.errors, "hint": "retry later"}

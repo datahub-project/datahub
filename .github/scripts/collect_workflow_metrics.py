@@ -16,6 +16,7 @@ from typing import Any
 
 from utils.datetime_utils import parse_dt
 from utils.github.gh_client import GitHubAPIClient
+from utils.github.workflow_args import add_run_arguments
 from utils.github.workflow_metrics import JobMetrics, Metrics, WorkflowMetrics
 
 
@@ -52,9 +53,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description="Collect GitHub Actions workflow metrics"
     )
-    parser.add_argument("--run-id", required=True, help="Workflow run ID")
-    parser.add_argument("--attempt", required=True, type=int, help="Run attempt number")
-    parser.add_argument("--repo", required=True, help="Repository in owner/repo format")
+    add_run_arguments(parser)
     parser.add_argument(
         "--output", default="metrics.json", help="Output JSON file path"
     )

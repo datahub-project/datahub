@@ -187,12 +187,6 @@ public class UnsafeEnumValueOfLintTest {
               1),
           Map.entry(
               violation(
-                  "java/com/linkedin/datahub/graphql/types/structuredproperty/StructuredPropertyMapper.java",
-                  "PropertyCardinality",
-                  "PropertyCardinality.valueOf(gmsDefinition.getCardinality().toString())"),
-              1),
-          Map.entry(
-              violation(
                   "java/com/linkedin/datahub/graphql/types/timeline/mappers/ChangeEventMapper.java",
                   "ChangeCategoryType",
                   "ChangeCategoryType.valueOf(incomingChangeEvent.getCategory().toString())"),

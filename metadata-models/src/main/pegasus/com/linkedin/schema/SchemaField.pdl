@@ -19,9 +19,10 @@ record SchemaField {
     "boostScore": 1.0,
     "queryByDefault": "true",
     "v3": {
-      "searchLabel": "name",
+      "searchLabel": "qualifiedName",
       "lowercase": true,
       "degree": 1,
+      "leafSearchLabel": "name",
       "mappings": [
         { "type": "KEYWORD" },
         { "subfield": "text", "type": "TEXT" },

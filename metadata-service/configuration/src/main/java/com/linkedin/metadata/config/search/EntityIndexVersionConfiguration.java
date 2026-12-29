@@ -17,6 +17,12 @@ public class EntityIndexVersionConfiguration {
   private Integer maxFieldsLimit;
 
   /**
+   * V3 only: the shortest word the analyzers keep. V2 uses {@code index.minSearchFilterLength}. A
+   * change needs a reindex.
+   */
+  @Builder.Default private int minTokenLength = 2;
+
+  /**
    * When true, keyword search/browse reads V3 indices even if V2 is still enabled (dual-write
    * cutover). Ignored when V3 is disabled.
    */

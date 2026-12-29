@@ -40,6 +40,11 @@ SAFE_PREFIXES = [
     "metadata-ingestion/docs/",
 ]
 
+CONNECTOR_TESTS_IGNORED_FILES = {
+    "metadata-ingestion/tests/integration_test_weights.json",
+    "metadata-ingestion/src/datahub/testing/docker_utils.py",
+}
+
 # Documentation files: ignored anywhere under metadata-ingestion/ and metadata-models/,
 # including connector source directories.
 IGNORED_SOURCE_EXTENSIONS = (".md",)
@@ -723,6 +728,18 @@ def classify(changed_files: list[str], repo_root: Path) -> CIDecisions:
     )
 
 
+def build_ci_artifact(
+    decisions: CIDecisions, changed_files: list[str], repo_root: Path
+) -> dict[str, typing.Any]:
+    artifact = asdict(decisions)
+    connector_files = [
+        path for path in changed_files if path not in CONNECTOR_TESTS_IGNORED_FILES
+    ]
+    if connector_files != changed_files:
+        artifact["connector_tests"] = asdict(classify(connector_files, repo_root))
+    return artifact
+
+
 def validate(repo_root: Path) -> list[str]:
     """Validate connector.yaml files and cross-check shared base coverage."""
     errors: list[str] = []
@@ -832,6 +849,7 @@ if __name__ == "__main__":
             print("All connector mappings valid.")
             sys.exit(0)
 
+    changed: list[str] = []
     if args.force_all:
         decisions = CIDecisions.run_all()
     else:
@@ -839,14 +857,15 @@ if __name__ == "__main__":
         decisions = classify(changed, repo_root)
 
     decisions_dict = asdict(decisions)
+    artifact = build_ci_artifact(decisions, changed, repo_root)
 
     # Always write the full JSON to a file for artifact upload / debugging
     json_path = Path("ci-decisions.json")
-    json_path.write_text(json.dumps(decisions_dict, indent=2) + "\n")
+    json_path.write_text(json.dumps(artifact, indent=2) + "\n")
     print(f"Wrote decisions to {json_path.resolve()}", file=sys.stderr)
 
     if args.dry_run or args.output == "json":
-        print(json.dumps(decisions_dict, indent=2))
+        print(json.dumps(artifact, indent=2))
     else:
         # Write key=value pairs to GITHUB_OUTPUT
         output_file = os.environ.get("GITHUB_OUTPUT")
@@ -900,7 +919,7 @@ if __name__ == "__main__":
                         )
                     sf.write(
                         "\n<details><summary>Full JSON</summary>\n\n"
-                        f"```json\n{json.dumps(decisions_dict, indent=2)}\n```\n\n"
+                        f"```json\n{json.dumps(artifact, indent=2)}\n```\n\n"
                         "</details>\n"
                     )
             except OSError as e:

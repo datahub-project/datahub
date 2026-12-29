@@ -1408,16 +1408,25 @@ def test_check_mode_passes_for_backward_compatible_change(tmp_path, monkeypatch)
     assert rc == 0
 
 
-def test_incompatible_change_still_bumps(tmp_path, monkeypatch):
-    # Guard the safety property: a non-optional added field still bumps.
+def _write_required_field_change(tmp_path, base_content):
+    return write_pdl(
+        tmp_path, "com/linkedin/dataset/MyAspect.pdl", _with_added_field(base_content)
+    )
+
+
+def _assert_required_field_bumps_v3_to_v4(tmp_path, monkeypatch):
     base_content = aspect_pdl("myAspect", schema_version=3)
-    aspect = write_pdl(tmp_path, "com/linkedin/dataset/MyAspect.pdl",
-                       _with_added_field(base_content))  # adds required `added: int`
+    aspect = _write_required_field_change(tmp_path, base_content)  # adds required `added: int`
 
     rc = _run_main(tmp_path, monkeypatch, [aspect], {str(aspect): base_content})
 
     assert rc == 0
-    assert bsv.get_schema_version(aspect.read_text()) == 4  # bumped
+    assert bsv.get_schema_version(aspect.read_text()) == 4
+
+
+def test_incompatible_change_still_bumps(tmp_path, monkeypatch):
+    # Guard the safety property: a non-optional added field still bumps.
+    _assert_required_field_bumps_v3_to_v4(tmp_path, monkeypatch)
 
 
 # ---------------------------------------------------------------------------
@@ -1630,7 +1639,7 @@ def test_changed_pdl_outside_merge_compares_to_worktree(monkeypatch):
 
 
 def _run_main(tmp_path, monkeypatch, changed_files, base_content_by_path, *,
-              base_pdl_changes=None):
+              base_pdl_changes=None, check=False):
     """
     Run main() with filesystem and git calls mocked out.
 
@@ -1641,7 +1650,10 @@ def _run_main(tmp_path, monkeypatch, changed_files, base_content_by_path, *,
                            divergence (default: empty — no conflict)
     """
     monkeypatch.setenv("PDL_ROOTS", str(tmp_path))
-    monkeypatch.setattr(sys, "argv", ["bump_schema_versions.py", "--base-branch", "master"])
+    argv = ["bump_schema_versions.py", "--base-branch", "master"]
+    if check:
+        argv.append("--check")
+    monkeypatch.setattr(sys, "argv", argv)
     monkeypatch.setattr(bsv, "get_merge_base", lambda _ref: "deadbeef")
     monkeypatch.setattr(bsv, "get_base_pdl_changes",
                         lambda _base, _ref: base_pdl_changes or [])
@@ -1659,8 +1671,7 @@ def _with_added_field(content: str) -> str:
 def test_version_bump_existing_aspect_no_schema_version(tmp_path, monkeypatch):
     # Base has @Aspect with no schemaVersion (defaults to 1) → should bump to 2
     base_content = aspect_pdl("myAspect")  # no schemaVersion
-    aspect = write_pdl(tmp_path, "com/linkedin/dataset/MyAspect.pdl",
-                       _with_added_field(base_content))
+    aspect = _write_required_field_change(tmp_path, base_content)
 
     rc = _run_main(tmp_path, monkeypatch, [aspect], {str(aspect): base_content})
 
@@ -1670,14 +1681,7 @@ def test_version_bump_existing_aspect_no_schema_version(tmp_path, monkeypatch):
 
 def test_version_bump_existing_aspect_with_schema_version(tmp_path, monkeypatch):
     # Base has schemaVersion=3 → should bump to 4
-    base_content = aspect_pdl("myAspect", schema_version=3)
-    aspect = write_pdl(tmp_path, "com/linkedin/dataset/MyAspect.pdl",
-                       _with_added_field(base_content))
-
-    rc = _run_main(tmp_path, monkeypatch, [aspect], {str(aspect): base_content})
-
-    assert rc == 0
-    assert bsv.get_schema_version(aspect.read_text()) == 4
+    _assert_required_field_bumps_v3_to_v4(tmp_path, monkeypatch)
 
 
 def test_version_bump_skips_if_already_at_target(tmp_path, monkeypatch):
@@ -1707,8 +1711,7 @@ def test_version_bump_new_file_stays_at_1(tmp_path, monkeypatch):
 def test_conflicting_pdl_on_base_branch_exits_with_error(tmp_path, monkeypatch):
     # Base ref is current AND the same PDL changed on both branches → block at stage 2
     base_content = aspect_pdl("myAspect")
-    aspect = write_pdl(tmp_path, "com/linkedin/dataset/MyAspect.pdl",
-                       _with_added_field(base_content))
+    aspect = _write_required_field_change(tmp_path, base_content)
 
     rc = _run_main(
         tmp_path, monkeypatch,
@@ -1724,8 +1727,7 @@ def test_conflicting_pdl_on_base_branch_exits_with_error(tmp_path, monkeypatch):
 def test_unrelated_base_pdl_changes_do_not_block(tmp_path, monkeypatch):
     # A different PDL changed on the base branch — should not block this branch's bump
     base_content = aspect_pdl("myAspect")
-    aspect = write_pdl(tmp_path, "com/linkedin/dataset/MyAspect.pdl",
-                       _with_added_field(base_content))
+    aspect = _write_required_field_change(tmp_path, base_content)
 
     rc = _run_main(
         tmp_path, monkeypatch,
@@ -1767,8 +1769,7 @@ def test_comment_only_change_does_not_bump_or_cascade(tmp_path, monkeypatch):
 
 def test_version_bump_dry_run_does_not_write(tmp_path, monkeypatch):
     base_content = aspect_pdl("myAspect")
-    aspect = write_pdl(tmp_path, "com/linkedin/dataset/MyAspect.pdl",
-                       _with_added_field(base_content))
+    aspect = _write_required_field_change(tmp_path, base_content)
     original = aspect.read_text()
 
     monkeypatch.setenv("PDL_ROOTS", str(tmp_path))
@@ -1786,24 +1787,14 @@ def test_version_bump_dry_run_does_not_write(tmp_path, monkeypatch):
 
 def _run_check(tmp_path, monkeypatch, changed_files, base_content_by_path):
     """Run main() in --check mode with git/filesystem calls mocked out."""
-    monkeypatch.setenv("PDL_ROOTS", str(tmp_path))
-    monkeypatch.setattr(sys, "argv",
-                        ["bump_schema_versions.py", "--base-branch", "master", "--check"])
-    monkeypatch.setattr(bsv, "get_merge_base", lambda _ref: "deadbeef")
-    monkeypatch.setattr(bsv, "get_base_pdl_changes", lambda _base, _ref: [])
-    monkeypatch.setattr(bsv, "get_changed_pdl_files",
-                        lambda _ref: [str(f) for f in changed_files])
-    monkeypatch.setattr(bsv, "get_file_at_branch",
-                        lambda path, _branch: base_content_by_path.get(path))
-    return bsv.main()
+    return _run_main(tmp_path, monkeypatch, changed_files, base_content_by_path, check=True)
 
 
 def test_check_mode_fails_when_bump_missing(tmp_path, monkeypatch):
     # Aspect changed but schemaVersion left at base value → CI should fail (rc=1)
     # and the file must not be modified.
     base_content = aspect_pdl("myAspect", schema_version=3)
-    aspect = write_pdl(tmp_path, "com/linkedin/dataset/MyAspect.pdl",
-                       _with_added_field(base_content))
+    aspect = _write_required_field_change(tmp_path, base_content)
     original = aspect.read_text()
 
     rc = _run_check(tmp_path, monkeypatch, [aspect], {str(aspect): base_content})

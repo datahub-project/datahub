@@ -91,7 +91,7 @@ class SAPCalculationViewParser:
     @staticmethod
     def _parse_xml(view_name: str, view_definition: str) -> Optional[Element]:
         try:
-            return DET.fromstring(view_definition)
+            return DET.fromstring(view_definition, forbid_dtd=True)
         except DefusedXmlException as e:
             logger.warning(
                 "Rejected potentially malicious XML for calculation view %s: %s",

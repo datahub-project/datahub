@@ -173,6 +173,7 @@ public class DefaultAspectsUtil {
                             && guardedUrns.contains(mcpItem.getUrn())
                             && !existingUrns.contains(mcpItem.getUrn())))
                 .toList())
+        .failsOnRejection(batch.failsOnRejection())
         .buildWithoutValidation();
   }
 

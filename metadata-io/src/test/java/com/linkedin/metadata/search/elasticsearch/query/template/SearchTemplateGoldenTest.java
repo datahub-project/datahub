@@ -106,10 +106,28 @@ public class SearchTemplateGoldenTest {
             SearchTemplateFixtures.FULLTEXT_QUERY,
             dataset));
     rendered.put(
+        "fulltext-columns/dataset.json",
+        render(
+            "urn:li:searchTemplate:fulltext-columns",
+            SearchTemplateFixtures.FULLTEXT_QUERY,
+            dataset));
+    rendered.put(
         "exact/dataset.json", render("urn:li:searchTemplate:exact", "\"orders\"", dataset));
+    rendered.put(
+        "exact-columns/dataset.json",
+        render("urn:li:searchTemplate:exact-columns", "\"orders\"", dataset));
     rendered.put(
         "structuredExact/dataset.json",
         render("urn:li:searchTemplate:structuredExact", "\"orders\"", dataset));
+    rendered.put(
+        "structured-columns/dataset.json",
+        render(
+            "urn:li:searchTemplate:structured-columns",
+            SearchTemplateFixtures.FULLTEXT_QUERY,
+            dataset));
+    rendered.put(
+        "structuredExact-columns/dataset.json",
+        render("urn:li:searchTemplate:structuredExact-columns", "\"orders\"", dataset));
     rendered.put(
         "identity/dataset.json",
         render(

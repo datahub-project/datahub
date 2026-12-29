@@ -377,6 +377,12 @@ public class MultiEntityMappingsUtils {
               byLabel, representative, annotation.indexedFieldName(), fieldSpec, entitySpecs);
           addLabelContributor(
               byLabel, representative, annotation.getEntityFieldName(), fieldSpec, entitySpecs);
+          addLabelContributor(
+              byLabel,
+              representative,
+              V3SearchFields.fieldPathLeafDestination(annotation),
+              fieldSpec,
+              entitySpecs);
         }
       }
     }
@@ -407,6 +413,11 @@ public class MultiEntityMappingsUtils {
     if (copyToDestinations.contains(V3SearchFields.OTHER) || !entitySpecs.isEmpty()) {
       searchProperties.put(
           V3SearchFields.OTHER, V3SearchFields.mapping(V3SearchFields.OTHER, true));
+    }
+    if (V3SearchFields.isFed(entitySpecs, V3SearchFields.ENTITY_NAME)) {
+      searchProperties.putIfAbsent(
+          V3SearchFields.ENTITY_NAME,
+          new HashMap<>(FieldTypeMapper.getMappingsForKeywordWithIgnoreAbove()));
     }
     for (String destination : copyToDestinations) {
       searchProperties.putIfAbsent(

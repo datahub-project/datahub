@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import subprocess
 from pathlib import Path
-from typing import Optional
+from typing import Iterator, Optional
 
 import report_aspect_changes as rac
 
@@ -25,16 +25,14 @@ def _extract_method_return_int(java_content: str, method_name: str) -> Optional[
     return int(m.group(1)) if m else None
 
 
-def find_mutators_added_in_window(
-    base: str, head: str, hierarchy: set[str]
-) -> list[dict]:
-    """Like `rac.find_mutators_added_in_window`, but only for files absent at `base`.
+def _commit_author(current_sha: str) -> Optional[str]:
+    try:
+        return repo.git("log", "-1", "--format=%an", current_sha).strip() or None
+    except subprocess.CalledProcessError:
+        return None
 
-    Rollback cares about mutators N has and N-1 lacks, so mutators backported
-    to N-1 are not new. Kept separate so the PDL change report is unchanged.
-    """
-    results: list[dict] = []
-    constants_map = repo.aspect_name_constants()
+
+def _added_java_files(base: str, head: str) -> Iterator[tuple[str, str, str, str]]:
     try:
         out = repo.git(
             "log",
@@ -46,20 +44,10 @@ def find_mutators_added_in_window(
             "*.java",
         )
     except subprocess.CalledProcessError:
-        return results
+        return
 
     added = repo.java_files_added_between(base, head)
-    current_sha: Optional[str] = None
-    current_subject: str = ""
-    for line in out.strip().splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        if line.startswith("COMMIT "):
-            parts = line.split(" ", 2)
-            current_sha = parts[1] if len(parts) > 1 else None
-            current_subject = parts[2] if len(parts) > 2 else ""
-            continue
+    for current_sha, current_subject, line in rac.iter_commit_paths(out):
         if (
             not line.endswith(".java")
             or "/test/" in line
@@ -73,16 +61,27 @@ def find_mutators_added_in_window(
             content = repo.git("show", f"{head}:{line}")
         except subprocess.CalledProcessError:
             continue
+        yield current_sha, current_subject, line, content
+
+
+def find_mutators_added_in_window(
+    base: str, head: str, hierarchy: set[str]
+) -> list[dict]:
+    """Like `rac.find_mutators_added_in_window`, but only for files absent at `base`.
+
+    Rollback cares about mutators N has and N-1 lacks, so mutators backported
+    to N-1 are not new. Kept separate so the PDL change report is unchanged.
+    """
+    results: list[dict] = []
+    constants_map = repo.aspect_name_constants()
+    for current_sha, current_subject, line, content in _added_java_files(base, head):
         cp = repo.class_and_parent_extends(content)
         if not cp:
             continue
         class_name, parent = cp
         if parent not in hierarchy:
             continue
-        try:
-            author = repo.git("log", "-1", "--format=%an", current_sha).strip() or None
-        except subprocess.CalledProcessError:
-            author = None
+        author = _commit_author(current_sha)
         results.append(
             {
                 "sha": current_sha[:10],
@@ -212,45 +211,7 @@ def discover_upgrade_step_hierarchy() -> dict[str, str]:
 def find_upgrade_steps_added_in_window(base: str, head: str) -> list[dict]:
     hierarchy = discover_upgrade_step_hierarchy()
     results: list[dict] = []
-    try:
-        out = repo.git(
-            "log",
-            "--diff-filter=A",
-            "--name-only",
-            "--format=COMMIT %H %s",
-            f"{base}..{head}",
-            "--",
-            "*.java",
-        )
-    except subprocess.CalledProcessError:
-        return results
-
-    added = repo.java_files_added_between(base, head)
-    current_sha: Optional[str] = None
-    current_subject: str = ""
-    for line in out.strip().splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        if line.startswith("COMMIT "):
-            parts = line.split(" ", 2)
-            current_sha = parts[1] if len(parts) > 1 else None
-            current_subject = parts[2] if len(parts) > 2 else ""
-            continue
-        if (
-            not line.endswith(".java")
-            or "/test/" in line
-            or current_sha is None
-            or line not in added
-        ):
-            continue
-        try:
-            # Classify the file as it is at `head`: a later commit in the
-            # window can turn it into a mutator or step.
-            content = repo.git("show", f"{head}:{line}")
-        except subprocess.CalledProcessError:
-            continue
-
+    for current_sha, current_subject, line, content in _added_java_files(base, head):
         cp = _class_and_parent(content)
         if not cp:
             continue
@@ -266,10 +227,7 @@ def find_upgrade_steps_added_in_window(base: str, head: str) -> list[dict]:
         if not step_type:
             continue
 
-        try:
-            author = repo.git("log", "-1", "--format=%an", current_sha).strip() or None
-        except subprocess.CalledProcessError:
-            author = None
+        author = _commit_author(current_sha)
 
         results.append(
             {

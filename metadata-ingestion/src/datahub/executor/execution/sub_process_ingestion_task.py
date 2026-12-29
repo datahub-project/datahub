@@ -448,6 +448,7 @@ class SubProcessIngestionTask(Task):
         # dependency-resolution failure. Those failures are common, and the useful error
         # text is in the result report, not here.
         ctx.set_artifact_dir(artifact_output_dir)
+        ctx.subprocess_pid = ingest_process.pid
 
         memory_info = IngestionMemoryInfo()
         cancelled = False
