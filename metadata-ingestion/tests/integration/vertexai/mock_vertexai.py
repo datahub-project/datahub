@@ -1091,7 +1091,7 @@ def serve_listings(module: str, **fake: Any) -> Iterator[MagicMock]:
         if module == PIPELINE_MODULE:
             # A mock run has no message to pack.
             def pack(run: Any, _: Any) -> PackedRun:
-                return PackedRun(message=run, spec=b"")
+                return PackedRun(message=run, spec=b"", labels={})
 
             stack.enter_context(patch(f"{module}.pack_run", new=pack))
             stack.enter_context(

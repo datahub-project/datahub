@@ -953,6 +953,24 @@ def test_newest_copy_of_a_run_listed_twice_is_kept(
     assert result.pair().runs_in_flight == {}
 
 
+def test_labels_of_a_run_with_lost_details_keep_the_order_of_the_list(
+    tmp_path: Path,
+) -> None:
+    # Protobuf keeps no order of a map: `step` and `team` swap when a run is packed.
+    labels = {"team": "t7", "step": "76", "run": "12"}
+    runs = [pipeline_run("r1", T1, labels=labels)]
+    parent = f"projects/{PROJECT}/locations/{REGION}"
+    (listed,) = FakeVertex(runs).list_pipeline_jobs(
+        {"parent": parent, "order_by": "create_time desc"}
+    )
+    vertex = FakeVertex(runs)
+    vertex.get_errors[run_name("r1")] = PermissionDenied("x")
+    ((_, page),) = ingest(tmp_path, vertex).pages
+    assert page["customProperties"]["labels"] == ",".join(
+        f"{name}:{value}" for name, value in listed.labels.items()
+    )
+
+
 class CountingVertex(FakeVertex):
     """Notes how many pipeline runs the connector holds at each request, and at each
     call of `count`."""
