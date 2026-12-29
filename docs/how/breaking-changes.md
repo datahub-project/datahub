@@ -15,6 +15,19 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Vertex AI: custom training pipelines show their real job type ([#22579](https://github.com/datahub-project/datahub/pull/22579))
+
+**Affected:** Vertex AI recipes with `include_training_jobs: true` (the default) that read custom training pipelines.
+
+**Before:** a custom training pipeline was written once for each of the three job types `CustomTrainingJob`, `CustomContainerTrainingJob` and `CustomPythonPackageTrainingJob` that `training_job_type_pattern` allows, and the last one stayed. With the default pattern, every one showed as `CustomPythonPackageTrainingJob`.
+
+**Now:** each is written once, with the job type that fits it: `CustomContainerTrainingJob` for a container, `CustomPythonPackageTrainingJob` for a Python package, `CustomTrainingJob` for a local script. URNs, subtypes and links stay the same.
+
+**What to do:**
+
+- Change saved searches or automations that look for any of these three `jobType` values, because a custom training pipeline can now have a different one.
+- With `skip_unchanged_runs: true`, run one ingestion with it set to `false` to correct the job type of older jobs.
+
 ### Search V3: split column names (`qualifiedName_1` / `name_1`) and opt-in column search ([#22469](https://github.com/datahub-project/datahub/pull/22469))
 
 **Affected:** deployments running Search V3 that filter, facet, or search on `fieldPaths`, or have wide schemas. Search V2/V2.5 mappings, documents, queries, and graph edges are unchanged.

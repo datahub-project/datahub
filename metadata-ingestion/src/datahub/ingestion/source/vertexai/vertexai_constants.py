@@ -680,6 +680,10 @@ class MLModelType:
     ML_MODEL = "ML Model"
 
 
+# The module that the SDK gives the package it makes of a local training script.
+TRAINING_SCRIPT_MODULE = "aiplatform_custom_trainer_script.task"
+
+
 class TrainingJobTypes:
     """Vertex AI training job class names."""
 
@@ -692,6 +696,12 @@ class TrainingJobTypes:
     AUTOML_IMAGE_TRAINING_JOB = "AutoMLImageTrainingJob"
     AUTOML_VIDEO_TRAINING_JOB = "AutoMLVideoTrainingJob"
     AUTOML_FORECASTING_TRAINING_JOB = "AutoMLForecastingTrainingJob"
+
+    CUSTOM_TRAINING_PIPELINES = (
+        CUSTOM_TRAINING_JOB,
+        CUSTOM_CONTAINER_TRAINING_JOB,
+        CUSTOM_PYTHON_PACKAGE_TRAINING_JOB,
+    )
 
     @classmethod
     def all(cls) -> List[str]:

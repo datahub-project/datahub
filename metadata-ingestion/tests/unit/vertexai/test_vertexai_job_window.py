@@ -35,6 +35,7 @@ from google.cloud.aiplatform_v1.types import (
     PipelineTaskExecutorDetail,
     TrainingPipeline,
 )
+from google.protobuf import json_format, struct_pb2
 
 from datahub.ingestion.source.vertexai.vertexai_constants import (
     BACKING_JOBS_SKIPPED_TITLE,
@@ -93,6 +94,12 @@ CUSTOM_TRAINING_KINDS = [k for k in WINDOWED_KINDS if k != CUSTOM_JOB]
 ONE_OF_EACH_LIST = [CUSTOM_JOB, CUSTOM_TRAINING_KINDS[0]]
 IN_FLIGHT_JOB = ("QUEUED", "PENDING", "RUNNING", "CANCELLING", "PAUSED", "UPDATING")
 ENDED_JOB = ("SUCCEEDED", "FAILED", "CANCELLED", "EXPIRED", "PARTIALLY_SUCCEEDED")
+CONTAINER_POOL = {"containerSpec": {"imageUri": "image"}}
+PACKAGE_POOL = {"pythonPackageSpec": {"pythonModule": "trainer.task"}}
+POOLS_OF_KIND: Dict[str, Sequence[Dict[str, Any]]] = {
+    TrainingJobTypes.CUSTOM_CONTAINER_TRAINING_JOB: [CONTAINER_POOL],
+    TrainingJobTypes.CUSTOM_PYTHON_PACKAGE_TRAINING_JOB: [PACKAGE_POOL],
+}
 BILLING_ID = "42"
 TASK_ID = 5
 
@@ -108,8 +115,10 @@ def job(
     billing_id: Optional[str] = None,
     dataset_id: Optional[str] = None,
     uploads_model: bool = False,
+    pools: Optional[Sequence[Optional[Dict[str, Any]]]] = None,
 ) -> JobProto:
-    """A listed job; with `billing_id`, one that a pipeline task ran."""
+    """A listed job; with `billing_id`, one that a pipeline task ran. The worker
+    pools of a custom training pipeline are `pools`, or else those of its kind."""
     times = dict(create_time=created, start_time=created)
     if state in ENDED_JOB:
         times["end_time"] = created + timedelta(minutes=1)
@@ -132,6 +141,12 @@ def job(
         state=getattr(PipelineState, f"PIPELINE_STATE_{state}"),
         **times,
     )
+    if pools is None:
+        pools = POOLS_OF_KIND.get(kind)
+    if pools is not None:
+        pipeline.training_task_inputs = json_format.ParseDict(
+            {"workerPoolSpecs": pools}, struct_pb2.Value()
+        )
     if dataset_id:
         pipeline.input_data_config = InputDataConfig(dataset_id=dataset_id)
     if uploads_model:
@@ -1053,8 +1068,16 @@ def past_cap(kind: str, **options: Any) -> List[JobProto]:
     ]
 
 
-@pytest.mark.parametrize("job_type", ONE_OF_EACH_LIST)
-def test_job_past_cap_does_not_hold_window(job_type: str, tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    "job_type, resource",
+    [
+        (CUSTOM_JOB, CUSTOM_JOB),
+        (CUSTOM_TRAINING_KINDS[0], "/".join(CUSTOM_TRAINING_KINDS)),
+    ],
+)
+def test_job_past_cap_does_not_hold_window(
+    job_type: str, resource: str, tmp_path: Path
+) -> None:
     result = after(
         tmp_path,
         FakeJobs(past_cap(job_type, state="RUNNING")),
@@ -1064,7 +1087,7 @@ def test_job_past_cap_does_not_hold_window(job_type: str, tmp_path: Path) -> Non
     assert result.written_runs == {"within"}
     assert report(result).training_jobs_skipped_by_cap == 1
     assert left_out(result) == [
-        f"project={PROJECT}, region={REGION}, resource={job_type}"
+        f"project={PROJECT}, region={REGION}, resource={resource}"
     ]
     assert advice(result) == [TRAINING_JOBS_SKIPPED_LATER]
     assert window_start(result) == NOT_HELD

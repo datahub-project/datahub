@@ -154,7 +154,9 @@ class VertexAIConfig(
     )
     training_job_type_pattern: AllowDenyPattern = Field(
         default=AllowDenyPattern.allow_all(),
-        description="Regex allow/deny pattern for training job class names (e.g., CustomJob).",
+        description="Regex allow/deny pattern for training job class names (e.g., CustomJob). "
+        "CustomTrainingJob, CustomContainerTrainingJob and CustomPythonPackageTrainingJob count as one group: "
+        "if the pattern allows any of them, all custom training pipelines are ingested.",
     )
     model_name_pattern: AllowDenyPattern = Field(
         default=AllowDenyPattern.allow_all(),
@@ -172,7 +174,8 @@ class VertexAIConfig(
     max_training_jobs_per_type: Optional[int] = Field(
         default=IngestionLimits.DEFAULT_MAX_TRAINING_JOBS_PER_TYPE,
         le=IngestionLimits.ABSOLUTE_MAX_TRAINING_JOBS_PER_TYPE,
-        description=f"Maximum training jobs per type (CustomJob, AutoML, etc.). Vertex AI does not sort its job lists, "
+        description=f"Maximum training jobs per type (CustomJob, AutoML, etc.). "
+        f"The three custom training pipeline types count as one type. Vertex AI does not sort its job lists, "
         f"so the limit keeps an arbitrary subset of the jobs listed for each type. "
         f"Default: {IngestionLimits.DEFAULT_MAX_TRAINING_JOBS_PER_TYPE}, "
         f"Max: {IngestionLimits.ABSOLUTE_MAX_TRAINING_JOBS_PER_TYPE}. Set to None for unlimited (not recommended). "

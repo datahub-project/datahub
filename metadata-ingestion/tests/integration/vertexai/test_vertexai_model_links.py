@@ -20,8 +20,6 @@ from tests.integration.vertexai.mock_vertexai import run_model_links_world
 HEAD_API_CALLS: Dict[str, int] = {
     "ListCustomJob": 1,
     "ListCustomTrainingJob": 1,
-    "ListCustomContainerTrainingJob": 1,
-    "ListCustomPythonPackageTrainingJob": 1,
     "ListAutoMLTabularTrainingJob": 1,
     "ListTextDataset": 1,
     "ListTabularDataset": 1,
