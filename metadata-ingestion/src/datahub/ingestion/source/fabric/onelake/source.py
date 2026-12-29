@@ -84,6 +84,7 @@ from datahub.ingestion.source.fabric.onelake.models import (
     FabricTable,
     FabricView,
     FabricWarehouse,
+    RefusedSchema,
 )
 from datahub.ingestion.source.fabric.onelake.notebooks import (
     FabricNotebook,
@@ -936,10 +937,8 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
                     self.client.list_lakehouse_tables(
                         workspace.id,
                         item_id,
-                        on_schema_refused=lambda schema_name, status_code: (
-                            self._skip_refused_schema(
-                                workspace.id, item_id, schema_name, status_code
-                            )
+                        on_schema_refused=lambda refused: self._skip_refused_schema(
+                            workspace.id, item_id, refused
                         ),
                     )
                 )
@@ -1158,20 +1157,20 @@ class FabricOneLakeSource(StatefulIngestionSourceBase):
         self,
         workspace_id: str,
         lakehouse_id: str,
-        schema_name: str,
-        status_code: int,
+        refused: RefusedSchema,
     ) -> None:
+        schema_name = refused.schema_name
         # A denied schema's tables are filtered out anyway: nothing to keep.
         if not self.config.schema_pattern.allowed(effective_schema_name(schema_name)):
             return
         scope = make_schema_name(workspace_id, lakehouse_id, self._norm(schema_name))
-        context = f"schema={scope}, status={status_code}"
+        context = f"schema={scope}, status={refused.status_code}"
         # warning(), not failure(), as for a whole item that fails to list: a
         # source failure would stop stale-entity removal for every workspace.
         # This schema's URNs from the last run are carried forward instead, so
         # only its tables are left unchanged. A 404 is kept too: OneLake may
         # answer 404 for a target the identity cannot see.
-        if status_code == HTTPStatus.NOT_FOUND:
+        if refused.status_code == HTTPStatus.NOT_FOUND:
             self.report.schemas_not_found.append(scope)
             self.report.warning(
                 title="Lakehouse Schema Not Found",

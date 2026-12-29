@@ -4,7 +4,7 @@ from unittest.mock import patch
 import pytest
 
 from datahub.emitter.mce_builder import make_dataset_urn
-from datahub.ingestion.source.fabric.onelake.models import FabricTable
+from datahub.ingestion.source.fabric.onelake.models import FabricTable, RefusedSchema
 from datahub.ingestion.source.fabric.onelake.source import PLATFORM, LakehouseKey
 from datahub.sdk.dataset import Dataset
 from tests.unit.fabric_onelake.conftest import LH_ID, WS, OneLakeSourceFactory
@@ -27,11 +27,11 @@ def test_refused_schema_is_warned_and_only_its_urns_are_carried_forward(
         workspace_id: str,
         lakehouse_id: str,
         *,
-        on_schema_refused: Optional[Callable[[str, int], None]] = None,
+        on_schema_refused: Optional[Callable[[RefusedSchema], None]] = None,
         **_: object,
     ) -> Iterator[FabricTable]:
         assert on_schema_refused is not None
-        on_schema_refused("shortcut", status)
+        on_schema_refused(RefusedSchema(schema_name="shortcut", status_code=status))
         yield FabricTable(
             name="orders", schema_name="gold", item_id=LH_ID, workspace_id=WS.id
         )
@@ -75,7 +75,9 @@ def test_refused_schema_denied_by_schema_pattern_is_not_reported(
     source = make_onelake_source(schema_pattern={"deny": ["shortcut"]})
 
     with patch.object(source, "_preserve_item_urns_from_last_checkpoint") as preserve:
-        source._skip_refused_schema(WS.id, LH_ID, "shortcut", 403)
+        source._skip_refused_schema(
+            WS.id, LH_ID, RefusedSchema(schema_name="shortcut", status_code=403)
+        )
 
     preserve.assert_not_called()
     assert list(source.report.failures) == []
