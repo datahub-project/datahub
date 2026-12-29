@@ -50,6 +50,7 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
 )
 from datahub.ingestion.source.vertexai.vertexai_models import PipelineContainerKey
 from datahub.ingestion.source.vertexai.vertexai_pipeline_extractor import (
+    PackedRun,
     PipelineWindow,
     VertexAIPipelineExtractor,
     pack_run,
@@ -986,20 +987,26 @@ def test_runs_of_one_pipeline_share_its_spec(tmp_path: Path) -> None:
         for key in keys:
             spec[key] = key
     windows: List[PipelineWindow] = []
+    from_list: List[PackedRun] = []
     choose = VertexAIPipelineExtractor._choose_runs
 
     def noted(extractor: VertexAIPipelineExtractor, window: PipelineWindow) -> Any:
         windows.append(replace(window))
+        from_list.extend(run.packed for run in window.listed)
         return choose(extractor, window)
 
     noting = patch.object(VertexAIPipelineExtractor, "_choose_runs", noted)
     vertex = FakeVertex(runs)
+    for name, run in vertex.runs.items():
+        vertex.single_reads[name] = PipelineJobProto(run)
+        PipelineJobProto.pb(vertex.single_reads[name]).pipeline_spec["new"] = "x"
     # What is noted of a run is replaced by what its own read says.
     first_run(tmp_path, vertex, earlier_state=False, patches=[noting])
     assert len(vertex.gets) == 3
     (listed,) = [window.listed for window in windows if window.listed]
     assert len(listed) == 3
-    assert len({id(run.packed.spec) for run in listed}) == 1
+    for packed in (from_list, [run.packed for run in listed]):
+        assert len({id(run.spec) for run in packed}) == 1
 
 
 def test_unpacked_run_is_without_its_deployment_and_task_details() -> None:
