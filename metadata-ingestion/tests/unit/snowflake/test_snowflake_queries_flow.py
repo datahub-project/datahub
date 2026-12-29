@@ -77,7 +77,7 @@ def test_audit_log_feeds_users_copy_history_and_query_log_into_lineage(
 
     with patch(
         "datahub.ingestion.source.snowflake.snowflake_queries.SnowflakeLineageExtractor._process_external_lineage_result_row",
-        side_effect=[copy_mapping, KeyError("bad row")],
+        side_effect=[[copy_mapping], KeyError("bad row")],
     ):
         workunits = list(extractor.get_workunits_internal())
 
@@ -107,6 +107,34 @@ def test_audit_log_feeds_users_copy_history_and_query_log_into_lineage(
     # The replay fetches no rows, so it counts no CALLs.
     assert cached.report.num_stored_proc_calls == 0
     cached.close()
+
+
+def test_fetch_copy_history_emits_all_s3_locations_for_one_table() -> None:
+    extractor = make_queries_extractor(
+        dispatch_for(
+            {
+                "COPY_HISTORY": [
+                    {
+                        "DOWNSTREAM_TABLE_NAME": "DB.S.TARGET",
+                        "UPSTREAM_LOCATIONS": json.dumps(
+                            ["s3://test-bucket/one/", "s3://test-bucket/two/"]
+                        ),
+                    },
+                ],
+            }
+        )
+    )
+
+    mappings = list(extractor.fetch_copy_history())
+    extractor.close()
+
+    assert [mapping.upstream_urn for mapping in mappings] == [
+        "urn:li:dataset:(urn:li:dataPlatform:s3,test-bucket/one,PROD)",
+        "urn:li:dataset:(urn:li:dataPlatform:s3,test-bucket/two,PROD)",
+    ]
+    assert {mapping.downstream_urn for mapping in mappings} == {
+        extractor.identifiers.gen_dataset_urn("db.s.target")
+    }
 
 
 def test_unparseable_rows_are_reported_without_row_data(
@@ -142,7 +170,7 @@ def test_unparseable_rows_are_reported_without_row_data(
         caplog.at_level(logging.DEBUG),
         patch(
             "datahub.ingestion.source.snowflake.snowflake_queries.SnowflakeLineageExtractor._process_external_lineage_result_row",
-            side_effect=[copy_failure, None],
+            side_effect=[copy_failure, []],
         ) as parse_copy_row,
     ):
         list(extractor.get_workunits_internal())

@@ -604,7 +604,7 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
 
             for row in resp:
                 try:
-                    result = (
+                    mappings = (
                         SnowflakeLineageExtractor._process_external_lineage_result_row(
                             row,
                             discovered_tables=self.discovered_tables,
@@ -621,8 +621,7 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                         ),
                     )
                 else:
-                    if result:
-                        yield result
+                    yield from mappings
 
     def fetch_query_log(self, users: UsersMapping) -> Iterable[QueryLogEntry]:
         query_log_query = QueryLogQueryBuilder(

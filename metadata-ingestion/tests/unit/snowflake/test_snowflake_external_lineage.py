@@ -30,7 +30,7 @@ def test_external_s3_location_with_reserved_chars_produces_lineage() -> None:
     identifiers = SnowflakeIdentifierBuilder(
         identifier_config=config, structured_reporter=SnowflakeV2Report()
     )
-    mapping = SnowflakeLineageExtractor._process_external_lineage_result_row(
+    (mapping,) = SnowflakeLineageExtractor._process_external_lineage_result_row(
         {
             "DOWNSTREAM_TABLE_NAME": "MY_DB.MY_SCHEMA.EVENTS",
             "UPSTREAM_LOCATIONS": json.dumps(["s3://my-bucket/data/folder(1)/"]),
