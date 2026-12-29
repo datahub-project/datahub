@@ -230,7 +230,11 @@ aws_common = {
 
 path_spec_common = {
     "parse>=1.19.0,<2.0.0",
-    "wcmatch>=10.1,<13.0.0",
+    # wcmatch 13.0 fixes slow matching of patterns with several `**`
+    # (GHSA-5fhc-4v76-7q52). It requires Python 3.11, so 3.10 keeps the
+    # older range.
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
 }
 
 looker_common = {
