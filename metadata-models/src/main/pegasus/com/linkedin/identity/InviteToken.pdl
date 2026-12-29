@@ -20,7 +20,12 @@ record InviteToken {
   @Searchable = {
     "fieldName": "role",
     "fieldType": "KEYWORD",
-    "hasValuesFieldName": "hasRole"
+    "hasValuesFieldName": "hasRole",
+    "v3": {
+      "mappings": [
+        { "type": "URN" }
+      ]
+    }
   }
   role: optional Urn
 

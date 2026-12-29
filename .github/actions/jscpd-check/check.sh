@@ -24,4 +24,4 @@ if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
   fi
 fi
 export BASE
-bash .github/scripts/check_smoke_duplicates.sh
+bash .github/scripts/check_duplicates.sh "${JSCPD_SCOPE:?Expected a duplication scope}"

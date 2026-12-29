@@ -49,20 +49,25 @@ chmod +x "${STUB_DIR}/curl"
 passed=0
 failed=0
 
+out="${WORK_DIR}/out"
+summary="${WORK_DIR}/summary"
+
+run_resolver() {
+  : >"$out"
+  : >"$summary"
+  PATH="${STUB_DIR}:${PATH}" \
+    GITHUB_OUTPUT="${out}" GITHUB_STEP_SUMMARY="${summary}" \
+    env EVENT_NAME=pull_request FULL_BUILD_LABEL=false IS_FORK=false \
+    PR_PUBLISH=false SMOKE_BUILD_TASK= SMOKE_MODULES= \
+    "$@" "${UNDER_TEST}" >/dev/null 2>&1
+}
+
 # check <name> <expected modules> <env assignments...>
 check() {
   local name="$1" expected="$2"
   shift 2
 
-  local out="${WORK_DIR}/out" summary="${WORK_DIR}/summary"
-  : >"${out}"
-  : >"${summary}"
-
-  if ! PATH="${STUB_DIR}:${PATH}" \
-    GITHUB_OUTPUT="${out}" GITHUB_STEP_SUMMARY="${summary}" \
-    env EVENT_NAME=pull_request FULL_BUILD_LABEL=false IS_FORK=false \
-    PR_PUBLISH=false SMOKE_BUILD_TASK= SMOKE_MODULES= \
-    "$@" "${UNDER_TEST}" >/dev/null 2>&1; then
+  if ! run_resolver "$@"; then
     failed=$((failed + 1))
     printf '  FAIL  %s\n        resolver exited nonzero\n' "${name}"
     return
@@ -89,15 +94,7 @@ check_version_env() {
   local name="$1" expected="$2"
   shift 2
 
-  local out="${WORK_DIR}/out" summary="${WORK_DIR}/summary"
-  : >"${out}"
-  : >"${summary}"
-
-  if ! PATH="${STUB_DIR}:${PATH}" \
-    GITHUB_OUTPUT="${out}" GITHUB_STEP_SUMMARY="${summary}" \
-    env EVENT_NAME=pull_request FULL_BUILD_LABEL=false IS_FORK=false \
-    PR_PUBLISH=false SMOKE_BUILD_TASK= SMOKE_MODULES= \
-    "$@" "${UNDER_TEST}" >/dev/null 2>&1; then
+  if ! run_resolver "$@"; then
     failed=$((failed + 1))
     printf '  FAIL  %s\n        resolver exited nonzero\n' "${name}"
     return
@@ -118,15 +115,7 @@ check_version_env_absent() {
   local name="$1" forbidden="$2"
   shift 2
 
-  local out="${WORK_DIR}/out" summary="${WORK_DIR}/summary"
-  : >"${out}"
-  : >"${summary}"
-
-  if ! PATH="${STUB_DIR}:${PATH}" \
-    GITHUB_OUTPUT="${out}" GITHUB_STEP_SUMMARY="${summary}" \
-    env EVENT_NAME=pull_request FULL_BUILD_LABEL=false IS_FORK=false \
-    PR_PUBLISH=false SMOKE_BUILD_TASK= SMOKE_MODULES= \
-    "$@" "${UNDER_TEST}" >/dev/null 2>&1; then
+  if ! run_resolver "$@"; then
     failed=$((failed + 1))
     printf '  FAIL  %s\n        resolver exited nonzero\n' "${name}"
     return
@@ -147,15 +136,7 @@ check_fails() {
   local name="$1"
   shift
 
-  local out="${WORK_DIR}/out" summary="${WORK_DIR}/summary"
-  : >"${out}"
-  : >"${summary}"
-
-  if PATH="${STUB_DIR}:${PATH}" \
-    GITHUB_OUTPUT="${out}" GITHUB_STEP_SUMMARY="${summary}" \
-    env EVENT_NAME=pull_request FULL_BUILD_LABEL=false IS_FORK=false \
-    PR_PUBLISH=false SMOKE_BUILD_TASK= SMOKE_MODULES= \
-    "$@" "${UNDER_TEST}" >/dev/null 2>&1; then
+  if run_resolver "$@"; then
     failed=$((failed + 1))
     printf '  FAIL  %s\n        expected resolver to exit nonzero\n' "${name}"
     return
