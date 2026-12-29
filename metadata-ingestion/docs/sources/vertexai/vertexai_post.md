@@ -206,7 +206,7 @@ If stateful ingestion or the connection is missing, for example with a `file` si
 
 A project or region that has no saved progress, for example one you add later, starts with the last `initial_lookback_days` days (14 by default). The ingestion also reads its pipeline runs that are still running, whatever their age, and the newest run of each older pipeline. To load its whole history, run one ingestion with `skip_unchanged_runs: false`. Where an earlier ingestion read everything, `initial_lookback_days` is used only when you change a setting (see below).
 
-Limits such as `max_models` and `max_training_jobs_per_type` always apply, with `skip_unchanged_runs` on or off. Vertex AI does not sort its job lists, so a job past the limit can be any job. An AutoML job past the limit is not read, and with `remove_stale_metadata` on its Vertex AI dataset is removed unless another job that is read uses it.
+Limits such as `max_models` and `max_training_jobs_per_type` always apply, with `skip_unchanged_runs` on or off. Vertex AI does not sort its job lists, so a job past the limit can be any job. An AutoML job past the limit is not read, and it may be the only job that names its Vertex AI dataset. So while the limit leaves out AutoML jobs of a project, no Vertex AI dataset of that project is removed, even with `remove_stale_metadata` on.
 
 **How it avoids missing changes**
 
