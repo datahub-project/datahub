@@ -15,6 +15,29 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### MySQL: `performance_schema` usage counts executions per window, not lifetime totals ([#22098](https://github.com/datahub-project/datahub/pull/22098))
+
+**Affected:** MySQL, MariaDB and other MySQL-based sources with `include_usage_statistics: true` and
+the default `usage_source: performance_schema`.
+
+**Before:** every run reported each statement digest's lifetime execution count as that day's query
+count, so usage grew every day even when nothing ran. A digest that executed while ingestion was
+running was dropped from usage and lineage, as were statements run without a default database.
+
+**Now:** usage counts only the executions since the previous run, using a snapshot of the digest
+counters kept in stateful ingestion state. Those executions are spread evenly between the previous
+snapshot and the digest's last execution, because the digest table does not record when each one
+happened. Executions estimated to fall before the window go into the first in-window bucket, so a
+schedule interval longer than the window does not lose those executions. A digest first
+seen before the usage window that has no earlier snapshot (the first run, or every run when
+stateful ingestion is off) still produces lineage and keeps its last execution time, but gets no
+usage count, and the run reports how many such digests there were. Per-bucket counts are estimates,
+not lifetime totals.
+
+**What to do:** keep stateful ingestion on (it is on by default with the `datahub-rest` sink and a
+`pipeline_name`). Set `usage.start_time` so the window covers the interval between scheduled runs
+for more accurate per-bucket attribution.
+
 ### Search V3: split column names (`qualifiedName_1` / `name_1`) and opt-in column search ([#22469](https://github.com/datahub-project/datahub/pull/22469))
 
 **Affected:** deployments running Search V3 that filter, facet, or search on `fieldPaths`, or have wide schemas. Search V2/V2.5 mappings, documents, queries, and graph edges are unchanged.

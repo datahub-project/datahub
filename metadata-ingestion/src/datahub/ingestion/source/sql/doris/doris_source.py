@@ -52,10 +52,10 @@ from datahub.ingestion.source.sql.mysql import (
     MySQLConfig,
     MySQLProfilingConfig,
     MySQLSource,
+    MySQLSourceReport,
 )
 from datahub.ingestion.source.sql.sql_common import register_custom_type
 from datahub.ingestion.source.sql.sql_config import SQLCommonConfig
-from datahub.ingestion.source.sql.sql_report import SQLSourceReport
 from datahub.ingestion.source.sql.stored_procedures.models import BaseProcedure
 from datahub.metadata.schema_classes import (
     ArrayTypeClass,
@@ -247,7 +247,7 @@ def _lost_connection(inspector: Inspector) -> Optional[Connection]:
 
 
 @dataclass
-class DorisSourceReport(SQLSourceReport):
+class DorisSourceReport(MySQLSourceReport):
     # Views whose lineage was dropped because they reference another Doris
     # catalog, which this run does not ingest. Should be 0 on a clean run.
     cross_catalog_views_skipped: int = 0
