@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### OpenAPI ingestion: non-key aspect DELETE now raises instead of deleting the entity ([#22545](https://github.com/datahub-project/datahub/pull/22545))
+
+**Affected:** callers emitting metadata over the OpenAPI path (`emit_mode` OpenAPI) that send a DELETE for a non-key aspect, or mix one into a batch.
+
+**Before:** a DELETE proposal for a non-key aspect was translated into an entity-level DELETE, discarding the aspect name, so deleting one aspect hard-deleted the whole entity.
+
+**Now:** a non-key aspect DELETE raises an `OperationalError`, matching the REST.li path. Because the whole batch is converted and validated before anything is sent, one such item rejects the entire batch and nothing in it is written.
+
+**What to do:** to delete the entity, pass its key aspect in the DELETE proposal. To remove a single non-key aspect, use `datahub delete --urn <urn> --aspect <aspectName>` instead of a DELETE proposal.
+
 ### Search V3: split column names (`qualifiedName_1` / `name_1`) and opt-in column search ([#22469](https://github.com/datahub-project/datahub/pull/22469))
 
 **Affected:** deployments running Search V3 that filter, facet, or search on `fieldPaths`, or have wide schemas. Search V2/V2.5 mappings, documents, queries, and graph edges are unchanged.

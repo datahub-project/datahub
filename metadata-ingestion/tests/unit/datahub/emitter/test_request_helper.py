@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from datahub.configuration.common import OperationalError
 from datahub.emitter.aspect import JSON_CONTENT_TYPE
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.request_helper import (
@@ -112,7 +113,7 @@ def test_from_mcp_delete():
     """Test creating an OpenApiRequest from a DELETE MCP"""
     mcp = MetadataChangeProposalWrapper(
         entityUrn="urn:li:chart:(test,test)",
-        aspectName="chartInfo",
+        aspectName="chartKey",
         changeType=ChangeTypeClass.DELETE,
         aspect=None,
     )
@@ -125,6 +126,19 @@ def test_from_mcp_delete():
         request.url == f"{GMS_SERVER}/openapi/v3/entity/chart/urn:li:chart:(test,test)"
     )
     assert len(request.payload) == 0
+
+
+def test_from_mcp_delete_non_key_aspect_raises():
+    """A non-key aspect DELETE must not become a whole-entity delete."""
+    mcp = MetadataChangeProposalWrapper(
+        entityUrn="urn:li:chart:(test,test)",
+        aspectName="chartInfo",
+        changeType=ChangeTypeClass.DELETE,
+        aspect=None,
+    )
+
+    with pytest.raises(OperationalError, match="Delete not supported for non key"):
+        OpenApiRequest.from_mcp(mcp, GMS_SERVER)
 
 
 def test_from_mcp_patch():
@@ -295,7 +309,7 @@ def test_from_mcp_search_sync_flag():
     # Test with delete operation (headers don't apply)
     delete_mcp = MetadataChangeProposalWrapper(
         entityUrn="urn:li:chart:(test,test)",
-        aspectName="chartInfo",
+        aspectName="chartKey",
         changeType=ChangeTypeClass.DELETE,
         aspect=None,
     )

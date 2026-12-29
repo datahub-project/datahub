@@ -1278,47 +1278,75 @@ class DataHubRestEmitter(Closeable, Emitter):
         :param wait_timeout: timeout for blocking queue
         :return: list of TraceData objects for each request
         """
-        # Group by entity URL and HTTP method
-        batches: Dict[Tuple[str, str], List[_Chunk]] = defaultdict(
-            lambda: [_Chunk()]
-        )  # Initialize with one empty Chunk
-
         # A single sync-marked MCP upgrades the whole batch to sync, so resolve
         # the async flag once across all MCPs rather than per-request.
         batch_async = self._is_batch_async(mcps, emit_mode)
+
+        # Convert (and validate) the whole batch before sending anything, so
+        # an invalid proposal rejects the batch with nothing written.
+        requests: List[Tuple[OpenApiRequest, Optional[str], Optional[str]]] = []
         for mcp in mcps:
             request = self._to_openapi_request(mcp, emit_mode, batch_async)
             if request:
-                # Create a composite key with both method and URL
-                key = (request.method, request.url)
-                current_chunk = batches[key][-1]  # Get the last chunk
-
-                # Only serialize once - we're serializing a single payload item
-                serialized_item = json.dumps(request.payload[0])
-                item_bytes = len(serialized_item.encode())
-
-                # If adding this item would exceed max_bytes, create a new chunk
-                # Unless the chunk is empty (always add at least one item)
-                if current_chunk.items and (
-                    current_chunk.total_bytes + item_bytes > INGEST_MAX_PAYLOAD_BYTES
-                    or len(current_chunk.items) >= BATCH_INGEST_MAX_PAYLOAD_LENGTH
-                ):
-                    new_chunk = _Chunk()
-                    batches[key].append(new_chunk)
-                    current_chunk = new_chunk
-
-                current_chunk.add_item(serialized_item, mcp.entityUrn, mcp.aspectName)
+                requests.append((request, mcp.entityUrn, mcp.aspectName))
 
         trace_data: List[TraceData] = []
-        # Chunks are grouped by (method, url), so track a global index/total to
-        # keep chunk=i/total truthful across all groups.
-        total_chunks = sum(len(group) for group in batches.values())
-        chunk_index = 0
-        for (method, url), chunks in batches.items():
-            for chunk in chunks:
-                chunk_index += 1
+
+        def flush_batches(
+            batches: Dict[Tuple[str, str], List[_Chunk]],
+        ) -> None:
+            # Chunks are grouped by (method, url), so track a global
+            # index/total to keep chunk=i/total truthful across all groups.
+            total_chunks = sum(len(group) for group in batches.values())
+            chunk_index = 0
+            for (method, url), chunks in batches.items():
+                for chunk in chunks:
+                    chunk_index += 1
+                    response = self._emit_generic(
+                        url, payload=_Chunk.join(chunk), method=method
+                    )
+                    data = (
+                        extract_trace_data(
+                            response, warn_on_missing=self._should_trace(emit_mode)
+                        )
+                        if response
+                        else None
+                    )
+                    logger.debug(
+                        "Sent MCP batch chunk=%d/%d method=%s items=%d status=%d trace_id=%s urns=%s",
+                        chunk_index,
+                        total_chunks,
+                        method,
+                        len(chunk.items),
+                        response.status_code,
+                        data.trace_id if data else None,
+                        [(item.urn, item.aspect_name) for item in chunk.items],
+                    )
+                    if data is not None:
+                        if _DATAHUB_EMITTER_TRACE:
+                            try:
+                                logger.info(
+                                    f"MCP batch trace_id={data.trace_id} "
+                                    f"timestamp={data.extract_timestamp()} "
+                                    f"urns={list(data.data.keys())}"
+                                )
+                            except Exception as e:
+                                logger.debug(f"Failed to log trace data: {e}")
+                        trace_data.append(data)
+
+        # Group by entity URL and HTTP method. DELETE requests have no
+        # payload item to chunk and are emitted individually; flush the
+        # accumulated chunks first so a delete is never reordered after
+        # upserts that followed it in the batch (e.g. delete-then-recreate).
+        batches: Dict[Tuple[str, str], List[_Chunk]] = defaultdict(
+            lambda: [_Chunk()]
+        )  # Initialize with one empty Chunk
+        for request, entity_urn, aspect_name in requests:
+            if request.method == "delete":
+                flush_batches(batches)
+                batches = defaultdict(lambda: [_Chunk()])
                 response = self._emit_generic(
-                    url, payload=_Chunk.join(chunk), method=method
+                    request.url, payload=request.payload, method=request.method
                 )
                 data = (
                     extract_trace_data(
@@ -1328,26 +1356,37 @@ class DataHubRestEmitter(Closeable, Emitter):
                     else None
                 )
                 logger.debug(
-                    "Sent MCP batch chunk=%d/%d method=%s items=%d status=%d trace_id=%s urns=%s",
-                    chunk_index,
-                    total_chunks,
-                    method,
-                    len(chunk.items),
+                    "Sent MCP delete url=%s status=%d trace_id=%s urn=%s",
+                    request.url,
                     response.status_code,
                     data.trace_id if data else None,
-                    [(item.urn, item.aspect_name) for item in chunk.items],
+                    entity_urn,
                 )
                 if data is not None:
-                    if _DATAHUB_EMITTER_TRACE:
-                        try:
-                            logger.info(
-                                f"MCP batch trace_id={data.trace_id} "
-                                f"timestamp={data.extract_timestamp()} "
-                                f"urns={list(data.data.keys())}"
-                            )
-                        except Exception as e:
-                            logger.debug(f"Failed to log trace data: {e}")
                     trace_data.append(data)
+                continue
+
+            # Create a composite key with both method and URL
+            key = (request.method, request.url)
+            current_chunk = batches[key][-1]  # Get the last chunk
+
+            # Only serialize once - we're serializing a single payload item
+            serialized_item = json.dumps(request.payload[0])
+            item_bytes = len(serialized_item.encode())
+
+            # If adding this item would exceed max_bytes, create a new chunk
+            # Unless the chunk is empty (always add at least one item)
+            if current_chunk.items and (
+                current_chunk.total_bytes + item_bytes > INGEST_MAX_PAYLOAD_BYTES
+                or len(current_chunk.items) >= BATCH_INGEST_MAX_PAYLOAD_LENGTH
+            ):
+                new_chunk = _Chunk()
+                batches[key].append(new_chunk)
+                current_chunk = new_chunk
+
+            current_chunk.add_item(serialized_item, entity_urn, aspect_name)
+
+        flush_batches(batches)
 
         if trace_data and self._should_trace(emit_mode):
             self._await_status(trace_data, wait_timeout)

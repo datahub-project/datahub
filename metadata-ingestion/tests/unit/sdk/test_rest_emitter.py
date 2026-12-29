@@ -409,6 +409,110 @@ class TestDataHubRestEmitter:
             )
             assert isinstance(call_args[1]["payload"], str)  # Should be JSON string
 
+    def test_openapi_emitter_emit_mcps_with_key_aspect_delete(self, openapi_emitter):
+        """A key-aspect DELETE in a batch is emitted as an entity delete."""
+        mock_response = Mock(spec=Response)
+        mock_response.status_code = 200
+        mock_response.headers = {}
+        mock_response.json.return_value = []
+
+        items = [
+            MetadataChangeProposalWrapper(
+                entityUrn="urn:li:dataset:(urn:li:dataPlatform:mysql,User.UserAccount,PROD)",
+                aspect=DatasetProfile(
+                    rowCount=2000,
+                    columnCount=15,
+                    timestampMillis=1626995099686,
+                ),
+            ),
+            MetadataChangeProposalWrapper(
+                entityUrn="urn:li:chart:(test,test)",
+                aspectName="chartKey",
+                changeType=ChangeTypeClass.DELETE,
+                aspect=None,
+            ),
+        ]
+
+        with patch(
+            "datahub.emitter.rest_emitter.DataHubRestEmitter._emit_generic",
+            return_value=mock_response,
+        ) as mock_emit:
+            openapi_emitter.emit_mcps(items)
+
+            assert mock_emit.call_count == 2
+            delete_call = mock_emit.call_args_list[1]
+            assert (
+                delete_call[0][0]
+                == f"{MOCK_GMS_ENDPOINT}/openapi/v3/entity/chart/urn:li:chart:(test,test)"
+            )
+            assert delete_call[1]["method"] == "delete"
+            assert delete_call[1]["payload"] == []
+
+    def test_openapi_emitter_emit_mcps_delete_before_upsert_keeps_order(
+        self, openapi_emitter
+    ):
+        """Delete-then-recreate in one batch must not be reordered."""
+        mock_response = Mock(spec=Response)
+        mock_response.status_code = 200
+        mock_response.headers = {}
+        mock_response.json.return_value = []
+
+        items = [
+            MetadataChangeProposalWrapper(
+                entityUrn="urn:li:chart:(test,test)",
+                aspectName="chartKey",
+                changeType=ChangeTypeClass.DELETE,
+                aspect=None,
+            ),
+            MetadataChangeProposalWrapper(
+                entityUrn="urn:li:dataset:(urn:li:dataPlatform:mysql,User.UserAccount,PROD)",
+                aspect=DatasetProfile(
+                    rowCount=2000,
+                    columnCount=15,
+                    timestampMillis=1626995099686,
+                ),
+            ),
+        ]
+
+        with patch(
+            "datahub.emitter.rest_emitter.DataHubRestEmitter._emit_generic",
+            return_value=mock_response,
+        ) as mock_emit:
+            openapi_emitter.emit_mcps(items)
+
+            assert mock_emit.call_count == 2
+            assert mock_emit.call_args_list[0][1]["method"] == "delete"
+            assert mock_emit.call_args_list[1][1]["method"] == "post"
+
+    def test_openapi_emitter_emit_mcps_non_key_delete_sends_nothing(
+        self, openapi_emitter
+    ):
+        """A non-key aspect DELETE rejects the batch before anything is sent."""
+        items = [
+            MetadataChangeProposalWrapper(
+                entityUrn="urn:li:chart:(test,test)",
+                aspectName="chartKey",
+                changeType=ChangeTypeClass.DELETE,
+                aspect=None,
+            ),
+            MetadataChangeProposalWrapper(
+                entityUrn="urn:li:chart:(test,other)",
+                aspectName="chartInfo",
+                changeType=ChangeTypeClass.DELETE,
+                aspect=None,
+            ),
+        ]
+
+        with patch(
+            "datahub.emitter.rest_emitter.DataHubRestEmitter._emit_generic",
+        ) as mock_emit:
+            with pytest.raises(
+                OperationalError, match="Delete not supported for non key"
+            ):
+                openapi_emitter.emit_mcps(items)
+
+            mock_emit.assert_not_called()
+
     def test_openapi_emitter_emit_mcps_max_bytes(self, openapi_emitter):
         def mock_emit_response(*args, **kwargs):
             resp = Mock(spec=Response)
