@@ -9,6 +9,7 @@ from datahub.emitter import mce_builder
 from datahub.ingestion.source.profiling.config import ProfilingConfig
 from datahub.ingestion.source.redshift.profile import RedshiftProfiler
 from datahub.ingestion.source.redshift.redshift_schema import RedshiftTable
+from datahub.metadata.schema_classes import DatasetProfileClass
 from tests.unit.redshift.conftest import DB, make_profiler, make_source, make_table
 
 
@@ -80,6 +81,76 @@ def test_shared_database_tables_are_treated_like_external_tables() -> None:
 def test_schema_pattern_filters_profiled_tables() -> None:
     profiler = make_profiler(schema_pattern={"deny": ["public"]})
     assert _profiled_names(profiler, _tables()) == []
+
+
+def test_profiler_honours_match_fully_qualified_names() -> None:
+    profiler = make_profiler(
+        database="my_db",
+        match_fully_qualified_names=True,
+        schema_pattern={"allow": [r"my_db\.my_schema$"]},
+        profiling=ProfilingConfig(enabled=True),
+    )
+    table = make_table(
+        "events",
+        schema="my_schema",
+        type="BASE TABLE",
+        rows_count=10,
+        size_in_bytes=1024,
+        column_count=3,
+    )
+
+    with patch.object(
+        profiler, "generate_profile_workunits", return_value=iter([])
+    ) as generate:
+        list(profiler.get_workunits({"my_db": {"my_schema": [table]}}))
+
+    assert generate.called
+    assert [r.pretty_name for r in generate.call_args[0][0]] == [
+        "my_db.my_schema.events"
+    ]
+
+
+def test_profiler_applies_fully_qualified_schema_deny() -> None:
+    profiler = make_profiler(
+        match_fully_qualified_names=True,
+        schema_pattern={"deny": [rf"{DB}\.public$"]},
+    )
+    assert _profiled_names(profiler, _tables()) == []
+
+
+@pytest.mark.parametrize(
+    ("match_fully_qualified_names", "schema_prefix"),
+    [(True, r"my_db\."), (False, "")],
+    ids=["qualified", "bare"],
+)
+def test_schema_pattern_filters_dataset_profiles(
+    match_fully_qualified_names: bool, schema_prefix: str
+) -> None:
+    profiler = make_profiler(
+        database="my_db",
+        match_fully_qualified_names=match_fully_qualified_names,
+        schema_pattern={
+            "allow": [rf"^{schema_prefix}analytics_.*$"],
+            "deny": [rf"^{schema_prefix}analytics_private$"],
+        },
+        profiling=ProfilingConfig(enabled=True, profile_table_level_only=True),
+    )
+    tables = {
+        "my_db": {
+            schema: [make_table("events", schema=schema, rows_count=10)]
+            for schema in ("analytics_public", "analytics_private", "unlisted")
+        }
+    }
+
+    profiles = []
+    for workunit in profiler.get_workunits(tables):
+        aspect = workunit.get_aspect_of_type(DatasetProfileClass)
+        if aspect is not None:
+            profiles.append((workunit.get_urn(), aspect.rowCount))
+
+    assert profiles == [
+        (mce_builder.make_dataset_urn("redshift", "my_db.analytics_public.events"), 10)
+    ]
 
 
 @pytest.mark.xfail(

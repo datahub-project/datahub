@@ -15,6 +15,13 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Redshift: profiling honours `match_fully_qualified_names` ([#22591](https://github.com/datahub-project/datahub/pull/22591))
+
+- **Affected:** Redshift recipes with profiling enabled and `match_fully_qualified_names: true`.
+- **Before:** the profiler matched `schema_pattern` against the bare schema name, so an allow pattern written as `<database>.<schema>` matched nothing and no tables were profiled.
+- **Now:** the profiler matches `schema_pattern` the same way as the rest of the source. Tables in allowed schemas get `datasetProfile` aspects, so runs send more profiling queries to the cluster and can take longer.
+- **Action:** none. If you do not want every ingested table profiled, narrow it with `profile_pattern`, `profiling.profile_table_size_limit` or `profiling.profile_table_row_limit`.
+
 ### Search V3: split column names (`qualifiedName_1` / `name_1`) and opt-in column search ([#22469](https://github.com/datahub-project/datahub/pull/22469))
 
 **Affected:** deployments running Search V3 that filter, facet, or search on `fieldPaths`, or have wide schemas. Search V2/V2.5 mappings, documents, queries, and graph edges are unchanged.

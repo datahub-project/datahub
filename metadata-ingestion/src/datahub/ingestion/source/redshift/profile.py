@@ -1,6 +1,7 @@
 import logging
 from typing import Dict, Iterable, List, Optional, Union
 
+from datahub.configuration.pattern_utils import is_schema_allowed
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.redshift.config import RedshiftConfig
 from datahub.ingestion.source.redshift.redshift_schema import (
@@ -50,7 +51,12 @@ class RedshiftProfiler(GenericProfiler):
         for db in tables:
             profile_requests = []
             for schema in tables.get(db, {}):
-                if not self.config.schema_pattern.allowed(schema):
+                if not is_schema_allowed(
+                    self.config.schema_pattern,
+                    schema,
+                    db,
+                    self.config.match_fully_qualified_names,
+                ):
                     continue
                 schema_container_key = gen_schema_key(
                     db_name=db,
