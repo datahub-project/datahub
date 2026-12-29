@@ -764,7 +764,7 @@ class VertexAISource(StatefulIngestionSourceBase):
             # A lost state read must fail the project as one read, naming DataHub,
             # not surface later in whichever phase-1 read meets it first.
             has_saved_state = self.state_handler.has_saved_state()
-            if self.config.include_pipelines:
+            if self._removes_pipelines():
                 self._carry.last_urns()
             # An older version saves only its stale-removal state.
             if (

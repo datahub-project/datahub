@@ -1113,7 +1113,8 @@ def test_switch_off_old_job_does_not_move_the_job_window_back(tmp_path: Path) ->
         job(CUSTOM_JOB, "long", ago(days=40), state="RUNNING"),
         job(CUSTOM_JOB, "short", CREATED, state="RUNNING"),
     ]
-    first = read(tmp_path, FakeJobs(running), **SWITCH_OFF)
+    # The lookback of the recipe counts only with the switch on.
+    first = read(tmp_path, FakeJobs(running), initial_lookback_days=90, **SWITCH_OFF)
     assert first.written_runs == {"long", "short"}
     assert window_start(first) == HELD
 

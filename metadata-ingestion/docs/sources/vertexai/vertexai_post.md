@@ -212,7 +212,7 @@ Limits such as `max_models` and `max_training_jobs_per_type` always apply, with 
 
 - Each ingestion starts 10 minutes before the point up to which the last one read.
 - What a temporary error kept an ingestion with the setting on from reading is read again by the next one.
-- When an ingestion with the setting on ends with sink failures, the next one reads the same time again. It tries this for 14 days. After that, the warning "Records may be missing from DataHub" names the time it gave up. If the ingestion had the setting off, run it again: the next one with the setting on goes back only about 14 days, and the same warning names the rest. A failure in the last requests of an ingestion is not seen. Then run one ingestion with `skip_unchanged_runs: false`.
+- When an ingestion with the setting on ends with sink failures, the next one reads the same time again. It tries this for 14 days. After that, the warning "Records may be missing from DataHub" names the time it gave up. If the stored results of two such ingestions in a row cannot be read from DataHub, records of the first one can stay missing without a warning. If the ingestion had the setting off, run it again: the next one with the setting on goes back only about 14 days, and the same warning names the rest. A failure in the last requests of an ingestion is not seen. Then run one ingestion with `skip_unchanged_runs: false`.
 - With `remove_stale_metadata` on, a pipeline deleted in Vertex AI is removed by the next ingestion. If the pipeline runs of a region cannot be read, its pipelines are kept and checked again later.
 - An ingestion with the setting off saves its progress as well, and the next one with the setting on continues from it.
 
