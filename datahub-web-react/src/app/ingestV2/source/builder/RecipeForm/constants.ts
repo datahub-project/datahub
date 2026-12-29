@@ -495,6 +495,7 @@ import {
     SNOWFLAKE_ROLE,
     SNOWFLAKE_USERNAME,
     SNOWFLAKE_WAREHOUSE,
+    SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER,
 } from '@app/ingestV2/source/builder/RecipeForm/snowflake';
 import {
     SQLMESH_AUDIT_RESULTS_PATH,
@@ -626,6 +627,7 @@ export const RECIPE_FIELDS: RecipeFields = {
             SNOWFLAKE_PASSWORD,
             SNOWFLAKE_PRIVATE_KEY,
             SNOWFLAKE_PRIVATE_KEY_PASSWORD,
+            SNOWFLAKE_WORKLOAD_IDENTITY_PROVIDER,
             SNOWFLAKE_ROLE,
         ],
         advancedFields: [
