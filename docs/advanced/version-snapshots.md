@@ -64,6 +64,18 @@ A `sortId` is compared as text. Pad numbers with zeros, and make sure that a pre
 | `1.10.0-rc1` | `001.010.000.0.01` |
 | `1.10.0`     | `001.010.000.1`    |
 
+## Viewing Snapshots in the UI
+
+HEAD is labelled **Live** in the UI. Select the label next to an entity's name to list its versions, with **Live** first and the newest snapshot marked **Latest version**.
+
+To link to a version, add `?version=` and a label to the URL of the live entity, for example `?version=1.2.0`. `HEAD` and `latest` also work. The version opens on the tab that the link points to.
+
+A snapshot's page has a banner that links back to the live version, and no edit controls. Lineage, related assets, queries, data quality and incidents are only shown on the live version. Health on a snapshot is shown as of that version.
+
+<p align="center">
+  <img width="80%" alt="Opening version 1 of a dataset as a read-only page and going back to the live version" src="https://github.com/user-attachments/assets/4a2600ad-6d22-45c0-8b0d-65ad01ef4796"/>
+</p>
+
 ## Creating a Snapshot From a Pipeline
 
 A snapshot contains the metadata that is stored in DataHub at the time of the request. If your pipeline writes metadata first, use synchronous writes, or [wait for asynchronous writes to finish](./api-tracing.md), before you take the snapshot.
