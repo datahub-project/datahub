@@ -8,6 +8,9 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 import datahub_airflow_plugin.airflow3.datahub_listener as listener_mod
+from datahub.api.entities.dataprocess.dataprocess_instance import InstanceRunResult
+from datahub.sql_parsing.schema_resolver import SchemaResolver
+from datahub.sql_parsing.schema_resolver_reports import record_schema_resolver
 from datahub_airflow_plugin.airflow3.datahub_listener import DataHubListener
 
 
@@ -408,3 +411,29 @@ def test_emitter_config_error_is_logged_at_warning(
         r.levelname == "WARNING" and "DATAHUB_AUTH_TYPE" in r.getMessage()
         for r in caplog.records
     )
+
+
+@pytest.mark.parametrize("parsed_sql", [True, False])
+def test_task_finish_logs_schema_resolver_counters(
+    parsed_sql: bool, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The task log shows the resolver counters, only once SQL was parsed."""
+    listener = MagicMock()
+    listener._prepare_task_context.return_value = (MagicMock(), MagicMock(), None)
+    listener.config.capture_executions = False
+    if parsed_sql:
+        # Completing a task parses its SQL, so the log must come after it.
+        listener._generate_and_emit_datajob.side_effect = lambda *args, **kwargs: (
+            record_schema_resolver(
+                listener._graph,
+                SchemaResolver(platform="snowflake"),
+            )
+        )
+
+    with caplog.at_level("DEBUG"):
+        DataHubListener.on_task_instance_finish(
+            listener, MagicMock(), InstanceRunResult.SUCCESS
+        )
+
+    assert ("'snowflake (PROD)': {" in caplog.text) == parsed_sql
+    assert ("schema resolver counters" in caplog.text) == parsed_sql

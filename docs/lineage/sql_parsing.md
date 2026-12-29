@@ -65,6 +65,24 @@ Note that these utilities are not officially part of the DataHub SDK and hence d
 - We do not consider columns referenced in filtering or organizational clauses such as `WHERE`, `GROUP BY`, `ORDER BY`, `JOIN`, `HAVING`, or `PARTITION BY` to be part of lineage. For example, `SELECT col1, col2 FROM upstream_table WHERE col3 = 3` will not generate any lineage related to `col3`.
 - We generally only analyze static table references. For example, this Snowflake query will not generate any lineage: `SELECT * FROM identifier('my_db.my_schema.my_table')`, since the `identifier` function is resolved at SQL runtime.
 
+### Resolving tables stored in another casing
+
+When the SQL spells a table in a different casing than DataHub stores, the parser can miss the table's schema and lose its column-level lineage. `DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2` controls a lookup that searches DataHub for the stored casing:
+
+| Value              | Behavior                                                                                                                                                           |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `false` (or unset) | Uses the existing lookup (v1).                                                                                                                                     |
+| `shadow`           | Lineage still comes from v1. The new lookup (v2) runs alongside it and only adds counters to the report. Use it to see what v2 would change before you turn it on. |
+| `true`             | Uses v2.                                                                                                                                                           |
+
+`shadow` and `true` send extra search requests to DataHub. Both need DataHub 1.8.0 or later (DataHub Cloud 2.2.0); with an older version the parser logs a warning and uses v1. Datasets created before that version whose names contain uppercase letters are found only after the `BackfillDatasetAliases` system update has processed them. The parser does not check this, so let it finish before you judge v2 by the `shadow` counters.
+
+The lookup runs in a schema resolver, usually one per platform, platform instance and environment. When DataHub is connected, each resolver that this variable affects is listed by name, such as `snowflake, my_instance (PROD)`, with its `lookup_version` and counters. A repeated name gets `#2`; resolvers that share counters are one entry, with their names joined by `+`. Sources that always use v1, such as Superset, Redash and MicroStrategy, are not affected and not listed.
+
+- **Ingestion:** the source report, under `schema_resolvers`. It lists up to 10, those with the most table lookups (`num_table_lookups`) first. Some sources, such as Snowflake, show the same numbers under `sql_aggregator` too, so don't add them up.
+- **Airflow:** the same list, at debug level in the task log when a task finishes. It covers every task run in that process.
+- **Python SDK:** `collect_schema_resolver_reports(graph)` from `datahub.sql_parsing.schema_resolver_reports` returns the full report of every resolver. Pass the `DataHubGraph` that parsed the SQL; with `DataHubClient`, create the client from it: `DataHubClient(graph=graph)`.
+
 ### Disabling the native sqlglot extensions
 
 By default DataHub ships sqlglot with its mypyc-compiled C extensions (`sqlglot[c]`) for faster parsing. If you hit memory or stability issues that you suspect are caused by these compiled extensions, set `DATAHUB_SQLGLOT_DISABLE_C=1` to force sqlglot to load its pure-Python implementation instead. This is applied per process and takes effect without changing any installed packages; DataHub logs a warning when the toggle is active so it's visible in your logs.

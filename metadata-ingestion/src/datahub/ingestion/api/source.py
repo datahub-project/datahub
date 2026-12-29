@@ -255,6 +255,8 @@ class SourceReport(ExamplesReport, IngestionStageReport):
     workunit_processor_reports: Dict[str, WorkunitProcessorReport] = field(
         default_factory=dict
     )
+    # Set by the pipeline: the run's schema resolvers, by name.
+    schema_resolvers: Optional[Dict[str, object]] = None
 
     _structured_logs: StructuredLogs = field(default_factory=StructuredLogs)
 

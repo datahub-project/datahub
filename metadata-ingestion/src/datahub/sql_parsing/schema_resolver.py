@@ -71,6 +71,8 @@ CasingRule = Literal[
 class SchemaResolverReport(Report):
     """Report class for tracking SchemaResolver cache performance."""
 
+    # resolve_table calls, whatever the lookup version.
+    num_table_lookups: int = 0
     num_schema_cache_hits: int = 0
     num_schema_cache_misses: int = 0
     # v1 batch fetches by URN that failed; their URNs stay cached without a schema.
@@ -270,6 +272,7 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         the table was not found in DataHub; in v2 it may also be a stored table
         without a schema.
         """
+        self.report.num_table_lookups += 1
         if self._lookup_version == "v1":
             return self._resolve_table_v1(table)
         assert self._aliases is not None

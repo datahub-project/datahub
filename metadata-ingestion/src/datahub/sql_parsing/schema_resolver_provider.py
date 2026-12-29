@@ -12,6 +12,7 @@ from datahub.sql_parsing.schema_resolver import (
     SchemaResolver,
     SchemaResolverReport,
 )
+from datahub.sql_parsing.schema_resolver_reports import record_schema_resolver
 from datahub.utilities.perf_timer import PerfTimer
 from datahub.utilities.server_config_util import ServiceFeature
 
@@ -63,8 +64,9 @@ def make_schema_resolver(
 ) -> SchemaResolver:
     """A SchemaResolver on the version `lookup_version_for(graph)` decides.
 
-    With `attach_graph=False` it never calls DataHub but still follows that version."""
-    return resolver_cls(
+    With `attach_graph=False` it never calls DataHub but still follows that version.
+    With a `graph`, its counters are listed in the run report."""
+    resolver = resolver_cls(
         platform=platform,
         platform_instance=platform_instance,
         env=env,
@@ -73,6 +75,9 @@ def make_schema_resolver(
         keep_platform_instance_case=keep_platform_instance_case,
         lookup_version=lookup_version_for(graph),
     )
+    if graph is not None:
+        record_schema_resolver(graph, resolver)
+    return resolver
 
 
 @functools.lru_cache

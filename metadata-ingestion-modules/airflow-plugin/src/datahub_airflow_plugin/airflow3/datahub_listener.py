@@ -2,6 +2,7 @@ import asyncio
 import functools
 import logging
 import os
+import pprint
 import threading
 import time
 from typing import (
@@ -49,6 +50,9 @@ from datahub.metadata.schema_classes import (
     OperationClass,
     OperationTypeClass,
     StatusClass,
+)
+from datahub.sql_parsing.schema_resolver_reports import (
+    printable_schema_resolver_reports,
 )
 from datahub.sql_parsing.sqlglot_lineage import SqlParsingResult
 from datahub.telemetry import telemetry
@@ -1449,6 +1453,13 @@ class DataHubListener:
 
         if emitter:
             emitter.flush()
+
+        schema_resolvers = printable_schema_resolver_reports(self._graph)
+        if schema_resolvers:
+            logger.debug(
+                "DataHub SQL schema resolver counters, for all tasks run in this process: "
+                f"{pprint.pformat(schema_resolvers, width=150, sort_dicts=False)}"
+            )
 
     @hookimpl
     @run_in_thread
