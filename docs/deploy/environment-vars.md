@@ -1742,14 +1742,15 @@ Reference Links:
 
 ### Authentication Methods Configuration
 
-| Environment Variable           | Default | Description                                              | Components |
-| ------------------------------ | ------- | -------------------------------------------------------- | ---------- |
-| `AUTH_JAAS_ENABLED`            | `true`  | Enable JAAS authentication                               | Frontend   |
-| `AUTH_NATIVE_ENABLED`          | `true`  | Enable native authentication                             | Frontend   |
-| `GUEST_AUTHENTICATION_ENABLED` | `false` | Enable guest authentication                              | Frontend   |
-| `GUEST_AUTHENTICATION_USER`    | `guest` | The name of the guest user ID                            | Frontend   |
-| `GUEST_AUTHENTICATION_PATH`    | `null`  | The path to bypass login page and get logged in as guest | Frontend   |
-| `ENFORCE_VALID_EMAIL`          | `true`  | Enforce the usage of a valid email for user sign up      | Frontend   |
+| Environment Variable           | Default | Description                                                                                                                                                                            | Components |
+| ------------------------------ | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `AUTH_JAAS_ENABLED`            | `true`  | Enable JAAS authentication                                                                                                                                                             | Frontend   |
+| `AUTH_NATIVE_ENABLED`          | `true`  | Enable native authentication                                                                                                                                                           | Frontend   |
+| `AUTH_FALLBACK_ENABLED`        | `false` | Local development only: when OIDC, JAAS and native authentication are all disabled, log every visitor in as the `datahub` admin user. When `false`, visitors get a login error instead | Frontend   |
+| `GUEST_AUTHENTICATION_ENABLED` | `false` | Enable guest authentication                                                                                                                                                            | Frontend   |
+| `GUEST_AUTHENTICATION_USER`    | `guest` | The name of the guest user ID                                                                                                                                                          | Frontend   |
+| `GUEST_AUTHENTICATION_PATH`    | `null`  | The path to bypass login page and get logged in as guest                                                                                                                               | Frontend   |
+| `ENFORCE_VALID_EMAIL`          | `true`  | Enforce the usage of a valid email for user sign up                                                                                                                                    | Frontend   |
 
 ### Authentication Logging
 

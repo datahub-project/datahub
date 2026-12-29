@@ -15,6 +15,19 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Frontend: disabling every login method no longer logs visitors in as admin ([#22613](https://github.com/datahub-project/datahub/pull/22613))
+
+**Affected:** deployments that set both `AUTH_JAAS_ENABLED=false` and `AUTH_NATIVE_ENABLED=false` on the frontend and do not have OIDC SSO enabled. Deployments with at least one of these login methods enabled are unchanged.
+
+**Before:** when all of them were off, every visitor was automatically logged in as the default `datahub` admin user.
+
+**Now:** visitors without a session are sent to the login page with the error `No authentication mechanism is enabled on the server`, and are not logged in.
+
+**What to do:**
+
+- Enable a login method: configure OIDC SSO, or stop disabling JAAS or native authentication.
+- For local development only, set `AUTH_FALLBACK_ENABLED=true` on the frontend to restore the automatic admin login. Do not set it on a shared deployment: anyone who can reach the site becomes an admin.
+
 ### Search V3: split column names (`qualifiedName_1` / `name_1`) and opt-in column search ([#22469](https://github.com/datahub-project/datahub/pull/22469))
 
 **Affected:** deployments running Search V3 that filter, facet, or search on `fieldPaths`, or have wide schemas. Search V2/V2.5 mappings, documents, queries, and graph edges are unchanged.
