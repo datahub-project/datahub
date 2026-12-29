@@ -101,6 +101,28 @@ def test_profile_pattern_matching_on_table_deny_list(
     assert check_table_with_profile_pattern(pattern, table_name) == result
 
 
+def test_profile_pattern_table_part_repeats_an_earlier_part() -> None:
+    # The table part "db" also appears as the first part. Truncating the
+    # column pattern at the first "db" would leave "db$", which the table
+    # "db.db" does not match, so the table was silently not profiled.
+    for allow_pattern in ("db\\.db\\.column", "db.db.column"):
+        pattern = AllowDenyPattern(allow=[allow_pattern])
+        assert check_table_with_profile_pattern(pattern, "db.db")
+        assert not check_table_with_profile_pattern(pattern, "db.other")
+
+
+def test_profile_pattern_keeps_ignore_case() -> None:
+    # Rebuilding the pattern for the table check must not reset
+    # ignoreCase=False to the default, in either direction.
+    allow_pattern = AllowDenyPattern(allow=["DB\\.TABLE\\.COLUMN"], ignoreCase=False)
+    assert check_table_with_profile_pattern(allow_pattern, "DB.TABLE")
+    assert not check_table_with_profile_pattern(allow_pattern, "db.table")
+
+    deny_pattern = AllowDenyPattern(deny=["DB\\..*"], ignoreCase=False)
+    assert check_table_with_profile_pattern(deny_pattern, "db.table")
+    assert not check_table_with_profile_pattern(deny_pattern, "DB.TABLE")
+
+
 def _registry(*domains: str) -> DomainRegistry:
     return DomainRegistry(cached_domains=list(domains))
 

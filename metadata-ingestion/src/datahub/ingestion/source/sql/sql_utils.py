@@ -249,7 +249,9 @@ def schema_requires_v2(canonical_schema: List[SchemaField]) -> bool:
     return False
 
 
-CHECK_TABLE_TABLE_PART_SEPARATOR_PATTERN = re.compile("\\\\?\\.")
+# A dot separating name parts, escaped or not. The dot in a trailing ".*" or
+# ".+" wildcard is not a separator.
+CHECK_TABLE_TABLE_PART_SEPARATOR_PATTERN = re.compile(r"\\?\.(?![*+])")
 
 
 def check_table_with_profile_pattern(
@@ -259,15 +261,16 @@ def check_table_with_profile_pattern(
     allow_list: List[str] = []
 
     for pattern in profile_pattern.allow:
-        replaced_pattern = pattern.replace(".*", "").replace(".+", "")
-        splits = re.split(CHECK_TABLE_TABLE_PART_SEPARATOR_PATTERN, replaced_pattern)
-        if parts + 1 == len(splits):
-            table_pattern = pattern[: pattern.find(splits[-2]) + len(splits[-2])]
-            allow_list.append(table_pattern + "$")
+        separators = list(CHECK_TABLE_TABLE_PART_SEPARATOR_PATTERN.finditer(pattern))
+        if len(separators) == parts:
+            # The pattern names a column of a table with this many parts, so
+            # drop the column part: keep everything before the last separator.
+            # Searching for the table part as text instead would find an
+            # earlier part with the same name, e.g. "db" in "db.db.column".
+            allow_list.append(pattern[: separators[-1].start()] + "$")
         else:
             allow_list.append(pattern)
 
-    table_allow_deny_pattern = AllowDenyPattern(
-        allow=allow_list, deny=profile_pattern.deny
-    )
-    return table_allow_deny_pattern.allowed(table_name)
+    # with_fields keeps ignoreCase and deny; rebuilding the pattern from
+    # allow/deny alone would reset ignoreCase to its default.
+    return profile_pattern.with_fields(allow=allow_list).allowed(table_name)
