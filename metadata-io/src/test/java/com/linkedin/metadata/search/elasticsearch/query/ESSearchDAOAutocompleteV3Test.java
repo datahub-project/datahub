@@ -142,7 +142,7 @@ public class ESSearchDAOAutocompleteV3Test {
     for (String type : List.of(Constants.DATASET_ENTITY_NAME, Constants.CHART_ENTITY_NAME)) {
       for (String typed : List.of("orders", "orders_d", "sales.ord", "lake/ord", "sales ord")) {
         String query = prefixQuery(type, typed, null).replaceAll("\\s", "");
-        assertTrue(query.contains("\"id\":{") && query.contains("\"id.text\":{"), query);
+        assertTrue(query.contains("\"id.lowercase\":{") && query.contains("\"id.text\":{"), query);
         assertEquals(
             query.contains("\"exists\":{\"field\":\"name."), typed.equals("orders"), query);
       }

@@ -2676,7 +2676,8 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
   @Test
   public void testAutocompleteSuggestsAnExactNameOrIdFirst() throws Exception {
     Urn exactName = hiveTable("misc.t_9");
-    Urn exactId = hiveTable("squid.96");
+    // The typed text is compared without accents
+    Urn exactId = hiveTable("squíd.96");
     Map<Urn, List<MCLItem>> datasets = new LinkedHashMap<>();
     for (String name : List.of("kelp_market", "kelp_forest", "kelp_price")) {
       Urn urn = hiveTable("misc." + name);
@@ -2692,7 +2693,7 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
       syncAfterWrite(getBulkProcessor());
 
       assertEquals(suggestedDatasets("kelp").get(0), exactName);
-      assertEquals(suggestedDatasets("squid.96").get(0), exactId);
+      assertEquals(suggestedDatasets("squíd.96").get(0), exactId);
     } finally {
       datasets.replaceAll((urn, events) -> keyDeletion(urn));
       indexer.processBatch(opContext, datasets, false);

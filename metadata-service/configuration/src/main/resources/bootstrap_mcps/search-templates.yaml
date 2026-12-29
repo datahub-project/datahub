@@ -1973,7 +1973,7 @@
                 "should": [
                   {
                     "term": {
-                      "{{idKeyword}}": {
+                      "{{idKeyword}}.lowercase": {
                         "value": "{{normalizedKeyword}}",
                         "case_insensitive": true,
                         "boost": 5.0
@@ -1982,7 +1982,7 @@
                   },
                   {
                     "prefix": {
-                      "{{idKeyword}}": {
+                      "{{idKeyword}}.lowercase": {
                         "value": "{{normalizedKeyword}}",
                         "case_insensitive": true,
                         "rewrite": "top_terms_{{prefixMaxExpansions}}",

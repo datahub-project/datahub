@@ -51,7 +51,7 @@
         } ],
         "should" : [ {
           "term" : {
-            "id" : {
+            "id.lowercase" : {
               "boost" : 5.0,
               "case_insensitive" : true,
               "value" : "ord"
@@ -59,7 +59,7 @@
           }
         }, {
           "prefix" : {
-            "id" : {
+            "id.lowercase" : {
               "boost" : 0.1,
               "case_insensitive" : true,
               "rewrite" : "top_terms_50",
