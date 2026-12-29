@@ -259,9 +259,9 @@ class FabricOneLakeMetadataProbe(ProbeProviderBase):
                     ws.id,
                     item.id,
                     on_degraded=self.failures.append,
-                    on_schema_refused=lambda schema_name, status_code: self._warn(
-                        f"listing the tables of schema '{schema_name}' of "
-                        f"lakehouse '{item.name}' returned HTTP {status_code}, so "
+                    on_schema_refused=lambda refused: self._warn(
+                        f"listing the tables of schema '{refused.schema_name}' of "
+                        f"lakehouse '{item.name}' returned HTTP {refused.status_code}, so "
                         f"they are missing here; ingestion skips this schema too"
                     ),
                 )

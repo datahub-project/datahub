@@ -6,7 +6,7 @@ the real client over a specced auth helper, for tests that stub its HTTP
 session. `make_onelake_source` builds sources and closes them at teardown.
 """
 
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple, cast
+from typing import Any, Callable, Dict, Iterator, List, Optional, cast
 from unittest.mock import NonCallableMagicMock, create_autospec
 
 import pytest
@@ -19,6 +19,7 @@ from datahub.ingestion.source.fabric.onelake.models import (
     FabricLakehouse,
     FabricTable,
     FabricWarehouse,
+    RefusedSchema,
 )
 from datahub.ingestion.source.fabric.onelake.source import FabricOneLakeSource
 from tests.unit.fabric_common.conftest import fabric_response, specced_auth_helper
@@ -69,7 +70,7 @@ class FakeOneLakeClient:
         self.auth_helper = specced_auth_helper()
         self.lakehouse_tables: List[FabricTable] = tables()
         self.degrade_message: str = ""
-        self.refused_schema: Optional[Tuple[str, int]] = None
+        self.refused_schema: Optional[RefusedSchema] = None
         self.workspaces_error: Optional[Exception] = None
         self.lakehouses_error: Optional[Exception] = None
         # The item GET the SQL endpoint lookup makes: a response body (here,
@@ -110,14 +111,14 @@ class FakeOneLakeClient:
         lakehouse_id: str,
         *,
         on_degraded: Optional[Callable[[str], None]] = None,
-        on_schema_refused: Optional[Callable[[str, int], None]] = None,
+        on_schema_refused: Optional[Callable[[RefusedSchema], None]] = None,
     ) -> Iterator[FabricTable]:
         self.calls.append("lakehouse_tables")
         if self.degrade_message and on_degraded is not None:
             on_degraded(self.degrade_message)
             return iter([])
         if self.refused_schema is not None and on_schema_refused is not None:
-            on_schema_refused(*self.refused_schema)
+            on_schema_refused(self.refused_schema)
         return iter(self.lakehouse_tables)
 
     def list_warehouse_tables(
