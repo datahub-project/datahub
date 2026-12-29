@@ -2,6 +2,8 @@ from datetime import datetime
 from typing import List, Optional
 from unittest.mock import MagicMock
 
+import pytest
+
 from datahub.ingestion.source.snowflake.snowflake_config import SnowflakeV2Config
 from datahub.ingestion.source.snowflake.snowflake_report import SnowflakeV2Report
 from datahub.ingestion.source.snowflake.snowflake_schema import (
@@ -79,10 +81,153 @@ def _collect_workunits(
 
 
 class TestSnowflakeTasksExtractor:
+    def test_task_dependency_preserves_quoted_predecessor_case(self) -> None:
+        config = _make_config()
+        config.convert_urns_to_lowercase = False
+        wus, _ = _collect_workunits(
+            [
+                _make_task(name="Upstream"),
+                _make_task(name="UPSTREAM"),
+                _make_task(
+                    name="DOWNSTREAM", predecessors=['TEST_DB.PUBLIC."Upstream"']
+                ),
+            ],
+            config=config,
+        )
+        jobs = {
+            wu.metadata.aspect.name: wu.metadata.entityUrn
+            for wu in wus
+            if hasattr(wu.metadata, "aspect")
+            and isinstance(wu.metadata.aspect, DataJobInfoClass)
+        }
+        edges = {
+            wu.metadata.entityUrn: wu.metadata.aspect
+            for wu in wus
+            if hasattr(wu.metadata, "aspect")
+            and isinstance(wu.metadata.aspect, DataJobInputOutputClass)
+        }
+        assert jobs["DOWNSTREAM"] in edges
+        assert edges[jobs["DOWNSTREAM"]].inputDatajobs == [jobs["Upstream"]]
+
+    @pytest.mark.parametrize(
+        "reference",
+        ['"TEST_DB"."PUBLIC"."UPSTREAM"', '"test_db"."public"."upstream"'],
+        ids=["fully-quoted-exact-match", "case-insensitive-fallback"],
+    )
+    def test_task_dependency_with_fully_quoted_predecessor(
+        self, reference: str
+    ) -> None:
+        config = _make_config()
+        config.convert_urns_to_lowercase = False
+        wus, _ = _collect_workunits(
+            [
+                _make_task(name="UPSTREAM"),
+                _make_task(name="DOWNSTREAM", predecessors=[reference]),
+            ],
+            config=config,
+        )
+        (lineage,) = [
+            wu.metadata.aspect
+            for wu in wus
+            if hasattr(wu.metadata, "aspect")
+            and isinstance(wu.metadata.aspect, DataJobInputOutputClass)
+        ]
+        assert lineage.inputDatajobs == [
+            "urn:li:dataJob:(urn:li:dataFlow:(snowflake,TEST_DB.PUBLIC.tasks,PROD),UPSTREAM)"
+        ]
+
+    @pytest.mark.parametrize(
+        ("name", "reference"),
+        [
+            ("UPSTREAM", "test_db.public.upstream"),
+            ("Upstream", 'TEST_DB.PUBLIC."Upstream"'),
+        ],
+    )
+    def test_task_dependency_uses_lowercase_urns(
+        self, name: str, reference: str
+    ) -> None:
+        config = _make_config()
+        config.convert_urns_to_lowercase = True
+        wus, _ = _collect_workunits(
+            [
+                _make_task(name=name),
+                _make_task(name="DOWNSTREAM", predecessors=[reference]),
+            ],
+            config=config,
+        )
+        (lineage,) = [
+            wu.metadata.aspect
+            for wu in wus
+            if hasattr(wu.metadata, "aspect")
+            and isinstance(wu.metadata.aspect, DataJobInputOutputClass)
+        ]
+        assert lineage.inputDatajobs == [
+            "urn:li:dataJob:(urn:li:dataFlow:(snowflake,test_db.public.tasks,PROD),upstream)"
+        ]
+
+    def test_task_dependency_with_dots_and_escaped_quotes(self) -> None:
+        config = _make_config()
+        config.convert_urns_to_lowercase = False
+        wus, report = _collect_workunits(
+            [
+                _make_task(name='Upstream."Load"'),
+                _make_task(
+                    name="DOWNSTREAM",
+                    predecessors=[
+                        "",
+                        'TEST_DB.PUBLIC."Unclosed',
+                        'TEST_DB.PUBLIC."Upstream.""Load"""',
+                    ],
+                ),
+            ],
+            config=config,
+        )
+        (lineage,) = [
+            wu.metadata.aspect
+            for wu in wus
+            if hasattr(wu.metadata, "aspect")
+            and isinstance(wu.metadata.aspect, DataJobInputOutputClass)
+        ]
+        assert lineage.inputDatajobs == [
+            'urn:li:dataJob:(urn:li:dataFlow:(snowflake,TEST_DB.PUBLIC.tasks,PROD),Upstream."Load")'
+        ]
+        (warning,) = report.warnings
+        assert warning.title == "Unparseable Snowflake task predecessor"
+        assert 'TEST_DB.PUBLIC."Unclosed' in str(warning.context)
+
+    def test_predecessor_with_same_name_in_another_schema_or_database(self) -> None:
+        task_a = _make_task(name="TASK_A")
+        task_b = _make_task(
+            name="TASK_B",
+            predecessors=[
+                'TEST_DB."OtherSchema".TASK_A',
+                "OTHER_DB.PUBLIC.TASK_A",
+            ],
+        )
+        wus, report = _collect_workunits([task_a, task_b])
+
+        assert report.tasks_scanned == 2
+        assert not any(
+            isinstance(wu.metadata.aspect, DataJobInputOutputClass)
+            for wu in wus
+            if hasattr(wu.metadata, "aspect")
+        )
+
     def test_no_tasks_emits_nothing(self) -> None:
         wus, report = _collect_workunits([])
         assert len(wus) == 0
         assert report.tasks_scanned == 0
+
+    def test_empty_predecessor_is_skipped_quietly(self) -> None:
+        wus, report = _collect_workunits([_make_task(predecessors=[""])])
+
+        assert report.tasks_scanned == 1
+        assert not report.warnings
+        assert not any(
+            isinstance(wu.metadata.aspect, DataJobInputOutputClass)
+            for wu in wus
+            if hasattr(wu.metadata, "aspect")
+        )
 
     def test_single_task_emits_flow_and_job(self) -> None:
         task = _make_task()
@@ -121,7 +266,7 @@ class TestSnowflakeTasksExtractor:
         assert props["schedule"] == "USING CRON 0 * * * * UTC"
 
     def test_predecessor_dag(self) -> None:
-        task_a = _make_task(name="task_a")
+        task_a = _make_task(name="TASK_A")
         task_b = _make_task(name="task_b", predecessors=["task_a"])
         wus, report = _collect_workunits([task_a, task_b])
 
@@ -143,7 +288,7 @@ class TestSnowflakeTasksExtractor:
 
     def test_predecessor_fully_qualified_name(self) -> None:
         """Predecessors can be fully qualified like DB.SCHEMA.TASK_NAME."""
-        task_a = _make_task(name="task_a")
+        task_a = _make_task(name="TASK_A")
         task_b = _make_task(name="task_b", predecessors=["TEST_DB.PUBLIC.task_a"])
         wus, _ = _collect_workunits([task_a, task_b])
 
@@ -203,7 +348,7 @@ class TestSnowflakeTasksExtractor:
         identifiers = SnowflakeIdentifierBuilder(
             identifier_config=config, structured_reporter=report
         )
-        task_a = _make_task(name="task_a")
+        task_a = _make_task(name="TASK_A")
         task_b = _make_task(name="task_b", predecessors=["task_a"])
 
         data_dict = MagicMock()

@@ -65,6 +65,9 @@ class SnowflakeStagesExtractor:
 
     # Lookup map: "DB.SCHEMA.STAGE_NAME" -> StageLookupEntry
     stage_lookup: Dict[str, StageLookupEntry] = field(default_factory=dict)
+    _stage_lookup_upper: Dict[str, StageLookupEntry] = field(
+        default_factory=dict, init=False
+    )
 
     def get_workunits(
         self,
@@ -75,9 +78,9 @@ class SnowflakeStagesExtractor:
         stages = self.data_dictionary.get_stages_for_schema(db_name, schema_name)
 
         for stage in stages:
-            stage_identifier = f"{db_name}.{schema_name}.{stage.name}".upper()
+            stage_identifier = f"{db_name}.{schema_name}.{stage.name}"
 
-            if not self.config.stage_pattern.allowed(stage_identifier):
+            if not self.config.stage_pattern.allowed(stage_identifier.upper()):
                 continue
 
             self.report.stages_scanned += 1
@@ -116,6 +119,7 @@ class SnowflakeStagesExtractor:
                 )
 
             self.stage_lookup[stage_identifier] = lookup_entry
+            self._stage_lookup_upper[stage_identifier.upper()] = lookup_entry
 
     def _gen_stage_container(
         self,
@@ -256,4 +260,6 @@ class SnowflakeStagesExtractor:
         return urn
 
     def get_stage_lookup_entry(self, stage_fqn: str) -> Optional[StageLookupEntry]:
-        return self.stage_lookup.get(stage_fqn.upper())
+        return self.stage_lookup.get(stage_fqn) or self._stage_lookup_upper.get(
+            stage_fqn.upper()
+        )

@@ -1,6 +1,9 @@
-import logging
 from dataclasses import dataclass
-from typing import Dict, Iterable, List
+from typing import Dict, Iterable, List, Tuple
+
+import sqlglot
+import sqlglot.expressions as sqlglot_exp
+from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 
 from datahub.emitter.mce_builder import (
     make_data_flow_urn,
@@ -32,8 +35,6 @@ from datahub.metadata.schema_classes import (
     StatusClass,
     SubTypesClass,
 )
-
-logger: logging.Logger = logging.getLogger(__name__)
 
 # Truncate the task definition stored in customProperties to stay well within
 # DataHub's aspect size limits.
@@ -78,8 +79,16 @@ class SnowflakeTasksExtractor:
 
         yield from self._gen_data_flow(flow_urn, db_name, schema_name)
 
-        task_name_map: Dict[str, SnowflakeTask] = {
-            task.name.upper(): task for task in tasks
+        task_name_map = {
+            (task.database_name, task.schema_name, task.name): task for task in tasks
+        }
+        task_name_map_upper = {
+            (
+                task.database_name.upper(),
+                task.schema_name.upper(),
+                task.name.upper(),
+            ): task
+            for task in tasks
         }
 
         for task in allowed_tasks:
@@ -91,6 +100,7 @@ class SnowflakeTasksExtractor:
                 db_name=db_name,
                 schema_name=schema_name,
                 task_name_map=task_name_map,
+                task_name_map_upper=task_name_map_upper,
             )
 
     def _gen_data_flow(
@@ -130,7 +140,8 @@ class SnowflakeTasksExtractor:
         flow_urn: str,
         db_name: str,
         schema_name: str,
-        task_name_map: Dict[str, SnowflakeTask],
+        task_name_map: Dict[Tuple[str, str, str], SnowflakeTask],
+        task_name_map_upper: Dict[Tuple[str, str, str], SnowflakeTask],
     ) -> Iterable[MetadataWorkUnit]:
         job_id = self.identifiers.snowflake_identifier(task.name)
         job_urn = make_data_job_urn_with_flow(flow_urn, job_id)
@@ -173,12 +184,35 @@ class SnowflakeTasksExtractor:
 
         input_datajobs: List[str] = []
         for predecessor_name in task.predecessors:
-            pred_name_upper = predecessor_name.strip().upper()
-            # Predecessors may be fully qualified or just task names
-            # Handle both: "DB.SCHEMA.TASK" or just "TASK"
-            simple_name = pred_name_upper.split(".")[-1]
-            if simple_name in task_name_map:
-                pred_job_id = self.identifiers.snowflake_identifier(simple_name)
+            if not predecessor_name:
+                continue
+            try:
+                reference = sqlglot.parse_one(
+                    predecessor_name, dialect="snowflake", into=sqlglot_exp.Table
+                )
+            except (sqlglot.errors.ParseError, sqlglot.errors.TokenError):
+                self.report.warning(
+                    title="Unparseable Snowflake task predecessor",
+                    message="Could not parse task predecessor; lineage may be incomplete",
+                    context=f"{db_name}.{schema_name}.{task.name} -> {predecessor_name!r}",
+                )
+                continue
+            normalize_identifiers(reference, dialect="snowflake")
+            predecessor_db = reference.catalog or db_name
+            predecessor_schema = reference.db or schema_name
+            predecessor = task_name_map.get(
+                (predecessor_db, predecessor_schema, reference.name)
+            )
+            if predecessor is None:
+                predecessor = task_name_map_upper.get(
+                    (
+                        predecessor_db.upper(),
+                        predecessor_schema.upper(),
+                        reference.name.upper(),
+                    )
+                )
+            if predecessor is not None:
+                pred_job_id = self.identifiers.snowflake_identifier(predecessor.name)
                 pred_job_urn = make_data_job_urn_with_flow(flow_urn, pred_job_id)
                 input_datajobs.append(pred_job_urn)
 

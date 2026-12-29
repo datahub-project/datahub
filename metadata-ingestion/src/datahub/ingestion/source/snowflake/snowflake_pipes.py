@@ -1,9 +1,11 @@
 import logging
+import re
 from dataclasses import dataclass
 from typing import Dict, Iterable, List, Optional, Tuple
 
 import sqlglot
 import sqlglot.expressions as sqlglot_exp
+from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 
 from datahub.emitter.mce_builder import (
     make_data_flow_urn,
@@ -43,15 +45,18 @@ from datahub.metadata.schema_classes import (
 
 logger: logging.Logger = logging.getLogger(__name__)
 
+_STAGE_NAME = re.compile(r'@((?:"(?:[^"]|"")*"|[^"/])+)(?:/|$)')
+_STAGE_NAME_PART = re.compile(r'(?:"((?:[^"]|"")*)"|([^".]+))(?=\.|$)')
+
 
 @dataclass(frozen=True)
 class ParsedCopyInto:
     """Target table and source stages extracted from a COPY INTO statement.
 
-    All names are uppercase fully-qualified (``DB.SCHEMA.NAME``). ``stage_fqns``
-    is de-duplicated and typically length 1. For subqueries that UNION multiple
-    stages, all referenced stages are collected; order follows sqlglot's AST
-    traversal and may not match SQL source order for 3+ branches.
+    Fully qualified names preserve quoted identifier case. Stage names
+    are de-duplicated. For subqueries that UNION multiple stages,
+    all referenced stages are collected; order follows sqlglot's AST traversal
+    and may not match SQL source order for 3+ branches.
     """
 
     target_fqn: str
@@ -62,22 +67,25 @@ def _stage_reference_to_fqn(
     raw: str, default_db: str, default_schema: str
 ) -> Optional[str]:
     """Convert a raw stage reference like `@db.schema.stage/path` into a 3-part FQN."""
-    if not raw.startswith("@"):
-        return None
-    stripped = raw[1:].split("/", 1)[0]
-    if not stripped:
+    match = _STAGE_NAME.match(raw)
+    if match is None:
         return None
 
-    parts = [part.strip('"') for part in stripped.split(".") if part.strip('"')]
-    if len(parts) == 1:
-        db, schema, name = default_db, default_schema, parts[0]
-    elif len(parts) == 2:
-        db, schema, name = default_db, parts[0], parts[1]
-    elif len(parts) == 3:
-        db, schema, name = parts[0], parts[1], parts[2]
-    else:
-        return None
-    return f"{db}.{schema}.{name}".upper()
+    name = match[1]
+    parts: List[str] = []
+    start = 0
+    while len(parts) < 3:
+        part = _STAGE_NAME_PART.match(name, start)
+        if part is None or part[1] == "":
+            return None
+        parts.append(
+            part[1].replace('""', '"') if part[1] is not None else part[2].upper()
+        )
+        if part.end() == len(name):
+            defaults = [default_db, default_schema]
+            return ".".join(defaults[: 3 - len(parts)] + parts)
+        start = part.end() + 1
+    return None
 
 
 def _extract_stage_references(expr: sqlglot_exp.Expression) -> List[str]:
@@ -138,9 +146,10 @@ def parse_copy_into(
         target = target.this
     if not isinstance(target, sqlglot_exp.Table) or not target.name:
         return None
+    normalize_identifiers(target, dialect="snowflake")
     target_db = target.catalog or default_db
     target_schema = target.db or default_schema
-    target_fqn = f"{target_db}.{target_schema}.{target.name}".upper()
+    target_fqn = f"{target_db}.{target_schema}.{target.name}"
 
     files = tree.args.get("files") or []
     if not files:

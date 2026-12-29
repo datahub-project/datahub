@@ -1,12 +1,15 @@
 from datetime import datetime
-from typing import Dict, List
+from typing import Dict, List, Optional
 from unittest.mock import MagicMock
+
+import pytest
 
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.snowflake.snowflake_config import SnowflakeV2Config
 from datahub.ingestion.source.snowflake.snowflake_pipes import (
     ParsedCopyInto,
     SnowflakePipesExtractor,
+    _stage_reference_to_fqn,
     parse_copy_into,
 )
 from datahub.ingestion.source.snowflake.snowflake_report import SnowflakeV2Report
@@ -32,6 +35,12 @@ from datahub.metadata.schema_classes import (
 
 
 class TestParseCopyInto:
+    @pytest.mark.parametrize(
+        "raw", ["@", "@/path", "@DB..STAGE", "@STAGE.", '@""', '@"unclosed', "@A.B.C.D"]
+    )
+    def test_malformed_stage_reference(self, raw: str) -> None:
+        assert _stage_reference_to_fqn(raw, "DB", "SCHEMA") is None
+
     def test_simple_copy_into(self) -> None:
         parsed = parse_copy_into(
             "COPY INTO my_table FROM @my_stage", "MY_DB", "MY_SCHEMA"
@@ -70,6 +79,39 @@ class TestParseCopyInto:
         assert parsed == ParsedCopyInto(
             target_fqn="MY_DB.MY_SCHEMA.MY_TABLE",
             stage_fqns=("DEFAULT_DB.DEFAULT_SCHEMA.MY_STAGE",),
+        )
+
+    def test_mixed_case_fully_qualified_target(self) -> None:
+        parsed = parse_copy_into(
+            'COPY INTO "MixedDb".unquoted_schema."MixedTable" FROM @my_stage',
+            "DEFAULT_DB",
+            "DEFAULT_SCHEMA",
+        )
+        assert parsed == ParsedCopyInto(
+            target_fqn="MixedDb.UNQUOTED_SCHEMA.MixedTable",
+            stage_fqns=("DEFAULT_DB.DEFAULT_SCHEMA.MY_STAGE",),
+        )
+
+    def test_unqualified_target_preserves_metadata_database_and_schema_case(
+        self,
+    ) -> None:
+        parsed = parse_copy_into(
+            "COPY INTO my_table FROM @my_stage", "MixedDb", "MixedSchema"
+        )
+        assert parsed == ParsedCopyInto(
+            target_fqn="MixedDb.MixedSchema.MY_TABLE",
+            stage_fqns=("MixedDb.MixedSchema.MY_STAGE",),
+        )
+
+    def test_quoted_stage_with_qualified_name_and_path(self) -> None:
+        parsed = parse_copy_into(
+            'COPY INTO my_table FROM @"MixedDb".unquoted_schema."Mixed.Stage/""Load"""/2024/',
+            "DEFAULT_DB",
+            "DEFAULT_SCHEMA",
+        )
+        assert parsed == ParsedCopyInto(
+            target_fqn="DEFAULT_DB.DEFAULT_SCHEMA.MY_TABLE",
+            stage_fqns=('MixedDb.UNQUOTED_SCHEMA.Mixed.Stage/"Load"',),
         )
 
     def test_unparseable_returns_none(self) -> None:
@@ -448,8 +490,13 @@ def _make_external_stage(
 def _collect_workunits(
     pipes: List[SnowflakePipe],
     stage_lookup: Dict[str, StageLookupEntry],
+    *,
+    config: Optional[SnowflakeV2Config] = None,
+    db_name: str = "TEST_DB",
+    schema_name: str = "PUBLIC",
 ) -> List[MetadataWorkUnit]:
-    config = _make_config()
+    if config is None:
+        config = _make_config()
     report = SnowflakeV2Report()
     identifiers = SnowflakeIdentifierBuilder(
         identifier_config=config, structured_reporter=report
@@ -472,10 +519,112 @@ def _collect_workunits(
         identifiers=identifiers,
         stages_extractor=stages_extractor,
     )
-    return list(extractor.get_workunits("TEST_DB", "PUBLIC"))
+    return list(extractor.get_workunits(db_name, schema_name))
 
 
 class TestSnowflakePipesExtractor:
+    @pytest.mark.parametrize(
+        ("reference", "input_datasets"),
+        [
+            ("@%EVENTS", []),
+            (
+                "@GLOB",
+                [
+                    "urn:li:dataset:(urn:li:dataPlatform:snowflake,test_db.public.glob,PROD)"
+                ],
+            ),
+        ],
+    )
+    def test_pipe_lineage_from_table_or_keyword_stage(
+        self, reference: str, input_datasets: List[str]
+    ) -> None:
+        pipe = _make_pipe(definition=f"COPY INTO EVENTS FROM {reference}")
+        stage_lookup = {
+            "TEST_DB.PUBLIC.GLOB": StageLookupEntry(
+                stage=_make_internal_stage("GLOB"),
+                container_key=MagicMock(),
+                dataset_urn="urn:li:dataset:(urn:li:dataPlatform:snowflake,test_db.public.glob,PROD)",
+            ),
+        }
+        (lineage,) = [
+            wu.metadata.aspect
+            for wu in _collect_workunits([pipe], stage_lookup)
+            if hasattr(wu.metadata, "aspect")
+            and isinstance(wu.metadata.aspect, DataJobInputOutputClass)
+        ]
+        assert lineage.inputDatasets == input_datasets
+        assert lineage.outputDatasets == [
+            "urn:li:dataset:(urn:li:dataPlatform:snowflake,test_db.public.events,PROD)"
+        ]
+
+    @pytest.mark.parametrize(
+        ("convert_urns_to_lowercase", "stage_identifier"),
+        [(False, "TEST_DB.PUBLIC.MixedStage"), (True, "test_db.public.mixedstage")],
+    )
+    def test_pipe_links_to_quoted_stage(
+        self, convert_urns_to_lowercase: bool, stage_identifier: str
+    ) -> None:
+        config = _make_config()
+        config.convert_urns_to_lowercase = convert_urns_to_lowercase
+        report = SnowflakeV2Report()
+        identifiers = SnowflakeIdentifierBuilder(
+            identifier_config=config, structured_reporter=report
+        )
+        data_dict = MagicMock()
+        data_dict.get_pipes_for_schema.return_value = [
+            _make_pipe(definition='COPY INTO target_table FROM @"MixedStage"')
+        ]
+        data_dict.get_stages_for_schema.return_value = [
+            _make_internal_stage("MixedStage"),
+            _make_external_stage("MIXEDSTAGE"),
+        ]
+        stages = SnowflakeStagesExtractor(config, report, data_dict, identifiers)
+        list(
+            stages.get_workunits(
+                "TEST_DB", "PUBLIC", identifiers.gen_schema_key("TEST_DB", "PUBLIC")
+            )
+        )
+        extractor = SnowflakePipesExtractor(
+            config, report, data_dict, identifiers, stages
+        )
+        (lineage,) = [
+            wu.metadata.aspect
+            for wu in extractor.get_workunits("TEST_DB", "PUBLIC")
+            if hasattr(wu.metadata, "aspect")
+            and isinstance(wu.metadata.aspect, DataJobInputOutputClass)
+        ]
+        assert lineage.inputDatasets == [identifiers.gen_dataset_urn(stage_identifier)]
+
+    @pytest.mark.parametrize(
+        ("convert_urns_to_lowercase", "target_identifier"),
+        [(False, "DB.S.MixedTarget"), (True, "db.s.mixedtarget")],
+    )
+    def test_pipe_copy_preserves_quoted_target_case(
+        self, convert_urns_to_lowercase: bool, target_identifier: str
+    ) -> None:
+        config = _make_config()
+        config.convert_urns_to_lowercase = convert_urns_to_lowercase
+        identifiers = SnowflakeIdentifierBuilder(
+            identifier_config=config, structured_reporter=SnowflakeV2Report()
+        )
+        pipe = _make_pipe(definition='COPY INTO "MixedTarget" FROM @STAGE_NAME')
+        wus = _collect_workunits(
+            [pipe],
+            {},
+            config=config,
+            db_name="DB",
+            schema_name="S",
+        )
+        (lineage,) = [
+            wu.metadata.aspect
+            for wu in wus
+            if hasattr(wu.metadata, "aspect")
+            and isinstance(wu.metadata.aspect, DataJobInputOutputClass)
+        ]
+        assert lineage.outputDatasets == [
+            identifiers.gen_dataset_urn(target_identifier)
+        ]
+
     def test_no_pipes_emits_nothing(self) -> None:
         wus = _collect_workunits([], {})
         assert len(wus) == 0
