@@ -16,6 +16,7 @@ import {
 } from '@app/entityV2/shared/EntityDropdown/glossaryEntityModal.shared';
 import { useGlossaryEntityData } from '@app/entityV2/shared/GlossaryEntityContext';
 import { useGenerateGlossaryColorFromPalette } from '@app/glossaryV2/colorUtils';
+import useRefreshGlossaryChildCounts from '@app/glossaryV2/useRefreshGlossaryChildCounts';
 import {
     GLOSSARY_SEARCH_INDEX_REFRESH_MS,
     buildOptimisticGlossaryEntity,
@@ -108,6 +109,7 @@ function CreateGlossaryEntityModal(props: Props) {
         return selectedParentEntity.displayProperties?.colorHex || generateGlossaryColor(selectedParentEntity.urn);
     }, [selectedParentEntity, generateGlossaryColor]);
     const refetch = useRefetch();
+    const refreshChildCounts = useRefreshGlossaryChildCounts();
 
     const [createGlossaryTermMutation] = useCreateGlossaryTermMutation();
     const [createGlossaryNodeMutation] = useCreateGlossaryNodeMutation();
@@ -203,6 +205,8 @@ function CreateGlossaryEntityModal(props: Props) {
                         [nodeToUpdate]: optimistic as unknown as Entity,
                     }));
                 }
+
+                if (selectedParentUrn) refreshChildCounts([selectedParentUrn]);
 
                 // Defer the analytics event, success toast, and refetch by
                 // `GLOSSARY_SEARCH_INDEX_REFRESH_MS` so the refetch sees the new entity in the

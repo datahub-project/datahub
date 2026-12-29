@@ -107,6 +107,9 @@ export function getGlossaryEntityIcon(entityType: EntityType): GlossaryIconCompo
  */
 export const GLOSSARY_SEARCH_INDEX_REFRESH_MS = 2000;
 
+/** A group's child count is a search aggregation that can trail the write past the refresh above. */
+export const GLOSSARY_CHILD_COUNT_REFRESH_MS = 3000;
+
 /**
  * Shape of the optimistic entries we stash in `GlossaryEntityContext.nodeToNewEntity` after
  * creating a glossary node or term. Consumers (`useGlossaryChildren`, `GlossaryBrowser`) read
