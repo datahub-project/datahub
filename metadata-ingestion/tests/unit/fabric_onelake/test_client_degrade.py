@@ -12,6 +12,7 @@ from datahub.ingestion.source.fabric.onelake.client import (
     IncompleteCatalogListing,
     OneLakeClient,
 )
+from datahub.ingestion.source.fabric.onelake.models import RefusedSchema
 from tests.unit.fabric_common.conftest import fabric_response, specced_auth_helper
 
 
@@ -123,7 +124,7 @@ def test_refused_schema_is_skipped_and_later_schemas_still_listed(status: int) -
     # listing; the schemas listed after it must still be read.
     client = OneLakeClient(auth_helper=specced_auth_helper())
     degraded: List[str] = []
-    refused: List[Tuple[str, int]] = []
+    refused: List[RefusedSchema] = []
     responses = [
         fabric_response(
             200,
@@ -148,7 +149,7 @@ def test_refused_schema_is_skipped_and_later_schemas_still_listed(status: int) -
                 "ws",
                 "lh",
                 on_degraded=degraded.append,
-                on_schema_refused=lambda name, code: refused.append((name, code)),
+                on_schema_refused=refused.append,
             )
         )
 
@@ -156,7 +157,7 @@ def test_refused_schema_is_skipped_and_later_schemas_still_listed(status: int) -
         ("gold", "orders"),
         ("silver", "customers"),
     ]
-    assert refused == [("shortcut", status)]
+    assert refused == [RefusedSchema(schema_name="shortcut", status_code=status)]
     # The listing is not empty, so the whole-lakehouse degrade is not signalled.
     assert degraded == []
     # A skip the caller asked for is not an API error.
@@ -172,7 +173,7 @@ def test_schema_listing_error_that_is_not_skipped_aborts_the_lakehouse(
     status: int, with_callback: bool
 ) -> None:
     client = OneLakeClient(auth_helper=specced_auth_helper())
-    refused: List[Tuple[str, int]] = []
+    refused: List[RefusedSchema] = []
     responses = [
         fabric_response(
             200,
@@ -197,11 +198,7 @@ def test_schema_listing_error_that_is_not_skipped_aborts_the_lakehouse(
             client.list_lakehouse_tables(
                 "ws",
                 "lh",
-                on_schema_refused=(
-                    (lambda name, code: refused.append((name, code)))
-                    if with_callback
-                    else None
-                ),
+                on_schema_refused=refused.append if with_callback else None,
             )
         )
 
