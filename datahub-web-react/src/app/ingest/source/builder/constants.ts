@@ -50,6 +50,7 @@ import neo4j from '@images/neo4j.svg';
 import notionLogo from '@images/notionlogo.png';
 import oktaLogo from '@images/oktalogo.png';
 import omniLogo from '@images/omnilogo.svg';
+import opensearchLogo from '@images/opensearchlogo.svg';
 import oracleLogo from '@images/oraclelogo.png';
 import postgresLogo from '@images/postgreslogo.png';
 import powerbiLogo from '@images/powerbilogo.svg';
@@ -155,6 +156,8 @@ export const NOTION = 'notion';
 const NOTION_URN = `urn:li:dataPlatform:${NOTION}`;
 export const OKTA = 'okta';
 const OKTA_URN = `urn:li:dataPlatform:${OKTA}`;
+const OPENSEARCH = 'opensearch';
+const OPENSEARCH_URN = `urn:li:dataPlatform:${OPENSEARCH}`;
 const ORACLE = 'oracle';
 const ORACLE_URN = `urn:li:dataPlatform:${ORACLE}`;
 const POSTGRES = 'postgres';
@@ -285,6 +288,7 @@ export const PLATFORM_URN_TO_LOGO = {
     [MYSQL_URN]: mysqlLogo,
     [NOTION_URN]: notionLogo,
     [OKTA_URN]: oktaLogo,
+    [OPENSEARCH_URN]: opensearchLogo,
     [ORACLE_URN]: oracleLogo,
     [POSTGRES_URN]: postgresLogo,
     [POWER_BI_URN]: powerbiLogo,

@@ -1615,7 +1615,7 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
                             List.of("name", "notSearched", "fieldPaths", "fieldDescriptions"))));
     assertEquals(
         Set.of(getDatasetSearchSource(custom, V3_READ_CONFIG, "test").fetchSource().includes()),
-        fetchedIncluding(storedSourcesOf("name"), "urn", "name", "id", "title"));
+        fetchedIncluding(storedSourcesOf("name"), "urn", "name"));
     // V2 highlight fields name subfields, which V3 reads from their root field
     OperationContext v2Subfields =
         operationContext.withSearchFlags(
@@ -1629,8 +1629,7 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
     assertEquals(
         Set.of(
             getDatasetSearchSource(v2Subfields, V3_READ_CONFIG, "test").fetchSource().includes()),
-        fetchedIncluding(
-            storedSourcesOf("name", "description"), "urn", "name", "id", "title", "description"));
+        fetchedIncluding(storedSourcesOf("name", "description"), "urn", "name", "description"));
 
     CustomSearchConfiguration highlightConfig =
         CustomSearchConfiguration.builder()
@@ -1666,9 +1665,9 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
     for (Map.Entry<String, Set<String>> expected :
         Map.of(
                 "names",
-                fetchedIncluding(storedSourcesOf("name"), "urn", "name", "id", "title"),
+                fetchedIncluding(storedSourcesOf("name"), "urn", "name"),
                 "subfields",
-                fetchedIncluding(storedSourcesOf("name"), "urn", "name", "id", "title"),
+                fetchedIncluding(storedSourcesOf("name"), "urn", "name"),
                 "off",
                 Set.of("urn"))
             .entrySet()) {
@@ -1710,7 +1709,7 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
             getDatasetSearchSource(names, V3_READ_CONFIG, highlightConfig, "the")
                 .fetchSource()
                 .includes()),
-        fetchedIncluding(storedSourcesOf("name"), "urn", "name", "id", "title"));
+        fetchedIncluding(storedSourcesOf("name"), "urn", "name"));
     assertEquals(
         Set.of(
             getDatasetSearchSource(names, V3_READ_CONFIG, highlightConfig, "--")
@@ -2013,7 +2012,7 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
             QueryFilterRewriteChain.EMPTY,
             TEST_SEARCH_SERVICE_CONFIG);
     Set<String> keywordRoots =
-        RenderedQueryFields.keywordRoots(handler.getQuery(operationContext, "id", true));
+        RenderedQueryFields.keywordRoots(handler.getQuery(operationContext, "x", true));
     assertTrue(keywordRoots.contains("name"), keywordRoots.toString());
     assertFalse(keywordRoots.contains("description"), keywordRoots.toString());
     SearchResponse response = mock(SearchResponse.class);
@@ -2025,11 +2024,11 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
         .thenReturn(
             Map.of(
                 "urn",
-                "urn:li:dataset:(urn:li:dataPlatform:hive,db.id,PROD)",
+                "urn:li:dataset:(urn:li:dataPlatform:hive,db.x,PROD)",
                 "name",
-                "id",
+                "x",
                 "description",
-                "id"));
+                "x"));
     when(hits.getHits()).thenReturn(new SearchHit[] {hit});
     OperationContext highlighting =
         operationContext.withSearchFlags(
@@ -2041,7 +2040,7 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
 
     MatchedFieldArray matched =
         handler
-            .extractResult(highlighting, response, null, 0, 10, "id")
+            .extractResult(highlighting, response, null, 0, 10, "x")
             .getEntities()
             .get(0)
             .getMatchedFields();
@@ -2055,7 +2054,7 @@ public class SearchRequestHandlerTest extends AbstractTestNGSpringContextTests {
     SearchTemplateCoordinator shadowing = mock(SearchTemplateCoordinator.class);
     when(shadowing.effect(any())).thenReturn(SearchTemplateRollout.Effect.SHADOW);
     handler.extractResult(
-        highlighting.withSearchTemplateRuntime(shadowing), response, null, 0, 10, "id");
+        highlighting.withSearchTemplateRuntime(shadowing), response, null, 0, 10, "x");
     verify(shadowing, never())
         .shadow(any(), any(), any(), anyBoolean(), anyBoolean(), anyBoolean());
   }

@@ -52,11 +52,7 @@ record DataHubViewInfo {
   /**
    * The type of View
    */
-  @Searchable = {
-    "v3": {
-      "queryByDefault": true
-    }
-  }
+  @Searchable = {}
   type: enum DataHubViewType {
     /**
      * A view private for a specific person.

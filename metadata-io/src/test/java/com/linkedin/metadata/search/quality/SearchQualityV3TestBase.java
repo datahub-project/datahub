@@ -135,6 +135,10 @@ import org.testng.annotations.Test;
  */
 public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContextTests {
   private static final long PACK_TIME = 1700000000000L;
+
+  /** Hits fetched per query. A probe that names a wider window fetches that many. */
+  private static final int PAGE_SIZE = 10;
+
   private static final Urn ACTOR = UrnUtils.getUrn("urn:li:corpuser:datahub");
 
   private final List<String> createdIndices = new ArrayList<>();
@@ -752,7 +756,8 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
         judgment.path("id").asText(),
         javaBuilder,
         "field-probe".equals(judgment.path("group").asText()),
-        highlightFields(judgment));
+        highlightFields(judgment),
+        Math.max(PAGE_SIZE, judgment.path("containsInTop").path("n").asInt()));
   }
 
   /**
@@ -818,7 +823,8 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
         entityType + ":" + query,
         false,
         false,
-        List.of());
+        List.of(),
+        PAGE_SIZE);
   }
 
   private RankedSearchResult search(
@@ -831,7 +837,8 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
       String queryId,
       boolean javaBuilder,
       boolean explain,
-      List<String> highlightFields)
+      List<String> highlightFields,
+      int pageSize)
       throws Exception {
     OperationContext context =
         baseContext
@@ -851,7 +858,7 @@ public abstract class SearchQualityV3TestBase extends AbstractTestNGSpringContex
                 });
     SearchEntityArray entities =
         searchService
-            .search(context, entityTypes, query, filter, sortCriteria, 0, 10)
+            .search(context, entityTypes, query, filter, sortCriteria, 0, pageSize)
             .getEntities();
     List<RankedSearchHit> hits = new ArrayList<>();
     for (SearchEntity entity : entities) {

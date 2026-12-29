@@ -77,6 +77,7 @@ import org.opensearch.index.query.SimpleQueryStringBuilder;
 import org.opensearch.index.query.TermQueryBuilder;
 import org.opensearch.index.query.WildcardQueryBuilder;
 import org.opensearch.index.query.functionscore.FunctionScoreQueryBuilder;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 /** The Stage 1 query over the shared {@code _search} fields of the Search V3 indices. */
@@ -486,7 +487,8 @@ public class V3SearchQueryBuilderTest {
             .stream()
             .filter(match -> match.value().equals("load_job-0001"))
             .collect(Collectors.toList());
-    assertEquals(only(identity).fields().keySet(), Set.of("name.text", "qualifiedName.text"));
+    assertEquals(
+        only(identity).fields().keySet(), Set.of("id.text", "name.text", "qualifiedName.text"));
   }
 
   @Test
@@ -1300,9 +1302,14 @@ public class V3SearchQueryBuilderTest {
     Set<String> other = simpleFields(configured, withFieldConfiguration("other"), DATASET);
     assertTrue(other.contains("other.text"), other.toString());
     assertFalse(other.contains("customProperties"), other.toString());
-    assertTrue(
-        structuredFields(configured, withFieldConfiguration("other"), DATASET)
-            .contains("customProperties"));
+    Set<String> structuredOther =
+        structuredFields(configured, withFieldConfiguration("other"), DATASET);
+    assertTrue(structuredOther.contains("other.text"), structuredOther.toString());
+    assertFalse(
+        structuredOther.contains("customProperties"),
+        "Unlabelled fields copy into other from their aspect copy, so unqualified /q reads other"
+            + " instead of the shared root: "
+            + structuredOther);
     assertFalse(other.contains("name.text"), other.toString());
     assertFalse(other.contains("description.text"), other.toString());
 
@@ -1614,6 +1621,42 @@ public class V3SearchQueryBuilderTest {
         names.toString());
   }
 
+  @Test
+  public void testUnqualifiedStructuredAndFreeTextQueriesSkipSharedRootForAspectCopiedFields() {
+    EntitySpec chart = OP_CONTEXT.getEntityRegistry().getEntitySpec(CHART_ENTITY_NAME);
+    EntitySpec mlModel = OP_CONTEXT.getEntityRegistry().getEntitySpec("mlModel");
+    List<EntitySpec> both = List.of(chart, mlModel);
+    V3SearchQueryBuilder queryBuilder = builder(null);
+
+    // mlModelProperties.type opts into other; chartInfo.type does not. Free text and unqualified
+    // /q read other.text/other.stemmed and must not name the shared root field "type".
+    Set<String> freeText = simpleFields(queryBuilder, OP_CONTEXT, both);
+    assertTrue(freeText.contains("other.text"), freeText.toString());
+    assertFalse(freeText.contains("type"), freeText.toString());
+
+    Set<String> unqualifiedStructured = structuredFields(queryBuilder, OP_CONTEXT, both);
+    assertTrue(unqualifiedStructured.contains("other.text"), unqualifiedStructured.toString());
+    assertFalse(unqualifiedStructured.contains("type"), unqualifiedStructured.toString());
+
+    // Non-full-text search also uses the structured query path and must not name the shared root.
+    Set<String> nonFullText =
+        find(queryBuilder.buildQuery(OP_CONTEXT, both, "BAR", false), QueryStringQueryBuilder.class)
+            .stream()
+            .flatMap(query -> query.fields().keySet().stream())
+            .collect(Collectors.toSet());
+    assertTrue(nonFullText.contains("other.text"), nonFullText.toString());
+    assertFalse(nonFullText.contains("type"), nonFullText.toString());
+
+    // An explicit fielded /q query still targets the shared root "type" so both entities match.
+    QueryBuilder fielded =
+        queryBuilder.buildQuery(OP_CONTEXT, both, STRUCTURED_QUERY_PREFIX + "type:BAR", true);
+    List<TermQueryBuilder> typeTerms =
+        find(fielded, TermQueryBuilder.class).stream()
+            .filter(term -> "type".equals(term.fieldName()) && "BAR".equals(term.value()))
+            .toList();
+    assertEquals(typeTerms.size(), 1, fielded.toString());
+  }
+
   private static <T extends QueryBuilder> List<T> find(QueryBuilder query, Class<T> type) {
     List<T> found = new ArrayList<>();
     if (type.isInstance(query)) {
@@ -1659,5 +1702,42 @@ public class V3SearchQueryBuilderTest {
     return find(query, MultiMatchQueryBuilder.class).stream()
         .flatMap(match -> match.fields().keySet().stream())
         .collect(Collectors.toSet());
+  }
+
+  @DataProvider
+  public Object[][] fuzzyShortWords() {
+    return new Object[][] {
+      {"orderz_aa", "orderz~1"},
+      {"db.orders db.customers", "orders~1 customers~2"},
+      {"margin q4", "margin~1"},
+      // Only short words, a non-Latin short word and a phrase keep every word.
+      {"db q4", "db q4"},
+      {"매출 q4", "매출"},
+      {"\"sales q4\"", "\"sales~1 q4\""},
+    };
+  }
+
+  @Test(dataProvider = "fuzzyShortWords")
+  public void testFuzzyQueryDropsShortWordsNextToLongerOnes(String query, String expected) {
+    assertEquals(V3SearchQueryBuilder.makeFuzzyQuery(query), expected);
+  }
+
+  @Test
+  public void testQueryWithoutFuzzyMatchingDropsShortWords() {
+    assertEquals(
+        V3SearchQueryBuilder.withoutShortWords("db.orders db.customer_map q4"),
+        "orders customer_map");
+    // The analyzers keep an identifier whole at an underscore, but split it at a hyphen.
+    assertEquals(
+        V3SearchQueryBuilder.withoutShortWords("customer_id db_id loan-id revenue"),
+        "customer_id db_id loan revenue");
+  }
+
+  @Test
+  public void testRepeatedWordsAreCountedOnce() {
+    assertEquals(
+        V3SearchQueryBuilder.withoutRepeatedWords("db.orders DB.customers db orders_db"),
+        "db.orders .customers orders_db");
+    assertEquals(V3SearchQueryBuilder.withoutRepeatedWords("quarterly sales"), "quarterly sales");
   }
 }

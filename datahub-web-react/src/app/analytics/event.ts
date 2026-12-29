@@ -193,6 +193,12 @@ export enum EventType {
 
 /**
  * Base Interface for all React analytics events.
+ *
+ * NOTE: All usage events are indexed into a single Elasticsearch/OpenSearch index (`datahub_usage_event`).
+ * Any field name shared across event types MUST use a consistent type, or dynamic mapping conflicts will
+ * reject documents with `mapper_parsing_exception`. In particular, `duration` is mapped as `text` (with a
+ * `keyword` subfield) and MUST be emitted as a `string` (e.g. `"P30D"` for token expiry, or `String(ms)`).
+ * For new events that need a numeric duration/latency, use a distinct numeric field name (e.g. `durationMs`).
  */
 interface BaseEvent {
     actorUrn?: string;
@@ -1299,13 +1305,13 @@ export interface FileDownloadViewEvent extends BaseEvent {
 export interface FileUploadLatencyEvent extends BaseEvent {
     type: EventType.FileUploadLatencyEvent;
     url: string;
-    duration: number;
+    duration: string;
 }
 
 export interface FileDownloadLatencyEvent extends BaseEvent {
     type: EventType.FileDownloadLatencyEvent;
     url: string;
-    duration: number;
+    duration: string;
 }
 
 /**

@@ -170,7 +170,7 @@
               "simple_query_string": {
                 "query": "{{broadQuery}}",
                 "default_operator": "OR",
-                "minimum_should_match": "2<50%",
+                "minimum_should_match": "2<-1 3<50%",
                 "fields": {{&nameFieldsJson}},
                 "boost": 1.5
               }
@@ -182,7 +182,7 @@
               "simple_query_string": {
                 "query": "{{broadQuery}}",
                 "default_operator": "OR",
-                "minimum_should_match": "2<50%",
+                "minimum_should_match": "2<-1 3<50%",
                 "fields": {{&qualifiedNameFieldsJson}},
                 "boost": 1.5
               }
@@ -194,7 +194,7 @@
               "simple_query_string": {
                 "query": "{{broadQuery}}",
                 "default_operator": "OR",
-                "minimum_should_match": "2<50%",
+                "minimum_should_match": "2<-1 3<50%",
                 "fields": {{&idFieldsJson}},
                 "boost": 1.5
               }
@@ -205,7 +205,7 @@
               "simple_query_string": {
                 "query": "{{broadQuery}}",
                 "default_operator": "OR",
-                "minimum_should_match": "2<50%",
+                "minimum_should_match": "2<-1 3<50%",
                 "fields": ["{{emailText}}^2.0"],
                 "boost": 1.5
               }
@@ -883,6 +883,17 @@
             }
             {{/spacelessDotted}}
             {{/qualifiedNameFields}}
+            {{#idFields}}
+            {{^spacelessDotted}}
+            ,{
+              "simple_query_string": {
+                "query": "{{escaped}}",
+                "fields": {{&idFieldsJson}},
+                "default_operator": "AND"
+              }
+            }
+            {{/spacelessDotted}}
+            {{/idFields}}
             {{/wholeIdentifier}}
             {{#multiWord}}
             ,{
@@ -1358,6 +1369,16 @@
                 }
               }
             },
+            {{#qualifiedNameFields}}
+            {
+              "match_phrase_prefix": {
+                "{{qualifiedNameText}}": {
+                  "query": "{{unquoted}}",
+                  "boost": {{prefixFactor}}
+                }
+              }
+            },
+            {{/qualifiedNameFields}}
             {
               "term": {
                 "{{entityNameField}}": {
@@ -1792,6 +1813,82 @@
         ]
       }
       <%={{ }}=%>
+- entityUrn: urn:li:searchTemplate:structured-columns
+  entityType: searchTemplate
+  aspectName: searchTemplateProperties
+  changeType: UPSERT
+  aspect:
+    name: Structured with columns
+    description: "Field query used for /q syntax under searchColumns. Adds column names, qualified paths, and descriptions to unqualified /q terms and boosts an exact column leaf or qualified path below an exact table name."
+    dialect: ELASTICSEARCH
+    apiVersion: 1
+    editable: false
+    parent: urn:li:searchTemplate:structured
+    fields:
+      add:
+        - fieldName: name_1.text
+          boost: 2.0
+        - fieldName: name_1.stemmed
+          boost: 1.0
+        - fieldName: qualifiedName_1.text
+          boost: 2.0
+        - fieldName: qualifiedName_1.stemmed
+          boost: 1.0
+        - fieldName: description_1.text
+          boost: 0.5
+        - fieldName: description_1.stemmed
+          boost: 0.25
+    clauses: |
+      {{=<% %>=}}
+      {
+        "should": [
+          {
+            "dis_max": {
+              "queries": [
+                {
+                  "term": {
+                    "{{columnNameField}}": {
+                      "value": "{{unquoted}}",
+                      "case_insensitive": true,
+                      "boost": 8.0
+                    }
+                  }
+                },
+                {
+                  "term": {
+                    "{{columnQualifiedNameField}}": {
+                      "value": "{{unquoted}}",
+                      "case_insensitive": true,
+                      "boost": 8.0
+                    }
+                  }
+                }
+              ],
+              "_name": "exactColumn"
+            }
+          }
+        ]
+      }
+      <%={{ }}=%>
+    routes:
+      - queryRegex: "(?i)^(?:urn:li:[a-z][a-z0-9]*[:()].*|(?:s3|gs|hdfs):\\\\?/\\\\?/.*)"
+        template: urn:li:searchTemplate:identity
+      - queryRegex: "^\\*?$"
+        template: urn:li:searchTemplate:list
+      - queryRegex: "^(?:\\\\/q )?[\"'].+[\"']$"
+        template: urn:li:searchTemplate:structuredExact-columns
+- entityUrn: urn:li:searchTemplate:structuredExact-columns
+  entityType: searchTemplate
+  aspectName: searchTemplateProperties
+  changeType: UPSERT
+  aspect:
+    name: Structured exact with columns
+    description: "Quoted field query under searchColumns. Runs the structured-columns query and does not route again."
+    dialect: ELASTICSEARCH
+    apiVersion: 1
+    editable: false
+    parent: urn:li:searchTemplate:structured-columns
+    routes: []
 - entityUrn: urn:li:searchTemplate:searchColumns
   entityType: searchTemplate
   aspectName: searchTemplateProperties
@@ -1809,9 +1906,9 @@
       - queryRegex: "^\\*?$"
         template: urn:li:searchTemplate:list
       - queryRegex: "^\\\\/q [\"'].+[\"']$"
-        template: urn:li:searchTemplate:structuredExact
+        template: urn:li:searchTemplate:structuredExact-columns
       - queryRegex: "^\\\\/q .*"
-        template: urn:li:searchTemplate:structured
+        template: urn:li:searchTemplate:structured-columns
       - queryRegex: "^[\"'].+[\"']$"
         template: urn:li:searchTemplate:exact-columns
     defaultRoute:
