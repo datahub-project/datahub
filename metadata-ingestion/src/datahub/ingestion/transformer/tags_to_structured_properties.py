@@ -64,7 +64,8 @@ class TagsToStructuredPropertiesTransformer(BaseTransformer, MultipleAspectTrans
 
     The transformer can operate in two modes:
     1. Keep original tags and add structured properties (remove_original_tags: false)
-    2. Remove original tags and only keep structured properties (remove_original_tags: true)
+    2. Remove converted tags, keep structured properties and any tags that
+       matched no mapping (remove_original_tags: true)
 
     Configuration:
         process_key_value_tags: Enable parsing of key:value formatted tags
@@ -128,14 +129,16 @@ class TagsToStructuredPropertiesTransformer(BaseTransformer, MultipleAspectTrans
         if not tags_aspect.tags:
             return []
 
-        # Extract tag names (strip urn:li:tag: prefix)
-        tag_names = [self._extract_tag_name(tag.tag) for tag in tags_aspect.tags]
-
         # Build structured properties mapping
         # Dict[property_id, List[values]] - yes, a property can have multiple values
         properties_dict: Dict[str, List[str]] = {}
+        # Tags that were not converted. remove_original_tags only removes
+        # the tags that became structured properties, so these survive.
+        unconverted_tags = []
 
-        for tag_name in tag_names:
+        for tag_association in tags_aspect.tags:
+            tag_name = self._extract_tag_name(tag_association.tag)
+
             # Try key-value parsing first
             if self.config.process_key_value_tags:
                 kv_result = self._parse_key_value_tag(tag_name)
@@ -150,6 +153,7 @@ class TagsToStructuredPropertiesTransformer(BaseTransformer, MultipleAspectTrans
             if prop_id_result:
                 properties_dict.setdefault(prop_id_result, []).append(tag_name)
             else:
+                unconverted_tags.append(tag_association)
                 logger.warning(
                     f"Tag '{tag_name}' on entity {entity_urn} does not match any configured property mapping"
                 )
@@ -157,9 +161,16 @@ class TagsToStructuredPropertiesTransformer(BaseTransformer, MultipleAspectTrans
         # Build output aspects
         output_aspects: List[Tuple[str, Optional[Aspect]]] = []
 
-        # First: original tags (or None to remove)
+        # First: original tags. With remove_original_tags, converted tags
+        # are dropped and unconverted ones are kept; None (remove the
+        # aspect) only when every tag was converted.
         if self.config.remove_original_tags:
-            output_aspects.append(("globalTags", None))
+            remaining_tags = (
+                GlobalTagsClass(tags=unconverted_tags) if unconverted_tags else None
+            )
+            output_aspects.append(
+                ("globalTags", cast(Optional[Aspect], remaining_tags))
+            )
         else:
             output_aspects.append(("globalTags", cast(Optional[Aspect], tags_aspect)))
 

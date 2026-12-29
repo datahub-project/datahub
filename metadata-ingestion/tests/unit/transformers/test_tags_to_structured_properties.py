@@ -489,3 +489,102 @@ def test_no_properties_mapped():
     assert len(output) == 1
     assert output[0][0] == "globalTags"
     assert output[0][1] == tags
+
+
+def test_remove_original_tags_keeps_unconverted_tags():
+    """remove_original_tags removes converted tags only, not unmatched ones."""
+    config = TagsToStructuredPropertiesConfig(
+        tag_structured_property_map={
+            "io.company.department": StructuredPropertyMappingConfig(values=["Finance"])
+        },
+        remove_original_tags=True,
+    )
+    ctx = PipelineContext(run_id="test")
+    transformer = TagsToStructuredPropertiesTransformer(config, ctx)
+
+    tags = GlobalTagsClass(
+        tags=[
+            TagAssociationClass(tag=make_tag_urn("Finance")),
+            TagAssociationClass(tag=make_tag_urn("PII")),
+        ]
+    )
+
+    output = list(
+        transformer.transform_aspects(
+            entity_urn="urn:li:dataset:(urn:li:dataPlatform:test,test,PROD)",
+            aspect_name="globalTags",
+            aspect=tags,
+        )
+    )
+
+    # Finance was converted and removed; PII matched nothing and stays.
+    assert output[0][0] == "globalTags"
+    remaining = output[0][1]
+    assert isinstance(remaining, GlobalTagsClass)
+    assert [assoc.tag for assoc in remaining.tags] == [make_tag_urn("PII")]
+    assert output[1][0] == "structuredProperties"
+
+
+def test_remove_original_tags_no_matches_keeps_all_tags():
+    """With no matching tags, remove_original_tags must not delete them."""
+    config = TagsToStructuredPropertiesConfig(
+        tag_structured_property_map={
+            "io.company.department": StructuredPropertyMappingConfig(values=["Finance"])
+        },
+        remove_original_tags=True,
+    )
+    ctx = PipelineContext(run_id="test")
+    transformer = TagsToStructuredPropertiesTransformer(config, ctx)
+
+    tags = GlobalTagsClass(tags=[TagAssociationClass(tag=make_tag_urn("PII"))])
+
+    output = list(
+        transformer.transform_aspects(
+            entity_urn="urn:li:dataset:(urn:li:dataPlatform:test,test,PROD)",
+            aspect_name="globalTags",
+            aspect=tags,
+        )
+    )
+
+    assert len(output) == 1
+    assert output[0][0] == "globalTags"
+    remaining = output[0][1]
+    assert isinstance(remaining, GlobalTagsClass)
+    assert [assoc.tag for assoc in remaining.tags] == [make_tag_urn("PII")]
+
+
+def test_remove_original_tags_key_value_and_keyword():
+    """Key-value and keyword tags are removed once converted; unmatched stay."""
+    config = TagsToStructuredPropertiesConfig(
+        process_key_value_tags=True,
+        key_value_separator=":",
+        key_value_property_prefix="io.kv.",
+        tag_structured_property_map={
+            "io.company.department": StructuredPropertyMappingConfig(values=["Finance"])
+        },
+        remove_original_tags=True,
+    )
+    ctx = PipelineContext(run_id="test")
+    transformer = TagsToStructuredPropertiesTransformer(config, ctx)
+
+    tags = GlobalTagsClass(
+        tags=[
+            TagAssociationClass(tag=make_tag_urn("dept:Engineering")),
+            TagAssociationClass(tag=make_tag_urn("Finance")),
+            TagAssociationClass(tag=make_tag_urn("PII")),
+        ]
+    )
+
+    output = list(
+        transformer.transform_aspects(
+            entity_urn="urn:li:dataset:(urn:li:dataPlatform:test,test,PROD)",
+            aspect_name="globalTags",
+            aspect=tags,
+        )
+    )
+
+    assert output[0][0] == "globalTags"
+    remaining = output[0][1]
+    assert isinstance(remaining, GlobalTagsClass)
+    assert [assoc.tag for assoc in remaining.tags] == [make_tag_urn("PII")]
+    assert output[1][0] == "structuredProperties"

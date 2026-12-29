@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### tags_to_structured_properties: unconverted tags are kept ([#22609](https://github.com/datahub-project/datahub/pull/22609))
+
+**Affected:** recipes using the `tags_to_structured_properties` transformer with `remove_original_tags: true`.
+
+**Before:** every tag was removed, including tags that matched no mapping and were not converted to a structured property.
+
+**Now:** only converted tags are removed. Tags that match no mapping stay on the entity.
+
+**Action:** none, unless you relied on `remove_original_tags` to delete tags that match no mapping. Add those tags to a mapping or remove them another way.
+
 ### Search V3: split column names (`qualifiedName_1` / `name_1`) and opt-in column search ([#22469](https://github.com/datahub-project/datahub/pull/22469))
 
 **Affected:** deployments running Search V3 that filter, facet, or search on `fieldPaths`, or have wide schemas. Search V2/V2.5 mappings, documents, queries, and graph edges are unchanged.
