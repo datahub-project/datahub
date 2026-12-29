@@ -954,6 +954,7 @@ public class DeleteEntityServiceDependentTest {
         .searchService(searchService)
         .metricUtils(mock(MetricUtils.class))
         .conditionalReferenceWrites(true)
+        .formReferenceRejections(mock(FormReferenceRejections.class))
         .deleteDependentsEnabled(deleteDependents)
         .build();
   }
@@ -964,6 +965,7 @@ public class DeleteEntityServiceDependentTest {
         .graphService(graphService)
         .searchService(searchService)
         .conditionalReferenceWrites(true)
+        .formReferenceRejections(mock(FormReferenceRejections.class))
         .dependentDeleteLimit(dependentDeleteLimit)
         .build();
   }

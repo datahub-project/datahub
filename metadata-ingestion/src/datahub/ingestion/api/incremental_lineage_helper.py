@@ -27,30 +27,75 @@ from datahub.utilities.urns.error import InvalidUrnError
 logger = logging.getLogger(__name__)
 
 
+@dataclass
+class UpstreamLineagePatchBuilder:
+    """A patch builder for an upstreamLineage aspect, plus whatever could
+    not be expressed.
+
+    `skipped` is returned rather than reported here so the helper stays free
+    of any report object: a partial conversion is invisible to an operator
+    unless the caller surfaces it, and only the caller has somewhere to put
+    it.
+    """
+
+    builder: DatasetPatchBuilder
+    skipped: List[str]
+
+
+@dataclass
+class UpstreamLineagePatchMcp:
+    """The MCP form of ``UpstreamLineagePatchBuilder``, for callers that
+    build the workunit from the original workunit so its flags are
+    preserved. ``mcp`` is None when nothing in the aspect could be
+    expressed as a patch."""
+
+    mcp: Optional[MetadataChangeProposalClass]
+    skipped: List[str]
+
+
 def upstream_lineage_patch_builder(
     urn: str,
     aspect: UpstreamLineageClass,
     system_metadata: Optional[SystemMetadataClass],
-) -> DatasetPatchBuilder:
+) -> UpstreamLineagePatchBuilder:
     """A patch adding the aspect's lineage, for callers that emit it as
-    workunits themselves (``as_workunits``) rather than building from an
-    original workunit."""
+    workunits themselves (``builder.as_workunits``) rather than building
+    from an original workunit."""
     patch_builder = DatasetPatchBuilder(urn, system_metadata)
+    skipped: List[str] = []
     for upstream in aspect.upstreams:
         patch_builder.add_upstream_lineage(upstream)
     for fine_upstream in aspect.fineGrainedLineages or []:
-        patch_builder.add_fine_grained_lineage(fine_upstream)
-    return patch_builder
+        try:
+            patch_builder.add_fine_grained_lineage(fine_upstream)
+        except TypeError:
+            # The patch path keys on a single downstream, so an entry with
+            # zero or several downstreams can't be expressed. Drop it rather
+            # than lose the whole aspect, and let the caller report the loss.
+            logger.warning(
+                "Skipping column lineage for %s: a patch needs exactly one downstream, got %d",
+                urn,
+                len(fine_upstream.downstreams or []),
+            )
+            skipped.append(
+                f"column lineage with {len(fine_upstream.downstreams or [])} downstreams"
+            )
+    return UpstreamLineagePatchBuilder(builder=patch_builder, skipped=skipped)
 
 
 def convert_upstream_lineage_to_patch_mcp(
     urn: str,
     aspect: UpstreamLineageClass,
     system_metadata: Optional[SystemMetadataClass],
-) -> MetadataChangeProposalClass:
-    # One aspect, no array primary keys, so build() yields exactly one MCP.
-    return next(
-        iter(upstream_lineage_patch_builder(urn, aspect, system_metadata).build())
+) -> UpstreamLineagePatchMcp:
+    patch = upstream_lineage_patch_builder(urn, aspect, system_metadata)
+    # One aspect, no array primary keys, so build() yields at most one MCP.
+    # It yields none when nothing was patchable, e.g. every fine-grained
+    # entry was skipped.
+    mcps = patch.builder.build()
+    return UpstreamLineagePatchMcp(
+        mcp=mcps[0] if mcps else None,
+        skipped=patch.skipped,
     )
 
 
@@ -63,9 +108,13 @@ def convert_upstream_lineage_to_patch(
     urn: str,
     aspect: UpstreamLineageClass,
     system_metadata: Optional[SystemMetadataClass],
-) -> MetadataWorkUnit:
-    mcp = convert_upstream_lineage_to_patch_mcp(urn, aspect, system_metadata)
-    return MetadataWorkUnit(id=MetadataWorkUnit.generate_workunit_id(mcp), mcp_raw=mcp)
+) -> Optional[MetadataWorkUnit]:
+    patch = convert_upstream_lineage_to_patch_mcp(urn, aspect, system_metadata)
+    if patch.mcp is None:
+        return None
+    return MetadataWorkUnit(
+        id=MetadataWorkUnit.generate_workunit_id(patch.mcp), mcp_raw=patch.mcp
+    )
 
 
 def datajob_lineage_is_empty(aspect: DataJobInputOutputClass) -> bool:

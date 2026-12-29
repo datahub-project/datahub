@@ -46,7 +46,7 @@ Files are imported as **plain markdown or text** by default. Set `enable_okf: tr
 
 #### Open Knowledge Format bundles
 
-Opt in with `enable_okf: true` to import [Open Knowledge Format (OKF) 0.2](https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/main/SPEC.md) concepts alongside ordinary documentation. A concept must be a Markdown file inside an OKF bundle and have a `type` key in its YAML frontmatter. A `type` key alone does not enable OKF handling for a Hugo page or another document outside a bundle.
+Opt in with `enable_okf: true` to import [Open Knowledge Format (OKF) 0.2](https://github.com/GoogleCloudPlatform/open-knowledge-format/blob/main/SPEC.md) concepts alongside ordinary documentation. A concept must be a Markdown file inside an [OKF bundle](../../../standards/okf.md#what-does-an-okf-bundle-look-like) and have a `type` key in its YAML frontmatter. A `type` key alone does not enable OKF handling for a Hugo page or another document outside a bundle.
 
 With OKF enabled, the source discovers bundle roots from `index.md` files whose frontmatter contains `okf_version`:
 

@@ -82,6 +82,6 @@ public class V3SearchFieldModelTest {
         V3SearchFieldModel.of(List.of(REGISTRY.getEntitySpec("dataset")))
             .resolver()
             .exactPath("id", Intent.EXACT),
-        "name");
+        "id");
   }
 }

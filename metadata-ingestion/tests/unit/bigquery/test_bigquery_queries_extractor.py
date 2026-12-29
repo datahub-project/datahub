@@ -32,6 +32,7 @@ import pytest
 from google.api_core.exceptions import BadRequest
 from pydantic import ValidationError
 
+from datahub.configuration.common import ConfigurationError
 from datahub.emitter.mce_builder import make_dataset_urn
 from datahub.ingestion.source.bigquery_v2.bigquery_config import (
     BigQueryFilterConfig,
@@ -70,7 +71,11 @@ from datahub.sql_parsing.tool_meta_extractor import (
     ToolMetaExtractor,
     ToolMetaExtractorReport,
 )
-from datahub.utilities.file_backed_collections import FileBackedList
+from datahub.utilities.file_backed_collections import (
+    ConnectionWrapper,
+    DeserializationError,
+    FileBackedList,
+)
 
 
 class TestBuildUserFilter:
@@ -1994,3 +1999,33 @@ def test_unparseable_query_log_rows_are_reported_and_skipped(
     dumped = str(report.as_obj())
     assert "jane.doe@example.com" not in dumped
     assert "secret_literal" not in dumped
+
+
+def test_stale_cached_audit_log_fails_with_actionable_error(tmp_path: Path) -> None:
+    audit_log_file = tmp_path / "audit_log.sqlite"
+    # A protocol-0 pickle naming a module that no longer exists, as a cache
+    # written by an older DataHub would.
+    with ConnectionWrapper(audit_log_file) as conn:
+        FileBackedList[bytes](conn, serializer=lambda row: row).append(
+            b"cdatahub_removed_module\nGoneClass\n."
+        )
+    extractor = BigQueryQueriesExtractor(
+        connection=MagicMock(),
+        schema_api=MagicMock(),
+        config=BigQueryQueriesExtractorConfig(local_temp_path=tmp_path),
+        structured_report=MagicMock(),
+        filters=BigQueryFilter(BigQueryFilterConfig(), MagicMock()),
+        identifiers=BigQueryIdentifierBuilder(BigQueryIdentifierConfig(), MagicMock()),
+    )
+    try:
+        with pytest.raises(ConfigurationError) as excinfo:
+            list(extractor.get_workunits_internal())
+    finally:
+        extractor.close()
+
+    message = str(excinfo.value)
+    assert str(audit_log_file) in message
+    assert "local_temp_path" in message
+    assert isinstance(excinfo.value.__cause__, DeserializationError)
+    assert isinstance(excinfo.value.__cause__.__cause__, ModuleNotFoundError)
+    assert audit_log_file.exists()

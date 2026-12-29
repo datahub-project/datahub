@@ -39,6 +39,7 @@ jobs:
       playwright-e2e: ${{ steps.filter.outputs.playwright-e2e == 'true' || steps.filter.outputs.lint-job == 'true' }}
       docs-website: ${{ steps.filter.outputs.docs-website == 'true' || steps.filter.outputs.lint-job == 'true' }}
       spotless: ${{ steps.filter.outputs.spotless == 'true' || steps.filter.outputs.lint-job == 'true' }}
+      upgrade-duplicates: ${{ steps.filter.outputs.upgrade-duplicates == 'true' || steps.filter.outputs.lint-job == 'true' }}
       product-update-sync: ${{ steps.filter.outputs.product-update-sync == 'true' || steps.filter.outputs.lint-job == 'true' }}
       default-runner: ${{ steps.runners.outputs.default-runner }}
       default-gh-runner: ${{ steps.runners.outputs.default-gh-runner }}
@@ -161,6 +162,32 @@ jobs:
             ${{ runner.os }}-yarn-
       - name: Run docs-website prettier check
         run: ./gradlew :docs-website:yarnLint
+
+  upgrade-duplicates:
+    name: Upgrade test and workflow script duplicates
+    runs-on: ${{ needs.setup.outputs.default-gh-runner }}
+    needs: setup
+    if: needs.setup.outputs.upgrade-duplicates == 'true'
+    steps:
+      - uses: acryldata/sane-checkout-action@186e92cc5948a9c3e1cc7a96eaff9f776f3fc8e3 # v7
+      - name: Set up toolchain
+        uses: ./.github/actions/setup-toolchain
+        with:
+          java: false
+          gradle: false
+          node: false
+      - name: Check upgrade tests
+        uses: ./.github/actions/jscpd-check
+        with:
+          scope: upgrade
+      - name: Check workflow scripts
+        uses: ./.github/actions/jscpd-check
+        if: ${{ !cancelled() }}
+        with:
+          scope: scripts
+      - name: Test duplicate detection
+        if: ${{ !cancelled() }}
+        run: bash .github/scripts/test_upgrade_duplicates.sh
 
   spotless-check:
     name: spotless-check
@@ -342,7 +369,9 @@ jobs:
 
       - name: Report new smoke test duplicates
         if: ${{ !cancelled() }}
-        uses: ./.github/actions/smoke-test-jscpd-check
+        uses: ./.github/actions/jscpd-check
+        with:
+          scope: smoke
 
       - name: Test smoke duplication reporting
         if: ${{ !cancelled() }}

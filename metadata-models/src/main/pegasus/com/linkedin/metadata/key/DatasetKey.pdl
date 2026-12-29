@@ -35,7 +35,8 @@ record DatasetKey {
     "boostScore": 10.0,
     "v3": {
       "queryByDefault": true,
-      "searchLabel": "name",
+      "searchLabel": "id",
+      "boostScore": 2.0,
       "lowercase": true,
       "mappings": [
         { "type": "KEYWORD" },

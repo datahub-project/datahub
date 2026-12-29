@@ -1,4 +1,5 @@
 import io
+import logging
 import zipfile
 from pathlib import Path
 from types import SimpleNamespace
@@ -113,6 +114,17 @@ def test_extract_initial_sql_connections_skips_empty():
 
 def test_extract_initial_sql_connections_malformed_xml_is_safe():
     assert extract_initial_sql_connections(b"not valid xml <<<") == []
+
+
+def test_extract_initial_sql_connections_rejects_dtd(caplog):
+    tds = TDS_WITH_INITIAL_SQL.replace(
+        b"<datasource ",
+        b"<!DOCTYPE datasource [<!ATTLIST datasource a CDATA #IMPLIED>]>\n<datasource ",
+        1,
+    )
+    with caplog.at_level(logging.WARNING):
+        assert extract_initial_sql_connections(tds) == []
+    assert "DTDForbidden" in caplog.text
 
 
 def test_extract_tds_bytes_from_tdsx():
@@ -546,6 +558,17 @@ def test_by_datasource_duplicate_top_level_caption_is_omitted():
 
 def test_by_datasource_malformed_xml_is_safe():
     assert extract_initial_sql_by_datasource(b"not valid xml <<<") == {}
+
+
+def test_by_datasource_rejects_dtd(caplog):
+    twb = TWB_EMBEDDED.replace(
+        b"<workbook ",
+        b"<!DOCTYPE workbook [<!ATTLIST workbook a CDATA #IMPLIED>]>\n<workbook ",
+        1,
+    )
+    with caplog.at_level(logging.WARNING):
+        assert extract_initial_sql_by_datasource(twb) == {}
+    assert "DTDForbidden" in caplog.text
 
 
 def test_by_datasource_no_datasources_block():

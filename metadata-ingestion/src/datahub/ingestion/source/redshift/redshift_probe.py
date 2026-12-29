@@ -18,6 +18,10 @@ from datahub.ingestion.source.common.subtypes import (
     DatasetSubTypes,
 )
 from datahub.ingestion.source.redshift.config import RedshiftConfig
+from datahub.ingestion.source.redshift.query_retry import (
+    RedshiftQueryRetry,
+    redshift_sqlstate,
+)
 from datahub.ingestion.source.redshift.redshift_schema import (
     RedshiftDataDictionary,
     RedshiftSchema,
@@ -124,6 +128,12 @@ class RedshiftMetadataProbe(SqlCatalogPassthrough):
     ) -> None:
         self._connection = connection
         self._config = config
+        # No query retry: a probe answers a question now, it does not wait out a
+        # busy cluster.
+        self._dictionary = RedshiftDataDictionary(
+            is_serverless=config.is_serverless,
+            query_retry=RedshiftQueryRetry.disabled(),
+        )
         self._shared: Optional[bool] = None
         self._listing: Optional[
             Tuple[Dict[str, List[RedshiftTable]], Dict[str, List[RedshiftView]]]
@@ -173,13 +183,7 @@ class RedshiftMetadataProbe(SqlCatalogPassthrough):
     def probe_error_code(exc: BaseException) -> Optional[str]:
         """The SQLSTATE a redshift_connector error carries: it is raised with
         the server's ErrorResponse fields as one dict, the code under "C"."""
-        if str(getattr(type(exc), "__module__", "")).split(".")[0] != (
-            "redshift_connector"
-        ):
-            return None
-        args = getattr(exc, "args", ())
-        fields = args[0] if isinstance(args, tuple) and args else None
-        return sqlstate_code(fields.get("C")) if isinstance(fields, dict) else None
+        return sqlstate_code(redshift_sqlstate(exc))
 
     def execute_catalog_query(self, query: str, limit: int) -> CatalogRows:
         return execute_on_cursor(self._connection.cursor(), query, limit)
@@ -192,7 +196,7 @@ class RedshiftMetadataProbe(SqlCatalogPassthrough):
         # Cached: tables, views and columns each need it.
         if self._shared is None:
             self._shared = is_shared_database(
-                RedshiftDataDictionary.get_database_details(
+                self._dictionary.get_database_details(
                     self._connection, self._config.database
                 )
             )
@@ -203,7 +207,7 @@ class RedshiftMetadataProbe(SqlCatalogPassthrough):
             # extract_ownership=False whatever the recipe says: the ownership
             # join reads pg_catalog.pg_user, and user names are not schema
             # shape.
-            self._schema_listing = RedshiftDataDictionary.get_schemas(
+            self._schema_listing = self._dictionary.get_schemas(
                 conn=self._connection,
                 database=self._config.database,
                 extract_ownership=False,
@@ -232,9 +236,7 @@ class RedshiftMetadataProbe(SqlCatalogPassthrough):
             # stl_insert, grants a metadata probe should not need. The query
             # is database-wide, as ingestion runs it; the schema is matched in
             # Python, so the caller's string never reaches SQL.
-            self._listing = RedshiftDataDictionary(
-                is_serverless=self._config.is_serverless
-            ).get_tables_and_views(
+            self._listing = self._dictionary.get_tables_and_views(
                 conn=self._connection,
                 database=self._config.database,
                 skip_external_tables=self._config.skip_external_tables,
@@ -314,7 +316,7 @@ class RedshiftMetadataProbe(SqlCatalogPassthrough):
         against a live one. Structural metadata only -- no cell values are
         read. `schema` must be one `containers` lists."""
         listed = self._listed_schema(schema)
-        by_table = RedshiftDataDictionary.get_columns_for_schema(
+        by_table = self._dictionary.get_columns_for_schema(
             conn=self._connection,
             database=self._config.database,
             schema=listed,

@@ -409,6 +409,13 @@ def test_enums_returns_empty_when_no_enum_present():
 # ---------------------------------------------------------------------------
 
 
+def _analyze_change(monkeypatch, old, new):
+    monkeypatch.setattr(rac, "file_at", lambda ref, p: old if ref == "BASE" else new)
+    monkeypatch.setattr(rac, "latest_commit", lambda ref, p, base: "")
+
+    return rac.analyze_file("path.pdl", "BASE", "HEAD")
+
+
 def test_analyze_pure_addition_is_additive_only(monkeypatch):
     # Additive optional field with no version bump — stays additive-only and
     # does not require a schemaVersion bump (CorpUserInfo / #18278 pattern).
@@ -431,10 +438,7 @@ def test_analyze_optional_add_with_bump_is_spurious(monkeypatch):
     old = 'namespace x\n@Aspect = {"name": "a", "schemaVersion": 1}\nrecord A { x: string }'
     new = 'namespace x\n@Aspect = {"name": "a", "schemaVersion": 2}\nrecord A { x: string\n y: optional string }'
 
-    monkeypatch.setattr(rac, "file_at", lambda ref, p: old if ref == "BASE" else new)
-    monkeypatch.setattr(rac, "latest_commit", lambda ref, p, base: "")
-
-    f = rac.analyze_file("path.pdl", "BASE", "HEAD")
+    f = _analyze_change(monkeypatch, old, new)
     assert any("added optional field: y" in line for line in f.additive)
     assert f.has_structural is False
     assert f.bump_status == rac.BUMP_SPURIOUS
@@ -447,10 +451,7 @@ def test_analyze_removed_field_is_breaking(monkeypatch):
     old = 'namespace x\n@Aspect = {"name": "a", "schemaVersion": 1}\nrecord A { x: string\n y: string }'
     new = 'namespace x\n@Aspect = {"name": "a", "schemaVersion": 2}\nrecord A { x: string }'
 
-    monkeypatch.setattr(rac, "file_at", lambda ref, p: old if ref == "BASE" else new)
-    monkeypatch.setattr(rac, "latest_commit", lambda ref, p, base: "")
-
-    f = rac.analyze_file("path.pdl", "BASE", "HEAD")
+    f = _analyze_change(monkeypatch, old, new)
     assert any("removed field: y" in line for line in f.breaking)
 
 
@@ -458,10 +459,7 @@ def test_analyze_required_to_optional_is_noisy(monkeypatch):
     old = 'namespace x\n@Aspect = {"name": "a", "schemaVersion": 1}\nrecord A { x: string }'
     new = 'namespace x\n@Aspect = {"name": "a", "schemaVersion": 2}\nrecord A { x: optional string }'
 
-    monkeypatch.setattr(rac, "file_at", lambda ref, p: old if ref == "BASE" else new)
-    monkeypatch.setattr(rac, "latest_commit", lambda ref, p, base: "")
-
-    f = rac.analyze_file("path.pdl", "BASE", "HEAD")
+    f = _analyze_change(monkeypatch, old, new)
     assert any("required→optional" in line for line in f.noisy)
     assert f.breaking == []
 
@@ -470,10 +468,7 @@ def test_analyze_optional_to_required_is_breaking(monkeypatch):
     old = 'namespace x\n@Aspect = {"name": "a", "schemaVersion": 1}\nrecord A { x: optional string }'
     new = 'namespace x\n@Aspect = {"name": "a", "schemaVersion": 2}\nrecord A { x: string }'
 
-    monkeypatch.setattr(rac, "file_at", lambda ref, p: old if ref == "BASE" else new)
-    monkeypatch.setattr(rac, "latest_commit", lambda ref, p, base: "")
-
-    f = rac.analyze_file("path.pdl", "BASE", "HEAD")
+    f = _analyze_change(monkeypatch, old, new)
     assert any("optional→required" in line for line in f.breaking)
 
 
@@ -483,10 +478,7 @@ def test_analyze_type_change_is_breaking(monkeypatch):
         'namespace x\n@Aspect = {"name": "a", "schemaVersion": 2}\nrecord A { x: int }'
     )
 
-    monkeypatch.setattr(rac, "file_at", lambda ref, p: old if ref == "BASE" else new)
-    monkeypatch.setattr(rac, "latest_commit", lambda ref, p, base: "")
-
-    f = rac.analyze_file("path.pdl", "BASE", "HEAD")
+    f = _analyze_change(monkeypatch, old, new)
     assert any("type change on x: string→int" in line for line in f.breaking)
 
 
@@ -503,10 +495,7 @@ def test_analyze_searchable_annotation_change_is_breaking(monkeypatch):
         'record A { @Searchable = { "fieldType": "TEXT" } x: string }'
     )
 
-    monkeypatch.setattr(rac, "file_at", lambda ref, p: old if ref == "BASE" else new)
-    monkeypatch.setattr(rac, "latest_commit", lambda ref, p, base: "")
-
-    f = rac.analyze_file("path.pdl", "BASE", "HEAD")
+    f = _analyze_change(monkeypatch, old, new)
     assert any("annotation change on x" in line for line in f.breaking)
     assert f.has_structural is True
     assert f.bump_status == rac.BUMP_NEEDED
@@ -524,10 +513,7 @@ def test_analyze_non_whitelisted_annotation_change_is_ignored(monkeypatch):
         'record A { @deprecated = "new reason" x: string }'
     )
 
-    monkeypatch.setattr(rac, "file_at", lambda ref, p: old if ref == "BASE" else new)
-    monkeypatch.setattr(rac, "latest_commit", lambda ref, p, base: "")
-
-    f = rac.analyze_file("path.pdl", "BASE", "HEAD")
+    f = _analyze_change(monkeypatch, old, new)
     assert f.breaking == []
     assert f.has_structural is False
     assert f.bump_status == rac.BUMP_NOT_NEEDED
@@ -537,10 +523,7 @@ def test_analyze_enum_removal_is_breaking(monkeypatch):
     old = "namespace x\nenum E { A B C }"
     new = "namespace x\nenum E { A B }"
 
-    monkeypatch.setattr(rac, "file_at", lambda ref, p: old if ref == "BASE" else new)
-    monkeypatch.setattr(rac, "latest_commit", lambda ref, p, base: "")
-
-    f = rac.analyze_file("path.pdl", "BASE", "HEAD")
+    f = _analyze_change(monkeypatch, old, new)
     assert any("enum E: removed value C" in line for line in f.breaking)
 
 
@@ -548,10 +531,7 @@ def test_analyze_record_rename_without_renamedFrom_is_breaking(monkeypatch):
     old = 'namespace x\n@Aspect = {"name": "a"}\nrecord A { x: string }'
     new = 'namespace x\n@Aspect = {"name": "a"}\nrecord B { x: string }'
 
-    monkeypatch.setattr(rac, "file_at", lambda ref, p: old if ref == "BASE" else new)
-    monkeypatch.setattr(rac, "latest_commit", lambda ref, p, base: "")
-
-    f = rac.analyze_file("path.pdl", "BASE", "HEAD")
+    f = _analyze_change(monkeypatch, old, new)
     assert any("renamed A→B with NO renamedFrom" in line for line in f.breaking)
 
 
@@ -562,10 +542,7 @@ def test_analyze_record_rename_with_renamedFrom_is_noisy(monkeypatch):
     old = 'namespace x\n@Aspect = {"name": "a", "schemaVersion": 1}\nrecord A { x: string }'
     new = 'namespace x\n@Aspect = {"name": "a", "schemaVersion": 2}\n@renamedFrom = "A"\nrecord B { x: string }'
 
-    monkeypatch.setattr(rac, "file_at", lambda ref, p: old if ref == "BASE" else new)
-    monkeypatch.setattr(rac, "latest_commit", lambda ref, p, base: "")
-
-    f = rac.analyze_file("path.pdl", "BASE", "HEAD")
+    f = _analyze_change(monkeypatch, old, new)
     assert any("renamed A→B (renamedFrom set)" in line for line in f.noisy)
     assert f.breaking == []
 
@@ -608,10 +585,7 @@ def test_analyze_schema_version_bump_without_structural_change_is_noisy(monkeypa
     # identical body, just a version bump and a comment
     new = 'namespace x\n@Aspect = {"name": "a", "schemaVersion": 2}\nrecord A { x: string /* doc */ }'
 
-    monkeypatch.setattr(rac, "file_at", lambda ref, p: old if ref == "BASE" else new)
-    monkeypatch.setattr(rac, "latest_commit", lambda ref, p, base: "")
-
-    f = rac.analyze_file("path.pdl", "BASE", "HEAD")
+    f = _analyze_change(monkeypatch, old, new)
     assert any(
         "schemaVersion 1→2 bumped with NO structural change" in line for line in f.noisy
     )
@@ -623,10 +597,7 @@ def test_analyze_structural_change_without_schema_version_bump_is_breaking(monke
     # y removed but schemaVersion NOT bumped
     new = 'namespace x\n@Aspect = {"name": "a", "schemaVersion": 1}\nrecord A { x: string }'
 
-    monkeypatch.setattr(rac, "file_at", lambda ref, p: old if ref == "BASE" else new)
-    monkeypatch.setattr(rac, "latest_commit", lambda ref, p, base: "")
-
-    f = rac.analyze_file("path.pdl", "BASE", "HEAD")
+    f = _analyze_change(monkeypatch, old, new)
     assert any("removed field: y" in line for line in f.breaking)
     assert any(
         "structural change without schemaVersion bump" in line for line in f.breaking
@@ -903,20 +874,7 @@ def test_aggregator_direct_change_needed_not_masked_by_earlier_spurious_bump():
     assert rac._aggregate_per_pr_verdict(entries) == rac.BUMP_NEEDED
 
 
-def test_main_cumulative_bucket_follows_per_pr_spurious_slice(monkeypatch, tmp_path):
-    """The cumulative bucket follows the per-PR aggregator (post-catch-up).
-    A file with cumulative bump_done but an unreconciled spurious per-PR
-    slice lands in `bump_spurious` — not bump_done. Reviewers see the
-    Per-PR breakdown table to identify which specific PR was at fault."""
-    aspect_path = "metadata-models/src/main/pegasus/com/linkedin/x/AspectA.pdl"
-    aspect_old = '@Aspect = {"name": "a", "schemaVersion": 1}\nrecord A { x: string }'
-    aspect_new = '@Aspect = {"name": "a", "schemaVersion": 2}\nrecord A { x: string\n y: optional string }'
-
-    # Cumulative diff has a real change → cumulative classifier would say bump_done.
-    monkeypatch.setattr(rac, "changed_pdls", lambda b, h: [aspect_path])
-    monkeypatch.setattr(
-        rac, "file_at", lambda ref, p: aspect_old if ref == "BASE" else aspect_new
-    )
+def _mock_report_history(monkeypatch):
     monkeypatch.setattr(rac, "resolve_base", lambda *a, **kw: "BASE")
     monkeypatch.setattr(rac, "_head_sha", lambda ref: "sha123")
     monkeypatch.setattr(rac, "latest_commit", lambda ref, p, base: "abc1 feat (#1234)")
@@ -926,6 +884,63 @@ def test_main_cumulative_bucket_follows_per_pr_spurious_slice(monkeypatch, tmp_p
     monkeypatch.setattr(rac, "find_transitive_aspects_per_source", lambda srcs, **kw: {})
     monkeypatch.setattr(rac, "find_mutators_added_in_window", lambda *a: [])
     monkeypatch.setattr(rac, "discover_mutator_hierarchy", lambda: set())
+
+
+def _real_change():
+    return {
+        "sha": "aaa1111111",
+        "pr": "9555",
+        "subject": "feat: real (#9555)",
+        "bump_status": rac.BUMP_DONE,
+        "author": "Carol",
+        "aspect_name": "a",
+    }
+
+
+def _spurious_change():
+    return {
+        "sha": "bbb2222222",
+        "pr": "9579",
+        "subject": "feat: spurious (#9579)",
+        "bump_status": rac.BUMP_SPURIOUS,
+        "author": "Dave",
+        "aspect_name": "a",
+    }
+
+
+def _run_report(tmp_path):
+    out_file = tmp_path / "report.md"
+    rc = rac.main(["--head", "HEAD", "--output", str(out_file)])
+    assert rc == 0
+    return out_file.read_text()
+
+
+def _mock_cumulative_change(monkeypatch):
+    aspect_path = "metadata-models/src/main/pegasus/com/linkedin/x/AspectA.pdl"
+    aspect_old = '@Aspect = {"name": "a", "schemaVersion": 1}\nrecord A { x: string }'
+    aspect_new = '@Aspect = {"name": "a", "schemaVersion": 2}\nrecord A { x: string\n y: optional string }'
+
+    # Cumulative diff has a real change → cumulative classifier would say bump_done.
+    monkeypatch.setattr(rac, "changed_pdls", lambda b, h: [aspect_path])
+    monkeypatch.setattr(
+        rac, "file_at", lambda ref, p: aspect_old if ref == "BASE" else aspect_new
+    )
+    _mock_report_history(monkeypatch)
+    return aspect_path
+
+
+def _mock_empty_audit(monkeypatch):
+    monkeypatch.setattr(rac, "per_pr_audit", lambda base, head: {})
+    monkeypatch.setattr(rac, "find_mutators_added_in_window", lambda *a: [])
+    monkeypatch.setattr(rac, "discover_mutator_hierarchy", lambda: set())
+
+
+def test_main_cumulative_bucket_follows_per_pr_spurious_slice(monkeypatch, tmp_path):
+    """The cumulative bucket follows the per-PR aggregator (post-catch-up).
+    A file with cumulative bump_done but an unreconciled spurious per-PR
+    slice lands in `bump_spurious` — not bump_done. Reviewers see the
+    Per-PR breakdown table to identify which specific PR was at fault."""
+    aspect_path = _mock_cumulative_change(monkeypatch)
     # Per-PR audit shows one real-change PR (#9555 = bump_done) and one
     # truly-spurious PR (#9579, no debt to pay). Per-PR truth drives the
     # cumulative bucket → bump_spurious wins.
@@ -934,30 +949,13 @@ def test_main_cumulative_bucket_follows_per_pr_spurious_slice(monkeypatch, tmp_p
         "per_pr_audit",
         lambda base, head: {
             aspect_path: [
-                {
-                    "sha": "aaa1111111",
-                    "pr": "9555",
-                    "subject": "feat: real (#9555)",
-                    "bump_status": rac.BUMP_DONE,
-                    "author": "Carol",
-                    "aspect_name": "a",
-                },
-                {
-                    "sha": "bbb2222222",
-                    "pr": "9579",
-                    "subject": "feat: spurious (#9579)",
-                    "bump_status": rac.BUMP_SPURIOUS,
-                    "author": "Dave",
-                    "aspect_name": "a",
-                },
+                _real_change(),
+                _spurious_change(),
             ]
         },
     )
 
-    out_file = tmp_path / "report.md"
-    rc = rac.main(["--head", "HEAD", "--output", str(out_file)])
-    assert rc == 0
-    text = out_file.read_text()
+    text = _run_report(tmp_path)
     # Per-PR truth wins: file lands in bump_spurious, not bump_done.
     assert "0 bump_done" in text
     assert "1 bump_spurious" in text
@@ -971,44 +969,18 @@ def test_main_cumulative_bucket_follows_per_pr_spurious_slice(monkeypatch, tmp_p
 def test_main_cumulative_bucket_clean_when_all_slices_are_done(monkeypatch, tmp_path):
     """Sanity: cumulative bump_done with all per-PR slices also bump_done
     yields a clean bump_done row."""
-    aspect_path = "metadata-models/src/main/pegasus/com/linkedin/x/AspectA.pdl"
-    aspect_old = '@Aspect = {"name": "a", "schemaVersion": 1}\nrecord A { x: string }'
-    aspect_new = '@Aspect = {"name": "a", "schemaVersion": 2}\nrecord A { x: string\n y: optional string }'
-
-    monkeypatch.setattr(rac, "changed_pdls", lambda b, h: [aspect_path])
-    monkeypatch.setattr(
-        rac, "file_at", lambda ref, p: aspect_old if ref == "BASE" else aspect_new
-    )
-    monkeypatch.setattr(rac, "resolve_base", lambda *a, **kw: "BASE")
-    monkeypatch.setattr(rac, "_head_sha", lambda ref: "sha123")
-    monkeypatch.setattr(rac, "latest_commit", lambda ref, p, base: "abc1 feat (#1234)")
-    monkeypatch.setattr(rac, "pr_numbers_for_file", lambda *a: ["1234"])
-    monkeypatch.setattr(rac, "last_author_for_file", lambda *a: "Alice")
-    monkeypatch.setattr(rac, "find_transitive_aspects", lambda non_aspect: set())
-    monkeypatch.setattr(rac, "find_transitive_aspects_per_source", lambda srcs, **kw: {})
-    monkeypatch.setattr(rac, "find_mutators_added_in_window", lambda *a: [])
-    monkeypatch.setattr(rac, "discover_mutator_hierarchy", lambda: set())
+    aspect_path = _mock_cumulative_change(monkeypatch)
     monkeypatch.setattr(
         rac,
         "per_pr_audit",
         lambda base, head: {
             aspect_path: [
-                {
-                    "sha": "aaa1111111",
-                    "pr": "9555",
-                    "subject": "feat: real (#9555)",
-                    "bump_status": rac.BUMP_DONE,
-                    "author": "Carol",
-                    "aspect_name": "a",
-                },
+                _real_change(),
             ]
         },
     )
 
-    out_file = tmp_path / "report.md"
-    rc = rac.main(["--head", "HEAD", "--output", str(out_file)])
-    assert rc == 0
-    text = out_file.read_text()
+    text = _run_report(tmp_path)
     assert "1 bump_done" in text
     assert "### `bump_done` (1)" in text
     assert "AspectA.pdl" in text
@@ -1028,15 +1000,7 @@ def test_main_cumulative_mode_still_overrides_when_promoting_to_needed_or_spurio
 
     monkeypatch.setattr(rac, "changed_pdls", lambda b, h: [aspect_path])
     monkeypatch.setattr(rac, "file_at", lambda ref, p: aspect_same)
-    monkeypatch.setattr(rac, "resolve_base", lambda *a, **kw: "BASE")
-    monkeypatch.setattr(rac, "_head_sha", lambda ref: "sha123")
-    monkeypatch.setattr(rac, "latest_commit", lambda ref, p, base: "abc1 feat (#1234)")
-    monkeypatch.setattr(rac, "pr_numbers_for_file", lambda *a: ["1234"])
-    monkeypatch.setattr(rac, "last_author_for_file", lambda *a: "Alice")
-    monkeypatch.setattr(rac, "find_transitive_aspects", lambda non_aspect: set())
-    monkeypatch.setattr(rac, "find_transitive_aspects_per_source", lambda srcs, **kw: {})
-    monkeypatch.setattr(rac, "find_mutators_added_in_window", lambda *a: [])
-    monkeypatch.setattr(rac, "discover_mutator_hierarchy", lambda: set())
+    _mock_report_history(monkeypatch)
     # Per-PR audit: only spurious slices. Cumulative bump_not_needed should
     # be overridden to bump_spurious (existing behavior preserved).
     monkeypatch.setattr(
@@ -1044,22 +1008,12 @@ def test_main_cumulative_mode_still_overrides_when_promoting_to_needed_or_spurio
         "per_pr_audit",
         lambda base, head: {
             aspect_path: [
-                {
-                    "sha": "bbb2222222",
-                    "pr": "9579",
-                    "subject": "feat: spurious (#9579)",
-                    "bump_status": rac.BUMP_SPURIOUS,
-                    "author": "Dave",
-                    "aspect_name": "a",
-                },
+                _spurious_change(),
             ]
         },
     )
 
-    out_file = tmp_path / "report.md"
-    rc = rac.main(["--head", "HEAD", "--output", str(out_file)])
-    assert rc == 0
-    text = out_file.read_text()
+    text = _run_report(tmp_path)
     assert "**1 bump_spurious**" in text
     assert "### `bump_spurious` (1)" in text
 
@@ -1433,14 +1387,9 @@ def test_main_routes_two_hop_transitive_aspect_to_transitive_section(
     )
     # Cumulative mode now also runs per_pr_audit; stub it for this test which
     # exercises only the transitive-reclassification + section-routing logic.
-    monkeypatch.setattr(rac, "per_pr_audit", lambda base, head: {})
-    monkeypatch.setattr(rac, "find_mutators_added_in_window", lambda *a: [])
-    monkeypatch.setattr(rac, "discover_mutator_hierarchy", lambda: set())
+    _mock_empty_audit(monkeypatch)
 
-    out_file = tmp_path / "report.md"
-    rc = rac.main(["--head", "HEAD", "--output", str(out_file)])
-    assert rc == 0
-    text = out_file.read_text()
+    text = _run_report(tmp_path)
 
     # Sections are commented out — verify the reclassification surfaces via
     # the bump_status counts in the summary line + breakdown table instead.
@@ -1947,8 +1896,7 @@ def test_catchup_reclassifies_spurious_bump_after_unbumped_change():
             "bump_status": rac.BUMP_SPURIOUS,
         },
     ]
-    rac._apply_catchup_reclassification(entries)
-    statuses = {e["pr"]: e["bump_status"] for e in entries}
+    statuses = _catchup_statuses(entries)
     assert statuses["9192"] == rac.BUMP_NEEDED  # missing-bump signal preserved
     assert statuses["9534"] == rac.BUMP_DONE  # catch-up reclassification
     catch_up = next(e for e in entries if e["pr"] == "9534")["catch_up_for_prs"]
@@ -1989,11 +1937,15 @@ def test_catchup_only_first_spurious_after_needed_is_reclassified():
             "bump_status": rac.BUMP_SPURIOUS,
         },
     ]
-    rac._apply_catchup_reclassification(entries)
-    statuses = {e["pr"]: e["bump_status"] for e in entries}
+    statuses = _catchup_statuses(entries)
     assert statuses["9192"] == rac.BUMP_NEEDED
     assert statuses["9534"] == rac.BUMP_DONE
     assert statuses["9579"] == rac.BUMP_SPURIOUS  # no debt left to catch up
+
+
+def _catchup_statuses(entries):
+    rac._apply_catchup_reclassification(entries)
+    return {e["pr"]: e["bump_status"] for e in entries}
 
 
 def test_catchup_single_bump_clears_multiple_pending_needed_prs():
@@ -2006,8 +1958,7 @@ def test_catchup_single_bump_clears_multiple_pending_needed_prs():
         {"pr": "4", "date": "2026-05-04", "bump_status": rac.BUMP_SPURIOUS},
         {"pr": "5", "date": "2026-05-05", "bump_status": rac.BUMP_SPURIOUS},
     ]
-    rac._apply_catchup_reclassification(entries)
-    statuses = {e["pr"]: e["bump_status"] for e in entries}
+    statuses = _catchup_statuses(entries)
     assert statuses["1"] == rac.BUMP_NEEDED
     assert statuses["2"] == rac.BUMP_NEEDED
     assert statuses["3"] == rac.BUMP_NEEDED
@@ -2026,8 +1977,7 @@ def test_catchup_bump_done_slice_also_clears_pending_debt():
         {"pr": "2", "date": "2026-05-02", "bump_status": rac.BUMP_DONE},
         {"pr": "3", "date": "2026-05-03", "bump_status": rac.BUMP_SPURIOUS},
     ]
-    rac._apply_catchup_reclassification(entries)
-    statuses = {e["pr"]: e["bump_status"] for e in entries}
+    statuses = _catchup_statuses(entries)
     assert statuses["1"] == rac.BUMP_NEEDED
     assert statuses["2"] == rac.BUMP_DONE
     # #2's bump_done implicitly cleared #1's debt → #3 has no debt to pay
@@ -2044,8 +1994,7 @@ def test_catchup_sorts_by_date_not_input_order():
         {"pr": "9534", "date": "2026-05-14", "bump_status": rac.BUMP_SPURIOUS},
         {"pr": "9192", "date": "2026-05-13", "bump_status": rac.BUMP_NEEDED},
     ]
-    rac._apply_catchup_reclassification(entries)
-    statuses = {e["pr"]: e["bump_status"] for e in entries}
+    statuses = _catchup_statuses(entries)
     # Chronological order: #9192 (needed) → #9534 (catch-up done) → #9579 (still spurious)
     assert statuses["9192"] == rac.BUMP_NEEDED
     assert statuses["9534"] == rac.BUMP_DONE
@@ -2475,14 +2424,9 @@ def test_main_reclassifies_aspect_bump_as_done_when_transitively_affected(
     # The cumulative mode now also runs per_pr_audit to enrich bump_status with
     # per-PR-aware verdicts. Stub it out for this test (the test exercises only
     # the cumulative classifier's transitive-reclassification path).
-    monkeypatch.setattr(rac, "per_pr_audit", lambda base, head: {})
-    monkeypatch.setattr(rac, "find_mutators_added_in_window", lambda *a: [])
-    monkeypatch.setattr(rac, "discover_mutator_hierarchy", lambda: set())
+    _mock_empty_audit(monkeypatch)
 
-    out_file = tmp_path / "report.md"
-    rc = rac.main(["--head", "HEAD", "--output", str(out_file)])
-    assert rc == 0
-    text = out_file.read_text()
+    text = _run_report(tmp_path)
 
     # AspectA bumped 1→2 AND has a sibling non-aspect change → bump_done, not bump_spurious
     assert "1 bump_done" in text
