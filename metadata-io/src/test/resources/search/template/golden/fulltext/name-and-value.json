@@ -274,9 +274,8 @@
                       }
                     }, {
                       "term" : {
-                        "id" : {
+                        "id.lowercase" : {
                           "boost" : 1.0,
-                          "case_insensitive" : true,
                           "value" : "certification.status.gold"
                         }
                       }

@@ -2625,6 +2625,8 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
     Urn inFolder = hiveTable("lake.gull.csv");
     Urn namedInWords = hiveTable("misc.notes");
     Urn twoPartPath = hiveTable("heron.count");
+    Urn upperCase = hiveTable("SQUID.INK_LOG.T1");
+    Urn longerPath = hiveTable("giant_squid.ink_log.t2");
     Map<Urn, List<MCLItem>> datasets = new LinkedHashMap<>();
     for (int i = 0; i < 12; i++) {
       String path = "king_crab_db.tide_info.tables_" + i;
@@ -2632,6 +2634,12 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
       datasets.put(
           urn, events(urn, new DatasetProperties().setName("tables_" + i).setQualifiedName(path)));
     }
+    datasets.put(
+        longerPath,
+        events(
+            longerPath,
+            new DatasetProperties().setName("ink").setQualifiedName("giant_squid.ink_log.t2")));
+    datasets.put(upperCase, events(upperCase, new DatasetProperties().setName("import")));
     datasets.put(table, events(table, new DatasetProperties().setName("TABLES")));
     datasets.put(inFolder, events(inFolder, new DatasetProperties().setName("import")));
     datasets.put(named, events(named, new DatasetProperties().setName("gull.csv")));
@@ -2652,6 +2660,7 @@ public abstract class KeywordSearchV3TestBase extends AbstractTestNGSpringContex
                 "crab_db-tide_info-tables")) {
           assertEquals(datasetsFor(path, scroll).get(0), table, path);
         }
+        assertEquals(datasetsFor("squid.ink_log", scroll).get(0), upperCase);
         assertEquals(datasetsFor("gull.csv", scroll).subList(0, 2), List.of(named, inFolder));
         assertEquals(
             datasetsFor("heron count", scroll).subList(0, 2), List.of(namedInWords, twoPartPath));

@@ -76,8 +76,10 @@
       combine: keywordRerank
     knn: '{"others": "keepKeywordPlaces"}'
     # A dotted path has two clauses that read names and IDs. The first finds the start of one. The
-    # second needs the whole name or whole parts of the ID. It counts twice as much for an ID and four
-    # times as much for a name, so a whole name comes first even when its words are rarer in IDs. The
+    # second needs the whole name, the whole ID, the start of the ID up to a dot, or an asset that has
+    # the last typed part as its whole name. No pattern on an ID starts with a wildcard, which would read
+    # every ID of the index. It counts twice as much for an ID and four times as much for a name, so a
+    # whole name comes first even when its words are rarer in IDs. The
     # score of a phrase prefix adds up every word it expands to, and one part of a word such as
     # sales_db is enough for a match, so without the second clause tables of another database can score
     # like the typed one. Several words have it too, for a whole ID or a whole name typed with spaces.
@@ -599,18 +601,13 @@
                     "should": [
                       {{#spacelessDotted}}
                       {
-                        "wildcard": {
-                          "{{idKeyword}}": { "value": "{{dottedPathPrefix}}", "case_insensitive": true }
+                        "prefix": {
+                          "{{idKeyword}}.lowercase": { "value": "{{typedPath}}." }
                         }
                       },
                       {
-                        "wildcard": {
-                          "{{idKeyword}}": { "value": "{{dottedPathSuffix}}", "case_insensitive": true }
-                        }
-                      },
-                      {
-                        "wildcard": {
-                          "{{idKeyword}}": { "value": "{{dottedPathContains}}", "case_insensitive": true }
+                        "term": {
+                          "{{nameKeyword}}": { "value": "{{terminalSegment}}", "case_insensitive": true }
                         }
                       },
                       {{/spacelessDotted}}
@@ -621,7 +618,7 @@
                       },
                       {
                         "term": {
-                          "{{idKeyword}}": { "value": "{{typedPath}}", "case_insensitive": true }
+                          "{{idKeyword}}.lowercase": { "value": "{{typedPath}}" }
                         }
                       }
                     ]
@@ -732,8 +729,9 @@
     # blend, so the keyword surface reranks the same way whichever of the two rungs serves.
     # The clause of an identifier on the ID needs every word of the query. AND alone does not check
     # that: the analyzer puts the parts of customer_order at one position, where any of them is a
-    # match. A dotted path has two clauses on the ID. The first needs whole path parts, like the one
-    # on the qualified name, and is also there for a whole path typed with spaces. The second finds
+    # match. A dotted path has two clauses on the ID. The first needs the whole ID, its start up to a
+    # dot, or an asset that has the last typed part as its whole name, so no pattern starts with a
+    # wildcard. It is also there for a whole path typed with spaces. The second finds
     # a path that is cut short. Its phrase prefix only selects: the score of one adds up every word
     # it expands to, so for sales.order it would put hundreds of tables under sales_db.order_area
     # above the table sales_order. A whole name has a clause twice as strong as the first, so a file
@@ -1040,7 +1038,7 @@
                 ],
                 "filter": [
                   {{#queryWords}}
-                  { "match": { "{{idKeyword}}.text": "{{word}}" } },
+                  { "match": { "{{idKeyword}}.text": { "query": "{{word}}", "zero_terms_query": "all" } } },
                   {{/queryWords}}
                   { "exists": { "field": "{{idKeyword}}" } }
                 ]
@@ -1327,24 +1325,19 @@
                     "should": [
                       {{#spacelessDotted}}
                       {
-                        "wildcard": {
-                          "{{idKeyword}}": { "value": "{{dottedPathPrefix}}", "case_insensitive": true }
+                        "prefix": {
+                          "{{idKeyword}}.lowercase": { "value": "{{typedPath}}." }
                         }
                       },
                       {
-                        "wildcard": {
-                          "{{idKeyword}}": { "value": "{{dottedPathSuffix}}", "case_insensitive": true }
-                        }
-                      },
-                      {
-                        "wildcard": {
-                          "{{idKeyword}}": { "value": "{{dottedPathContains}}", "case_insensitive": true }
+                        "term": {
+                          "{{nameKeyword}}": { "value": "{{terminalSegment}}", "case_insensitive": true }
                         }
                       },
                       {{/spacelessDotted}}
                       {
                         "term": {
-                          "{{idKeyword}}": { "value": "{{typedPath}}", "case_insensitive": true }
+                          "{{idKeyword}}.lowercase": { "value": "{{typedPath}}" }
                         }
                       }
                     ]

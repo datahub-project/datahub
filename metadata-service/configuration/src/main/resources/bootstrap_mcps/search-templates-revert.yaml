@@ -532,18 +532,13 @@
                     "should": [
                       {{#spacelessDotted}}
                       {
-                        "wildcard": {
-                          "{{idKeyword}}": { "value": "{{dottedPathPrefix}}", "case_insensitive": true }
+                        "prefix": {
+                          "{{idKeyword}}.lowercase": { "value": "{{typedPath}}." }
                         }
                       },
                       {
-                        "wildcard": {
-                          "{{idKeyword}}": { "value": "{{dottedPathSuffix}}", "case_insensitive": true }
-                        }
-                      },
-                      {
-                        "wildcard": {
-                          "{{idKeyword}}": { "value": "{{dottedPathContains}}", "case_insensitive": true }
+                        "term": {
+                          "{{nameKeyword}}": { "value": "{{terminalSegment}}", "case_insensitive": true }
                         }
                       },
                       {{/spacelessDotted}}
@@ -554,7 +549,7 @@
                       },
                       {
                         "term": {
-                          "{{idKeyword}}": { "value": "{{typedPath}}", "case_insensitive": true }
+                          "{{idKeyword}}.lowercase": { "value": "{{typedPath}}" }
                         }
                       }
                     ]

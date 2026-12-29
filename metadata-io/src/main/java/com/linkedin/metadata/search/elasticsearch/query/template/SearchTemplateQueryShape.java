@@ -4,6 +4,7 @@ import com.linkedin.metadata.search.elasticsearch.query.request.v3.MatchedFields
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.V3SearchQueryBuilder;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.understanding.QueryIntent;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.understanding.QueryUnderstanding;
+import com.linkedin.metadata.search.utils.ESUtils;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -34,7 +35,8 @@ public final class SearchTemplateQueryShape {
 
   /**
    * The default of {@code elasticsearch.entityIndex.v3.minTokenLength}. On an instance that sets a
-   * higher one, {@link #queryWords} can hold a word the index drops.
+   * higher one, {@link #queryWords} can hold a word the index drops, so a clause that requires
+   * every word sets {@code zero_terms_query} to {@code all}.
    */
   private static final int MIN_INDEXED_WORD_LENGTH = 2;
 
@@ -109,7 +111,8 @@ public final class SearchTemplateQueryShape {
 
   /**
    * The typed text as a dotted path: the segments of a dotted one, or the words of any other query,
-   * joined by dots. Null for fewer than two of them and for more than {@link #MAX_QUERY_WORDS}.
+   * joined by dots, with case and accents folded as in a {@code .lowercase} subfield. Null for
+   * fewer than two of them and for more than {@link #MAX_QUERY_WORDS}.
    */
   public final String typedPath;
 
@@ -218,7 +221,7 @@ public final class SearchTemplateQueryShape {
     List<String> pathParts = spacelessDotted ? dottedSegments : Arrays.asList(words);
     String typedPath =
         pathParts.size() >= 2 && pathParts.size() <= MAX_QUERY_WORDS
-            ? String.join(".", pathParts)
+            ? ESUtils.keywordNormalize(String.join(".", pathParts))
             : null;
     return new SearchTemplateQueryShape(
         raw,

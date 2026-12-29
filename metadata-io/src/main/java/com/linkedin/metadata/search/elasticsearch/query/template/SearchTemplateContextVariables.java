@@ -127,9 +127,10 @@ public final class SearchTemplateContextVariables {
   public static final String WORD = "word";
 
   /**
-   * The typed text as a dotted path, to compare with a whole ID: {@code sales_db public orders} and
-   * {@code sales_db.public.orders} both give {@code sales_db.public.orders}. Omitted for one word
-   * without a dot, and for a path of more parts than {@link #QUERY_WORDS} can hold words.
+   * The typed text as a dotted path, to compare with the {@code .lowercase} subfield of an ID:
+   * {@code Sales_db public orders} and {@code sales_db.public.orders} both give {@code
+   * sales_db.public.orders}. Omitted for one word without a dot, and for a path of more parts than
+   * {@link #QUERY_WORDS} can hold words.
    */
   public static final String TYPED_PATH = "typedPath";
 

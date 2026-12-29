@@ -368,12 +368,14 @@ public class SearchTemplateRenderTest {
         typed.subList(0, SearchTemplateQueryShape.MAX_QUERY_WORDS));
   }
 
-  /** A path reads the same with dots and with spaces. One word or a sentence is not a path. */
+  /**
+   * A path reads the same with dots, with spaces and in any case. A word or a sentence is not one.
+   */
   @Test
   public void testTypedPathJoinsTheWordsWithDots() {
     for (String query :
-        List.of("Sales_db.public.orders", " Sales_db  public orders ", "Sales_db.public orders")) {
-      assertEquals(SearchTemplateQueryShape.of(query).typedPath, "Sales_db.public.orders", query);
+        List.of("Sales_db.public.orders", " Sales_db  public orders ", "sales_db.public órders")) {
+      assertEquals(SearchTemplateQueryShape.of(query).typedPath, "sales_db.public.orders", query);
     }
     String sentence = "word ".repeat(SearchTemplateQueryShape.MAX_QUERY_WORDS + 1);
     for (String query :
