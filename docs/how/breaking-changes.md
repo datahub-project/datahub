@@ -44,18 +44,16 @@ the one you are on and the one you are moving to, not just the target.
 **Now:** it is indexed as the id only. A dataset without `datasetProperties.name` has no name in
 search, so:
 
-- Autocomplete does not suggest it.
-- Search does not match the start of a word in its key. For the key
-  `bigquery-public-data.covid19_geotab_mobility_impact.us_border_wait_times`, `covid` finds nothing
-  without `qualifiedName`. Whole words, including `covid19` and `geotab`, and the full key still
-  match.
+- Search and autocomplete find it by its key only, so it can rank below a dataset whose name has just
+  some of the words. With `SEARCH_V3_TEMPLATES_ENABLED=false`, search does not match the start of a
+  word in the key.
 - Sorting by name puts it last in both directions.
 
 Datasets that have a name can also rank lower than before against other entity types, because a word
 in both the name and the key no longer counts twice.
 
-**Action:** have ingestion send `datasetProperties.name`, and `qualifiedName` if users search by the
-full path. Existing Search V3 indices need a reindex to pick up this change.
+**Action:** have ingestion send `datasetProperties.name`. Existing Search V3 indices need a reindex to
+pick up this change.
 
 ### Hard delete: deleting a form can fail on assets that keep it ([#22465](https://github.com/datahub-project/datahub/pull/22465))
 
@@ -96,6 +94,18 @@ full path. Existing Search V3 indices need a reindex to pick up this change.
 **Custom models:** The following field names changed their Search V3 root type: `entity`, `entityTypes`, `allowedPlatforms`, `role`, `target`, `latest`, `parentTemplate`, `parentInstance`, `destination` (now URN via `v3.mappings`), `startedAt` (now `DATETIME`), and `isRelatedTerms`, `hasRelatedTerms`, `values`, `relatedTerms` (now `"fieldType": "URN"` without explicit `v3.mappings`). If a custom entity model declares any of these `fieldName`s with a different Search V3 root type — for example, `"fieldType": "URN"` alone where OSS uses `"v3": { "mappings": [{ "type": "URN" }] }`, or vice versa — Search V3 mapping or `SearchFieldResolver` startup will fail until the custom model's annotation is aligned.
 
 **Action:** Search V3 indices must be reindexed (and `restore-indices` run for existing documents that need newly projected `__urn_name` fields such as `allowedPlatforms` or `destination`).
+
+### Search V3: a typed path or ID finds its asset ([#22537](https://github.com/datahub-project/datahub/pull/22537))
+
+**Affected:** deployments that read from Search V3. Search V2 does not change. With `SEARCH_V3_TEMPLATES_ENABLED=false`, only autocomplete changes.
+
+**Now:** the shipped search templates match the ID of an asset, such as the path of a dataset, for every asset type.
+
+- **A path, or part of one, finds its dataset.** `adopted_db.pet_area.tbl_7` finds that dataset first, with dots or with spaces. The start of a path, such as `adopted_db.pet_ar`, and a quoted path work too. A few letters from the middle of a word in the path do not.
+- **Default ranking changes.** An exact name counts twice as much as before. A match on an ID counts less than one on a name, except when you type a whole path. The words of a longer query that are split between a name and a path count together, so `pet_area orders` finds the table `orders` of the schema `pet_area`.
+- **Autocomplete suggests an exact name first, and suggests assets of every type by their ID**, below those whose name starts with the typed text. It uses the ID when the typed text has several words or looks like an ID, with a `.`, `_`, `-` or `/`, or a letter next to a digit. One plain word suggests an asset by its ID only when the asset has no name.
+
+**What to do:** nothing, unless you store a search template with its own copy of a shipped query. Then copy the new clauses on `id` from the shipped `fulltext`, `light`, `exact`, `structured`, and `autocomplete` templates. Without them, a quoted path finds nothing through your template.
 
 ### dbt: runs that can't read part of the project now fail ([#21994](https://github.com/datahub-project/datahub/pull/21994))
 

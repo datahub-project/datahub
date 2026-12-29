@@ -623,7 +623,7 @@ An indexed keyword root automatically provides the case-preserving `.keyword` re
 
 When `mappings` is omitted, `KEYWORD` is an indexed keyword root. On Search V3, an unlabelled `TEXT` or `TEXT_PARTIAL` field also gets a keyword root; its word matching comes from `other`, and only if the field opts in (`"v3": { "queryByDefault": true }` or `"v3": { "copyToOther": true }`). When a `searchLabel` is declared without explicit `mappings`, `TEXT`, `TEXT_PARTIAL`, `WORD_GRAM`, `URN` and `URN_PARTIAL` use that root plus `text` and `stemmed` on the label. `DATETIME`, `BOOLEAN`, `COUNT` and `DOUBLE` are one native root. Browse path v2 keeps its path analyzer on the source field. Browse path v1 is not a Search V3 type: those fields stay on V2 and are dropped from the V3 index. Bundled shared labels use explicit mappings so their contract does not depend on fallback. The top-level `fieldType` is still the V2 mapping.
 
-Full-text search reads shared root fields instead of every searchable field. Search V3 autocomplete prefixes the shared `name` field.
+Full-text search reads shared root fields instead of every searchable field. Search V3 autocomplete prefixes the shared `name` field and, below it, the `id` field.
 The browse path v2 root keeps its path analyzer. Cross-aspect system metadata is the root `_system` object: `created.time`, `created.actor`, `modified.time`, `modified.actor`, `lastObserved`, `runId`, and `lastRunId`. It is not the same as the root `runId`, `systemCreated`, or `systemIndexModified` fields. Each searchable string field copies into:
 
 - the root field its `v3.searchLabel` or `entityFieldName` names. The label is the semantic bucket, so an ingested

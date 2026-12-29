@@ -233,6 +233,18 @@ public final class SearchTemplateMustache {
     context.put(SearchTemplateContextVariables.SYNONYM_QUERIES, synonyms);
     context.put(SearchTemplateContextVariables.SYNONYMS, synonymElements(synonyms, null));
     context.put(SearchTemplateContextVariables.EXACT_SYNONYMS, synonymElements(synonyms, null));
+    // At their longest, so the leaf limit counts every clause a search can render from them
+    context.put(
+        SearchTemplateContextVariables.SEPARATOR_FORMS,
+        Collections.nCopies(
+            SearchTemplateQueryShape.SEPARATORS.size(),
+            Map.of(SearchTemplateContextVariables.FORM, "db_orders")));
+    context.put(
+        SearchTemplateContextVariables.QUERY_WORDS,
+        Collections.nCopies(
+            SearchTemplateQueryShape.MAX_QUERY_WORDS,
+            Map.of(SearchTemplateContextVariables.WORD, "orders")));
+    context.put(SearchTemplateContextVariables.TYPED_PATH, "db.orders");
     context.put(SearchTemplateContextVariables.SYNONYM_PRIORITY, Boolean.TRUE);
     context.put(SearchTemplateContextVariables.MULTI_WORD, Boolean.TRUE);
     // False, so the multi-word branch renders and its clauses count toward the leaf limit: the
