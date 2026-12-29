@@ -1,5 +1,6 @@
 import itertools
 import json
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -405,21 +406,48 @@ def test_refused_every_day_stops_after_14_days_and_warns(tmp_path: Path) -> None
     assert reads(result, "newest-23") is False and reads(result, "newest-25")
 
 
+@pytest.mark.parametrize("nothing_new", [False, True])
 @pytest.mark.parametrize("first", [False, True])
-def test_refused_every_day_stops_when_no_new_run_comes(
-    first: bool, tmp_path: Path
+@pytest.mark.parametrize(
+    "days, reported, tries",
+    [
+        pytest.param(range(18), range(18), 15, id="refused every day"),
+        pytest.param(range(18), [0], 15, id="refused once, then no result"),
+        pytest.param(range(18), [0, 5, 10, 15], 16, id="refused now and then"),
+        pytest.param([0, 1, 21, 22], [0], 3, id="refused once, then a pause"),
+    ],
+)
+def test_refused_records_are_given_up_after_14_days(
+    days: Sequence[int],
+    reported: Sequence[int],
+    tries: int,
+    first: bool,
+    nothing_new: bool,
+    tmp_path: Path,
 ) -> None:
-    world = world_of(tmp_path, jobs=[], **({"saved": None} if first else {}))
+    # A job that runs for long holds the saved time of the jobs, and without a new run
+    # that of the runs stays as well.
+    long_job = job(CUSTOM_JOB, "long-job", dec(22, 12), state="RUNNING")
+    jobs = [JOB, long_job] if nothing_new else [JOB]
+    world = world_of(tmp_path, jobs=jobs, **({"saved": None} if first else {}))
     if not first:
         world.ingest(DAY[22])
     last = daily_producers.newest_run(DAY[23])
-    with patch.object(daily_producers, "newest_run", return_value=last):
-        results = [
-            world.ingest(DAY[23] + timedelta(days=days), refuses=everything)
-            for days in range(16)
-        ]
-    assert [reads(result, "run-1") for result in results] == [True] * 15 + [False]
-    assert any("pipeline runs" in line for r in results for line in given_up(r))
+    results = []
+    with (
+        patch.object(daily_producers, "newest_run", return_value=last)
+        if nothing_new
+        else nullcontext()
+    ):
+        for day in days:
+            now = DAY[23] + timedelta(days=day)
+            stores = day in reported
+            results.append(world.ingest(now, refuses=everything, stores_result=stores))
+    expected = [True] * tries + [False] * (len(days) - tries)
+    assert [reads(result, "run-1") for result in results] == expected
+    assert [writes(result, "job-1") for result in results] == expected
+    warned = " ".join(line for result in results for line in given_up(result))
+    assert "pipeline runs" in warned and "custom training jobs" in warned
 
 
 def test_first_ingestion_refused_every_day_stops_after_14_days_and_warns(
@@ -591,7 +619,7 @@ def test_nothing_refused_reads_no_more_than_today(tmp_path: Path) -> None:
 
 
 def test_state_without_window_starts_changes_nothing(tmp_path: Path) -> None:
-    # As a version saves it that does not know about them.
+    # As after records that arrived and an ingestion that lost the region.
     world = world_of(tmp_path)
     world.ingest(DAY[22])
     saved = world.ingest(DAY[23], refuses=everything).pair()

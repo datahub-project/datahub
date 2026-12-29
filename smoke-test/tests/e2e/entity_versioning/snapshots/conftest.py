@@ -55,6 +55,7 @@ def orders(
         urn,
         {
             "datasetProperties": {
+                **sh.dataset_names(urn),
                 "description": "orders v1",
                 "customProperties": {"note": urn},
             },

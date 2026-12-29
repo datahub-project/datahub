@@ -192,6 +192,8 @@ class PackedRun:
     message: bytes
     # Compressed.
     spec: bytes
+    # As listed: parsed again, they can come in another order.
+    labels: Dict[str, str]
 
 
 def pack_run(run: PipelineJob, specs: Dict[bytes, bytes]) -> PackedRun:
@@ -204,7 +206,9 @@ def pack_run(run: PipelineJob, specs: Dict[bytes, bytes]) -> PackedRun:
     spec = zlib.compress(message.pipeline_spec.SerializeToString(deterministic=True))
     message.ClearField("pipeline_spec")
     return PackedRun(
-        message=message.SerializeToString(), spec=specs.setdefault(spec, spec)
+        message=message.SerializeToString(),
+        spec=specs.setdefault(spec, spec),
+        labels=dict(run.gca_resource.labels),
     )
 
 
@@ -239,8 +243,6 @@ class PipelineWindow:
     reads_all: bool = False
     # What the last ingestion saved for this project and region.
     prior: Optional[VertexAIPairState] = None
-    # Whether an earlier ingestion wrote this project and region.
-    earlier_state: bool = False
     # Each listed run once, the one that changed last first.
     listed: List[ListedRun] = field(default_factory=list)
     # Set when the runs were listed without a filter.
@@ -694,8 +696,6 @@ class VertexAIPipelineExtractor:
         window = PipelineWindow(
             start_millis=None,
             reads_all=reads_all,
-            earlier_state=not reads_all
-            and self._state_handler.has_earlier_state(project_id, region, self._carry),
             requested_millis=get_sys_time(),
         )
         filter_str = None
@@ -729,11 +729,7 @@ class VertexAIPipelineExtractor:
         for run in listed:
             newest.setdefault(run.pipeline_id, run)
         writers = {run.resource_name for run in listed if window.covers(run)}
-        writers.update(
-            run.resource_name
-            for run in newest.values()
-            if run.in_flight or not window.earlier_state
-        )
+        writers.update(run.resource_name for run in newest.values())
         return [
             *((run, True) for run in listed if run.resource_name in writers),
             *(
@@ -783,7 +779,7 @@ class VertexAIPipelineExtractor:
                 details = self._read_pipeline_task_details(pipeline)
                 if window.full_list is None:
                     self._note_flow_run(window, pipeline)
-                else:
+                elif details.value is not None:
                     listed.packed = pack_run(pipeline, specs)
                 yield from self._gen_run_workunits(
                     window,
@@ -791,6 +787,7 @@ class VertexAIPipelineExtractor:
                     details,
                     pending,
                     writes_pipeline=writes_pipeline,
+                    labels=listed.packed.labels if details.value is None else None,
                 )
             read = {run.resource_name for run, _ in chosen}
             yield from self._gen_saved_in_flight_runs(window, read, pending)
@@ -885,6 +882,7 @@ class VertexAIPipelineExtractor:
         pending: _PendingTaskLineage,
         *,
         writes_pipeline: bool,
+        labels: Optional[Dict[str, str]] = None,
     ) -> Iterable[MetadataWorkUnit]:
         run = ReadRun.of(pipeline)
         if in_flight(pipeline):
@@ -906,6 +904,8 @@ class VertexAIPipelineExtractor:
         if pipeline_meta is None:
             self._keep_pipeline(pipeline)
             return
+        if labels is not None:
+            pipeline_meta.labels = labels
         yield from self._get_pipeline_workunits(
             pipeline,
             pipeline_meta,
@@ -927,7 +927,9 @@ class VertexAIPipelineExtractor:
             if stateful is not None and stateful.remove_stale_metadata
             else None
         )
-        if not (self.window.earlier_state if stored is None else urn in stored):
+        prior = self.window.prior
+        written_before = prior is not None and prior.pipeline_time_millis is not None
+        if not (written_before if stored is None else urn in stored):
             return False
         self._carry.keep_urn(urn)
         return True

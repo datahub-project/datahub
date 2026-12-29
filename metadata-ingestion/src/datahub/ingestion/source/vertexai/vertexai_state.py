@@ -33,10 +33,7 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     STATE_UNPARSEABLE_TITLE,
     WINDOW_OVERLAP,
 )
-from datahub.ingestion.source.vertexai.vertexai_scope import (
-    CarryForward,
-    CheckpointReadError,
-)
+from datahub.ingestion.source.vertexai.vertexai_scope import CheckpointReadError
 from datahub.metadata.schema_classes import ExecutionRequestResultClass
 from datahub.metadata.urns import DataHubExecutionRequestUrn
 from datahub.utilities.time import ts_millis_to_datetime
@@ -72,6 +69,8 @@ class SavedWindow(BaseModel):
     # When a refusal was last seen. None: it covers no refused records, or a later
     # result has shown that they arrived.
     refused_millis: Optional[int] = None
+    # When an ingestion last went back for refused records.
+    tried_millis: Optional[int] = None
     # Of a first ingestion of the project and region.
     first: bool = False
 
@@ -90,7 +89,7 @@ class VertexAIPairState(BaseModel):
     saved_runs: Optional[Dict[str, List[str]]] = None
     # Model version URN to the ids of the runs to read again, because a step of each may
     # have made the version. An empty list: only an ingestion that reads every run can
-    # tell. None: saved by a version that kept no list.
+    # tell. None: no ingestion has read the models yet.
     rechecks: Optional[Dict[str, List[str]]] = None
     # 0: every job has to be read.
     job_window_start_millis: Optional[int] = None
@@ -176,7 +175,7 @@ def start_again(
     newest = own
     if own <= saved.own_start_millis:
         # No new run moves `own` on, and the limit still has to pass.
-        newest = max(own, saved.refused_millis or 0)
+        newest = max(own, saved.tried_millis or 0)
     # The last window is always read again in full, however long it was.
     oldest = min(own, newest - limit_millis, saved.own_start_millis)
     in_limit = saved.start_millis >= oldest
@@ -197,6 +196,7 @@ def start_again(
             start_millis=start,
             own_start_millis=own,
             refused_millis=refused_millis,
+            tried_millis=now_millis,
             first=first,
         ),
         given_up=(lost_from, start) if lost_from < start else None,
@@ -623,18 +623,6 @@ class VertexAIStateHandler(
         """Whether an earlier ingestion saved one."""
         self._prior()
         return self._prior_committed
-
-    def has_earlier_state(
-        self, project_id: str, region: str, carry: CarryForward
-    ) -> bool:
-        if getattr(self.stateful_ingestion_config, "ignore_old_state", False):
-            return False
-        prior = self.pair_prior(project_id, region)
-        # An ingestion without pipelines saves only the times of its jobs.
-        if prior is not None and prior.pipeline_time_millis is not None:
-            return True
-        # An upgrade has no checkpoint yet, but its stale-removal state knows the project.
-        return not self._prior_committed and carry.project_ingested_before(project_id)
 
     def note_full_read(self) -> None:
         state = self._running()

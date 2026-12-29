@@ -1631,9 +1631,9 @@ public class ESUtils {
    * <p>The V3 search analyzer emits an identifier and its underscore parts at one position, and AND
    * does not apply inside that synonym group, so {@code fct_users_deleted} would also match {@code
    * fct_users_created}. The standard analyzer matches the preserved original token, which keeps
-   * that exclusion and still matches a short identifier such as {@code db_id} after {@code
-   * min_length} drops its parts. The parts are also required at separate positions, so {@code
-   * fct_users} matches {@code fct_users_deleted}.
+   * that exclusion and still matches an identifier such as {@code a_b} after {@code min_length}
+   * drops its parts. The parts are also required at separate positions, so {@code fct_users}
+   * matches {@code fct_users_deleted}.
    */
   @Nonnull
   private static QueryBuilder buildAnalyzedContainsQuery(

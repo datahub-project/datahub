@@ -363,6 +363,7 @@ def ingest(
     patches: Iterable[Any] = (),
     run_id: str = "vertexai-window",
     skip_unset: bool = False,
+    sink: Optional[Dict[str, Any]] = None,
     **config: Any,
 ) -> Result:
     """One ingestion of `vertex` over the state file in `tmp_path`. `listing`
@@ -408,7 +409,7 @@ def ingest(
                 **config,
             },
         },
-        "sink": {"type": "file", "config": {"filename": str(output)}},
+        "sink": sink or {"type": "file", "config": {"filename": str(output)}},
     }
     if skip_unset:
         del recipe["source"]["config"]["skip_unchanged_runs"]
@@ -787,13 +788,25 @@ OUTSIDE_WINDOW = [
 ]
 
 
-def test_no_state_first_run_reads_newest_run_of_pipelines_outside_window(
-    tmp_path: Path,
+@pytest.mark.parametrize("earlier_state", [False, True])
+def test_first_run_reads_newest_run_of_pipelines_outside_window(
+    earlier_state: bool, tmp_path: Path
 ) -> None:
     vertex = FakeVertex(OUTSIDE_WINDOW)
-    result = first_run(tmp_path, vertex, earlier_state=False)
+    result = first_run(tmp_path, vertex, earlier_state=earlier_state)
     assert sorted(vertex.read) == ["new-b", "old-a2"]
     assert {urn for urn, _ in result.pages} == {flow_urn(), flow_urn("pipe-b")}
+
+
+def test_first_run_writes_a_step_that_only_an_older_run_in_flight_shows(
+    tmp_path: Path,
+) -> None:
+    older = pipeline_run(
+        "r1", ago(days=30), state="PIPELINE_STATE_RUNNING", nested=True
+    )
+    newest = pipeline_run("r2", ago(days=20))
+    result = first_run(tmp_path, FakeVertex([older, newest]), earlier_state=False)
+    assert set(result.steps) == {step_urn("outer"), step_urn("outer.inner")}
 
 
 def test_run_without_a_pipeline_id_does_not_stop_a_first_run(tmp_path: Path) -> None:
@@ -938,6 +951,24 @@ def test_newest_copy_of_a_run_listed_twice_is_kept(
     assert vertex.read == ["r1"]
     assert result.saved_millis == millis(T2)
     assert result.pair().runs_in_flight == {}
+
+
+def test_labels_of_a_run_with_lost_details_keep_the_order_of_the_list(
+    tmp_path: Path,
+) -> None:
+    # Protobuf keeps no order of a map: `step` and `team` swap when a run is packed.
+    labels = {"team": "t7", "step": "76", "run": "12"}
+    runs = [pipeline_run("r1", T1, labels=labels)]
+    parent = f"projects/{PROJECT}/locations/{REGION}"
+    (listed,) = FakeVertex(runs).list_pipeline_jobs(
+        {"parent": parent, "order_by": "create_time desc"}
+    )
+    vertex = FakeVertex(runs)
+    vertex.get_errors[run_name("r1")] = PermissionDenied("x")
+    ((_, page),) = ingest(tmp_path, vertex).pages
+    assert page["customProperties"]["labels"] == ",".join(
+        f"{name}:{value}" for name, value in listed.labels.items()
+    )
 
 
 class CountingVertex(FakeVertex):
@@ -1284,36 +1315,6 @@ def test_run_read_by_name_does_not_trust_a_stale_state_no_longer_saved(
     )
     assert result.written_runs == {"r1"}
     assert (result.pages, result.folders, result.steps) == ([], [], [])
-
-
-def test_held_upgrade_without_stale_removal_keeps_the_newer_page(
-    tmp_path: Path, retries_run_out: None
-) -> None:
-    runs = [
-        pipeline_run(
-            "r1", ago(days=30), state="PIPELINE_STATE_RUNNING", labels={"team": "old"}
-        ),
-        pipeline_run("r2", ago(days=20), labels={"team": "new"}),
-        pipeline_run("b2", ago(days=20), pipeline="pipe-b"),
-        pipeline_run(
-            "lost", ago(days=40), pipeline="pipe-b", state="PIPELINE_STATE_RUNNING"
-        ),
-    ]
-    save_states(tmp_path, stale_urns=[PROJECT_URN])
-    upgrade = FakeVertex(runs)
-    upgrade.get_errors[run_name("lost")] = ServiceUnavailable("x")
-    held = ingest(tmp_path, upgrade, stateful_ingestion=removal_off(tmp_path))
-    assert held.written_runs == {"r1"}
-    assert held.saved_millis is None
-    assert flow_urn() not in dict(held.pages)
-
-    again = ingest(tmp_path, FakeVertex(runs), stateful_ingestion=removal_off(tmp_path))
-    assert again.written_runs == {"r1", "r2", "b2", "lost"}
-    assert [
-        properties["customProperties"]["labels"]
-        for urn, properties in again.pages
-        if urn == flow_urn()
-    ] == ["team:new"]
 
 
 def test_boundary_runs_reread_rewrite_same_events(tmp_path: Path) -> None:
