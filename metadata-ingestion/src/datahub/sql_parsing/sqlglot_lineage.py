@@ -1780,6 +1780,9 @@ def _column_level_lineage(
             if isinstance(select_statement, sqlglot.exp.Query)
             else set()
         )
+        # _prepare_query_columns detaches the select from its CREATE or INSERT, so the
+        # target column list has to be read first.
+        insert_columns = _get_insert_column_list(statement)
         (select_statement, column_resolver) = _prepare_query_columns(
             select_statement,
             dialect=dialect,
@@ -1815,7 +1818,6 @@ def _column_level_lineage(
         )
 
     assert isinstance(select_statement, _SupportedColumnLineageTypesTuple)
-    insert_columns = _get_insert_column_list(statement)
     if insert_columns and isinstance(select_statement, sqlglot.exp.Query):
         target_names = _alias_projections_to_insert_columns(
             select_statement,
