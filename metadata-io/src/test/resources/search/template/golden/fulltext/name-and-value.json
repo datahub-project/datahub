@@ -128,7 +128,7 @@
               "term" : {
                 "name" : {
                   "_name" : "matchedField:name",
-                  "boost" : 100.0,
+                  "boost" : 200.0,
                   "case_insensitive" : true,
                   "value" : "certification status gold"
                 }
@@ -159,6 +159,63 @@
                   "case_insensitive" : true,
                   "value" : "certification status gold"
                 }
+              }
+            }, {
+              "bool" : {
+                "adjust_pure_negative" : true,
+                "boost" : 1.0,
+                "filter" : [ {
+                  "match" : {
+                    "name.text" : {
+                      "auto_generate_synonyms_phrase_query" : true,
+                      "boost" : 1.0,
+                      "fuzzy_transpositions" : true,
+                      "lenient" : false,
+                      "max_expansions" : 50,
+                      "operator" : "OR",
+                      "prefix_length" : 0,
+                      "query" : "certification status gold ",
+                      "zero_terms_query" : "NONE"
+                    }
+                  }
+                } ],
+                "must" : [ {
+                  "dis_max" : {
+                    "boost" : 1.0,
+                    "queries" : [ {
+                      "multi_match" : {
+                        "auto_generate_synonyms_phrase_query" : true,
+                        "boost" : 15.0,
+                        "fields" : [ "id.text^1.0", "name.text^1.0" ],
+                        "fuzzy_transpositions" : true,
+                        "max_expansions" : 50,
+                        "operator" : "AND",
+                        "prefix_length" : 0,
+                        "query" : "certification status gold",
+                        "slop" : 0,
+                        "tie_breaker" : 0.3,
+                        "type" : "cross_fields",
+                        "zero_terms_query" : "NONE"
+                      }
+                    }, {
+                      "multi_match" : {
+                        "auto_generate_synonyms_phrase_query" : true,
+                        "boost" : 15.0,
+                        "fields" : [ "id.text^1.0", "name.text^1.0" ],
+                        "fuzzy_transpositions" : true,
+                        "max_expansions" : 50,
+                        "operator" : "AND",
+                        "prefix_length" : 0,
+                        "query" : "certification status gold ",
+                        "slop" : 0,
+                        "tie_breaker" : 0.3,
+                        "type" : "cross_fields",
+                        "zero_terms_query" : "NONE"
+                      }
+                    } ],
+                    "tie_breaker" : 0.0
+                  }
+                } ]
               }
             }, {
               "simple_query_string" : {
@@ -198,6 +255,48 @@
                 "fuzzy_prefix_length" : 0,
                 "fuzzy_transpositions" : true,
                 "query" : "certification status gold"
+              }
+            }, {
+              "bool" : {
+                "adjust_pure_negative" : true,
+                "boost" : 1.0,
+                "filter" : [ {
+                  "bool" : {
+                    "adjust_pure_negative" : true,
+                    "boost" : 1.0,
+                    "should" : [ {
+                      "term" : {
+                        "name" : {
+                          "boost" : 1.0,
+                          "case_insensitive" : true,
+                          "value" : "certification status gold"
+                        }
+                      }
+                    }, {
+                      "term" : {
+                        "id.lowercase" : {
+                          "boost" : 1.0,
+                          "value" : "certification.status.gold"
+                        }
+                      }
+                    } ]
+                  }
+                } ],
+                "must" : [ {
+                  "multi_match" : {
+                    "auto_generate_synonyms_phrase_query" : true,
+                    "boost" : 200.0,
+                    "fields" : [ "id.stemmed^0.4", "id.text^0.8", "name.stemmed^1.0", "name.text^2.0" ],
+                    "fuzzy_transpositions" : true,
+                    "max_expansions" : 10,
+                    "operator" : "OR",
+                    "prefix_length" : 0,
+                    "query" : "certification status gold",
+                    "slop" : 0,
+                    "type" : "phrase_prefix",
+                    "zero_terms_query" : "NONE"
+                  }
+                } ]
               }
             } ],
             "tie_breaker" : 0.01

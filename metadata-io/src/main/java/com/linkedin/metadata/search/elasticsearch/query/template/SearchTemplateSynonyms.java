@@ -303,7 +303,7 @@ public final class SearchTemplateSynonyms {
 
   /** The words of a text, as MatchedFields splits a query. */
   @Nonnull
-  private static List<String> words(@Nonnull String text) {
+  static List<String> words(@Nonnull String text) {
     List<String> words = new ArrayList<>();
     Matcher matcher = WORD.matcher(text);
     while (matcher.find()) {

@@ -279,6 +279,8 @@ public class SearchTemplateSynonymTest {
     SearchTemplateQueryShape job = SearchTemplateQueryShape.of("load_job-0001");
     assertEquals(job.wholeIdentifier, "load_job-0001");
     assertEquals(job.letterDigitQuery, null);
+    assertEquals(SearchTemplateQueryShape.of("lake/events").wholeIdentifier, "lake/events");
+    assertEquals(SearchTemplateQueryShape.of("lake events").wholeIdentifier, null);
     assertEquals(SearchTemplateQueryShape.of("orders").fuzzyQuery, "orders~1");
     assertEquals(SearchTemplateQueryShape.of("name").fuzzyQuery, "name");
     assertEquals(SearchTemplateQueryShape.of("qualified").fuzzyQuery, "qualified~2");
