@@ -14,5 +14,7 @@ export type DropdownProps = Pick<
     | 'overlayStyle'
 > & {
     resetDefaultMenuStyles?: boolean;
+    // Re-render the popup content while it is hidden. antd forwards it to rc-trigger.
+    fresh?: boolean;
     dataTestId?: string;
 };

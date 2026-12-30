@@ -50,10 +50,11 @@ export function Menu({ children, items, open, onOpenChange, ...props }: React.Pr
     // Submenus are portaled outside the dropdown, so hiding the dropdown (e.g. with Escape) leaves an
     // open submenu on screen. Their open state is controlled here so it can be cleared with the menu.
     const [openKeys, setOpenKeys] = useState<string[]>([]);
+    const isClosed = open === false;
 
     useEffect(() => {
-        if (open === false) setOpenKeys([]);
-    }, [open]);
+        if (isClosed) setOpenKeys([]);
+    }, [isClosed]);
 
     const handleOpenChange = useCallback<NonNullable<MenuProps['onOpenChange']>>(
         (isOpen, info) => {
@@ -63,7 +64,18 @@ export function Menu({ children, items, open, onOpenChange, ...props }: React.Pr
         [onOpenChange],
     );
 
-    const menu = useMemo(() => ({ ...convertedMenu, openKeys, onOpenChange: setOpenKeys }), [convertedMenu, openKeys]);
+    // A closed menu shows no submenu. Its keys are dropped in the same render, and a submenu under the
+    // pointer that asks to reopen while the dropdown fades out is ignored.
+    const menu = useMemo(
+        () => ({
+            ...convertedMenu,
+            openKeys: isClosed ? [] : openKeys,
+            onOpenChange: (keys: string[]) => {
+                if (!isClosed) setOpenKeys(keys);
+            },
+        }),
+        [convertedMenu, openKeys, isClosed],
+    );
 
     return (
         <Dropdown
@@ -72,6 +84,8 @@ export function Menu({ children, items, open, onOpenChange, ...props }: React.Pr
             onOpenChange={handleOpenChange}
             dropdownRender={(originNode) => <StyledDropdownContainer>{originNode}</StyledDropdownContainer>}
             menu={menu}
+            // The hidden dropdown must still re-render its menu, or the cleared keys never reach it.
+            fresh
             resetDefaultMenuStyles
         >
             {children}
