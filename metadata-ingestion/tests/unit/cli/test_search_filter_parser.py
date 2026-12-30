@@ -6,9 +6,12 @@ which exercises the same parser through the MCP re-export. This file covers the
 lenient-value handling directly against the canonical module.
 """
 
+from collections.abc import Callable
+
 import pytest
 
 from datahub.cli.search_filter_parser import parse_filter_string
+from datahub.ingestion.graph.filters import SearchFilterRule
 from datahub.sdk.search_filters import FilterDsl as F
 
 # ---------------------------------------------------------------------------
@@ -128,3 +131,152 @@ def test_escapes_inside_a_normally_quoted_string_keep_their_meaning():
 def test_unterminated_plain_string_still_raises():
     with pytest.raises(ValueError, match="Unterminated string"):
         parse_filter_string('platform = "snowflake')
+
+
+# ---------------------------------------------------------------------------
+# NOT in front of a group, an env filter, or another NOT
+# ---------------------------------------------------------------------------
+
+# A sample entity maps compiled index field names to the values it holds.
+_Entity = dict[str, list[str]]
+_SNOWFLAKE = "urn:li:dataPlatform:snowflake"
+_BIGQUERY = "urn:li:dataPlatform:bigquery"
+_LOOKER = "urn:li:dataPlatform:looker"
+_PII = "urn:li:tag:pii"
+
+_ENV_FIELDS: list[_Entity] = [
+    {},
+    {"origin": ["DEV"]},
+    {"env": ["DEV"]},
+    {"origin": ["PROD"]},
+    {"origin": ["PROD"], "env": ["DEV"]},
+]
+_SAMPLE_ENTITIES: list[_Entity] = [
+    {"platform.keyword": [platform], **env_fields, **tags}
+    for platform in (_SNOWFLAKE, _BIGQUERY, _LOOKER)
+    for env_fields in _ENV_FIELDS
+    for tags in ({}, {"tags": [_PII]})
+]
+
+
+def _rule_matches(rule: SearchFilterRule, entity: _Entity) -> bool:
+    held = entity.get(rule.field, [])
+    if rule.condition == "EQUAL":
+        matched = any(value in held for value in rule.values)
+    elif rule.condition == "EXISTS":
+        matched = bool(held)
+    else:
+        raise AssertionError(f"evaluator does not model {rule.condition}")
+    return matched != bool(rule.negated)
+
+
+def _compiled_matches(filter_string: str, entity: _Entity) -> bool:
+    """Evaluate the compiled OR-of-ANDs clauses the way search applies them."""
+    return any(
+        all(_rule_matches(rule, entity) for rule in clause["and"])
+        for clause in parse_filter_string(filter_string).compile()
+    )
+
+
+def _has(entity: _Entity, field: str, value: str) -> bool:
+    return value in entity.get(field, [])
+
+
+def _is_env(entity: _Entity, env: str) -> bool:
+    # An env filter matches either the origin or the env index field.
+    return _has(entity, "origin", env) or _has(entity, "env", env)
+
+
+def _has_env(entity: _Entity) -> bool:
+    return bool(entity.get("origin")) or bool(entity.get("env"))
+
+
+@pytest.mark.parametrize(
+    "filter_string, expected",
+    [
+        pytest.param(
+            "NOT (platform = snowflake OR platform = bigquery)",
+            lambda e: (
+                not (
+                    _has(e, "platform.keyword", _SNOWFLAKE)
+                    or _has(e, "platform.keyword", _BIGQUERY)
+                )
+            ),
+            id="not-or-group",
+        ),
+        pytest.param(
+            "NOT (env = DEV AND platform = snowflake)",
+            lambda e: (
+                not (_is_env(e, "DEV") and _has(e, "platform.keyword", _SNOWFLAKE))
+            ),
+            id="not-and-group-with-env",
+        ),
+        pytest.param(
+            "NOT env IS NOT NULL",
+            lambda e: not _has_env(e),
+            id="not-env-exists",
+        ),
+        pytest.param(
+            "NOT ((platform = snowflake OR env = DEV) AND NOT tag = urn:li:tag:pii)",
+            lambda e: (
+                not (
+                    (_has(e, "platform.keyword", _SNOWFLAKE) or _is_env(e, "DEV"))
+                    and not _has(e, "tags", _PII)
+                )
+            ),
+            id="nested-groups",
+        ),
+        pytest.param(
+            "NOT NOT (platform = snowflake OR platform = bigquery)",
+            lambda e: (
+                _has(e, "platform.keyword", _SNOWFLAKE)
+                or _has(e, "platform.keyword", _BIGQUERY)
+            ),
+            id="double-not-group",
+        ),
+        pytest.param(
+            "NOT NOT env = DEV",
+            lambda e: _is_env(e, "DEV"),
+            id="double-not-env",
+        ),
+        pytest.param(
+            "NOT (env != DEV)",
+            lambda e: _is_env(e, "DEV"),
+            id="not-not-equals-env",
+        ),
+    ],
+)
+def test_negation_matches_the_same_entities_as_the_boolean_expression(
+    filter_string: str, expected: Callable[[_Entity], bool]
+) -> None:
+    for entity in _SAMPLE_ENTITIES:
+        assert _compiled_matches(filter_string, entity) == expected(entity), entity
+
+
+def test_negated_group_compiles_by_de_morgan() -> None:
+    assert parse_filter_string(
+        "NOT (platform = snowflake OR platform = bigquery)"
+    ) == F.and_(F.not_(F.platform("snowflake")), F.not_(F.platform("bigquery")))
+    assert parse_filter_string(
+        "NOT (platform = snowflake AND tag = urn:li:tag:pii)"
+    ) == F.or_(F.not_(F.platform("snowflake")), F.not_(F.tag(_PII)))
+
+
+def test_negations_that_already_worked_compile_unchanged() -> None:
+    assert parse_filter_string("NOT platform = looker") == F.not_(F.platform("looker"))
+    assert parse_filter_string("platform != looker") == F.not_(F.platform("looker"))
+    assert parse_filter_string("NOT platform IN (looker, tableau)") == F.not_(
+        F.platform(["looker", "tableau"])
+    )
+    env_negated = F.and_(
+        F.not_(F.custom_filter("origin", "EQUAL", ["DEV"])),
+        F.not_(F.custom_filter("env", "EQUAL", ["DEV"])),
+    )
+    assert parse_filter_string("NOT env = DEV") == env_negated
+    assert parse_filter_string("env != DEV") == env_negated
+    assert parse_filter_string(
+        "entity_type = dataset AND NOT platform = looker"
+    ) == F.and_(F.entity_type("dataset"), F.not_(F.platform("looker")))
+    assert parse_filter_string("NOT tag IS NOT NULL") == F.not_(
+        F.custom_filter("tags", "EXISTS", [])
+    )
