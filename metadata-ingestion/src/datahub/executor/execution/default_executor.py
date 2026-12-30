@@ -55,23 +55,28 @@ class DefaultExecutor(Executor):
     id: str
 
     # Tasks
-    task_registry: TaskRegistry = TaskRegistry()
-    task_instances: dict[str, Task] = {}
+    task_registry: TaskRegistry
+    task_instances: dict[str, Task]
 
     # Execution event loops + futures.
-    task_event_loops: dict[str, asyncio.AbstractEventLoop] = {}
-    task_futures: dict[str, asyncio.Task] = {}
+    task_event_loops: dict[str, asyncio.AbstractEventLoop]
+    task_futures: dict[str, asyncio.Task]
     # Contexts of the runs in progress, so a caller can read what a run has
     # published (such as its subprocess pid) while it runs.
-    task_contexts: dict[str, ExecutionContext] = {}
+    task_contexts: dict[str, ExecutionContext]
 
     # Secret Stores
-    secret_stores: list[SecretStore] = []
+    secret_stores: list[SecretStore]
 
     def __init__(self, config: DefaultExecutorConfig) -> None:
-        # Register the tasks
         self.id = config.id
+        self.task_registry = TaskRegistry()
+        self.task_instances = {}
+        self.task_event_loops = {}
+        self.task_futures = {}
+        self.task_contexts = {}
         self.secret_stores = self._create_secret_stores(config)
+        # Register the tasks
         for task_config in config.task_configs:
             self.register_task(task_config)
         self._config = config
