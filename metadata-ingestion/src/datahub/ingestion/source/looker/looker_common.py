@@ -1691,6 +1691,9 @@ class LookerExplore:
             display_name=str(self.label)
             if self.label
             else LookerUtil._display_name(self.name),
+            qualified_name=config.explore_naming_pattern.replace_variables(
+                self.get_mapping(config)
+            ),
             description=self.description,
             subtype=DatasetSubTypes.LOOKER_EXPLORE,
             env=config.env,

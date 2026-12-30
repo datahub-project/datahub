@@ -128,6 +128,7 @@
         "json": {
             "customProperties": {},
             "name": "analytics_data",
+            "qualifiedName": "dorisdb.analytics_data",
             "tags": [],
             "description": "Aggregated analytics with Doris-specific types"
         }
@@ -353,6 +354,7 @@
         "json": {
             "customProperties": {},
             "name": "customers",
+            "qualifiedName": "dorisdb.customers",
             "tags": [],
             "description": "One row per registered customer"
         }
@@ -541,6 +543,7 @@
         "json": {
             "customProperties": {},
             "name": "orders",
+            "qualifiedName": "dorisdb.orders",
             "tags": []
         }
     },
@@ -739,6 +742,7 @@
                 "view_definition": "CREATE VIEW `customer_orders` AS SELECT \n    `dorisdb`.`c`.`customer_id`,\n    `dorisdb`.`c`.`customer_name`,\n    COUNT(`dorisdb`.`o`.`order_id`) as `order_count`,\n    SUM(`dorisdb`.`o`.`total_amount`) as `total_spent`\nFROM `dorisdb`.`customers` `c`\nLEFT JOIN `dorisdb`.`orders` `o` ON `dorisdb`.`c`.`customer_id` = `dorisdb`.`o`.`customer_id`\nGROUP BY `dorisdb`.`c`.`customer_id`, `dorisdb`.`c`.`customer_name`;"
             },
             "name": "customer_orders",
+            "qualifiedName": "dorisdb.customer_orders",
             "tags": []
         }
     },
@@ -1016,6 +1020,7 @@
         "json": {
             "customProperties": {},
             "name": "metrics",
+            "qualifiedName": "dorisdb_analytics.metrics",
             "tags": []
         }
     },
@@ -1187,6 +1192,7 @@
         "json": {
             "customProperties": {},
             "name": "user_segments",
+            "qualifiedName": "dorisdb_analytics.user_segments",
             "tags": []
         }
     },

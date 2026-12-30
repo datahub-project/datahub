@@ -179,6 +179,7 @@ def _projection_aspects(projection: str) -> Dict[str, Dict[str, Any]]:
                 "Projection_Cached": "False",
             },
             "name": projection,
+            "qualifiedName": f"vmart.main.{projection}",
             "description": (
                 "Vertica physically stores table data in projections, which are "
                 "collections of table columns. Projections store data in a format "
@@ -217,6 +218,7 @@ _MODEL_ASPECTS: Dict[str, Dict[str, Any]] = {
             ),
         },
         "name": "churn",
+        "qualifiedName": "vmart.Entities.churn",
         "description": (
             "Vertica provides a number of machine learning functions for performing "
             "in-database analysis. These functions perform data preparation, model "

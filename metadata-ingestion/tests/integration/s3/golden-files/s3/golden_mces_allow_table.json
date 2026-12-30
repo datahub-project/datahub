@@ -12,6 +12,7 @@
             },
             "externalUrl": "https://s3.console.aws.amazon.com/s3/buckets/my-test-bucket?region=us-east-1&prefix=folder_a/folder_aa/folder_aaa/folder_aaaa/",
             "name": "folder_aaaa",
+            "qualifiedName": "my-test-bucket/folder_a/folder_aa/folder_aaa/folder_aaaa",
             "description": "",
             "created": {
                 "time": 1586847780000
