@@ -604,13 +604,11 @@ def test_document_limit_stops_the_run_after_emitting_the_document() -> None:
         source.chunking_source.report.num_documents_limit_reached = True
         raise RuntimeError("max_documents reached")
 
-    aspects: Aspects = {}
-    with pytest.raises(RuntimeError):
-        run(source, embed=hit_limit, aspects=aspects)
+    aspects = run(source, embed=hit_limit)
 
     assert source.report.num_documents_limit_reached
     assert source.report.documents_emitted == 1
-    assert source.report.failures
+    assert "Document limit reached" in [f.title for f in source.report.failures]
     emitted_docs = [
         fid
         for fid in (DOC_A1, DOC_RUNBOOK, DOC_IMAGES, DOC_HTML, DOC_B1, DOC_B2)

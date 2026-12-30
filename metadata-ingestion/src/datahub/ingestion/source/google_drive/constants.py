@@ -1,7 +1,6 @@
 import re
 
 PLATFORM = "google_drive"
-DOCUMENT_ID_PREFIX = "google_drive."
 
 DRIVE_SCOPES = ["https://www.googleapis.com/auth/drive.readonly"]
 
@@ -75,12 +74,6 @@ PROP_EXTRACTION_ALGO_VERSION = "extraction_algo_version"
 FOLDER_PATH_SEPARATOR = "/"
 
 ELEMENT_TYPE_NARRATIVE_TEXT = "NarrativeText"
-DOCUMENT_ENTITY_TYPE = "document"
-ASPECT_DOCUMENT_INFO = "documentInfo"
-ASPECT_STATUS = "status"
-ASPECT_OWNERSHIP = "ownership"
-OWNERSHIP_ATTRIBUTION_ACTOR = "urn:li:corpuser:datahub"
-DOCUMENT_URN_PREFIX = "urn:li:document:"
 
 FAILURE_NOT_FOUND = "not_found"
 FAILURE_TOO_LARGE = "too_large"

@@ -1,6 +1,9 @@
 from dataclasses import dataclass, field
 from typing import Dict
 
+from datahub.ingestion.source.documents.kit.change_detection import (
+    DocumentChangeDetectionReport,
+)
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalSourceReport,
 )
@@ -8,7 +11,9 @@ from datahub.utilities.lossy_collections import LossyList
 
 
 @dataclass
-class GoogleDriveSourceReport(StaleEntityRemovalSourceReport):
+class GoogleDriveSourceReport(
+    StaleEntityRemovalSourceReport, DocumentChangeDetectionReport
+):
     roots_scanned: int = 0
     roots_failed: int = 0
     folders_discovered: int = 0
@@ -25,15 +30,8 @@ class GoogleDriveSourceReport(StaleEntityRemovalSourceReport):
     documents_export_failed: int = 0
     documents_unparseable: int = 0
     documents_html_fallback: int = 0
-    documents_resurrected: int = 0
     documents_failed: int = 0
     documents_embedding_deferred: int = 0
-    # Stored documents that could not be read back from DataHub, so they were
-    # re-exported instead of being checked for changes.
-    change_detection_lookup_failures: int = 0
-    change_detection_batch_reads: int = 0
-    # Batched reads that failed and were retried one document at a time.
-    change_detection_batch_fallbacks: int = 0
     shortcuts_skipped: int = 0
     failed_documents: LossyList[str] = field(default_factory=LossyList)
 

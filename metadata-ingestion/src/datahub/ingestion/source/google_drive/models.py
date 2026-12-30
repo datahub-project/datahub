@@ -10,7 +10,6 @@ from datahub.ingestion.source.google_drive.constants import (
     MIME_FOLDER,
     MIME_SHORTCUT,
 )
-from datahub.metadata.schema_classes import DocumentInfoClass
 
 
 class DriveUser(BaseModel):
@@ -107,24 +106,8 @@ class ExportResult:
 
 
 @dataclass
-class StoredDocument:
-    """What DataHub holds for a document from an earlier run."""
-
-    info: Optional[DocumentInfoClass]
-    removed: bool
-    # Owners this connector added earlier, identified by their attribution source.
-    connector_owners: List[str] = field(default_factory=list)
-
-
-@dataclass
-class UnchangedCheck:
-    unchanged: bool
-    soft_deleted: bool
-
-
-@dataclass
 class EmbedResult:
     workunits: List[MetadataWorkUnit]
     succeeded: bool
-    # The max_documents error, re-raised after the document itself is emitted.
+    # The max_documents error, reported after the document itself is emitted.
     limit_error: Optional[RuntimeError] = None

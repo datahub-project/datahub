@@ -73,7 +73,7 @@ When Google refuses a token, for example because domain-wide delegation is not a
 - Comments, suggestions, and some smart chips are not part of Google's Markdown export.
 - Google Drive refuses to export Docs larger than 10 MB. Those Docs are skipped with a warning.
 - Docs whose text is longer than `max_text_length` characters (default 1,000,000) are skipped with a warning. If such a Doc was ingested earlier and stateful ingestion is enabled, it is soft-deleted. Set `max_text_length: 0` to remove the limit.
-- A run stops with a failure once `max_documents` Docs (default 10,000) have been embedded. Raise the limit, or set it to `0` to remove it, for larger folders.
+- A run stops with a failure once `max_documents` Docs (default 10,000) have been embedded. Nothing is soft-deleted in such a run, and the next run skips the Docs that are unchanged and continues with the rest. Raise the limit, or set it to `0` to remove it, for larger folders.
 - Permissions are not mirrored. Anyone who can read the Document in DataHub can read its text, so choose roots whose audience matches your DataHub audience.
 - Files in shared drives have no owners, so they are ingested without ownership.
 - Drive owners are added alongside any owners you assign in DataHub. When a Doc's Drive owner changes, only the owner this source added is removed.
