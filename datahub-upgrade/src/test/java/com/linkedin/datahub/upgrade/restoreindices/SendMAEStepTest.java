@@ -165,6 +165,7 @@ public class SendMAEStepTest {
     assertEquals(capturedArgs.batchDelayMs, 250);
     assertEquals(capturedArgs.start, 0);
     assertFalse(capturedArgs.urnBasedPagination);
+    assertFalse(capturedArgs.latestVersionIndexHint);
     assertFalse(capturedArgs.createDefaultAspects);
   }
 
@@ -208,6 +209,7 @@ public class SendMAEStepTest {
     assertEquals(capturedArgs.batchDelayMs, 100);
     assertEquals(capturedArgs.start, 100);
     assertTrue(capturedArgs.urnBasedPagination);
+    assertTrue(capturedArgs.latestVersionIndexHint);
     assertTrue(capturedArgs.createDefaultAspects);
     assertEquals(capturedArgs.aspectName, "testAspect");
     assertEquals(capturedArgs.urn, "testUrn");
@@ -548,6 +550,7 @@ public class SendMAEStepTest {
 
     var calls = argsCaptor.getAllValues();
     assertTrue(calls.get(0).orderByCreatedOn);
+    assertFalse(calls.get(0).latestVersionIndexHint);
     assertNull(calls.get(0).lastCreatedOn);
     assertEquals(calls.get(0).lastUrn, "");
     assertEquals(calls.get(0).lastAspect, "");
