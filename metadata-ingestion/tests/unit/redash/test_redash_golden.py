@@ -1,12 +1,18 @@
 import pathlib
-from typing import Any, Dict, Iterator, List
+from typing import Any, Dict, Iterator, List, Optional
 from unittest.mock import MagicMock
 
 import pytest
 
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.sink.file import write_metadata_file
 from datahub.ingestion.source.redash import RedashConfig, RedashSource
+from datahub.metadata.schema_classes import (
+    ChartInfoClass,
+    DashboardInfoClass,
+    DataPlatformInstanceClass,
+)
 from datahub.testing import mce_helpers
 
 RESOURCES = pathlib.Path(__file__).parent
@@ -129,16 +135,18 @@ def _mock_client() -> MagicMock:
 
 
 @pytest.mark.parametrize(
-    "parse_table_names_from_sql, golden",
+    "parse_table_names_from_sql, platform_instance, golden",
     [
-        (False, "redash_golden.json"),
-        (True, "redash_parse_sql_golden.json"),
+        (False, None, "redash_golden.json"),
+        (True, None, "redash_parse_sql_golden.json"),
+        (False, "my_redash", "redash_platform_instance_golden.json"),
     ],
 )
 def test_redash_golden(
     pytestconfig: pytest.Config,
     tmp_path: pathlib.Path,
     parse_table_names_from_sql: bool,
+    platform_instance: Optional[str],
     golden: str,
 ) -> None:
     source = RedashSource(
@@ -146,6 +154,7 @@ def test_redash_golden(
         config=RedashConfig(
             connect_uri=CONNECT_URI,
             parse_table_names_from_sql=parse_table_names_from_sql,
+            platform_instance=platform_instance,
             parallelism=1,
         ),
     )
@@ -163,3 +172,75 @@ def test_redash_golden(
         golden_path=RESOURCES / golden,
         fail_on_output_mces=True,
     )
+
+
+@pytest.mark.parametrize(
+    "platform_instance, expected_prefix, expected_instance_urn",
+    [
+        (None, "", None),
+        ("", "", None),
+        (
+            "my_redash",
+            "my_redash.",
+            "urn:li:dataPlatformInstance:(urn:li:dataPlatform:redash,my_redash)",
+        ),
+    ],
+)
+def test_redash_platform_instance(
+    platform_instance: Optional[str],
+    expected_prefix: str,
+    expected_instance_urn: Optional[str],
+) -> None:
+    source = RedashSource(
+        ctx=PipelineContext(run_id="redash-platform-instance-test"),
+        config=RedashConfig(
+            connect_uri=CONNECT_URI,
+            platform_instance=platform_instance,
+            parallelism=1,
+        ),
+    )
+    source.client = _mock_client()
+
+    workunits = list(source.get_workunits())
+    assert not source.get_report().failures
+
+    dashboard_infos: Dict[str, DashboardInfoClass] = {}
+    chart_infos: Dict[str, ChartInfoClass] = {}
+    dpi_aspects: Dict[str, DataPlatformInstanceClass] = {}
+
+    for wu in workunits:
+        if not isinstance(wu.metadata, MetadataChangeProposalWrapper):
+            continue
+        assert wu.metadata.entityUrn is not None
+        if isinstance(wu.metadata.aspect, DashboardInfoClass):
+            dashboard_infos[wu.metadata.entityUrn] = wu.metadata.aspect
+        elif isinstance(wu.metadata.aspect, ChartInfoClass):
+            chart_infos[wu.metadata.entityUrn] = wu.metadata.aspect
+        elif isinstance(wu.metadata.aspect, DataPlatformInstanceClass):
+            dpi_aspects[wu.metadata.entityUrn] = wu.metadata.aspect
+
+    expected_dashboards = {
+        f"urn:li:dashboard:(redash,{expected_prefix}1)",
+        f"urn:li:dashboard:(redash,{expected_prefix}2)",
+    }
+    expected_charts = {
+        f"urn:li:chart:(redash,{expected_prefix}10)",
+        f"urn:li:chart:(redash,{expected_prefix}11)",
+        f"urn:li:chart:(redash,{expected_prefix}12)",
+    }
+
+    assert set(dashboard_infos) == expected_dashboards
+    assert set(chart_infos) == expected_charts
+    assert set(dpi_aspects) == expected_dashboards | expected_charts
+
+    assert dashboard_infos[f"urn:li:dashboard:(redash,{expected_prefix}1)"].charts == [
+        f"urn:li:chart:(redash,{expected_prefix}10)",
+        f"urn:li:chart:(redash,{expected_prefix}11)",
+    ]
+    assert chart_infos[f"urn:li:chart:(redash,{expected_prefix}10)"].inputs == [
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,analytics,PROD)"
+    ]
+
+    for dpi in dpi_aspects.values():
+        assert dpi.platform == "urn:li:dataPlatform:redash"
+        assert dpi.instance == expected_instance_urn
