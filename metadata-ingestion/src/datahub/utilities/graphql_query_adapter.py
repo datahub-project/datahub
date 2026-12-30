@@ -5,6 +5,7 @@ It uses GraphQL introspection and AST transformation to remove unsupported field
 enabling clients to work with servers of different versions.
 """
 
+import functools
 import logging
 import threading
 import time
@@ -149,6 +150,7 @@ def _minify_printed_graphql(printed: str) -> str:
     return "".join(out).strip()
 
 
+@functools.lru_cache(maxsize=QUERY_CACHE_MAX_SIZE)
 def minify_graphql_query(query: str) -> str:
     """Collapse insignificant whitespace in a GraphQL query string.
 
@@ -164,6 +166,9 @@ def minify_graphql_query(query: str) -> str:
 
     Returns the query unchanged if it cannot be parsed; callers do not have
     to worry about minification breaking malformed input.
+
+    Results are cached by query string, since callers send the same query
+    repeatedly and parse + print is not free for large queries.
     """
     try:
         printed = print_ast(parse(query))
