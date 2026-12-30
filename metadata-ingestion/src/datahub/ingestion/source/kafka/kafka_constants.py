@@ -1,3 +1,5 @@
+import re
+
 from datahub.utilities.str_enum import StrEnum
 
 DEFAULT_CPU_COUNT_FALLBACK = 4
@@ -23,6 +25,7 @@ CONFLUENT_WIRE_HEADER_LENGTH = 5
 MAX_SAMPLE_VALUE_STR_LENGTH = 1000
 MAX_FLATTEN_DICT_KEYS = 100
 MAX_FLATTEN_LIST_ITEMS = 50
+FLATTENED_ARRAY_INDEX = re.compile(r"\[[0-9]+\](?:\.item(?=\.|\[|$))?")
 DEFAULT_HISTOGRAM_BUCKETS = 10
 MAX_DISTINCT_VALUE_FREQUENCIES = 10
 # Fallback cap on profiled fields when max_number_of_fields_to_profile is unset and
