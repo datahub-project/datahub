@@ -3,14 +3,14 @@
 from dataclasses import dataclass, field
 from typing import List, Tuple
 
+from datahub.ingestion.source.documents.kit.embedding import DocumentEmbeddingReport
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalSourceReport,
 )
-from datahub.utilities.lossy_collections import LossyList
 
 
 @dataclass
-class ConfluenceSourceReport(StaleEntityRemovalSourceReport):
+class ConfluenceSourceReport(StaleEntityRemovalSourceReport, DocumentEmbeddingReport):
     """Ingestion report for Confluence source."""
 
     # Space-level metrics
@@ -42,12 +42,6 @@ class ConfluenceSourceReport(StaleEntityRemovalSourceReport):
     mentions_linked: int = 0
     jira_links_resolved: int = 0
     jira_links_unresolved: int = 0
-
-    # Embedding statistics (from chunking source)
-    num_documents_with_embeddings: int = 0
-    num_embedding_failures: int = 0
-    embedding_failures: LossyList[str] = field(default_factory=LossyList)
-    num_documents_limit_reached: bool = False
 
     # Performance metrics
     avg_page_processing_time_seconds: float = 0.0

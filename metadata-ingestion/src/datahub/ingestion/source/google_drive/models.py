@@ -4,7 +4,6 @@ from typing import Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.google_drive.constants import (
     MIME_DOCUMENT,
     MIME_FOLDER,
@@ -103,11 +102,3 @@ class ExportResult:
     failure_reason: Optional[str]
     # Short description of the last API error, surfaced in the run report.
     error: Optional[str] = None
-
-
-@dataclass
-class EmbedResult:
-    workunits: List[MetadataWorkUnit]
-    succeeded: bool
-    # The max_documents error, reported after the document itself is emitted.
-    limit_error: Optional[RuntimeError] = None

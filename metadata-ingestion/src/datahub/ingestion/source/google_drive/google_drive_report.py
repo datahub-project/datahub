@@ -4,6 +4,7 @@ from typing import Dict
 from datahub.ingestion.source.documents.kit.change_detection import (
     DocumentChangeDetectionReport,
 )
+from datahub.ingestion.source.documents.kit.embedding import DocumentEmbeddingReport
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalSourceReport,
 )
@@ -12,7 +13,9 @@ from datahub.utilities.lossy_collections import LossyList
 
 @dataclass
 class GoogleDriveSourceReport(
-    StaleEntityRemovalSourceReport, DocumentChangeDetectionReport
+    StaleEntityRemovalSourceReport,
+    DocumentChangeDetectionReport,
+    DocumentEmbeddingReport,
 ):
     roots_scanned: int = 0
     roots_failed: int = 0
@@ -31,16 +34,8 @@ class GoogleDriveSourceReport(
     documents_unparseable: int = 0
     documents_html_fallback: int = 0
     documents_failed: int = 0
-    documents_embedding_deferred: int = 0
     shortcuts_skipped: int = 0
     failed_documents: LossyList[str] = field(default_factory=LossyList)
-
-    num_documents_with_embeddings: int = 0
-    num_embedding_failures: int = 0
-    num_documents_truncated_oversized: int = 0
-    num_documents_dropped_oversized: int = 0
-    embedding_failures: LossyList[str] = field(default_factory=LossyList)
-    num_documents_limit_reached: bool = False
 
     api_calls: Dict[str, int] = field(default_factory=dict)
 

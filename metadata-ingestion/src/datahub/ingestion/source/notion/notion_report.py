@@ -3,6 +3,7 @@
 from dataclasses import dataclass, field
 from typing import Dict
 
+from datahub.ingestion.source.documents.kit.embedding import DocumentEmbeddingReport
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalSourceReport,
 )
@@ -10,7 +11,7 @@ from datahub.utilities.lossy_collections import LossyDict, LossyList
 
 
 @dataclass
-class NotionSourceReport(StaleEntityRemovalSourceReport):
+class NotionSourceReport(StaleEntityRemovalSourceReport, DocumentEmbeddingReport):
     """Report for NotionSource combining stateful ingestion and file processing tracking."""
 
     # Files processed
@@ -40,15 +41,6 @@ class NotionSourceReport(StaleEntityRemovalSourceReport):
     partitioning_strategy_used: Dict[str, int] = field(
         default_factory=dict
     )  # strategy -> count
-
-    # Embedding statistics (from chunking source)
-    num_documents_with_embeddings: int = 0
-    num_embedding_failures: int = 0
-    embedding_failures: LossyList[str] = field(default_factory=LossyList)
-    num_documents_limit_reached: bool = False
-    # Documents whose semanticContent was truncated/dropped to fit the size floor
-    num_documents_truncated_oversized: int = 0
-    num_documents_dropped_oversized: int = 0
 
     # Synced blocks (empty originals may still omit children in 1.4.28)
     num_synced_blocks_skipped: int = 0

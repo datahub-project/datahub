@@ -34,12 +34,18 @@ from datahub.ingestion.source.documents.kit.change_detection import (
     compute_ingest_fingerprint,
     load_stored_documents,
 )
-from datahub.ingestion.source.documents.kit.listing_guard import report_limit_reached
+from datahub.ingestion.source.documents.kit.embedding import (
+    EmbedResult,
+    create_inline_chunking_source,
+    embed_inline,
+    merge_chunking_logs,
+    sync_embedding_report,
+    text_element,
+)
 from datahub.ingestion.source.google_drive.constants import (
     CAPABILITY_SEMANTIC_SEARCH,
     CHANGE_DETECTION_BATCH_SIZE,
     DRIVE_SCOPES,
-    ELEMENT_TYPE_NARRATIVE_TEXT,
     EXCESS_BLANK_LINES_RE,
     EXTRACTION_ALGO_VERSION,
     FAILURE_NOT_FOUND,
@@ -93,7 +99,6 @@ from datahub.ingestion.source.google_drive.models import (
     DocumentRef,
     DriveFile,
     DriveTree,
-    EmbedResult,
     ExportResult,
     FolderNode,
 )
@@ -105,13 +110,8 @@ from datahub.ingestion.source.state.stale_entity_removal_handler import (
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionSourceBase,
 )
-from datahub.ingestion.source.unstructured.chunking_config import (
-    DataHubConnectionConfig,
-    DocumentChunkingSourceConfig,
-)
 from datahub.ingestion.source.unstructured.chunking_source import (
     DocumentChunkingSource,
-    SkipMarkerReadError,
     compute_source_text_sha256,
 )
 from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
@@ -119,7 +119,6 @@ from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
 )
 from datahub.metadata.schema_classes import BrowsePathsV2Class
 from datahub.metadata.urns import CorpUserUrn
-from datahub.utilities.lossy_collections import LossyList
 
 logger = logging.getLogger(__name__)
 
@@ -183,16 +182,8 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
         self.config = config
         self.report: GoogleDriveSourceReport = GoogleDriveSourceReport()
         self.client = GoogleDriveClient(config, self.report, service=drive_service)
-        self.chunking_source = DocumentChunkingSource(
-            ctx=ctx,
-            config=DocumentChunkingSourceConfig(
-                datahub=DataHubConnectionConfig(),
-                chunking=config.chunking,
-                embedding=config.embedding,
-                max_documents=config.max_documents,
-            ),
-            standalone=False,
-            graph=ctx.graph,
+        self.chunking_source = create_inline_chunking_source(
+            ctx, config.chunking, config.embedding, config.max_documents
         )
         self.stale_entity_removal_handler = StaleEntityRemovalHandler(
             state_provider=self.state_provider,
@@ -313,7 +304,7 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
             finally:
                 # Kept when a server-wide embedding failure ends the run, so the
                 # report still shows what happened to the documents before it.
-                self._merge_chunking_logs()
+                merge_chunking_logs(self.report, self.chunking_source.report)
             yield from self._unchanged.presence_if_idle()
 
     def _keep_in_state(self, urn: str) -> None:
@@ -506,14 +497,6 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
             modified_time=file.modified_time,
         )
         yield from embedded.workunits
-        if embedded.limit_error is not None:
-            self.report.num_documents_limit_reached = True
-            report_limit_reached(
-                self.report,
-                setting="max_documents",
-                limit=self.config.max_documents,
-                exc=embedded.limit_error,
-            )
 
     def _handle_export_failure(self, file: DriveFile, result: ExportResult) -> None:
         self.report.documents_export_failed += 1
@@ -547,49 +530,22 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
         failed embedding is retried on the next run instead of being skipped as
         unchanged.
         """
-        workunits: List[MetadataWorkUnit] = []
-        elements = [
-            {
-                "type": ELEMENT_TYPE_NARRATIVE_TEXT,
-                "text": text,
-                "metadata": {
-                    "file_id": file.id,
-                    "title": file.name,
-                    "url": file.web_view_link or "",
-                },
-            }
-        ]
-        try:
-            for wu in self.chunking_source.process_elements_inline(
-                document_urn=urn,
-                elements=elements,
-                source_text_sha256=text_sha256,
-            ):
-                workunits.append(wu)
-        except SkipMarkerReadError as e:
-            # The stored embedding state could not be read; retry next run.
-            self._report_embedding_deferred(file, e)
-            return EmbedResult(workunits=workunits, succeeded=False)
-        except ServerEmbeddingRunError:
-            raise
-        except RuntimeError as e:
-            if self.chunking_source.report.num_documents_limit_reached:
-                return EmbedResult(workunits=workunits, succeeded=True, limit_error=e)
-            self._report_embedding_deferred(file, e)
-            return EmbedResult(workunits=workunits, succeeded=False)
-        except Exception as e:
-            self._report_embedding_deferred(file, e)
-            return EmbedResult(workunits=workunits, succeeded=False)
-        return EmbedResult(workunits=workunits, succeeded=True)
-
-    def _report_embedding_deferred(self, file: DriveFile, exc: Exception) -> None:
-        self.report.documents_embedding_deferred += 1
-        self.report.warning(
-            title="Embedding generation deferred",
-            message="The document was ingested without embeddings; they will be "
-            "retried on the next run.",
+        return embed_inline(
+            self.chunking_source,
+            self.report,
+            document_urn=urn,
+            elements=[
+                text_element(
+                    text,
+                    {
+                        "file_id": file.id,
+                        "title": file.name,
+                        "url": file.web_view_link or "",
+                    },
+                )
+            ],
+            source_text_sha256=text_sha256,
             context=f"file_id={file.id}, title={file.name}",
-            exc=exc,
         )
 
     def _load_stored_documents(self, file_ids: List[str]) -> Dict[str, StoredDocument]:
@@ -681,45 +637,8 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
             return None
 
     def get_report(self) -> GoogleDriveSourceReport:
-        chunking_report = self.chunking_source.report
-        self.report.num_documents_with_embeddings = (
-            chunking_report.num_documents_with_embeddings
-        )
-        self.report.num_embedding_failures = chunking_report.num_embedding_failures
-        self.report.embedding_failures = LossyList()
-        for failure in chunking_report.embedding_failures:
-            self.report.embedding_failures.append(failure)
-        self.report.num_documents_truncated_oversized = (
-            chunking_report.num_documents_truncated_oversized
-        )
-        self.report.num_documents_dropped_oversized = (
-            chunking_report.num_documents_dropped_oversized
-        )
+        sync_embedding_report(self.report, self.chunking_source.report)
         return self.report
-
-    def _merge_chunking_logs(self) -> None:
-        """Copy warnings and failures raised while embedding into this report.
-
-        The chunking source logs to its own report, which the pipeline never prints;
-        without this, truncated or dropped embeddings would be invisible.
-        """
-        chunking_report = self.chunking_source.report
-        for entry in chunking_report.warnings:
-            for context in entry.context or [None]:
-                self.report.warning(
-                    title=entry.title,
-                    message=entry.message,
-                    context=context,
-                    log=False,
-                )
-        for entry in chunking_report.failures:
-            for context in entry.context or [None]:
-                self.report.failure(
-                    title=entry.title,
-                    message=entry.message,
-                    context=context,
-                    log=False,
-                )
 
     @staticmethod
     def _test_semantic_search_capability(
