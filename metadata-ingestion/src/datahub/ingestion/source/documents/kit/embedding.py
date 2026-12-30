@@ -5,7 +5,7 @@ from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.source import SourceReport
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.embeddings import ServerEmbeddingRunError
-from datahub.ingestion.source.documents.kit.listing_guard import report_limit_reached
+from datahub.ingestion.source.documents.kit.limits import report_limit_reached
 from datahub.ingestion.source.unstructured.chunking_config import (
     ChunkingConfig,
     DataHubConnectionConfig,
