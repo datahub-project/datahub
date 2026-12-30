@@ -160,6 +160,10 @@ public class EbeanAspectDao implements AspectDao, AspectMigrationsDao {
   // parameters). URNs are "urn:..." (no '|') and aspect names are alphanumeric PDL identifiers
   // (no '|'), so '|' is unambiguous and JDBC-safe.
   private static final String ADVISORY_LOCK_KEY_SEP = "|";
+  // MySQL optimizer hint for RestoreIndicesArgs#latestVersionIndexHint; t0 is Ebean's alias for the
+  // root table. Postgres and H2 read it as a comment, and MySQL ignores it with a warning if the
+  // index is missing.
+  private static final String LATEST_VERSION_INDEX_HINT = "INDEX(t0 idx_version_urn_aspect)";
 
   public EbeanAspectDao(
       @Nonnull final PrimaryStorageResolver primaryStorageResolver,
@@ -1643,13 +1647,17 @@ public class EbeanAspectDao implements AspectDao, AspectMigrationsDao {
           .setBufferFetchSizeHint(fetchSize)
           .findStream();
     }
-    return exp.orderBy()
-        .asc(EbeanAspectV2.URN_COLUMN)
-        .orderBy()
-        .asc(EbeanAspectV2.ASPECT_COLUMN)
-        .setFirstRow(start)
-        .setBufferFetchSizeHint(fetchSize)
-        .findStream();
+    final Query<EbeanAspectV2> query =
+        exp.orderBy()
+            .asc(EbeanAspectV2.URN_COLUMN)
+            .orderBy()
+            .asc(EbeanAspectV2.ASPECT_COLUMN)
+            .setFirstRow(start)
+            .setBufferFetchSizeHint(fetchSize);
+    if (args.latestVersionIndexHint) {
+      query.setHint(LATEST_VERSION_INDEX_HINT);
+    }
+    return query.findStream();
   }
 
   private ExpressionList<EbeanAspectV2> buildExpressionList(

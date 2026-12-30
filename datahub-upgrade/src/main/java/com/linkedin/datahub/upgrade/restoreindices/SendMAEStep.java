@@ -111,6 +111,11 @@ public class SendMAEStep implements UpgradeStep {
     result.start = getStartingOffset(context.parsedArgs());
     result.urnBasedPagination = getUrnBasedPagination(context.parsedArgs());
     result.orderByCreatedOn = getOrderByCreatedOn(context.parsedArgs());
+    // URN-ordered batches filter on the latest version; hint MySQL to serve them from
+    // idx_version_urn_aspect instead of scanning every version of every aspect between
+    // matches on the primary key. The createdOn path orders by createdOn, so it must
+    // not use the hint.
+    result.latestVersionIndexHint = result.urnBasedPagination && !result.orderByCreatedOn;
     result.createDefaultAspects = getCreateDefaultAspects(context.parsedArgs());
     if (result.orderByCreatedOn && result.urnBasedPagination) {
       context

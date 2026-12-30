@@ -35,6 +35,14 @@ public class RestoreIndicesArgs implements Cloneable {
   public boolean orderByCreatedOn = false;
   @Nullable public Timestamp lastCreatedOn;
 
+  /**
+   * Hint MySQL to read latest versions through {@code idx_version_urn_aspect}. Without it, the
+   * URN-ordered scan can pick the primary key, which reads every version of every aspect between
+   * matches — most visible on tail batches after the cursor passes the last matching entities of an
+   * earlier type.
+   */
+  public boolean latestVersionIndexHint = false;
+
   @Override
   public RestoreIndicesArgs clone() {
     try {
