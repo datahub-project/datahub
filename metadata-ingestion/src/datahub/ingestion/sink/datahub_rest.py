@@ -679,6 +679,12 @@ class DatahubRestSink(Sink[DatahubRestSinkConfig, DataHubRestSinkReport]):
             RecordEnvelope(item, metadata={}), NoopWriteCallback()
         )
 
+    def flush(self) -> None:
+        # The result that the pipeline stores is made from the report before close(), so
+        # every request has to be answered by then.
+        with self.report.main_thread_blocking_timer:
+            self.executor.flush()
+
     def close(self):
         # Execute pre-shutdown callbacks first (handled by parent class)
         super().close()
