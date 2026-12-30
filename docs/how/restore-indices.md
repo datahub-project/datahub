@@ -32,17 +32,18 @@ When running the `RestoreIndices` job, you can pass additional arguments to cust
 
 ### 🔄 Pagination & Performance
 
-| Argument             | Description                                                                 |
-| -------------------- | --------------------------------------------------------------------------- |
-| `urnBasedPagination` | Use URN-based pagination instead of offset. Recommended for large datasets. |
-| `startingOffset`     | Starting offset for offset-based pagination.                                |
-| `lastUrn`            | Resume from this URN (used with URN pagination).                            |
-| `lastAspect`         | Resume from this aspect name (used with `lastUrn`).                         |
-| `orderByCreatedOn`   | Page by createdOn, urn, aspect. Best with time filters; runs sequentially.  |
-| `lastCreatedOn`      | Resume cursor for `orderByCreatedOn` (ISO-8601 or epoch ms).                |
-| `numThreads`         | Number of concurrent threads for reindexing.                                |
-| `batchSize`          | Number of records per batch.                                                |
-| `batchDelayMs`       | Delay in milliseconds between each batch (throttling).                      |
+| Argument              | Description                                                                     |
+| --------------------- | ------------------------------------------------------------------------------- |
+| `urnBasedPagination`  | Use URN-based pagination instead of offset. Recommended for large datasets.     |
+| `startingOffset`      | Starting offset for offset-based pagination.                                    |
+| `lastUrn`             | Resume from this URN (used with URN pagination).                                |
+| `lastAspect`          | Resume from this aspect name (used with `lastUrn`).                             |
+| `orderByCreatedOn`    | Page by createdOn, urn, aspect. Best with time filters; runs sequentially.      |
+| `lastCreatedOn`       | Resume cursor for `orderByCreatedOn` (ISO-8601 or epoch ms).                    |
+| `numThreads`          | Number of concurrent threads for reindexing.                                    |
+| `batchSize`           | Number of records per batch.                                                    |
+| `batchDelayMs`        | Delay in milliseconds between each batch (throttling).                          |
+| `queryTimeoutSeconds` | Fail a batch query that runs longer than this. Default `1800`; `0` disables it. |
 
 `orderByCreatedOn` takes precedence over `urnBasedPagination`. To resume an interrupted
 `orderByCreatedOn` run, pass `lastCreatedOn`, `lastUrn` and `lastAspect` together, as printed by the
@@ -50,9 +51,28 @@ job's "Getting next batch" log lines. The job fails fast if only some of them ar
 ISO-8601 form of `lastCreatedOn` from the log to keep sub-millisecond precision.
 
 If a batch fails (for example a row with a malformed URN or an aspect the registry rejects), the job
-stops with FAILED instead of skipping it. In `orderByCreatedOn` mode the log also prints the cursor
+stops with FAILED instead of skipping it. In `orderByCreatedOn` and `urnBasedPagination` modes the log also prints the cursor
 the failed batch starts after. Resuming from a cursor hits the same batch, so fix or exclude the
 offending row first, or narrow the run with `aspectNames`, `urnLike` or the time filters.
+
+#### Timeouts
+
+Two timeouts stop the job from hanging on the database:
+
+- `queryTimeoutSeconds` cancels a batch query that is too slow. It does not cover the row count at the start.
+- `EBEAN_SOCKET_TIMEOUT_SECONDS` (default `3600` in upgrade jobs) fails any statement, including that row
+  count, when the database sends nothing for that long, for example after a dropped connection. The
+  statement can keep running on the database server.
+
+Keep `queryTimeoutSeconds` below the socket timeout, so a slow query is cancelled on the server before the
+connection is closed. If a batch times out, resuming runs the same query again: raise
+`queryTimeoutSeconds`, and the socket timeout if needed, and pass `lastUrn` and `lastAspect` (plus
+`lastCreatedOn` for `orderByCreatedOn`) from the log. If the first batch failed there is no cursor, so
+start again with the same arguments. When you resume, leave out `clean`: it would delete what the
+earlier run restored.
+
+The restore APIs run inside GMS, where both timeouts are off by default, so they can still wait on a
+dropped connection unless you set `EBEAN_SOCKET_TIMEOUT_SECONDS` on GMS.
 
 ### 📅 Time Filtering
 

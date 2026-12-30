@@ -9,6 +9,8 @@ import io.ebean.Database;
 import io.ebean.DatabaseFactory;
 import io.ebean.config.DatabaseConfig;
 import io.ebean.datasource.DataSourceConfig;
+import java.util.HashMap;
+import java.util.Map;
 import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.MockitoAnnotations;
@@ -63,6 +65,28 @@ public class SqlSetupEbeanFactoryTest {
     String originalUrl = "jdbc:postgresql://localhost:5432/datahub";
     try (var mockedStatic = mockStatic(DatabaseFactory.class)) {
       assertCreatesServerWithSameUrl(mockedStatic, originalUrl);
+    }
+  }
+
+  @Test
+  public void testCreateServerDropsDefaultSocketTimeoutOnly() {
+    Map<String, String> driverProperties =
+        new HashMap<>(Map.of("socketTimeout", "3600000", "connectTimeout", "10000"));
+    when(mockDataSourceConfig.getCustomProperties()).thenReturn(driverProperties);
+    try (var mockedStatic = mockStatic(DatabaseFactory.class)) {
+      assertCreatesServer(
+          mockedStatic, "jdbc:mysql://localhost:3306/datahub?socketTimeout=7200000");
+    }
+
+    assertEquals(driverProperties, Map.of("connectTimeout", "10000"));
+    verify(mockDataSourceConfig).url(contains("socketTimeout=7200000"));
+  }
+
+  @Test
+  public void testCreateServerWithoutDriverProperties() {
+    when(mockDataSourceConfig.getCustomProperties()).thenReturn(null);
+    try (var mockedStatic = mockStatic(DatabaseFactory.class)) {
+      assertCreatesServer(mockedStatic, "jdbc:mysql://localhost:3306/datahub");
     }
   }
 

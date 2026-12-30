@@ -36,6 +36,7 @@ public class SendMAEStep implements UpgradeStep {
 
   private static final int DEFAULT_STARTING_OFFSET = 0;
   private static final int DEFAULT_THREADS = 1;
+  private static final int DEFAULT_QUERY_TIMEOUT_SECONDS = 1800;
   private static final boolean DEFAULT_URN_BASED_PAGINATION = false;
 
   private final Database _server;
@@ -108,6 +109,14 @@ public class SendMAEStep implements UpgradeStep {
     result.numThreads = getThreadCount(context.parsedArgs());
     context.report().addLine(String.format("numThreads is %d", result.numThreads));
     result.batchDelayMs = getBatchDelayMs(context.parsedArgs());
+    result.queryTimeoutSeconds =
+        getInt(
+            context.parsedArgs(),
+            DEFAULT_QUERY_TIMEOUT_SECONDS,
+            RestoreIndices.QUERY_TIMEOUT_SECONDS_ARG_NAME);
+    context
+        .report()
+        .addLine(String.format("queryTimeoutSeconds is %d", result.queryTimeoutSeconds));
     result.start = getStartingOffset(context.parsedArgs());
     result.urnBasedPagination = getUrnBasedPagination(context.parsedArgs());
     result.orderByCreatedOn = getOrderByCreatedOn(context.parsedArgs());
@@ -229,8 +238,10 @@ public class SendMAEStep implements UpgradeStep {
       startTime = System.currentTimeMillis();
       if (args.orderByCreatedOn) {
         RestoreIndicesResult previousResult = null;
-        int rowsProcessed = 1;
-        while (rowsProcessed > 0) {
+        // A batch shorter than the limit is the last one. Querying again would scan the rest of the
+        // table only to find nothing.
+        boolean hasMoreRows = true;
+        while (hasMoreRows) {
           args = args.clone();
           if (previousResult != null) {
             args.lastCreatedOn = previousResult.lastCreatedOn;
@@ -249,7 +260,8 @@ public class SendMAEStep implements UpgradeStep {
           try {
             RestoreIndicesResult result = future.get();
             reportStats(context, finalJobResult, result, rowCount, startTime);
-            rowsProcessed = result.rowsMigrated + result.ignored;
+            int rowsProcessed = result.rowsMigrated + result.ignored;
+            hasMoreRows = rowsProcessed > 0 && rowsProcessed >= args.batchSize;
             context.report().addLine(String.format("Rows processed this loop %d", rowsProcessed));
             if (rowsProcessed > 0) {
               boolean cursorUnchanged =
@@ -297,8 +309,10 @@ public class SendMAEStep implements UpgradeStep {
         }
       } else if (args.urnBasedPagination) {
         RestoreIndicesResult previousResult = null;
-        int rowsProcessed = 1;
-        while (rowsProcessed > 0) {
+        // A batch shorter than the limit is the last one. Querying again would scan the rest of the
+        // table only to find nothing.
+        boolean hasMoreRows = true;
+        while (hasMoreRows) {
           args = args.clone();
           if (previousResult != null) {
             args.lastUrn = previousResult.lastUrn;
@@ -316,7 +330,8 @@ public class SendMAEStep implements UpgradeStep {
             RestoreIndicesResult result = future.get();
             reportStats(context, finalJobResult, result, rowCount, startTime);
             previousResult = result;
-            rowsProcessed = result.rowsMigrated + result.ignored;
+            int rowsProcessed = result.rowsMigrated + result.ignored;
+            hasMoreRows = rowsProcessed > 0 && rowsProcessed >= args.batchSize;
             context.report().addLine(String.format("Rows processed this loop %d", rowsProcessed));
             start += args.batchSize;
           } catch (InterruptedException | ExecutionException e) {
@@ -325,6 +340,7 @@ public class SendMAEStep implements UpgradeStep {
               break;
             } else {
               context.report().addLine("Exception while processing batch", e);
+              context.report().addLine(describeUrnPaginationFailure(args));
               executor.shutdown();
               return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.FAILED);
             }
@@ -366,6 +382,18 @@ public class SendMAEStep implements UpgradeStep {
       }
       return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.SUCCEEDED);
     };
+  }
+
+  private static String describeUrnPaginationFailure(final RestoreIndicesArgs args) {
+    final String position =
+        args.lastUrn == null || args.lastUrn.isEmpty()
+            ? "The first batch failed, so there is no cursor to resume from."
+            : String.format(
+                "The failed batch starts after lastUrn=%s, lastAspect=%s. Pass both to resume.",
+                args.lastUrn, args.lastAspect);
+    return String.format(
+        "%s The next run repeats the same query: if it timed out, raise %s (currently %d).",
+        position, RestoreIndices.QUERY_TIMEOUT_SECONDS_ARG_NAME, args.queryTimeoutSeconds);
   }
 
   private static void reportStats(

@@ -33,6 +33,7 @@ The following jobs are supported:
    - _urnLike_ (Optional): The urn pattern for producing events, using `%` as a wild card
    - _urnBasedPagination_ (Optional): Paginate the SQL results using the urn + aspect string instead of `OFFSET`. Defaults to false,
      though should improve performance for large amounts of data.
+   - _queryTimeoutSeconds_ (Optional): Fail a batch query that runs longer than this many seconds. Defaults to 1800; 0 disables it.
 
 5. **RestoreBackup**: Restores the primary storage - the SQL document DB - from an available backup of the local database. Requires that the backup reader and backup are provided. Note that this does not also restore the secondary indexes, the graph or search storage. To do so, you should run the **RestoreIndices** upgrade job.
    Arguments include:

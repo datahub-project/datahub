@@ -693,6 +693,8 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "ebean.optimisticWriteBatchEnabled",
           "ebean.optimisticWriteBatchMinSize",
           "ebean.cloudProvider",
+          "ebean.connectTimeoutSeconds",
+          "ebean.socketTimeoutSeconds",
           "ebean.driver",
           "ebean.leakTimeMinutes",
           "ebean.maxAgeMinutes",

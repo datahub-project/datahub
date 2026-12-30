@@ -35,6 +35,9 @@ public class RestoreIndicesArgs implements Cloneable {
   public boolean orderByCreatedOn = false;
   @Nullable public Timestamp lastCreatedOn;
 
+  /** SQL query timeout for each streamed read, in seconds. 0 means no timeout. */
+  public int queryTimeoutSeconds = 0;
+
   /**
    * Hint MySQL to read latest versions through {@code idx_version_urn_aspect}. Without it, the
    * URN-ordered scan can pick the primary key, which reads every version of every aspect between
