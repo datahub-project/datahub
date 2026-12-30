@@ -21,6 +21,20 @@ Document connectors built on the Python SDK (GitHub and GitLab documents, Hex, C
 
 The repository or source system now decides whether an imported document is published. To hide one, remove it at the source or exclude it from ingestion. Custom code that calls `Document.create_document` or `Document.create_external_document` and manages the document's status itself can pass `write_status=False` to keep its own stage.
 
+### Upgrade jobs: silent database reads and slow RestoreIndices queries now fail ([#22659](https://github.com/datahub-project/datahub/pull/22659))
+
+**Affected:** `datahub-upgrade` jobs with a database statement that runs for over an hour, and `RestoreIndices` runs with a batch query that takes over 30 minutes. SqlSetup is not affected. New database connections on GMS, the MCE consumer and upgrade jobs are also affected if they take more than 10 seconds to open.
+
+**Before:** there was no limit on how long a job waited, so a dropped connection could hang it forever.
+
+**Now:**
+
+- In upgrade jobs, a database read fails after 3600 seconds without data (`EBEAN_SOCKET_TIMEOUT_SECONDS`). On GMS and the MCE consumer this stays off unless you set it.
+- `RestoreIndices` cancels a batch query after 1800 seconds (`queryTimeoutSeconds`) and ends with FAILED.
+- Opening a connection fails after 10 seconds (`EBEAN_CONNECT_TIMEOUT_SECONDS`).
+
+**What to do:** nothing in most cases. If you have slower statements, raise the matching setting, or set it to `0` to remove the limit. `connectTimeout` and `socketTimeout` in your JDBC URL still take precedence. To resume a failed restore, see [Search and Graph Reindexing](./restore-indices.md#timeouts).
+
 ### SQL parsing: queries nested more than 200 levels deep are no longer parsed ([#22568](https://github.com/datahub-project/datahub/pull/22568))
 
 - **Affected:** ingestion of queries or views nested more than 200 levels deep. Brackets, subqueries, `CASE` expressions, chained prefix operators such as `NOT`, and joins still waiting for their `ON` all count.
@@ -1415,6 +1429,8 @@ Requirements:
 - [#21356](https://github.com/datahub-project/datahub/pull/21356) **(Ingestion / file source)** The `file` source now turns each `MetadataChangeEvent` it reads into one MCP per aspect, so transformers and sinks receive MCPs only. A `file` sink fed from it writes MCPs, and a custom transformer that handles only MCEs no longer sees these records. `datahub check metadata-file --rewrite` therefore rewrites an MCE file as MCPs, and its `--unpack-mces` flag has no effect. `datahub check metadata-file` now counts MCPs (one per aspect) instead of MCEs in its summary and lists the report warnings under it. An MCE with no aspects is skipped with a warning. An MCE that cannot be converted, such as one with an invalid URN, is reported as a failure for that record and the rest of the file is still read. The `aspect` option now applies to these MCPs too, so it ingests only the matching aspect from an MCE instead of the whole MCE; without it, the stored aspects are the same. With the `datahub-rest` sink in `SYNC` or `ASYNC` mode, each of those MCPs is its own request, so the timeline shows one change per aspect instead of one per MCE. **Action:** none, unless a custom transformer expects MCEs from a file or a recipe sets `aspect` over an MCE file and relies on the whole MCE being ingested.
 
 - [#21356](https://github.com/datahub-project/datahub/pull/21356) **(Ingestion / REST emitter)** `DatahubRestEmitter` and `DataHubGraph` now send a `MetadataChangeEvent` as its MCPs in one batch request, through the same endpoint the emitter uses for MCP batches, instead of posting it to `/entities?action=ingest`. The `datahub-rest` sink does the same in `SYNC` and `ASYNC` mode; the default `ASYNC_BATCH` mode already sent MCPs. The stored aspects are the same. MCEs now follow the emit mode like MCPs do: `emit_mce`, and `emit` without `emit_mode`, use the emitter's `default_emit_mode` or the `DATAHUB_EMIT_MODE` environment variable (default `SYNC_PRIMARY`) instead of always writing synchronously. In the sink's `ASYNC` mode, GMS writes MCE aspects asynchronously, so a validation or database error for them no longer shows in the run report. An MCE is no longer written all-or-nothing: if GMS rejects one aspect, others from the same MCE may already be stored. An MCE with no aspects is no longer sent at all. **Action:** none, unless you rely on an MCE being written atomically.
+
+- [#22524](https://github.com/datahub-project/datahub/pull/22524) **(Ingestion / REST sink)** An ingestion whose last requests DataHub refuses now shows as failed, with the failures in its report. Before, it showed as succeeded, although the exit code was already an error. **Action:** none. If an ingestion starts to show as failed, look at the sink failures in its report.
 
 ### Environment Variables
 

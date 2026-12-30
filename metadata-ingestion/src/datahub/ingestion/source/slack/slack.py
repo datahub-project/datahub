@@ -467,6 +467,7 @@ class SlackSource(StatefulIngestionSourceBase):
                         entityUrn=urn_channel,
                         aspect=DatasetPropertiesClass(
                             name=name,
+                            qualifiedName=name,
                             externalUrl=external_url,
                             description=f"Topic: {topic}\nPurpose: {purpose}",
                         ),

@@ -238,6 +238,7 @@
         "json": {
             "customProperties": {},
             "name": "events",
+            "qualifiedName": "postgrestest.partitioned.events",
             "tags": []
         }
     },
@@ -389,6 +390,7 @@
         "json": {
             "customProperties": {},
             "name": "logs_child",
+            "qualifiedName": "postgrestest.partitioned.logs_child",
             "tags": []
         }
     },
@@ -528,6 +530,7 @@
         "json": {
             "customProperties": {},
             "name": "logs",
+            "qualifiedName": "postgrestest.partitioned.logs",
             "tags": []
         }
     },

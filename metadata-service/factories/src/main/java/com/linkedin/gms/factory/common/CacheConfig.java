@@ -32,6 +32,7 @@ import com.linkedin.metadata.graph.cache.store.EntityGraphOperationalStatusSeria
 import java.util.List;
 import java.util.concurrent.TimeUnit;
 import javax.annotation.Nonnull;
+import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -47,6 +48,9 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 @Slf4j
 public class CacheConfig {
+
+  static final String HAZELCAST_LOCAL_ADDRESS_PROPERTY = "hazelcast.local.localAddress";
+
   public static final String THROTTLE_MAP = "distributedThrottle";
 
   @Value("${cache.primary.ttlSeconds:600}")
@@ -57,6 +61,9 @@ public class CacheConfig {
 
   @Value("${searchService.cache.hazelcast.serviceName:hazelcast-service}")
   private String hazelcastServiceName;
+
+  @Value("${searchService.cache.hazelcast.singleNodeLocalAddress:127.0.0.1}")
+  private String hazelcastSingleNodeLocalAddress;
 
   @Value("${searchService.cache.hazelcast.kubernetes-api-retries:}")
   private String kubernetesApiRetries;
@@ -174,6 +181,7 @@ public class CacheConfig {
           hazelcastServiceName);
       config.getNetworkConfig().getJoin().getKubernetesConfig().setEnabled(false);
       config.getNetworkConfig().getJoin().getAutoDetectionConfig().setEnabled(false);
+      applySingleNodeLocalAddress(config, hazelcastSingleNodeLocalAddress);
     } else {
       var kubernetesConfig =
           config.getNetworkConfig().getJoin().getKubernetesConfig().setEnabled(true);
@@ -195,6 +203,16 @@ public class CacheConfig {
     }
 
     return Hazelcast.newHazelcastInstance(config);
+  }
+
+  /**
+   * Sets the member address so Hazelcast does not scan the host's network interfaces for one. That
+   * scan fails startup when an interface disappears while it runs. A blank address keeps the scan.
+   */
+  static void applySingleNodeLocalAddress(Config config, @Nullable String localAddress) {
+    if (localAddress != null && !localAddress.isBlank()) {
+      config.setProperty(HAZELCAST_LOCAL_ADDRESS_PROPERTY, localAddress.trim());
+    }
   }
 
   @Bean

@@ -540,6 +540,9 @@ searchService:
   cache:
     hazelcast:
       serviceName: ${SEARCH_SERVICE_HAZELCAST_SERVICE_NAME:hazelcast-service}
+      # Member address when Hazelcast starts as a single node (quickstart, CI). Not used with Kubernetes join.
+      # Set to empty to let Hazelcast pick an address from the host's network interfaces.
+      singleNodeLocalAddress: ${SEARCH_SERVICE_HAZELCAST_SINGLE_NODE_LOCAL_ADDRESS:127.0.0.1}
       kubernetes-api-retries: ${SEARCH_SERVICE_HAZELCAST_KUBERNETES_API_RETRIES:5} # Hazelcast defaults: 3 attempts.
       service-dns-timeout: ${SEARCH_SERVICE_HAZELCAST_SERVICE_DNS_TIMEOUT:10} # Hazelcast default: 5 seconds.
       resolve-not-ready-addresses: ${SEARCH_SERVICE_HAZELCAST_RESOLVE_NOT_READY_ADDRESSES:true} # Hazelcast default: true.
@@ -691,6 +694,8 @@ ebean:
   maxAgeMinutes: ${EBEAN_MAX_AGE_MINUTES:120}
   leakTimeMinutes: ${EBEAN_LEAK_TIME_MINUTES:15}
   waitTimeoutMillis: ${EBEAN_WAIT_TIMEOUT_MILLIS:1000}
+  connectTimeoutSeconds: ${EBEAN_CONNECT_TIMEOUT_SECONDS:10} # MySQL/MariaDB/PostgreSQL connect timeout. 0 keeps the driver default; a value in the JDBC URL wins.
+  socketTimeoutSeconds: ${EBEAN_SOCKET_TIMEOUT_SECONDS:0} # Fail a statement whose connection is silent this long. 0 keeps the driver default (no limit); application-upgrade.yaml enables it for upgrade jobs.
   autoCommit: ${EBEAN_DATASOURCE_AUTOCOMMIT:true}
   autoCreateDdl: ${EBEAN_AUTOCREATE:false}
   postgresUseIamAuth: ${EBEAN_POSTGRES_USE_AWS_IAM_AUTH:false}

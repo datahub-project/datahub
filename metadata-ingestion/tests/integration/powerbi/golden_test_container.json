@@ -263,6 +263,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "public issue_history",
+            "qualifiedName": "library-dataset.public_issue_history",
             "description": "Library dataset description",
             "tags": []
         }
@@ -427,6 +428,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "SNOWFLAKE_TESTTABLE",
+            "qualifiedName": "library-dataset.SNOWFLAKE_TESTTABLE",
             "description": "Library dataset description",
             "tags": []
         }
@@ -591,6 +593,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "snowflake native-query",
+            "qualifiedName": "library-dataset.snowflake_native-query",
             "description": "Library dataset description",
             "tags": []
         }
@@ -755,6 +758,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "big-query-with-parameter",
+            "qualifiedName": "library-dataset.big-query-with-parameter",
             "description": "Library dataset description",
             "tags": []
         }
@@ -919,6 +923,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "snowflake native-query-with-join",
+            "qualifiedName": "library-dataset.snowflake_native-query-with-join",
             "description": "Library dataset description",
             "tags": []
         }
@@ -1083,6 +1088,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "job-history",
+            "qualifiedName": "library-dataset.job-history",
             "description": "Library dataset description",
             "tags": []
         }
@@ -1247,6 +1253,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "postgres_test_table",
+            "qualifiedName": "library-dataset.postgres_test_table",
             "description": "Library dataset description",
             "tags": []
         }
@@ -1520,6 +1527,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/ba0130a1-5b03-40de-9535-b34e778ea6ed/details",
             "name": "dbo_book_issue",
+            "qualifiedName": "hr_pbi_test.dbo_book_issue",
             "description": "hr pbi test description",
             "tags": []
         }
@@ -1684,6 +1692,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/ba0130a1-5b03-40de-9535-b34e778ea6ed/details",
             "name": "ms_sql_native_table",
+            "qualifiedName": "hr_pbi_test.ms_sql_native_table",
             "description": "hr pbi test description",
             "tags": []
         }
@@ -2554,6 +2563,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "public issue_history",
+            "qualifiedName": "library-dataset.public_issue_history",
             "description": "Library dataset description",
             "tags": []
         }
@@ -2693,6 +2703,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "SNOWFLAKE_TESTTABLE",
+            "qualifiedName": "library-dataset.SNOWFLAKE_TESTTABLE",
             "description": "Library dataset description",
             "tags": []
         }
@@ -2832,6 +2843,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "snowflake native-query",
+            "qualifiedName": "library-dataset.snowflake_native-query",
             "description": "Library dataset description",
             "tags": []
         }
@@ -2971,6 +2983,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "big-query-with-parameter",
+            "qualifiedName": "library-dataset.big-query-with-parameter",
             "description": "Library dataset description",
             "tags": []
         }
@@ -3110,6 +3123,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "snowflake native-query-with-join",
+            "qualifiedName": "library-dataset.snowflake_native-query-with-join",
             "description": "Library dataset description",
             "tags": []
         }
@@ -3249,6 +3263,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "job-history",
+            "qualifiedName": "library-dataset.job-history",
             "description": "Library dataset description",
             "tags": []
         }
@@ -3388,6 +3403,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "postgres_test_table",
+            "qualifiedName": "library-dataset.postgres_test_table",
             "description": "Library dataset description",
             "tags": []
         }
@@ -3812,6 +3828,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "public issue_history",
+            "qualifiedName": "library-dataset.public_issue_history",
             "description": "Library dataset description",
             "tags": []
         }
@@ -3951,6 +3968,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "SNOWFLAKE_TESTTABLE",
+            "qualifiedName": "library-dataset.SNOWFLAKE_TESTTABLE",
             "description": "Library dataset description",
             "tags": []
         }
@@ -4090,6 +4108,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "snowflake native-query",
+            "qualifiedName": "library-dataset.snowflake_native-query",
             "description": "Library dataset description",
             "tags": []
         }
@@ -4229,6 +4248,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "big-query-with-parameter",
+            "qualifiedName": "library-dataset.big-query-with-parameter",
             "description": "Library dataset description",
             "tags": []
         }
@@ -4368,6 +4388,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "snowflake native-query-with-join",
+            "qualifiedName": "library-dataset.snowflake_native-query-with-join",
             "description": "Library dataset description",
             "tags": []
         }
@@ -4507,6 +4528,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "job-history",
+            "qualifiedName": "library-dataset.job-history",
             "description": "Library dataset description",
             "tags": []
         }
@@ -4646,6 +4668,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "postgres_test_table",
+            "qualifiedName": "library-dataset.postgres_test_table",
             "description": "Library dataset description",
             "tags": []
         }
@@ -5884,6 +5907,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "public issue_history",
+            "qualifiedName": "library-dataset.public_issue_history",
             "description": "Library dataset description",
             "tags": []
         }
@@ -6023,6 +6047,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "SNOWFLAKE_TESTTABLE",
+            "qualifiedName": "library-dataset.SNOWFLAKE_TESTTABLE",
             "description": "Library dataset description",
             "tags": []
         }
@@ -6162,6 +6187,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "snowflake native-query",
+            "qualifiedName": "library-dataset.snowflake_native-query",
             "description": "Library dataset description",
             "tags": []
         }
@@ -6301,6 +6327,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "big-query-with-parameter",
+            "qualifiedName": "library-dataset.big-query-with-parameter",
             "description": "Library dataset description",
             "tags": []
         }
@@ -6440,6 +6467,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "snowflake native-query-with-join",
+            "qualifiedName": "library-dataset.snowflake_native-query-with-join",
             "description": "Library dataset description",
             "tags": []
         }
@@ -6579,6 +6607,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "job-history",
+            "qualifiedName": "library-dataset.job-history",
             "description": "Library dataset description",
             "tags": []
         }
@@ -6718,6 +6747,7 @@
             },
             "externalUrl": "https://app.powerbi.com/groups/64ED5CAD-7C10-4684-8180-826122881108/datasets/05169CD2-E713-41E6-9600-1D8066D95445/details",
             "name": "postgres_test_table",
+            "qualifiedName": "library-dataset.postgres_test_table",
             "description": "Library dataset description",
             "tags": []
         }

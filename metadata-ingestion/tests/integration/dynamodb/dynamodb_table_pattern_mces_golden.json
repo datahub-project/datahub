@@ -83,6 +83,7 @@
                 "Partition Key": "partitionKey"
             },
             "name": "Products",
+            "qualifiedName": "us-east-1.Products",
             "tags": []
         }
     },

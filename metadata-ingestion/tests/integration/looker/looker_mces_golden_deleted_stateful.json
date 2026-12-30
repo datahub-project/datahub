@@ -628,6 +628,7 @@
             },
             "externalUrl": "https://looker.company.com/explore/data/my_view",
             "name": "My Explore View",
+            "qualifiedName": "data.explore.my_view",
             "description": "lorem ipsum",
             "tags": []
         }

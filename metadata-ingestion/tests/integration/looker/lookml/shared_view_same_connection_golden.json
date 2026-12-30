@@ -276,6 +276,7 @@
                 "looker.model": "model_one"
             },
             "name": "shared_view",
+            "qualifiedName": "shared_view_project.model_one.view.shared_view",
             "tags": []
         }
     },
@@ -544,6 +545,7 @@
                 "looker.model": "model_two"
             },
             "name": "shared_view",
+            "qualifiedName": "shared_view_project.model_two.view.shared_view",
             "tags": []
         }
     },

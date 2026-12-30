@@ -242,6 +242,7 @@
                 "Schema Name": "numeric_topic-value"
             },
             "name": "numeric_topic",
+            "qualifiedName": "numeric_topic",
             "tags": []
         }
     },
@@ -386,6 +387,7 @@
                 "Schema Name": "key_value_topic-value"
             },
             "name": "key_value_topic",
+            "qualifiedName": "key_value_topic",
             "description": "Value schema for kafka topic",
             "tags": []
         }
@@ -621,6 +623,7 @@
                 "Schema Name": "value_topic-value"
             },
             "name": "value_topic",
+            "qualifiedName": "value_topic",
             "description": "Value schema for kafka topic",
             "tags": []
         }

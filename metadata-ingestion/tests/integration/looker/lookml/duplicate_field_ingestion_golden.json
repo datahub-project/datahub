@@ -399,6 +399,7 @@
                 "looker.model": "data"
             },
             "name": "dataset_lineages",
+            "qualifiedName": "lkml_samples.view.dataset_lineages",
             "tags": []
         }
     },

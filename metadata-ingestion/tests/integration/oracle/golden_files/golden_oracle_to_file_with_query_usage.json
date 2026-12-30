@@ -241,6 +241,7 @@
                 "view_definition": "SELECT\n    SYSDATE AS refresh_date,\n    'Analytics Data' AS description,\n    1 AS record_count\nFROM DUAL"
             },
             "name": "simple_analytics",
+            "qualifiedName": "analytics_schema.simple_analytics",
             "tags": []
         }
     },
@@ -856,6 +857,7 @@
         "json": {
             "customProperties": {},
             "name": "departments",
+            "qualifiedName": "hr_schema.departments",
             "tags": []
         }
     },
@@ -1031,6 +1033,7 @@
         "json": {
             "customProperties": {},
             "name": "employees",
+            "qualifiedName": "hr_schema.employees",
             "tags": []
         }
     },
@@ -1305,6 +1308,7 @@
                 "view_definition": "SELECT\n    department_id,\n    COUNT(*) AS employee_count,\n    AVG(salary) AS avg_salary,\n    MAX(salary) AS max_salary,\n    MIN(salary) AS min_salary\nFROM employees\nGROUP BY department_id"
             },
             "name": "employee_summary",
+            "qualifiedName": "hr_schema.employee_summary",
             "tags": []
         }
     },
@@ -1904,6 +1908,7 @@
         "json": {
             "customProperties": {},
             "name": "orders",
+            "qualifiedName": "sales_schema.orders",
             "tags": []
         }
     },
@@ -2103,6 +2108,7 @@
         "json": {
             "customProperties": {},
             "name": "order_items",
+            "qualifiedName": "sales_schema.order_items",
             "tags": []
         }
     },
@@ -2305,6 +2311,7 @@
                 "view_definition": "SELECT\n    TO_CHAR(order_date, 'YYYY-MM') AS order_month,\n    COUNT(*) AS order_count,\n    SUM(order_total) AS total_revenue,\n    AVG(order_total) AS avg_order_value\nFROM orders\nGROUP BY TO_CHAR(order_date, 'YYYY-MM')"
             },
             "name": "order_summary",
+            "qualifiedName": "sales_schema.order_summary",
             "tags": []
         }
     },

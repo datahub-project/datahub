@@ -53,7 +53,7 @@ public class CheckedConsumerTest {
   @Test
   public void testValidationCache() {
     CheckedConsumer checkedConsumer =
-        new CheckedConsumer(kafkaConsumer, Duration.ofSeconds(2), Duration.ofMillis(100), null);
+        new CheckedConsumer(kafkaConsumer, Duration.ofSeconds(2), Duration.ofMinutes(5), null);
 
     when(kafkaConsumer.assignment()).thenReturn(Collections.emptySet());
     when(kafkaConsumer.partitionsFor(anyString(), any(Duration.class)))

@@ -12784,6 +12784,7 @@
                 "extractLastUpdateTime": "2018-02-09T00:05:25Z"
             },
             "name": "Marketo",
+            "qualifiedName": "default/Email Performance by Campaign/Marketo",
             "tags": []
         }
     },
@@ -14815,6 +14816,7 @@
         "json": {
             "customProperties": {},
             "name": "Customer Payment Query",
+            "qualifiedName": "default/Dvdrental Workbook/Customer Payment Query",
             "tags": []
         }
     },
@@ -15218,6 +15220,7 @@
         "json": {
             "customProperties": {},
             "name": "actor+ (dvdrental)",
+            "qualifiedName": "default/Dvdrental Workbook/actor+ (dvdrental)",
             "tags": []
         }
     },
@@ -16195,6 +16198,7 @@
         "json": {
             "customProperties": {},
             "name": "Superstore Datasource",
+            "qualifiedName": "default/Dvdrental Workbook/Superstore Datasource",
             "tags": []
         }
     },
@@ -17222,6 +17226,7 @@
                 "extractLastUpdateTime": "2018-01-18T19:35:39Z"
             },
             "name": "Requests",
+            "qualifiedName": "default/Executive Dashboard/Requests",
             "tags": []
         }
     },
@@ -24156,6 +24161,7 @@
                 "extractLastUpdateTime": "2018-01-18T20:21:33Z"
             },
             "name": "Problems",
+            "qualifiedName": "default/Executive Dashboard/Problems",
             "tags": []
         }
     },
@@ -28338,6 +28344,7 @@
                 "extractLastUpdateTime": "2018-01-18T20:13:08Z"
             },
             "name": "Incidents",
+            "qualifiedName": "default/Executive Dashboard/Incidents",
             "tags": []
         }
     },
@@ -33750,6 +33757,7 @@
         "json": {
             "customProperties": {},
             "name": "test publish datasource",
+            "qualifiedName": "default/Workbook published ds/test publish datasource",
             "tags": []
         }
     },
@@ -34160,6 +34168,7 @@
                 "extractLastUpdateTime": "2018-02-09T00:05:25Z"
             },
             "name": "New DataSource",
+            "qualifiedName": "default/Workbook published ds/New DataSource",
             "tags": []
         }
     },
@@ -34537,6 +34546,7 @@
                 "luid": "ffd72f16-004a-4a7d-8f5b-a8fd18d4317d"
             },
             "name": "test publish datasource",
+            "qualifiedName": "default/test publish datasource",
             "description": "description for test publish datasource",
             "tags": []
         }
@@ -35072,6 +35082,7 @@
                 "luid": "db86f6cc-9c0e-400f-9fe0-0777f31c6ae2"
             },
             "name": "Superstore Datasource",
+            "qualifiedName": "Samples/Superstore Datasource",
             "description": "Description for Superstore dataset",
             "tags": []
         }
@@ -36188,6 +36199,7 @@
         "json": {
             "customProperties": {},
             "name": "Customer Payment Query",
+            "qualifiedName": "default/Dvdrental Workbook/Customer Payment Query",
             "tags": []
         }
     },
@@ -36486,6 +36498,7 @@
         "json": {
             "customProperties": {},
             "name": "test publish datasource",
+            "qualifiedName": "default/test publish datasource",
             "tags": []
         }
     },
@@ -36715,6 +36728,7 @@
         "json": {
             "customProperties": {},
             "name": "AbcJoinWorkbook",
+            "qualifiedName": "SubProject1/AbcJoinWorkbook",
             "tags": []
         }
     },

@@ -359,7 +359,7 @@ class HiveStorageLineage:
         platform_instance = self.config.storage_platform_instance
 
         try:
-            props = DatasetPropertiesClass(name=path)
+            props = DatasetPropertiesClass(name=path, qualifiedName=path)
             yield MetadataWorkUnit(
                 id=f"storage-{storage_urn}-props",
                 mcp=MetadataChangeProposalWrapper(

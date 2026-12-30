@@ -121,6 +121,7 @@
                 "Schema Name": "numeric_topic-value"
             },
             "name": "numeric_topic",
+            "qualifiedName": "numeric_topic",
             "description": "Curated in the Stream Catalog",
             "tags": []
         }
@@ -346,6 +347,7 @@
                 "retention_days": "30"
             },
             "name": "key_value_topic",
+            "qualifiedName": "key_value_topic",
             "description": "Value schema for kafka topic",
             "tags": []
         }
@@ -593,6 +595,7 @@
                 "owning_team": "analytics"
             },
             "name": "value_topic",
+            "qualifiedName": "value_topic",
             "description": "Value schema for kafka topic",
             "tags": []
         }

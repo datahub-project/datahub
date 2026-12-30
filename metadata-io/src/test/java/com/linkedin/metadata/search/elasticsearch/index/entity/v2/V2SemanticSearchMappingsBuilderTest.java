@@ -280,6 +280,20 @@ public class V2SemanticSearchMappingsBuilderTest {
   }
 
   @Test
+  public void testCamelCaseEntitiesGetSemanticIndex() {
+    Collection<IndexMapping> result =
+        semanticSearchMappingsBuilder.getIndexMappings(operationContext, Collections.emptyList());
+
+    Set<String> indexNames = new java.util.HashSet<>();
+    result.forEach(mapping -> indexNames.add(mapping.getIndexName()));
+    assertTrue(indexNames.contains("datajobindex_v2_semantic"), indexNames.toString());
+    assertTrue(indexNames.contains("dataflowindex_v2_semantic"), indexNames.toString());
+    assertTrue(indexNames.contains("glossarytermindex_v2_semantic"), indexNames.toString());
+    assertTrue(indexNames.contains("datasetindex_v2_semantic"), indexNames.toString());
+    assertFalse(indexNames.contains("dataproductindex_v2_semantic"), indexNames.toString());
+  }
+
+  @Test
   public void testEntityFiltering() {
     // Create config with only dataset enabled
     SemanticSearchConfiguration limitedConfig = new SemanticSearchConfiguration();

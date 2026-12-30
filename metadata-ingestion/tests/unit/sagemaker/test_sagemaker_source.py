@@ -1,5 +1,7 @@
+from typing import Optional
 from unittest.mock import patch
 
+import pytest
 import time_machine
 from botocore.stub import Stubber
 
@@ -248,3 +250,29 @@ def test_sagemaker_ingest(tmp_path, pytestconfig):
 
 def test_doc_test_run() -> None:
     assert_doctest(datahub.ingestion.source.aws.sagemaker_processors.models)
+
+
+@pytest.mark.parametrize(
+    "dataset, expected_path, expected_name",
+    [
+        (
+            {"uri": "s3://my-bucket/path/to/file.csv"},
+            "my-bucket/path/to/file.csv",
+            "file.csv",
+        ),
+        ({"uri": "s3://my-bucket/path/to/dir/"}, "my-bucket/path/to/dir", "dir"),
+        ({"uri": "s3://my-bucket/"}, "my-bucket", "my-bucket"),
+        ({"uri": ""}, None, None),
+        ({}, None, None),
+    ],
+)
+def test_sagemaker_job_dataset_path_parsing(
+    dataset: dict, expected_path: Optional[str], expected_name: Optional[str]
+) -> None:
+    from datahub.ingestion.source.aws.sagemaker_processors.jobs import (
+        _dataset_display_name,
+        _dataset_path,
+    )
+
+    assert _dataset_path(dataset) == expected_path
+    assert _dataset_display_name(dataset) == expected_name
