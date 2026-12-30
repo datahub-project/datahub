@@ -1,5 +1,5 @@
 from dataclasses import asdict, dataclass
-from typing import Dict, List, Protocol, runtime_checkable
+from typing import Dict, List, Optional, Protocol, runtime_checkable
 
 BROWSE_DEFAULT_LIMIT = 200
 
@@ -16,6 +16,9 @@ class BrowseItem:
     type: str
     # Whether the recipe already names this item.
     configured: bool
+    # The listed item this one is inside, for a form to show a tree. None at the
+    # top. An item always comes after its parent, so a cut-off list has no orphans.
+    parent_id: Optional[str] = None
 
     def to_dict(self) -> Dict[str, object]:
         return asdict(self)
