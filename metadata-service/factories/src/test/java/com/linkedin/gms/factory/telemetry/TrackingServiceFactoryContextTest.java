@@ -9,6 +9,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 
 import com.datahub.telemetry.TrackingDestination;
 import com.datahub.telemetry.TrackingService;
@@ -135,6 +136,20 @@ public class TrackingServiceFactoryContextTest {
               assertThat(trackingService(context).track(EVENT, OP_CONTEXT, null, null, event()))
                   .isEqualTo(1);
               verify(publisher).publish(any(), eq("my-usage-topic"), anyString(), anyString());
+            });
+  }
+
+  @Test
+  public void testAnalyticsDisabledPublishesNoUsageEvents() {
+    UsageEventPublisher publisher = mock(UsageEventPublisher.class);
+    runner()
+        .withPropertyValues("telemetry.enabledServer=false", "platformAnalytics.enabled=false")
+        .withBean("dataHubUsageEventProducer", UsageEventPublisher.class, () -> publisher)
+        .run(
+            context -> {
+              assertThat(trackingService(context).track(EVENT, OP_CONTEXT, null, null, event()))
+                  .isZero();
+              verifyNoInteractions(publisher);
             });
   }
 
