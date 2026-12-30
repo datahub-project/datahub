@@ -266,6 +266,7 @@ def _table_name_from_sqlglot_table(
 Urn = str
 
 SQL_PARSE_RESULT_CACHE_SIZE = get_sql_parse_cache_size()
+_COLUMN_NAME_CACHE_SIZE = 10_000
 SQL_LINEAGE_TIMEOUT_ENABLED = get_boolean_env_variable(
     "SQL_LINEAGE_TIMEOUT_ENABLED", True
 )
@@ -1271,7 +1272,11 @@ def _prepare_query_columns(
             # cooperative_timeout cannot stop it. Interrupt on the same deadline.
             with interrupt_on_cooperative_deadline():
                 optimized = sqlglot.optimizer.optimizer.optimize(
-                    statement,
+                    # Skipping the copy is safe because _sqlglot_lineage_inner owns
+                    # this tree, but a copy also has no parent. Some rules walk up
+                    # past the select, e.g. into the aliased subquery of a MERGE's
+                    # USING, so detach it to keep them inside it.
+                    statement.pop(),
                     dialect=dialect,
                     schema=sqlglot_db_schema,
                     qualify_columns=True,
@@ -1282,6 +1287,7 @@ def _prepare_query_columns(
                     catalog=default_db,
                     db=default_schema,
                     rules=_OPTIMIZE_RULES,
+                    copy=False,
                     datahub_optimizer_stats=optimizer_stats,
                 )
             if not isinstance(optimized, sqlglot.exp.Expression):
@@ -1884,6 +1890,13 @@ def _parent_leaf_subfields(
     return subfields_by_leaf
 
 
+@functools.lru_cache(maxsize=_COLUMN_NAME_CACHE_SIZE)
+def _column_name_from_node_name(node_name: str) -> str:
+    # Sqlglot names lineage nodes by calling .sql(), so we have to do the inverse.
+    # sqlglot renders them without a dialect, so they are parsed without one too.
+    return sqlglot.parse_one(node_name).this.name
+
+
 def _get_direct_raw_col_upstreams(
     lineage_node: sqlglot.lineage.Node,
     dialect: Optional[sqlglot.Dialect] = None,
@@ -1926,9 +1939,7 @@ def _get_direct_raw_col_upstreams(
                 # column-level lineage, so we skip it.
                 continue
 
-            # Parse the column name out of the node name.
-            # Sqlglot calls .sql(), so we have to do the inverse.
-            normalized_col = sqlglot.parse_one(node.name).this.name
+            normalized_col = _column_name_from_node_name(node.name)
 
             # No parent (root leaf) or a name absent from the map means no subfield;
             # the "" fallback emits the base column.
@@ -2165,6 +2176,10 @@ def _list_joins(
 
     joins: List[_JoinInfo] = []
 
+    # Every scope lies within the root expression, so one search can rule out the
+    # full subtree walk that each scope would otherwise need.
+    has_lateral = root_scope.expression.find(sqlglot.exp.Lateral) is not None
+
     scope: sqlglot.optimizer.Scope
     for scope in root_scope.traverse():
         cooperate()
@@ -2279,8 +2294,9 @@ def _list_joins(
                 )
             )
 
-        # Handle LATERAL constructs
-        for lateral in scope.expression.find_all(sqlglot.exp.Lateral):
+        # PART 2: Handle LATERAL constructs
+        laterals = scope.expression.find_all(sqlglot.exp.Lateral) if has_lateral else ()
+        for lateral in laterals:
             # Get tables from non-lateral FROM clauses
             qualified_left: OrderedSet[_TableName] = OrderedSet()
             for from_clause in scope.find_all(sqlglot.exp.From):

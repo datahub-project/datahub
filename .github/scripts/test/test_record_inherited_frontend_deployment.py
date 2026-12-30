@@ -281,13 +281,18 @@ def test_truncated_compare_does_not_inherit() -> None:
     assert client.created == []
 
 
-def test_skips_a_newer_release_publish_the_commit_does_not_descend_from() -> None:
+def _two_published_deployments() -> FakeClient:
     client = FakeClient()
     client.deployments = [
         _deployment(3, "rrrr", created_at="2026-10-03T00:00:00Z"),
         _deployment(2, "bbbb", created_at="2026-10-02T00:00:00Z"),
     ]
     client.statuses = {3: [_success(OLDER_URL)], 2: [_success(PAGES_URL)]}
+    return client
+
+
+def test_skips_a_newer_release_publish_the_commit_does_not_descend_from() -> None:
+    client = _two_published_deployments()
     client.changed[("rrrr", "cccc")] = None
     client.changed[("bbbb", "cccc")] = ["metadata-service/src/Main.java"]
 
@@ -318,12 +323,7 @@ def test_prefers_an_ancestor_whose_frontend_matches_over_a_newer_stale_one() -> 
 
 
 def test_a_failed_compare_moves_on_to_the_next_publish() -> None:
-    client = FakeClient()
-    client.deployments = [
-        _deployment(3, "rrrr", created_at="2026-10-03T00:00:00Z"),
-        _deployment(2, "bbbb", created_at="2026-10-02T00:00:00Z"),
-    ]
-    client.statuses = {3: [_success(OLDER_URL)], 2: [_success(PAGES_URL)]}
+    client = _two_published_deployments()
     client.changed[("rrrr", "cccc")] = inherited.GitHubAPIError("GET compare failed: 502")
     client.changed[("bbbb", "cccc")] = ["metadata-service/src/Main.java"]
 

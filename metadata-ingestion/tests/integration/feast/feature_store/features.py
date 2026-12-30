@@ -36,6 +36,7 @@ driver_hourly_stats_view = FeatureView(
         Field(
             name="acc_rate",
             dtype=feast.types.Float64,
+            description="Share of the offered trips that the driver accepted",
             tags=dict(description="Acc rate"),
         ),
         Field(
@@ -51,6 +52,7 @@ driver_hourly_stats_view = FeatureView(
     ],
     online=True,
     source=driver_hourly_stats_source,
+    description="Hourly statistics of each driver",
     tags={"name": "deprecated"},
     owner="MOCK_OWNER",
 )
@@ -73,6 +75,7 @@ input_request = RequestSource(
         Field(name="conv_rate_plus_val1", dtype=feast.types.Float64),
         Field(name="conv_rate_plus_val2", dtype=feast.types.Float64),
     ],
+    description="Conversion rate plus the values of the request",
 )
 def transformed_conv_rate(inputs: pd.DataFrame) -> pd.DataFrame:
     df = pd.DataFrame()

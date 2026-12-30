@@ -1127,6 +1127,9 @@ elasticsearch:
       hybridReadEnabled: ${ELASTICSEARCH_ENTITY_INDEX_V3_HYBRID_READ_ENABLED:false}
       analyzerConfig: ${ELASTICSEARCH_ENTITY_INDEX_V3_ANALYZER_CONFIG:search_entity_analyzer_config.yaml}
       mappingConfig: ${ELASTICSEARCH_ENTITY_INDEX_V3_MAPPING_CONFIG:search_entity_mapping_config.yaml}
+      # Shortest word the V3 analyzers keep. ELASTICSEARCH_MIN_SEARCH_FILTER_LENGTH applies to V2
+      # only. Changing it reindexes the V3 indices.
+      minTokenLength: ${ELASTICSEARCH_ENTITY_INDEX_V3_MIN_TOKEN_LENGTH:2}
       maxFieldsLimit: ${ELASTICSEARCH_ENTITY_INDEX_V3_MAX_FIELDS_LIMIT:5000}
     semanticSearch:
       enabled: ${ELASTICSEARCH_SEMANTIC_SEARCH_ENABLED:false}
@@ -1596,12 +1599,12 @@ elasticsearch:
           keepAlive: ${SEARCH_V3_TEMPLATES_CONCURRENCY_KEEP_ALIVE_SECONDS:60}
         defaults:
           fulltext:
-            default: urn:li:searchTemplate:search
+            default: ${SEARCH_V3_TEMPLATES_DEFAULT_FULLTEXT:urn:li:searchTemplate:search}
             # elasticsearch8: urn:li:searchTemplate:searchEs8
             # opensearch3: urn:li:searchTemplate:searchOs3
             # postgres: urn:li:searchTemplate:searchPostgres
           structured:
-            default: urn:li:searchTemplate:structured
+            default: ${SEARCH_V3_TEMPLATES_DEFAULT_STRUCTURED:urn:li:searchTemplate:structured}
           # The typeahead template autocomplete renders. It is read even when templates are off,
           # so it must be set; startup fails on a blank default. Engine slots work as above.
           autocomplete:
@@ -1614,18 +1617,18 @@ elasticsearch:
           # incoming surface so it does not keep searchLight.
           searchEntities:
             fulltext:
-              default: urn:li:searchTemplate:searchLight
+              default: ${SEARCH_V3_TEMPLATES_DEFAULT_SEARCH_ENTITIES:urn:li:searchTemplate:searchLight}
           scrollEntities:
             fulltext:
-              default: urn:li:searchTemplate:search
+              default: ${SEARCH_V3_TEMPLATES_DEFAULT_SCROLL_ENTITIES:urn:li:searchTemplate:search}
           aggregateEntities:
             fulltext:
-              default: urn:li:searchTemplate:search
+              default: ${SEARCH_V3_TEMPLATES_DEFAULT_AGGREGATE_ENTITIES:urn:li:searchTemplate:search}
           # Semantic search, when its rollout above serves it. Only a vector rung may serve this
           # surface: a slot that selects a keyword template fails the search.
           semanticSearch:
             fulltext:
-              default: urn:li:searchTemplate:semantic
+              default: ${SEARCH_V3_TEMPLATES_DEFAULT_SEMANTIC_SEARCH:urn:li:searchTemplate:semantic}
 
 
 # TODO: Kafka topic convention

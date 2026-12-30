@@ -4,6 +4,7 @@ import static auth.AuthUtils.REDIRECT_URL_COOKIE_NAME;
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
@@ -733,6 +734,69 @@ public class AuthenticationControllerTest {
             "Must not redirect to protocol-relative URL: " + redirectUriEncoded);
       }
     }
+  }
+
+  @Test
+  public void testAuthenticateWithNoAuthEnabledFailsClosedWithoutFallbackOptIn() {
+    Config config =
+        ConfigFactory.parseString(
+            "datahub.basePath = \"\"\n"
+                + "auth.cookie.ttlInHours = 24\n"
+                + "auth.cookie.secure = true\n"
+                + "auth.cookie.sameSite = Lax\n"
+                + "auth.jaas.enabled = false\n"
+                + "auth.native.enabled = false\n");
+
+    AuthenticationController testController = new AuthenticationController(config);
+    testController.ssoManager = ssoManager;
+    testController.authClient = authClient;
+    when(ssoManager.isSsoEnabled()).thenReturn(false);
+
+    Http.Request request =
+        new Http.RequestBuilder()
+            .method("GET")
+            .uri("/authenticate?redirect_uri=/dashboard")
+            .build();
+
+    Result result = testController.authenticate(request);
+
+    // Play Framework's Results.redirect() returns 303 by default
+    assertEquals(303, result.status());
+    String redirectLocation = result.redirectLocation().orElse("");
+    assertTrue(redirectLocation.contains("error_msg"));
+    assertTrue(redirectLocation.contains("No authentication mechanism is enabled"));
+    verify(authClient, never()).generateSessionTokenForUser(anyString(), anyString());
+  }
+
+  @Test
+  public void testAuthenticateWithNoAuthAndFallbackOptInUsesDefaultUser() {
+    Config config =
+        ConfigFactory.parseString(
+            "datahub.basePath = \"\"\n"
+                + "auth.cookie.ttlInHours = 24\n"
+                + "auth.cookie.secure = true\n"
+                + "auth.cookie.sameSite = Lax\n"
+                + "auth.jaas.enabled = false\n"
+                + "auth.native.enabled = false\n"
+                + "auth.fallback.enabled = true\n");
+
+    AuthenticationController testController = new AuthenticationController(config);
+    testController.ssoManager = ssoManager;
+    testController.authClient = authClient;
+    when(ssoManager.isSsoEnabled()).thenReturn(false);
+
+    Http.Request request =
+        new Http.RequestBuilder()
+            .method("GET")
+            .uri("/authenticate?redirect_uri=/dashboard")
+            .build();
+
+    Result result = testController.authenticate(request);
+
+    // Play Framework's Results.redirect() returns 303 by default
+    assertEquals(303, result.status());
+    assertEquals("/dashboard", result.redirectLocation().orElse(""));
+    verify(authClient).generateSessionTokenForUser(eq("datahub"), anyString());
   }
 
   @Test

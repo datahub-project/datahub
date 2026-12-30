@@ -1,0 +1,13 @@
+{
+  "format": [
+    "java"
+  ],
+  "pattern": "**/*.java",
+  "mode": "weak",
+  "minTokens": 50,
+  "minLines": 6,
+  "maxLines": 20000,
+  "ignorePattern": [
+    "(?m)^[ \\t]*import[ \\t]+[^;\\n]+;"
+  ]
+}

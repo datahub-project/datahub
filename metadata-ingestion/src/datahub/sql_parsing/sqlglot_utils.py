@@ -3,7 +3,7 @@ from datahub.sql_parsing._sqlglot_patch import SQLGLOT_PATCHED
 import functools
 import logging
 import re
-from typing import Dict, Iterable, List, Optional, Tuple, Union
+from typing import Dict, Iterable, List, Optional, Tuple, Type, Union
 
 import sqlglot
 import sqlglot.errors
@@ -104,13 +104,20 @@ def get_dialect(platform: DialectOrStr) -> sqlglot.Dialect:
 def is_dialect_instance(
     dialect: sqlglot.Dialect, platforms: Union[str, Iterable[str]]
 ) -> bool:
-    platforms = [platforms] if isinstance(platforms, str) else list(platforms)
+    return _is_dialect_subclass(
+        type(dialect),
+        (platforms,) if isinstance(platforms, str) else tuple(platforms),
+    )
 
-    dialects = [get_dialect(platform) for platform in platforms]
 
-    if any(isinstance(dialect, dialect_class.__class__) for dialect_class in dialects):
-        return True
-    return False
+# Keyed on the class because get_dialect() returns a new instance for every call.
+@functools.lru_cache(maxsize=1024)
+def _is_dialect_subclass(
+    dialect_class: Type[sqlglot.Dialect], platforms: Tuple[str, ...]
+) -> bool:
+    return any(
+        issubclass(dialect_class, type(get_dialect(platform))) for platform in platforms
+    )
 
 
 @functools.lru_cache(maxsize=SQL_PARSE_CACHE_SIZE)
@@ -337,7 +344,10 @@ def generalize_query(expression: sqlglot.exp.ExpOrStr, dialect: DialectOrStr) ->
     dialect = get_dialect(dialect)
     expression = sqlglot.maybe_parse(expression, dialect=dialect)
 
+    simplified_nodes: List[sqlglot.exp.Expression] = []
+
     def _simplify_node_expressions(node: sqlglot.exp.Expression) -> None:
+        simplified_nodes.append(node)
         # Replace all literals in the expressions with a single placeholder.
         is_last_literal = True
         for i, expression in reversed(list(enumerate(node.expressions))):
@@ -388,7 +398,15 @@ def generalize_query(expression: sqlglot.exp.ExpOrStr, dialect: DialectOrStr) ->
 
     transformed = expression.transform(_strip_expression, copy=True)
     assert transformed is not None
-    return transformed.sql(dialect=dialect)
+
+    # _simplify_node_expressions edits lists directly, which leaves the parent and
+    # index of their items stale. The generator rewrites nodes through those links,
+    # and we don't let it make the copy that would repair them.
+    for node in simplified_nodes:
+        node.set("expressions", node.expressions)
+
+    # transformed is already our own copy, so the generator may mutate it.
+    return transformed.sql(dialect=dialect, copy=False)
 
 
 _QUERY_SHAPE_MAX_LENGTH = 300
