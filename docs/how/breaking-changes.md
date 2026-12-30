@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Entity APIs: reading execution requests needs Manage Metadata Ingestion
+### Entity APIs: reading execution requests needs Manage Metadata Ingestion ([#22656](https://github.com/datahub-project/datahub/pull/22656))
 
 **Affected:** API clients that read `dataHubExecutionRequest` entities through the OpenAPI or Rest.li entity APIs with a user token.
 
