@@ -719,26 +719,51 @@ def test_reindex_builds_the_indexes_without_a_close(store: Open) -> None:
     assert indexed == {"urn", "text", "name_and_urn"}
 
 
-def test_vector_hits_leave_room_for_a_keyword_hit(
+def test_every_fifth_semantic_result_is_a_keyword_hit(
     store: Open, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    lite = store(semantic=True, search_limit=5)
-    for i in range(8):
+    lite = store(semantic=True, search_limit=10)
+    for i in range(12):
         _write(lite, f"urn:li:document:{i}", _document(f"Report {i}", "Revenue."))
-    _write(lite, DOCUMENT_URN, _document("Quokka", "Something else."))
+    rare = ["urn:li:document:quokka", "urn:li:document:quokkas"]
+    _write(lite, rare[0], _document("Quokka", "Quokka quokka."))
+    _write(lite, rare[1], _document("Other", "A quokka, among many other things."))
     lite._sync_chunks()
     vector_hits = lite._vector_hits
     monkeypatch.setattr(
         lite,
         "_vector_hits",
-        lambda *args: [h for h in vector_hits(*args) if h["urn"] != DOCUMENT_URN],
+        lambda *args: [h for h in vector_hits(*args) if h["urn"] not in rare],
     )
     table = lite._open_table("chunks")
     assert table
-    nearest = [h["urn"] for h in lite._vector_hits(table, "revenue quokka")]
-    assert _hits(lite, "revenue quokka") == [*nearest[:4], DOCUMENT_URN]
-    # Without a keyword hit, vectors still fill every place.
-    assert _hits(lite, "unmatched words") and len(_hits(lite, "zzz yyy")) == 5
+    nearest = [h["urn"] for h in lite._vector_hits(table, "a quokka")]
+    assert len(nearest) == 12
+    assert _hits(lite, "a quokka") == [*nearest[:4], rare[0], *nearest[4:8], rare[1]]
+    # Without a keyword hit, vectors fill every place.
+    nearest = [h["urn"] for h in lite._vector_hits(table, "zzz yyy")]
+    assert _hits(lite, "zzz yyy") == nearest[:10]
+    # And without vectors, keyword hits do.
+    monkeypatch.setattr(lite, "_vector_hits", lambda *args: [])
+    assert _hits(lite, "a quokka") == rare
+
+
+def test_semantic_search_does_both_lookups_at_the_same_time(
+    store: Open, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lite = store(semantic=True)
+    _write(lite, DOCUMENT_URN, _document("Refunds", "Money back for customers."))
+    lite._sync_chunks()
+    # Each lookup waits here until the other has started too.
+    both_started = threading.Barrier(2, timeout=10)
+    for name in ("_vector_hits", "_keyword_hits"):
+
+        def lookup(*args: Any, original: Any = getattr(lite, name)) -> Any:
+            both_started.wait()
+            return original(*args)
+
+        monkeypatch.setattr(lite, name, lookup)
+    assert _hits(lite, "money back") == [DOCUMENT_URN]
 
 
 # --- Reads that share an instance, or cover the whole store

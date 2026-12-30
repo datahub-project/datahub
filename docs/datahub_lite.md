@@ -718,9 +718,9 @@ How free-form search works depends on the query:
 
 - A single word is treated as a name. Entities with exactly that name come first, then those that contain it in
   their name or urn, then those that mention it elsewhere.
-- With an `embedding` model, a longer query finds the text that is closest in meaning, and up to a fifth of the
-  results are kept for text that shares its words. Without a model, it finds the text that shares the most relevant
-  words.
+- With an `embedding` model, a longer query finds the text that is closest in meaning, and every fifth result is the
+  next best match for its words, so that a rare word in the query is not missed. Without a model, it finds the text that
+  shares the most relevant words.
 
 Good to know:
 

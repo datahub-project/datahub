@@ -24,6 +24,7 @@ import re
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import timedelta
 from typing import (
@@ -150,8 +151,8 @@ _VECTOR_INDEX_ABOVE_ROWS = 10_000
 _ROWS_PER_VECTOR_PARTITION = 1000
 _VECTOR_PARTITIONS_READ = 20
 _VECTOR_INDEX_BITS = 5
-# One in this many results is kept for keyword hits when vectors could fill them all.
-_KEYWORD_SHARE = 5
+# Every fifth result of a semantic search is the next best keyword hit.
+_PLACES_PER_KEYWORD_HIT = 5
 # Rows held in memory at a time when a query has to read every aspect.
 _SCAN_ROWS = 1000
 # Long enough that a reader which opened an older version can finish with it.
@@ -829,27 +830,45 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
 
     def _rank(self, table: lance.LanceDataset, query: str) -> Iterator[Dict[str, Any]]:
         if re.search(r"\s", query):
-            # Fusing keyword and vector ranks was worse than vectors first. But there
-            # is always a nearest vector, so keep the last places for keyword hits:
-            # otherwise a rare word in the query might never be matched.
-            vector_hits = self._vector_hits(table, query)
-            limit = self.config.search_limit
-            vector_places = limit - limit // _KEYWORD_SHARE
-            urns: Set[str] = set()
-            split = 0
-            for hit in vector_hits:
-                urns.add(hit["urn"])
-                if len(urns) > vector_places:
-                    break
-                split += 1
-            yield from vector_hits[:split]
-            yield from self._keyword_hits(table, query, FullTextOperator.OR)
-            yield from vector_hits[split:]
+            yield from self._semantic_hits(table, query)
         else:
             # Most likely a name: a table, a column, part of an urn.
             hits = self._name_hits(table, query)
             hits += self._keyword_hits(table, query, FullTextOperator.AND)
             yield from hits or self._vector_hits(table, query)
+
+    def _semantic_hits(
+        self, table: lance.LanceDataset, query: str
+    ) -> Iterator[Dict[str, Any]]:
+        """Vector hits, with a keyword hit in every fifth place.
+
+        Fusing the two ranks was worse than vectors alone. But there is always a
+        nearest vector, so without places of their own keyword hits would never
+        show, and a rare word in the query might not be matched.
+        """
+        # Each lookup is several rounds of requests, so do not wait for one to
+        # start the other.
+        with ThreadPoolExecutor(max_workers=1) as executor:
+            keyword_lookup = executor.submit(
+                self._keyword_hits, table, query, FullTextOperator.OR
+            )
+            vector_hits = iter(self._vector_hits(table, query))
+            keyword_hits = iter(keyword_lookup.result())
+        seen: Set[str] = set()
+
+        def next_new(hits: Iterator[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+            return next((hit for hit in hits if hit["urn"] not in seen), None)
+
+        while True:
+            place = len(seen) + 1
+            if place % _PLACES_PER_KEYWORD_HIT == 0:
+                hit = next_new(keyword_hits) or next_new(vector_hits)
+            else:
+                hit = next_new(vector_hits) or next_new(keyword_hits)
+            if hit is None:
+                return
+            seen.add(hit["urn"])
+            yield hit
 
     @property
     def _hit_limit(self) -> int:
