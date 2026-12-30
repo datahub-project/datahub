@@ -82,6 +82,7 @@
     "contractBuilder.exitEditor": "離開編輯器",
     "contractBuilder.failedCreate": "無法建立資料契約！發生非預期的錯誤",
     "contractBuilder.newContractTitle": "新的資料契約",
+    "contractBuilder.noEditPermission": "你沒有權限編輯此資料資產的契約",
     "contractBuilder.selectAssertionsHeader": "選取要納入契約的斷言。",
     "contractBuilder.titleEdit": "編輯資料契約",
     "contractCategory.dataQuality": "資料品質",

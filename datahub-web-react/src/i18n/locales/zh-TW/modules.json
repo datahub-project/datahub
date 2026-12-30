@@ -177,6 +177,17 @@
     "yourAssets.emptyDescription": "選取資料資產並將自己新增為擁有者，即可在清單中看到這些資料資產",
     "yourAssets.emptyLink": "探索你想擁有的資料資產",
     "yourAssets.emptyTitle": "沒有擁有的資料資產",
+    "mcp.moduleName": "連接 AI 工具",
+    "mcp.moduleDescription": "在 Claude、ChatGPT、Cursor 及其他 AI 工具中使用 DataHub",
+    "mcp.intro": "將 DataHub 的情境帶入你已在使用的 AI 工具。選擇一個工具，即可查看連接方式。",
+    "mcp.otherClient": "其他",
+    "mcp.setupTitle": "將 {{client}} 連接到 DataHub",
+    "mcp.setupTitleOther": "將 AI 工具連接到 DataHub",
+    "mcp.manageServer": "管理 MCP 伺服器",
+    "mcp.viewGuide": "檢視設定指南",
+    "mcp.disabledTitle": "MCP 已關閉",
+    "mcp.disabledDescription": "在「設定 → AI」中重新開啟 MCP 伺服器之前，此模組不會顯示在首頁上。",
+    "mcp.openSettings": "開啟 MCP 設定",
     "yourAssets.moduleDescription": "目前使用者擁有的資料資產",
     "yourAssets.moduleName": "你的資料資產"
 }
