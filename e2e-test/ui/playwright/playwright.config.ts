@@ -1,5 +1,6 @@
 // Playwright configuration for  DataHub E2E tests
 import { defineConfig, devices } from '@playwright/test';
+import { REDUCED_MOTION } from './utils/constants';
 
 const JUNIT_OPTIONS = { outputFile: 'test-results/junit.xml', embedAnnotationsAsProperties: true };
 
@@ -20,6 +21,7 @@ export default defineConfig({
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
     video: 'retain-on-failure',
+    contextOptions: { reducedMotion: REDUCED_MOTION },
     // storageState is intentionally NOT set here.
     // loginFixture in base-test.ts overrides the `context` fixture to manage
     // auth state per-worker: checks .auth/{username}.json, logs in via UI on

@@ -2,6 +2,7 @@ import { ConfigProvider, type ThemeConfig } from 'antd';
 import React, { useMemo } from 'react';
 import { useTheme } from 'styled-components';
 
+import { usePrefersReducedMotion } from '@components/theme/AntdThemeProvider.hooks';
 import { antdTheme, getAntdTheme } from '@components/theme/antdTheme';
 
 // message, notification and Modal.confirm render outside the React tree, so they don't see the
@@ -13,7 +14,12 @@ ConfigProvider.config({
 
 export function AntdThemeProvider({ children }: { children: React.ReactNode }) {
     const theme = useTheme();
-    const config = useMemo(() => getAntdTheme(theme), [theme]);
+    // Skip antd's animations for people who ask for reduced motion (E2E runs ask for it too).
+    const prefersReducedMotion = usePrefersReducedMotion();
+    const config = useMemo(() => {
+        const themeConfig = getAntdTheme(theme);
+        return { ...themeConfig, token: { ...themeConfig.token, motion: !prefersReducedMotion } };
+    }, [theme, prefersReducedMotion]);
     staticApiTheme = config;
     return <ConfigProvider theme={config}>{children}</ConfigProvider>;
 }

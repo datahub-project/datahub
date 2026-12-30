@@ -47,7 +47,7 @@ import { users, type UserCredentials } from '../data/users';
 import { LoginPage } from '../pages/login.page';
 import { dropExpiringGmsToken, gmsTokenPath } from './login';
 import { apiLoginEnabled, writeApiGmsToken, writeApiLoginState } from './api-login';
-import { DATAHUB_GRAPHQL_PATH } from '../utils/constants';
+import { DATAHUB_GRAPHQL_PATH, REDUCED_MOTION } from '../utils/constants';
 import { withArtifactLock, writeJsonAtomic } from '../helpers/seeder-utils';
 import type { DataHubLogger } from '../utils/logger';
 
@@ -124,6 +124,7 @@ export const loginFixture = base.extend<LoginFixtures, LoginFixtureOptions>({
       const ctx = await browser.newContext({
         storageState: stateFile,
         baseURL: process.env.BASE_URL ?? 'http://localhost:9002',
+        reducedMotion: REDUCED_MOTION,
       });
       await use(ctx);
       await ctx.close();
@@ -149,7 +150,7 @@ export const loginFixture = base.extend<LoginFixtures, LoginFixtureOptions>({
         writeApiGmsToken(playwright.request, baseURL, user, tokenFile).then(() => undefined),
       );
       logger.info('auth state and GMS token saved', { user: user.username, stateFile });
-      const apiCtx = await browser.newContext({ storageState: stateFile, baseURL });
+      const apiCtx = await browser.newContext({ storageState: stateFile, baseURL, reducedMotion: REDUCED_MOTION });
       await use(apiCtx);
       await apiCtx.close();
       return;
@@ -157,6 +158,7 @@ export const loginFixture = base.extend<LoginFixtures, LoginFixtureOptions>({
 
     const ctx = await browser.newContext({
       baseURL: process.env.BASE_URL ?? 'http://localhost:9002',
+      reducedMotion: REDUCED_MOTION,
     });
     const page = await ctx.newPage();
 

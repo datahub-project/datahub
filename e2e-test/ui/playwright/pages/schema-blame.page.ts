@@ -105,6 +105,12 @@ export class SchemaBlamePage extends BasePage {
 
   async toggleSchemaBlame(): Promise<void> {
     this.logger?.step('toggle schema blame', {});
+    // Changing the version no longer closes an open field drawer (the table's drawer reset skips
+    // remounts), and the drawer covers the blame button, so close it first.
+    if (await this.schemaFieldDrawer.isVisible()) {
+      await this.page.keyboard.press('Escape');
+      await expect(this.schemaFieldDrawer).toBeHidden({ timeout: TIMEOUTS.SHORT });
+    }
     await this.schemaBlameButton.click();
     await this.page.waitForLoadState(LOAD_STATES.NETWORKIDLE);
   }
