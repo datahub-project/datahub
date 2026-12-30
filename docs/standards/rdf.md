@@ -45,7 +45,7 @@ ex:CompletedOrder a skos:Concept ;
 
 <!-- generated:turtle end -->
 
-`PREFIX` abbreviates Internationalized Resource Identifiers (IRIs): `ex:Customer` means `https://example.org/glossary/Customer`. Choose your own base, such as a domain your organization controls. `a` means “is an instance of.” `prefLabel` names a concept, `altLabel` gives a synonym, and `definition` explains it. `@en` marks English. A semicolon continues the same subject, and a period ends its block ([Turtle syntax](https://www.w3.org/TR/turtle/#turtle-language)).
+`PREFIX` abbreviates Internationalized Resource Identifiers (IRIs): `ex:Customer` means `https://example.org/glossary/Customer`. Choose your own base, such as a domain your organization controls. `a` means “is an instance of.” `prefLabel` names a concept, `altLabel` gives a synonym, and `definition` explains it. `@en` marks English. A semicolon continues the same subject, and a period ends its block ([Turtle syntax](https://www.w3.org/TR/turtle/#language-features)).
 
 For DataHub, give each term its own path (`/glossary/Customer`, not `/glossary#Customer`): the importer ignores the part after `#`.
 
@@ -168,9 +168,11 @@ A pass prints `Conforms: True` and exits `0`. A failure prints `Conforms: False`
 
 ## How do I import the glossary into DataHub?
 
-Install the [`rdf` source](../generated/ingestion/sources/rdf.md) extra:
+Install the [`rdf` source](../generated/ingestion/sources/rdf.md) extra in a separate virtual environment. It installs RDFLib 6.3.2, which pySHACL 0.40.2 doesn't support:
 
 ```bash
+python -m venv datahub-rdf
+source datahub-rdf/bin/activate
 python -m pip install 'acryl-datahub[rdf]'
 ```
 
@@ -224,9 +226,9 @@ SKOS describes **concepts people name**. OWL describes **classes of things and r
 
 ## RDF 1.2: should I use it yet?
 
-Not for a shared glossary. No RDF 1.2 document is a W3C Recommendation yet. N-Triples 1.2 became a Candidate Recommendation Snapshot on December 22, 2026, and W3C doesn't expect it to become a Recommendation before January 26, 2027 ([status section](https://www.w3.org/TR/2026/CR-rdf12-n-triples-20261222/#sotd)). Turtle 1.2 is still a Working Draft ([versions](#versions-and-status)).
+Not for a shared glossary: SKOS needs no RDF 1.2 features, and no RDF 1.2 document is a W3C Recommendation yet. N-Triples 1.2 became a Candidate Recommendation Snapshot on December 22, 2026, and W3C doesn't expect it to become a Recommendation before January 26, 2027 ([status section](https://www.w3.org/TR/2026/CR-rdf12-n-triples-20261222/#sotd)). Turtle 1.2 is still a Working Draft ([versions](#versions-and-status)).
 
-A SKOS glossary needs no RDF 1.2 features, and RDFLib 7.6.0 rejects its triple terms, annotation blocks, and version directives. When your tools support the 1.2 features you need, announce `VERSION "1.2"` ([Turtle version directive](https://www.w3.org/TR/rdf12-turtle/#sec-version)). Older RDF-star examples differ from RDF 1.2's object-only triple terms and reifiers, so check which model a tool supports ([change guide](https://www.w3.org/TR/rdf12-new/)).
+RDFLib 7.6.0 rejects RDF 1.2's triple terms, annotation blocks, and version directives. When your tools support the 1.2 features you need, announce `VERSION "1.2"` ([Turtle version directive](https://www.w3.org/TR/rdf12-turtle/#sec-version)). Older RDF-star examples differ from RDF 1.2's object-only triple terms and reifiers, so check which model a tool supports ([change guide](https://www.w3.org/TR/rdf12-new/)).
 
 ## Versions and status
 
