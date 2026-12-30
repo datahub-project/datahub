@@ -3,6 +3,7 @@ import React, { ReactNode, createContext, useContext, useMemo } from 'react';
 import { createBrowseV2SearchFilter } from '@app/searchV2/filters/utils';
 import { useHasFilterValue, useOnChangeFilters, useSelectedFilters } from '@app/searchV2/sidebar/SidebarContext';
 import { getEntitySubtypeFiltersForEntity } from '@app/searchV2/sidebar/browseContextUtils';
+import { getBrowseResultGroupLabel } from '@app/searchV2/sidebar/browseSortUtils';
 import { BrowseMode } from '@app/searchV2/sidebar/types';
 import { useIsPlatformBrowseV2 } from '@app/searchV2/useSearchAndBrowseVersion';
 import { applyFacetFilterOverrides } from '@app/searchV2/utils/applyFilterOverrides';
@@ -127,8 +128,7 @@ export const useBrowseResultGroup = () => {
 export const useBrowseDisplayName = () => {
     const entityRegistry = useEntityRegistry();
     const browseResultGroup = useBrowseResultGroup();
-    const { entity } = browseResultGroup;
-    return entity ? entityRegistry.getDisplayName(entity.type, entity) : browseResultGroup.name;
+    return getBrowseResultGroupLabel(browseResultGroup, entityRegistry);
 };
 
 export const useBrowsePath = () => {
