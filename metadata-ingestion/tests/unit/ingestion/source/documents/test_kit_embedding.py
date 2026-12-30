@@ -140,3 +140,9 @@ def test_merge_keeps_each_entry_and_its_level(level: str) -> None:
     entries = list(report.warnings if level == "warning" else report.failures)
     assert len(entries) == 1
     assert list(entries[0].context) == ["doc-1", "doc-2"]
+
+
+def test_sync_keeps_a_limit_flag_the_source_set_itself() -> None:
+    report = DocumentEmbeddingReport(num_documents_limit_reached=True)
+    sync_embedding_report(report, DocumentChunkingReport())
+    assert report.num_documents_limit_reached

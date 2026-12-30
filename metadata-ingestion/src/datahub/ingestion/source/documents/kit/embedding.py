@@ -134,7 +134,9 @@ def sync_embedding_report(
     report.num_embedding_failures = chunking_report.num_embedding_failures
     report.embedding_failures = LossyList()
     report.embedding_failures.extend(chunking_report.embedding_failures)
-    report.num_documents_limit_reached = chunking_report.num_documents_limit_reached
+    # Only ever set: a source that enforces max_documents itself has its own flag.
+    if chunking_report.num_documents_limit_reached:
+        report.num_documents_limit_reached = True
     report.num_documents_truncated_oversized = (
         chunking_report.num_documents_truncated_oversized
     )
