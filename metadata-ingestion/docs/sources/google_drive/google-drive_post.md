@@ -44,6 +44,7 @@ On each run the connector lists every configured folder, then compares each Doc'
 - `identity`: the account the recipe connects as and, when `delegated_user` is set, whether domain-wide delegation is in effect.
 - `roots`: each configured root's name and kind (My Drive folder, shared drive, or a folder in a shared drive), or why it cannot be opened and how to fix it.
 - `shared_drives`: the shared drives the account can see, with the ID to use in `root_folder_ids`.
+- `browse_roots`: everything `root_folder_ids` could be set to: shared drives, folders shared with the account, and folders at the top of its My Drive. It works before `root_folder_ids` is set.
 - `scope`: what a run would pick up, counted the way ingestion counts it: folders and Docs found, how many each pattern skips, and whether `max_documents` would stop the run.
 - `folders`: every folder under the roots, by the path `folder_pattern` is matched against, including folders the recipe skips.
 - `documents --folder <path>`: the Google Docs in one folder, by title, including Docs `document_pattern` skips.

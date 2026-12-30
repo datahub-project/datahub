@@ -53,6 +53,17 @@ CHILDREN_QUERY_TEMPLATE = (
     f"or mimeType='{MIME_SHORTCUT}')"
 )
 
+# Where an account's folder trees start: shared with it directly, or at
+# the top of its own My Drive, which is where a delegated user's folders are.
+TOP_LEVEL_FOLDERS_QUERY = (
+    f"mimeType='{MIME_FOLDER}' and trashed=false "
+    "and (sharedWithMe or 'root' in parents)"
+)
+TOP_LEVEL_FOLDERS_ORDER_BY = "name"
+TOP_LEVEL_FOLDERS_PAGE_SIZE = 200
+# Passes validation, matches nothing: `browse_roots` runs before a root is chosen.
+STAND_IN_ROOT_ID = "no-root-chosen-yet"
+
 API_FILES_LIST = "files.list"
 API_FILES_GET = "files.get"
 API_FILES_EXPORT = "files.export"

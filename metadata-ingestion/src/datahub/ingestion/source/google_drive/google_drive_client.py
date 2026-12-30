@@ -44,6 +44,9 @@ from datahub.ingestion.source.google_drive.constants import (
     MIME_FOLDER,
     ORDER_BY,
     SHARED_DRIVE_URL_TEMPLATE,
+    TOP_LEVEL_FOLDERS_ORDER_BY,
+    TOP_LEVEL_FOLDERS_PAGE_SIZE,
+    TOP_LEVEL_FOLDERS_QUERY,
 )
 from datahub.ingestion.source.google_drive.google_drive_config import (
     GoogleDriveSourceConfig,
@@ -215,6 +218,39 @@ class GoogleDriveClient:
             )
             for raw in response.get("drives", []):
                 yield SharedDrive.model_validate(raw)
+            page_token = response.get("nextPageToken")
+            if not page_token:
+                return
+
+    def iter_top_level_folders(self) -> Iterator[DriveFile]:
+        """Folders shared with the account directly, and those at the top of its
+        My Drive. Not their subfolders, nor shared drives themselves."""
+        page_token: Optional[str] = None
+        while True:
+            self.report.report_api_call(API_FILES_LIST)
+            response = (
+                self._service.files()
+                .list(
+                    q=TOP_LEVEL_FOLDERS_QUERY,
+                    fields=LIST_FIELDS,
+                    pageSize=TOP_LEVEL_FOLDERS_PAGE_SIZE,
+                    pageToken=page_token,
+                    orderBy=TOP_LEVEL_FOLDERS_ORDER_BY,
+                    supportsAllDrives=True,
+                    includeItemsFromAllDrives=True,
+                )
+                .execute(num_retries=API_MAX_RETRIES)
+            )
+            for raw in response.get("files", []):
+                try:
+                    yield DriveFile.model_validate(raw)
+                except ValidationError as e:
+                    self.report.warning(
+                        title="Unparseable Drive folder",
+                        message="A Drive folder could not be parsed and is not listed.",
+                        context=f"file_id={raw.get('id')}",
+                        exc=e,
+                    )
             page_token = response.get("nextPageToken")
             if not page_token:
                 return
