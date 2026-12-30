@@ -706,6 +706,219 @@ class TestDatabaseAlias:
         assert "analytics.metrics" in urn
 
 
+# The instance has capitals on purpose: the SQL parser lowercases an instance that it
+# is given, and the URN has to carry it the way the warehouse recipe writes it.
+_CLICKHOUSE_TABLE_URN = (
+    "urn:li:dataset:(urn:li:dataPlatform:clickhouse,My_Instance.my_db.events,PROD)"
+)
+_POSTGRES_TABLE_URN = (
+    "urn:li:dataset:(urn:li:dataPlatform:postgres,pg1.analytics.public.events,DEV)"
+)
+
+
+class TestDatabaseToPlatformInstance:
+    """A Superset dataset reaches its warehouse table two ways: from the dataset
+    fields (physical dataset) and from its SQL (virtual dataset). Both must give
+    the URN that the warehouse ingestion emits."""
+
+    @staticmethod
+    def _upstream_lineage(
+        requests_mock: rm.Mocker,
+        config: Dict[str, Any],
+        *,
+        database_name: str,
+        backend: str,
+        schema: str,
+        sql: Optional[str],
+    ) -> UpstreamLineageClass:
+        source = _build_source(
+            requests_mock, config=SupersetConfig.model_validate(config)
+        )
+        requests_mock.get(
+            "http://localhost:8088/api/v1/dataset/77",
+            json={
+                "result": {
+                    "id": 77,
+                    "table_name": "events",
+                    "schema": schema,
+                    "sql": sql,
+                    "database": {
+                        "id": 1,
+                        "database_name": database_name,
+                        "backend": backend,
+                    },
+                    "columns": [{"column_name": "col_a", "type": "INT"}],
+                    "metrics": [],
+                }
+            },
+        )
+        _, aspects = source.construct_dataset_from_dataset_data({"id": 77})
+        return next(a for a in aspects if isinstance(a, UpstreamLineageClass))
+
+    @staticmethod
+    def _assert_only_upstream(lineage: UpstreamLineageClass, table_urn: str) -> None:
+        assert [upstream.dataset for upstream in lineage.upstreams] == [table_urn]
+        assert lineage.fineGrainedLineages
+        assert [
+            field_urn
+            for fine_grained in lineage.fineGrainedLineages
+            for field_urn in fine_grained.upstreams or []
+        ] == [f"urn:li:schemaField:({table_urn},col_a)"]
+
+    @pytest.mark.parametrize(
+        "sql", [None, "SELECT col_a FROM my_db.events"], ids=["physical", "virtual"]
+    )
+    def test_warehouse_without_a_database_level(
+        self, requests_mock: rm.Mocker, sql: Optional[str]
+    ) -> None:
+        lineage = self._upstream_lineage(
+            requests_mock,
+            {
+                "database_to_platform_instance": {
+                    "Warehouse": {
+                        "platform_instance": "My_Instance",
+                        "include_database_name": False,
+                    }
+                }
+            },
+            database_name="Warehouse",
+            backend="clickhousedb",
+            schema="my_db",
+            sql=sql,
+        )
+
+        self._assert_only_upstream(lineage, _CLICKHOUSE_TABLE_URN)
+
+    @pytest.mark.parametrize(
+        "sql", [None, "SELECT col_a FROM public.events"], ids=["physical", "virtual"]
+    )
+    def test_warehouse_with_a_database_level_and_its_own_env(
+        self, requests_mock: rm.Mocker, sql: Optional[str]
+    ) -> None:
+        lineage = self._upstream_lineage(
+            requests_mock,
+            {
+                "database_to_platform_instance": {
+                    "analytics": {"platform_instance": "pg1", "env": "DEV"}
+                }
+            },
+            database_name="analytics",
+            backend="postgresql",
+            schema="public",
+            sql=sql,
+        )
+
+        self._assert_only_upstream(lineage, _POSTGRES_TABLE_URN)
+
+    @pytest.mark.parametrize(
+        "sql", [None, "SELECT col_a FROM public.events"], ids=["physical", "virtual"]
+    )
+    def test_alias_renames_the_database_and_not_an_instance_of_the_same_name(
+        self, requests_mock: rm.Mocker, sql: Optional[str]
+    ) -> None:
+        lineage = self._upstream_lineage(
+            requests_mock,
+            {
+                "database_alias": {"analytics": "analytics_db"},
+                "database_to_platform_instance": {
+                    "analytics": {"platform_instance": "analytics"}
+                },
+            },
+            database_name="analytics",
+            backend="postgresql",
+            schema="public",
+            sql=sql,
+        )
+
+        self._assert_only_upstream(
+            lineage,
+            "urn:li:dataset:(urn:li:dataPlatform:postgres,analytics.analytics_db.public.events,PROD)",
+        )
+
+    @pytest.mark.parametrize(
+        "sql", [None, "SELECT col_a FROM my_db.events"], ids=["physical", "virtual"]
+    )
+    def test_alias_is_ignored_when_the_database_name_is_left_out(
+        self, requests_mock: rm.Mocker, sql: Optional[str]
+    ) -> None:
+        # A recipe that used to alias the Superset database to the instance name,
+        # where the Superset database is named like the schema it points at.
+        lineage = self._upstream_lineage(
+            requests_mock,
+            {
+                "database_alias": {"my_db": "my_instance"},
+                "database_to_platform_instance": {
+                    "my_db": {
+                        "platform_instance": "My_Instance",
+                        "include_database_name": False,
+                    }
+                },
+            },
+            database_name="my_db",
+            backend="clickhousedb",
+            schema="my_db",
+            sql=sql,
+        )
+
+        self._assert_only_upstream(lineage, _CLICKHOUSE_TABLE_URN)
+
+    @pytest.mark.parametrize(
+        "sql", [None, "SELECT col_a FROM public.events"], ids=["physical", "virtual"]
+    )
+    def test_database_that_is_not_listed_keeps_its_urn(
+        self, requests_mock: rm.Mocker, sql: Optional[str]
+    ) -> None:
+        lineage = self._upstream_lineage(
+            requests_mock,
+            {
+                "env": "DEV",
+                "database_to_platform_instance": {
+                    "Warehouse": {"platform_instance": "my_instance"}
+                },
+            },
+            database_name="analytics",
+            backend="postgresql",
+            schema="public",
+            sql=sql,
+        )
+
+        self._assert_only_upstream(
+            lineage,
+            "urn:li:dataset:(urn:li:dataPlatform:postgres,analytics.public.events,DEV)",
+        )
+
+    def test_urn_of_the_superset_dataset_itself_is_unchanged(
+        self, requests_mock: rm.Mocker
+    ) -> None:
+        source = _build_source(
+            requests_mock,
+            config=SupersetConfig.model_validate(
+                {
+                    "database_to_platform_instance": {
+                        "Warehouse": {
+                            "platform_instance": "my_instance",
+                            "include_database_name": False,
+                        }
+                    }
+                }
+            ),
+        )
+        dataset_response = {
+            "result": {
+                "schema": "my_db",
+                "table_name": "events",
+                "database": {"id": 1, "database_name": "Warehouse"},
+            }
+        }
+
+        assert (
+            source.get_datasource_urn_from_id(
+                dataset_response, "superset", with_instance=True
+            )
+            == "urn:li:dataset:(urn:li:dataPlatform:superset,Warehouse.my_db.events,PROD)"
+        )
+
+
 def _dashboard_info_count(work_units: List[MetadataWorkUnit]) -> int:
     return sum(
         wu.get_aspect_of_type(DashboardInfoClass) is not None for wu in work_units
