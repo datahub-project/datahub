@@ -45,7 +45,7 @@ omitted optional fields are cleared.
 `upsertCustomAssertion` requires:
 
 - `entityUrn` — dataset URN being monitored
-- `type` — free-text category (for example `My Custom Category`). The assertion list shows these assertions as **Custom** in its Type column, and this value appears when you hover over **Custom**
+- `type` — free-text category (for example `My Custom Category`). The assertion list shows these assertions as **Custom** in its Type column, with this value in smaller text under **Custom**. Long values are truncated; hover to see the full value
 - `description` — human-readable assertion description
 - `platform` — **either** `platform.urn` **or** `platform.name` (at least one). An empty `platform: {}` fails with
   `Failed to upsert Custom Assertion. Platform Name or Platform Urn must be specified.`

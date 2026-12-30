@@ -739,6 +739,16 @@
     displayName: Elasticsearch
     type: OTHERS
     logoUrl: "assets/platforms/elasticsearchlogo.png"
+- entityUrn: urn:li:dataPlatform:opensearch
+  entityType: dataPlatform
+  aspectName: dataPlatformInfo
+  changeType: UPSERT
+  aspect:
+    datasetNameDelimiter: "."
+    name: opensearch
+    displayName: OpenSearch
+    type: SEARCH_ENGINE
+    logoUrl: "assets/platforms/opensearchlogo.svg"
 - entityUrn: urn:li:dataPlatform:great-expectations
   entityType: dataPlatform
   aspectName: dataPlatformInfo

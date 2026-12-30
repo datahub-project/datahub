@@ -503,6 +503,16 @@ plugins:
           aspectName: customDataQualityRules
 ```
 
+#### Plugins and version snapshots
+
+A version snapshot is a frozen copy of an entity, and a snapshot's column copies are frozen copies of its `schemaField`s. Plugins skip writes to these rows by default, so a custom plugin does not change or react to a frozen copy unless it asks to. This holds for MCP side effects, MCL side effects, mutation hooks and aspect payload validators. MCL hooks in the MAE consumer skip snapshot events too.
+
+To run on snapshot rows as well, override `appliesToVersionSnapshots()` in your plugin and return `true`.
+
+`VersionSnapshotMarker` (in `entity-registry`) has helpers for plugins that need to tell snapshots apart themselves. `isSnapshotRow(item)` says whether a batch item writes to a snapshot row, and `isSnapshotEvent(urn, systemMetadata, previousSystemMetadata)` says the same for a change log event. Neither reads storage. `isSnapshot(ctx, aspectRetriever, urn)` answers for any other URN, such as the destination of a relationship, by reading that entity's key aspect: one read per call, with no caching. Use the first two when deciding about the event's own row.
+
+A snapshot row is recognised by a marker that the server puts on the snapshot create call. A caller's own write to an existing snapshot carries no marker at proposal time, so validators see it as an ordinary write; the server rejects such writes separately.
+
 #### Spring Support
 
 Validators, mutators, and side-effects can also utilize Spring to inject dependencies and autoconfigure them. While Spring is

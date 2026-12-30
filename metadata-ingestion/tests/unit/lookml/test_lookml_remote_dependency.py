@@ -1,5 +1,5 @@
 import pathlib
-from typing import Optional
+from typing import List, Optional, Tuple
 from unittest.mock import MagicMock
 
 import pytest
@@ -15,6 +15,7 @@ from datahub.ingestion.source.looker.lookml_source import (
     LookMLSource,
     _hostname_from_git_url,
     check_remote_dependency_url,
+    is_valid_remote_dependency_name,
 )
 
 _GITHUB_PATTERN = AllowDenyPattern(allow=["^github\\.com$", ".*\\.github\\.com$"])
@@ -140,6 +141,19 @@ def _lookml_source_for_folder(
     return LookMLSource(config, ctx)
 
 
+def _check_manifests(
+    source: LookMLSource, project_folder: pathlib.Path, tmp_dir: str
+) -> None:
+    """Walk the root project's manifest.lkml, as the source does at run start."""
+    source.base_projects_folder[BASE_PROJECT_NAME] = project_folder
+    source._recursively_check_manifests(
+        tmp_dir=tmp_dir,
+        project_name=BASE_PROJECT_NAME,
+        project_visited=set(),
+        manifest_constants={},
+    )
+
+
 def test_get_manifest_reads_lkml_plural_keys(tmp_path: pathlib.Path) -> None:
     (tmp_path / "manifest.lkml").write_text(
         """
@@ -183,13 +197,7 @@ remote_dependency: ssrf_test {
         MagicMock(return_value=MagicMock(clone=mock_clone)),
     )
     source = _lookml_source_for_folder(tmp_path)
-    source.base_projects_folder[BASE_PROJECT_NAME] = tmp_path
-    source._recursively_check_manifests(
-        tmp_dir=str(tmp_path / "tmp"),
-        project_name=BASE_PROJECT_NAME,
-        project_visited=set(),
-        manifest_constants={},
-    )
+    _check_manifests(source, tmp_path, tmp_dir=str(tmp_path / "tmp"))
     mock_clone.assert_not_called()
     assert source.reporter.warnings
 
@@ -218,13 +226,7 @@ remote_dependency: other_host {
             "remote_dependency_domain_pattern": {"allow": ["^github\\.com$"]}
         },
     )
-    source.base_projects_folder[BASE_PROJECT_NAME] = tmp_path
-    source._recursively_check_manifests(
-        tmp_dir=str(tmp_path / "tmp"),
-        project_name=BASE_PROJECT_NAME,
-        project_visited=set(),
-        manifest_constants={},
-    )
+    _check_manifests(source, tmp_path, tmp_dir=str(tmp_path / "tmp"))
     mock_clone.assert_not_called()
 
 
@@ -258,13 +260,7 @@ remote_dependency: shared {
             "remote_dependency_domain_pattern": {"allow": ["^github\\.com$"]}
         },
     )
-    source.base_projects_folder[BASE_PROJECT_NAME] = tmp_path
-    source._recursively_check_manifests(
-        tmp_dir=str(tmp_path / "tmp"),
-        project_name=BASE_PROJECT_NAME,
-        project_visited=set(),
-        manifest_constants={},
-    )
+    _check_manifests(source, tmp_path, tmp_dir=str(tmp_path / "tmp"))
     mock_clone.assert_called_once()
     assert "shared" in source.base_projects_folder
 
@@ -462,13 +458,7 @@ remote_dependency: leak {
             "remote_dependency_domain_pattern": {"allow": ["^github\\.com$"]}
         },
     )
-    source.base_projects_folder[BASE_PROJECT_NAME] = tmp_path
-    source._recursively_check_manifests(
-        tmp_dir=str(tmp_path / "tmp"),
-        project_name=BASE_PROJECT_NAME,
-        project_visited=set(),
-        manifest_constants={},
-    )
+    _check_manifests(source, tmp_path, tmp_dir=str(tmp_path / "tmp"))
     mock_clone.assert_not_called()
     contexts = [str(w.context) for w in source.reporter.warnings]
     assert contexts, "expected a skip warning"
@@ -652,3 +642,106 @@ def test_dual_bracket_defeats_anchored_allowlist() -> None:
         allowed_pattern=AllowDenyPattern(allow=["^github\\.com$"]),
     )
     assert not result.allowed
+
+
+# ---- remote_dependency names ----
+#
+# The name is free text in manifest.lkml. It must never reach a shell or a
+# filesystem path; names that are not plain identifiers are skipped.
+
+_UNSAFE_REMOTE_DEPENDENCY_NAMES = [
+    "x$(touch$IFS/tmp/placeholder)",
+    "x`id`",
+    "../../escaped_from_run_tmp/shared",
+    "a/b",
+]
+
+
+@pytest.mark.parametrize("name", ["shared", "my-shared_project", "v1.2", "_x"])
+def test_plain_remote_dependency_names_are_valid(name: str) -> None:
+    assert is_valid_remote_dependency_name(name)
+
+
+@pytest.mark.parametrize(
+    "name", [*_UNSAFE_REMOTE_DEPENDENCY_NAMES, "", ".hidden", "-flag", "a b"]
+)
+def test_unsafe_remote_dependency_names_are_invalid(name: str) -> None:
+    assert not is_valid_remote_dependency_name(name)
+
+
+def _public_getaddrinfo(
+    *args: object, **kwargs: object
+) -> List[Tuple[None, None, None, None, Tuple[str, int]]]:
+    # TEST-NET-3 (RFC 5737): public, so check_remote_dependency_url allows it.
+    return [(None, None, None, None, ("203.0.113.10", 0))]
+
+
+def _write_manifest_with_remote_dependency(folder: pathlib.Path, name: str) -> None:
+    (folder / "manifest.lkml").write_text(
+        f"""
+project_name: "my_project"
+
+remote_dependency: {name} {{
+  url: "https://github.com/org/shared-lookml.git"
+  ref: "main"
+}}
+"""
+    )
+
+
+@pytest.mark.parametrize("name", _UNSAFE_REMOTE_DEPENDENCY_NAMES)
+def test_remote_dependency_with_unsafe_name_is_skipped(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    _write_manifest_with_remote_dependency(tmp_path, name)
+    mock_git_clone = MagicMock()
+    monkeypatch.setattr(
+        "datahub.ingestion.source.looker.lookml_source.GitClone", mock_git_clone
+    )
+    # The URL is public and allowed, so only the name check can stop the clone.
+    monkeypatch.setattr("socket.getaddrinfo", _public_getaddrinfo)
+    source = _lookml_source_for_folder(tmp_path)
+    manifest = source.get_manifest_if_present(tmp_path)
+    assert manifest is not None
+    assert manifest.remote_dependencies[0].name == name  # lkml accepts it
+
+    _check_manifests(source, tmp_path, tmp_dir=str(tmp_path / "tmp"))
+
+    mock_git_clone.assert_not_called()
+    assert name not in source.base_projects_folder
+    assert source.reporter.num_remote_dependencies_skipped == 1
+    assert [w.title for w in source.reporter.warnings] == [
+        "Skipped remote LookML dependency with an invalid name"
+    ]
+
+
+def test_remote_dependency_deploy_key_stays_in_run_tmp_dir(
+    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    _write_manifest_with_remote_dependency(project, "shared")
+    run_tmp = tmp_path / "run_tmp"
+    run_tmp.mkdir()
+
+    fake_repo = MagicMock()
+    fake_repo.active_branch.name = "main"
+    monkeypatch.setattr("git.Repo.clone_from", MagicMock(return_value=fake_repo))
+    monkeypatch.setattr("socket.getaddrinfo", _public_getaddrinfo)
+    source = _lookml_source_for_folder(
+        project,
+        extra_config={
+            "git_info": {
+                "repo": "org/my_lookml",
+                "deploy_key": "placeholder-not-a-real-key",
+            }
+        },
+    )
+    _check_manifests(source, project, tmp_dir=str(run_tmp))
+
+    assert "shared" in source.base_projects_folder
+    keys = list(tmp_path.rglob("ssh_key"))
+    assert keys
+    assert all((run_tmp / "_remote_") in k.parents for k in keys)
+    # The dependency name is not part of the on-disk layout.
+    assert not list(run_tmp.rglob("shared"))

@@ -89,7 +89,7 @@
               "term" : {
                 "name" : {
                   "_name" : "matchedField:name",
-                  "boost" : 100.0,
+                  "boost" : 200.0,
                   "case_insensitive" : true,
                   "value" : "orders"
                 }

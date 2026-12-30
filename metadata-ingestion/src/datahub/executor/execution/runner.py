@@ -537,16 +537,19 @@ async def setup_venv(
         if not venv_loc.exists() or not (venv_loc / "bin/python").exists():
             message = (
                 f"Bundled startup venv not found: {venv_loc}\n"
-                f"This executor image does not bundle '{venv_config.main_plugin}'. "
-                f"Rebuild the image with '{venv_config.main_plugin}' added to "
-                f"BUNDLED_VENV_PLUGINS."
+                f"This executor image does not bundle '{venv_config.main_plugin}'.\n"
             )
             if not bundled_requested:
                 message += (
-                    f"\nThe run requested version '{venv_config.version}', but "
+                    f"The run requested version '{venv_config.version}', but "
                     f"INGESTION_DEPENDENCY_RESOLUTION_ENABLED=false makes this "
-                    f"executor use bundled venvs only."
+                    f"executor use bundled venvs only.\n"
                 )
+            message += (
+                f"To fix: run this source on an executor image that bundles "
+                f"'{venv_config.main_plugin}' (to build one, add "
+                f"'{venv_config.main_plugin}' to BUNDLED_VENV_PLUGINS)."
+            )
             raise FileNotFoundError(message)
 
         if not bundled_requested:

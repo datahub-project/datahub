@@ -574,6 +574,14 @@ public class BrowseDAOTest extends AbstractTestNGSpringContextTests {
   }
 
   @Test
+  public void testLegacyBrowseHidesVersionSnapshots() throws Exception {
+    SearchRequest groups = legacyBrowseRequests(v3Config(false)).get(0);
+    String query = groups.source().query().toString().replaceAll("\\s+", "");
+    assertTrue(
+        query.matches(".*\"must_not\":\\[.*\"term\":\\{\"isSnapshot\":\\{\"value\":true.*"), query);
+  }
+
+  @Test
   public void testLegacyBrowseReadsV3WhenV2IsOff() throws Exception {
     ElasticSearchConfiguration v3Only =
         TEST_OS_SEARCH_CONFIG.toBuilder()

@@ -134,6 +134,8 @@ jobs:
           PR_AUTHOR: ${{ github.event.pull_request.user.login }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
           TEAM_MEMBERS: ${{ vars.DATAHUB_TEAM_MEMBERS }}
+          # JSON array of bot logins, e.g. ["my-app[bot]"]
+          BOT_ACCOUNTS: ${{ vars.DATAHUB_BOT_ACCOUNTS }}
         run: |
           if [ "$PR_DRAFT" = "true" ]; then
             echo "should_skip=true" >> "$GITHUB_OUTPUT"
@@ -162,6 +164,10 @@ jobs:
             echo "contributor_type=Internal" >> "$GITHUB_OUTPUT"
             echo "should_skip=true" >> "$GITHUB_OUTPUT"
             echo "⏭️  Skipping - Internal contributor"
+          elif echo "$BOT_ACCOUNTS" | jq -e --arg actor "$PR_AUTHOR" 'any(.[]; ascii_downcase == ($actor | ascii_downcase))' > /dev/null 2>&1; then
+            echo "contributor_type=Internal" >> "$GITHUB_OUTPUT"
+            echo "should_skip=true" >> "$GITHUB_OUTPUT"
+            echo "⏭️  Skipping - Known bot account"
           else
             echo "contributor_type=External" >> "$GITHUB_OUTPUT"
           fi

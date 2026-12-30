@@ -141,6 +141,21 @@ def test_analytics_charts_have_data(auth_session, analytics_events_loaded):
     )
 
 
+def _fetch_charts(auth_session, json):
+    response = auth_session.post(
+        f"{auth_session.frontend_url()}/api/v2/graphql", json=json
+    )
+    response.raise_for_status()
+    res_data = response.json()
+
+    # Flatten all charts from all groups
+    chart_groups = res_data["data"]["getAnalyticsCharts"]
+    charts = []
+    for group in chart_groups:
+        charts.extend(group["charts"])
+    return charts
+
+
 def test_weekly_active_users_chart(auth_session, analytics_events_loaded):
     """Test Weekly Active Users chart specifically."""
     json = {
@@ -164,17 +179,7 @@ def test_weekly_active_users_chart(auth_session, analytics_events_loaded):
         }"""
     }
 
-    response = auth_session.post(
-        f"{auth_session.frontend_url()}/api/v2/graphql", json=json
-    )
-    response.raise_for_status()
-    res_data = response.json()
-
-    # Flatten all charts from all groups
-    chart_groups = res_data["data"]["getAnalyticsCharts"]
-    charts = []
-    for group in chart_groups:
-        charts.extend(group["charts"])
+    charts = _fetch_charts(auth_session, json)
     wau_chart = next((c for c in charts if c["title"] == "Weekly Active Users"), None)
 
     assert wau_chart is not None, "Weekly Active Users chart not found"
@@ -228,17 +233,7 @@ def test_top_searches_chart(auth_session, analytics_events_loaded):
         }"""
     }
 
-    response = auth_session.post(
-        f"{auth_session.frontend_url()}/api/v2/graphql", json=json
-    )
-    response.raise_for_status()
-    res_data = response.json()
-
-    # Flatten all charts from all groups
-    chart_groups = res_data["data"]["getAnalyticsCharts"]
-    charts = []
-    for group in chart_groups:
-        charts.extend(group["charts"])
+    charts = _fetch_charts(auth_session, json)
 
     # Find Top Searches chart (could be "Top Searches (Past Week)")
     top_searches_chart = next(
@@ -281,17 +276,7 @@ def test_top_viewed_datasets_chart(auth_session, analytics_events_loaded):
         }"""
     }
 
-    response = auth_session.post(
-        f"{auth_session.frontend_url()}/api/v2/graphql", json=json
-    )
-    response.raise_for_status()
-    res_data = response.json()
-
-    # Flatten all charts from all groups
-    chart_groups = res_data["data"]["getAnalyticsCharts"]
-    charts = []
-    for group in chart_groups:
-        charts.extend(group["charts"])
+    charts = _fetch_charts(auth_session, json)
 
     # Find Top Viewed Datasets chart
     top_datasets_chart = next(
@@ -335,17 +320,7 @@ def test_tab_views_by_entity_type_chart(auth_session, analytics_events_loaded):
         }"""
     }
 
-    response = auth_session.post(
-        f"{auth_session.frontend_url()}/api/v2/graphql", json=json
-    )
-    response.raise_for_status()
-    res_data = response.json()
-
-    # Flatten all charts from all groups
-    chart_groups = res_data["data"]["getAnalyticsCharts"]
-    charts = []
-    for group in chart_groups:
-        charts.extend(group["charts"])
+    charts = _fetch_charts(auth_session, json)
 
     # Find Tab Views By Entity Type chart
     tab_views_chart = next(

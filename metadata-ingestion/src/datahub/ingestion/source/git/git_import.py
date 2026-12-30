@@ -1,6 +1,7 @@
 import logging
 import os
 import pathlib
+import shlex
 from pathlib import Path
 from typing import Optional
 from uuid import uuid4
@@ -52,7 +53,9 @@ class GitClone:
         # Clone the repo using the ssh key.
         git_ssh_cmd = "ssh"
         if git_ssh_identity_file:
-            git_ssh_cmd += f" -i {git_ssh_identity_file}"
+            # git runs GIT_SSH_COMMAND through a shell, so quote the path. Callers
+            # should not pass untrusted text in tmp_dir; this is a second layer.
+            git_ssh_cmd += f" -i {shlex.quote(git_ssh_identity_file)}"
         if self.skip_known_host_verification:
             # Without this, the ssh command will prompt for confirmation of the host key.
             # See https://stackoverflow.com/a/28527476/5004662.
@@ -64,7 +67,7 @@ class GitClone:
         # kill_after_timeout only kills the git subprocess; SSH (its child)
         # can keep blocking independently without this option.
         if timeout is not None:
-            git_ssh_cmd += f" -o ConnectTimeout={timeout}"
+            git_ssh_cmd += f" -o ConnectTimeout={shlex.quote(str(timeout))}"
         logger.debug(f"ssh_command={git_ssh_cmd}")
 
         git_env = {"GIT_SSH_COMMAND": git_ssh_cmd}

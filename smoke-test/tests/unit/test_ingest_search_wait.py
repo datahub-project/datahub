@@ -46,13 +46,23 @@ def test_entity_urns_from_snapshot_and_mcp(tmp_path):
     assert entity_urns_from_ingest_file(str(path)) == [SNAPSHOT_URN, MCP_URN]
 
 
-def test_wait_for_ingested_urns_searchable_retries_until_found(tmp_path, monkeypatch):
+def _write_ingested_urn(tmp_path):
     path = tmp_path / "ingest.json"
     path.write_text(json.dumps([{"entityUrn": MCP_URN}]))
+    return path
 
+
+def _record_retry_sleeps(monkeypatch):
     sleeps: list = []
     monkeypatch.setattr("tests.e2e.utils.get_sleep_info", lambda: (1, 3))
     monkeypatch.setattr("tests.e2e.utils.time.sleep", sleeps.append)
+    return sleeps
+
+
+def test_wait_for_ingested_urns_searchable_retries_until_found(tmp_path, monkeypatch):
+    path = _write_ingested_urn(tmp_path)
+
+    sleeps = _record_retry_sleeps(monkeypatch)
 
     search_calls: list = []
 
@@ -121,12 +131,9 @@ def test_wait_for_ingested_urns_searchable_skips_non_searchable_types(
 def test_wait_for_ingested_urns_searchable_retries_when_graphql_errors(
     tmp_path, monkeypatch
 ):
-    path = tmp_path / "ingest.json"
-    path.write_text(json.dumps([{"entityUrn": MCP_URN}]))
+    path = _write_ingested_urn(tmp_path)
 
-    sleeps: list = []
-    monkeypatch.setattr("tests.e2e.utils.get_sleep_info", lambda: (1, 3))
-    monkeypatch.setattr("tests.e2e.utils.time.sleep", sleeps.append)
+    sleeps = _record_retry_sleeps(monkeypatch)
 
     responses = [
         {"errors": [{"message": "boom"}]},
@@ -153,12 +160,9 @@ def test_wait_for_ingested_urns_searchable_retries_when_graphql_errors(
 def test_wait_for_ingested_urns_searchable_retries_when_graphql_raises(
     tmp_path, monkeypatch
 ):
-    path = tmp_path / "ingest.json"
-    path.write_text(json.dumps([{"entityUrn": MCP_URN}]))
+    path = _write_ingested_urn(tmp_path)
 
-    sleeps: list = []
-    monkeypatch.setattr("tests.e2e.utils.get_sleep_info", lambda: (1, 3))
-    monkeypatch.setattr("tests.e2e.utils.time.sleep", sleeps.append)
+    sleeps = _record_retry_sleeps(monkeypatch)
 
     responses = [
         ConnectionError("network down"),
@@ -188,8 +192,7 @@ def test_wait_for_ingested_urns_searchable_retries_when_graphql_raises(
 def test_wait_for_ingested_urns_searchable_times_out_when_graphql_errors(
     tmp_path, monkeypatch
 ):
-    path = tmp_path / "ingest.json"
-    path.write_text(json.dumps([{"entityUrn": MCP_URN}]))
+    path = _write_ingested_urn(tmp_path)
 
     monkeypatch.setattr("tests.e2e.utils.get_sleep_info", lambda: (0, 2))
     monkeypatch.setattr("tests.e2e.utils.time.sleep", lambda seconds: None)
@@ -203,8 +206,7 @@ def test_wait_for_ingested_urns_searchable_times_out_when_graphql_errors(
 
 
 def test_wait_for_ingested_urns_searchable_times_out(tmp_path, monkeypatch):
-    path = tmp_path / "ingest.json"
-    path.write_text(json.dumps([{"entityUrn": MCP_URN}]))
+    path = _write_ingested_urn(tmp_path)
 
     monkeypatch.setattr("tests.e2e.utils.get_sleep_info", lambda: (0, 2))
     monkeypatch.setattr("tests.e2e.utils.time.sleep", lambda seconds: None)
@@ -230,9 +232,7 @@ def test_wait_for_ingested_urns_searchable_empty_when_only_non_searchable(
 
 
 def test_wait_for_browse_path_entity_retries_until_found(monkeypatch):
-    sleeps: list = []
-    monkeypatch.setattr("tests.e2e.utils.get_sleep_info", lambda: (1, 3))
-    monkeypatch.setattr("tests.e2e.utils.time.sleep", sleeps.append)
+    sleeps = _record_retry_sleeps(monkeypatch)
 
     responses = [
         {"data": {"browse": {"entities": []}}},
@@ -255,9 +255,7 @@ def test_wait_for_browse_path_entity_retries_until_found(monkeypatch):
 
 
 def test_wait_for_browse_path_entities_waits_for_all_urns(monkeypatch):
-    sleeps: list = []
-    monkeypatch.setattr("tests.e2e.utils.get_sleep_info", lambda: (1, 3))
-    monkeypatch.setattr("tests.e2e.utils.time.sleep", sleeps.append)
+    sleeps = _record_retry_sleeps(monkeypatch)
 
     other = "urn:li:dataset:(urn:li:dataPlatform:kafka,test-browse-1,PROD)"
     responses = [
@@ -281,9 +279,7 @@ def test_wait_for_browse_path_entities_waits_for_all_urns(monkeypatch):
 
 
 def test_wait_for_browse_path_entities_retries_on_graphql_errors(monkeypatch):
-    sleeps: list = []
-    monkeypatch.setattr("tests.e2e.utils.get_sleep_info", lambda: (1, 3))
-    monkeypatch.setattr("tests.e2e.utils.time.sleep", sleeps.append)
+    sleeps = _record_retry_sleeps(monkeypatch)
 
     responses = [
         {"errors": [{"message": "boom"}]},
@@ -307,9 +303,7 @@ def test_wait_for_browse_path_entities_retries_on_graphql_errors(monkeypatch):
 
 
 def test_wait_for_browse_path_entities_retries_when_graphql_raises(monkeypatch):
-    sleeps: list = []
-    monkeypatch.setattr("tests.e2e.utils.get_sleep_info", lambda: (1, 3))
-    monkeypatch.setattr("tests.e2e.utils.time.sleep", sleeps.append)
+    sleeps = _record_retry_sleeps(monkeypatch)
 
     responses = [
         ConnectionError("network down"),

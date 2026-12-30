@@ -12,8 +12,7 @@
             },
             "externalUrl": "https://console.cloud.google.com/vertex-ai/models/locations/us-west2/models/mock_prediction_model_2/versions/2?project=test-project-id",
             "downstreamJobs": [
-                "urn:li:dataProcessInstance:stored-run",
-                "urn:li:dataProcessInstance:test-project-id.pipeline_task_run.reverse"
+                "urn:li:dataProcessInstance:stored-run"
             ],
             "name": "mock_prediction_model_2_display_name_2",
             "description": "test version",
@@ -35,7 +34,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1797156901849,
+        "lastObserved": 1797369417063,
         "runId": "vertexai-source-test",
         "lastRunId": "no-run-id-provided"
     }
@@ -48,9 +47,6 @@
     "aspect": {
         "json": {
             "customProperties": {},
-            "downstreamJobs": [
-                "urn:li:dataProcessInstance:test-project-id.pipeline_task_run.reverse"
-            ],
             "externalUrl": "https://console.cloud.google.com/vertex-ai/models/locations/us-west2/models/mock_prediction_model_2?project=test-project-id",
             "name": "mock_prediction_model_2_display_name",
             "description": "mock_prediction_model_2_description",
@@ -63,7 +59,7 @@
         }
     },
     "systemMetadata": {
-        "lastObserved": 1797156901849,
+        "lastObserved": 1797369417064,
         "runId": "vertexai-source-test",
         "lastRunId": "no-run-id-provided"
     }

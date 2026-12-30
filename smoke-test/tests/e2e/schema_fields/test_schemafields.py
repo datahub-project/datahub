@@ -9,12 +9,10 @@ import pytest
 import datahub.metadata.schema_classes as models
 from datahub.emitter.mce_builder import make_dataset_urn, make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
-from datahub.ingestion.api.common import PipelineContext, RecordEnvelope
-from datahub.ingestion.api.sink import NoopWriteCallback
 from datahub.ingestion.graph.client import DataHubGraph
-from datahub.ingestion.sink.file import FileSink, FileSinkConfig
 from tests.e2e.conftest import _ingest_cleanup_data_impl
 from utilities.domains import Domain
+from utilities.file_emitter import FileEmitter
 
 logger = logging.getLogger(__name__)
 
@@ -26,23 +24,6 @@ dataset_urns = [
     make_dataset_urn("snowflake", f"table_foo_{i}")
     for i in range(start_index, start_index + 10)
 ]
-
-
-class FileEmitter:
-    def __init__(self, filename: str) -> None:
-        self.sink: FileSink = FileSink(
-            ctx=PipelineContext(run_id="create_test_data"),
-            config=FileSinkConfig(filename=filename),
-        )
-
-    def emit(self, event):
-        self.sink.write_record_async(
-            record_envelope=RecordEnvelope(record=event, metadata={}),
-            write_callback=NoopWriteCallback(),
-        )
-
-    def close(self):
-        self.sink.close()
 
 
 @pytest.fixture(scope="module")
@@ -88,7 +69,7 @@ def create_test_data(filename: str, chart_urn: str, upstream_schema_field_urn: s
         ),
     )
 
-    file_emitter = FileEmitter(filename)
+    file_emitter = FileEmitter(filename, run_id="create_test_data")
     for mcps in [documentation_mcp, input_fields_mcp]:
         file_emitter.emit(mcps)
 

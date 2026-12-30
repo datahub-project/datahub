@@ -10,4 +10,5 @@ interface HasAccess {
 
 extend type Container implements HasAccess
 extend type Dashboard implements HasAccess
+extend type DataProduct implements HasAccess
 extend type Dataset implements HasAccess

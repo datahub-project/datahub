@@ -16,15 +16,14 @@ import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.patch.PatchOperationUtils;
+import com.linkedin.metadata.aspect.patch.StoredAspectJson;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
-import jakarta.json.Json;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonPatch;
 import jakarta.json.JsonReader;
-import java.io.StringReader;
 import java.util.Collection;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
@@ -158,8 +157,7 @@ public class CorpUserPrivilegedFlagsValidator extends AspectPayloadValidator {
       if (patch == null) {
         return failClosedEscalatingProposal(base);
       }
-      try (JsonReader reader =
-          Json.createReader(new StringReader(RecordUtils.toJsonString(base)))) {
+      try (JsonReader reader = StoredAspectJson.createReader(RecordUtils.toJsonString(base))) {
         JsonObject patched = patch.apply(reader.readObject());
         return RecordUtils.toRecordTemplate(CorpUserInfo.class, patched.toString());
       } catch (RuntimeException e) {

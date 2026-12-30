@@ -6,6 +6,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
+import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
@@ -132,9 +133,30 @@ public class ESSearchDAOAutocompleteV3Test {
     assertTrue(query.contains("alpha") && query.contains("beta"), query);
   }
 
+  /**
+   * Several words, or text that looks like an ID, find every ID that starts so. One plain word
+   * finds only the ID of an asset without a name.
+   */
+  @Test
+  public void testTheDefaultFieldSuggestsByIdForEveryType() {
+    for (String type : List.of(Constants.DATASET_ENTITY_NAME, Constants.CHART_ENTITY_NAME)) {
+      for (String typed : List.of("orders", "orders_d", "sales.ord", "lake/ord", "sales ord")) {
+        String query = prefixQuery(type, typed, null).replaceAll("\\s", "");
+        assertTrue(query.contains("\"id.lowercase\":{") && query.contains("\"id.text\":{"), query);
+        assertEquals(
+            query.contains("\"exists\":{\"field\":\"name."), typed.equals("orders"), query);
+      }
+    }
+    String otherField = prefixQuery("description");
+    assertFalse(otherField.contains("\"id.text\""), otherField);
+  }
+
   private String prefixQuery(String field) {
-    return dao.buildV3AutocompleteRequest(
-            opContext, Constants.DATASET_ENTITY_NAME, "orders", field, null, 10)
+    return prefixQuery(Constants.DATASET_ENTITY_NAME, "orders", field);
+  }
+
+  private String prefixQuery(String entityName, String typed, String field) {
+    return dao.buildV3AutocompleteRequest(opContext, entityName, typed, field, null, 10)
         .source()
         .query()
         .toString();

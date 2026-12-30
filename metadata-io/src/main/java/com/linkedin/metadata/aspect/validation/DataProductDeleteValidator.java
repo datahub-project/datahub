@@ -95,7 +95,8 @@ public class DataProductDeleteValidator extends AspectPayloadValidator {
     // Search leaves out soft-deleted children, so they do not block their parent. Search can also
     // still list a child whose pointer reference cleanup already cleared, so each hit is confirmed
     // against its own aspect. Search does not rank live pointers first, so a page of stale hits
-    // is not the end of the scroll.
+    // is not the end of the scroll. The scan sees every version, so it leaves out version
+    // snapshots itself: a snapshot of a child still names the parent but is not a child.
     String scrollId = null;
     while (true) {
       ScrollResult result =
@@ -103,8 +104,9 @@ public class DataProductDeleteValidator extends AspectPayloadValidator {
               .getSearchRetriever()
               .scroll(
                   List.of(DATA_PRODUCT_ENTITY_NAME),
-                  FilterUtils.createValuesFilter(
-                      PARENT_DATA_PRODUCT_FIELD, List.of(parent.toString())),
+                  FilterUtils.excludeVersionSnapshots(
+                      FilterUtils.createValuesFilter(
+                          PARENT_DATA_PRODUCT_FIELD, List.of(parent.toString()))),
                   scrollId,
                   CHILD_SEARCH_PAGE_SIZE,
                   new ArrayList<>(),

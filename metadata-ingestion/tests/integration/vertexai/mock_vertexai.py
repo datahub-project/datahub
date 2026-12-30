@@ -2,7 +2,7 @@ import contextlib
 import importlib
 import json
 from contextlib import nullcontext
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import (
     Any,
@@ -20,6 +20,8 @@ from unittest.mock import MagicMock, Mock, PropertyMock, patch
 
 import google.cloud.aiplatform as aiplatform
 import requests
+from google.api_core.exceptions import RetryError, ServiceUnavailable
+from google.auth.credentials import AnonymousCredentials
 from google.cloud.aiplatform import (
     AutoMLTabularTrainingJob,
     CustomJob,
@@ -28,6 +30,7 @@ from google.cloud.aiplatform import (
     Model,
     ModelEvaluation,
     PipelineJob,
+    datasets as aiplatform_datasets,
     initializer as vertex_initializer,
 )
 from google.cloud.aiplatform.base import VertexAiResourceNoun
@@ -78,6 +81,8 @@ MOCK_CREATE_TIME = datetime(2022, 3, 21, 16, 0, 0, tzinfo=timezone.utc)
 MOCK_UPDATE_TIME = datetime(2022, 3, 21, 16, 1, 40, tzinfo=timezone.utc)
 MOCK_TASK_START_TIME = datetime(2022, 3, 21, 16, 0, 0, tzinfo=timezone.utc)
 MOCK_TASK_END_TIME = datetime(2022, 3, 21, 16, 1, 40, tzinfo=timezone.utc)
+# Vertex AI logs an experiment run's execution a few seconds after the model version it records.
+MOCK_EXECUTION_CREATE_TIME = MOCK_CREATE_TIME + timedelta(seconds=14)
 
 
 def gen_mock_model(
@@ -422,8 +427,10 @@ def get_mock_pipeline_job() -> PipelineJob:
         state=PipelineState.PIPELINE_STATE_SUCCEEDED,
     )
     mock_pipeline_job.gca_resource = gca_resource
-    # Input URI matches gen_mock_model(1).resource_name: exercises downstream model lineage from pipeline tasks;
-    # output URI matches gen_mock_model(2).resource_name
+    # The URIs are the resource names of gen_mock_model(1) and (2), but a written
+    # version is matched by the model's `name`, which the mock does not set to the
+    # last segment of its resource name, and the URIs name region us-central1 while
+    # this world reads us-west2. So neither reference links to a model.
     task_detail = gen_mock_task_detail(
         "reverse",
         task_id=1,
@@ -539,7 +546,10 @@ def run_pipeline_fixtures(
     *,
     extra_custom_jobs: Sequence[Dict[str, Any]] = (),
     custom_job_state_raises: bool = False,
+    extra_class_data: Optional[Dict[Type, List[Any]]] = None,
     after_run: Optional[Callable[[Source], None]] = None,
+    allow_failures: bool = False,
+    list_calls: Optional[Dict[str, int]] = None,
     **config: Any,
 ) -> VertexAISourceReport:
     """Run the Vertex AI source offline over fixtures, writing MCPs to `sink_path`.
@@ -550,7 +560,10 @@ def run_pipeline_fixtures(
     to whether "custom_jobs" is in `fixtures`; any `config` entry overrides the
     source config. `extra_custom_jobs` are CustomJobs listed after those of
     "custom_jobs"; `custom_job_state_raises` makes every CustomJob mock fail when
-    its `state` property is read. `after_run` is called with the source once it has run.
+    its `state` property is read. `extra_class_data` lists more SDK classes, such as
+    `aiplatform.Model`, which are otherwise listed empty. `after_run` is called with the source once it has run.
+    A run that records failures raises unless `allow_failures`. `list_calls`, when
+    given, gets one count per listed SDK class.
     """
 
     def load(name: str) -> Any:
@@ -573,6 +586,13 @@ def run_pipeline_fixtures(
             ]
         ],
     }
+    class_data.update(extra_class_data or {})
+
+    def list_class(cls: Type, _rate_limiter: Any, **_kwargs: Any) -> List[Any]:
+        if list_calls is not None:
+            list_calls[cls.__name__] = list_calls.get(cls.__name__, 0) + 1
+        return class_data.get(cls, [])
+
     source_config: Dict[str, Any] = {
         "project_id": "my-project",
         "region": "us-central1",
@@ -595,7 +615,7 @@ def run_pipeline_fixtures(
             exit_stack.enter_context(
                 serve_listings(
                     module,
-                    side_effect=lambda cls, _rl, **_kw: class_data.get(cls, []),
+                    side_effect=list_class,
                 )
             )
         pipeline = Pipeline.create(
@@ -606,12 +626,163 @@ def run_pipeline_fixtures(
             }
         )
         pipeline.run()
-        pipeline.raise_from_status()
+        if not allow_failures:
+            pipeline.raise_from_status()
         report = pipeline.source.get_report()
         assert isinstance(report, VertexAISourceReport)
         if after_run is not None:
             after_run(pipeline.source)
         return report
+
+
+def gen_mock_links_model() -> Model:
+    """Model 4242 with three versions: AutoML-made (default), upload-made (champion), and a labelled one nothing names."""
+    model = gen_mock_model(1)
+    assert isinstance(model, MagicMock)
+    model.name = "4242"
+    model.display_name = "my-model"
+    model.resource_name = "projects/123456789012/locations/us-central1/models/4242"
+    protos = []
+    for version_id, aliases, billing_id in (
+        ("1", ["default"], None),
+        ("2", ["champion"], "1000000000000000100"),
+        ("3", [], "1000000000000000100"),
+    ):
+        proto = Mock()
+        proto.version_id = version_id
+        proto.version_description = "test version"
+        proto.version_create_time = MOCK_CREATE_TIME
+        proto.version_update_time = MOCK_UPDATE_TIME
+        proto.display_name = "my-model"
+        proto.version_aliases = aliases
+        proto.labels = (
+            {"vertex-ai-pipelines-run-billing-id": billing_id} if billing_id else {}
+        )
+        proto.name = f"{model.resource_name}@{version_id}"
+        protos.append(proto)
+    registry = Mock()
+    registry.model_resource_name = model.resource_name
+    registry.client.list_model_versions.return_value = OnePagePager(protos)
+    object.__setattr__(model, "versioning_registry", registry)
+    return model
+
+
+def run_model_links_world(
+    sink_path: str,
+    overrides: Optional[Dict[str, object]] = None,
+    *,
+    edit_run: Optional[Callable[[Dict[str, Any]], None]] = None,
+    stopped_second_run: bool = False,
+    extra_runs: Sequence[Dict[str, Any]] = (),
+    extra_training_jobs: Sequence[Any] = (),
+    edit_versions: Optional[Callable[[List[Any]], None]] = None,
+    after_run: Optional[Callable[[Source], None]] = None,
+    allow_failures: bool = False,
+    calls: Optional[Dict[str, int]] = None,
+) -> VertexAISourceReport:
+    """Run the source offline over the model links world, writing MCPs to `sink_path`.
+
+    The world is the `model_links_run` pipeline run, model 4242 with three versions,
+    an AutoML job that reads Vertex dataset 5150, and that dataset. `overrides`
+    replace source config entries. `edit_run` changes the pipeline run's JSON before
+    it is read; `extra_runs` are more pipeline runs, listed after it, and
+    `extra_training_jobs` more AutoML jobs, listed after the first; `edit_versions` changes the
+    model's version messages (aliases, labels and create times). With `stopped_second_run`, a second pipeline run is listed after the
+    first whose task detail lookup exhausts its retries, which stops the lookups
+    and so holds the region's models back. `calls`, when given, gets the number of
+    times each API call was made, keyed by the RPC it stands for.
+    """
+    dataset = gen_mock_dataset()
+    assert isinstance(dataset, MagicMock)
+    dataset.name = "5150"
+    dataset.resource_name = "projects/123456789012/locations/us-central1/datasets/5150"
+    dataset.description = "my dataset"
+    automl_job = gen_mock_training_automl_job()
+    assert isinstance(automl_job, MagicMock)
+    automl_job.to_dict.return_value = {
+        "inputDataConfig": {"datasetId": "5150"},
+        "modelToUpload": {
+            "name": "projects/123456789012/locations/us-central1/models/4242",
+            "versionId": "1",
+        },
+    }
+    config: Dict[str, Any] = {
+        "include_models": True,
+        "include_training_jobs": True,
+        **(overrides or {}),
+    }
+    links_model = gen_mock_links_model()
+    registry: Any = links_model.versioning_registry
+    if edit_versions is not None:
+        edit_versions(registry.client.list_model_versions.return_value)
+    run = json.loads((PIPELINE_TASKS_FIXTURE_DIR / "model_links_run.json").read_text())
+    if edit_run is not None:
+        edit_run(run)
+    runs: List[Dict[str, Any]] = [run, *extra_runs]
+    stopped: Dict[str, Any] = {}
+    if stopped_second_run:
+        stopped = json.loads(json.dumps(run))
+        stopped["name"] = stopped["name"].replace("links-pipe", "stopped-pipe")
+        stopped["displayName"] = "stopped-pipe"
+        runs.append(stopped)
+
+    build_unpatched = gen_pipeline_job_from_fixture
+    list_calls: Dict[str, int] = {}
+    task_detail_reads: List[int] = []
+
+    def build_job(data: Dict[str, Any]) -> PipelineJob:
+        job = build_unpatched(data)
+        # The mock's class is its own, so only this job reads as stopped.
+        job_type: Any = type(job)
+        if data is stopped:
+            job_type.task_details = PropertyMock(
+                side_effect=RetryError(
+                    "retries exhausted", cause=ServiceUnavailable("busy")
+                )
+            )
+        else:
+            details = job.task_details
+
+            def read_task_details() -> Any:
+                task_detail_reads.append(1)
+                return details
+
+            job_type.task_details = PropertyMock(side_effect=read_task_details)
+        return job
+
+    # The training extractor looks the AutoML output model up by name, which calls GetModel.
+    sdk_model = sdk_model_class(links_model)
+    get_model = sdk_model._empty_constructor.return_value.api_client.get_model
+    with (
+        patch(
+            "datahub.ingestion.source.vertexai.vertexai_training_extractor.Model",
+            new=sdk_model,
+        ),
+        patch(f"{__name__}.gen_pipeline_job_from_fixture", side_effect=build_job),
+    ):
+        report = run_pipeline_fixtures(
+            runs,
+            sink_path,
+            extra_class_data={
+                aiplatform.Model: [links_model],
+                aiplatform.AutoMLTabularTrainingJob: [automl_job, *extra_training_jobs],
+                aiplatform_datasets.TabularDataset: [dataset],
+            },
+            after_run=after_run,
+            allow_failures=allow_failures,
+            list_calls=list_calls,
+            **config,
+        )
+    if calls is not None:
+        calls.update(
+            {
+                **{f"List{name}": count for name, count in list_calls.items()},
+                "GetPipelineJob": len(task_detail_reads),
+                "GetModel": get_model.call_count,
+                "ListModelVersions": registry.client.list_model_versions.call_count,
+            }
+        )
+    return report
 
 
 def gen_mock_model_evaluation(
@@ -649,6 +820,58 @@ def gen_mock_execution(name: str = "test-execution") -> Execution:
     mock_execution.metadata = {}
 
     return mock_execution
+
+
+def gen_mock_experiment_execution(
+    name: str,
+    inputs: Sequence[str] = (),
+    outputs: Sequence[str] = (),
+    created: Optional[datetime] = MOCK_EXECUTION_CREATE_TIME,
+) -> Execution:
+    """An experiment run's execution in model 4242's project and region, with
+    artifacts at these URIs."""
+    execution = MagicMock(spec=Execution)
+    execution.name = name
+    execution.resource_name = f"projects/123456789012/locations/us-central1/metadataStores/default/executions/{name}"
+    execution.state = MagicMock()
+    execution.state.name = "COMPLETE"
+    execution.create_time = created
+    execution.gca_resource.update_time = (
+        created + timedelta(minutes=1) if created else None
+    )
+    execution.labels = {}
+    execution.get_input_artifacts.return_value = [
+        gen_mock_metadata_artifact(f"input-{i}", uri) for i, uri in enumerate(inputs)
+    ]
+    execution.get_output_artifacts.return_value = [
+        gen_mock_metadata_artifact(f"output-{i}", uri) for i, uri in enumerate(outputs)
+    ]
+    return execution
+
+
+def gen_mock_metadata_artifact(
+    name: str,
+    uri: str = "",
+    metadata: Optional[Dict[str, Any]] = None,
+    sdk: bool = True,
+) -> Union[SdkArtifact, Artifact]:
+    """An execution's artifact as the SDK lists return it, a wrapper over a proto with
+    no metadata struct unless one is given; with `sdk` off, the bare proto."""
+    proto = Artifact(
+        name=f"projects/123456789012/locations/us-central1/metadataStores/default/artifacts/{name}",
+        uri=uri,
+        **({"metadata": metadata} if metadata else {}),
+    )
+    if not sdk:
+        return proto
+    artifact = SdkArtifact._construct_sdk_resource_from_gapic(
+        proto,
+        project="my-project",
+        location="us-central1",
+        credentials=AnonymousCredentials(),
+    )
+    assert isinstance(artifact, SdkArtifact)
+    return artifact
 
 
 def gen_mock_artifact(uri: str, artifact_type: str = "input") -> Artifact:

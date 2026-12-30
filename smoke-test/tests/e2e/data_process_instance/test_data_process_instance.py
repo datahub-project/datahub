@@ -7,9 +7,6 @@ import pytest
 
 import datahub.metadata.schema_classes as models
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
-from datahub.ingestion.api.common import PipelineContext, RecordEnvelope
-from datahub.ingestion.api.sink import NoopWriteCallback
-from datahub.ingestion.sink.file import FileSink, FileSinkConfig
 from datahub.metadata.schema_classes import (
     AuditStampClass,
     ContainerClass,
@@ -27,6 +24,7 @@ from datahub.metadata.schema_classes import (
 from tests.e2e.conftest import _ingest_cleanup_data_impl
 from tests.e2e.utils import execute_graphql
 from utilities.domains import Domain
+from utilities.file_emitter import FileEmitter
 
 logger = logging.getLogger(__name__)
 
@@ -35,23 +33,6 @@ pytestmark = pytest.mark.domain(Domain.CATALOG)
 # Generate unique DPI ID
 dpi_id = f"test-pipeline-run-{randint(1000, 9999)}"
 dpi_urn = f"urn:li:dataProcessInstance:{dpi_id}"
-
-
-class FileEmitter:
-    def __init__(self, filename: str) -> None:
-        self.sink: FileSink = FileSink(
-            ctx=PipelineContext(run_id="create_test_data"),
-            config=FileSinkConfig(filename=filename),
-        )
-
-    def emit(self, event):
-        self.sink.write_record_async(
-            record_envelope=RecordEnvelope(record=event, metadata={}),
-            write_callback=NoopWriteCallback(),
-        )
-
-    def close(self):
-        self.sink.close()
 
 
 def create_status_mcp(entity_urn: str):
@@ -164,7 +145,7 @@ def create_test_data(filename: str):
         )
     ]
 
-    file_emitter = FileEmitter(filename)
+    file_emitter = FileEmitter(filename, run_id="create_test_data")
     for mcp in mcps:
         file_emitter.emit(mcp)
     file_emitter.close()

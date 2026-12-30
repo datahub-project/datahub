@@ -3,6 +3,7 @@ import logging
 import pytest
 
 from tests.e2e.knowledge.document_helpers import (
+    create_hierarchy_guide,
     create_unique_dataset,
     delete_unique_dataset,
     execute_graphql,
@@ -32,50 +33,11 @@ class TestDocumentHierarchyAndSettings:
         child_id = unique_id("smoke-child")
 
         # Create documents
-        create_mutation = """
-            mutation CreateKA($input: CreateDocumentInput!) {
-              createDocument(input: $input)
-            }
-        """
-
-        grandparent_vars = {
-            "input": {
-                "id": grandparent_id,
-                "subType": "guide",
-                "title": f"Grandparent {grandparent_id}",
-                "contents": {"text": "Grandparent content"},
-            }
-        }
-        grandparent_res = execute_graphql(
-            auth_session, create_mutation, grandparent_vars, no_sync_wait=True
+        grandparent_urn = create_hierarchy_guide(
+            auth_session, grandparent_id, "Grandparent"
         )
-        grandparent_urn = grandparent_res["data"]["createDocument"]
-
-        parent_vars = {
-            "input": {
-                "id": parent_id,
-                "subType": "guide",
-                "title": f"Parent {parent_id}",
-                "contents": {"text": "Parent content"},
-            }
-        }
-        parent_res = execute_graphql(
-            auth_session, create_mutation, parent_vars, no_sync_wait=True
-        )
-        parent_urn = parent_res["data"]["createDocument"]
-
-        child_vars = {
-            "input": {
-                "id": child_id,
-                "subType": "guide",
-                "title": f"Child {child_id}",
-                "contents": {"text": "Child content"},
-            }
-        }
-        child_res = execute_graphql(
-            auth_session, create_mutation, child_vars, no_sync_wait=True
-        )
-        child_urn = child_res["data"]["createDocument"]
+        parent_urn = create_hierarchy_guide(auth_session, parent_id, "Parent")
+        child_urn = create_hierarchy_guide(auth_session, child_id, "Child")
 
         # Build hierarchy: grandparent -> parent
         move_mutation = """

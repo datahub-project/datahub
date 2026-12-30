@@ -16,6 +16,8 @@ import static io.datahubproject.metadata.context.SystemTelemetryContext.TELEMETR
 
 import com.datahub.util.RecordUtils;
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Suppliers;
+import com.google.common.base.Throwables;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Iterables;
@@ -82,6 +84,7 @@ import com.linkedin.metadata.entity.validation.AspectDeletionRequest;
 import com.linkedin.metadata.entity.validation.UnknownReferenceAddedException;
 import com.linkedin.metadata.entity.validation.ValidationApiUtils;
 import com.linkedin.metadata.entity.validation.ValidationException;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.graph.cache.SyncGraphInvalidationBatch;
 import com.linkedin.metadata.graph.cache.service.EntityGraphSyncInvalidationSupport;
@@ -143,6 +146,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.BiFunction;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import java.util.stream.Stream;
@@ -193,6 +197,8 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       UnknownDataGuard.forSite(EntityServiceImpl.class, "read of");
   private static final UnknownDataGuard KEPT_REFERENCES =
       UnknownDataGuard.forSite(EntityServiceImpl.class, "stored references in aspect write");
+  private static final UnknownDataGuard KEPT_FIELDS =
+      UnknownDataGuard.forSite(EntityServiceImpl.class, "stored unknown fields in aspect write");
   private static final UnknownDataGuard UNKNOWN_ROLLBACK_ROW =
       UnknownDataGuard.forSite(EntityServiceImpl.class, "rollback row (left in place)");
 
@@ -211,6 +217,10 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
   @Nullable @Getter private SearchIndicesService updateIndicesService;
   private final PreProcessHooks preProcessHooks;
   protected static final int MAX_KEYS_PER_QUERY = 500;
+
+  /** Versions of one aspect's history read per round when a rollback checks who wrote it. */
+  @VisibleForTesting static final int HISTORY_PAGE_SIZE = 100;
+
   protected static final int MCP_SIDE_EFFECT_KAFKA_BATCH_SIZE = 500;
 
   private final Integer ebeanMaxTransactionRetry;
@@ -228,6 +238,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
   @Nonnull private volatile EntityWriteLock entityWriteLock = new NoOpEntityWriteLock();
 
   private final boolean syncIngestStampingEnabled;
+
+  /** Version snapshots are on; once on, the flag is never turned off. */
+  private final boolean entitySnapshotting;
 
   /**
    * Compiled at startup. Disabled until {@link #setSemanticNoOpComparator} installs rules, so
@@ -259,6 +272,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     this.enableBrowseV2 = entityServiceConfiguration.isEnableBrowseV2();
     this.postCommitRetentionEnabled = entityServiceConfiguration.isPostCommitRetentionEnabled();
     this.syncIngestStampingEnabled = entityServiceConfiguration.isSyncIngestStamping();
+    this.entitySnapshotting = entityServiceConfiguration.isEntitySnapshotting();
     this.metricUtils = metricUtils;
     log.info("EntityService cdcModeChangeLog is {}", this.cdcModeChangeLog);
   }
@@ -376,7 +390,13 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     try {
       // Before the no-op check, so writing back what was read changes nothing.
       if (opContext != null && changeMCP.getRecordTemplate() != null) {
-        mergeStoredReferences(opContext, changeMCP, latestAspect);
+        // getDatabaseAspect() parses the stored row: both merges share one parse.
+        final Supplier<Optional<SystemAspect>> storedRow =
+            latestAspect == null
+                ? Optional::empty
+                : Suppliers.memoize(latestAspect::getDatabaseAspect);
+        mergeStoredReferences(opContext, changeMCP, storedRow);
+        mergeStoredFields(opContext, changeMCP, storedRow);
       }
 
       // This is the proposed version for this MCP, it can never be 0 (even if stored with row
@@ -607,19 +627,13 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
   private static void mergeStoredReferences(
       @Nonnull final OperationContext opContext,
       @Nonnull final ChangeMCP changeMCP,
-      @Nullable final SystemAspect latestAspect) {
-    // Lazy: getDatabaseAspect() parses the stored row, which only tolerant handling needs.
+      @Nonnull final Supplier<Optional<SystemAspect>> storedRow) {
+    // Lazy: parsing the stored row is only needed by tolerant handling.
     final UnknownReferenceMerger.MergeResult result =
         handling()
             .mergeStoredReferences(
                 changeMCP.getRecordTemplate(),
-                () ->
-                    latestAspect == null
-                        ? null
-                        : latestAspect
-                            .getDatabaseAspect()
-                            .map(SystemAspect::getRecordTemplate)
-                            .orElse(null),
+                () -> storedRow.get().map(SystemAspect::getRecordTemplate).orElse(null),
                 opContext.getEntityRegistry());
     if (!result.added().isEmpty()) {
       throw new UnknownReferenceAddedException(
@@ -640,6 +654,59 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
               + changeMCP.getAspectName(),
           changeMCP.getUrn());
     }
+  }
+
+  /**
+   * Keeps the stored fields this version's schema doesn't define (written by a newer version before
+   * a rollback), which validating the write drops, in the aspect being written. Compared with the
+   * stored row as written, not the in-memory latest aspect, so applying it again changes nothing.
+   * Only rows written at this version's schema version of the aspect are merged; see {@link
+   * #writtenAtSchemaVersion}.
+   */
+  private static void mergeStoredFields(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final ChangeMCP changeMCP,
+      @Nonnull final Supplier<Optional<SystemAspect>> storedRow) {
+    // Lazy: parsing the stored row is only needed by tolerant handling.
+    final int kept =
+        handling()
+            .mergeStoredFields(
+                changeMCP.getRecordTemplate(),
+                () ->
+                    storedRow
+                        .get()
+                        .filter(
+                            stored ->
+                                writtenAtSchemaVersion(
+                                    stored, changeMCP.getAspectSpec().getSchemaVersion()))
+                        .map(SystemAspect::getRecordTemplate)
+                        .orElse(null));
+    // A write is applied when its batch is built and again when it is persisted, and each pass
+    // merges again. The first pass sets the previous aspect, so the fields are counted once.
+    if (kept > 0 && changeMCP.getPreviousSystemAspect() == null) {
+      KEPT_FIELDS.kept(
+          opContext.getMetricUtils(),
+          changeMCP.getAspectName(),
+          kept,
+          kept + " stored fields this version doesn't define in " + changeMCP.getAspectName(),
+          changeMCP.getUrn());
+    }
+  }
+
+  /**
+   * Only a row written at this schema version is merged. Adding an optional field doesn't bump the
+   * version, so a newer build that only added fields writes this version too. An incompatible
+   * change bumps it, so an older row's removed fields stay removed. A field derived from, or kept
+   * in sync with, other fields must bump the version by hand: the bump tool treats it as additive,
+   * and without a bump this merge keeps the newer row's copy while this write changes its source.
+   * The stored tag is trusted as written; a client that sends systemMetadata.schemaVersion sets it.
+   */
+  private static boolean writtenAtSchemaVersion(
+      @Nonnull final SystemAspect stored, final long schemaVersion) {
+    final SystemMetadata systemMetadata = stored.getSystemMetadata();
+    return systemMetadata != null
+        && systemMetadata.hasSchemaVersion()
+        && systemMetadata.getSchemaVersion() == schemaVersion;
   }
 
   public void setUpdateIndicesService(@Nullable SearchIndicesService updateIndicesService) {
@@ -1467,6 +1534,20 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
    */
   private void processPostCommitMCLSideEffects(
       @Nonnull OperationContext opContext, List<MetadataChangeLog> mcls) {
+    processPostCommitMCLSideEffects(opContext, mcls, null);
+  }
+
+  /**
+   * @param rollbackRunId the run being rolled back when the MCLs come from a run rollback deleting
+   *     rows with no surviving version. Side effect writes to aspects that run still owns are
+   *     dropped: the rollback removes those rows itself, and a cleanup write applied first would
+   *     leave them with another run id, so the rollback would keep the entity as written by someone
+   *     else.
+   */
+  private void processPostCommitMCLSideEffects(
+      @Nonnull OperationContext opContext,
+      List<MetadataChangeLog> mcls,
+      @Nullable String rollbackRunId) {
     // A source write whose search update ran inline has its semanticContent side effects applied
     // inline too, so the embedding is in primary storage when the request returns.
     Map<Boolean, List<MetadataChangeLog>> byLane =
@@ -1475,26 +1556,189 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                 Collectors.partitioningBy(
                     mcl -> isSyncIndexUpdate(opContext, mcl), Collectors.toList()));
     if (!byLane.get(false).isEmpty()) {
-      processPostCommitMCLSideEffects(opContext, byLane.get(false), false);
+      processPostCommitMCLSideEffects(opContext, byLane.get(false), false, rollbackRunId);
     }
     if (!byLane.get(true).isEmpty()) {
-      processPostCommitMCLSideEffects(opContext, byLane.get(true), true);
+      processPostCommitMCLSideEffects(opContext, byLane.get(true), true, rollbackRunId);
     }
   }
 
   private void processPostCommitMCLSideEffects(
       @Nonnull OperationContext opContext,
       List<MetadataChangeLog> mcls,
-      boolean synchronousSemanticApply) {
+      boolean synchronousSemanticApply,
+      @Nullable String rollbackRunId) {
     log.debug("Considering {} MCLs post commit side effects.", mcls.size());
     List<MCLItem> batch =
         mcls.stream().map(mcl -> sideEffectItem(opContext, mcl)).collect(Collectors.toList());
 
     try (Stream<MCPItem> sideEffectStream =
         AspectsBatch.applyPostMCPSideEffects(opContext, batch, opContext.getRetrieverContext())) {
-      applyPostCommitMcpSideEffects(
-          opContext, sideEffectStream.collect(Collectors.toList()), synchronousSemanticApply);
+      List<MCPItem> sideEffects = sideEffectStream.collect(Collectors.toList());
+      if (rollbackRunId != null) {
+        sideEffects = withoutWritesToRunOwnedAspects(opContext, sideEffects, rollbackRunId);
+      }
+      applyPostCommitMcpSideEffects(opContext, sideEffects, synchronousSemanticApply);
     }
+  }
+
+  /**
+   * The side effect writes of a run rollback, without those to an aspect the rollback will remove:
+   * every stored version of it was written by the run. Applied first, such a write would make the
+   * run no longer the aspect's only writer, and the rollback would keep the aspect and its entity.
+   * The rollback removes that aspect itself, so the write is not needed. A write to an aspect with
+   * an earlier version by someone else is kept: the rollback restores that version, which can still
+   * reference what the rollback deleted.
+   *
+   * <p>Known limitation: the check runs when the side effect is produced, and the target row is
+   * removed later in the same rollback. If another writer changes the target in between, the
+   * rollback keeps that aspect and the dropped write is not retried, so its reference to the
+   * deleted entity stays. This needs a concurrent write, during the rollback, to an aspect the run
+   * wrote all of; the rollback keeps no record of dropped writes to replay afterwards.
+   *
+   * <p>Fails open: if the stored rows cannot be read, every write is kept, as without a run id.
+   */
+  @VisibleForTesting
+  List<MCPItem> withoutWritesToRunOwnedAspects(
+      @Nonnull OperationContext opContext,
+      @Nonnull List<MCPItem> sideEffects,
+      @Nonnull String runId) {
+    final Map<String, Set<String>> targets = new HashMap<>();
+    sideEffects.stream()
+        .filter(item -> !ChangeType.DELETE.equals(item.getChangeType()))
+        .forEach(
+            item ->
+                targets
+                    .computeIfAbsent(item.getUrn().toString(), urn -> new HashSet<>())
+                    .add(item.getAspectName()));
+    if (targets.isEmpty()) {
+      return sideEffects;
+    }
+    final Map<String, Set<String>> removedByRollback;
+    try {
+      // Primary: a lagging replica could still show a row the rollback has just restored.
+      removedByRollback = aspectsOnlyWrittenByRun(primaryRead(opContext), targets, runId);
+    } catch (RuntimeException e) {
+      log.warn(
+          "Rollback of run {} could not check which side effect writes target aspects the run wrote"
+              + " all of; applying all of them. {} target entities, for example: {}",
+          runId,
+          targets.size(),
+          targets.keySet().stream().limit(5).collect(Collectors.toList()),
+          e);
+      return sideEffects;
+    }
+    if (removedByRollback.isEmpty()) {
+      return sideEffects;
+    }
+    return sideEffects.stream()
+        .filter(
+            item -> {
+              if (ChangeType.DELETE.equals(item.getChangeType())) {
+                return true;
+              }
+              final boolean removed =
+                  removedByRollback
+                      .getOrDefault(item.getUrn().toString(), Set.of())
+                      .contains(item.getAspectName());
+              if (removed) {
+                log.debug(
+                    "Rollback of run {} drops the {} side effect write to {}: the run wrote all of it",
+                    runId,
+                    item.getAspectName(),
+                    item.getUrn());
+              }
+              return !removed;
+            })
+        .collect(Collectors.toList());
+  }
+
+  /**
+   * The target aspects whose latest row and every history version were written by {@code runId}.
+   * History is checked as the rollback walks it: down from the newest version to just above the
+   * range's minimum, a missing version being a gap and skipped, and stopping at the first version
+   * another writer wrote. One batched latest-row read covers all targets; only targets whose latest
+   * row the run wrote get a version-range read. Their history is read in rounds of at most {@code
+   * HISTORY_PAGE_SIZE} versions per target, each round in batched reads of at most {@code
+   * MAX_KEYS_PER_QUERY} keys, and a target leaves the walk once another writer's version is found.
+   * Runs only during a hard run rollback.
+   */
+  private Map<String, Set<String>> aspectsOnlyWrittenByRun(
+      @Nonnull OperationContext primaryReadContext,
+      @Nonnull Map<String, Set<String>> targets,
+      @Nonnull String runId) {
+    final Map<String, Map<String, SystemAspect>> latest =
+        aspectDao.getLatestAspects(primaryReadContext, targets, false);
+    // Per run-owned target: the next version to read (walking down) and the range's minimum.
+    final Map<Pair<String, String>, long[]> walks = new HashMap<>();
+    targets.forEach(
+        (urn, aspectNames) ->
+            aspectNames.forEach(
+                aspectName -> {
+                  final SystemAspect row = latest.getOrDefault(urn, Map.of()).get(aspectName);
+                  if (row == null
+                      || row.getSystemMetadata() == null
+                      || !runId.equals(row.getSystemMetadata().getRunId(GetMode.NULL))) {
+                    return;
+                  }
+                  final Pair<Long, Long> range =
+                      aspectDao.getVersionRange(primaryReadContext, urn, aspectName);
+                  // As the rollback's own guard: no range means the aspect is gone since the
+                  // latest read, so nothing shows the run wrote it all and the write is kept.
+                  if (range == null
+                      || range.getFirst() == null
+                      || range.getSecond() == null
+                      || range.getFirst() < 0
+                      || range.getSecond() < 0) {
+                    return;
+                  }
+                  walks.put(
+                      Pair.of(urn, aspectName), new long[] {range.getSecond(), range.getFirst()});
+                }));
+    final Map<String, Set<String>> removed = new HashMap<>();
+    while (!walks.isEmpty()) {
+      final Map<Pair<String, String>, List<EntityAspectIdentifier>> page = new HashMap<>();
+      walks.forEach(
+          (target, walk) -> {
+            final List<EntityAspectIdentifier> keys = new ArrayList<>();
+            for (long version = walk[0];
+                version > walk[1] && keys.size() < HISTORY_PAGE_SIZE;
+                version--) {
+              keys.add(new EntityAspectIdentifier(target.getFirst(), target.getSecond(), version));
+            }
+            page.put(target, keys);
+          });
+      final Map<EntityAspectIdentifier, EntityAspect> history = new HashMap<>();
+      Iterators.partition(
+              page.values().stream().flatMap(List::stream).iterator(), MAX_KEYS_PER_QUERY)
+          .forEachRemaining(
+              chunk ->
+                  history.putAll(
+                      aspectDao.batchGet(primaryReadContext, ImmutableSet.copyOf(chunk), false)));
+      page.forEach(
+          (target, keys) -> {
+            final boolean foreignFound =
+                keys.stream()
+                    .map(history::get)
+                    .filter(Objects::nonNull)
+                    .anyMatch(
+                        version ->
+                            !runId.equals(
+                                SystemMetadataUtils.parseSystemMetadata(version.getSystemMetadata())
+                                    .getRunId(GetMode.NULL)));
+            final long[] walk = walks.get(target);
+            walk[0] -= keys.size();
+            if (foreignFound) {
+              walks.remove(target);
+            } else if (walk[0] <= walk[1]) {
+              walks.remove(target);
+              removed
+                  .computeIfAbsent(target.getFirst(), u -> new HashSet<>())
+                  .add(target.getSecond());
+            }
+          });
+    }
+    return removed;
   }
 
   /**
@@ -1612,6 +1856,12 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
             delete.getAspectName(),
             e.getMessage(),
             e);
+        opContext
+            .getMetricUtils()
+            .ifPresent(
+                m ->
+                    m.increment(
+                        EntityServiceImpl.class, "post_commit_side_effect_delete_failed", 1));
       }
     }
 
@@ -1633,9 +1883,38 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                       .filter(item -> !isSemanticRefreshMarker(item))
                       .collect(Collectors.toList());
               if (!others.isEmpty()) {
-                long count =
-                    ingestProposalAsync(opContext, sideEffectBatch(opContext, others)).count();
-                log.debug("Generated {} MCP SideEffects for async processing", count);
+                // Built outside the try: a validator rejecting a side effect fails the call.
+                final AspectsBatch batch = sideEffectBatch(opContext, others);
+                // The source write is committed: a failed produce is logged and counted, and the
+                // next chunks and the refresh markers still run, as for the deletes above.
+                try {
+                  long count = ingestProposalAsync(opContext, batch).count();
+                  log.debug("Generated {} MCP SideEffects for async processing", count);
+                } catch (RuntimeException e) {
+                  if (causedByInterrupt(e)) {
+                    Thread.currentThread().interrupt();
+                    throw e;
+                  }
+                  // Each item of the chunk is named and counted: any of them may be lost, and
+                  // nothing replays them.
+                  log.error(
+                      "Failed post-commit side-effect produce for a chunk of {} items, some or all"
+                          + " not produced (urn aspect): {}: {}",
+                      others.size(),
+                      others.stream()
+                          .map(item -> item.getUrn() + " " + item.getAspectName())
+                          .collect(Collectors.joining(", ")),
+                      e.getMessage(),
+                      e);
+                  opContext
+                      .getMetricUtils()
+                      .ifPresent(
+                          m ->
+                              m.increment(
+                                  EntityServiceImpl.class,
+                                  "post_commit_side_effect_produce_failed",
+                                  others.size()));
+                }
               }
               if (!refreshMarkers.isEmpty()) {
                 if (synchronousSemanticApply) {
@@ -1645,6 +1924,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                 }
               }
             });
+  }
+
+  private static boolean causedByInterrupt(@Nonnull Throwable failure) {
+    return Throwables.getCausalChain(failure).stream()
+        .anyMatch(InterruptedException.class::isInstance);
   }
 
   /**
@@ -2961,6 +3245,11 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     return syncIngestStampingEnabled;
   }
 
+  @VisibleForTesting
+  boolean isEntitySnapshottingEnabled() {
+    return entitySnapshotting;
+  }
+
   /**
    * Stamps {@code emitModeMarker=sync} into each item's system metadata. The marker lands in the
    * DURABLY STORED aspect system metadata, not only the emitted MCL — intentionally: it leaves an
@@ -3003,6 +3292,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                           .collect(Collectors.toList()))
                   // Items here are a strict subset of aspectsBatch, which should have
                   // already been validated during the original AspectBatch construction
+                  .failsOnRejection(aspectsBatch.failsOnRejection())
                   .buildWithoutValidation();
 
           List<? extends MCPItem> unsupported =
@@ -3515,6 +3805,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
     return opContext.withSpan(
         "alwaysProduceMCLAsync",
         () -> {
+          if (entitySnapshotting) {
+            VersionSnapshotMarkers.stampChangeLog(opContext, urn, metadataChangeLog);
+          }
           boolean preprocessed = preprocessEvent(opContext, metadataChangeLog);
           Future<?> future =
               producer.produceMetadataChangeLog(opContext, urn, aspectSpec, metadataChangeLog);
@@ -4959,7 +5252,19 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                 dataProductPropertiesBeforeHardDelete.metadata));
       }
       mclsForSideEffects.add(result.toMCL(auditStamp));
-      processPostCommitMCLSideEffects(opContext, mclsForSideEffects);
+      // Only a hard run rollback that deletes the row filters its side effects. One that restores
+      // an earlier version runs them as any other write does: the restored value can still
+      // reference what the cleanup removes. A soft rollback lists only rows of entities that are
+      // not soft-deleted, so it may never reach a target the filter would count on it removing.
+      // The filter checks the run id alone, so a rollback with other conditions is not filtered.
+      final boolean filterSideEffects =
+          deletePurpose == DeletePurpose.ROLLBACK
+              && hardDelete
+              && result.getChangeType() == ChangeType.DELETE
+              && conditions.size() == 1
+              && conditions.get("runId") != null;
+      processPostCommitMCLSideEffects(
+          opContext, mclsForSideEffects, filterSideEffects ? conditions.get("runId") : null);
       if (result.getChangeType() == ChangeType.DELETE) {
         // Key-aspect / hard delete → entity-wide invalidation (aspectName null in batch).
         // Intentionally not gated on UI source / sync-index header (unlike ingest/MCL paths):

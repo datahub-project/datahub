@@ -79,6 +79,7 @@ query appConfig {
             businessAttributeEntityEnabled
             contextDocumentsEnabled
             documentExplicitSaveEnabled
+            entitySnapshottingEnabled
             dataContractsEnabled
             showApplicationsFeatureToggle
             editableDatasetNameEnabled

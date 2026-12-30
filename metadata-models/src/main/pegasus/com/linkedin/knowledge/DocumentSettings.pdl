@@ -27,7 +27,8 @@ record DocumentSettings {
   @Searchable = {
     "/time": {
       "fieldName": "lastModifiedSettings",
-      "fieldType": "DATETIME"
+      "fieldType": "DATETIME",
+      "v3": { "enabled": false }
     }
   }
   lastModified: optional AuditStamp

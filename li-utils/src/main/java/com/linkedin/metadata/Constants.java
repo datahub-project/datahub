@@ -654,14 +654,26 @@ public class Constants {
   public static final String ENTITY_REF = "entities";
 
   // Version Set
+  public static final String VERSION_OF_RELATIONSHIP_NAME = "VersionOf";
   public static final String VERSION_SET_ENTITY_NAME = "versionSet";
   public static final String VERSION_SET_KEY_ASPECT_NAME = "versionSetKey";
   public static final String VERSION_SET_PROPERTIES_ASPECT_NAME = "versionSetProperties";
+
+  // Version snapshot policy
+  public static final String VERSION_SNAPSHOT_POLICY_ENTITY_NAME = "versionSnapshotPolicy";
+  public static final String VERSION_SNAPSHOT_POLICY_INFO_ASPECT_NAME = "versionSnapshotPolicyInfo";
+
+  /** Key id of the global version snapshot policy; every other policy is keyed by its type. */
+  public static final String VERSION_SNAPSHOT_GLOBAL_POLICY_ID = "global";
+
+  // Written fresh on every snapshot column copy (isLatest = false, isSnapshot = true).
+  public static final String SNAPSHOT_PROPERTIES_ASPECT_NAME = "snapshotProperties";
 
   // Versioning related
   public static final String INITIAL_VERSION_SORT_ID = "AAAAAAAA";
   public static final String VERSION_SORT_ID_FIELD_NAME = "versionSortId";
   public static final String IS_LATEST_FIELD_NAME = "isLatest";
+  public static final String IS_SNAPSHOT_FIELD_NAME = "isSnapshot";
   public static final String VERSION_SET_FIELD_NAME = "versionSet";
   public static final String VERSION_LABEL_FIELD_NAME = "version";
 

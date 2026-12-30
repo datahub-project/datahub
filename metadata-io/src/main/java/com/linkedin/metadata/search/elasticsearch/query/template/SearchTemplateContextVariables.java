@@ -61,6 +61,13 @@ public final class SearchTemplateContextVariables {
   public static final String DESCRIPTION_TEXT = "descriptionText";
   public static final String PLATFORM_FIELD = "platformField";
   public static final String COLUMN_NAME_FIELD = "columnNameField";
+  public static final String COLUMN_QUALIFIED_NAME_FIELD = "columnQualifiedNameField";
+  public static final String COLUMN_NAME_TEXT = "columnNameText";
+  public static final String COLUMN_NAME_STEMMED = "columnNameStemmed";
+  public static final String COLUMN_QUALIFIED_NAME_TEXT = "columnQualifiedNameText";
+  public static final String COLUMN_QUALIFIED_NAME_STEMMED = "columnQualifiedNameStemmed";
+  public static final String COLUMN_DESCRIPTION_TEXT = "columnDescriptionText";
+  public static final String COLUMN_DESCRIPTION_STEMMED = "columnDescriptionStemmed";
   public static final String ID_KEYWORD = "idKeyword";
   public static final String EMAIL_FIELDS = "emailFields";
   public static final String EMAIL_FIELDS_JSON = "emailFieldsJson";
@@ -98,6 +105,34 @@ public final class SearchTemplateContextVariables {
    * them as the query's, such as an exact-name term, can read this list.
    */
   public static final String EXACT_SYNONYMS = "exactSynonyms";
+
+  /**
+   * The words of a query of two or more words joined by each separator a name may use, as {@link
+   * #FORM} elements, so a whole-value clause can match a name spelled with another separator than
+   * the query.
+   */
+  public static final String SEPARATOR_FORMS = "separatorForms";
+
+  /** One spelling of the query in {@link #SEPARATOR_FORMS}, lowercase. */
+  public static final String FORM = "form";
+
+  /**
+   * The words of the query in typed order, as {@link #WORD} elements: the words a {@code .text}
+   * subfield indexes, or every typed word when it indexes none of them. Set for every query that is
+   * not blank, so a clause per word never leaves a filter that matches every document.
+   */
+  public static final String QUERY_WORDS = "queryWords";
+
+  /** One word of {@link #QUERY_WORDS}, lowercase. */
+  public static final String WORD = "word";
+
+  /**
+   * The typed text as a dotted path, to compare with the {@code .lowercase} subfield of an ID:
+   * {@code Sales_db public orders} and {@code sales_db.public.orders} both give {@code
+   * sales_db.public.orders}. Omitted for one word without a dot, and for a path of more parts than
+   * {@link #QUERY_WORDS} can hold words.
+   */
+  public static final String TYPED_PATH = "typedPath";
 
   public static final String MULTI_WORD = "multiWord";
   public static final String NAME_ONLY = "nameOnly";
@@ -189,6 +224,13 @@ public final class SearchTemplateContextVariables {
           DESCRIPTION_TEXT,
           PLATFORM_FIELD,
           COLUMN_NAME_FIELD,
+          COLUMN_QUALIFIED_NAME_FIELD,
+          COLUMN_NAME_TEXT,
+          COLUMN_NAME_STEMMED,
+          COLUMN_QUALIFIED_NAME_TEXT,
+          COLUMN_QUALIFIED_NAME_STEMMED,
+          COLUMN_DESCRIPTION_TEXT,
+          COLUMN_DESCRIPTION_STEMMED,
           ID_KEYWORD,
           EMAIL_KEYWORD,
           EMAIL_TEXT,
@@ -212,6 +254,9 @@ public final class SearchTemplateContextVariables {
           FLAGS,
           SYNONYMS,
           EXACT_SYNONYMS,
+          SEPARATOR_FORMS,
+          QUERY_WORDS,
+          TYPED_PATH,
           MULTI_WORD,
           NAME_ONLY,
           LONG_QUERY,
@@ -260,7 +305,7 @@ public final class SearchTemplateContextVariables {
 
   /** Fields of one list element, not top-level keys. */
   public static final Set<String> NESTED =
-      names(FIELD, VALUE_JSON, WEIGHT, FACTOR, MISSING, MODIFIER, BOOST, SYNONYM);
+      names(FIELD, VALUE_JSON, WEIGHT, FACTOR, MISSING, MODIFIER, BOOST, SYNONYM, FORM, WORD);
 
   /**
    * Dotted paths a template may branch on. The parent object is a stable top-level name. A list is

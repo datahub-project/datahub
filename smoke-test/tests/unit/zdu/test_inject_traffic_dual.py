@@ -6,39 +6,19 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from tests.zdu.framework.context import IndexState, TestContext, UpgradeBlockingResult
-from tests.zdu.framework.mysql_client import EbeanAspectV2Row
+from tests.unit.zdu.traffic_helpers import (
+    ctx_with_distinct_indices as _ctx_with_distinct_indices,
+    ctx_with_single_index,
+    run_with_missing_third_row,
+    traffic_datahub,  # noqa: F401
+    traffic_es,  # noqa: F401
+    traffic_mysql,  # noqa: F401
+)
+from tests.zdu.framework.context import TestContext
 from tests.zdu.framework.phases.inject_traffic_dual import InjectTrafficDualPhase
 from utilities.domains import Domain
 
 pytestmark = pytest.mark.domain(Domain.PLATFORM)
-
-
-@pytest.fixture
-def datahub() -> MagicMock:
-    return MagicMock()
-
-
-@pytest.fixture
-def mysql() -> MagicMock:
-    m = MagicMock()
-    m.get_aspect_raw.return_value = EbeanAspectV2Row(
-        urn="placeholder",
-        aspect="embed",
-        version=0,
-        metadata="{}",
-        systemmetadata="{}",
-        createdon="2026-01-01 00:00:00",
-        createdby="urn:li:corpuser:datahub",
-    )
-    return m
-
-
-@pytest.fixture
-def es() -> MagicMock:
-    m = MagicMock()
-    m.get_doc.return_value = {"urn": "placeholder"}
-    return m
 
 
 @pytest.fixture
@@ -51,22 +31,6 @@ def phase(
         es=es,
         n_dual_writes=3,
     )
-
-
-def _ctx_with_distinct_indices() -> TestContext:
-    ctx = TestContext()
-    ctx.upgrade_blocking = UpgradeBlockingResult(
-        indices=[
-            IndexState(
-                alias="dashboardindex_v2",
-                old_backing_index_name="dashboardindex_v2_old",
-                next_index_name="dashboardindex_v2_new",
-                source_doc_count=100,
-                status="COMPLETED",
-            )
-        ]
-    )
-    return ctx
 
 
 class TestInjectTrafficDualPhaseHappyPath:
@@ -143,18 +107,7 @@ class TestInjectTrafficDualPhaseHappyPath:
         mysql: MagicMock,
         es: MagicMock,
     ) -> None:
-        ctx = TestContext()
-        ctx.upgrade_blocking = UpgradeBlockingResult(
-            indices=[
-                IndexState(
-                    alias="dashboardindex_v2",
-                    old_backing_index_name="dashboardindex_v2",
-                    next_index_name="dashboardindex_v2",
-                    source_doc_count=100,
-                    status="COMPLETED",
-                )
-            ]
-        )
+        ctx = ctx_with_single_index()
         result = phase.run(ctx)
         assert result.status == "passed"
         assert len(ctx.dual_write_urns) == 3
@@ -183,23 +136,7 @@ class TestInjectTrafficDualPhaseFailures:
         mysql: MagicMock,
         es: MagicMock,
     ) -> None:
-        rows = [
-            EbeanAspectV2Row(
-                urn=f"urn-{i}",
-                aspect="embed",
-                version=0,
-                metadata="{}",
-                systemmetadata="{}",
-                createdon="2026-01-01 00:00:00",
-                createdby="urn:li:corpuser:datahub",
-            )
-            for i in range(2)
-        ] + [None]
-        mysql.get_aspect_raw.side_effect = rows
-
-        ctx = _ctx_with_distinct_indices()
-        result = phase.run(ctx)
-        assert result.status == "failed"
+        ctx, result = run_with_missing_third_row(phase, mysql)
         assert "missing from MySQL" in (result.error or "")
         # Records full ingested list on MySQL failure (all 3 ingests succeeded)
         assert len(ctx.dual_write_urns) == 3

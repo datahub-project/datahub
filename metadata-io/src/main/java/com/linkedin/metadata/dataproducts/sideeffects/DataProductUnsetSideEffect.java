@@ -167,7 +167,7 @@ public class DataProductUnsetSideEffect extends MCPSideEffect {
               .getAspectRetriever()
               .getEntityRegistry()
               .getEntitySpec(DATA_PRODUCT_ENTITY_NAME);
-      mcpItems.add(
+      PatchItemImpl patchItem =
           PatchItemImpl.builder()
               .urn(UrnUtils.getUrn(urn))
               .entitySpec(
@@ -188,7 +188,12 @@ public class DataProductUnsetSideEffect extends MCPSideEffect {
                       .getJsonPatch())
               .auditStamp(dataProductItem.getAuditStamp())
               .systemMetadata(dataProductItem.getSystemMetadata())
-              .build(retrieverContext.getAspectRetriever().getEntityRegistry()));
+              .build(retrieverContext.getAspectRetriever().getEntityRegistry());
+      // The other data product is found through the graph, which can still list one deleted
+      // since. Without If-Entity-Exists the patch would re-create it with a new key aspect.
+      mcpItems.add(
+          PatchItemImpl.withIfEntityExists(
+              patchItem, retrieverContext.getAspectRetriever().getEntityRegistry()));
     }
 
     return mcpItems.stream();
@@ -229,7 +234,9 @@ public class DataProductUnsetSideEffect extends MCPSideEffect {
         if (!currentDataProductUrn.equals(UrnUtils.getUrn(entity.getSourceUrn()))) {
           GenericJsonPatch.PatchOp patchOp = new GenericJsonPatch.PatchOp();
           patchOp.setOp(PatchOperationType.REMOVE.getValue());
-          patchOp.setPath(String.format("/assets/%s", entity.getDestinationUrn()));
+          patchOp.setPath(
+              String.format(
+                  "/assets/%s", GenericJsonPatch.escapePointerSegment(entity.getDestinationUrn())));
           patchOpMap.computeIfAbsent(entity.getSourceUrn(), urn -> new ArrayList<>()).add(patchOp);
         }
       }

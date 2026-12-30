@@ -39,7 +39,7 @@ If you're using DataHub Cloud, enabling the Access Management feature just requi
 
 ## UI Location
 
-Under a dataset, the new tab "Access Management" should appear if configured correctly.
+On datasets, dashboards, containers and data products, an "Access" tab should appear if configured correctly. On containers, the tab only appears once roles have been assigned.
 
 ## Data Model
 
@@ -50,10 +50,10 @@ A Role is comprised of:
 - Properties of the role (name, description, type, request URL)
 - A list of users that have been provisioned the role
 
-This role must then be associated with datasets through a new aspect called access.
+This role must then be associated with assets through an aspect called access.
 
 :::note Important Note
-Currently, only Dataset entities support Access Management.
+Currently, only Dataset, Dashboard, Container and Data Product entities support Access Management.
 :::
 
 :::caution Do not confuse role with datahubrole
@@ -138,7 +138,9 @@ mcp = MetadataChangeProposalWrapper(
 emitter.emit(mcp)
 ```
 
-### Assigning Roles to Datasets
+### Assigning Roles to Assets
+
+The examples below use a dataset. To assign roles to a dashboard, container or data product, use its URN instead, e.g. `urn:li:dataProduct:customer_360`.
 
 ```bash
 datahub put --urn "urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD)" --aspect access -d - <<-EOF
@@ -195,5 +197,5 @@ Future enhancements planned for Access Management include:
 
 - Modeling external policies in addition to just roles
 - Automatically extracting roles/policies from sources like BigQuery, Snowflake, etc.
-- Extending support to more entity types beyond datasets
+- Extending support to more entity types
 - Advanced access request workflows with approvals

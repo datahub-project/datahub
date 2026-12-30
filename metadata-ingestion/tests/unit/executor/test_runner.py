@@ -749,13 +749,19 @@ class TestSetupVenv:
         monkeypatch.setenv("INGESTION_DEPENDENCY_RESOLUTION_ENABLED", "false")
         config = VenvConfig(version=version, main_plugin="snowflake")
 
-        with pytest.raises(FileNotFoundError, match="BUNDLED_VENV_PLUGINS"):
+        with pytest.raises(
+            FileNotFoundError, match="Bundled startup venv not found"
+        ) as exc_info:
             await setup_venv(
                 config,
                 mock_runner,
                 temp_dir,
                 bundled_venv_path=temp_dir / "bundled_venvs",
             )
+        message = str(exc_info.value)
+        assert "This executor image does not bundle 'snowflake'" in message
+        assert "run this source on an executor image that bundles" in message
+        assert ("requested version '0.12.1'" in message) == (version == "0.12.1")
         mock_runner.execute.assert_not_called()
 
     @pytest.mark.parametrize("version", [VENV_VERSION_BUNDLED, "0.12.1"])

@@ -32,6 +32,7 @@ import com.linkedin.datahub.graphql.loaders.EntityExistsBatchLoader;
 import com.linkedin.datahub.graphql.loaders.ParentContainersBatchLoader;
 import com.linkedin.datahub.graphql.loaders.ParentNodesBatchLoader;
 import com.linkedin.datahub.graphql.loaders.SiblingsSearchBatchLoader;
+import com.linkedin.datahub.graphql.loaders.VersionSetPropertiesBatchLoader;
 import com.linkedin.datahub.graphql.plugins.SemanticSearchPlugin;
 import com.linkedin.datahub.graphql.resolvers.MeResolver;
 import com.linkedin.datahub.graphql.resolvers.ResolverUtils;
@@ -106,6 +107,8 @@ import com.linkedin.datahub.graphql.resolvers.entity.EntityExistsResolver;
 import com.linkedin.datahub.graphql.resolvers.entity.EntityPrivilegesResolver;
 import com.linkedin.datahub.graphql.resolvers.entity.versioning.LinkAssetVersionResolver;
 import com.linkedin.datahub.graphql.resolvers.entity.versioning.UnlinkAssetVersionResolver;
+import com.linkedin.datahub.graphql.resolvers.entity.versioning.VersionPropertiesIsHeadResolver;
+import com.linkedin.datahub.graphql.resolvers.entity.versioning.VersionSnapshotResolvers;
 import com.linkedin.datahub.graphql.resolvers.file.CreateDataHubFileResolver;
 import com.linkedin.datahub.graphql.resolvers.files.GetPresignedUploadUrlResolver;
 import com.linkedin.datahub.graphql.resolvers.form.BatchAssignFormResolver;
@@ -540,6 +543,8 @@ public class GmsGraphQLEngine {
   private final SearchBarConfiguration searchBarConfiguration;
   private final SearchCardConfiguration searchCardConfiguration;
   private final SearchFlagsConfiguration searchFlagsConfiguration;
+  private final SearchQuickFiltersConfiguration searchQuickFiltersConfiguration;
+  private final Integer searchDefaultMaxAggValues;
   private final HomePageConfiguration homePageConfiguration;
   private final ChromeExtensionConfiguration chromeExtensionConfiguration;
   private final SemanticSearchConfiguration semanticSearchConfiguration;
@@ -700,6 +705,8 @@ public class GmsGraphQLEngine {
     this.searchBarConfiguration = args.searchBarConfiguration;
     this.searchCardConfiguration = args.searchCardConfiguration;
     this.searchFlagsConfiguration = args.searchFlagsConfiguration;
+    this.searchQuickFiltersConfiguration = args.searchQuickFiltersConfiguration;
+    this.searchDefaultMaxAggValues = args.searchDefaultMaxAggValues;
     this.homePageConfiguration = args.homePageConfiguration;
     this.featureFlags = args.featureFlags;
     this.chromeExtensionConfiguration = args.chromeExtensionConfiguration;
@@ -1097,6 +1104,9 @@ public class GmsGraphQLEngine {
             EntityExistsBatchLoader.LOADER_NAME,
             context -> EntityExistsBatchLoader.create(this.entityService, context))
         .addDataLoader(
+            VersionSetPropertiesBatchLoader.LOADER_NAME,
+            context -> VersionSetPropertiesBatchLoader.create(this.entityClient, context))
+        .addDataLoader(
             ParentContainersBatchLoader.LOADER_NAME,
             context -> ParentContainersBatchLoader.create(this.entityClient, context))
         .addDataLoader(
@@ -1342,6 +1352,18 @@ public class GmsGraphQLEngine {
                 .dataFetcher("view", getResolver(dataHubViewType))
                 .dataFetcher("structuredProperty", getResolver(structuredPropertyType))
                 .dataFetcher("versionSet", getResolver(versionSetType))
+                .dataFetcher(
+                    "resolveVersion",
+                    new VersionSnapshotResolvers.ResolveVersionResolver(
+                        this.entityVersioningService, this.featureFlags, entityTypes))
+                .dataFetcher(
+                    "batchResolveVersions",
+                    new VersionSnapshotResolvers.BatchResolveVersionsResolver(
+                        this.entityVersioningService, this.featureFlags))
+                .dataFetcher(
+                    "listCurrentVersions",
+                    new VersionSnapshotResolvers.ListCurrentVersionsResolver(
+                        this.entityVersioningService, this.featureFlags))
                 .dataFetcher("listPolicies", new ListPoliciesResolver(this.entityClient))
                 .dataFetcher("getGrantedPrivileges", new GetGrantedPrivilegesResolver())
                 .dataFetcher("listUsers", new ListUsersResolver(this.entityClient))
@@ -1432,7 +1454,11 @@ public class GmsGraphQLEngine {
                     new ListQueriesResolver(this.entityClient, this.entityIndexConfiguration))
                 .dataFetcher(
                     "getQuickFilters",
-                    new GetQuickFiltersResolver(this.entityClient, this.viewService))
+                    new GetQuickFiltersResolver(
+                        this.entityClient,
+                        this.viewService,
+                        this.searchQuickFiltersConfiguration,
+                        this.searchDefaultMaxAggValues))
                 .dataFetcher("dataProduct", getResolver(dataProductType))
                 .dataFetcher(
                     "bulkEntityDataProducts", new BulkEntityDataProductsResolver(this.entityClient))
@@ -1977,6 +2003,11 @@ public class GmsGraphQLEngine {
                     "removeBusinessAttribute",
                     new RemoveBusinessAttributeResolver(this.entityService));
           }
+          // Wired whatever the flags: the resolver reports FEATURE_DISABLED itself.
+          typeWiring.dataFetcher(
+              "createVersionSnapshot",
+              new VersionSnapshotResolvers.CreateVersionSnapshotResolver(
+                  this.entityVersioningService, this.featureFlags));
           if (featureFlags.isEntityVersioning()) {
             typeWiring
                 .dataFetcher(
@@ -4651,16 +4682,18 @@ public class GmsGraphQLEngine {
     builder.type(
         "VersionProperties",
         typeWiring ->
-            typeWiring.dataFetcher(
-                "versionSet",
-                new LoadableTypeResolver<>(
-                    versionSetType,
-                    (env) -> {
-                      final VersionProperties versionProperties = env.getSource();
-                      return versionProperties != null
-                          ? versionProperties.getVersionSet().getUrn()
-                          : null;
-                    })));
+            typeWiring
+                .dataFetcher(
+                    "versionSet",
+                    new LoadableTypeResolver<>(
+                        versionSetType,
+                        (env) -> {
+                          final VersionProperties versionProperties = env.getSource();
+                          return versionProperties != null
+                              ? versionProperties.getVersionSet().getUrn()
+                              : null;
+                        }))
+                .dataFetcher("isHead", new VersionPropertiesIsHeadResolver()));
   }
 
   /**
@@ -4714,6 +4747,29 @@ public class GmsGraphQLEngine {
                 .dataFetcher(
                     "versionsSearch",
                     new VersionsSearchResolver(this.entityClient, this.viewService)));
+    // Both fields hold URN-only stubs; load them so nested fields such as
+    // versionSet.latestVersion are populated.
+    builder.type(
+        "CreateVersionSnapshotResult",
+        typeWiring ->
+            typeWiring
+                .dataFetcher(
+                    "snapshot",
+                    new EntityTypeResolver(
+                        entityTypes,
+                        (env) -> ((CreateVersionSnapshotResult) env.getSource()).getSnapshot()))
+                .dataFetcher(
+                    "versionSet",
+                    new EntityTypeResolver(
+                        entityTypes,
+                        (env) -> ((CreateVersionSnapshotResult) env.getSource()).getVersionSet())));
+    builder.type(
+        "ResolvedVersion",
+        typeWiring ->
+            typeWiring.dataFetcher(
+                "entity",
+                new EntityTypeResolver(
+                    entityTypes, (env) -> ((ResolvedVersion) env.getSource()).getEntity())));
   }
 
   private void configureMcpSettingsResolvers(final RuntimeWiring.Builder builder) {

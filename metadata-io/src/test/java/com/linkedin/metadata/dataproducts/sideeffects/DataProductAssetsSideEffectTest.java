@@ -7,8 +7,11 @@ import static com.linkedin.metadata.Constants.DATA_PRODUCT_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DATA_PRODUCT_KEY_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.IF_ENTITY_EXISTS_HEADER_NAME;
+import static com.linkedin.metadata.Constants.IS_SNAPSHOT_FIELD_NAME;
 import static com.linkedin.metadata.Constants.SYSTEM_UPDATE_SOURCE;
+import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -28,16 +31,19 @@ import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.CachingAspectRetriever;
 import com.linkedin.metadata.aspect.GraphRetriever;
+import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.PatchOperationType;
 import com.linkedin.metadata.aspect.patch.template.dataproduct.DataProductsTemplate;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.MCLItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.Criterion;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.ScrollResult;
@@ -214,6 +220,31 @@ public class DataProductAssetsSideEffectTest {
   }
 
   @Test
+  public void testSnapshotAssetGetsNoPatch() {
+    Urn snapshot =
+        UrnUtils.getUrn(
+            "urn:li:dataset:(urn:li:dataPlatform:hive,my_db.my_schema.events"
+                + VersionSnapshotMarker.URN_SEPARATOR
+                + "v1,PROD)");
+    SystemAspect snapshotKey = mock(SystemAspect.class);
+    when(snapshotKey.getSystemMetadata())
+        .thenReturn(
+            new SystemMetadata()
+                .setProperties(
+                    new StringMap(
+                        Map.of(VersionSnapshotMarker.SYSTEM_METADATA_KEY, DATASET_1.toString()))));
+    when(mockAspectRetriever.getLatestSystemAspect(any(), eq(snapshot), any()))
+        .thenReturn(snapshotKey);
+
+    ChangeItemImpl change = changeItem(propsWith(DATASET_1, snapshot), ChangeType.UPSERT);
+    List<MCPItem> output = run(change, propsWith());
+
+    assertEquals(output.size(), 1, "Expected an ADD patch for the live asset only: " + output);
+    assertEquals(
+        output.get(0), expectedAssetPatch(DATASET_1, PatchOperationType.ADD, false, change));
+  }
+
+  @Test
   public void testAssetOfUnknownEntityTypeIsSkipped() {
     // After a version rollback a data product can list an asset of an entity type only a newer
     // build knows; the known assets are still synced.
@@ -323,10 +354,12 @@ public class DataProductAssetsSideEffectTest {
     assertEquals(filter.getOr().size(), 1);
     List<Criterion> andCriteria = filter.getOr().get(0).getAnd();
     assertNotNull(andCriteria);
-    assertEquals(andCriteria.size(), 1);
+    assertEquals(andCriteria.size(), 2);
     assertEquals(andCriteria.get(0).getField(), "dataProduct");
     assertEquals(andCriteria.get(0).getValues().size(), 1);
     assertEquals(andCriteria.get(0).getValues().get(0), PRODUCT_URN.toString());
+    assertEquals(
+        andCriteria.get(1), buildCriterion(IS_SNAPSHOT_FIELD_NAME, Condition.EQUAL, true, "true"));
 
     assertEquals(
         output.size(),

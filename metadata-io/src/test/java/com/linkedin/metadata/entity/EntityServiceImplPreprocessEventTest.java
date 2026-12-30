@@ -6,6 +6,7 @@ import static com.linkedin.metadata.Constants.UI_SOURCE;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -20,15 +21,19 @@ import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.config.EntityServiceConfiguration;
 import com.linkedin.metadata.config.PreProcessHooks;
 import com.linkedin.metadata.entity.ebean.EbeanAspectDao;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.graph.cache.EntityGraphCache;
+import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.service.UpdateIndicesService;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.mxe.SystemMetadata;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RequestContext;
+import java.util.concurrent.CompletableFuture;
 import org.mockito.Mock;
+import org.mockito.MockedStatic;
 import org.mockito.MockitoAnnotations;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -55,6 +60,47 @@ public class EntityServiceImplPreprocessEventTest {
             new EntityServiceConfiguration().setAlwaysEmitChangeLog(false).setEnableBrowseV2(true),
             mock(MetricUtils.class));
     entityService.setUpdateIndicesService(mockUpdateIndicesService);
+  }
+
+  @Test
+  public void testReplayIsStampedOnlyWithSnapshottingOn() {
+    final Urn snapshotUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,db.t~1,PROD)");
+    final OperationContext opContext =
+        io.datahubproject.test.metadata.context.TestOperationContexts
+            .systemContextNoSearchAuthorization();
+    final AspectSpec aspectSpec =
+        opContext.getEntityRegistry().getEntitySpec("dataset").getAspectSpec("status");
+    when(mockEventProducer.produceMetadataChangeLog(any(), any(), any(), any()))
+        .thenReturn(CompletableFuture.completedFuture(null));
+    final EntityServiceImpl snapshottingOn =
+        new EntityServiceImpl(
+            mockAspectDao,
+            mockEventProducer,
+            mockPreProcessHooks,
+            new EntityServiceConfiguration().setEntitySnapshotting(true),
+            mock(MetricUtils.class));
+
+    try (MockedStatic<VersionSnapshotMarkers> markers = mockStatic(VersionSnapshotMarkers.class)) {
+      final MetadataChangeLog off = replayOf(snapshotUrn);
+      entityService.alwaysProduceMCLAsync(opContext, snapshotUrn, aspectSpec, off);
+      markers.verify(() -> VersionSnapshotMarkers.stampChangeLog(any(), any(), any()), never());
+
+      final MetadataChangeLog on = replayOf(snapshotUrn);
+      snapshottingOn.alwaysProduceMCLAsync(opContext, snapshotUrn, aspectSpec, on);
+      markers.verify(() -> VersionSnapshotMarkers.stampChangeLog(opContext, snapshotUrn, on));
+    }
+  }
+
+  private MetadataChangeLog replayOf(Urn urn) {
+    final MetadataChangeLog replay = createTestEvent(urn.toString());
+    replay.setEntityUrn(urn);
+    replay.setSystemMetadata(new SystemMetadata());
+    replay.setCreated(
+        new com.linkedin.common.AuditStamp()
+            .setActor(UrnUtils.getUrn("urn:li:corpuser:test"))
+            .setTime(0L));
+    return replay;
   }
 
   @Test

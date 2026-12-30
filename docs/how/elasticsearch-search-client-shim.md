@@ -35,6 +35,15 @@ The shim consists of several key components:
 | DataHub → OpenSearch 2.x | OpenSearch 2.x | `OpenSearchSearchClientShim` | Complete |
 | DataHub → OpenSearch 3.x | OpenSearch 3.x | `OpenSearchSearchClientShim` | Complete |
 
+### Separate Read and Write Connection Pools
+
+By default, each cluster shim uses a single shared HTTP connection pool (`pool="shared"` in `datahub.elasticsearch.client.connections` metrics). Set `ELASTICSEARCH_READ_POOL_ENABLED=true` to split each cluster's shim into dedicated read (`pool="read"`) and write (`pool="write"`) HTTP connection pools:
+
+- **Read pool**: `search`, `scroll`, `clearScroll`, `count`, `explain`, `createPit`, `deletePit`, `searchKnn`, `analyzeIndex`, `indexExists`, `getIndex*`, `getClusterSettings`, `clusterHealth`, `getClusterInfo`, `getEngineVersion`.
+- **Write pool**: bulk writes, `indexDocument`, `deleteDocument`, `getDocument` (V3 read-before-write), `indexEmbeddings`, update/delete-by-query, reindex, refresh, index/cluster mutations, task APIs, `performLowLevelRequest`, and `getNativeClient`.
+
+Blank `ELASTICSEARCH_READ_POOL_MAX_CONNECTIONS` defaults to `2 * max(2, read threadCount)` (4 read connections vs 2 write connections with default `ELASTICSEARCH_THREAD_COUNT=2`). Blank read timeouts inherit `elasticsearch.*` without `maeConsumer.elasticsearch.*` increases.
+
 ## Configuration
 
 ### Environment Variables

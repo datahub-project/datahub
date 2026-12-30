@@ -31,6 +31,12 @@ public class CreateIfNotExistsValidator extends AspectPayloadValidator {
 
   @Nonnull private AspectPluginConfig config;
 
+  // Opts in: the snapshot create batch uses CREATE_ENTITY, which this validator resolves.
+  @Override
+  protected boolean appliesToVersionSnapshots() {
+    return true;
+  }
+
   @Override
   protected Stream<AspectValidationException> validatePreCommitAspects(
       @Nonnull OperationFingerprint operationContext,

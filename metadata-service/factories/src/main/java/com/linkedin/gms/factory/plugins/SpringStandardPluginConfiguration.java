@@ -78,11 +78,16 @@ import com.linkedin.metadata.dataproducts.sideeffects.DataProductAssetsSideEffec
 import com.linkedin.metadata.dataproducts.sideeffects.DataProductUnsetSideEffect;
 import com.linkedin.metadata.domains.sideeffects.DomainReferenceDetachSideEffect;
 import com.linkedin.metadata.entity.AspectSizePayloadValidator;
+import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.entity.versioning.sideeffects.LifecycleVersionSideEffect;
 import com.linkedin.metadata.entity.versioning.sideeffects.VersionPropertiesSideEffect;
 import com.linkedin.metadata.entity.versioning.sideeffects.VersionSetSideEffect;
+import com.linkedin.metadata.entity.versioning.validation.SnapshotPropertiesValidator;
 import com.linkedin.metadata.entity.versioning.validation.VersionPropertiesValidator;
 import com.linkedin.metadata.entity.versioning.validation.VersionSetPropertiesValidator;
+import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotMarkerMutator;
+import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotPolicyInfoValidator;
+import com.linkedin.metadata.entity.versioning.validation.VersionSnapshotWriteValidator;
 import com.linkedin.metadata.forms.validation.FormPromptValidator;
 import com.linkedin.metadata.ingestion.IngestionMetricsEmitter;
 import com.linkedin.metadata.ingestion.hooks.IngestionSourceRunSummaryMutator;
@@ -561,7 +566,7 @@ public class SpringStandardPluginConfiguration {
             AspectPluginConfig.builder()
                 .className(VersionPropertiesValidator.class.getName())
                 .enabled(true)
-                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY))
+                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY, DELETE))
                 .supportedEntityAspectNames(
                     List.of(
                         AspectPluginConfig.EntityAspectName.builder()
@@ -593,18 +598,73 @@ public class SpringStandardPluginConfiguration {
   }
 
   @Bean
+  public AspectPayloadValidator snapshotPropertiesValidator() {
+    return new SnapshotPropertiesValidator()
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(SnapshotPropertiesValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(
+                    List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY, DELETE, RESTATE))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(ALL)
+                            .aspectName(SNAPSHOT_PROPERTIES_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  @Bean
   public AspectPayloadValidator versionSetPropertiesValidator() {
     return new VersionSetPropertiesValidator()
         .setConfig(
             AspectPluginConfig.builder()
                 .className(VersionSetPropertiesValidator.class.getName())
                 .enabled(true)
-                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY))
+                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY, DELETE))
                 .supportedEntityAspectNames(
                     List.of(
                         AspectPluginConfig.EntityAspectName.builder()
                             .entityName(VERSION_SET_ENTITY_NAME)
                             .aspectName(VERSION_SET_PROPERTIES_ASPECT_NAME)
+                            .build()))
+                .build());
+  }
+
+  /**
+   * Enabled only with version snapshots on, like the marker mutator: no snapshot can exist before,
+   * and once on, the flag is never turned off.
+   */
+  @Bean
+  public AspectPayloadValidator versionSnapshotWriteValidator(
+      ObjectProvider<VersionSnapshotRules> snapshotRules,
+      ConfigurationProvider configurationProvider) {
+    // Resolved on first use: the rules read through the entity client, built after plugins.
+    return new VersionSnapshotWriteValidator(snapshotRules::getObject)
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(VersionSnapshotWriteValidator.class.getName())
+                .enabled(configurationProvider.getFeatureFlags().isEntitySnapshotting())
+                .supportedOperations(
+                    List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY, DELETE, RESTATE))
+                .supportedEntityAspectNames(List.of(AspectPluginConfig.EntityAspectName.ALL))
+                .build());
+  }
+
+  @Bean
+  public AspectPayloadValidator versionSnapshotPolicyInfoValidator() {
+    return new VersionSnapshotPolicyInfoValidator()
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(VersionSnapshotPolicyInfoValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(List.of(UPSERT, UPDATE, PATCH, CREATE, CREATE_ENTITY))
+                .supportedEntityAspectNames(
+                    List.of(
+                        AspectPluginConfig.EntityAspectName.builder()
+                            .entityName(VERSION_SNAPSHOT_POLICY_ENTITY_NAME)
+                            .aspectName(VERSION_SNAPSHOT_POLICY_INFO_ASPECT_NAME)
                             .build()))
                 .build());
   }
@@ -1965,5 +2025,14 @@ public class SpringStandardPluginConfiguration {
                             .aspectName(SERVICE_DEFINITION_ASPECT_NAME)
                             .build()))
                 .build());
+  }
+
+  /** Enabled only with version snapshots on; once on, the flag is never turned off. */
+  @Bean
+  public MutationHook versionSnapshotMarkerMutator(ConfigurationProvider configurationProvider) {
+    return new VersionSnapshotMarkerMutator()
+        .setConfig(
+            VersionSnapshotMarkerMutator.config(
+                configurationProvider.getFeatureFlags().isEntitySnapshotting()));
   }
 }

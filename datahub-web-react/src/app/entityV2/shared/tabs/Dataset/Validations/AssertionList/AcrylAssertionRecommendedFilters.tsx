@@ -66,15 +66,19 @@ export const AcrylAssertionRecommendedFilters: React.FC<AcrylAssertionRecommende
     };
 
     useEffect(() => {
-        const newVisibleFilters = filters.filter(
-            (filter: FilterItem) =>
-                filter.category !== 'column' &&
-                filter.category !== 'tags' &&
-                (filter.count ||
-                    appliedFilters.some(
-                        (applied) => applied.name === filter.name && applied.category === filter.category,
-                    )),
-        );
+        const newVisibleFilters = filters.filter((filter: FilterItem) => {
+            const isApplied = appliedFilters.some(
+                (applied) => applied.name === filter.name && applied.category === filter.category,
+            );
+            if (filter.category === 'column' || filter.category === 'tags') {
+                return false;
+            }
+            // One chip per custom assertion type can flood the row; show it only once applied (e.g. from a Summary card).
+            if (filter.category === 'category') {
+                return isApplied;
+            }
+            return filter.count || isApplied;
+        });
         setVisibleFilters(newVisibleFilters);
     }, [filters, appliedFilters]);
     return (

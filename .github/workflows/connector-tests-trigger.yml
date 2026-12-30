@@ -20,7 +20,7 @@ jobs:
     steps:
       - name: Generate GitHub App token
         id: app-token
-        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
         with:
           app-id: ${{ secrets.CONNECTOR_TESTS_APP_ID }}
           private-key: ${{ secrets.CONNECTOR_TESTS_APP_PRIVATE_KEY }}
@@ -190,7 +190,8 @@ jobs:
             exit 0
           fi
 
-          RUN_ALL=$(jq -r '.run_all_integration' ci-decisions/ci-decisions.json)
+          DECISION=$(jq -c '.connector_tests // .' ci-decisions/ci-decisions.json)
+          RUN_ALL=$(jq -r '.run_all_integration' <<< "$DECISION")
           if [ "$RUN_ALL" = "true" ]; then
             echo "run_all_integration=true — running all connector tests"
             echo "connectors=" >> "$GITHUB_OUTPUT"
@@ -205,10 +206,10 @@ jobs:
           # connectors with no integration tests in this repo (e.g. glue).
           # Artifacts from runs before that field existed only have test_matrix, whose
           # names are integration test dir names; fall back to those.
-          if jq -e 'has("affected_connectors")' ci-decisions/ci-decisions.json > /dev/null; then
-            NAMES=$(jq -r '.affected_connectors[]' ci-decisions/ci-decisions.json)
+          if jq -e 'has("affected_connectors")' <<< "$DECISION" > /dev/null; then
+            NAMES=$(jq -r '.affected_connectors[]' <<< "$DECISION")
           else
-            NAMES=$(jq -r '.test_matrix[].connector' ci-decisions/ci-decisions.json 2>/dev/null)
+            NAMES=$(jq -r '.test_matrix[].connector' <<< "$DECISION" 2>/dev/null)
           fi
 
           # Static mapping: setup.py plugin name → connector-tests connector name

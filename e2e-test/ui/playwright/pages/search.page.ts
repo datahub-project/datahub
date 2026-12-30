@@ -228,6 +228,15 @@ export class SearchPage extends BasePage {
     await this.selectFilterValue(optionLabel, filterDropdown);
   }
 
+  /** Open a top-level filter dropdown and type into its search box. */
+  async searchWithinFilter(filterName: string, query: string): Promise<void> {
+    const filterDropdown = this.page.getByTestId(`filter-dropdown-${filterName}`);
+    await filterDropdown.waitFor({ state: 'visible', timeout: 10000 });
+    await filterDropdown.click({ force: true });
+    await this.waitForFilterOptions();
+    await this.filterDropdownMenu.getByTestId('dropdown-search-input').fill(query);
+  }
+
   /**
    * Filter selections are staged while the dropdown is open and applied when it closes, so
    * clicking the trigger again is what commits them.

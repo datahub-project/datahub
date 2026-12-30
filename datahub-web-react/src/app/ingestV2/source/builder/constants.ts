@@ -68,6 +68,7 @@ import notionLogo from '@images/notionlogo.png';
 import odcsLogo from '@images/odcslogo.png';
 import oktaLogo from '@images/oktalogo.png';
 import openapiLogo from '@images/openapilogo.png';
+import opensearchLogo from '@images/opensearchlogo.svg';
 import oracleLogo from '@images/oraclelogo.png';
 import pineconeLogo from '@images/pineconelogo.png';
 import postgresLogo from '@images/postgreslogo.png';
@@ -196,6 +197,8 @@ const GITLAB_URN = `urn:li:dataPlatform:${GITLAB}`;
 const NOTION_URN = `urn:li:dataPlatform:${NOTION}`;
 export const OKTA = 'okta';
 const OKTA_URN = `urn:li:dataPlatform:${OKTA}`;
+const OPENSEARCH = 'opensearch';
+const OPENSEARCH_URN = `urn:li:dataPlatform:${OPENSEARCH}`;
 const ORACLE = 'oracle';
 const ORACLE_URN = `urn:li:dataPlatform:${ORACLE}`;
 const POSTGRES = 'postgres';
@@ -380,6 +383,7 @@ export const PLATFORM_URN_TO_LOGO = {
     [GITLAB_URN]: gitlabLogo,
     [NOTION_URN]: notionLogo,
     [OKTA_URN]: oktaLogo,
+    [OPENSEARCH_URN]: opensearchLogo,
     [ORACLE_URN]: oracleLogo,
     [POSTGRES_URN]: postgresLogo,
     [POWER_BI_URN]: powerbiLogo,

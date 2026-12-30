@@ -4,6 +4,13 @@
     "boost" : 1.0,
     "minimum_should_match" : "1",
     "should" : [ {
+      "term" : {
+        "name.lowercase" : {
+          "boost" : 10.0,
+          "value" : "ord"
+        }
+      }
+    }, {
       "prefix" : {
         "name.lowercase" : {
           "boost" : 10.0,
@@ -30,6 +37,47 @@
           "slop" : 0,
           "zero_terms_query" : "NONE"
         }
+      }
+    }, {
+      "bool" : {
+        "adjust_pure_negative" : true,
+        "boost" : 1.0,
+        "minimum_should_match" : "1",
+        "must_not" : [ {
+          "exists" : {
+            "boost" : 1.0,
+            "field" : "name.text"
+          }
+        } ],
+        "should" : [ {
+          "term" : {
+            "id.lowercase" : {
+              "boost" : 5.0,
+              "case_insensitive" : true,
+              "value" : "ord"
+            }
+          }
+        }, {
+          "prefix" : {
+            "id.lowercase" : {
+              "boost" : 0.1,
+              "case_insensitive" : true,
+              "rewrite" : "top_terms_50",
+              "value" : "ord"
+            }
+          }
+        }, {
+          "match_phrase_prefix" : {
+            "id.text" : {
+              "analyzer" : "partial",
+              "boost" : 0.01,
+              "max_expansions" : 50,
+              "query" : "ord",
+              "slop" : 0,
+              "zero_terms_query" : "NONE"
+            }
+          }
+        } ]
       }
     } ]
   }

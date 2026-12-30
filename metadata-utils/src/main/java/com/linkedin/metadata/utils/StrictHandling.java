@@ -128,6 +128,12 @@ public final class StrictHandling implements UnknownDataHandling {
     return UnknownReferenceMerger.MergeResult.NONE;
   }
 
+  @Override
+  public int mergeStoredFields(
+      @Nonnull final RecordTemplate request, @Nonnull final Supplier<RecordTemplate> stored) {
+    return 0;
+  }
+
   @Nonnull
   @Override
   public UnknownEntityUrnStripper.StripResult stripReporting(

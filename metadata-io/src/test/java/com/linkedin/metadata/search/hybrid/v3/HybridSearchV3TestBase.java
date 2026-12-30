@@ -244,7 +244,8 @@ public abstract class HybridSearchV3TestBase extends AbstractTestNGSpringContext
             entityIndex,
             null,
             ESUtils.KEYWORD_MAXLENGTH,
-            List.of(new DocumentV3EmbeddingMappingContributor(semanticSearch, getSearchClient())));
+            List.of(new DocumentV3EmbeddingMappingContributor(semanticSearch, getSearchClient())),
+            false);
     MultiEntitySettingsBuilder settingsBuilder =
         new MultiEntitySettingsBuilder(
             entityIndex, indexConvention, getSearchClient(), semanticSearch);

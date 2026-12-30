@@ -6,6 +6,8 @@ name: "GMS-lite Local Stack"
 
 on:
   pull_request:
+    # ready_for_review: draft PRs skip the jobs below, so run them once the PR is ready.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "gradle.properties"
       - "smoke-test/env/**"
@@ -74,6 +76,11 @@ jobs:
   # Neither check boots a stack or needs the jars, so a boot failure in local-stack can't hide them.
   env-parity-and-lane-selection:
     name: "Env parity and local lane selection"
+    # Draft PRs skip both jobs until the PR is marked ready for review (see the
+    # ready_for_review trigger). The ci:run-on-draft label opts a draft in.
+    if: >-
+      ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft
+        || contains(github.event.pull_request.labels.*.name, 'ci:run-on-draft') }}
     runs-on: ${{ vars.DEPOT_PROJECT_ID != '' && !github.event.pull_request.head.repo.fork && 'depot-ubuntu-24.04-small' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     # Gradle's Depot remote build cache (settings.gradle); empty on fork PRs, which disables it.
@@ -121,6 +128,10 @@ jobs:
 
   local-stack:
     name: "Local stack lifecycle (OpenSearch ${{ matrix.opensearch }})"
+    # Does not need env-parity-and-lane-selection, so it repeats its draft check.
+    if: >-
+      ${{ github.event_name != 'pull_request' || !github.event.pull_request.draft
+        || contains(github.event.pull_request.labels.*.name, 'ci:run-on-draft') }}
     strategy:
       fail-fast: false
       matrix:

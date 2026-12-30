@@ -228,6 +228,10 @@ module.exports = {
           label: "Context",
           type: "category",
           collapsed: true,
+          link: {
+            type: "doc",
+            id: "docs/features/feature-guides/context/overview",
+          },
           items: [
             {
               label: "Build a Data Agent",
@@ -336,6 +340,37 @@ module.exports = {
               ],
             },
             {
+              label: "Context as Code (ctx)",
+              type: "category",
+              link: {
+                type: "doc",
+                id: "docs/features/feature-guides/context/context-as-code",
+              },
+              items: [
+                {
+                  label: "Quickstart (open source)",
+                  type: "doc",
+                  id: "docs/features/feature-guides/context/context-as-code-quickstart",
+                },
+                {
+                  label: "Quickstart (DataHub Cloud)",
+                  type: "doc",
+                  id: "docs/features/feature-guides/context/context-as-code-quickstart-cloud",
+                  className: "saasOnly",
+                },
+                {
+                  label: "Testing Your Context",
+                  type: "doc",
+                  id: "docs/features/feature-guides/context/context-as-code-testing",
+                },
+                {
+                  label: "Publishing to DataHub",
+                  type: "doc",
+                  id: "docs/features/feature-guides/context/context-as-code-publishing",
+                },
+              ],
+            },
+            {
               label: "Context Evals",
               type: "doc",
               id: "docs/features/feature-guides/context/context-evals",
@@ -397,6 +432,10 @@ module.exports = {
               label: "Ontology",
               type: "category",
               collapsed: true,
+              link: {
+                type: "doc",
+                id: "docs/features/feature-guides/ontology/overview",
+              },
               items: [
                 {
                   label: "What is an Ontology?",
@@ -942,7 +981,7 @@ module.exports = {
                   id: "docs/features/feature-guides/metrics-and-semantic-models-best-practices",
                 },
                 {
-                  label: "Ossie Compatibility",
+                  label: "Load an Ossie Model",
                   type: "doc",
                   id: "docs/features/feature-guides/ossie-compatibility",
                 },
