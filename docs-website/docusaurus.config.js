@@ -1,6 +1,53 @@
 require("dotenv").config();
 const isSaas = process.env.DOCUSAURUS_IS_SAAS === "true";
 
+// Analytics scripts load only on builds that set their IDs, so local and
+// third-party builds of the docs send no analytics.
+const GTM_CONTAINER_ID = process.env.DOCUSAURUS_GTM_CONTAINER_ID;
+const LUCKY_ORANGE_SITE_ID = process.env.DOCUSAURUS_LUCKY_ORANGE_SITE_ID;
+const CLEARBIT_KEY = process.env.DOCUSAURUS_CLEARBIT_KEY;
+const RB2B_KEY = process.env.DOCUSAURUS_RB2B_KEY;
+const REO_CLIENT_ID = process.env.DOCUSAURUS_REO_CLIENT_ID;
+
+const analyticsScripts = [
+  ...(LUCKY_ORANGE_SITE_ID
+    ? [
+        {
+          src: `https://tools.luckyorange.com/core/lo.js?site-id=${encodeURIComponent(LUCKY_ORANGE_SITE_ID)}`,
+          async: true,
+          defer: true,
+        },
+      ]
+    : []),
+  ...(CLEARBIT_KEY
+    ? [
+        {
+          src: `https://tag.clearbitscripts.com/v1/${encodeURIComponent(CLEARBIT_KEY)}/tags.js`,
+          referrerPolicy: "strict-origin-when-cross-origin",
+        },
+      ]
+    : []),
+];
+
+const analyticsHeadTags = [
+  ...(RB2B_KEY
+    ? [
+        {
+          tagName: "script",
+          innerHTML: `!function () {var reb2b = window.reb2b = window.reb2b || [];if (reb2b.invoked) return;reb2b.invoked = true;reb2b.methods = ["identify", "collect"];reb2b.factory = function (method) {return function () {var args = Array.prototype.slice.call(arguments);args.unshift(method);reb2b.push(args);return reb2b;};};for (var i = 0; i < reb2b.methods.length; i++) {var key = reb2b.methods[i];reb2b[key] = reb2b.factory(key);}reb2b.load = function (key) {var script = document.createElement("script");script.type = "text/javascript";script.async = true;script.src = "https://s3-us-west-2.amazonaws.com/b2bjsstore/b/" + key + "/reb2b.js.gz";var first = document.getElementsByTagName("script")[0];first.parentNode.insertBefore(script, first);};reb2b.SNIPPET_VERSION = "1.0.1";reb2b.load(${JSON.stringify(RB2B_KEY)});}();`,
+        },
+      ]
+    : []),
+  ...(REO_CLIENT_ID
+    ? [
+        {
+          tagName: "script",
+          innerHTML: `!function(){var e,t,n;e=${JSON.stringify(REO_CLIENT_ID)},t=function(){Reo.init({clientID:${JSON.stringify(REO_CLIENT_ID)}})},(n=document.createElement("script")).src="https://static.reo.dev/"+e+"/reo.js",n.defer=!0,n.onload=t,document.head.appendChild(n)}();`,
+        },
+      ]
+    : []),
+];
+
 // Archived documentation for legacy versions is hosted separately at
 // archive.docs.datahub.com (see the version dropdown below). Cross-site links
 // open in a new tab; within-site version switching stays in the same tab.
@@ -52,29 +99,9 @@ module.exports = {
         content: "frame-ancestors 'self' https://*.acryl.io https://acryldata.io http://localhost:*"
       }
     },
+    ...analyticsHeadTags,
   ],
-  scripts: [
-    {
-      src: "https://tools.luckyorange.com/core/lo.js?site-id=28ea8a38",
-      async: true,
-      defer: true,
-    },
-    {
-      src: "/scripts/rb2b.js",
-      async: true,
-      defer: true,
-    },
-    {
-      src: "https://app.revenuehero.io/scheduler.min.js"
-    },
-    {
-      src: "https://tag.clearbitscripts.com/v1/pk_2e321cabe30432a5c44c0424781aa35f/tags.js",
-      referrerPolicy: "strict-origin-when-cross-origin"
-    },
-    {
-      src: "/scripts/reo.js",
-    },
-  ],
+  scripts: analyticsScripts,
   noIndex: isSaas,
   customFields: {
     isSaas: isSaas,
@@ -359,9 +386,7 @@ module.exports = {
           path: "src/pages",
           mdxPageComponent: "@theme/MDXPage",
         },
-        googleTagManager: {
-          containerId: 'GTM-5M8T9HNN',
-        },
+        ...(GTM_CONTAINER_ID ? { googleTagManager: { containerId: GTM_CONTAINER_ID } } : {}),
       },
     ],
   ],
