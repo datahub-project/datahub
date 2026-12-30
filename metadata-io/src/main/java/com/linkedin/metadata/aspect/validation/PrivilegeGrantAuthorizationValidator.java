@@ -29,16 +29,15 @@ import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.patch.PatchOperationUtils;
+import com.linkedin.metadata.aspect.patch.StoredAspectJson;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.authorization.PoliciesConfig;
 import com.linkedin.metadata.authorization.PoliciesConfig.Privilege;
 import io.datahubproject.metadata.context.OperationContext;
-import jakarta.json.Json;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonPatch;
 import jakarta.json.JsonReader;
-import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
@@ -407,7 +406,7 @@ public class PrivilegeGrantAuthorizationValidator extends AbstractAspectAuthoriz
 
     final T base =
         current != null ? current : RecordUtils.toRecordTemplate(aspectClass, new DataMap());
-    try (JsonReader reader = Json.createReader(new StringReader(RecordUtils.toJsonString(base)))) {
+    try (JsonReader reader = StoredAspectJson.createReader(RecordUtils.toJsonString(base))) {
       final JsonObject patched = patch.apply(reader.readObject());
       return new ResolvedAspect<>(
           RecordUtils.toRecordTemplate(aspectClass, patched.toString()), false);

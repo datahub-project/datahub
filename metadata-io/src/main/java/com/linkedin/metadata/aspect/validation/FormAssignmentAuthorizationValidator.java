@@ -17,14 +17,13 @@ import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.MCPItem;
 import com.linkedin.metadata.aspect.patch.PatchOperationUtils;
+import com.linkedin.metadata.aspect.patch.StoredAspectJson;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.authorization.EntityAspectAuthorizationUtils;
-import jakarta.json.Json;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonPatch;
 import jakarta.json.JsonReader;
-import java.io.StringReader;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashSet;
@@ -154,7 +153,7 @@ public class FormAssignmentAuthorizationValidator extends AbstractAspectAuthoriz
       return null;
     }
     final Forms base = current != null ? current : new Forms(new DataMap());
-    try (JsonReader reader = Json.createReader(new StringReader(RecordUtils.toJsonString(base)))) {
+    try (JsonReader reader = StoredAspectJson.createReader(RecordUtils.toJsonString(base))) {
       final JsonObject patched = patch.apply(reader.readObject());
       return RecordUtils.toRecordTemplate(Forms.class, patched.toString());
     } catch (RuntimeException e) {
