@@ -95,6 +95,8 @@ class _EffectiveProjectConfig(BaseModel):
     env_suffix_target: str = ENV_SUFFIX_TARGET_SCHEMA
     # Maps env name regex → catalog override (mutually exclusive with catalog suffix mode).
     env_catalog_mapping: Dict[str, str] = Field(default_factory=dict)
+    # Maps SQLMesh catalog names → warehouse catalog names for warehouse URN stitching.
+    catalog_mapping: Dict[str, str] = Field(default_factory=dict)
 
 
 class _CapabilityProbes(BaseModel):
