@@ -28,11 +28,15 @@ export type FieldsValues = Record<string, any>;
 
 // Lets a list field be filled in by picking from what the source contains.
 export interface BrowseConfig {
-    // The connector's probe command. It returns items with `id`, `name`, `type` and `configured`.
+    // The connector's probe command. It returns items with `id`, `name`, `type`, `configured`
+    // and, when it is inside another listed item, `parent_id`.
     command: string;
     buttonLabel: string;
     emptyMessage: string;
-    typeLabels?: Record<string, string>;
+    // How to show item types that are not plain folders.
+    types?: Record<string, { label: string; icon: React.ComponentType<any> }>;
+    // Whether picking an item also covers what is inside it.
+    includesChildren?: (values: FieldsValues) => boolean;
     // What a picked item adds to the field. Must contain the item's ID.
     getValue: (id: string) => string;
 }

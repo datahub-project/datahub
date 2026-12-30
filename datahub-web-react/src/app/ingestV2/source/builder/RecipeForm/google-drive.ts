@@ -1,3 +1,4 @@
+import { HardDrives } from '@phosphor-icons/react/dist/csr/HardDrives';
 import get from 'lodash/get';
 
 import {
@@ -14,6 +15,7 @@ const PRIVATE_KEY = 'credential.private_key';
 const PRIVATE_KEY_ID = 'credential.private_key_id';
 const CLIENT_ID = 'credential.client_id';
 const DELEGATED_USER = 'delegated_user';
+const RECURSIVE = 'recursive';
 
 // The key can be left out entirely (Application Default Credentials), but a partial key
 // is always invalid, and delegation needs one.
@@ -45,11 +47,8 @@ export const GOOGLE_DRIVE_ROOT_FOLDERS: RecipeField = {
         buttonLabel: 'Browse folders',
         emptyMessage:
             'No folders are shared with this account yet. In Google Drive, share a folder with the service account email as a Viewer, then try again.',
-        typeLabels: {
-            shared_drive: 'Shared drive',
-            shared_drive_folder: 'Folder in a shared drive',
-            my_drive_folder: 'Folder',
-        },
+        types: { shared_drive: { label: 'Shared drive', icon: HardDrives } },
+        includesChildren: (values) => values[RECURSIVE] !== false,
         getValue: (id) => `https://drive.google.com/drive/folders/${id}`,
     },
     fieldPath: rootFoldersFieldPath,
@@ -183,7 +182,7 @@ function createDefaultOnField(name: string, label: string, tooltip: string): Rec
 }
 
 export const GOOGLE_DRIVE_RECURSIVE = createDefaultOnField(
-    'recursive',
+    RECURSIVE,
     'Include Subfolders',
     'Ingest Google Docs in subfolders too, not only those directly inside the folders above.',
 );

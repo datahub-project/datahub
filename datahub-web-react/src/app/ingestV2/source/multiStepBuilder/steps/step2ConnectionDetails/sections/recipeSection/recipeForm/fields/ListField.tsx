@@ -57,7 +57,7 @@ export function ListField({ field, updateFormValues }: CommonFieldProps) {
                             <BrowseItemsButton
                                 fieldName={field.name}
                                 browse={field.browse}
-                                getValues={() => form.getFieldValue(field.name)}
+                                getFormValues={() => form.getFieldsValue(true)}
                                 updateFormValues={updateFormValues}
                             />
                         )}
