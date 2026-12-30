@@ -5,6 +5,8 @@
     "queriesTab.addUnauthorizedMessage": "Du har inte behörighet att lägga till Queries till den här entiteten.",
     "queriesTab.downstreamQueriesTitle": "Downstream-Queries",
     "queriesTab.downstreamQueriesTooltip": "Queries som driver downstream-tillgångar",
+    "queriesTab.emptyDescription": "Lyft fram queries som hjälper andra att förstå och använda det här Datasetet.",
+    "queriesTab.emptyTitle": "Inga queries ännu",
     "queriesTab.highlightedQueriesTitle": "Markerade Queries",
     "queriesTab.highlightedQueriesTooltip": "Kuraterade Queries relevanta för det här Datasetet",
     "queriesTab.noViewPermission": "Du har inte behörighet att visa queries för detta Dataset.",

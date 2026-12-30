@@ -43,6 +43,7 @@
     "groups.urnCopied": "URN kopierad till urklipp",
     "inviteToken.copiedSuccess": "Inbjudningslänk kopierad till urklipp",
     "inviteToken.copyTooltip": "Kopiera inbjudningslänk.",
+    "inviteToken.expiresAt": "Den här länken upphör att gälla {{date}}. Om du öppnar den här dialogrutan efter det visas en ny länk.",
     "inviteToken.createError": "Det gick inte att skapa inbjudningstoken för rollen {{roleName}}: \n {{error}}",
     "inviteToken.footerText": "Kopiera en inbjudningslänk att skicka till dina användare. När de går med tilldelas de automatiskt den valda rollen.",
     "inviteToken.footerTextNoRole": "Kopiera en inbjudningslänk att skicka till dina användare. De kan skapa ett konto men tilldelas ingen roll.",

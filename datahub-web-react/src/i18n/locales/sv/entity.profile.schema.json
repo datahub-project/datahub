@@ -201,5 +201,6 @@
     "fieldLogical.physicalChildrenInfo": "Fysiska implementationer av den här logiska modellkolumnen. Ändringar i den här kolumnens metadata propageras automatiskt till dessa underordnade kolumner.",
     "fieldLogical.physicalChildrenTitle": "Fysiska underordnade",
     "fieldLogical.viewAllPhysicalChildren": "Visa alla fysiska underordnade",
-    "historySidebar.categoryLifecycle": "Livscykelfas"
+    "historySidebar.categoryLifecycle": "Livscykelfas",
+    "emptyState.title": "Inga kolumner"
 }

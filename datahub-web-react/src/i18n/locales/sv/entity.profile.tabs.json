@@ -36,6 +36,7 @@
     "entity.list.loadError": "Det gick inte att läsa in resultaten! Ett oväntat fel uppstod.",
     "entity.paginationRange": "<bold>{{start}}–{{end}}</bold> av <bold>{{total}}</bold>",
     "entity.partOf": "Del av {{entityName}}",
+    "inputFields.empty": "Inga indatafält",
     "properties.addProperty.title": "Lägg till egenskap",
     "properties.added.success": "Den strukturerade egenskapen har lagts till!",
     "properties.adding.loading": "Lägger till...",
