@@ -140,7 +140,12 @@ class SubProcessProbeTask(Task):
                 # Whoever asked reads the reason from the report, not from the logs.
                 logger.warning("The probe could not be run", exc_info=True)
                 report = {"supported": True, "error": str(e) or type(e).__name__}
-            error = report.get("error")
+            if report.get("error") is not None:
+                # finalize_task_output masks only the report. This text also goes to
+                # report_error and the TaskError, and a failed setup can quote a
+                # credential, such as one in a package index URL.
+                error = SecretMaskingFilter().mask_text(report["error"])
+                report["error"] = error
             report_out_file.write_text(json.dumps(report))
         finally:
             SubProcessTaskUtil.finalize_task_output(
