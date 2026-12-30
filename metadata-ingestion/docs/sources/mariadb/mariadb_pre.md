@@ -24,6 +24,11 @@ database_pattern:
 Setting `database` restricts ingestion to that single database; a wildcard such as `*` is not a valid
 value for `database` — use `database_pattern` for multi-database ingestion.
 
+The source connects to every listed database that `database_pattern` allows. A database it cannot
+connect to is skipped and reported as a failure, and the other databases are still ingested. The run
+then ends with failures, and stateful ingestion skips stale-entity removal for the whole run, so
+exclude databases the ingestion user should not read with `database_pattern.deny`.
+
 #### Connection Usage and Limits
 
 With profiling enabled the source opens connections concurrently. While a database is being profiled
