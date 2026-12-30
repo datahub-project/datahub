@@ -12,6 +12,7 @@ import com.google.common.collect.ImmutableSet;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringArray;
+import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.TestUtils;
 import com.linkedin.datahub.graphql.generated.FacetFilterInput;
@@ -31,6 +32,7 @@ import com.linkedin.metadata.query.filter.ConjunctiveCriterion;
 import com.linkedin.metadata.query.filter.Criterion;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.AggregationMetadataArray;
+import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
 import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.search.SearchResultMetadata;
@@ -173,7 +175,14 @@ public class ListDataProductAssetsResolverTest {
     final ArgumentCaptor<Filter> filterCaptor = ArgumentCaptor.forClass(Filter.class);
     Mockito.verify(mockClient, Mockito.times(1))
         .searchAcrossEntities(
-            any(), eq(List.of("dataset")), eq("*"), filterCaptor.capture(), anyInt(), any(), any());
+            any(),
+            eq(List.of("dataset")),
+            eq("*"),
+            filterCaptor.capture(),
+            anyInt(),
+            any(),
+            any(),
+            any());
     // Every branch of the final filter keeps the data product's urns (matched by urn or schema
     // field alias) and adds the view's filter.
     for (ConjunctiveCriterion and : filterCaptor.getValue().getOr()) {
@@ -199,7 +208,7 @@ public class ListDataProductAssetsResolverTest {
 
     assertEquals((int) results.getTotal(), 0);
     Mockito.verify(mockClient, Mockito.never())
-        .searchAcrossEntities(any(), any(), any(), any(), anyInt(), any(), any());
+        .searchAcrossEntities(any(), any(), any(), any(), anyInt(), any(), any(), any());
   }
 
   @Test
@@ -214,7 +223,14 @@ public class ListDataProductAssetsResolverTest {
     final ArgumentCaptor<Filter> filterCaptor = ArgumentCaptor.forClass(Filter.class);
     Mockito.verify(mockClient, Mockito.times(1))
         .searchAcrossEntities(
-            any(), eq(List.of("dataset")), eq("*"), filterCaptor.capture(), anyInt(), any(), any());
+            any(),
+            eq(List.of("dataset")),
+            eq("*"),
+            filterCaptor.capture(),
+            anyInt(),
+            any(),
+            any(),
+            any());
     for (ConjunctiveCriterion and : filterCaptor.getValue().getOr()) {
       assertTrue(and.getAnd().stream().noneMatch(c -> c.getField().equals("platform")));
     }
@@ -233,7 +249,8 @@ public class ListDataProductAssetsResolverTest {
     resolver.get(env).get();
 
     Mockito.verify(mockClient, Mockito.times(1))
-        .searchAcrossEntities(any(), eq(List.of("chart")), eq("*"), any(), anyInt(), any(), any());
+        .searchAcrossEntities(
+            any(), eq(List.of("chart")), eq("*"), any(), anyInt(), any(), any(), any());
   }
 
   private static EntityClient mockClientWithAssets(final Urn... assets) throws Exception {
@@ -259,7 +276,8 @@ public class ListDataProductAssetsResolverTest {
                             Constants.DATA_PRODUCT_PROPERTIES_ASPECT_NAME,
                             new EnvelopedAspect().setValue(new Aspect(properties.data()))))));
     Mockito.when(
-            mockClient.searchAcrossEntities(any(), any(), any(), any(), anyInt(), any(), any()))
+            mockClient.searchAcrossEntities(
+                any(), any(), any(), any(), anyInt(), any(), any(), any()))
         .thenReturn(
             new SearchResult()
                 .setFrom(0)
@@ -333,7 +351,8 @@ public class ListDataProductAssetsResolverTest {
             Mockito.any(),
             Mockito.anyInt(),
             Mockito.any(),
-            Mockito.isNull());
+            Mockito.isNull(),
+            Mockito.anyList());
     assertEquals(types.getValue(), List.of("dataset"));
   }
 
@@ -352,6 +371,7 @@ public class ListDataProductAssetsResolverTest {
             Mockito.anyString(),
             Mockito.any(),
             Mockito.anyInt(),
+            Mockito.any(),
             Mockito.any(),
             Mockito.any());
   }
@@ -381,7 +401,8 @@ public class ListDataProductAssetsResolverTest {
             filter.capture(),
             Mockito.anyInt(),
             Mockito.any(),
-            Mockito.isNull());
+            Mockito.isNull(),
+            Mockito.anyList());
     List<String> searchedUrns =
         filter.getValue().getOr().stream()
             .flatMap(conjunction -> conjunction.getAnd().stream())
@@ -389,6 +410,72 @@ public class ListDataProductAssetsResolverTest {
             .flatMap(criterion -> criterion.getValues().stream())
             .collect(Collectors.toList());
     assertEquals(searchedUrns, List.of(ASSET_A.toString()));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testStructuredPropertyFacetsRequestedAreSentToTheSearch() throws Exception {
+    final EntityClient entityClient = mockSearch();
+    final SearchEntity datasetSp =
+        new SearchEntity()
+            .setEntity(UrnUtils.getUrn("urn:li:structuredProperty:datasetProp"))
+            .setExtraFields(
+                new StringMap(Map.of("entityTypes", "[\"urn:li:entityType:datahub.dataset\"]")));
+    Mockito.when(
+            entityClient.searchAcrossEntities(
+                Mockito.any(),
+                Mockito.eq(List.of("structuredProperty")),
+                Mockito.eq("*"),
+                Mockito.any(),
+                Mockito.anyInt(),
+                Mockito.any(),
+                Mockito.eq(Collections.emptyList())))
+        .thenReturn(
+            new SearchResult()
+                .setEntities(new SearchEntityArray(datasetSp))
+                .setNumEntities(1)
+                .setFrom(0)
+                .setPageSize(100)
+                .setMetadata(new SearchResultMetadata()));
+
+    run(
+        entityClient,
+        List.of(association(ASSET_A, false)),
+        Map.of("query", "*", "searchFlags", Map.of("includeStructuredPropertyFacets", true)));
+
+    final ArgumentCaptor<List<String>> facets = ArgumentCaptor.forClass(List.class);
+    Mockito.verify(entityClient)
+        .searchAcrossEntities(
+            Mockito.any(),
+            Mockito.eq(List.of("dataset")),
+            Mockito.anyString(),
+            Mockito.any(),
+            Mockito.anyInt(),
+            Mockito.any(),
+            Mockito.isNull(),
+            facets.capture());
+    assertEquals(facets.getValue(), List.of("structuredProperties.datasetProp", "_entityType"));
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testNoStructuredPropertyFacetsUnlessRequested() throws Exception {
+    final EntityClient entityClient = mockSearch();
+
+    run(entityClient, List.of(association(ASSET_A, false)), Map.of("query", "*"));
+
+    final ArgumentCaptor<List<String>> facets = ArgumentCaptor.forClass(List.class);
+    Mockito.verify(entityClient)
+        .searchAcrossEntities(
+            Mockito.any(),
+            Mockito.anyList(),
+            Mockito.anyString(),
+            Mockito.any(),
+            Mockito.anyInt(),
+            Mockito.any(),
+            Mockito.isNull(),
+            facets.capture());
+    assertTrue(facets.getValue().isEmpty());
   }
 
   private static SearchResults run(
@@ -431,7 +518,8 @@ public class ListDataProductAssetsResolverTest {
                 Mockito.any(),
                 Mockito.anyInt(),
                 Mockito.any(),
-                Mockito.isNull()))
+                Mockito.isNull(),
+                Mockito.anyList()))
         .thenReturn(
             new SearchResult()
                 .setEntities(new SearchEntityArray())

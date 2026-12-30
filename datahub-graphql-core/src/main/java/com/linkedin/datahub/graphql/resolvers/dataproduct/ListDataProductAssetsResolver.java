@@ -3,6 +3,7 @@ package com.linkedin.datahub.graphql.resolvers.dataproduct;
 import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.bindArgument;
 import static com.linkedin.datahub.graphql.resolvers.search.SearchUtils.resolveView;
 import static com.linkedin.metadata.search.utils.QueryUtils.buildFilterWithUrns;
+import static com.linkedin.metadata.utils.SearchUtil.INDEX_VIRTUAL_FIELD;
 
 import com.google.common.collect.ImmutableList;
 import com.linkedin.common.urn.Urn;
@@ -205,6 +206,17 @@ public class ListDataProductAssetsResolver
                 start,
                 count);
 
+            // Honor includeStructuredPropertyFacets as searchAcrossEntities does; without the
+            // facet list the search backend only returns its default facets.
+            final List<String> structuredPropertyFacets =
+                SearchUtils.getStructuredPropertyFacetsIfRequested(
+                    _entityClient, context, inputFlags, finalEntityNames);
+            // The search service adds the legacy "entity" facet only for an empty facet list or
+            // one that names the entity type, so name it to keep the default facets.
+            if (!structuredPropertyFacets.isEmpty()) {
+              structuredPropertyFacets.add(INDEX_VIRTUAL_FIELD);
+            }
+
             SearchResults results =
                 UrnSearchResultsMapper.map(
                     context,
@@ -217,7 +229,8 @@ public class ListDataProductAssetsResolver
                         finalFilter,
                         start,
                         count,
-                        null));
+                        null,
+                        structuredPropertyFacets));
             results
                 .getSearchResults()
                 .forEach(
