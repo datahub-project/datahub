@@ -30,6 +30,8 @@ from datahub.ingestion.agent.error_policy import (
     TRUSTED_TYPES,
     _foreign_in_chain,
     classify_foreign,
+    is_insufficient_resources_code,
+    is_permanent_sql_code,
     is_trusted,
     label_foreign_text,
     police_trusted,
@@ -1335,3 +1337,24 @@ def test_a_config_hooks_trusted_error_keeps_its_type_but_not_the_foreign_text(
     assert res.exit_code == _EXIT_CODE_OF[trusted], res.output
     assert SENTINEL not in res.output
     assert "Traceback" not in res.output
+
+
+@pytest.mark.parametrize(
+    "code, insufficient_resources, permanent",
+    [
+        ("SQLSTATE 53200", True, False),  # out of memory
+        ("SQLSTATE 53100", True, False),  # disk full
+        ("SQLSTATE 28000", False, True),  # invalid authorization
+        ("SQLSTATE 42501", False, True),  # insufficient privilege
+        ("SQLSTATE 57014", False, True),  # query canceled: a statement timeout
+        ("SQLSTATE 57P01", False, False),  # admin shutdown: may come back
+        ("SQLSTATE XX000", False, False),
+        ("errno 1146", False, False),
+        (None, False, False),
+    ],
+)
+def test_sqlstate_classes_say_whether_a_retry_can_help(
+    code: Optional[str], insufficient_resources: bool, permanent: bool
+) -> None:
+    assert is_insufficient_resources_code(code) is insufficient_resources
+    assert is_permanent_sql_code(code) is permanent

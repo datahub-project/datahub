@@ -372,6 +372,34 @@ def is_callers_sql_error(
         return False
 
 
+# SQLSTATE class 53, insufficient resources (out of memory, disk full, too
+# many connections): the server may have room again once concurrent load
+# drops, so the same statement can succeed if run again.
+_RESOURCES_SQLSTATE_CLASS = "SQLSTATE 53"
+# Failures that running the same statement again only repeats: class 28,
+# invalid authorization; class 42 (see above); and 57014, query canceled,
+# which is how a statement timeout surfaces. Repeating a timeout multiplies
+# the wait.
+_PERMANENT_SQLSTATE_PREFIXES = (
+    "SQLSTATE 28",
+    _CALLER_SQLSTATE_CLASS,
+    "SQLSTATE 57014",
+)
+
+
+def is_insufficient_resources_code(code: Optional[str]) -> bool:
+    """Whether `code`, as `sqlstate_code` spells it, is SQLSTATE class 53:
+    the server was short of resources, and a retry may succeed."""
+    return code is not None and code.startswith(_RESOURCES_SQLSTATE_CLASS)
+
+
+def is_permanent_sql_code(code: Optional[str]) -> bool:
+    """Whether `code`, as `sqlstate_code` spells it, is a failure that running
+    the statement again only repeats: invalid authorization (class 28), a
+    syntax or access rule violation (class 42) or a canceled query (57014)."""
+    return code is not None and code.startswith(_PERMANENT_SQLSTATE_PREFIXES)
+
+
 # A Python module name, dotted: what ImportError.name holds when an import
 # fails. Anything else is not shown.
 _MODULE_NAME = re.compile(

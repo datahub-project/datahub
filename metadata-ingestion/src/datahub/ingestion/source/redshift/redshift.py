@@ -51,7 +51,11 @@ from datahub.ingestion.source.redshift.datashares import RedshiftDatasharesHelpe
 from datahub.ingestion.source.redshift.exception import handle_redshift_exceptions_yield
 from datahub.ingestion.source.redshift.lineage import RedshiftSqlLineage
 from datahub.ingestion.source.redshift.profile import RedshiftProfiler
-from datahub.ingestion.source.redshift.query_retry import RedshiftQueryRetry
+from datahub.ingestion.source.redshift.query_retry import (
+    QUERY_RETRIES_SUSPENDED_MESSAGE,
+    QUERY_RETRIES_SUSPENDED_TITLE,
+    RedshiftQueryRetry,
+)
 from datahub.ingestion.source.redshift.redshift_data_reader import RedshiftDataReader
 from datahub.ingestion.source.redshift.redshift_schema import (
     RedshiftColumn,
@@ -319,7 +323,8 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
                 max_attempts=self.config.query_retry_max_attempts,
                 initial_backoff_seconds=self.config.query_retry_initial_backoff_seconds,
                 on_retry=self.report.record_query_retry,
-                on_exhausted=self.report.record_query_retries_exhausted,
+                on_exhausted=self._record_query_retries_exhausted,
+                retries_suspended=self._query_retries_suspended,
             ),
         )
 
@@ -1140,6 +1145,27 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
             return False
 
         return True
+
+    def _query_retries_suspended(self) -> bool:
+        return (
+            self.report.num_query_retries_exhausted
+            >= self.config.query_retry_max_exhausted_queries
+        )
+
+    def _record_query_retries_exhausted(self) -> None:
+        self.report.record_query_retries_exhausted()
+        if (
+            self.report.num_query_retries_exhausted
+            == self.config.query_retry_max_exhausted_queries
+        ):
+            self.report.warning(
+                title=QUERY_RETRIES_SUSPENDED_TITLE,
+                message=QUERY_RETRIES_SUSPENDED_MESSAGE,
+                context=(
+                    f"query_retry_max_exhausted_queries="
+                    f"{self.config.query_retry_max_exhausted_queries}"
+                ),
+            )
 
     def add_config_to_report(self):
         self.report.stateful_lineage_ingestion_enabled = (

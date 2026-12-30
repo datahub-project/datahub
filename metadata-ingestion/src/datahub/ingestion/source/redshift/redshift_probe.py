@@ -3,7 +3,6 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 import redshift_connector
 
-from datahub.ingestion.agent.error_policy import sqlstate_code
 from datahub.ingestion.agent.probe_methods import probe_method
 from datahub.ingestion.agent.provider_helpers import echoed
 from datahub.ingestion.agent.sql_gate import INFORMATION_SCHEMA, CatalogScope
@@ -18,10 +17,7 @@ from datahub.ingestion.source.common.subtypes import (
     DatasetSubTypes,
 )
 from datahub.ingestion.source.redshift.config import RedshiftConfig
-from datahub.ingestion.source.redshift.query_retry import (
-    RedshiftQueryRetry,
-    redshift_sqlstate,
-)
+from datahub.ingestion.source.redshift.query_retry import RedshiftQueryRetry
 from datahub.ingestion.source.redshift.redshift_schema import (
     RedshiftDataDictionary,
     RedshiftSchema,
@@ -33,6 +29,7 @@ from datahub.ingestion.source.sql.protocol_probe_settings import (
     set_redshift_statement_timeout,
 )
 from datahub.ingestion.source.sql.sql_probe import execute_on_cursor
+from datahub.ingestion.source.sql.sqlalchemy_probe import driver_error_code
 
 logger = logging.getLogger(__name__)
 
@@ -181,9 +178,9 @@ class RedshiftMetadataProbe(SqlCatalogPassthrough):
 
     @staticmethod
     def probe_error_code(exc: BaseException) -> Optional[str]:
-        """The SQLSTATE a redshift_connector error carries: it is raised with
-        the server's ErrorResponse fields as one dict, the code under "C"."""
-        return sqlstate_code(redshift_sqlstate(exc))
+        """The SQLSTATE a redshift_connector error carries, read by the shared
+        driver-code reader."""
+        return driver_error_code(exc)
 
     def execute_catalog_query(self, query: str, limit: int) -> CatalogRows:
         return execute_on_cursor(self._connection.cursor(), query, limit)

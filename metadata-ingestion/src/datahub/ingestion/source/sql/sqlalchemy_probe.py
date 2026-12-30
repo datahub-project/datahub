@@ -122,10 +122,14 @@ def _pinned_containers(config: object, container_kind: str) -> FrozenSet[str]:
 # ValueError or KeyError is free text or caller data.
 _SQLSTATE_ARG_DRIVERS = ("pyodbc",)
 _ERRNO_ARG_DRIVERS = ("pymysql", "MySQLdb")
+# Drivers whose errors carry the server's ErrorResponse fields as one dict in
+# args[0], the SQLSTATE under "C".
+_FIELDS_ARG_DRIVERS = ("redshift_connector",)
 
 
-def _driver_code(error: BaseException) -> Optional[str]:
-    """The code one driver error carries itself, in its driver's spelling."""
+def driver_error_code(error: BaseException) -> Optional[str]:
+    """The code one driver error carries itself ("SQLSTATE 53200", "errno
+    1146"), or None for an error that is not a known driver's."""
     pgcode = sqlstate_code(getattr(error, "pgcode", None))
     if pgcode:
         return pgcode
@@ -136,6 +140,8 @@ def _driver_code(error: BaseException) -> Optional[str]:
         return sqlstate_code(first)
     if driver in _ERRNO_ARG_DRIVERS:
         return errno_code(first)
+    if driver in _FIELDS_ARG_DRIVERS and isinstance(first, dict):
+        return sqlstate_code(first.get("C"))
     return None
 
 
@@ -410,10 +416,10 @@ class SqlAlchemyMetadataProbe(SqlCatalogPassthrough):
         "errno 1146"). Read on the error and on the driver error SQLAlchemy
         keeps as `.orig`, which a wrapper raised without `from` does not
         chain; `.orig` gets the generic codes too."""
-        code = _driver_code(exc)
+        code = driver_error_code(exc)
         orig = getattr(exc, "orig", None)
         if code is None and isinstance(orig, BaseException):
-            code = _driver_code(orig) or generic_error_code(orig)
+            code = driver_error_code(orig) or generic_error_code(orig)
         return code
 
     @property

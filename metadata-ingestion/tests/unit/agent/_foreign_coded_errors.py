@@ -1,7 +1,7 @@
 """Driver and SDK errors that carry a short machine code next to their text.
 
 Shaped like the real ones (psycopg2, snowflake-connector, pyodbc, PyMySQL,
-mysqlclient, SQLAlchemy, requests, azure-core, botocore) without importing the
+mysqlclient, redshift_connector, SQLAlchemy, requests, azure-core, botocore) without importing the
 drivers. Every message quotes SENTINEL, which no label may ever contain.
 """
 
@@ -46,6 +46,14 @@ class MySqldbProgrammingError(Exception):
 
 
 MySqldbProgrammingError.__module__ = "MySQLdb._exceptions"
+
+
+class RedshiftProgrammingError(Exception):
+    """redshift_connector's errors carry the server's ErrorResponse fields as one
+    dict in args[0], the SQLSTATE under "C"."""
+
+
+RedshiftProgrammingError.__module__ = "redshift_connector.error"
 
 
 class HttpResponseError(Exception):
@@ -153,6 +161,12 @@ def mysql(errno: object = 1146) -> NoReturn:
 
 def mysqldb() -> NoReturn:
     raise MySqldbProgrammingError(1146, f"Table '{SENTINEL}' doesn't exist")
+
+
+def redshift(fields: object = None) -> NoReturn:
+    if fields is None:
+        fields = {"S": "ERROR", "C": "53200", "M": f"out of memory: {SENTINEL}"}
+    raise RedshiftProgrammingError(fields)
 
 
 def sqlalchemy_wrapping_pg() -> NoReturn:
