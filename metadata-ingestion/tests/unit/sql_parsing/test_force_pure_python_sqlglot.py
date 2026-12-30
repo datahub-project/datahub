@@ -11,6 +11,7 @@ in-process, against synthetic packages — no sqlglot install required.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -19,22 +20,23 @@ import pytest
 
 import _datahub_force_pure_python_sqlglot as hook
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT = Path(__file__).resolve().parents[3]
 SRC = ROOT / "src"
 
 
 def _run(code: str, *, disable_c: bool) -> subprocess.CompletedProcess[str]:
-    env_setup = (
-        'import os; os.environ["DATAHUB_SQLGLOT_DISABLE_C"] = "1"\n'
-        if disable_c
-        else 'import os; os.environ.pop("DATAHUB_SQLGLOT_DISABLE_C", None)\n'
-    )
-    preamble = f"import sys; sys.path.insert(0, {SRC.as_posix()!r})\n{env_setup}"
+    # Set the variable before the interpreter starts: an installed wheel's .pth reads
+    # it at startup.
+    env = {k: v for k, v in os.environ.items() if k != "DATAHUB_SQLGLOT_DISABLE_C"}
+    if disable_c:
+        env["DATAHUB_SQLGLOT_DISABLE_C"] = "1"
+    preamble = f"import sys; sys.path.insert(0, {SRC.as_posix()!r})\n"
     return subprocess.run(
         [sys.executable, "-c", preamble + code],
         capture_output=True,
         text=True,
         cwd=ROOT,
+        env=env,
     )
 
 
@@ -65,11 +67,12 @@ def test_sqlglotc_loaded_by_default() -> None:
 
 @requires_sqlglotc
 def test_pure_python_when_disabled() -> None:
-    # Import a spread of submodules, then report any sqlglot module that still
+    # Import datahub, not the hook: editable installs have no .pth and rely on
+    # datahub/__init__.py to load it. Import a spread of submodules, then report any sqlglot module that still
     # resolved to a compiled .so. tokenizer_core alone being .py is not enough:
     # the guard is that *no* sqlglot submodule slipped through to the C path.
     result = _run(
-        "import _datahub_force_pure_python_sqlglot  # noqa: F401\n"
+        "import datahub  # noqa: F401\n"
         "import sqlglot\n"
         "import sqlglot.lineage\n"
         "import sqlglot.optimizer\n"

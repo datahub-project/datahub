@@ -59,10 +59,11 @@ def wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(source, target)
 
-    # No isolation: an isolated build would download setuptools.
+    # Without --wheel, build makes the wheel from the sdist, as scripts/release.sh
+    # does. No isolation: an isolated build would download setuptools.
     _run(
         sys.executable,
-        *("-m", "build", "--wheel", "--no-isolation", "--skip-dependency-check"),
+        *("-m", "build", "--no-isolation", "--skip-dependency-check"),
         str(project),
         cwd=project,
     )
