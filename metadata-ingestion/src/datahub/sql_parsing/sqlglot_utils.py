@@ -10,7 +10,11 @@ import sqlglot.errors
 import sqlglot.optimizer.eliminate_ctes
 from sqlglot.tokens import TokenType
 
-from datahub.configuration.env_vars import get_sql_parse_cache_size
+from datahub.configuration.env_vars import (
+    get_sql_parse_cache_size,
+    get_sql_parse_max_nesting_depth,
+)
+from datahub.sql_parsing._nesting_guard import check_nesting_depth
 from datahub.sql_parsing.fingerprint_utils import generate_hash
 from datahub.sql_parsing.sql_parsing_common import get_dialect_str as _get_dialect_str
 
@@ -20,6 +24,7 @@ logger = logging.getLogger(__name__)
 DialectOrStr = Union[sqlglot.Dialect, str]
 SQL_PARSE_CACHE_SIZE = get_sql_parse_cache_size()
 FORMAT_QUERY_CACHE_SIZE = get_sql_parse_cache_size()
+SQL_PARSE_MAX_NESTING_DEPTH = get_sql_parse_max_nesting_depth()
 
 # No-op delimiter node types that sqlglot emits inside Block/multi-statement
 # results but carry no semantic content. Semicolon appears when a trailing ";"
@@ -120,17 +125,43 @@ def _is_dialect_subclass(
     )
 
 
+def _parse_all(
+    sql: str,
+    dialect: sqlglot.Dialect,
+    error_level: Optional[sqlglot.ErrorLevel] = None,
+) -> List[Optional[sqlglot.exp.Expr]]:
+    """Same as sqlglot.parse, but rejects SQL nested deep enough to crash the process."""
+    tokens = dialect.tokenize(sql)
+    check_nesting_depth(tokens, dialect, limit=SQL_PARSE_MAX_NESTING_DEPTH)
+    return dialect.parser(error_level=error_level).parse(tokens, sql)
+
+
+def _parse_one(
+    sql: sqlglot.exp.ExpOrStr,
+    dialect: sqlglot.Dialect,
+    error_level: Optional[sqlglot.ErrorLevel] = None,
+) -> sqlglot.exp.Expr:
+    """Same as sqlglot.maybe_parse, but goes through _parse_all."""
+    if isinstance(sql, sqlglot.exp.Expr):
+        return sql
+    if sql is None:
+        raise sqlglot.errors.ParseError("SQL cannot be None")
+
+    statements = _parse_all(str(sql), dialect, error_level=error_level)
+    if not statements or statements[0] is None:
+        raise sqlglot.errors.ParseError(f"No expression was parsed from '{sql}'")
+    if len(statements) > 1:
+        return sqlglot.exp.Block(expressions=statements)
+    return statements[0]
+
+
 @functools.lru_cache(maxsize=SQL_PARSE_CACHE_SIZE)
 def _parse_statement(
     sql: sqlglot.exp.ExpOrStr, dialect: sqlglot.Dialect
 ) -> sqlglot.exp.Expression:
-    statement = sqlglot.maybe_parse(
-        sql, dialect=dialect, error_level=sqlglot.ErrorLevel.IMMEDIATE
-    )
+    statement = _parse_one(sql, dialect, error_level=sqlglot.ErrorLevel.IMMEDIATE)
     if not isinstance(statement, sqlglot.exp.Expression):
-        raise TypeError(
-            f"Expected Expression from maybe_parse(), got {type(statement)}"
-        )
+        raise TypeError(f"Expected Expression from _parse_one(), got {type(statement)}")
 
     # Handle Block statements from sqlglot v29+
     # Sqlglot wraps multi-expression results as Block([stmt, ...]). Several
@@ -202,7 +233,7 @@ def parse_statements_and_pick(sql: str, platform: DialectOrStr) -> sqlglot.exp.E
     # picked as the "main query" via statements[-1].
     statements = [
         expression
-        for expression in sqlglot.parse(sql, dialect=dialect)
+        for expression in _parse_all(sql, dialect)
         if expression and not isinstance(expression, _NOOP_EXPRESSION_TYPES)
     ]
     if not statements:
@@ -342,7 +373,7 @@ def generalize_query(expression: sqlglot.exp.ExpOrStr, dialect: DialectOrStr) ->
     # which is used to determine if queries are functionally equivalent.
 
     dialect = get_dialect(dialect)
-    expression = sqlglot.maybe_parse(expression, dialect=dialect)
+    expression = _parse_one(expression, dialect)
 
     simplified_nodes: List[sqlglot.exp.Expression] = []
 

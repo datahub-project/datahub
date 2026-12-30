@@ -238,7 +238,7 @@ jobs:
       # This pin installs the kjanat/actionlint fork, 1.17.1 (see the action's
       # scripts/install-actionlint.sh). The pre-commit hook runs the same
       # version: on a bump, update mise.toml and run_actionlint.sh with it.
-      - uses: reviewdog/action-actionlint@21b0d2b49e827194ccb5d015624c00b5a84c093b # v1.85.0
+      - uses: reviewdog/action-actionlint@d45c560fb3782db3d1dfa463ee1922f9ece3efa5 # v1.85.3
         with:
           reporter: github-pr-review
 
@@ -518,13 +518,13 @@ jobs:
       # GITHUB_TOKEN is read-only. always() so it still runs when the check fails (fail mode).
       - name: Comment i18n parity summary on PR
         if: always() && github.event.pull_request.head.repo.full_name == github.repository && hashFiles('i18n-parity-summary.md') != ''
-        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+        uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
         with:
           header: i18n-parity
           path: i18n-parity-summary.md
       - name: Clear i18n parity comment when in sync
         if: always() && github.event.pull_request.head.repo.full_name == github.repository && hashFiles('i18n-parity-summary.md') == ''
-        uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+        uses: marocchino/sticky-pull-request-comment@c3e6139e1aa911ef0265c0fbefdcf036f68acdfe # v4.0.2
         with:
           header: i18n-parity
           delete: true
