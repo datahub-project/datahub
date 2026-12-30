@@ -31,6 +31,7 @@ from tests.test_helpers.google_drive_fakes import (
     ROOT_A,
     SHARED_B,
     SHEET,
+    SPECS,
     TEAM,
     FakeDriveService,
     build_fixture_service,
@@ -211,17 +212,42 @@ def _service_with_top_level_folders() -> FakeDriveService:
     return svc
 
 
-def test_browse_roots_lists_drives_and_top_level_folders_only() -> None:
+def test_browse_roots_lists_the_folder_tree_level_by_level() -> None:
     items = make_probe(
         _service_with_top_level_folders(), root_folder_ids=[ROOT_A]
     ).browse_roots()
 
-    assert [(i["id"], i["type"], i["configured"]) for i in items] == [
-        (SHARED_B, "shared_drive", False),
-        (ROOT_A, "my_drive_folder", True),
-        ("teamShared001", "shared_drive_folder", False),
-        ("ownedFolder01", "my_drive_folder", False),
+    assert [(i["id"], i["parent_id"], i["type"], i["configured"]) for i in items] == [
+        (SHARED_B, None, "shared_drive", False),
+        (ROOT_A, None, "my_drive_folder", True),
+        ("teamShared001", None, "shared_drive_folder", False),
+        ("ownedFolder01", None, "my_drive_folder", False),
+        (ENG, ROOT_A, "my_drive_folder", False),
+        (TEAM, SHARED_B, "shared_drive_folder", False),
+        (ARCHIVE, ENG, "my_drive_folder", False),
+        (SPECS, ENG, "my_drive_folder", False),
     ]
+
+
+def test_browse_roots_lists_a_folder_once_under_its_visible_parent() -> None:
+    svc = _service_with_top_level_folders()
+    # Shared directly, though the folder above it is shared too.
+    svc.shared_with_me.append(ENG)
+
+    items = make_probe(svc).browse_roots()
+
+    assert [i["parent_id"] for i in items if i["id"] == ENG] == [ROOT_A]
+
+
+def test_browse_roots_keeps_what_it_found_when_subfolders_cannot_be_listed() -> None:
+    svc = _service_with_top_level_folders()
+    svc.list_errors[ENG] = http_error(500)
+    probe = make_probe(svc)
+
+    ids = [item["id"] for item in probe.browse_roots()]
+
+    assert ENG in ids and ARCHIVE not in ids
+    assert probe.failures == ["some subfolders could not be listed (HTTP 500)"]
 
 
 def test_browse_roots_does_not_list_folders_past_the_limit() -> None:
@@ -238,7 +264,7 @@ def test_browse_roots_keeps_listing_past_a_folder_it_cannot_parse() -> None:
 
     names = [item["name"] for item in probe.browse_roots()]
 
-    assert names == ["Shared Drive B", "Root A", "Owned"]
+    assert names[:3] == ["Shared Drive B", "Root A", "Owned"]
 
 
 @pytest.mark.parametrize("roots", [{}, {"root_folder_ids": []}])

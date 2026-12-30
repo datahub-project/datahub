@@ -161,9 +161,8 @@ class _FakeFiles:
     def list(
         self, q: str, fields: str, pageToken: Optional[str] = None, **_: Any
     ) -> _Request:
-        match = _PARENT_RE.search(q)
-        assert match, q
-        folder_id = match.group(1)
+        folder_ids = _PARENT_RE.findall(q)
+        assert folder_ids, q
         files_mask = _FILES_MASK_RE.search(fields)
         assert files_mask, fields
         # Apply the query's filters as Drive does, so a filter dropped from the
@@ -172,10 +171,12 @@ class _FakeFiles:
         hide_trashed = _NOT_TRASHED in q
 
         def run() -> Dict[str, Any]:
-            self._svc.calls.append(("files.list", folder_id))
-            if folder_id in self._svc.list_errors:
-                raise self._svc.list_errors[folder_id]
-            listed = list(self._svc.children.get(folder_id, []))
+            self._svc.calls.append(("files.list", ",".join(folder_ids)))
+            listed: List[str] = []
+            for folder_id in folder_ids:
+                if folder_id in self._svc.list_errors:
+                    raise self._svc.list_errors[folder_id]
+                listed += self._svc.children.get(folder_id, [])
             if _SHARED_WITH_ME in q:
                 listed = self._svc.shared_with_me + listed
             child_ids = [

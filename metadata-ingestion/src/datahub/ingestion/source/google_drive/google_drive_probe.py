@@ -270,8 +270,9 @@ class GoogleDriveMetadataProbe(ProbeProviderBase):
         self, limit: int = BROWSE_DEFAULT_LIMIT
     ) -> List[Dict[str, object]]:
         """What root_folder_ids could be set to: shared drives the account is a
-        member of, then folders shared with it directly or at the top of its My
-        Drive. Subfolders are not listed. Works on a recipe with no
+        member of, folders shared with it directly or at the top of its My Drive,
+        and the folders inside those, whose `parent_id` says where. Listed level
+        by level, so a limit cuts off the deepest first. Works on a recipe with no
         root_folder_ids yet; `configured` marks the ones it already has."""
         with self._source_access():
             return take((item.to_dict() for item in self._browse_items()), limit)
@@ -279,22 +280,53 @@ class GoogleDriveMetadataProbe(ProbeProviderBase):
     def _browse_items(self) -> Iterator[BrowseItem]:
         configured = set(self._config.root_folder_ids)
         client = self._client()
+        level: List[str] = []
         for drive in client.iter_shared_drives():
+            level.append(drive.id)
             yield BrowseItem(
                 id=drive.id,
                 name=drive.name or drive.id,
                 type=ROOT_KIND_SHARED_DRIVE,
                 configured=drive.id in configured,
             )
-        for folder in client.iter_top_level_folders():
-            yield BrowseItem(
+
+        def to_item(folder: DriveFile, parent_id: Optional[str]) -> BrowseItem:
+            return BrowseItem(
                 id=folder.id,
                 name=folder.name,
                 type=ROOT_KIND_SHARED_DRIVE_FOLDER
                 if folder.drive_id
                 else ROOT_KIND_MY_DRIVE_FOLDER,
                 configured=folder.id in configured,
+                parent_id=parent_id,
             )
+
+        top_level = list(client.iter_top_level_folders())
+        seen = {*level, *(folder.id for folder in top_level)}
+        nested = {f.id for f in top_level if not seen.isdisjoint(f.parents)}
+        for folder in top_level:
+            # Shared directly and also inside something listed: shown there only.
+            if folder.id not in nested:
+                level.append(folder.id)
+                yield to_item(folder, None)
+        seen -= nested
+
+        while level:
+            parents, level = set(level), []
+            try:
+                for folder in client.iter_subfolders(sorted(parents)):
+                    if folder.id in seen:
+                        continue
+                    seen.add(folder.id)
+                    level.append(folder.id)
+                    parent_id = next((p for p in folder.parents if p in parents), None)
+                    yield to_item(folder, parent_id)
+            except HttpError as e:
+                # What was found is still worth choosing from.
+                self.failures.append(
+                    f"some subfolders could not be listed (HTTP {http_error_status(e)})"
+                )
+                return
 
     @probe_method(kind=KIND_FOLDER, row_limit_param="limit")
     def folders(self, limit: int = 200) -> List[Dict[str, object]]:

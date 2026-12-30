@@ -59,8 +59,14 @@ TOP_LEVEL_FOLDERS_QUERY = (
     f"mimeType='{MIME_FOLDER}' and trashed=false "
     "and (sharedWithMe or 'root' in parents)"
 )
-TOP_LEVEL_FOLDERS_ORDER_BY = "name"
-TOP_LEVEL_FOLDERS_PAGE_SIZE = 200
+SUBFOLDERS_QUERY_TEMPLATE = (
+    f"mimeType='{MIME_FOLDER}' and trashed=false and ({{parents}})"
+)
+PARENT_CLAUSE_TEMPLATE = "'{folder_id}' in parents"
+# Parents asked about in one query, which keeps it well under Drive's length limit.
+SUBFOLDERS_PARENTS_PER_QUERY = 50
+FOLDERS_LIST_FIELDS = "nextPageToken,files(id,name,mimeType,driveId,parents)"
+FOLDERS_ORDER_BY = "name"
 # Passes validation, matches nothing: `browse_roots` runs before a root is chosen.
 STAND_IN_ROOT_ID = "no-root-chosen-yet"
 
