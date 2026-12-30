@@ -228,7 +228,7 @@ mutation {
 }
 ```
 
-The live asset is kept. To delete it as well, add `deleteHead: true`. Don't hard delete the live asset on its own, because you can then no longer look up its snapshots by version.
+The live asset is kept. To delete it as well, hard delete it after this call. Don't hard delete the live asset first, because you can then no longer look up its snapshots by version.
 
 You can also delete a single snapshot, the same way as any other entity.
 

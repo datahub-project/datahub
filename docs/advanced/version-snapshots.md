@@ -144,24 +144,22 @@ datahub delete --urn "urn:li:versionSnapshotPolicy:dataset" --hard
 
 ## Deleting Snapshots
 
-To delete all snapshots of an entity, use `deleteVersionSet`. This permanently deletes the snapshots, any snapshots of assertions on them, and the version set. HEAD is kept, unless you set `deleteHead` to `true`.
+To delete all snapshots of an entity, use `deleteVersionSet`. This permanently deletes the snapshots, any snapshots of assertions on them, and the version set. HEAD is kept, as an ordinary entity without versions. The metadata that a dataset snapshot stores on its columns is deleted only if `DATAHUB_HARD_DELETE_DELETE_COLUMNS_ENABLED` is `true` (default `false`).
 
 ```graphql
 mutation {
-  deleteVersionSet(
-    input: { versionSet: "<version set urn>", deleteHead: false }
-  ) {
+  deleteVersionSet(input: { versionSet: "<version set urn>" }) {
     head
     deletedSnapshots
-    headDeleted
+    queued
   }
 }
 ```
 
-Avoid taking new snapshots of the entity while the request is running. If the request fails or times out, send it again.
+Avoid taking new snapshots of the entity until the version set is gone. If the request fails or times out, send it again. If `queued` is `true`, the delete was accepted and runs in the background, so `deletedSnapshots` is empty.
 
 :::caution
-To delete an entity that has snapshots, use `deleteVersionSet` with `deleteHead: true` instead of hard deleting the entity itself. Otherwise, its snapshots are left behind and can no longer be looked up by version.
+To delete an entity that has snapshots, first call `deleteVersionSet`, then hard delete the entity. If you only hard delete the entity, its snapshots are left behind and can no longer be looked up by version.
 :::
 
 You can delete a single snapshot like any other entity.
@@ -235,7 +233,7 @@ All paths start with `/openapi/v3/entity`.
 | `GET /versioning/resolve/{entityUrn}`           | Returns the entity at the version in the `version` parameter (default `latest`), with its label in the `X-DataHub-Version` header |
 | `POST /versioning/resolve`                      | Resolves several versions. The body is a list of `{"urn": ..., "version": ...}`                                                   |
 | `GET /versioning/current/{entityType}`          | Lists the entities of a type that have snapshots. Optional parameters: `count`, `scrollId`                                        |
-| `DELETE /versioning/versionSet/{versionSetUrn}` | Deletes all snapshots of an entity. Optional parameter: `deleteHead` (default `false`)                                            |
+| `DELETE /versioning/versionSet/{versionSetUrn}` | Deletes all snapshots of an entity                                                                                                |
 
 For example, to take a snapshot labelled `1.3.0`:
 
