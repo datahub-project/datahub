@@ -21,6 +21,7 @@ from typing import (
 )
 
 from google.api_core import retry
+from google.api_core.exceptions import NotFound
 from google.cloud import bigquery, datacatalog_v1, resourcemanager_v3
 from google.cloud.bigquery import retry as bq_retry
 from google.cloud.bigquery.table import (
@@ -533,6 +534,13 @@ class BigQuerySchemaApi:
                     f"Error getting projects with labels: {labels}. {e}", exc_info=True
                 )
                 return []
+
+    def dataset_exists(self, project_id: str, dataset_name: str) -> bool:
+        try:
+            self.bq_client.get_dataset(f"{project_id}.{dataset_name}")
+        except NotFound:
+            return False
+        return True
 
     def get_datasets_for_project_id(
         self,

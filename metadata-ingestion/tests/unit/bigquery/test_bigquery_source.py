@@ -8,7 +8,12 @@ from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 import time_machine
-from google.api_core.exceptions import BadRequest, Forbidden, GoogleAPICallError
+from google.api_core.exceptions import (
+    BadRequest,
+    Forbidden,
+    GoogleAPICallError,
+    NotFound,
+)
 from google.cloud.bigquery.table import Row, TableListItem
 from google.rpc.error_details_pb2 import ErrorInfo
 from pydantic import ValidationError
@@ -86,6 +91,7 @@ from datahub.metadata.schema_classes import (
 from datahub.sql_parsing.schema_resolver import SchemaResolver
 from datahub.sql_parsing.sql_parsing_aggregator import SqlParsingAggregator
 from datahub.utilities.file_backed_collections import FileBackedDict
+from tests.unit.bigquery.conftest import PROJECT, as_mock, make_source
 from tests.unit.bigquery.query_result_fakes import FakeResultPage
 
 FROZEN_TIME = "2022-02-03 07:00:00"
@@ -3099,6 +3105,130 @@ _BIGQUERY_OFF_ERROR = BadRequest(
 _CLEAN_UP_ON = {"enabled": True, "remove_stale_metadata": True}
 
 
+@pytest.mark.parametrize(
+    "case",
+    ["deleted", "partitions-missing", "lookup-denied", "forbidden", "regex"],
+)
+def test_dataset_scan_errors_and_stale_removal(tmp_path: Path, case: str) -> None:
+    source = make_source(
+        ctx=PipelineContext(run_id="test", pipeline_name="test-pipeline"),
+        include_views=False,
+        include_table_snapshots=False,
+        include_table_constraints=False,
+        include_table_lineage=False,
+        include_usage_statistics=False,
+        use_tables_list_query_v2=True,
+        stateful_ingestion={
+            **_CLEAN_UP_ON,
+            "fail_safe_threshold": 100,
+            "state_provider": {
+                "type": "file",
+                "config": {"filename": str(tmp_path / "state.json")},
+            },
+        },
+    )
+    schema_gen = source.bq_schema_extractor
+    api = schema_gen.schema_api
+    client = as_mock(api.bq_client)
+    affected = "affected"
+    qualified_dataset = f"{PROJECT}.{affected}"
+    affected_container = schema_gen.gen_dataset_key(PROJECT, affected).as_urn()
+    healthy_container = schema_gen.gen_dataset_key(PROJECT, "healthy").as_urn()
+    last_urns = [
+        affected_container,
+        f"urn:li:dataset:(urn:li:dataPlatform:bigquery,{qualified_dataset}.events,PROD)",
+    ]
+
+    initial_errors = {
+        "deleted": NotFound("Dataset not found"),
+        "partitions-missing": NotFound("INFORMATION_SCHEMA.PARTITIONS not found"),
+        "lookup-denied": NotFound("INFORMATION_SCHEMA.PARTITIONS not found"),
+        "forbidden": Forbidden("Access denied"),
+        "regex": re.error("Invalid pattern"),
+    }
+    error = initial_errors[case]
+    if case == "deleted":
+        client.get_dataset.side_effect = NotFound("Dataset not found")
+    elif case == "lookup-denied":
+        client.get_dataset.side_effect = Forbidden("Lookup denied")
+
+    def list_tables(dataset: str, **_kwargs: Any) -> List[TableListItem]:
+        if dataset != qualified_dataset:
+            return []
+        if case in {"deleted", "forbidden"}:
+            raise error
+        return [
+            TableListItem(
+                {
+                    "tableReference": {
+                        "projectId": PROJECT,
+                        "datasetId": affected,
+                        "tableId": "events",
+                    },
+                    "type": "TABLE",
+                }
+            )
+        ]
+
+    def query_result(query: str, **_kwargs: Any) -> Iterator[Row]:
+        if "INFORMATION_SCHEMA.PARTITIONS" in query:
+            assert case in {"partitions-missing", "lookup-denied"}
+            raise error
+        return iter(())
+
+    def dataset_allowed(_pattern: Any, name: str, *_args: Any) -> bool:
+        if case == "regex" and name == affected:
+            raise error
+        return True
+
+    client.list_tables.side_effect = list_tables
+    with (
+        patch.object(
+            api,
+            "get_datasets_for_project_id",
+            return_value=[BigqueryDataset(affected), BigqueryDataset("healthy")],
+        ),
+        patch.object(api, "get_query_result", side_effect=query_result),
+        patch(
+            "datahub.ingestion.source.bigquery_v2.bigquery_schema_gen.is_schema_allowed",
+            side_effect=dataset_allowed,
+        ),
+        patch.object(
+            StateProviderWrapper,
+            "_get_last_checkpoint",
+            return_value=SimpleNamespace(state=GenericCheckpointState(urns=last_urns)),
+        ),
+    ):
+        workunits = list(source.get_workunits())
+
+    assert healthy_container in {wu.get_urn() for wu in workunits}
+    if isinstance(error, NotFound):
+        client.get_dataset.assert_called_once_with(qualified_dataset)
+    else:
+        client.get_dataset.assert_not_called()
+
+    if case == "deleted":
+        assert not source.report.failures
+        assert source.report.num_deleted_datasets_skipped == 1
+        warning = next(
+            w
+            for w in source.report.warnings
+            if w.title == "Deleted BigQuery dataset skipped"
+        )
+        assert qualified_dataset in str(warning.context)
+        assert set(source.report.soft_deleted_stale_entities) == set(last_urns)
+    else:
+        (failure,) = source.report.failures
+        assert failure.title == "Unable to get tables for dataset"
+        assert qualified_dataset in str(failure.context)
+        assert str(error) in str(failure.context)
+        assert ("Does your service account have" in (failure.message or "")) == (
+            case == "forbidden"
+        )
+        assert source.report.num_deleted_datasets_skipped == 0
+        assert not source.report.soft_deleted_stale_entities
+
+
 def _run_off_project(
     tmp_path: Path,
     stateful: Optional[Dict[str, Any]] = None,
@@ -3235,6 +3365,17 @@ def test_bigquery_off_project_stays_a_failure_when_last_state_is_unreadable(
     assert [f.title for f in source.report.failures] == [
         "Unable to get datasets for project"
     ]
+
+
+def test_project_dataset_listing_regex_error_has_no_permissions_hint(
+    tmp_path: Path,
+) -> None:
+    source, _ = _run_off_project(tmp_path, error=re.error("Invalid pattern"))
+
+    (failure,) = source.report.failures
+    assert failure.title == "Unable to get datasets for project"
+    assert "Invalid pattern" in str(failure.context)
+    assert "Does your service account have" not in (failure.message or "")
 
 
 @pytest.mark.parametrize(
