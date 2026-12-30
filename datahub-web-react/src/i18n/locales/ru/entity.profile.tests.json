@@ -1,5 +1,12 @@
 {
     "resultText.failing": "Не пройден",
     "resultText.passing": "Пройден",
-    "summary.noTestsRun": "Тесты ещё не запускались"
+    "summary.failingLabel": "Непройденные тесты",
+    "summary.noTestsRun": "Тесты ещё не запускались",
+    "summary.passingLabel": "Пройденные тесты",
+    "table.category": "Категория",
+    "table.description": "Описание",
+    "table.status": "Статус",
+    "table.test": "Тест",
+    "testResults.emptyDescription": "Тесты governance проверяют этот ассет на соответствие стандартам вашей организации. Результаты появятся здесь после запуска тестов."
 }
