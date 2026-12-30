@@ -38,7 +38,9 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
+import org.apache.commons.lang3.StringUtils;
 
 /**
  * Creates an execution request that runs one read-only {@code datahub recipe probe} command against
@@ -107,10 +109,7 @@ public class CreateProbeSourceRequestResolver implements DataFetcher<Completable
             final ExecutionRequestInput execInput = new ExecutionRequestInput();
             execInput.setTask(PROBE_SOURCE_TASK_NAME);
             execInput.setSource(new ExecutionRequestSource().setType(PROBE_SOURCE_SOURCE_NAME));
-            execInput.setExecutorId(
-                sourceConfig != null && sourceConfig.hasExecutorId()
-                    ? sourceConfig.getExecutorId()
-                    : DEFAULT_EXECUTOR_ID);
+            execInput.setExecutorId(resolveExecutorId(input, sourceConfig));
             execInput.setRequestedAt(System.currentTimeMillis());
             execInput.setActorUrn(UrnUtils.getUrn(context.getActorUrn()));
 
@@ -177,6 +176,18 @@ public class CreateProbeSourceRequestResolver implements DataFetcher<Completable
         },
         this.getClass().getSimpleName(),
         "get");
+  }
+
+  private static String resolveExecutorId(
+      final CreateProbeSourceRequestInput input,
+      @Nullable final DataHubIngestionSourceConfig sourceConfig) {
+    // A form sends an unfilled field as a blank string.
+    if (StringUtils.isNotBlank(input.getExecutorId())) {
+      return input.getExecutorId().trim();
+    }
+    return sourceConfig != null && sourceConfig.hasExecutorId()
+        ? sourceConfig.getExecutorId()
+        : DEFAULT_EXECUTOR_ID;
   }
 
   private DataHubIngestionSourceConfig fetchSourceConfig(

@@ -43,12 +43,13 @@ public class CreateProbeSourceRequestResolverTest {
   private static final Urn SOURCE_URN = UrnUtils.getUrn("urn:li:dataHubIngestionSource:my-source");
 
   private static CreateProbeSourceRequestInput input(String params, Integer limit, String version) {
-    return new CreateProbeSourceRequestInput(MYSQL_RECIPE, "tables", params, limit, version, null);
+    return new CreateProbeSourceRequestInput(
+        MYSQL_RECIPE, "tables", params, limit, version, null, null);
   }
 
   private static CreateProbeSourceRequestInput forSource(String version) {
     return new CreateProbeSourceRequestInput(
-        MYSQL_RECIPE, "tables", null, null, version, SOURCE_URN.toString());
+        MYSQL_RECIPE, "tables", null, null, version, SOURCE_URN.toString(), null);
   }
 
   private static CreateProbeSourceRequestResolver resolver(EntityClient mockClient) {
@@ -155,6 +156,24 @@ public class CreateProbeSourceRequestResolverTest {
     ExecutionRequestInput captured = runAndCapture(mockClient, forSource("1.2.0"));
 
     assertEquals(captured.getArgs().get("version"), "1.2.0");
+  }
+
+  @Test
+  public void testAnExplicitExecutorWinsUnlessBlank() throws Exception {
+    assertEquals(executorFor("my-executor", null), "my-executor");
+    assertEquals(executorFor("  ", null), "default");
+    assertEquals(executorFor("my-executor", SOURCE_URN.toString()), "my-executor");
+    assertEquals(executorFor("", SOURCE_URN.toString()), "remote-pool");
+  }
+
+  private static String executorFor(String executorId, String sourceUrn) throws Exception {
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+    mockSource(mockClient, sourceInfo("0.8.44", "remote-pool"));
+    return runAndCapture(
+            mockClient,
+            new CreateProbeSourceRequestInput(
+                MYSQL_RECIPE, "tables", null, null, null, sourceUrn, executorId))
+        .getExecutorId();
   }
 
   @Test
