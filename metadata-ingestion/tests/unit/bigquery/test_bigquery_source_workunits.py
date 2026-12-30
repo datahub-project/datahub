@@ -269,3 +269,61 @@ class TestWorkunitFlow:
 
         assert emitted == ["schema", "view_lineage"]
         extractor_cls.assert_not_called()
+
+    def test_include_view_lineage_false_skips_view_and_snapshot_stage(self) -> None:
+        source = make_source(
+            use_queries_v2=True,
+            include_usage_statistics=False,
+            include_table_lineage=False,
+            include_view_lineage=False,
+        )
+        with (
+            self._wired(source),
+            patch(
+                f"{BIGQUERY_MODULE}.get_projects",
+                return_value=[BigqueryProject(PROJECT, PROJECT)],
+            ),
+        ):
+            emitted = names(source.get_workunits_internal())
+
+        assert emitted == ["schema"]
+        as_mock(
+            source.lineage_extractor.get_lineage_workunits_for_views_and_snapshots
+        ).assert_not_called()
+        as_mock(source.lineage_extractor.aggregator.gen_metadata).assert_not_called()
+
+    def test_include_view_lineage_false_still_flushes_sharing_lineage(self) -> None:
+        source = make_source(
+            use_queries_v2=True,
+            include_usage_statistics=False,
+            include_table_lineage=True,
+            include_view_lineage=False,
+        )
+        source.sharing_handler = create_autospec(BigQuerySharingHandler, instance=True)
+        extractor = create_autospec(BigQueryQueriesExtractor, instance=True)
+        extractor.report = BigQueryQueriesExtractorReport()
+        extractor.__enter__.return_value = extractor
+        extractor.__exit__.return_value = False
+        extractor.get_workunits_internal.return_value = [wu("queries")]
+        with (
+            self._wired(source),
+            patch(
+                f"{BIGQUERY_MODULE}.get_projects",
+                return_value=[BigqueryProject(PROJECT, PROJECT)],
+            ),
+            patch(
+                f"{BIGQUERY_MODULE}.BigQueryQueriesExtractor", return_value=extractor
+            ),
+            patch.object(BigQueryV2Config, "get_bigquery_client"),
+        ):
+            as_mock(source.lineage_extractor.aggregator.gen_metadata).return_value = [
+                wu("sharing_lineage").metadata
+            ]
+            emitted = names(source.get_workunits_internal())
+
+        assert emitted == ["schema", "sharing_lineage", "queries"]
+        as_mock(source.sharing_handler.register_known_lineage).assert_called_once()
+        as_mock(
+            source.lineage_extractor.get_lineage_workunits_for_views_and_snapshots
+        ).assert_not_called()
+        as_mock(source.lineage_extractor.aggregator.gen_metadata).assert_called_once()

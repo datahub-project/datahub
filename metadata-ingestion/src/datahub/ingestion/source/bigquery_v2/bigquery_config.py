@@ -697,6 +697,16 @@ class BigQueryV2Config(
         description="Option to enable/disable lineage generation. Is enabled by default.",
     )
 
+    include_view_lineage: bool = Field(
+        default=True,
+        description="Option to enable/disable view and snapshot lineage generation from view definitions and snapshot base-table metadata. Is enabled by default.",
+    )
+
+    include_view_column_lineage: bool = Field(
+        default=True,
+        description="Option to enable/disable column-level lineage generation for views from view definitions. Requires `include_view_lineage` to be enabled. Is enabled by default.",
+    )
+
     include_linked_dataset_lineage: bool = Field(
         default=False,
         description=(
@@ -820,12 +830,6 @@ class BigQueryV2Config(
         "Only applicable if `use_queries_v2` is enabled. If not specified, all users not in deny list are included.",
     )
 
-    _include_view_lineage = pydantic_removed_field(
-        "include_view_lineage", month="January", year=2025
-    )
-    _include_view_column_lineage = pydantic_removed_field(
-        "include_view_column_lineage", month="January", year=2025
-    )
     _lineage_parse_view_ddl = pydantic_removed_field(
         "lineage_parse_view_ddl", month="January", year=2025
     )

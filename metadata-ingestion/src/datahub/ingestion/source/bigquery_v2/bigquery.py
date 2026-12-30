@@ -14,6 +14,7 @@ from datahub.ingestion.api.source import (
     TestableSource,
     TestConnectionReport,
 )
+from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.bigquery_v2.bigquery_audit import (
     BigQueryShardPatternMatcher,
@@ -416,22 +417,26 @@ class BigqueryV2Source(StatefulIngestionSourceBase, TestableSource):
         for project in projects:
             yield from self.bq_schema_extractor.get_project_workunits(project)
 
-        # Must run before the View and Snapshot Lineage stage below: that stage flushes the
-        # aggregator, so the COPY mappings have to be registered first to be emitted.
+        # Must run before the aggregator flush below so the COPY mappings are emitted.
+        sharing_lineage_registered = False
         if self.sharing_handler is not None and self.config.include_table_lineage:
             self.sharing_handler.register_known_lineage(
                 self.lineage_extractor.aggregator,
                 self.bq_schema_extractor.table_refs,
             )
+            sharing_lineage_registered = True
 
-        with self.report.new_stage("*: View and Snapshot Lineage"):
-            yield from self.lineage_extractor.get_lineage_workunits_for_views_and_snapshots(
-                [p.id for p in projects],
-                self.bq_schema_extractor.view_refs_by_project,
-                self.bq_schema_extractor.view_definitions,
-                self.bq_schema_extractor.snapshot_refs_by_project,
-                self.bq_schema_extractor.snapshots_by_ref,
-            )
+        if self.config.include_view_lineage:
+            with self.report.new_stage("*: View and Snapshot Lineage"):
+                yield from self.lineage_extractor.get_lineage_workunits_for_views_and_snapshots(
+                    [p.id for p in projects],
+                    self.bq_schema_extractor.view_refs_by_project,
+                    self.bq_schema_extractor.view_definitions,
+                    self.bq_schema_extractor.snapshot_refs_by_project,
+                    self.bq_schema_extractor.snapshots_by_ref,
+                )
+        elif sharing_lineage_registered:
+            yield from auto_workunit(self.lineage_extractor.aggregator.gen_metadata())
 
         if self.config.use_queries_v2:
             # if both usage and lineage are disabled then skip queries extractor piece
