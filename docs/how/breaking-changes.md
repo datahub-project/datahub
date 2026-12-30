@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Entity APIs: reading execution requests needs Manage Metadata Ingestion
+
+**Affected:** API clients that read `dataHubExecutionRequest` entities through the OpenAPI or Rest.li entity APIs with a user token.
+
+**Before:** **View Entity Page** was enough, and the default policies grant it to every user. Execution requests hold ingestion recipes and run logs.
+
+**Now:** reading them needs **Manage Metadata Ingestion**. Writing, deleting and existence checks are unchanged, so ingestion tokens can still record their runs. The ingestion pages in the UI, and components that run as the system actor, are not affected.
+
+**Action:** grant **Manage Metadata Ingestion** to any non-admin user or service account that reads execution requests through these APIs. That includes a token you set yourself in a `datahub-gc` recipe that cleans up execution requests, or in a managed GitHub or GitLab documents recipe, which reads its own run to attribute the tags, terms and owners it adds.
+
 ### SQL parsing: queries nested more than 200 levels deep are no longer parsed ([#22568](https://github.com/datahub-project/datahub/pull/22568))
 
 - **Affected:** ingestion of queries or views nested more than 200 levels deep. Brackets, subqueries, `CASE` expressions, chained prefix operators such as `NOT`, and joins still waiting for their `ON` all count.
