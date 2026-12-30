@@ -96,6 +96,10 @@ def embed_inline(
             elements=elements,
             source_text_sha256=source_text_sha256,
         ):
+            # The chunking source marks its output as belonging to another source's
+            # document. Here it is the caller's own, and the mark would keep the framework
+            # from writing its status, leaving a restored document hidden.
+            workunit.is_primary_source = True
             workunits.append(workunit)
     except ServerEmbeddingRunError:
         raise

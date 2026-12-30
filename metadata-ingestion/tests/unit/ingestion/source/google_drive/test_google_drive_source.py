@@ -503,6 +503,32 @@ def test_soft_deleted_unchanged_document_is_resurrected() -> None:
     assert DOC_RUNBOOK not in exported_ids(svc)
 
 
+def test_changed_document_with_embeddings_still_gets_a_status() -> None:
+    """The status is what makes a restored document visible again."""
+
+    def embed(document_urn: str, **_: Any) -> Iterable[MetadataWorkUnit]:
+        # Marked the way DocumentChunkingSource marks semanticContent.
+        yield MetadataWorkUnit(
+            id=f"{document_urn}-embedded",
+            mcp=MetadataChangeProposalWrapper(
+                entityUrn=document_urn, aspect=SubTypesClass(typeNames=["embedded"])
+            ),
+            is_primary_source=False,
+        )
+
+    source = make_source(build_fixture_service())
+    with mock.patch.object(
+        source.chunking_source, "process_elements_inline", side_effect=embed
+    ):
+        # get_workunits, unlike run(), includes the framework's status step.
+        statuses = {
+            wu.get_urn(): aspect
+            for wu in source.get_workunits()
+            if (aspect := wu.get_aspect_of_type(StatusClass))
+        }
+    assert statuses[make_document_urn(DOC_RUNBOOK)].removed is False
+
+
 def test_unchanged_folders_are_skipped_but_kept_in_state() -> None:
     first = run(make_source(build_fixture_service()))
     source = make_source(
