@@ -560,6 +560,22 @@ def get_sql_parse_cache_size() -> int:
     return int(os.getenv("DATAHUB_SQL_PARSE_CACHE_SIZE", "1000"))
 
 
+def get_sql_parse_max_nesting_depth() -> int:
+    """Deepest nesting (brackets, CASE, chained NOTs, ...) we hand to the SQL parser.
+
+    Queries nested deeper fail to parse with a normal, handled error. Compiled sqlglot
+    has no recursion limit of its own, so without this they can overflow the C stack
+    and kill the process. 0 turns the check off.
+    """
+    var = "DATAHUB_SQL_PARSE_MAX_NESTING_DEPTH"
+    limit = _get_int_env(var, 200)
+    if limit < 0:
+        raise ValueError(
+            f"Environment variable {var}={limit} must be 0 (no limit) or more."
+        )
+    return limit
+
+
 def get_sql_lineage_timeout_seconds() -> int:
     """Budget for generating column-level lineage for one query, in seconds.
 

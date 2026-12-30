@@ -15,6 +15,13 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### SQL parsing: queries nested more than 200 levels deep are no longer parsed ([#22568](https://github.com/datahub-project/datahub/pull/22568))
+
+- **Affected:** ingestion of queries or views nested more than 200 levels deep. Brackets, subqueries, `CASE` expressions, chained prefix operators such as `NOT`, and joins still waiting for their `ON` all count.
+- **Before:** these queries could crash the ingestion process, depending on how deep they were and on the platform. Some were parsed and got lineage.
+- **Now:** they are reported as a parse failure and get no lineage. The rest of the run continues.
+- **Action:** if you lose lineage you need from such a query, set the `DATAHUB_SQL_PARSE_MAX_NESTING_DEPTH` environment variable to a higher limit. `0` removes the limit, and with it the protection from crashes.
+
 ### Frontend: disabling every login method no longer logs visitors in as admin ([#22613](https://github.com/datahub-project/datahub/pull/22613))
 
 **Affected:** deployments that set both `AUTH_JAAS_ENABLED=false` and `AUTH_NATIVE_ENABLED=false` on the frontend and do not have OIDC SSO enabled. Deployments with at least one of these login methods enabled are unchanged.
