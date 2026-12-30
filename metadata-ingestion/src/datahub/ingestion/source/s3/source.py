@@ -806,8 +806,9 @@ class S3Source(StatefulIngestionSourceBase):
         self.report.num_listings_skipped += 1
         self.report.failure(
             title="Skipped an unreadable path",
-            message="Could not list a bucket or folder matched by a wildcard, so "
-            "nothing under it was ingested. The rest of the path spec was.",
+            message="Could not fully list a bucket or folder matched by a wildcard, "
+            "so some or all metadata under it is missing. Ingestion carried on with "
+            "the rest of the path spec.",
             context=uri,
             exc=exc,
         )

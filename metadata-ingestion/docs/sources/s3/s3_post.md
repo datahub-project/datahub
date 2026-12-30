@@ -330,7 +330,7 @@ Moving accounts that are already ingested by one recipe each into `aws_accounts`
 
 #### Unreadable buckets and folders
 
-When a path spec has a wildcard or placeholder before `{table}`, or uses `emit_folders_only`, a matched bucket or folder that cannot be listed is skipped. The rest of the path spec is still ingested. Each skip is reported as a failure and counted in `num_listings_skipped`, so the run ends as failed and stale-metadata removal does not run. A failure to list the buckets themselves, or a bucket the path spec names, still stops the path spec. So does a failure while reading the files of a table. To leave out a bucket your role can never read, narrow the `include`: an `exclude` is applied only after the bucket has been listed.
+When a path spec has a wildcard or placeholder before `{table}`, or uses `emit_folders_only`, a matched bucket or folder that cannot be listed is skipped. If the listing fails partway, what was listed before the failure may still be ingested. The rest of the path spec is still ingested. Each skip is reported as a failure and counted in `num_listings_skipped`, so the run ends as failed and stale-metadata removal does not run. A failure to list the buckets themselves, or a bucket the path spec names, still stops the path spec. So does a failure while reading the files of a table. To leave out a bucket your role can never read, narrow the `include`: an `exclude` is applied only after the bucket has been listed.
 
 #### S3-specific mapping details
 
@@ -387,9 +387,11 @@ datahub recipe probe run tags --recipe s3.yml --bucket my-bucket --key data/a.cs
   `path_spec_folders --path-spec N` and judge them with `probe filter --kind Folder`.
 - A listing denied while `datasets` or `path_spec_folders` walks a path_spec (resolving its
   wildcards, or listing its table folders) is reported as a failure, at any depth, and stops
-  the walk. The rows listed before the denial are still returned. Ingestion skips a denied
-  bucket or folder under a wildcard and carries on, so it can ingest more than the probe lists. A missing bucket under a `{table}` path_spec is only a
-  warning, because ingestion warns "Missing bucket" and skips that path_spec.
+  the walk. The rows listed before the denial are still returned. The failure says what
+  ingestion does at the same point: it skips a bucket or folder matched by a wildcard and
+  carries on, so it can ingest more than the probe lists, but any other denied listing stops
+  the run. A missing bucket under a `{table}` path_spec is only a warning, because ingestion
+  warns "Missing bucket" and skips that path_spec.
 - With `use_s3_content_type: true`, file extensions are not checked, the same as in ingestion.
 - `buckets` needs `s3:ListAllMyBuckets`, and so does a path_spec whose bucket is a wildcard. A
   credential scoped to named buckets reports a failure, not an empty list.

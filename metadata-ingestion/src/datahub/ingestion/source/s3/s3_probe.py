@@ -56,6 +56,7 @@ class S3MetadataProbe(S3CompatibleMetadataProbe):
     """Lists S3 the way S3Source does, and never reads an object's contents."""
 
     display_scheme = "s3://"
+    ingestion_skips_denied_matches = True
     # Current S3 rules are stricter, but buckets created in us-east-1 before
     # 2018 may hold uppercase letters and underscores, up to 255 characters,
     # and ingestion lists them. This only keeps '/' and empty names out of
