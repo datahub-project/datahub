@@ -1367,6 +1367,148 @@ def test_a_simple_metric_gets_no_accumulation_note():
     )
 
 
+def _expression_for(name: str, metric: Dict[str, Any]) -> str:
+    metrics = _metrics({f"metric.jaffle_shop.{name}": {"name": name, **metric}})
+    workunits = _emit(_mapper(), [_sm_node("orders", _ORDERS)], metrics)
+    info = {urn: aspect for urn, aspect in _aspects(workunits, MetricInfoClass)}
+    urn = f"urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,{name})"
+    return _expression_of(info[urn].expression).expression
+
+
+@pytest.mark.parametrize(
+    "offset, note",
+    [
+        pytest.param(
+            {"offset_window": {"count": 1, "granularity": "month"}},
+            "offset_window 1 month",
+            id="offset_window",
+        ),
+        pytest.param(
+            {"offset_window": "1 month"}, "offset_window 1 month", id="bare_string"
+        ),
+        pytest.param(
+            {"offset_to_grain": "month"}, "offset_to_grain month", id="offset_to_grain"
+        ),
+    ],
+)
+def test_a_growth_metric_says_what_its_alias_stands_for(offset, note):
+    # Both inputs are order_total; only the offset makes this growth and not 0.
+    assert _expression_for(
+        "growth",
+        {
+            "type": "derived",
+            "type_params": {
+                "expr": "(order_total - last_month) / last_month",
+                "metrics": [
+                    {"name": "order_total", "alias": None, "offset_window": None},
+                    {"name": "order_total", "alias": "last_month", **offset},
+                ],
+            },
+        },
+    ) == (
+        "(order_total - last_month) / last_month "
+        f"/* last_month = order_total, {note} */"
+    )
+
+
+def test_a_derived_metric_states_the_filters_on_its_inputs():
+    assert _expression_for(
+        "net",
+        {
+            "type": "derived",
+            "type_params": {
+                "expr": "order_total - refunded",
+                "metrics": [
+                    {"name": "order_total"},
+                    {
+                        "name": "order_total",
+                        "alias": "refunded",
+                        "filter": {
+                            "where_filters": [{"where_sql_template": "refunded"}]
+                        },
+                    },
+                ],
+            },
+            "filter": {"where_filters": [{"where_sql_template": "region = 'EU'"}]},
+        },
+    ) == (
+        "order_total - refunded /* filtered: region = 'EU'; "
+        "refunded = order_total, filtered: refunded */"
+    )
+
+
+@pytest.mark.parametrize("alias", [None, "", "order_total"])
+def test_an_input_that_is_just_its_metric_gets_no_note(alias):
+    expr = "order_total * 2"
+    assert (
+        _expression_for(
+            "double",
+            {
+                "type": "derived",
+                "type_params": {
+                    "expr": expr,
+                    "metrics": [{"name": "order_total", "alias": alias}],
+                },
+            },
+        )
+        == expr
+    )
+
+
+def test_a_ratio_of_one_metric_to_itself_states_the_filter_that_differs():
+    # `deals` is a metric, not a measure, so there is no aggregate for a FILTER.
+    won = {"where_filters": [{"where_sql_template": "stage = 'won'"}]}
+    assert _expression_for(
+        "win_rate",
+        {
+            "type": "ratio",
+            "type_params": {
+                "numerator": {"name": "deals", "filter": won, "alias": "won_deals"},
+                "denominator": {"name": "deals"},
+            },
+        },
+    ) == ("deals / deals /* numerator = deals, filtered: stage = 'won' */")
+
+
+def test_a_ratio_side_with_only_an_alias_gets_no_note():
+    # A ratio's expression never uses the alias, so there is nothing to explain.
+    assert (
+        _expression_for(
+            "win_rate",
+            {
+                "type": "ratio",
+                "type_params": {
+                    "numerator": {"name": "won", "alias": "won_deals"},
+                    "denominator": {"name": "deals"},
+                },
+            },
+        )
+        == "won / deals"
+    )
+
+
+def test_a_ratio_over_measures_states_an_offset_but_not_its_filter_twice():
+    paid = {"where_filters": [{"where_sql_template": "paid"}]}
+    assert _expression_for(
+        "retention",
+        {
+            "type": "ratio",
+            "type_params": {
+                "numerator": {"name": "order_total", "filter": paid},
+                "denominator": {
+                    "name": "order_total",
+                    "filter": paid,
+                    "offset_window": {"count": 12, "granularity": "month"},
+                },
+            },
+        },
+    ) == (
+        "sum(orders.order_total) FILTER (WHERE paid) / "
+        "sum(orders.order_total) FILTER (WHERE paid) "
+        "/* denominator = order_total, offset_window 12 month */"
+    )
+
+
 def test_a_filter_on_a_ratio_is_stated_not_hung_off_the_denominator():
     # SQL's FILTER attaches to an aggregate call; `(a / b) FILTER (...)` would
     # constrain both sides, which is not what dbt means.
