@@ -201,5 +201,6 @@
     "fieldLogical.physicalChildrenInfo": "Physische Implementierungen dieser Logischen-Modell-Spalte. Änderungen an den Metadaten dieser Spalte werden automatisch auf diese untergeordneten Spalten übertragen.",
     "fieldLogical.physicalChildrenTitle": "Physische untergeordnete Elemente",
     "fieldLogical.viewAllPhysicalChildren": "Alle physischen untergeordneten Elemente anzeigen",
-    "historySidebar.categoryLifecycle": "Lebenszyklusphase"
+    "historySidebar.categoryLifecycle": "Lebenszyklusphase",
+    "emptyState.title": "Keine Spalten"
 }

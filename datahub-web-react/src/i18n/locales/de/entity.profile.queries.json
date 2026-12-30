@@ -5,6 +5,8 @@
     "queriesTab.addUnauthorizedMessage": "Du bist nicht berechtigt, Queries zu dieser Entität hinzuzufügen.",
     "queriesTab.downstreamQueriesTitle": "Downstream-Queries",
     "queriesTab.downstreamQueriesTooltip": "Queries, die Downstream-Assets antreiben",
+    "queriesTab.emptyDescription": "Hebe Queries hervor, die anderen helfen, dieses Dataset zu verstehen und zu nutzen.",
+    "queriesTab.emptyTitle": "Noch keine Queries",
     "queriesTab.highlightedQueriesTitle": "Hervorgehobene Queries",
     "queriesTab.highlightedQueriesTooltip": "Kuratierte Queries, die für dieses Dataset relevant sind",
     "queriesTab.noViewPermission": "Du hast keine Berechtigung, Queries für dieses Dataset anzuzeigen.",

@@ -33,6 +33,7 @@
     "list.created": "Erstellt {{time}}",
     "list.createdBy": "Erstellt {{time}} von <actor></actor>",
     "list.empty": "Noch keine Vorfälle",
+    "list.emptyDescription": "Erstelle einen Vorfall, um ein Datenproblem bei diesem Asset zu melden und nachzuverfolgen.",
     "list.noAdditionalDetails": "Keine weiteren Details",
     "list.reopen": "Vorfall wieder öffnen",
     "list.resolved": "Gelöst {{time}}",
