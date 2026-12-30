@@ -730,12 +730,22 @@ class Pipeline:
 
                     except (RuntimeError, SystemExit):
                         raise
-                    except Exception:
+                    except Exception as e:
                         logger.error(
                             "Failed to process some records. Continuing.",
                             exc_info=True,
                         )
-                        # TODO: Transformer errors should be reported more loudly / as part of the pipeline report.
+                        # Records from this workunit were dropped, so the
+                        # run must not report success or commit state over
+                        # them.
+                        self.source.get_report().failure(
+                            "A transformer raised an exception; records from "
+                            "this workunit were dropped.",
+                            title="Transformer failed to process records",
+                            context=wu.id,
+                            exc=e,
+                            log=False,
+                        )
 
                     if not self.dry_run:
                         self.sink.handle_work_unit_end(wu)

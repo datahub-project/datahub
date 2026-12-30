@@ -565,6 +565,48 @@ class TestPipeline:
         assert expected_mce == sink_report.received_records[0].record
 
     @time_machine.travel(FROZEN_TIME, tick=False)
+    def test_transformer_failure_is_reported_and_blocks_commit(self):
+        pipeline = Pipeline.create(
+            {
+                "source": {"type": "tests.unit.api.test_pipeline.FakeSource"},
+                "transformers": [
+                    {"type": "tests.unit.api.test_pipeline.ExplodingTransformer"}
+                ],
+                "sink": {"type": "tests.test_helpers.sink_helpers.RecordingSink"},
+                "run_id": "pipeline_test",
+            },
+            report_to=None,
+        )
+
+        class FakeCommittable(Committable):
+            def __init__(self):
+                self.name = "test_checkpointer"
+                self.commit_policy = CommitPolicy.ON_NO_ERRORS
+
+            def commit(self) -> None:
+                pass
+
+        fake_committable = FakeCommittable()
+        with patch.object(
+            FakeCommittable, "commit", wraps=fake_committable.commit
+        ) as mock_commit:
+            pipeline.ctx.register_checkpointer(fake_committable)
+            pipeline.run()
+
+        # The dropped record must surface as a failure, not a clean run,
+        # and the checkpoint must not commit over it.
+        assert pipeline.has_failures()
+        failures = pipeline.source.get_report().failures
+        assert [failure.title for failure in failures] == [
+            "Transformer failed to process records"
+        ]
+        sink_report: RecordingSinkReport = cast(
+            RecordingSinkReport, pipeline.sink.get_report()
+        )
+        assert len(sink_report.received_records) == 0
+        mock_commit.assert_not_called()
+
+    @time_machine.travel(FROZEN_TIME, tick=False)
     def test_run_including_registered_transformation(self):
         # This is not testing functionality, but just the transformer registration system.
 
@@ -829,6 +871,20 @@ class AddStatusRemovedTransformer(Transformer):
                 record_envelope.record.proposedSnapshot.aspects.append(
                     get_status_removed_aspect()
                 )
+            yield record_envelope
+
+
+class ExplodingTransformer(Transformer):
+    @classmethod
+    def create(cls, config_dict: dict, ctx: PipelineContext) -> "Transformer":
+        return cls()
+
+    def transform(
+        self, record_envelopes: Iterable[RecordEnvelope]
+    ) -> Iterable[RecordEnvelope]:
+        for record_envelope in record_envelopes:
+            if isinstance(record_envelope.record, MetadataChangeEventClass):
+                raise KeyError("transformer boom")
             yield record_envelope
 
 
