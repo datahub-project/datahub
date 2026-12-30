@@ -201,5 +201,6 @@
     "fieldLogical.physicalChildrenInfo": "Implementaciones físicas de esta columna del modelo lógico. Los cambios en los metadatos de esta columna se propagan automáticamente a estas columnas secundarias.",
     "fieldLogical.physicalChildrenTitle": "Elementos secundarios físicos",
     "fieldLogical.viewAllPhysicalChildren": "Ver todos los elementos secundarios físicos",
-    "historySidebar.categoryLifecycle": "Fase del ciclo de vida"
+    "historySidebar.categoryLifecycle": "Fase del ciclo de vida",
+    "emptyState.title": "No hay columnas"
 }

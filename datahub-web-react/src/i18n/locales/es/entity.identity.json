@@ -43,6 +43,7 @@
     "groups.urnCopied": "URN copiado al portapapeles",
     "inviteToken.copiedSuccess": "Enlace de invitación copiado al portapapeles",
     "inviteToken.copyTooltip": "Copiar enlace de invitación.",
+    "inviteToken.expiresAt": "Este enlace caduca el {{date}}. Si abre este cuadro de diálogo después de esa fecha, se mostrará un enlace nuevo.",
     "inviteToken.createError": "No se pudo crear el token de invitación para el rol {{roleName}}: \n {{error}}",
     "inviteToken.footerText": "Copie un enlace de invitación para enviarlo a sus usuarios. Cuando se unan, los usuarios se asignarán automáticamente al rol seleccionado.",
     "inviteToken.footerTextNoRole": "Copie un enlace de invitación para enviarlo a sus usuarios. Podrán crear una cuenta y no se les asignará ningún rol.",
