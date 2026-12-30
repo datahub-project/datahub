@@ -450,6 +450,40 @@ def test_loop_stored_procedures_emits_no_flow_when_every_procedure_is_denied() -
     }
 
 
+@pytest.mark.parametrize(
+    ("database", "name", "expected_sql"),
+    [
+        ("TestDB", "LoadOrders", "EXEC [TestDB].dbo.sp_helptext '[dbo].[LoadOrders]'"),
+        (
+            "TestDB",
+            "Load'Orders",
+            "EXEC [TestDB].dbo.sp_helptext '[dbo].[Load''Orders]'",
+        ),
+        ("testdb", "LoadOrders", "EXEC [testdb].dbo.sp_helptext '[dbo].[LoadOrders]'"),
+    ],
+    ids=["normal", "single-quote", "recipe-database-casing"],
+)
+def test_sp_helptext_uses_schema_qualified_procedure_name(
+    database: str, name: str, expected_sql: str
+) -> None:
+    source = _source(database=database)
+    inspector = _inspector(database)
+    conn = _conn(inspector)
+    conn.execute.side_effect = FakeConnection(
+        _procedure_catalog(
+            **{"[sys].[procedures]": [{"procedure_name": name, "schema_name": "dbo"}]}
+        )
+    ).execute
+
+    list(source.loop_stored_procedures(inspector, "dbo", source.config))
+
+    assert [
+        str(call.args[0])
+        for call in conn.execute.call_args_list
+        if str(call.args[0]).startswith("EXEC")
+    ] == [expected_sql]
+
+
 def test_procedure_code_is_omitted_when_sp_helptext_is_denied() -> None:
     flow = MSSQLProceduresContainer(
         name="TestDB.dbo.stored_procedures",
