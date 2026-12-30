@@ -80,6 +80,8 @@ flowchart LR
 
 Capacity limits cap **concurrent in-flight requests** per rule on each GMS pod. Each enabled capacity rule gets its own independent Gradient2 limiter. Limits adapt up or down based on observed latency for requests that acquired that rule's slot.
 
+The limit moves on the average latency of a window, not on single requests. A window lasts twice the fastest recent request, but between 1 and 30 seconds. Windows with fewer than ten successful requests are skipped, so a pool with little traffic keeps its current limit. After a start or a sudden rise in traffic the limit grows by at most about one per second. In a long overload Gradient2 comes to treat queueing delay as normal and the limit can climb to `maxLimit`, so set `maxLimit` near the number of requests a pod can really run at once.
+
 **Independent pools — no shared budget.** Capacity rules do **not** coordinate with each other. There is no parent/child accounting: an operation-scoped rule does not subtract from `capacity.graphql`, and neither subtracts from `capacity.default`. Each pool tracks its own in-flight count and adapts independently.
 
 Because pools are disjoint, **total concurrent load on a pod can exceed any single rule's `maxLimit`**. With bundled defaults enabled, worst-case in-flight on one pod is roughly the **sum** of each active pool's current ceiling — for example `_default_capacity` (max 5000) + `_graphql_capacity` (max 2000) + any operation-scoped pools (each with its own max) can all be near their limits at the same time. All pools compete for the same underlying CPU, threads, and datastore, but the limiters do not see each other's pressure.
