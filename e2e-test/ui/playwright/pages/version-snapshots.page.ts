@@ -19,14 +19,12 @@ const COUNT_VERSIONS = `
 export class VersionSnapshotsPage extends BasePage {
   readonly versionsPopover: Locator;
   readonly versionsDrawer: Locator;
-  readonly versionNotFoundToast: Locator;
   private readonly graphql: GraphQLHelper;
 
   constructor(page: Page, logger?: DataHubLogger, logDir?: string) {
     super(page, logger, logDir);
     this.versionsPopover = page.getByTestId('versions-preview-panel');
     this.versionsDrawer = page.getByRole('dialog').filter({ hasText: 'Versions' });
-    this.versionNotFoundToast = page.getByText('Could not open version');
     this.graphql = new GraphQLHelper(page);
   }
 
@@ -43,8 +41,8 @@ export class VersionSnapshotsPage extends BasePage {
     }).toPass({ timeout: 30000 });
   }
 
-  async openDataset(urn: string, suffix = ''): Promise<void> {
-    await this.navigate(`/dataset/${urn}${suffix}`);
+  async openDataset(urn: string): Promise<void> {
+    await this.navigate(`/dataset/${urn}`);
   }
 
   versionPill(label: string): Locator {

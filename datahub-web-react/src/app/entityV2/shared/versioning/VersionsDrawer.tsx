@@ -14,8 +14,7 @@ import { StructuredPopover } from '@components/components/StructuredPopover';
 import { useEntityContext, useEntityData } from '@app/entityV2/shared/EntityContext';
 import LifecycleStageBadge from '@app/entityV2/shared/containers/profile/header/LifecycleStageBadge';
 import { VersionPill } from '@app/entityV2/shared/versioning/common';
-import useVersionSetHead from '@app/entityV2/shared/versioning/useVersionSetHead';
-import { getVersionLabel } from '@app/entityV2/shared/versioning/utils';
+import { getLiveVersion } from '@app/entityV2/shared/versioning/utils';
 import { SimpleCopyLinkMenuItem } from '@app/sharedV2/share/v2/items/CopyLinkMenuItem';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 import dayjs from '@utils/dayjs';
@@ -61,7 +60,7 @@ export default function VersionsDrawer({ versionSetUrn, open }: Props) {
     const { t: tcl } = useTranslation('common.labels');
     const entityRegistry = useEntityRegistry();
     const { setDrawer } = useEntityContext();
-    const { urn: entityProfileUrn } = useEntityData();
+    const { urn: entityProfileUrn, entityData } = useEntityData();
 
     const columns = [
         {
@@ -100,13 +99,11 @@ export default function VersionsDrawer({ versionSetUrn, open }: Props) {
         [searchInput],
     );
 
-    // Versions are listed newest first and HEAD sorts last. Pin it to the top of the first page instead, and keep it
-    // out of the paged results so it isn't listed twice. A search finds it like any other version.
-    const { head, loading: isHeadLoading } = useVersionSetHead(versionSetUrn, !open);
-    const isHeadPinned = !!head && !query;
+    // Pinned to the top of the first page, as HEAD sorts last, and kept out of the paged results so it isn't listed twice.
+    const pinnedVersion = query ? undefined : getLiveVersion(entityData?.versionProperties?.versionSet);
 
     const { data } = useSearchAcrossVersionsQuery({
-        skip: !open || isHeadLoading,
+        skip: !open,
         variables: {
             versionSetUrn,
             input: {
@@ -121,12 +118,12 @@ export default function VersionsDrawer({ versionSetUrn, open }: Props) {
                                 condition: FilterOperator.Contain,
                                 values: [query],
                             }, // { field: 'sourceCreatedTimestamp', condition: FilterOperator.Between, values: query },
-                            ...(isHeadPinned
+                            ...(pinnedVersion
                                 ? [
                                       {
                                           field: 'urn',
                                           condition: FilterOperator.Equal,
-                                          values: [head.urn],
+                                          values: [pinnedVersion.urn],
                                           negated: true,
                                       },
                                   ]
@@ -140,7 +137,7 @@ export default function VersionsDrawer({ versionSetUrn, open }: Props) {
     });
 
     const pageEntities = data?.versionSet?.versionsSearch?.searchResults?.map((result) => result.entity) ?? [];
-    const rowEntities = isHeadPinned && page === 1 ? [head, ...pageEntities] : pageEntities;
+    const rowEntities = pinnedVersion && page === 1 ? [pinnedVersion, ...pageEntities] : pageEntities;
 
     const tableData = rowEntities.map((entity) => {
         const { urn, type } = entity;
@@ -174,13 +171,7 @@ export default function VersionsDrawer({ versionSetUrn, open }: Props) {
             urn,
             label: (
                 <VersionLabelCell>
-                    {/* eslint-disable i18next/no-literal-string -- (untranslated-text) programmatic placeholder token, not natural-language UI */}
-                    <VersionPill
-                        label={getVersionLabel(versionProperties) || '<unlabeled>'}
-                        isLatest={versionProperties?.isLatest}
-                        isHead={versionProperties?.isHead}
-                    />
-                    {/* eslint-enable i18next/no-literal-string */}
+                    <VersionPill versionProperties={versionProperties} />
                     {versionProperties?.isLatest && versionProperties.isSnapshot && (
                         <Text size="md" color="gray" colorLevel={1800}>
                             {t('latestVersion')}

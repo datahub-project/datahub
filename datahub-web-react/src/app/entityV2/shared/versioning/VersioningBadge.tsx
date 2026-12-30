@@ -6,7 +6,6 @@ import { PillStyleProps } from '@components/components/Pills/types';
 
 import VersionsPreview from '@app/entityV2/shared/versioning/VersionsPreview';
 import { VersionPill } from '@app/entityV2/shared/versioning/common';
-import { getVersionLabel } from '@app/entityV2/shared/versioning/utils';
 
 import { VersionProperties } from '@types';
 
@@ -22,8 +21,7 @@ export default function VersioningBadge({
     className,
     ...props
 }: Props & Partial<PillStyleProps>) {
-    const label = getVersionLabel(versionProperties);
-    if (!versionProperties || !label) {
+    if (!versionProperties?.version.versionTag) {
         return null;
     }
 
@@ -32,9 +30,7 @@ export default function VersioningBadge({
             <Space>
                 <VersionPill
                     {...props}
-                    label={label}
-                    isLatest={versionProperties.isLatest}
-                    isHead={versionProperties.isHead}
+                    versionProperties={versionProperties}
                     clickable={showPopover}
                     className={className}
                 />

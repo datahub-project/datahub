@@ -1,12 +1,12 @@
 [
   {
     "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hive,snapshot_links_dataset,PROD)",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hive,live_version_dataset,PROD)",
     "changeType": "UPSERT",
     "aspectName": "datasetProperties",
     "aspect": {
       "json": {
-        "name": "snapshot_links_dataset",
+        "name": "live_version_dataset",
         "customProperties": {},
         "description": "Has two version snapshots",
         "tags": []
@@ -15,12 +15,12 @@
   },
   {
     "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hive,snapshot_links_dataset,PROD)",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:hive,live_version_dataset,PROD)",
     "changeType": "UPSERT",
     "aspectName": "schemaMetadata",
     "aspect": {
       "json": {
-        "schemaName": "snapshot_links_dataset",
+        "schemaName": "live_version_dataset",
         "platform": "urn:li:dataPlatform:hive",
         "version": 0,
         "created": {

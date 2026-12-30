@@ -7,7 +7,7 @@ import styled from 'styled-components/macro';
 import LifecycleStageBadge from '@app/entityV2/shared/containers/profile/header/LifecycleStageBadge';
 import { GenericEntityProperties } from '@app/entityV2/shared/types';
 import { VersionPill } from '@app/entityV2/shared/versioning/common';
-import { getVersionLabel } from '@app/entityV2/shared/versioning/utils';
+import { VersionLabelProperties } from '@app/entityV2/shared/versioning/utils';
 import GlossaryColoredIcon from '@app/glossaryV2/GlossaryColoredIcon';
 import { resolveGlossaryEntityColor, useGenerateGlossaryColorFromPalette } from '@app/glossaryV2/colorUtils';
 import { getGlossaryEntityIcon } from '@app/glossaryV2/utils';
@@ -105,11 +105,7 @@ interface Props {
     nodeCount?: Maybe<number>;
     termCount?: Maybe<number>;
     maxDepth?: number;
-    versionProperties?: {
-        version?: { versionTag?: string | null } | null;
-        isLatest?: boolean | null;
-        isHead?: boolean | null;
-    } | null;
+    versionProperties?: Maybe<VersionLabelProperties>;
     termStatus?: {
         lifecycleStage?: { urn: string; name: string; description?: string | null } | null;
     } | null;
@@ -130,7 +126,7 @@ const GlossaryListCard = (props: Props) => {
         versionProperties,
         termStatus,
     } = props;
-    const versionLabel = getVersionLabel(versionProperties);
+    const versionTag = versionProperties?.version?.versionTag;
     const isDescriptionTruncated = description && description.length > MAX_DESCRIPTION_LENGTH;
     const truncatedDescription = description?.slice(0, MAX_DESCRIPTION_LENGTH);
     const isExceedingMaxDepth = (maxDepth || 0) > MAX_DEPTH_QUERIED;
@@ -157,14 +153,7 @@ const GlossaryListCard = (props: Props) => {
                 <StyledIcon color={glossaryColor} icon={Icon} size={40} iconSize={16} weight="regular" />
                 <NameAndDescription>
                     <EntityName>{name}</EntityName>
-                    {!!versionLabel && (
-                        <VersionPill
-                            size="xs"
-                            label={versionLabel}
-                            isLatest={versionProperties?.isLatest ?? false}
-                            isHead={versionProperties?.isHead}
-                        />
-                    )}
+                    {!!versionTag && <VersionPill size="xs" versionProperties={versionProperties} />}
                     <LifecycleStageBadge lifecycleStage={termStatus?.lifecycleStage} />
                     {description && (
                         <SmallDescription>

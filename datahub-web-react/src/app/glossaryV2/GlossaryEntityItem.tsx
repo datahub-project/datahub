@@ -3,6 +3,7 @@ import React from 'react';
 import { Link } from 'react-router-dom';
 
 import { useEntityData } from '@app/entityV2/shared/EntityContext';
+import { VersionLabelProperties } from '@app/entityV2/shared/versioning/utils';
 import GlossaryListCard from '@app/glossaryV2/GlossaryListCard';
 import GlossaryNodeCard from '@app/glossaryV2/GlossaryNodeCard';
 import { useEntityRegistry } from '@app/useEntityRegistry';
@@ -19,11 +20,7 @@ interface Props {
     displayProperties?: Maybe<DisplayProperties>;
     showAsCard?: boolean; // Currently only supported for Nodes!
     node?: GlossaryNode | GlossaryNodeFragment | RootGlossaryNodeWithFourLayersFragment;
-    versionProperties?: {
-        version?: { versionTag?: string | null } | null;
-        isLatest?: boolean | null;
-        isHead?: boolean | null;
-    } | null;
+    versionProperties?: Maybe<VersionLabelProperties>;
     termStatus?: {
         lifecycleStage?: { urn: string; name: string; description?: string | null } | null;
     } | null;

@@ -10,52 +10,66 @@ import { EntityType } from '@types';
 
 const URN = 'urn:li:dataset:(urn:li:dataPlatform:mysql,my_db.my_schema.events,PROD)';
 
-function version(urn: string, tag: string, isLatest: boolean) {
+function version(urn: string, tag: string, flags: { isLatest?: boolean; isHead?: boolean; isSnapshot?: boolean }) {
     return {
-        entity: {
-            urn,
-            type: EntityType.Dataset,
-            versionProperties: { isLatest, isHead: false, isSnapshot: false, version: { versionTag: tag } },
+        urn,
+        type: EntityType.Dataset,
+        versionProperties: {
+            isLatest: false,
+            isHead: false,
+            isSnapshot: false,
+            version: { versionTag: tag },
+            ...flags,
         },
     };
 }
 
-// An ordinary linked-version set (no HEAD, snapshots off) must render exactly as before snapshots existed.
-describe('VersionsPreview with an ordinary version set', () => {
-    it('shows the stored tags and the plain Latest marker', () => {
-        const versionSet = {
-            urn: 'urn:li:versionSet:(abc,dataset)',
-            versionsSearch: {
-                count: 2,
-                total: 2,
-                searchResults: [version(`${URN}1`, 'v2', true), version(`${URN}2`, 'v1', false)],
-            },
-        };
+function renderPreview(versions: ReturnType<typeof version>[], head: ReturnType<typeof version> | null = null) {
+    const versionSet = {
+        urn: 'urn:li:versionSet:(abc,dataset)',
+        head,
+        versionsSearch: {
+            count: versions.length,
+            total: versions.length,
+            searchResults: versions.map((entity) => ({ entity })),
+        },
+    };
+    render(
+        <MockedProvider mocks={[]}>
+            <TestPageContainer>
+                <EntityContext.Provider
+                    value={
+                        {
+                            urn: URN,
+                            entityType: EntityType.Dataset,
+                            entityData: null,
+                            dataNotCombinedWithSiblings: null,
+                            setDrawer: vi.fn(),
+                        } as never
+                    }
+                >
+                    <VersionsPreview versionSet={versionSet as never} />
+                </EntityContext.Provider>
+            </TestPageContainer>
+        </MockedProvider>,
+    );
+}
 
-        render(
-            <MockedProvider mocks={[]}>
-                <TestPageContainer>
-                    <EntityContext.Provider
-                        value={
-                            {
-                                urn: URN,
-                                entityType: EntityType.Dataset,
-                                entityData: null,
-                                dataNotCombinedWithSiblings: null,
-                                setDrawer: vi.fn(),
-                            } as never
-                        }
-                    >
-                        <VersionsPreview versionSet={versionSet as never} />
-                    </EntityContext.Provider>
-                </TestPageContainer>
-            </MockedProvider>,
-        );
+describe('VersionsPreview', () => {
+    // An ordinary linked-version set (no HEAD, snapshots off) must render exactly as before snapshots existed.
+    it('shows the stored tags and the plain Latest marker for an ordinary version set', () => {
+        renderPreview([version(`${URN}1`, 'v2', { isLatest: true }), version(`${URN}2`, 'v1', {})]);
 
-        expect(screen.getByText('v2')).toBeInTheDocument();
-        expect(screen.getByText('v1')).toBeInTheDocument();
+        expect(screen.getAllByTestId('version-pill').map((pill) => pill.textContent)).toEqual(['v2', 'v1']);
         expect(screen.getByText('Latest')).toBeInTheDocument();
         expect(screen.queryByText('Latest version')).not.toBeInTheDocument();
-        expect(screen.queryByText('Live')).not.toBeInTheDocument();
+    });
+
+    it('lists the live version of a snapshot set first, once', () => {
+        const live = version(URN, 'HEAD', { isHead: true });
+
+        renderPreview([version(`${URN}2`, '2', { isLatest: true, isSnapshot: true }), live], live);
+
+        expect(screen.getAllByTestId('version-pill').map((pill) => pill.textContent)).toEqual(['Live', '2']);
     });
 });

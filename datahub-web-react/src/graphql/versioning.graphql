@@ -37,27 +37,31 @@ fragment versionProperties on VersionProperties {
     }
 }
 
+fragment versionEntity on Entity {
+    urn
+    type
+    ... on HasStatus {
+        status {
+            lifecycleStage {
+                urn
+                name
+                description
+            }
+        }
+    }
+    ... on SupportsVersions {
+        versionProperties {
+            ...versionProperties
+        }
+    }
+}
+
 fragment versionsSearchResults on SearchResults {
     count
     total
     searchResults {
         entity {
-            urn
-            type
-            ... on HasStatus {
-                status {
-                    lifecycleStage {
-                        urn
-                        name
-                        description
-                    }
-                }
-            }
-            ... on SupportsVersions {
-                versionProperties {
-                    ...versionProperties
-                }
-            }
+            ...versionEntity
         }
     }
 }
@@ -68,6 +72,9 @@ fragment entityProfileVersionProperties on SupportsVersions {
         versionSet {
             urn
             type
+            head {
+                ...versionEntity
+            }
             versionsSearch(
                 input: { query: "*", count: 5, searchFlags: { skipCache: true, includeHiddenLifecycleStages: true } }
             ) {
@@ -110,29 +117,6 @@ mutation unlinkAssetVersion($input: UnlinkVersionInput!) {
     unlinkAssetVersion(input: $input) {
         versionsSearch(
             input: { query: "*", count: 5, searchFlags: { skipCache: true, includeHiddenLifecycleStages: true } }
-        ) {
-            ...versionsSearchResults
-        }
-    }
-}
-
-query resolveVersion($urn: String!, $version: String!) {
-    resolveVersion(urn: $urn, version: $version) {
-        urn
-        type
-    }
-}
-
-query getVersionSetHead($versionSetUrn: String!) {
-    versionSet(urn: $versionSetUrn) {
-        urn
-        versionsSearch(
-            input: {
-                query: "*"
-                count: 1
-                orFilters: [{ and: [{ field: "version", condition: EQUAL, values: ["HEAD"] }] }]
-                searchFlags: { includeHiddenLifecycleStages: true }
-            }
         ) {
             ...versionsSearchResults
         }

@@ -4,7 +4,6 @@ import styled from 'styled-components';
 import analytics, { EventType } from '@app/analytics';
 import LifecycleStageBadge from '@app/entityV2/shared/containers/profile/header/LifecycleStageBadge';
 import { VersionPill } from '@app/entityV2/shared/versioning/common';
-import { getVersionLabel } from '@app/entityV2/shared/versioning/utils';
 import { usePageTemplateContext } from '@app/homeV3/context/PageTemplateContext';
 import EntityItem from '@app/homeV3/module/components/EntityItem';
 import ChildrenLoader from '@app/homeV3/modules/hierarchyViewModule/childrenLoader/ChildrenLoader';
@@ -99,19 +98,14 @@ export default function GlossaryTreeView({ assetUrns, shouldShowRelatedEntities,
                             customHoverEntityName={(entity: Entity, nameContent: React.ReactNode) => {
                                 if (entity.type !== EntityType.GlossaryTerm) return nameContent;
                                 const term = entity as GlossaryTermType;
-                                const versionLabel = getVersionLabel(term.versionProperties);
+                                const versionTag = term.versionProperties?.version?.versionTag;
                                 const lifecycleStage = term.status?.lifecycleStage;
-                                if (!versionLabel && !lifecycleStage) return nameContent;
+                                if (!versionTag && !lifecycleStage) return nameContent;
                                 return (
                                     <TermBadges>
                                         {nameContent}
-                                        {!!versionLabel && (
-                                            <VersionPill
-                                                label={versionLabel}
-                                                isLatest={term.versionProperties?.isLatest ?? false}
-                                                isHead={term.versionProperties?.isHead}
-                                                size="xs"
-                                            />
+                                        {!!versionTag && (
+                                            <VersionPill versionProperties={term.versionProperties} size="xs" />
                                         )}
                                         <LifecycleStageBadge lifecycleStage={lifecycleStage} size="xs" />
                                     </TermBadges>
