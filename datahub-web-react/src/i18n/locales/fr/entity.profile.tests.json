@@ -1,5 +1,12 @@
 {
     "resultText.failing": "Échoué",
     "resultText.passing": "Réussi",
-    "summary.noTestsRun": "Aucun test n'a été exécuté"
+    "summary.failingLabel": "Tests en échec",
+    "summary.noTestsRun": "Aucun test n'a été exécuté",
+    "summary.passingLabel": "Tests réussis",
+    "table.category": "Catégorie",
+    "table.description": "Description",
+    "table.status": "Statut",
+    "table.test": "Test",
+    "testResults.emptyDescription": "Les tests de gouvernance vérifient la conformité de cet asset aux standards de votre organisation. Les résultats apparaîtront ici après l'exécution des tests."
 }

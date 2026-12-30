@@ -43,6 +43,7 @@
     "groups.urnCopied": "URN copié dans le presse-papiers",
     "inviteToken.copiedSuccess": "Lien d'invitation copié dans le presse-papiers",
     "inviteToken.copyTooltip": "Copier le lien d'invitation.",
+    "inviteToken.expiresAt": "Ce lien expire le {{date}}. Si vous ouvrez cette boîte de dialogue après cette date, un nouveau lien s'affichera.",
     "inviteToken.createError": "Échec de la création du jeton d'invitation pour le rôle {{roleName}}: \n {{error}}",
     "inviteToken.footerText": "Copier un lien d'invitation à envoyer à vos utilisateurs. Lors de leur inscription, les utilisateurs seront automatiquement affectés au rôle sélectionné.",
     "inviteToken.footerTextNoRole": "Copier un lien d'invitation à envoyer à vos utilisateurs. Ils pourront créer un compte, mais aucun rôle ne leur sera attribué.",

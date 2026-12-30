@@ -201,5 +201,6 @@
     "fieldLogical.physicalChildrenInfo": "Implémentations physiques de cette colonne du modèle logique. Les modifications des métadonnées de cette colonne se propagent automatiquement à ces colonnes enfants.",
     "fieldLogical.physicalChildrenTitle": "Enfants physiques",
     "fieldLogical.viewAllPhysicalChildren": "Afficher tous les enfants physiques",
-    "historySidebar.categoryLifecycle": "Étape du cycle de vie"
+    "historySidebar.categoryLifecycle": "Étape du cycle de vie",
+    "emptyState.title": "Aucune colonne"
 }
