@@ -5,6 +5,8 @@
     "queriesTab.addUnauthorizedMessage": "Du har ikke tillatelse til å legge til spørringer for denne entiteten.",
     "queriesTab.downstreamQueriesTitle": "Nedstrømsspørringer",
     "queriesTab.downstreamQueriesTooltip": "Spørringer som driver nedstrømsressurser",
+    "queriesTab.emptyDescription": "Fremhev spørringer som hjelper andre med å forstå og bruke dette datasettet.",
+    "queriesTab.emptyTitle": "Ingen spørringer ennå",
     "queriesTab.highlightedQueriesTitle": "Fremhevede spørringer",
     "queriesTab.highlightedQueriesTooltip": "Kuraterte spørringer som er relevante for dette datasettet",
     "queriesTab.noViewPermission": "Du har ikke tillatelse til å se spørringer for dette datasettet.",

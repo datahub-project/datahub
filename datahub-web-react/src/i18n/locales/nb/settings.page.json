@@ -10,6 +10,7 @@
     "nav.myNotifications": "Mine varsler",
     "nav.mySubscriptions": "Mine abonnementer",
     "nav.ownershipTypes": "Eierskapstyper",
+    "nav.environments": "Miljøer",
     "nav.permissions": "Tillatelser",
     "nav.personal": "Personlig",
     "nav.preferences": "Preferanser",
@@ -18,5 +19,7 @@
     "nav.usersGroups": "Brukere og grupper",
     "nav.views": "Visninger",
     "subTitle": "Administrer innstillingene dine",
-    "title": "Innstillinger"
+    "title": "Innstillinger",
+    "nav.ai": "AI",
+    "nav.platform": "Plattform"
 }
