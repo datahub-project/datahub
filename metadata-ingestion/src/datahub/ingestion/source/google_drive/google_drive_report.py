@@ -1,22 +1,14 @@
 from dataclasses import dataclass, field
 from typing import Dict
 
-from datahub.ingestion.source.documents.kit.change_detection import (
-    DocumentChangeDetectionReport,
-)
-from datahub.ingestion.source.documents.kit.embedding import DocumentEmbeddingReport
-from datahub.ingestion.source.state.stale_entity_removal_handler import (
-    StaleEntityRemovalSourceReport,
+from datahub.ingestion.source.documents.kit.source import (
+    IncrementalDocumentSourceReport,
 )
 from datahub.utilities.lossy_collections import LossyList
 
 
 @dataclass
-class GoogleDriveSourceReport(
-    StaleEntityRemovalSourceReport,
-    DocumentChangeDetectionReport,
-    DocumentEmbeddingReport,
-):
+class GoogleDriveSourceReport(IncrementalDocumentSourceReport):
     roots_scanned: int = 0
     roots_failed: int = 0
     folders_discovered: int = 0

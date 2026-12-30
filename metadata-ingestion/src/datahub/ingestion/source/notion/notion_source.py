@@ -19,24 +19,19 @@ from datahub.ingestion.api.decorators import (
 from datahub.ingestion.api.source import (
     CapabilityReport,
     SourceCapability,
-    TestableSource,
     TestConnectionReport,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.embeddings import ServerEmbeddingRunError
 from datahub.ingestion.source.documents.kit.embedding import (
     create_inline_chunking_source,
-    embed_inline,
-    merge_chunking_logs,
-    sync_embedding_report,
 )
+from datahub.ingestion.source.documents.kit.source import DocumentSourceBase
 from datahub.ingestion.source.notion.notion_config import NotionSourceConfig
 from datahub.ingestion.source.notion.notion_hierarchy import NotionHierarchyExtractor
 from datahub.ingestion.source.notion.notion_report import NotionSourceReport
-from datahub.ingestion.source.state.stateful_ingestion_base import (
-    StatefulIngestionSourceBase,
-)
 from datahub.ingestion.source.unstructured.chunking_source import (
+    DocumentChunkingSource,
     compute_source_text_sha256,
 )
 from datahub.ingestion.source.unstructured.document_builder import (
@@ -50,7 +45,7 @@ logger = logging.getLogger(__name__)
 @config_class(NotionSourceConfig)
 @support_status(SupportStatus.ALPHA)
 @capability(SourceCapability.TEST_CONNECTION, "Enabled by default")
-class NotionSource(StatefulIngestionSourceBase, TestableSource):
+class NotionSource(DocumentSourceBase):
     platform = "notion"  # Required for stateful ingestion checkpoint job_id
     """
     Extract documents, pages, and databases from Notion as DataHub Document entities.
@@ -316,20 +311,23 @@ class NotionSource(StatefulIngestionSourceBase, TestableSource):
 
     config: NotionSourceConfig
     report: NotionSourceReport
+    chunking_source: DocumentChunkingSource
 
     def __init__(self, config: NotionSourceConfig, ctx: PipelineContext):
-        super().__init__(config, ctx)  # type: ignore[arg-type]
+        super().__init__(
+            config,
+            ctx,
+            report=NotionSourceReport(),
+            chunking_source=create_inline_chunking_source(
+                ctx, config.chunking, config.embedding, config.max_documents
+            ),
+        )
         self.config = config
-        self.report = NotionSourceReport()
 
         # Initialize shared builders
         self.document_builder = DocumentEntityBuilder(
             config=config.document_mapping,
             source_type="notion",
-        )
-
-        self.chunking_source = create_inline_chunking_source(
-            ctx, config.chunking, config.embedding, config.max_documents
         )
 
         # Notion parent metadata tracking
@@ -987,7 +985,7 @@ class NotionSource(StatefulIngestionSourceBase, TestableSource):
         config = NotionSourceConfig.parse_obj(config_dict)
         return cls(config, ctx)
 
-    def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
+    def generate_workunits(self) -> Iterable[MetadataWorkUnit]:
         """Main method to generate work units."""
         try:
             # Run Unstructured.io pipeline
@@ -1435,32 +1433,29 @@ class NotionSource(StatefulIngestionSourceBase, TestableSource):
         )
 
         # Second pass: create documents with validated parent references
-        try:
-            for data in files_to_process:
-                try:
-                    # Create document entity, passing ingested page IDs for parent validation
-                    yield from self._create_document_entity(data, ingested_page_ids)
+        for data in files_to_process:
+            try:
+                # Create document entity, passing ingested page IDs for parent validation
+                yield from self._create_document_entity(data, ingested_page_ids)
 
-                except ServerEmbeddingRunError:
+            except ServerEmbeddingRunError:
+                raise
+            except Exception as e:
+                metadata = data.get("metadata", {})
+                filename = (
+                    metadata.get("filename", "unknown")
+                    if isinstance(metadata, dict)
+                    else "unknown"
+                )
+                error_msg = f"Failed to create document entity for {filename}: {e}"
+                logger.error(error_msg, exc_info=True)
+                self.report.report_file_failed(error_msg)
+
+                if (
+                    not self.config.advanced.continue_on_failure
+                    or self.report.num_documents_limit_reached
+                ):
                     raise
-                except Exception as e:
-                    metadata = data.get("metadata", {})
-                    filename = (
-                        metadata.get("filename", "unknown")
-                        if isinstance(metadata, dict)
-                        else "unknown"
-                    )
-                    error_msg = f"Failed to create document entity for {filename}: {e}"
-                    logger.error(error_msg, exc_info=True)
-                    self.report.report_file_failed(error_msg)
-
-                    if (
-                        not self.config.advanced.continue_on_failure
-                        or self.chunking_source.report.num_documents_limit_reached
-                    ):
-                        raise
-        finally:
-            merge_chunking_logs(self.report, self.chunking_source.report)
 
     def _should_skip_file(
         self, data: dict, parent_page_ids: Optional[Set[str]] = None
@@ -1825,9 +1820,7 @@ class NotionSource(StatefulIngestionSourceBase, TestableSource):
         source_text = self.document_builder.content_mapper.extract_text_content(
             elements
         )
-        embedded = embed_inline(
-            self.chunking_source,
-            self.report,
+        embedded = self.embed_document(
             document_urn=document_urn,
             elements=elements,
             source_text_sha256=compute_source_text_sha256(source_text),
@@ -1856,7 +1849,7 @@ class NotionSource(StatefulIngestionSourceBase, TestableSource):
             self._update_document_state(document_urn, text_content, page_id)
 
     def get_report(self) -> NotionSourceReport:
-        sync_embedding_report(self.report, self.chunking_source.report)
+        super().get_report()
 
         # Log prominent warning if all embeddings failed
         if (
@@ -1880,7 +1873,7 @@ class NotionSource(StatefulIngestionSourceBase, TestableSource):
     def close(self) -> None:
         """Cleanup resources."""
         try:
-            self.chunking_source.close()
+            super().close()
         finally:
             # Clean up work directory if not preserving outputs
             if not self.config.advanced.preserve_outputs:
@@ -1893,6 +1886,3 @@ class NotionSource(StatefulIngestionSourceBase, TestableSource):
                         logger.info(f"Cleaned up work directory: {work_dir}")
                     except Exception as e:
                         logger.warning(f"Failed to clean up work directory: {e}")
-
-            # Call parent close() to prepare and commit stateful ingestion state
-            super().close()

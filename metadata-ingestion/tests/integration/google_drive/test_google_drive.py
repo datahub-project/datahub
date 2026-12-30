@@ -242,8 +242,7 @@ def test_run_where_nothing_changed_still_removes_deleted_documents(
         # is unchanged.
         infos = written_infos(tmp_path / "1.json")
 
-        def load_stored(file_ids: List[str]) -> Dict[str, StoredDocument]:
-            urns = [make_document_urn(file_id) for file_id in file_ids]
+        def load_stored(urns: List[str]) -> Dict[str, StoredDocument]:
             return {
                 urn: StoredDocument(info=infos[urn], removed=False)
                 for urn in urns

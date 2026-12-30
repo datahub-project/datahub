@@ -639,7 +639,9 @@ def test_stored_documents_are_read_in_pages() -> None:
     infos = {make_document_urn(DOC_RUNBOOK): doc_info(first, DOC_RUNBOOK)}
     graph = graph_returning(infos)
 
-    with mock.patch(f"{SOURCE_MODULE}.CHANGE_DETECTION_BATCH_SIZE", 2):
+    with mock.patch(
+        "datahub.ingestion.source.documents.kit.source.STORED_DOCUMENT_BATCH_SIZE", 2
+    ):
         source = make_source(build_fixture_service(), graph=graph)
         run(source)
 

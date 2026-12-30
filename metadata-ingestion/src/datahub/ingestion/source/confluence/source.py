@@ -13,7 +13,6 @@ from datahub.ingestion.api.decorators import (
 from datahub.ingestion.api.source import (
     CapabilityReport,
     SourceCapability,
-    TestableSource,
     TestConnectionReport,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
@@ -49,14 +48,9 @@ from datahub.ingestion.source.confluence.users import (
 from datahub.ingestion.source.documents.kit.embedding import (
     EmbedResult,
     create_inline_chunking_source,
-    embed_inline,
-    merge_chunking_logs,
-    sync_embedding_report,
     text_element,
 )
-from datahub.ingestion.source.state.stateful_ingestion_base import (
-    StatefulIngestionSourceBase,
-)
+from datahub.ingestion.source.documents.kit.source import DocumentSourceBase
 from datahub.ingestion.source.unstructured.chunking_source import (
     DocumentChunkingSource,
     SkipMarkerReadError,
@@ -72,7 +66,7 @@ logger = logging.getLogger(__name__)
 @capability(SourceCapability.TEST_CONNECTION, "Enabled by default")
 @capability(SourceCapability.DELETION_DETECTION, "Enabled by default")
 @capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
-class ConfluenceSource(StatefulIngestionSourceBase, TestableSource):
+class ConfluenceSource(DocumentSourceBase):
     """Ingests Confluence Cloud and Data Center pages, and Cloud folders, as
     Document entities, keeping the page hierarchy and generating embeddings
     for semantic search."""
@@ -80,11 +74,18 @@ class ConfluenceSource(StatefulIngestionSourceBase, TestableSource):
     platform = "confluence"  # Required for stateful ingestion checkpoint job_id
     config: ConfluenceSourceConfig
     report: ConfluenceSourceReport
+    chunking_source: DocumentChunkingSource
 
     def __init__(self, config: ConfluenceSourceConfig, ctx: PipelineContext):
-        super().__init__(config, ctx)  # type: ignore[arg-type]
+        super().__init__(
+            config,
+            ctx,
+            report=ConfluenceSourceReport(),
+            chunking_source=create_inline_chunking_source(
+                ctx, config.chunking, config.embedding, config.max_documents
+            ),
+        )
         self.config = config
-        self.report = ConfluenceSourceReport()
 
         self.confluence_client = create_atlassian_client(config)
         self.client = ConfluenceClient(self.confluence_client, self.report)
@@ -107,11 +108,7 @@ class ConfluenceSource(StatefulIngestionSourceBase, TestableSource):
         )
         self.jira_links = ConfluenceJiraLinker(self.client, self.report)
 
-        self.chunking_source = create_inline_chunking_source(
-            ctx, config.chunking, config.embedding, config.max_documents
-        )
-
-    def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
+    def generate_workunits(self) -> Iterable[MetadataWorkUnit]:
         # Pages are collected before any is emitted: a page links to its parent
         # only when the parent is ingested too, which needs the full set.
         pages = list(self.crawler.iter_pages())
@@ -149,23 +146,18 @@ class ConfluenceSource(StatefulIngestionSourceBase, TestableSource):
             yield from workunits
             self.report.folders_ingested += 1
 
-        try:
-            for page in pages:
-                try:
-                    yield from self._page_workunits(page, ingested_ids, parent_ids)
-                except ServerEmbeddingRunError:
+        for page in pages:
+            try:
+                yield from self._page_workunits(page, ingested_ids, parent_ids)
+            except ServerEmbeddingRunError:
+                raise
+            except Exception as e:
+                self.report.report_page_failed(page.id, page.space.key or "", str(e))
+                if (
+                    not self.config.advanced.continue_on_failure
+                    or self.report.num_documents_limit_reached
+                ):
                     raise
-                except Exception as e:
-                    self.report.report_page_failed(
-                        page.id, page.space.key or "", str(e)
-                    )
-                    if (
-                        not self.config.advanced.continue_on_failure
-                        or self.chunking_source.report.num_documents_limit_reached
-                    ):
-                        raise
-        finally:
-            merge_chunking_logs(self.report, self.chunking_source.report)
 
     def _page_workunits(
         self, page: ConfluencePage, ingested_ids: Set[str], parent_ids: Set[str]
@@ -238,9 +230,7 @@ class ConfluenceSource(StatefulIngestionSourceBase, TestableSource):
             return strip_html_tags(page.storage)
 
     def _embed(self, page: ConfluencePage, text: str) -> EmbedResult:
-        return embed_inline(
-            self.chunking_source,
-            self.report,
+        return self.embed_document(
             document_urn=self.documents.page_urn(page.id),
             elements=[
                 text_element(
@@ -274,11 +264,5 @@ class ConfluenceSource(StatefulIngestionSourceBase, TestableSource):
         )
 
     def get_report(self) -> ConfluenceSourceReport:
-        sync_embedding_report(self.report, self.chunking_source.report)
+        super().get_report()
         return self.report
-
-    def close(self) -> None:
-        try:
-            self.chunking_source.close()
-        finally:
-            super().close()
