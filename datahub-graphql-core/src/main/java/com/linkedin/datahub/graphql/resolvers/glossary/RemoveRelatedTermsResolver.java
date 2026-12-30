@@ -71,43 +71,22 @@ public class RemoveRelatedTermsResolver implements DataFetcher<CompletableFuture
                     String.format("Related Terms for this Urn do not exist: %s", urn));
               }
 
-              if (relationshipType == TermRelationshipType.isA) {
-                if (!glossaryRelatedTerms.hasIsRelatedTerms()) {
-                  throw new RuntimeException(
-                      "Failed to remove from GlossaryRelatedTerms as they do not exist for this Glossary Term");
-                }
-                final GlossaryTermUrnArray existingTermUrns =
-                    glossaryRelatedTerms.getIsRelatedTerms();
-
-                existingTermUrns.removeIf(
-                    termUrn -> termUrnsToRemove.stream().anyMatch(termUrn::equals));
-                persistAspect(
-                    context.getOperationContext(),
-                    urn,
-                    Constants.GLOSSARY_RELATED_TERM_ASPECT_NAME,
-                    glossaryRelatedTerms,
-                    actor,
-                    _entityService);
-                return true;
-              } else {
-                if (!glossaryRelatedTerms.hasHasRelatedTerms()) {
-                  throw new RuntimeException(
-                      "Failed to remove from GlossaryRelatedTerms as they do not exist for this Glossary Term");
-                }
-                final GlossaryTermUrnArray existingTermUrns =
-                    glossaryRelatedTerms.getHasRelatedTerms();
-
-                existingTermUrns.removeIf(
-                    termUrn -> termUrnsToRemove.stream().anyMatch(termUrn::equals));
-                persistAspect(
-                    context.getOperationContext(),
-                    urn,
-                    Constants.GLOSSARY_RELATED_TERM_ASPECT_NAME,
-                    glossaryRelatedTerms,
-                    actor,
-                    _entityService);
-                return true;
+              final GlossaryTermUrnArray existingTermUrns =
+                  RelatedTermsFields.get(glossaryRelatedTerms, relationshipType);
+              if (existingTermUrns == null) {
+                throw new RuntimeException(
+                    "Failed to remove from GlossaryRelatedTerms as they do not exist for this Glossary Term");
               }
+              existingTermUrns.removeIf(
+                  termUrn -> termUrnsToRemove.stream().anyMatch(termUrn::equals));
+              persistAspect(
+                  context.getOperationContext(),
+                  urn,
+                  Constants.GLOSSARY_RELATED_TERM_ASPECT_NAME,
+                  glossaryRelatedTerms,
+                  actor,
+                  _entityService);
+              return true;
             } catch (Exception e) {
               throw new RuntimeException(
                   String.format("Failed to removes related terms from %s", input.getUrn()), e);

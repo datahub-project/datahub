@@ -6,8 +6,6 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import AddRelatedTermsModal from '@app/entityV2/glossaryTerm/profile/AddRelatedTermsModal';
 import CustomThemeProvider from '@src/CustomThemeProvider';
 
-import { TermRelationshipType } from '@types';
-
 const { termSearch, searchState } = vi.hoisted(() => ({
     termSearch: vi.fn(),
     searchState: { data: undefined as { search?: { searchResults: unknown[] } } | undefined, loading: false },
@@ -58,7 +56,7 @@ const renderModal = () =>
     render(
         <MockedProvider>
             <CustomThemeProvider>
-                <AddRelatedTermsModal onClose={vi.fn()} relationshipType={TermRelationshipType.HasA} />
+                <AddRelatedTermsModal onClose={vi.fn()} initialRelationship="containedBy" />
             </CustomThemeProvider>
         </MockedProvider>,
     );
@@ -77,6 +75,12 @@ describe('AddRelatedTermsModal', () => {
         renderModal();
 
         expect(screen.getByTestId('glossary-browser')).toBeInTheDocument();
+    });
+
+    it('opens on the relationship it was given', () => {
+        renderModal();
+
+        expect(screen.getByTestId('related-terms-relationship-select')).toHaveTextContent('Contained by');
     });
 
     it('shows a loader instead of no-results while term search is in flight', () => {

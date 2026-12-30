@@ -1,211 +1,158 @@
 import { MockedProvider } from '@apollo/client/testing';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import GlossaryRelatedTerms from '@app/entityV2/glossaryTerm/profile/GlossaryRelatedTerms';
-import { mocks } from '@src/Mocks';
 import TestPageContainer from '@utils/test-utils/TestPageContainer';
 
-const { entityState, relatedTermsQuery } = vi.hoisted(() => ({
-    entityState: {
-        urn: '',
-    },
+import { EntityType } from '@types';
+
+const THIS_URN = 'urn:li:glossaryTerm:current';
+
+const { entityState, relatedTermsQuery, routeToTab } = vi.hoisted(() => ({
+    entityState: { canManageEntity: true },
     relatedTermsQuery: vi.fn(),
+    routeToTab: vi.fn(),
 }));
 
 vi.mock('@app/entityV2/shared/EntityContext', () => ({
     useEntityData: () => ({
-        urn: entityState.urn,
+        urn: THIS_URN,
+        entityData: { privileges: { canManageEntity: entityState.canManageEntity } },
     }),
+    useRouteToTab: () => routeToTab,
 }));
 
 vi.mock('@graphql/glossary.generated', () => ({
     useGetRelatedTermsQuery: (...args: unknown[]) => relatedTermsQuery(...args),
 }));
 
-vi.mock('@app/entityV2/glossaryTerm/profile/GlossaryRelatedTermsResult', () => ({
-    default: ({ glossaryRelatedTermResult }: { glossaryRelatedTermResult: Array<{ entity?: { urn?: string } }> }) => (
-        <div data-testid="related-results">{glossaryRelatedTermResult.map((item) => item.entity?.urn).join(',')}</div>
+vi.mock('@app/entityV2/glossaryTerm/profile/RelatedTerm', () => ({
+    default: ({ item, onRemove }: { item: { urn: string; isIncoming: boolean }; onRemove?: unknown }) => (
+        <div data-testid="related-term" data-removable={String(!!onRemove)}>
+            {`${item.urn}${item.isIncoming ? ' (incoming)' : ''}`}
+        </div>
     ),
 }));
+vi.mock('@app/entityV2/glossaryTerm/profile/AddRelatedTermsModal', () => ({
+    default: ({ initialRelationship }: { initialRelationship?: string }) => (
+        <div data-testid="add-modal">{initialRelationship ?? 'none'}</div>
+    ),
+}));
+vi.mock('@app/entityV2/glossaryTerm/profile/useRemoveTermRelationship', () => ({
+    default: () => ({ requestRemove: vi.fn(), removeConfirmationModal: null }),
+}));
 
-const currentTerm = {
-    glossaryTerm: {
-        urn: 'urn:li:glossaryTerm:current',
-        hasRelatedTerms: {
-            relationships: [{ entity: { urn: 'urn:li:glossaryTerm:child' } }],
-        },
-    },
-};
+const term = (id: string) => ({ entity: { urn: `urn:li:glossaryTerm:${id}`, type: EntityType.GlossaryTerm } });
+const page = (ids: string[], total = ids.length) => ({ total, relationships: ids.map(term) });
 
-describe('Glossary Related Terms', () => {
+const withRelationships = (relationships: Record<string, unknown>) => ({
+    data: { glossaryTerm: { urn: THIS_URN, ...relationships } },
+    loading: false,
+    error: undefined,
+});
+
+function renderTab(path = '/glossaryTerm/current/Related%20Terms') {
+    return render(
+        <MockedProvider mocks={[]} addTypename={false}>
+            <TestPageContainer initialEntries={[path]}>
+                <GlossaryRelatedTerms />
+            </TestPageContainer>
+        </MockedProvider>,
+    );
+}
+
+const listed = () => screen.getAllByTestId('related-term').map((card) => card.textContent);
+
+describe('GlossaryRelatedTerms', () => {
     beforeEach(() => {
-        entityState.urn = '';
+        entityState.canManageEntity = true;
+        routeToTab.mockReset();
         relatedTermsQuery.mockReset();
-        relatedTermsQuery.mockReturnValue({ data: undefined, loading: false, error: undefined });
-    });
-
-    it('renders and print hasRelatedTerms detail by default', async () => {
-        const { getByText } = render(
-            <MockedProvider mocks={mocks} addTypename={false}>
-                <TestPageContainer>
-                    <GlossaryRelatedTerms />
-                </TestPageContainer>
-            </MockedProvider>,
-        );
-        expect(getByText('Contains')).toBeInTheDocument();
-        expect(getByText('Inherits')).toBeInTheDocument();
-    });
-
-    it('shows this term from getRelatedTerms and ignores a cached payload for another term', async () => {
-        entityState.urn = 'urn:li:glossaryTerm:current';
-        relatedTermsQuery.mockReturnValue({
-            data: currentTerm,
-            loading: false,
-            error: undefined,
-        });
-
-        const { rerender } = render(
-            <MockedProvider mocks={mocks} addTypename={false}>
-                <TestPageContainer>
-                    <GlossaryRelatedTerms />
-                </TestPageContainer>
-            </MockedProvider>,
-        );
-        await waitFor(() => {
-            expect(screen.getByTestId('related-results')).toHaveTextContent('urn:li:glossaryTerm:child');
-        });
-        expect(relatedTermsQuery).toHaveBeenCalledWith(
-            expect.objectContaining({
-                variables: {
-                    urn: 'urn:li:glossaryTerm:current',
-                    isRelatedTermsCount: 10,
-                    hasRelatedTermsCount: 10,
-                    isAChildrenCount: 10,
-                    containedByCount: 10,
-                },
-                fetchPolicy: 'cache-and-network',
+        relatedTermsQuery.mockReturnValue(
+            withRelationships({
+                hasRelatedTerms: page(['zip']),
+                containedBy: page(['address']),
+                relatedTerms: page(['profit']),
             }),
         );
+    });
 
-        entityState.urn = 'urn:li:glossaryTerm:next';
+    it('lists every relationship under All, with a pill per type the term has', () => {
+        renderTab();
+
+        expect(listed()).toEqual([
+            'urn:li:glossaryTerm:zip',
+            'urn:li:glossaryTerm:address (incoming)',
+            'urn:li:glossaryTerm:profit',
+        ]);
+        expect(screen.getByTestId('related-terms-filter-all')).toHaveTextContent('3');
+        expect(screen.getByTestId('related-terms-filter-HasA')).toHaveTextContent('Contains / Contained by');
+        expect(screen.getByTestId('related-terms-filter-IsRelatedTo')).toHaveTextContent('Related to');
+        expect(screen.queryByTestId('related-terms-filter-IsA')).not.toBeInTheDocument();
+    });
+
+    it('lists only the selected type, and opens Add on it', () => {
+        renderTab('/glossaryTerm/current/Related%20Terms?filter=HasA');
+
+        expect(listed()).toEqual(['urn:li:glossaryTerm:zip', 'urn:li:glossaryTerm:address (incoming)']);
+
+        fireEvent.click(screen.getByTestId('add-related-term-button'));
+        expect(screen.getByTestId('add-modal')).toHaveTextContent('hasRelatedTerms');
+    });
+
+    it('keeps the selected type in the URL', () => {
+        renderTab();
+
+        fireEvent.click(screen.getByTestId('related-terms-filter-HasA'));
+
+        expect(routeToTab).toHaveBeenCalledWith(expect.objectContaining({ tabParams: { filter: 'HasA' } }));
+    });
+
+    it('offers no add or remove to a viewer who cannot manage the term', () => {
+        entityState.canManageEntity = false;
+        renderTab();
+
+        expect(screen.queryByTestId('add-related-term-button')).not.toBeInTheDocument();
+        screen
+            .getAllByTestId('related-term')
+            .forEach((card) => expect(card).toHaveAttribute('data-removable', 'false'));
+    });
+
+    it('asks for the next page of each type that has more', () => {
+        relatedTermsQuery.mockReturnValue(withRelationships({ hasValue: page(['red'], 12) }));
+        renderTab();
+
+        fireEvent.click(screen.getByTestId('load-more-related-terms'));
+
+        const { variables } = relatedTermsQuery.mock.calls[relatedTermsQuery.mock.calls.length - 1][0];
+        expect(variables).toMatchObject({ hasValueCount: 20, isValueOfCount: 20, hasRelatedTermsCount: 10 });
+    });
+
+    it('shows the empty state for a term with no relationships', () => {
+        relatedTermsQuery.mockReturnValue(withRelationships({}));
+        renderTab();
+
+        expect(screen.getByText('No related terms yet')).toBeInTheDocument();
+        expect(screen.queryByTestId('related-terms-filter-all')).not.toBeInTheDocument();
+    });
+
+    it('says so when the relationships cannot be loaded', () => {
+        relatedTermsQuery.mockReturnValue({ data: undefined, loading: false, error: new Error('down') });
+        renderTab();
+
+        expect(screen.getByTestId('related-terms-error')).toBeInTheDocument();
+    });
+
+    it('ignores a cached payload that belongs to another term', () => {
         relatedTermsQuery.mockReturnValue({
-            data: currentTerm,
+            data: { glossaryTerm: { urn: 'urn:li:glossaryTerm:previous', hasRelatedTerms: page(['stale']) } },
             loading: true,
             error: undefined,
         });
-        rerender(
-            <MockedProvider mocks={mocks} addTypename={false}>
-                <TestPageContainer>
-                    <GlossaryRelatedTerms />
-                </TestPageContainer>
-            </MockedProvider>,
-        );
-        expect(screen.queryByTestId('related-results')).not.toBeInTheDocument();
+        renderTab();
 
-        relatedTermsQuery.mockReturnValue({
-            data: {
-                glossaryTerm: {
-                    urn: 'urn:li:glossaryTerm:next',
-                    hasRelatedTerms: {
-                        relationships: [
-                            { entity: { urn: 'urn:li:glossaryTerm:child-a' } },
-                            { entity: { urn: 'urn:li:glossaryTerm:child-b' } },
-                        ],
-                    },
-                },
-            },
-            loading: false,
-            error: undefined,
-        });
-        rerender(
-            <MockedProvider mocks={mocks} addTypename={false}>
-                <TestPageContainer>
-                    <GlossaryRelatedTerms />
-                </TestPageContainer>
-            </MockedProvider>,
-        );
-        expect(screen.getByTestId('related-results')).toHaveTextContent(
-            'urn:li:glossaryTerm:child-a,urn:li:glossaryTerm:child-b',
-        );
-    });
-
-    it('asks for the next page of the selected group', async () => {
-        entityState.urn = 'urn:li:glossaryTerm:current';
-        const relationships = Array.from({ length: 10 }, (_, index) => ({
-            entity: { urn: `urn:li:glossaryTerm:child-${index}` },
-        }));
-        relatedTermsQuery.mockReturnValue({
-            data: {
-                glossaryTerm: {
-                    urn: 'urn:li:glossaryTerm:current',
-                    hasRelatedTerms: { total: 11, relationships },
-                },
-            },
-            loading: false,
-            error: undefined,
-        });
-
-        render(
-            <MockedProvider mocks={mocks} addTypename={false}>
-                <TestPageContainer>
-                    <GlossaryRelatedTerms />
-                </TestPageContainer>
-            </MockedProvider>,
-        );
-
-        fireEvent.click(await screen.findByTestId('load-more-related-terms'));
-
-        expect(relatedTermsQuery).toHaveBeenLastCalledWith(
-            expect.objectContaining({
-                variables: expect.objectContaining({
-                    hasRelatedTermsCount: 20,
-                    isRelatedTermsCount: 10,
-                    isAChildrenCount: 10,
-                    containedByCount: 10,
-                }),
-            }),
-        );
-    });
-
-    it('shows an empty list when the query settles without a term', async () => {
-        entityState.urn = 'urn:li:glossaryTerm:current';
-        relatedTermsQuery.mockReturnValue({
-            data: { glossaryTerm: null },
-            loading: false,
-            error: undefined,
-        });
-
-        render(
-            <MockedProvider mocks={mocks} addTypename={false}>
-                <TestPageContainer>
-                    <GlossaryRelatedTerms />
-                </TestPageContainer>
-            </MockedProvider>,
-        );
-
-        await waitFor(() => expect(screen.getByTestId('related-results')).toBeInTheDocument());
-        expect(screen.getByTestId('related-results')).toHaveTextContent('');
-    });
-
-    it('shows an empty list when the query fails before any relationships arrive', async () => {
-        entityState.urn = 'urn:li:glossaryTerm:current';
-        relatedTermsQuery.mockReturnValue({
-            data: undefined,
-            loading: false,
-            error: new Error('related terms failed'),
-        });
-
-        render(
-            <MockedProvider mocks={mocks} addTypename={false}>
-                <TestPageContainer>
-                    <GlossaryRelatedTerms />
-                </TestPageContainer>
-            </MockedProvider>,
-        );
-
-        await waitFor(() => expect(screen.getByTestId('related-results')).toBeInTheDocument());
-        expect(screen.getByTestId('related-results')).toHaveTextContent('');
+        expect(screen.queryByTestId('related-term')).not.toBeInTheDocument();
     });
 });

@@ -66,35 +66,13 @@ public class AddRelatedTermsResolver implements DataFetcher<CompletableFuture<Bo
                 glossaryRelatedTerms = new GlossaryRelatedTerms();
               }
 
-              if (relationshipType == TermRelationshipType.isA) {
-                if (!glossaryRelatedTerms.hasIsRelatedTerms()) {
-                  glossaryRelatedTerms.setIsRelatedTerms(new GlossaryTermUrnArray());
-                }
-                final GlossaryTermUrnArray existingTermUrns =
-                    glossaryRelatedTerms.getIsRelatedTerms();
-
-                return updateRelatedTerms(
-                    context.getOperationContext(),
-                    termUrns,
-                    existingTermUrns,
-                    urn,
-                    glossaryRelatedTerms,
-                    actor);
-              } else {
-                if (!glossaryRelatedTerms.hasHasRelatedTerms()) {
-                  glossaryRelatedTerms.setHasRelatedTerms(new GlossaryTermUrnArray());
-                }
-                final GlossaryTermUrnArray existingTermUrns =
-                    glossaryRelatedTerms.getHasRelatedTerms();
-
-                return updateRelatedTerms(
-                    context.getOperationContext(),
-                    termUrns,
-                    existingTermUrns,
-                    urn,
-                    glossaryRelatedTerms,
-                    actor);
-              }
+              return updateRelatedTerms(
+                  context.getOperationContext(),
+                  termUrns,
+                  RelatedTermsFields.getOrCreate(glossaryRelatedTerms, relationshipType),
+                  urn,
+                  glossaryRelatedTerms,
+                  actor);
             } catch (Exception e) {
               throw new RuntimeException(
                   String.format("Failed to add related terms to %s", input.getUrn()), e);

@@ -47,6 +47,10 @@ const GlossayRelatedTerms = lazyProfileComponent(
     'GlossayRelatedTerms',
     () => import('@app/entityV2/glossaryTerm/profile/GlossaryRelatedTerms'),
 );
+const SidebarRelatedTermsSection = lazyProfileComponent(
+    'SidebarRelatedTermsSection',
+    () => import('@app/entityV2/glossaryTerm/profile/SidebarRelatedTermsSection'),
+);
 
 const headerDropdownItems = new Set([
     EntityMenuItems.EDIT_GLOSSARY,
@@ -118,6 +122,9 @@ export class GlossaryTermEntity implements Entity<GlossaryTerm> {
         },
         {
             component: SidebarAboutSection,
+        },
+        {
+            component: SidebarRelatedTermsSection,
         },
         {
             component: SidebarNotesSection,

@@ -9540,6 +9540,31 @@ enum TermRelationshipType {
   When a Term contains, or has a 'Has A' relationship with another Term
   """
   hasA
+
+  """
+  When a Term is generally related to another Term
+  """
+  isRelatedTo
+
+  """
+  When a Term is one of the valid values of another Term, e.g. ColorEnum hasValue Red
+  """
+  hasValue
+
+  """
+  When two Terms mean the same thing; reads the same from both Terms
+  """
+  synonymOf
+
+  """
+  When two Terms mean opposite things; reads the same from both Terms
+  """
+  antonymOf
+
+  """
+  When a Term is another Term in a different language or dialect, e.g. Revenue translatesTo Umsatz
+  """
+  translatesTo
 }
 
 """

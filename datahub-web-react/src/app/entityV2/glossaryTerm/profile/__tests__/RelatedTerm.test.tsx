@@ -1,26 +1,16 @@
 import { MockedProvider } from '@apollo/client/testing';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import React from 'react';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import RelatedTerm from '@app/entityV2/glossaryTerm/profile/RelatedTerm';
+import { RelatedTermItem } from '@app/entityV2/glossaryTerm/profile/termRelationshipGroups';
 import { EntityMenuItems } from '@app/entityV2/shared/EntityDropdown/EntityMenuActions';
 import TestPageContainer from '@utils/test-utils/TestPageContainer';
 
-import { TermRelationshipType } from '@types';
+import { EntityType } from '@types';
 
-const PAGE_TERM_URN = 'urn:li:glossaryTerm:page_term';
 const CARD_TERM_URN = 'urn:li:glossaryTerm:card_term';
-
-const { removeRelatedTerms, toast } = vi.hoisted(() => ({
-    removeRelatedTerms: vi.fn(() => Promise.resolve({})),
-    toast: { loading: vi.fn(), success: vi.fn(), error: vi.fn(), destroy: vi.fn() },
-}));
-
-vi.mock('@components', async (importOriginal) => ({
-    ...(await importOriginal<object>()),
-    toast,
-}));
 
 vi.mock('@graphql/glossaryTerm.generated', async (importOriginal) => ({
     ...(await importOriginal<object>()),
@@ -35,7 +25,6 @@ vi.mock('@graphql/glossaryTerm.generated', async (importOriginal) => ({
             },
         },
     }),
-    useRemoveRelatedTermsMutation: () => [removeRelatedTerms],
 }));
 
 vi.mock('@app/entityV2/shared/EntityContext', async (importOriginal) => ({
@@ -64,92 +53,54 @@ vi.mock('@app/previewV2/ContextPath', () => ({
     GenericPropertiesContextPath: () => null,
 }));
 
-function renderCard(isIncoming = false) {
+const item = (isIncoming: boolean): RelatedTermItem => ({
+    urn: CARD_TERM_URN,
+    entity: { urn: CARD_TERM_URN, type: EntityType.GlossaryTerm } as RelatedTermItem['entity'],
+    isIncoming,
+    groupKey: 'HasA',
+});
+
+function renderCard(isIncoming: boolean, onRemove?: (displayName: string) => void) {
     return render(
         <MockedProvider mocks={[]} addTypename={false}>
             <TestPageContainer>
-                <RelatedTerm urn={CARD_TERM_URN} relationshipType={TermRelationshipType.HasA} isIncoming={isIncoming} />
+                <RelatedTerm item={item(isIncoming)} onRemove={onRemove} />
             </TestPageContainer>
         </MockedProvider>,
     );
 }
 
-function confirmRemoval() {
-    fireEvent.click(screen.getByRole('button', { name: 'Remove Relationship' }));
-    fireEvent.click(screen.getByTestId('modal-confirm-button'));
-}
-
 describe('RelatedTerm', () => {
     beforeEach(() => {
-        vi.useFakeTimers({ shouldAdvanceTime: true });
         vi.clearAllMocks();
     });
 
-    afterEach(() => {
-        vi.useRealTimers();
+    it('names the relationship as it reads from this term', () => {
+        renderCard(false);
+        expect(screen.getByTestId('related-term-relationship-badge')).toHaveTextContent('Contains');
     });
 
-    it('confirms removing the relationship between both terms, then removes only the relationship', async () => {
-        renderCard();
+    it('names a relationship the other term stores by its reverse name', () => {
+        renderCard(true);
+        expect(screen.getByTestId('related-term-relationship-badge')).toHaveTextContent('Contained by');
+    });
+
+    it('asks to remove the relationship with the related term name', () => {
+        const onRemove = vi.fn();
+        renderCard(false, onRemove);
 
         fireEvent.click(screen.getByRole('button', { name: 'Remove Relationship' }));
 
-        const dialog = await screen.findByRole('dialog');
-        expect(dialog).toHaveTextContent('Page Term');
-        expect(dialog).toHaveTextContent('Card Term');
-        expect(dialog).toHaveTextContent('Both glossary terms are kept');
-
-        fireEvent.click(screen.getByTestId('modal-confirm-button'));
-        await waitFor(() =>
-            expect(removeRelatedTerms).toHaveBeenCalledWith({
-                variables: {
-                    input: {
-                        urn: PAGE_TERM_URN,
-                        termUrns: [CARD_TERM_URN],
-                        relationshipType: TermRelationshipType.HasA,
-                    },
-                },
-            }),
-        );
-        await act(async () => {
-            await vi.advanceTimersByTimeAsync(2000);
-        });
-        expect(toast.success).toHaveBeenCalledWith('Relationship removed!', expect.anything());
+        expect(onRemove).toHaveBeenCalledWith('Card Term');
     });
 
-    it('removes an incoming relationship from the other term, where it is stored', async () => {
-        renderCard(true);
-
-        confirmRemoval();
-
-        await waitFor(() =>
-            expect(removeRelatedTerms).toHaveBeenCalledWith({
-                variables: {
-                    input: {
-                        urn: CARD_TERM_URN,
-                        termUrns: [PAGE_TERM_URN],
-                        relationshipType: TermRelationshipType.HasA,
-                    },
-                },
-            }),
-        );
-    });
-
-    it('reports a failed removal without claiming the relationship was removed', async () => {
-        removeRelatedTerms.mockImplementationOnce(() => Promise.reject(new Error('denied')));
-        renderCard();
-
-        confirmRemoval();
-
-        await waitFor(() => expect(toast.error).toHaveBeenCalled());
-        await act(async () => {
-            await vi.advanceTimersByTimeAsync(2000);
-        });
-        expect(toast.success).not.toHaveBeenCalled();
+    it('offers no removal to a viewer who cannot edit the term', () => {
+        renderCard(false);
+        expect(screen.queryByRole('button', { name: 'Remove Relationship' })).not.toBeInTheDocument();
     });
 
     it('does not offer Delete in the card menu', () => {
-        renderCard();
+        renderCard(false, vi.fn());
 
         const items: EntityMenuItems[] = JSON.parse(screen.getByTestId('card-menu').dataset.items || '[]');
         expect(items).toContain(EntityMenuItems.SHARE);

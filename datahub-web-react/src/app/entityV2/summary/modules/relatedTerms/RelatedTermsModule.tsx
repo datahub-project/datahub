@@ -1,10 +1,11 @@
 import { Text } from '@components';
 import { BookmarkSimple } from '@phosphor-icons/react/dist/csr/BookmarkSimple';
-import React from 'react';
+import React, { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useHistory } from 'react-router';
 
-import { RelatedTermTypes, getRelatedTermTypeLabel } from '@app/entityV2/glossaryTerm/profile/RelatedTermTypes';
+import { getDirectionLabel, getItemId } from '@app/entityV2/glossaryTerm/profile/termRelationshipGroups';
+import useTermRelationships from '@app/entityV2/glossaryTerm/profile/useTermRelationships';
 import { useEntityData } from '@app/entityV2/shared/EntityContext';
 import { EntityTabPath } from '@app/entityV2/shared/constants';
 import EmptyContent from '@app/homeV3/module/components/EmptyContent';
@@ -14,34 +15,7 @@ import { useModuleContext } from '@app/homeV3/module/context/ModuleContext';
 import { ModuleProps } from '@app/homeV3/module/types';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
-import { useGetRelatedTermsQuery } from '@graphql/glossary.generated';
 import { DataHubPageModuleType } from '@types';
-
-// Maps each RelatedTermTypes enum key to the query alias(es) that back it.
-// These are the four aliases `getRelatedTerms` requests and the four members
-// RelatedTermTypes declares; the list is deliberately not wider than either.
-const RELATIONSHIP_ALIASES: Record<string, string[]> = {
-    isRelatedTerms: ['isRelatedTerms'],
-    hasRelatedTerms: ['hasRelatedTerms'],
-    isAChildren: ['isAChildren'],
-    containedBy: ['containedBy'],
-};
-
-function getRelationshipsForType(
-    glossaryTerm: Record<string, any> | undefined | null,
-    typeKey: string,
-): Array<{ entity: any }> {
-    const aliases = RELATIONSHIP_ALIASES[typeKey] || [];
-    const seen = new Set<string>();
-    return aliases
-        .flatMap((alias) => (glossaryTerm?.[alias]?.relationships || []) as Array<{ entity: any }>)
-        .filter((rel) => {
-            const urn = rel?.entity?.urn;
-            if (!urn || seen.has(urn)) return false;
-            seen.add(urn);
-            return true;
-        });
-}
 
 export default function RelatedTermsModule(props: ModuleProps) {
     const { t } = useTranslation('modules');
@@ -49,34 +23,23 @@ export default function RelatedTermsModule(props: ModuleProps) {
     const history = useHistory();
     const { entityType, urn } = useEntityData();
     const { isReloading, onReloadingFinished } = useModuleContext();
-    const { data, loading } = useGetRelatedTermsQuery({
-        variables: { urn },
-        skip: !urn,
-        fetchPolicy: isReloading ? 'cache-and-network' : 'cache-first',
-        onCompleted: () => onReloadingFinished?.(),
-    });
+    const { items, loaded, loading, refetch } = useTermRelationships(urn);
+
+    useEffect(() => {
+        if (!isReloading) return;
+        refetch().finally(() => onReloadingFinished?.());
+    }, [isReloading, refetch, onReloadingFinished]);
 
     const navigateToRelatedTermsTab = () => {
         history.push(`${entityRegistry.getEntityUrl(entityType, urn)}/${EntityTabPath.RELATED_TERMS}`);
     };
 
-    const glossaryTerm = data?.glossaryTerm as Record<string, any> | undefined | null;
-
-    // Collect all non-empty relationship entries with their display label
-    const allEntries: Array<{ entity: any; typeLabel: string }> = [];
-    Object.keys(RelatedTermTypes).forEach((typeKey) => {
-        const rels = getRelationshipsForType(glossaryTerm, typeKey);
-        rels.filter((r) => !!r.entity).forEach((r) => {
-            allEntries.push({ entity: r.entity, typeLabel: RelatedTermTypes[typeKey] });
-        });
-    });
-
-    const hasData = allEntries.length > 0;
+    const hasData = items.length > 0;
 
     return (
         <LargeModule
             {...props}
-            loading={loading}
+            loading={!loaded && loading}
             onClickViewAll={navigateToRelatedTermsTab}
             dataTestId="related-terms-module"
         >
@@ -90,12 +53,14 @@ export default function RelatedTermsModule(props: ModuleProps) {
                 />
             )}
             {hasData &&
-                allEntries.map(({ entity, typeLabel }) => (
+                items.map((item) => (
                     <EntityItem
-                        entity={entity}
-                        key={`${typeLabel}-${entity.urn}`}
+                        entity={item.entity}
+                        key={getItemId(item)}
                         moduleType={DataHubPageModuleType.RelatedTerms}
-                        customDetailsRenderer={() => <Text size="sm">{getRelatedTermTypeLabel(typeLabel)}</Text>}
+                        customDetailsRenderer={() => (
+                            <Text size="sm">{getDirectionLabel(item.groupKey, item.isIncoming)}</Text>
+                        )}
                     />
                 ))}
         </LargeModule>

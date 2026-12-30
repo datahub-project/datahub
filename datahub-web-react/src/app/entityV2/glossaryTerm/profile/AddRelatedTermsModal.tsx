@@ -1,4 +1,3 @@
-import { useApolloClient } from '@apollo/client';
 import { Modal, SimpleSelect, toast } from '@components';
 import React, { useCallback, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -6,27 +5,34 @@ import styled from 'styled-components/macro';
 
 import { SelectOption } from '@components/components/Select/types';
 
-import { refreshRelatedTerms } from '@app/entityV2/glossaryTerm/profile/relatedTermsQuery';
-import { useEntityData, useRefetch } from '@app/entityV2/shared/EntityContext';
+import {
+    ADDABLE_RELATIONSHIP_KEYS,
+    buildAddRelatedTermsInputs,
+} from '@app/entityV2/glossaryTerm/profile/AddRelatedTermsModal.utils';
+import { RelatedTermTypes, getRelatedTermTypeLabel } from '@app/entityV2/glossaryTerm/profile/RelatedTermTypes';
+import { RelatedTermKey } from '@app/entityV2/glossaryTerm/profile/relatedTermsQuery';
+import useRefreshTermRelationships from '@app/entityV2/glossaryTerm/profile/useRefreshTermRelationships';
+import { useEntityData } from '@app/entityV2/shared/EntityContext';
 import GlossaryBrowser from '@app/glossaryV2/GlossaryBrowser/GlossaryBrowser';
 import GlossaryTermPill from '@app/glossaryV2/GlossaryTermPill';
 import { useGenerateGlossaryColorFromPalette } from '@app/glossaryV2/colorUtils';
 import ParentEntities from '@app/searchV2/filters/ParentEntities';
 import { getParentEntities } from '@app/searchV2/filters/utils';
-import { useReloadableContext } from '@app/sharedV2/reloadableContext/hooks/useReloadableContext';
-import { ReloadableKeyTypeNamespace } from '@app/sharedV2/reloadableContext/types';
-import { getReloadableKeyType } from '@app/sharedV2/reloadableContext/utils';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { useAddRelatedTermsMutation } from '@graphql/glossaryTerm.generated';
 import { useGetSearchResultsLazyQuery } from '@graphql/search.generated';
-import { DataHubPageModuleType, EntityType, SearchResult, TermRelationshipType } from '@types';
+import { EntityType, SearchResult } from '@types';
 
 const SearchResultContainer = styled.div`
     display: flex;
     flex-direction: column;
     justify-content: center;
     font-size: 12px;
+`;
+
+const RelationshipField = styled.div`
+    margin-bottom: 12px;
 `;
 
 const BrowserEmptyState = styled.div`
@@ -36,7 +42,8 @@ const BrowserEmptyState = styled.div`
 
 interface Props {
     onClose: () => void;
-    relationshipType: TermRelationshipType;
+    /** The relationship the picker opens on; the viewer can pick another. */
+    initialRelationship?: RelatedTermKey;
 }
 
 interface TermOption extends SelectOption {
@@ -44,7 +51,7 @@ interface TermOption extends SelectOption {
 }
 
 function AddRelatedTermsModal(props: Props) {
-    const { onClose, relationshipType } = props;
+    const { onClose, initialRelationship } = props;
 
     const { t } = useTranslation('entity.types');
     const { t: tc } = useTranslation('common.actions');
@@ -53,43 +60,38 @@ function AddRelatedTermsModal(props: Props) {
     const [selectedTerms, setSelectedTerms] = useState<{ urn: string; displayName: string }[]>([]);
     const entityRegistry = useEntityRegistry();
     const { urn: entityDataUrn } = useEntityData();
-    const refetch = useRefetch();
-    const client = useApolloClient();
-    const { reloadByKeyType } = useReloadableContext();
+    const refresh = useRefreshTermRelationships();
+    const [relationshipKey, setRelationshipKey] = useState<RelatedTermKey>(
+        initialRelationship && ADDABLE_RELATIONSHIP_KEYS.includes(initialRelationship)
+            ? initialRelationship
+            : ADDABLE_RELATIONSHIP_KEYS[0],
+    );
     const generateTermColor = useGenerateGlossaryColorFromPalette();
 
     const [AddRelatedTerms] = useAddRelatedTermsMutation();
 
     function addTerms() {
-        AddRelatedTerms({
-            variables: {
-                input: {
-                    urn: entityDataUrn,
-                    termUrns: selectedUrns,
-                    relationshipType,
-                },
-            },
-        })
+        const inputs = buildAddRelatedTermsInputs(entityDataUrn, selectedUrns, relationshipKey);
+        Promise.all(inputs.map((input) => AddRelatedTerms({ variables: { input } })))
+            .then(() => {
+                toast.success(t('glossaryTerm.addedRelatedTermsSuccess'), { duration: 2 });
+                refresh();
+            })
             .catch((e) => {
                 toast.destroy();
                 toast.error(t('glossaryTerm.moveError', { error: e.message || '' }), { duration: 3 });
-            })
-            .finally(() => {
-                toast.loading(t('glossaryTerm.adding'), { duration: 2 });
-                setTimeout(() => {
-                    toast.success(t('glossaryTerm.addedRelatedTermsSuccess'), { duration: 2 });
-                    refetch();
-                    // The Related Terms tab and its count read getRelatedTerms, which this mutation does not update.
-                    refreshRelatedTerms(client);
-                    // Reload modules
-                    // RelatedTerms - update related terms module on term summary tab
-                    reloadByKeyType([
-                        getReloadableKeyType(ReloadableKeyTypeNamespace.MODULE, DataHubPageModuleType.RelatedTerms),
-                    ]);
-                }, 2000);
             });
         onClose();
     }
+
+    const relationshipOptions = useMemo(
+        () =>
+            ADDABLE_RELATIONSHIP_KEYS.map((key) => ({
+                value: key,
+                label: getRelatedTermTypeLabel(RelatedTermTypes[key]),
+            })),
+        [],
+    );
 
     const [termSearch, { data: termSearchData, loading: isSearching }] = useGetSearchResultsLazyQuery();
 
@@ -201,6 +203,17 @@ function AddRelatedTermsModal(props: Props) {
                 },
             ]}
         >
+            <RelationshipField>
+                <SimpleSelect
+                    label={t('glossaryTerm.relationshipLabel')}
+                    options={relationshipOptions}
+                    values={[relationshipKey]}
+                    onUpdate={(values) => values[0] && setRelationshipKey(values[0] as RelatedTermKey)}
+                    showClear={false}
+                    width="full"
+                    dataTestId="related-terms-relationship-select"
+                />
+            </RelationshipField>
             <SimpleSelect
                 showSearch
                 defaultOpen
