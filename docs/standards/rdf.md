@@ -224,6 +224,8 @@ SKOS describes **concepts people name**. OWL describes **classes of things and r
 
 ## RDF 1.2: should I use it yet?
 
+Not for a shared glossary. No RDF 1.2 document is a W3C Recommendation yet. N-Triples 1.2 became a Candidate Recommendation Snapshot on December 22, 2026, and W3C doesn't expect it to become a Recommendation before January 26, 2027 ([status section](https://www.w3.org/TR/2026/CR-rdf12-n-triples-20261222/#sotd)). Turtle 1.2 is still a Working Draft ([versions](#versions-and-status)).
+
 A SKOS glossary needs no RDF 1.2 features, and RDFLib 7.6.0 rejects its triple terms, annotation blocks, and version directives. When your tools support the 1.2 features you need, announce `VERSION "1.2"` ([Turtle version directive](https://www.w3.org/TR/rdf12-turtle/#sec-version)). Older RDF-star examples differ from RDF 1.2's object-only triple terms and reifiers, so check which model a tool supports ([change guide](https://www.w3.org/TR/rdf12-new/)).
 
 ## Versions and status
@@ -243,22 +245,22 @@ A SKOS glossary needs no RDF 1.2 features, and RDFLib 7.6.0 rejects its triple t
 <details>
 <summary>More W3C documents</summary>
 
-| Document                                                                               | Publication date | W3C status                     | Use it?                           |
-| -------------------------------------------------------------------------------------- | ---------------- | ------------------------------ | --------------------------------- |
-| [RDF 1.1 Semantics](https://www.w3.org/TR/2014/REC-rdf11-mt-20140225/)                 | 2014-02-25       | Recommendation                 | For inference implementations.    |
-| [RDF Schema 1.1](https://www.w3.org/TR/2014/REC-rdf-schema-20140225/)                  | 2014-02-25       | Recommendation                 | Basic classes and properties.     |
-| [RDF 1.2 Semantics](https://www.w3.org/TR/2026/CRD-rdf12-semantics-20260924/)          | 2026-09-24       | Candidate Recommendation Draft | Test tool support first.          |
-| [Turtle 1.2](https://www.w3.org/TR/2026/WD-rdf12-turtle-20261111/)                     | 2026-11-11       | Working Draft                  | Wait for parser support.          |
-| [RDF 1.2 N-Triples](https://www.w3.org/TR/2026/WD-rdf12-n-triples-20261122/)           | 2026-11-22       | Working Draft                  | Test tool support first.          |
-| [RDF 1.2 N-Quads](https://www.w3.org/TR/2026/WD-rdf12-n-quads-20261120/)               | 2026-11-20       | Working Draft                  | Test tool support first.          |
-| [RDF 1.2 TriG](https://www.w3.org/TR/2026/WD-rdf12-trig-20261126/)                     | 2026-11-26       | Working Draft                  | Test tool support first.          |
-| [RDF 1.2 Schema](https://www.w3.org/TR/2026/WD-rdf12-schema-20261123/)                 | 2026-11-23       | Working Draft                  | Test tool support first.          |
-| [RDF 1.2 XML Syntax](https://www.w3.org/TR/2026/WD-rdf12-xml-20261025/)                | 2026-10-25       | Working Draft                  | Test tool support first.          |
-| [What's New in RDF 1.2](https://www.w3.org/TR/2026/DNOTE-rdf12-new-20260714/)          | 2026-07-14       | Draft Note                     | Background reading.               |
-| [RDF 1.2 Primer](https://www.w3.org/TR/2026/DNOTE-rdf12-primer-20261204/)              | 2026-12-04       | Draft Note                     | Introduction to the draft.        |
-| [RDF 1.2 Interoperability](https://www.w3.org/TR/2026/DNOTE-rdf12-interop-20260723/)   | 2026-07-23       | Draft Note                     | Implementation guidance.          |
-| [SHACL 1.2 Core](https://www.w3.org/TR/2026/WD-shacl12-core-20261204/)                 | 2026-12-04       | Working Draft                  | Check validator support.          |
-| [RDF Dataset Canonicalization 1.0](https://www.w3.org/TR/2024/REC-rdf-canon-20240521/) | 2024-05-21       | Recommendation                 | Canonical comparison and hashing. |
+| Document                                                                               | Publication date | W3C status                        | Use it?                           |
+| -------------------------------------------------------------------------------------- | ---------------- | --------------------------------- | --------------------------------- |
+| [RDF 1.1 Semantics](https://www.w3.org/TR/2014/REC-rdf11-mt-20140225/)                 | 2014-02-25       | Recommendation                    | For inference implementations.    |
+| [RDF Schema 1.1](https://www.w3.org/TR/2014/REC-rdf-schema-20140225/)                  | 2014-02-25       | Recommendation                    | Basic classes and properties.     |
+| [RDF 1.2 Semantics](https://www.w3.org/TR/2026/CRD-rdf12-semantics-20261217/)          | 2026-12-17       | Candidate Recommendation Draft    | Test tool support first.          |
+| [Turtle 1.2](https://www.w3.org/TR/2026/WD-rdf12-turtle-20261218/)                     | 2026-12-18       | Working Draft                     | Wait for parser support.          |
+| [RDF 1.2 N-Triples](https://www.w3.org/TR/2026/CR-rdf12-n-triples-20261222/)           | 2026-12-22       | Candidate Recommendation Snapshot | Test tool support first.          |
+| [RDF 1.2 N-Quads](https://www.w3.org/TR/2026/WD-rdf12-n-quads-20261218/)               | 2026-12-18       | Working Draft                     | Test tool support first.          |
+| [RDF 1.2 TriG](https://www.w3.org/TR/2026/WD-rdf12-trig-20261126/)                     | 2026-11-26       | Working Draft                     | Test tool support first.          |
+| [RDF 1.2 Schema](https://www.w3.org/TR/2026/WD-rdf12-schema-20261123/)                 | 2026-11-23       | Working Draft                     | Test tool support first.          |
+| [RDF 1.2 XML Syntax](https://www.w3.org/TR/2026/WD-rdf12-xml-20261210/)                | 2026-12-10       | Working Draft                     | Test tool support first.          |
+| [What's New in RDF 1.2](https://www.w3.org/TR/2026/DNOTE-rdf12-new-20260714/)          | 2026-07-14       | Draft Note                        | Background reading.               |
+| [RDF 1.2 Primer](https://www.w3.org/TR/2026/DNOTE-rdf12-primer-20261204/)              | 2026-12-04       | Draft Note                        | Introduction to the draft.        |
+| [RDF 1.2 Interoperability](https://www.w3.org/TR/2026/DNOTE-rdf12-interop-20260723/)   | 2026-07-23       | Draft Note                        | Implementation guidance.          |
+| [SHACL 1.2 Core](https://www.w3.org/TR/2026/WD-shacl12-core-20261217/)                 | 2026-12-17       | Working Draft                     | Check validator support.          |
+| [RDF Dataset Canonicalization 1.0](https://www.w3.org/TR/2024/REC-rdf-canon-20240521/) | 2024-05-21       | Recommendation                    | Canonical comparison and hashing. |
 
 </details>
 
@@ -266,6 +268,6 @@ A SKOS glossary needs no RDF 1.2 features, and RDFLib 7.6.0 rejects its triple t
 
 <!-- generated:checked start -->
 
-Last checked against [W3C publications](https://www.w3.org/groups/wg/rdf-star/publications/) and the linked Recommendations: 2026-12-07.
+Last checked against [W3C publications](https://www.w3.org/groups/wg/rdf-star/publications/) and the linked Recommendations: 2026-12-30.
 
 <!-- generated:checked end -->
