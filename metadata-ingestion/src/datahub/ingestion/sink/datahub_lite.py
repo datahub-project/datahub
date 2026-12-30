@@ -58,17 +58,21 @@ class DataHubLiteSink(Sink[DataHubLiteSinkConfig, SinkReport]):
                     [envelope.record for envelope, _ in pending]
                 )
         except Exception as e:
-            if len(pending) > 1:
+            # An OSError means that the storage failed, not a record, and splitting
+            # would only repeat it for every record.
+            if len(pending) > 1 and not isinstance(e, OSError):
                 # Nothing was written. Narrow the failure down to the records that
                 # cause it, so that the others are still stored.
                 middle = len(pending) // 2
                 self._write(pending[:middle])
                 self._write(pending[middle:])
                 return
-            record_envelope, write_callback = pending[0]
-            self.report.report_failure(f"{record_envelope.metadata}: {type(e)}: {e}")
-            if write_callback:
-                write_callback.on_failure(record_envelope, e, {})
+            for record_envelope, write_callback in pending:
+                self.report.report_failure(
+                    f"{record_envelope.metadata}: {type(e)}: {e}"
+                )
+                if write_callback:
+                    write_callback.on_failure(record_envelope, e, {})
         else:
             for record_envelope, write_callback in pending:
                 self.report.report_record_written(record_envelope)

@@ -718,8 +718,9 @@ How free-form search works depends on the query:
 
 - A single word is treated as a name. Entities with exactly that name come first, then those that contain it in
   their name or urn, then those that mention it elsewhere.
-- With an `embedding` model, a longer query finds the text that is closest in meaning. Without one, it finds the text
-  that shares the most relevant words.
+- With an `embedding` model, a longer query finds the text that is closest in meaning, and up to a fifth of the
+  results are kept for text that shares its words. Without a model, it finds the text that shares the most relevant
+  words.
 
 Good to know:
 
@@ -739,7 +740,7 @@ Good to know:
   indexes. For fast searches keep one process running, such as `datahub lite serve`, which holds one read-only instance
   open.
 - Every write is a commit of several object store requests, so prefer `write_batch` or an ingestion recipe for many
-  records.
+  records. With `forward_to`, records are written one at a time, which is slow on an object store.
 
 ### Reindex
 

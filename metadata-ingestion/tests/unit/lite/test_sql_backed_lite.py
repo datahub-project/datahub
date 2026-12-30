@@ -627,8 +627,6 @@ def test_hook_failure_rolls_back_aspect_and_edges(
     lite: DataHubLiteLocal, monkeypatch: pytest.MonkeyPatch, explicit_transaction: bool
 ) -> None:
     assert isinstance(lite, SqlBackedLite)
-    if isinstance(lite, LanceDBLite):
-        pytest.skip("Writes do not touch the browse index; it is derived afterwards")
     before = _state(lite)
     add_edge = lite.add_edge
 

@@ -150,6 +150,8 @@ _VECTOR_INDEX_ABOVE_ROWS = 10_000
 _ROWS_PER_VECTOR_PARTITION = 1000
 _VECTOR_PARTITIONS_READ = 20
 _VECTOR_INDEX_BITS = 5
+# One in this many results is kept for keyword hits when vectors could fill them all.
+_KEYWORD_SHARE = 5
 # Rows held in memory at a time when a query has to read every aspect.
 _SCAN_ROWS = 1000
 # Long enough that a reader which opened an older version can finish with it.
@@ -556,7 +558,23 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
     def post_update_hook(
         self, entity_urn: str, aspect_name: str, aspect: _Aspect
     ) -> None:
-        """Nothing to do per write: _sync_edges derives the edges later."""
+        """Reject an aspect that the browse index cannot represent.
+
+        _sync_edges derives the edges later, but by then the aspect is stored and
+        the caller can no longer be told, so try it now and discard the result.
+        """
+        with self._discarded_on_exit():
+            super().post_update_hook(entity_urn, aspect_name, aspect)
+
+    @contextmanager
+    def _discarded_on_exit(self) -> Iterator[None]:
+        """Undo every change that the block makes to the stage."""
+        self.sqlite_client.execute("SAVEPOINT trial")
+        try:
+            yield
+        finally:
+            self.sqlite_client.execute("ROLLBACK TO trial")
+            self.sqlite_client.execute("RELEASE trial")
 
     # --- Reads
 
@@ -658,7 +676,8 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
         """Bring the browse index up to date with the latest aspects."""
         self._aspects = self._latest_aspects()
         target = self._aspects.version
-        if self._edges_version is None:
+        if self._edges_version is None or self._edges_version > target:
+            # A lower version means that the store was destroyed and created again.
             self._load_edges()
         assert self._edges_version is not None
         since = 0 if rebuild else self._edges_version
@@ -677,21 +696,27 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
         if not self.read_only and (changed or rebuild):
             rows = self._execute("SELECT * FROM metadata_edge_v2")
             columns = list(zip(*rows, strict=True)) or [()] * len(_EDGES_SCHEMA)
-            self._replace_table(
-                "edges",
-                pa.table(
-                    [pa.array(column, pa.string()) for column in columns],
-                    schema=_EDGES_SCHEMA.with_metadata({_COVERS_VERSION: str(target)}),
-                ),
+            edges = pa.table(
+                [pa.array(column, pa.string()) for column in columns],
+                schema=_EDGES_SCHEMA.with_metadata({_COVERS_VERSION: str(target)}),
             )
+            try:
+                self._replace_table("edges", edges)
+            except OSError as e:
+                if not _is_conflict(e):
+                    raise
+                # Theirs records the version it covers, so anything it lacks is
+                # added by whoever opens it next.
+                logger.info("Another writer updated the browse index; kept theirs")
         self._edges_version = target
 
     def _load_edges(self) -> None:
         self._edges_version = 0
         table = self._open_table("edges")
-        if table is None:
-            return
         with self._local_transaction():
+            self._execute("DELETE FROM metadata_edge_v2")
+            if table is None:
+                return
             for batch in table.to_batches():
                 self.sqlite_client.executemany(
                     "INSERT INTO metadata_edge_v2 VALUES (?, ?, ?, ?)",
@@ -704,21 +729,38 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
         moved = False
         for batch in _batched(urns, _URN_BATCH):
             for urn, raw_aspects in self._live_aspects(batch, _BROWSE_ASPECTS).items():
-                aspects = {
-                    name: ASPECT_MAP[name].from_obj(post_json_transform(aspect))
-                    for name, aspect in raw_aspects.items()
-                }
                 before = self._place(urn)
                 self._execute(
                     "DELETE FROM metadata_edge_v2 WHERE relnship = 'child' AND dst_id = ? "
                     "OR relnship = 'name' AND src_id = ?",
                     [urn, urn],
                 )
-                for name, aspect in aspects.items():
-                    super().post_update_hook(urn, name, aspect)
-                self.global_post_update_hook(urn, aspects)
+                self._add_edges(urn, raw_aspects)
                 moved = moved or bool(before - self._place(urn))
         return moved
+
+    def _add_edges(self, urn: str, raw_aspects: Dict[str, dict]) -> None:
+        """Add the edges of one entity, or none if its metadata is malformed."""
+        self.sqlite_client.execute("SAVEPOINT entity")
+        try:
+            aspects = {
+                name: ASPECT_MAP[name].from_obj(post_json_transform(aspect))
+                for name, aspect in raw_aspects.items()
+            }
+            for name, aspect in aspects.items():
+                super().post_update_hook(urn, name, aspect)
+            self.global_post_update_hook(urn, aspects)
+        except (OSError, sqlite3.Error):
+            raise
+        except Exception as e:
+            # One bad entity must not make the whole store impossible to browse,
+            # or to close.
+            logger.warning(
+                f"Left {urn} out of the browse index: {type(e).__name__}: {e}"
+            )
+            self.sqlite_client.execute("ROLLBACK TO entity")
+            self._transaction_error = None
+        self.sqlite_client.execute("RELEASE entity")
 
     def _place(self, urn: str) -> Set[str]:
         """The folders that an entity is in, plus 'name' if it has a name."""
@@ -787,9 +829,22 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
 
     def _rank(self, table: lance.LanceDataset, query: str) -> Iterator[Dict[str, Any]]:
         if re.search(r"\s", query):
-            # Fusing keyword and vector ranks was worse than vectors first.
-            yield from self._vector_hits(table, query)
+            # Fusing keyword and vector ranks was worse than vectors first. But there
+            # is always a nearest vector, so keep the last places for keyword hits:
+            # otherwise a rare word in the query might never be matched.
+            vector_hits = self._vector_hits(table, query)
+            limit = self.config.search_limit
+            vector_places = limit - limit // _KEYWORD_SHARE
+            urns: Set[str] = set()
+            split = 0
+            for hit in vector_hits:
+                urns.add(hit["urn"])
+                if len(urns) > vector_places:
+                    break
+                split += 1
+            yield from vector_hits[:split]
             yield from self._keyword_hits(table, query, FullTextOperator.OR)
+            yield from vector_hits[split:]
         else:
             # Most likely a name: a table, a column, part of an urn.
             hits = self._name_hits(table, query)
@@ -1088,6 +1143,9 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
         with self._lock:
             self._sync_edges(rebuild=True)
             self._sync_chunks(rebuild=True)
+            # The CLI does not close the store after this, and a rebuilt table has
+            # lost its indexes.
+            self._optimize()
 
     def close(self) -> None:
         self._require_no_transaction("close")
@@ -1103,6 +1161,7 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
 
     def _optimize(self) -> None:
         """Index new rows and compact small files. Reads are correct without this."""
+        self._changed = False
         indexes: Dict[str, Dict[str, Literal["BTREE", "NGRAM"]]] = {
             "aspects": {"id": "BTREE", "urn": "BTREE"},
             "edges": {},
@@ -1128,6 +1187,7 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
                 table.cleanup_old_versions(older_than=_KEEP_VERSIONS_FOR)
             except OSError as e:
                 # Most likely another writer got in the way. The next close retries.
+                self._changed = True
                 logger.warning(f"Skipped optimizing the {name} table: {e}")
 
     @staticmethod

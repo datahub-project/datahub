@@ -35,6 +35,7 @@ from datahub.lite.lite_local import (
 from datahub.metadata.schema_classes import (
     ContainerClass,
     ContainerPropertiesClass,
+    DataPlatformInstanceClass,
     DatasetPropertiesClass,
     DocumentInfoClass,
     EmbeddingChunkClass,
@@ -44,6 +45,7 @@ from datahub.metadata.schema_classes import (
     SubTypesClass,
     _Aspect,
 )
+from datahub.utilities.urns.error import InvalidUrnError
 
 EVENTS_URN = "urn:li:dataset:(urn:li:dataPlatform:mysql,my_db.my_schema.events,PROD)"
 DOCUMENT_URN = "urn:li:document:refunds"
@@ -323,7 +325,99 @@ def test_sink_stores_the_rest_of_a_batch_when_one_record_fails(
     assert sorted(store().list_ids()) == sorted(set(urns) - {bad_urn})
 
 
+def test_sink_does_not_split_a_batch_when_the_storage_fails(
+    store: Open, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sink = _sink(store)
+    publish = Mock(side_effect=OSError("store unavailable"))
+    monkeypatch.setattr(sink.datahub_lite, "_publish", publish)
+    callback = Mock()
+    for i in range(8):
+        sink.write_record_async(
+            RecordEnvelope(
+                MetadataChangeProposalWrapper(
+                    entityUrn=_dataset(f"t{i}"), aspect=StatusClass(removed=False)
+                ),
+                metadata={},
+            ),
+            callback,
+        )
+    sink.flush()
+    assert publish.call_count == 1
+    assert callback.on_failure.call_count == 8
+    callback.on_success.assert_not_called()
+
+
 # --- Derived tables
+
+
+def test_write_rejects_an_aspect_that_cannot_be_browsed(store: Open) -> None:
+    lite = store()
+    _write(lite, EVENTS_URN, DatasetPropertiesClass(name="events"))
+    with pytest.raises(InvalidUrnError):
+        _write(lite, _dataset("bad"), DataPlatformInstanceClass(platform="mysql"))
+    assert list(lite.list_ids()) == [EVENTS_URN]
+
+
+def test_a_malformed_entity_is_only_left_out_of_the_browse_index(
+    store: Open, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lite = store()
+    bad_urn = _dataset("bad")
+    with monkeypatch.context() as patch:
+        # Stored by something that does not check, such as another version.
+        patch.setattr(lite, "post_update_hook", Mock())
+        _write(lite, bad_urn, DataPlatformInstanceClass(platform="mysql"))
+    _write(lite, EVENTS_URN, DatasetPropertiesClass(name="events"))
+    lite.close()
+
+    reader = store(read_only=True)
+    folder = "/databases/mysql/instances/default/datasets"
+    assert [b.name for b in reader.ls(folder)] == ["events"]
+    assert _hits(reader, "bad") == [bad_urn]
+    assert _hits(reader, "events") == [EVENTS_URN]
+
+
+def test_close_survives_another_writer_replacing_the_browse_index(
+    store: Open, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lite, other = store(), store()
+    _write(lite, _dataset("before"), DatasetPropertiesClass(name="before"))
+    lite._sync_edges()
+    _write(lite, EVENTS_URN, DatasetPropertiesClass(name="events"))
+    write_dataset = lance.write_dataset
+
+    def lose_the_race(data: Any, uri: str, **kwargs: Any) -> lance.LanceDataset:
+        if kwargs["mode"] != "overwrite":
+            return write_dataset(data, uri, **kwargs)
+        monkeypatch.undo()
+        opened = lance.dataset(uri)
+        other._sync_edges()
+        # Writing to an open dataset commits against the version it was opened at.
+        kwargs.pop("session")
+        return write_dataset(data, opened, **kwargs)
+
+    monkeypatch.setattr(lance, "write_dataset", lose_the_race)
+    lite.close()
+
+    reader = store(read_only=True)
+    assert _hits(reader, "events") == [EVENTS_URN]
+    folder = "/databases/mysql/instances/default/datasets"
+    assert sorted(b.name for b in reader.ls(folder)) == ["before", "events"]
+
+
+def test_open_reader_browses_a_store_that_was_created_again(store: Open) -> None:
+    lite = store()
+    for name in ("a", "b", "c"):
+        _write(lite, _dataset(name), DatasetPropertiesClass(name=name))
+    lite.close()
+    reader = store(read_only=True)
+    folder = "/databases/mysql/instances/default/datasets"
+    assert len(reader.ls(folder)) == 3
+
+    store().destroy()
+    _write(store(), EVENTS_URN, DatasetPropertiesClass(name="events"))
+    assert [b.name for b in reader.ls(folder)] == ["events"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="SIGKILL is unavailable on Windows")
@@ -613,6 +707,38 @@ def test_vector_index(store: Open, monkeypatch: pytest.MonkeyPatch) -> None:
     assert (
         reader._vector_hits(table, "money back for customers")[0]["urn"] == DOCUMENT_URN
     )
+
+
+def test_reindex_builds_the_indexes_without_a_close(store: Open) -> None:
+    lite = store()
+    _write(lite, EVENTS_URN, DatasetPropertiesClass(name="events"))
+    lite.reindex()
+    indexed = {
+        f for i in _table(lite, "chunks").describe_indices() for f in i.field_names
+    }
+    assert indexed == {"urn", "text", "name_and_urn"}
+
+
+def test_vector_hits_leave_room_for_a_keyword_hit(
+    store: Open, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lite = store(semantic=True, search_limit=5)
+    for i in range(8):
+        _write(lite, f"urn:li:document:{i}", _document(f"Report {i}", "Revenue."))
+    _write(lite, DOCUMENT_URN, _document("Quokka", "Something else."))
+    lite._sync_chunks()
+    vector_hits = lite._vector_hits
+    monkeypatch.setattr(
+        lite,
+        "_vector_hits",
+        lambda *args: [h for h in vector_hits(*args) if h["urn"] != DOCUMENT_URN],
+    )
+    table = lite._open_table("chunks")
+    assert table
+    nearest = [h["urn"] for h in lite._vector_hits(table, "revenue quokka")]
+    assert _hits(lite, "revenue quokka") == [*nearest[:4], DOCUMENT_URN]
+    # Without a keyword hit, vectors still fill every place.
+    assert _hits(lite, "unmatched words") and len(_hits(lite, "zzz yyy")) == 5
 
 
 # --- Reads that share an instance, or cover the whole store
