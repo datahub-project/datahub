@@ -19,6 +19,7 @@ import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.stream.Stream;
 import org.mockito.ArgumentCaptor;
 import org.testng.annotations.BeforeMethod;
@@ -73,7 +74,7 @@ public class MigrateAspectsTest {
 
   @Test
   public void testEnabledChainWithMutatorsProducesTwoSteps() {
-    AspectMigrationMutator mutator = mutatorFor("testAspect", 1L, 2L);
+    AspectMigrationMutator mutator = mutatorFor(SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME, 1L, 2L);
     AspectMigrationMutatorChain chain = new AspectMigrationMutatorChain(List.of(mutator));
 
     MigrateAspects upgrade =
@@ -97,7 +98,7 @@ public class MigrateAspectsTest {
 
   @Test
   public void testStepIdEncodesUpgradeVersion() {
-    AspectMigrationMutator mutatorV2 = mutatorFor("aspectA", 1L, 2L);
+    AspectMigrationMutator mutatorV2 = mutatorFor(SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME, 1L, 2L);
     AspectMigrationMutatorChain chain = new AspectMigrationMutatorChain(List.of(mutatorV2));
 
     MigrateAspects upgrade =
@@ -123,13 +124,25 @@ public class MigrateAspectsTest {
   }
 
   @Test
-  public void testSweepTargetIsLastMutatorWhenAboveSchemaVersionOrAspectUnknown() {
+  public void testAspectNotInRegistryIsSkipped() {
     assertEquals(
         sweepTargets(
-            mutatorFor(SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME, 1L, 1000L),
-            mutatorFor("testAspect", 1L, 2L),
-            mutatorFor("testAspect", 2L, 3L)),
-        Map.of(SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME, 1000L, "testAspect", 3L));
+                mutatorFor(SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME, 1L, 2L),
+                mutatorFor("unknownAspect", 1L, 2L))
+            .keySet(),
+        Set.of(SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME));
+  }
+
+  @Test
+  public void testOnlyUnknownAspectsProducesNoSteps() {
+    AspectMigrationMutatorChain chain =
+        new AspectMigrationMutatorChain(List.of(mutatorFor("unknownAspect", 1L, 2L)));
+
+    MigrateAspects upgrade =
+        new MigrateAspects(
+            OP_CONTEXT, mockEntityService, mockAspectDao, chain, UPGRADE_VERSION, true, 100, 0, 0);
+
+    assertTrue(upgrade.steps().isEmpty());
   }
 
   // ── helpers ────────────────────────────────────────────────────────────────
