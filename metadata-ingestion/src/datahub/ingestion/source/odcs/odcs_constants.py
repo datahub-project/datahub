@@ -145,6 +145,8 @@ PROP_RULE_DIMENSION = "odcs.rule.dimension"
 PROP_RULE_SEVERITY = "odcs.rule.severity"
 PROP_RULE_BUSINESS_IMPACT = "odcs.rule.businessImpact"
 PROP_RULE_TYPE = "odcs.rule.type"
+# A custom assertion whose logic is the rule's query or implementation: the thresholds it must meet.
+PROP_RULE_THRESHOLDS = "odcs.rule.thresholds"
 PROP_SLA_ELEMENT = "odcs.sla.element"
 PROP_SLA_DRIVER = "odcs.sla.driver"
 
