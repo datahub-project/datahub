@@ -21,6 +21,9 @@ public final class IngestionCliVersionResolutionLogger {
   /** Trigger label for the test-connection GraphQL path. */
   public static final String TRIGGER_TEST_CONNECTION = "test-connection";
 
+  /** Trigger label for the probe-source GraphQL path. */
+  public static final String TRIGGER_PROBE_SOURCE = "probe-source";
+
   /** Trigger label for the cron-fired scheduled execution path. */
   public static final String TRIGGER_SCHEDULED = "scheduled trigger";
 
