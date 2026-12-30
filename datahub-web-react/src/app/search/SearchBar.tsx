@@ -32,7 +32,7 @@ import SectionHeader, { EntityTypeLabel } from '@app/searchV2/autoComplete/Secti
 import { combineSiblingsInAutoComplete } from '@app/searchV2/utils/combineSiblingsInAutoComplete';
 import usePrevious from '@app/sharedV2/usePrevious';
 import { useIsShowSeparateSiblingsEnabled } from '@app/useAppConfig';
-import { getCommandKShortcutLabel } from '@app/utils/checkIfMac';
+import { getCommandKShortcutLabel, isCommandKEvent } from '@app/utils/checkIfMac';
 import { useQuickFiltersContext } from '@providers/QuickFiltersContext';
 
 import { useListRecommendationsQuery } from '@graphql/recommendations.generated';
@@ -338,16 +338,11 @@ export const SearchBar = ({
 
     useEffect(() => {
         if (showCommandK) {
-            const handleKeyDown = (event) => {
-                const isMac = (navigator as any).userAgentData
-                    ? (navigator as any).userAgentData.platform.toLowerCase().includes('mac')
-                    : navigator.userAgent.toLowerCase().includes('mac');
-
-                // Support command-k to select the search bar on all platforms
-                // Support ctrl-k to select the search bar on non-Mac platforms
-                // 75 is the keyCode for 'k'
-                if ((event.metaKey || (!isMac && event.ctrlKey)) && event.keyCode === 75) {
-                    searchInputRef.current?.focus();
+            const handleKeyDown = (event: KeyboardEvent) => {
+                if (isCommandKEvent(event) && searchInputRef.current) {
+                    // Browsers on Linux and Windows bind Ctrl+K to their own search box, which steals focus back.
+                    event.preventDefault();
+                    searchInputRef.current.focus();
                 }
             };
             document.addEventListener('keydown', handleKeyDown);

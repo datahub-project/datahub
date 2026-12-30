@@ -1,17 +1,16 @@
 import React, { useEffect } from 'react';
 
-import { checkIfMac } from '@app/utils/checkIfMac';
+import { isCommandKEvent } from '@app/utils/checkIfMac';
 
 export default function useFocusElementByCommandK(ref: React.RefObject<HTMLElement>, disable?: boolean) {
     useEffect(() => {
         if (!disable) {
             const handleKeyDown = (event: KeyboardEvent) => {
-                const isMac = checkIfMac();
-                // Support command-k to select the search bar on all platforms
-                // Support ctrl-k to select the search bar on non-Mac platforms
-                // 75 is the keyCode for 'k'
-                if ((event.metaKey || (!isMac && event.ctrlKey)) && event.keyCode === 75) {
-                    ref.current?.focus();
+                // Without a mounted element (e.g. while the search bar shows a skeleton) leave the key to the browser.
+                if (isCommandKEvent(event) && ref.current) {
+                    // Browsers on Linux and Windows bind Ctrl+K to their own search box, which steals focus back.
+                    event.preventDefault();
+                    ref.current.focus();
                 }
             };
             document.addEventListener('keydown', handleKeyDown);
