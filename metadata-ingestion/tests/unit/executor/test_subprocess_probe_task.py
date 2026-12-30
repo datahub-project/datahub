@@ -18,6 +18,7 @@ from datahub.executor.execution.sub_process_probe_task import (
     SubProcessProbeTaskConfig,
 )
 from datahub.executor.execution.task import TaskError
+from datahub.masking.secret_registry import task_secret_scope
 
 # Stands in for the venv's `datahub`: records how it was called, then acts out
 # whatever the test wrote to behaviour.py.
@@ -203,6 +204,35 @@ async def test_a_failed_setup_gives_its_reason_in_the_report(
         await _run(tmp_path, exec_ctx)
     assert "no such version" in _report(exec_ctx)["error"]
     assert list((tmp_path / "runs").iterdir()) == []
+
+
+async def test_a_failed_setup_does_not_leak_a_secret(
+    tmp_path: Path, exec_ctx: ExecutionContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    secret = "index-pa55word-value"
+    monkeypatch.setenv("PROBE_TEST_INDEX_PASSWORD", secret)
+    recipe = {
+        "source": {
+            "type": "kafka",
+            "config": {"password": "${PROBE_TEST_INDEX_PASSWORD}"},
+        }
+    }
+    with (
+        task_secret_scope(),
+        patch(
+            "datahub.executor.execution.sub_process_task_common.setup_venv",
+            side_effect=TaskError(f"cannot reach https://user:{secret}@index/simple"),
+        ),
+        pytest.raises(TaskError) as raised,
+    ):
+        await _run(tmp_path, exec_ctx, recipe=json.dumps(recipe))
+
+    report_error: Any = exec_ctx.get_report().report_error
+    report_error.assert_called_once()
+    assert "cannot reach" in str(raised.value)
+    assert secret not in str(raised.value)
+    assert secret not in report_error.call_args[0][0]
+    assert secret not in _report(exec_ctx)["error"]
 
 
 @pytest.mark.parametrize(
