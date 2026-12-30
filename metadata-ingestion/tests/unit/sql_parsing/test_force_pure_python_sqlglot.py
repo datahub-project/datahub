@@ -17,7 +17,7 @@ from pathlib import Path
 
 import pytest
 
-import datahub._force_pure_python_sqlglot as hook
+import _datahub_force_pure_python_sqlglot as hook
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src"
@@ -69,7 +69,7 @@ def test_pure_python_when_disabled() -> None:
     # resolved to a compiled .so. tokenizer_core alone being .py is not enough:
     # the guard is that *no* sqlglot submodule slipped through to the C path.
     result = _run(
-        "import datahub._force_pure_python_sqlglot  # noqa: F401\n"
+        "import _datahub_force_pure_python_sqlglot  # noqa: F401\n"
         "import sqlglot\n"
         "import sqlglot.lineage\n"
         "import sqlglot.optimizer\n"
@@ -89,7 +89,7 @@ def test_pure_python_when_disabled() -> None:
 @requires_sqlglotc
 def test_sqlglot_functional_in_pure_python_mode() -> None:
     result = _run(
-        "import datahub._force_pure_python_sqlglot  # noqa: F401\n"
+        "import _datahub_force_pure_python_sqlglot  # noqa: F401\n"
         "import sqlglot\n"
         "print(sqlglot.transpile('SELECT 1', write='postgres')[0])\n"
         "print(sqlglot.parse_one('SELECT a FROM t').sql())\n",
@@ -106,7 +106,7 @@ def test_hook_noop_when_env_unset() -> None:
     # Importing the hook without the env var must not touch imports at all: the
     # finder is never installed, and sqlglot still loads its compiled .so.
     result = _run(
-        "from datahub._force_pure_python_sqlglot import _PurePythonSqlglotFinder\n"
+        "from _datahub_force_pure_python_sqlglot import _PurePythonSqlglotFinder\n"
         "assert not any(\n"
         "    isinstance(f, _PurePythonSqlglotFinder) for f in sys.meta_path\n"
         "), 'finder was installed despite env var being unset'\n"

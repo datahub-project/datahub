@@ -30,6 +30,8 @@ set -euo pipefail
 pip install --quiet "acryl-datahub>=${CLI_VERSION}" pytest requests
 SITE_DATAHUB=$(python -c "import datahub, os; print(os.path.dirname(datahub.__file__))")
 tar -C /repo/metadata-ingestion/src/datahub --exclude="./metadata" --exclude="*__pycache__*" -cf - . | tar -C "$SITE_DATAHUB" -xf -
+# datahub/__init__.py imports this module, which lives next to the package.
+cp /repo/metadata-ingestion/src/_datahub_force_pure_python_sqlglot.py "$(dirname "$SITE_DATAHUB")/"
 python -c "from datahub.ingestion.auth.env import build_auth_config_from_env"  # overlay sanity check
 # Assert the tester's OAuth env (set on the compose service) so a missing var
 # fails loudly here instead of skipping the whole module — an all-skipped run

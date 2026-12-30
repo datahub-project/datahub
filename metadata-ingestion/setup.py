@@ -176,7 +176,7 @@ sqlglot_lib = {
     # C lib has caused memory leaks in the past. Rather than dropping [c] from
     # the release when that happens, keep it here and set DATAHUB_SQLGLOT_DISABLE_C
     # to force pure-Python sqlglot at runtime (see
-    # datahub/_force_pure_python_sqlglot.py).
+    # src/_datahub_force_pure_python_sqlglot.py).
     # 30.21.0 rewrote pushdown_projections to raise on unexpanded stars; see
     # datahub/sql_parsing/_legacy_pushdown_projections.py for the fallback.
     "sqlglot[c]==30.22.0",
@@ -1516,6 +1516,10 @@ setuptools.setup(
     python_requires=">=3.10",
     package_dir={"": "src"},
     packages=setuptools.find_namespace_packages(where="./src"),
+    # The startup .pth file below runs this module. It is not part of the datahub
+    # package because importing that also applies datahub/__init__.py's other
+    # process-wide patches.
+    py_modules=["_datahub_force_pure_python_sqlglot"],
     package_data={
         "datahub": ["py.typed", "constraints.txt"],
         "datahub.metadata": ["schema.avsc"],
@@ -1539,9 +1543,10 @@ setuptools.setup(
     # site-packages. Do not use sysconfig.get_path() here: it is evaluated when
     # the wheel is built, so it bakes in the build environment's path.
     #
-    # Every interpreter in the environment runs this file, so it imports datahub
-    # only when the variable is set. setuptools skips data_files for editable
-    # installs; there the hook runs when datahub is first imported.
+    # Every interpreter in the environment runs this file, so it never imports
+    # datahub, and does nothing unless the variable is set. setuptools skips
+    # data_files for editable installs; there the hook runs when datahub is first
+    # imported.
     data_files=[
         (
             "../purelib",

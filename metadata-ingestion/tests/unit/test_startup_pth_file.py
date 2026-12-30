@@ -13,6 +13,7 @@ import sys
 import venv
 import zipfile
 from pathlib import Path
+from typing import Dict, Optional
 
 import pytest
 import sqlglot
@@ -20,20 +21,15 @@ import sqlglot
 _METADATA_INGESTION = Path(__file__).resolve().parents[2]
 _SQLGLOT_DIR = Path(sqlglot.__file__).parent
 
-_PTH_FILE = "datahub_force_pure_python_sqlglot.pth"
-
 _PROJECT_FILES = [
     "setup.py",
     "setup.cfg",
     "pyproject.toml",
     "README.md",
     "LICENSE",
-    _PTH_FILE,
-    "src/datahub/__init__.py",
-    "src/datahub/_version.py",
-    "src/datahub/_force_pure_python_sqlglot.py",
-    "src/datahub/_pkg_resources_finder.py",
-    "src/datahub/_setproctitle_patch.py",
+    "*.pth",
+    "src/*.py",
+    "src/datahub/_*.py",
 ]
 
 
@@ -43,13 +39,25 @@ def _run(*args: str, **kwargs: object) -> str:
     return result.stdout.strip()
 
 
+def _env(disable_c: Optional[str], **extra: str) -> Dict[str, str]:
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if k not in ("DATAHUB_SQLGLOT_DISABLE_C", "PYTHONPATH")
+    }
+    if disable_c is not None:
+        env["DATAHUB_SQLGLOT_DISABLE_C"] = disable_c
+    return {**env, **extra}
+
+
 @pytest.fixture(scope="module")
 def wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
     project = tmp_path_factory.mktemp("project")
-    for name in _PROJECT_FILES:
-        target = project / name
-        target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy(_METADATA_INGESTION / name, target)
+    for pattern in _PROJECT_FILES:
+        for source in _METADATA_INGESTION.glob(pattern):
+            target = project / source.relative_to(_METADATA_INGESTION)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(source, target)
 
     # No isolation: an isolated build would download setuptools.
     _run(
@@ -62,13 +70,29 @@ def wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return built
 
 
+@pytest.fixture(scope="module")
+def installed_python(wheel: Path, tmp_path_factory: pytest.TempPathFactory) -> str:
+    """The interpreter of a fresh venv that contains only the built wheel."""
+    env_dir = tmp_path_factory.mktemp("installed") / "venv"
+    venv.create(env_dir, with_pip=False, symlinks=os.name != "nt")
+    python = str(env_dir / ("Scripts" if os.name == "nt" else "bin") / "python")
+    _run(
+        sys.executable,
+        *("-m", "pip", "--python", python),
+        *("install", "--no-deps", "--no-index", str(wheel)),
+    )
+    return python
+
+
 def test_wheel_installs_only_sqlglot_pth_at_site_packages_root(wheel: Path) -> None:
     with zipfile.ZipFile(wheel) as zf:
         pth_paths = [name for name in zf.namelist() if name.endswith(".pth")]
 
     # Every process in the environment runs these files, so no other hook may be
     # added here unnoticed.
-    assert [path.rsplit("/", 1)[-1] for path in pth_paths] == [_PTH_FILE]
+    assert [path.rsplit("/", 1)[-1] for path in pth_paths] == [
+        "datahub_force_pure_python_sqlglot.pth"
+    ]
 
     # A wheel has two places that install to the root of site-packages: its own
     # root and the root of <name>.data/purelib.
@@ -76,31 +100,42 @@ def test_wheel_installs_only_sqlglot_pth_at_site_packages_root(wheel: Path) -> N
     assert re.fullmatch(r"|[^/]+\.data/purelib", parent), pth_paths
 
 
+@pytest.mark.parametrize(
+    ("disable_c", "finder_installed"), [(None, False), ("0", False), ("1", True)]
+)
+def test_startup_never_imports_datahub(
+    installed_python: str, disable_c: Optional[str], finder_installed: bool
+) -> None:
+    # Importing datahub applies its process-wide patches, such as the macOS
+    # setproctitle no-op, which must not reach processes that never use datahub.
+    code = (
+        "import sys\n"
+        "print('datahub' in sys.modules)\n"
+        "print(any(type(f).__name__ == '_PurePythonSqlglotFinder'"
+        " for f in sys.meta_path))\n"
+    )
+    output = _run(installed_python, "-c", code, env=_env(disable_c))
+    assert output.split() == ["False", str(finder_installed)]
+
+
 @pytest.mark.skipif(
     not list(_SQLGLOT_DIR.glob("tokenizer_core*.so")),
     reason="sqlglot[c] compiled extensions are not installed",
 )
 def test_disable_c_applies_when_sqlglot_is_imported_first(
-    wheel: Path, tmp_path: Path
+    installed_python: str, tmp_path: Path
 ) -> None:
-    env_dir = tmp_path / "venv"
-    venv.create(env_dir, with_pip=False, symlinks=os.name != "nt")
-    bin_dir = "Scripts" if os.name == "nt" else "bin"
-    python = str(env_dir / bin_dir / "python")
-    _run(
-        sys.executable,
-        *("-m", "pip", "--python", python),
-        *("install", "--no-deps", "--no-index", str(wheel)),
-    )
-
-    # Borrow sqlglot from this environment. .pth files are not processed for
-    # PYTHONPATH entries, so only the freshly installed wheel can apply the switch.
-    env = {**os.environ, "PYTHONPATH": str(_SQLGLOT_DIR.parent)}
-    env.pop("DATAHUB_SQLGLOT_DISABLE_C", None)
+    # Expose only sqlglot from this environment, so that its own datahub cannot
+    # stand in for the one in the wheel.
+    (tmp_path / "sqlglot").symlink_to(_SQLGLOT_DIR, target_is_directory=True)
 
     code = "from sqlglot import tokenizer_core; print(tokenizer_core.__file__)"
-    default = _run(python, "-c", code, env=env)
-    disabled = _run(python, "-c", code, env={**env, "DATAHUB_SQLGLOT_DISABLE_C": "1"})
+    default = _run(
+        installed_python, "-c", code, env=_env(None, PYTHONPATH=str(tmp_path))
+    )
+    disabled = _run(
+        installed_python, "-c", code, env=_env("1", PYTHONPATH=str(tmp_path))
+    )
 
     assert not default.endswith(".py")
     assert disabled.endswith("tokenizer_core.py")

@@ -16,6 +16,11 @@ A datahub_force_pure_python_sqlglot.pth installs this at interpreter startup, so
 also covers processes that import sqlglot before datahub. Editable installs
 (pip install -e) do not get the .pth.
 
+This is a top-level module, not datahub._force_pure_python_sqlglot, because it runs
+in every process that sets the variable. Importing anything under datahub would also
+apply the other process-wide patches in datahub/__init__.py, such as the macOS
+setproctitle no-op, to processes that never use datahub.
+
 The import from datahub/__init__.py is the safety net: it guarantees the finder is
 installed whenever a datahub package is imported (including custom Python SDK
 usage), before datahub touches sqlglot, even if the .pth did not run. It reads the
@@ -83,9 +88,10 @@ class _PurePythonSqlglotFinder(MetaPathFinder):
 
 def _sqlglot_c_disabled() -> bool:
     # This env var is deliberately read here and NOT registered in
-    # datahub.configuration.env_vars: this module is the only consumer, and it
-    # runs at interpreter startup (via .pth) before env_vars — which pulls in
-    # pydantic and the rest of the datahub package — can be safely imported.
+    # datahub.configuration.env_vars: this module runs at interpreter startup (via
+    # .pth) before env_vars — which pulls in pydantic and the rest of the datahub
+    # package — can be safely imported. The .pth only skips loading this module when
+    # the variable is unset or empty; which values disable C is decided here.
     return os.getenv("DATAHUB_SQLGLOT_DISABLE_C", "").strip().lower() not in (
         "",
         "0",
