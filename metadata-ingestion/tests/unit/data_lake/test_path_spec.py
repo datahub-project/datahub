@@ -265,7 +265,8 @@ def test_allowed_with_exclude_patterns() -> None:
 def test_allowed_with_many_globstars_is_fast() -> None:
     """An exclude with many `**` must not take polynomial time on a deep path.
 
-    wcmatch before 13.0 took seconds here (GHSA-5fhc-4v76-7q52).
+    wcmatch before 13.0 took about 40 s here (GHSA-5fhc-4v76-7q52); 13.0
+    takes milliseconds. The 10 s bound leaves room for a slow CI runner.
     """
     path_spec = PathSpec(
         include="s3://bucket/{table}/**/*.csv",
@@ -277,7 +278,7 @@ def test_allowed_with_many_globstars_is_fast() -> None:
     start = time.perf_counter()
     assert path_spec.allowed(deep_path) is True
     assert path_spec.folder_allowed(deep_path.rsplit("/", 1)[0]) is True
-    assert time.perf_counter() - start < 1.0
+    assert time.perf_counter() - start < 10.0
 
 
 def test_allowed_with_file_extension_filter() -> None:
