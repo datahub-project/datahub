@@ -104,7 +104,7 @@ jobs:
           fi
 
       - name: Deploy
-        if: github.event_name == 'push' && github.repository == 'datahub-project/datahub'
+        if: github.event_name == 'push' && (github.repository == 'datahub-project/datahub' || github.repository == 'acryldata/datahub')
         uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4.1.0
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
