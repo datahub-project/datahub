@@ -24,7 +24,7 @@ from datahub.executor.execution.sub_process_task_common import (
     find_credential_redirects,
 )
 from datahub.executor.execution.task import TaskError
-from datahub.masking.secret_registry import SecretRegistry
+from datahub.masking.secret_registry import SecretRegistry, task_secret_scope
 
 
 class TestFormatSubprocessError:
@@ -986,6 +986,60 @@ class TestSharedRecipeTaskSkeleton:
         assert captured_config["version"] == "native"
         assert "Creating dynamic venv" in captured
         assert "Bundled" not in captured
+
+    def test_only_the_masked_report_outlives_the_run(self, tmp_path: Path) -> None:
+        """A CLI older than the secrets envelope writes its report unmasked.
+
+        The raw report sits in exec_out_dir, which is removed; the directory
+        that outlives the run gets the masked copy only.
+        """
+        exec_out_dir = tmp_path / "exec"
+        exec_out_dir.mkdir()
+        report_file = exec_out_dir / "report.json"
+        report_file.write_text(
+            '{"failures": ["no such file: /data/s3cr3t-value.json"]}'
+        )
+        masked_copy = tmp_path / "artifacts" / "report.json"
+        masked_copy.parent.mkdir()
+        ctx = Mock()
+
+        with task_secret_scope() as registry:
+            registry.register_secret("PATH_SECRET", "s3cr3t-value")
+            SubProcessTaskUtil.finalize_task_output(
+                str(report_file),
+                str(exec_out_dir),
+                [],
+                ctx,
+                masked_report_path=str(masked_copy),
+            )
+
+        on_disk = masked_copy.read_text()
+        assert "s3cr3t-value" not in on_disk
+        assert "REDACTED:PATH_SECRET" in on_disk
+        assert not exec_out_dir.exists()
+
+    def test_a_report_that_cannot_be_masked_is_withheld_on_disk(
+        self, tmp_path: Path
+    ) -> None:
+        report_file = tmp_path / "report.json"
+        report_file.write_text('{"nodes": [{"name": "a_real_table"}]}')
+        masked_copy = tmp_path / "masked_report.json"
+
+        with patch(
+            "datahub.executor.execution.sub_process_task_common.SecretMaskingFilter",
+            side_effect=RuntimeError("masking circuit open"),
+        ):
+            SubProcessTaskUtil.finalize_task_output(
+                str(report_file),
+                str(tmp_path / "exec"),
+                [],
+                Mock(),
+                masked_report_path=str(masked_copy),
+            )
+
+        on_disk = masked_copy.read_text()
+        assert "a_real_table" not in on_disk
+        assert "withheld" in on_disk
 
     def test_logs_that_cannot_be_masked_are_withheld_like_the_report(
         self, tmp_path: Path
