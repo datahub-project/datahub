@@ -16,9 +16,9 @@ vi.mock('@app/context/useUserContext', () => ({
 }));
 
 describe('useCanUpdateGlossaryEntity', () => {
-    const setup = (entityType, canManageGlossaries, canManageChildren) => {
+    const setup = (entityType, canManageGlossaries, canManageChildren, isSnapshot = false) => {
         (useEntityData as unknown as any).mockReturnValue({
-            entityData: { privileges: { canManageChildren } },
+            entityData: { privileges: { canManageChildren }, versionProperties: { isSnapshot } },
             entityType,
         });
         (useUserContext as unknown as any).mockReturnValue({
@@ -96,5 +96,10 @@ describe('useCanUpdateGlossaryEntity', () => {
         (useUserContext as unknown as any).mockReturnValue(undefined);
         const { result } = renderHook(() => useCanUpdateGlossaryEntity());
         expect(result.current).toBe(true);
+    });
+
+    it('should return false for a snapshot even with the manageGlossaries platform privilege', () => {
+        const { result } = setup(EntityType.GlossaryTerm, true, true, true);
+        expect(result.current).toBe(false);
     });
 });

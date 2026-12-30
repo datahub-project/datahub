@@ -19,6 +19,7 @@ import {
     hasRelatedContent,
 } from '@app/entityV2/shared/tabs/Documentation/components/relatedSectionUtils';
 import { useResourcesDocuments } from '@app/entityV2/shared/tabs/Documentation/components/useResourcesDocuments';
+import { useIsReadOnly } from '@app/entityV2/shared/useIsReadOnly';
 import { useLinkPermission } from '@app/entityV2/summary/links/useLinkPermission';
 import { ConfirmationModal } from '@app/sharedV2/modals/ConfirmationModal';
 import { useIsContextDocumentsEnabled } from '@app/useAppConfig';
@@ -68,6 +69,7 @@ export default function RelatedSection({ hideLinksButton }: RelatedSectionProps)
     const { t } = useTranslation('entity.profile.summary');
     const { t: ta } = useTranslation('common.actions');
     const { urn, entityData, entityType } = useEntityData();
+    const isReadOnly = useIsReadOnly();
     const entityRegistry = useEntityRegistry();
     const [isAddLinkModalVisible, setIsAddLinkModalVisible] = useState(false);
     const [showConfirmDelete, setShowConfirmDelete] = useState<boolean>(false);
@@ -214,7 +216,7 @@ export default function RelatedSection({ hideLinksButton }: RelatedSectionProps)
                     )}
                 </HeaderLeft>
                 <HeaderRight>
-                    {supportsRelatedDocuments && !hideLinksButton && menuItems.length > 0 && (
+                    {supportsRelatedDocuments && !hideLinksButton && !isReadOnly && menuItems.length > 0 && (
                         <Popover
                             open={showAddContextPopover}
                             trigger="click"

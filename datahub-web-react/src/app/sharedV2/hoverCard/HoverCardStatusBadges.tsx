@@ -55,7 +55,14 @@ export default function HoverCardStatusBadges({ entity, properties, entityUrl }:
                     zIndexOverride={NESTED_BADGE_OVERLAY_Z_INDEX}
                 />
             )}
-            {health.length > 0 && <HealthIcon urn={entity.urn} health={health} baseUrl={entityUrl} />}
+            {health.length > 0 && (
+                <HealthIcon
+                    urn={entity.urn}
+                    health={health}
+                    baseUrl={entityUrl}
+                    isSnapshot={versionProperties?.isSnapshot}
+                />
+            )}
             <StructuredPropertyBadge
                 structuredProperties={structuredProperties}
                 platformUrn={properties?.platform?.urn}

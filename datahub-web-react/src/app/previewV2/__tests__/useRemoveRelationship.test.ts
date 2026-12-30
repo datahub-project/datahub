@@ -15,6 +15,7 @@ const closedConfirm = () => ({
 
 const mocks = vi.hoisted(() => ({
     pageEntityType: 'APPLICATION' as string,
+    isSnapshot: false,
     removeApplication: vi.fn(),
 }));
 
@@ -25,7 +26,11 @@ vi.mock('react-i18next', async (importOriginal) => ({
 
 vi.mock('@app/entityV2/shared/EntityContext', () => ({
     useEntityContext: () => ({ setShouldRefetchEmbeddedListSearch: vi.fn() }),
-    useEntityData: () => ({ urn: 'urn:li:application:parent', entityType: mocks.pageEntityType }),
+    useEntityData: () => ({
+        urn: 'urn:li:application:parent',
+        entityType: mocks.pageEntityType,
+        entityData: { versionProperties: { isSnapshot: mocks.isSnapshot } },
+    }),
 }));
 
 vi.mock('@app/entityV2/shared/SearchCardContext', () => ({
@@ -47,6 +52,7 @@ vi.mock('@app/previewV2/utils', async (importOriginal) => ({
 describe('useRemoveRelationship on an Application page', () => {
     beforeEach(() => {
         mocks.pageEntityType = EntityType.Application;
+        mocks.isSnapshot = false;
     });
 
     it('offers removal for an asset assigned to the Application', () => {
@@ -62,6 +68,12 @@ describe('useRemoveRelationship on an Application page', () => {
 
     it('hides removal for a child Application, which is linked through parentApplication', () => {
         const { result } = renderHook(() => useRemoveRelationship(EntityType.Application));
+        expect(result.current.removeButtonText).toBeNull();
+    });
+
+    it('hides removal on the page of a version snapshot', () => {
+        mocks.isSnapshot = true;
+        const { result } = renderHook(() => useRemoveRelationship(EntityType.Dataset));
         expect(result.current.removeButtonText).toBeNull();
     });
 });

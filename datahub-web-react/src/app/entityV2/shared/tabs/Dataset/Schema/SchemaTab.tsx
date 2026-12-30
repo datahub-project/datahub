@@ -30,6 +30,7 @@ import {
 } from '@app/entityV2/shared/tabs/Dataset/Schema/utils/queryStringUtils';
 import useUpdateSchemaFilterQueryString from '@app/entityV2/shared/tabs/Dataset/Schema/utils/updateSchemaFilterQueryString';
 import { TabRenderType } from '@app/entityV2/shared/types';
+import { useIsReadOnly } from '@app/entityV2/shared/useIsReadOnly';
 import { useIsSeparateSiblingsMode } from '@app/entityV2/shared/useIsSeparateSiblingsMode';
 import SchemaEditableContext from '@app/sharedV2/SchemaEditableContext';
 import { useAppConfig } from '@app/useAppConfig';
@@ -77,6 +78,7 @@ export const SchemaTab = ({ renderType, properties }: { renderType: TabRenderTyp
     const { t } = useTranslation('entity.profile.schema');
     const entityRegistry = useEntityRegistry();
     const { urn, entityType, entityData } = useEntityData();
+    const isReadOnly = useIsReadOnly();
     const { logicalModelsEnabled } = useAppConfig().config.featureFlags;
     const { platformPrivileges } = useUserContext();
     const baseEntity = useBaseEntity<GetDatasetQuery>();
@@ -323,6 +325,7 @@ export const SchemaTab = ({ renderType, properties }: { renderType: TabRenderTyp
                 setHighlightedMatchIndex={setHighlightedMatchIndex}
                 showAddLogicalModelColumnButton={
                     logicalModelsEnabled &&
+                    !isReadOnly &&
                     isLogicalModel(entityType, entityData) &&
                     // Adding a column runs through updateLogicalModelSchema, which requires the
                     // CREATE_LOGICAL_MODELS platform privilege — hide the button from users who lack it.

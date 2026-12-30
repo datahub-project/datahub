@@ -33,6 +33,7 @@
     "freshness.lastUpdated.sectionTitle": "Last Updated",
     "freshness.lastUpdated.tooltip": "Last updated",
     "freshness.popoverContent": "{{updateType}} {{lastUpdatedAgo}}",
+    "health.asOfThisVersion": "As of this version",
     "health.assertionsPassing": "All assertions are passing",
     "health.noActiveIncidents": "No active incidents",
     "health.noFailingGovernanceTests": "No failing governance tests",

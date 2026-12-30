@@ -10,6 +10,7 @@ import PlatformHeaderIcons from '@app/entityV2/shared/containers/profile/header/
 import StructuredPropertyBadge from '@app/entityV2/shared/containers/profile/header/StructuredPropertyBadge';
 import { getParentEntities } from '@app/entityV2/shared/containers/profile/header/getParentEntities';
 import { getDisplayedEntityType } from '@app/entityV2/shared/containers/profile/header/utils';
+import { useIsReadOnly } from '@app/entityV2/shared/useIsReadOnly';
 import VersioningBadge from '@app/entityV2/shared/versioning/VersioningBadge';
 import ContextPath from '@app/previewV2/ContextPath';
 import HealthIcon from '@app/previewV2/HealthIcon';
@@ -44,6 +45,7 @@ const NameWrapper = styled.div`
 
 const SidebarEntityHeader = () => {
     const { urn, entityType, entityData, loading } = useEntityData();
+    const isReadOnly = useIsReadOnly();
     const refetch = useRefetch();
     const entityRegistry = useEntityRegistry();
     const entityUrl = entityRegistry.getEntityUrl(entityType, entityData?.urn as string);
@@ -63,6 +65,7 @@ const SidebarEntityHeader = () => {
             </Wrapper>
         );
     }
+
     return (
         <Wrapper $hasPlatformIcon={!!platform}>
             <TitleContainer scrollButtonSize={18} scrollButtonOffset={platform ? 11 : 15}>
@@ -83,12 +86,19 @@ const SidebarEntityHeader = () => {
                             <DeprecationIcon
                                 urn={urn}
                                 deprecation={entityData?.deprecation}
-                                showUndeprecate
+                                showUndeprecate={!isReadOnly}
                                 refetch={refetch}
                                 showText={false}
                             />
                         )}
-                        {entityData?.health && <HealthIcon urn={urn} health={entityData.health} baseUrl={entityUrl} />}
+                        {entityData?.health && (
+                            <HealthIcon
+                                urn={urn}
+                                health={entityData.health}
+                                baseUrl={entityUrl}
+                                isSnapshot={entityData.versionProperties?.isSnapshot}
+                            />
+                        )}
                         {entityData?.status?.lifecycleStage ? (
                             <LifecycleStageBadge lifecycleStage={entityData.status.lifecycleStage} />
                         ) : (

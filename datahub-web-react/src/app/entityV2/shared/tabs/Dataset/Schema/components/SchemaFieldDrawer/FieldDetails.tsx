@@ -8,6 +8,7 @@ import { UpdateDeprecationModal } from '@app/entityV2/shared/EntityDropdown/Upda
 import CreateEntityAnnouncementModal from '@app/entityV2/shared/announce/CreateEntityAnnouncementModal';
 import { DeprecationIcon } from '@app/entityV2/shared/components/styled/DeprecationIcon';
 import { FieldPopularity } from '@app/entityV2/shared/tabs/Dataset/Schema/components/SchemaFieldDrawer/FieldPopularity';
+import { useIsReadOnly } from '@app/entityV2/shared/useIsReadOnly';
 import SchemaEditableContext from '@app/sharedV2/SchemaEditableContext';
 import { Button } from '@src/alchemy-components';
 import MarkAsDeprecatedButton from '@src/app/entityV2/shared/components/styled/MarkAsDeprecatedButton';
@@ -94,6 +95,7 @@ export const FieldDetails = ({ fieldPath, deprecation, usageStats, refetch, refe
     const [isPostModalVisible, setIsPostModalVisible] = useState(false);
 
     const datasetUrn = useMutationUrn();
+    const isReadOnly = useIsReadOnly();
 
     return (
         <FieldDetailsWrapper>
@@ -149,7 +151,7 @@ export const FieldDetails = ({ fieldPath, deprecation, usageStats, refetch, refe
                 </NotesWrapper>
                 <DeprecationWrapper>
                     <DetailLabel>{t('fieldDetails.deprecation')}</DetailLabel>
-                    {!deprecation?.deprecated && (
+                    {!deprecation?.deprecated && !isReadOnly && (
                         <MarkAsDeprecatedButtonContainer>
                             <MarkAsDeprecatedButton onClick={() => setIsDeprecationModalVisible(true)} />
                         </MarkAsDeprecatedButtonContainer>
@@ -161,17 +163,19 @@ export const FieldDetails = ({ fieldPath, deprecation, usageStats, refetch, refe
                                 subResource={fieldPath}
                                 subResourceType={SubResourceType.DatasetField}
                                 deprecation={deprecation}
-                                showUndeprecate
+                                showUndeprecate={!isReadOnly}
                                 refetch={refetch}
                                 // default zIndex of the popover
                                 zIndexOverride={1030}
                             />
-                            <MarkAsDeprecatedButtonContainer>
-                                <MarkAsDeprecatedButton
-                                    onClick={() => setIsDeprecationModalVisible(true)}
-                                    internalText={te('deprecation.editDeprecated')}
-                                />
-                            </MarkAsDeprecatedButtonContainer>
+                            {!isReadOnly && (
+                                <MarkAsDeprecatedButtonContainer>
+                                    <MarkAsDeprecatedButton
+                                        onClick={() => setIsDeprecationModalVisible(true)}
+                                        internalText={te('deprecation.editDeprecated')}
+                                    />
+                                </MarkAsDeprecatedButtonContainer>
+                            )}
                         </>
                     )}
                 </DeprecationWrapper>

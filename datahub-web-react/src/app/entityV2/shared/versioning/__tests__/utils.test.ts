@@ -1,4 +1,6 @@
-import { getLiveVersion, getVersionLabel } from '@app/entityV2/shared/versioning/utils';
+import { getLiveVersion, getVersionLabel, toReadOnlyPrivileges } from '@app/entityV2/shared/versioning/utils';
+
+import { EntityPrivileges } from '@types';
 
 vi.mock('i18next', () => ({ default: { t: () => 'Live' } }));
 
@@ -28,5 +30,23 @@ describe('getLiveVersion', () => {
     it('is empty for an ordinary set and for a head the viewer may not see', () => {
         expect(getLiveVersion({ head: null } as never)).toBeUndefined();
         expect(getLiveVersion({ head } as never)).toBeUndefined();
+    });
+});
+
+describe('toReadOnlyPrivileges', () => {
+    it('keeps the rights to view and drops the rights to change', () => {
+        const privileges = {
+            canEditTags: true,
+            canManageEntity: true,
+            canViewDatasetUsage: true,
+            canViewDatasetProfile: false,
+        } as EntityPrivileges;
+
+        expect(toReadOnlyPrivileges(privileges)).toEqual({
+            canEditTags: false,
+            canManageEntity: false,
+            canViewDatasetUsage: true,
+            canViewDatasetProfile: false,
+        });
     });
 });

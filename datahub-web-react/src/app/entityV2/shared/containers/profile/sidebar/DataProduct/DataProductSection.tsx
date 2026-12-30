@@ -11,6 +11,7 @@ import SetDataProductModal from '@app/entityV2/shared/containers/profile/sidebar
 import EmptySectionText from '@app/entityV2/shared/containers/profile/sidebar/EmptySectionText';
 import SectionActionButton from '@app/entityV2/shared/containers/profile/sidebar/SectionActionButton';
 import { SidebarSection } from '@app/entityV2/shared/containers/profile/sidebar/SidebarSection';
+import { useIsReadOnly } from '@app/entityV2/shared/useIsReadOnly';
 import { useIsSeparateSiblingsMode } from '@app/entityV2/shared/useIsSeparateSiblingsMode';
 import handleGraphQLError from '@app/sharedV2/handleGraphQLError';
 import { useIsMultipleDataProductsEnabled } from '@app/sharedV2/hooks/useIsMultipleDataProductsEnabled';
@@ -44,6 +45,7 @@ export default function DataProductSection({ readOnly }: Props) {
     const { entityData, urn } = useEntityData();
     const mutationUrn = useMutationUrn();
     const isSeparateSiblingsMode = useIsSeparateSiblingsMode();
+    const isPageReadOnly = useIsReadOnly();
     const rootEntityData = useRootEntityData();
     const isMultipleDataProductsEnabled = useIsMultipleDataProductsEnabled();
     const [batchSetDataProductMutation] = useBatchSetDataProductMutation();
@@ -176,7 +178,7 @@ export default function DataProductSection({ readOnly }: Props) {
                                 <DataProductLink
                                     key={dataProduct.urn}
                                     dataProduct={dataProduct}
-                                    closable={!readOnly && isMultipleDataProductsEnabled}
+                                    closable={!readOnly && !isPageReadOnly && isMultipleDataProductsEnabled}
                                     readOnly={readOnly}
                                     onClose={(e) => {
                                         e.preventDefault();

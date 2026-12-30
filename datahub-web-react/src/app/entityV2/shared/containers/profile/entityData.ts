@@ -4,6 +4,7 @@ import { useLocation } from 'react-router';
 import { getSchemaFieldParentLink } from '@app/entityV2/schemaField/utils';
 import { GenericEntityProperties } from '@app/entityV2/shared/types';
 import { SEPARATE_SIBLINGS_URL_PARAM, useIsSeparateSiblingsMode } from '@app/entityV2/shared/useIsSeparateSiblingsMode';
+import { isReadOnlyEntity, toReadOnlyPrivileges } from '@app/entityV2/shared/versioning/utils';
 import { FeatureFlags } from '@src/appConfigContext';
 import { EntityRegistry } from '@src/entityRegistryContext';
 
@@ -67,10 +68,14 @@ export function getDataForEntityType<T>({
         };
     }
 
-    return {
+    const genericProperties: GenericEntityProperties = {
         ...modifiedEntityData,
         ...getOverrideProperties?.(entityData, flags),
     };
+    if (genericProperties.privileges && isReadOnlyEntity(genericProperties)) {
+        genericProperties.privileges = toReadOnlyPrivileges(genericProperties.privileges);
+    }
+    return genericProperties;
 }
 
 export function getEntityPath(

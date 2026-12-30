@@ -39,6 +39,8 @@ import {
     TabContextType,
 } from '@app/entityV2/shared/types';
 import { useIsSeparateSiblingsMode } from '@app/entityV2/shared/useIsSeparateSiblingsMode';
+import { replaceLiveOnlyTabs } from '@app/entityV2/shared/versioning/LiveVersionOnlyNotice.utils';
+import SnapshotBanner from '@app/entityV2/shared/versioning/SnapshotBanner';
 import VersionsDrawer from '@app/entityV2/shared/versioning/VersionsDrawer';
 import useIsLineageMode from '@app/lineageV3/utils/useIsLineageMode';
 import { useUpdateMarketplaceEntityDataOnChange } from '@app/marketplace/useUpdateMarketplaceEntityDataOnChange';
@@ -283,6 +285,8 @@ export const EntityProfile = <T, U>({
         refetch,
     } = useGetDataForProfile({ urn, entityType, useEntityQuery, getOverrideProperties, formsData });
 
+    const isSnapshot = !!entityData?.versionProperties?.isSnapshot;
+
     useUpdateGlossaryEntityDataOnChange(entityData, entityType);
     useUpdateDomainEntityDataOnChangeV2(entityData, entityType);
     useUpdateMetricsEntityDataOnChange(entityData, entityType);
@@ -316,9 +320,10 @@ export const EntityProfile = <T, U>({
             },
         })) || [];
 
-    const visibleTabs = [...tabsWithDefaults, ...autoRenderTabs].filter((tab) =>
+    const profileTabs = [...tabsWithDefaults, ...autoRenderTabs].filter((tab) =>
         tab.display?.visible(entityData, dataPossiblyCombinedWithSiblings),
     );
+    const visibleTabs = isSnapshot ? replaceLiveOnlyTabs(profileTabs) : profileTabs;
 
     const enabledAndVisibleTabs = visibleTabs.filter((tab) =>
         tab.display?.enabled(entityData, dataPossiblyCombinedWithSiblings),
@@ -341,7 +346,8 @@ export const EntityProfile = <T, U>({
         contextType = TabContextType.LINEAGE_SIDEBAR;
     }
 
-    const finalTabs = useFinalSidebarTabs(sidebarTabs, sidebarSections || [], contextType);
+    const allSidebarTabs = useFinalSidebarTabs(sidebarTabs, sidebarSections || [], contextType);
+    const finalTabs = isSnapshot ? replaceLiveOnlyTabs(allSidebarTabs) : allSidebarTabs;
 
     if (entityData?.exists === false) {
         return <NonExistentEntityPage />;
@@ -385,7 +391,8 @@ export const EntityProfile = <T, U>({
     }
 
     const showError = error;
-    const showFullScreen = !error && isLineageMode;
+    const showLineageGraph = isLineageMode && !isSnapshot;
+    const showFullScreen = !error && showLineageGraph;
 
     return (
         <EntityContext.Provider
@@ -423,7 +430,7 @@ export const EntityProfile = <T, U>({
                 {showFullScreen && <LineageGraph isFullscreen />}
                 {!showFullScreen && (
                     <ContentContainer>
-                        {!isLineageMode && (
+                        {!showLineageGraph && (
                             <>
                                 <HeaderAndTabsFlex>
                                     {!isTabFullsize && (
@@ -442,6 +449,7 @@ export const EntityProfile = <T, U>({
                                         </Header>
                                     )}
                                     <Body $isShowNavBarRedesign={isShowNavBarRedesign}>
+                                        {isSnapshot && <SnapshotBanner />}
                                         <BodyContent $isShowNavBarRedesign={isShowNavBarRedesign}>
                                             <EntityTabs tabs={visibleTabs} selectedTab={routedTab} />
                                         </BodyContent>

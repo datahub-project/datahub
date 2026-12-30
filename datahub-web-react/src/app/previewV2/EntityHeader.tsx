@@ -92,7 +92,14 @@ const EntityHeader: React.FC<EntityHeaderProps> = ({
                     refetch={refetchDeprecation}
                 />
             )}
-            {health && <HealthIcon urn={urn} health={health} baseUrl={url} />}
+            {health && (
+                <HealthIcon
+                    urn={urn}
+                    health={health}
+                    baseUrl={url}
+                    isSnapshot={previewData?.versionProperties?.isSnapshot}
+                />
+            )}
             {previewData?.status?.lifecycleStage ? (
                 <LifecycleStageBadge lifecycleStage={previewData.status.lifecycleStage} />
             ) : (
