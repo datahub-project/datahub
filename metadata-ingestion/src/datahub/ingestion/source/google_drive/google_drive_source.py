@@ -565,6 +565,10 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
                 elements=elements,
                 source_text_sha256=text_sha256,
             ):
+                # The chunking source marks its output as belonging to another source's
+                # document. This one is ours, and the mark would keep the framework from
+                # writing its status, leaving a restored document hidden.
+                wu.is_primary_source = True
                 workunits.append(wu)
         except SkipMarkerReadError as e:
             # The stored embedding state could not be read; retry next run.
