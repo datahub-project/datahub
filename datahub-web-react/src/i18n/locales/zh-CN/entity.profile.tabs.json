@@ -35,6 +35,7 @@
     "entity.list.loadError": "结果加载失败！发生了意外错误。",
     "entity.paginationRange": "<bold>{{start}} - {{end}}</bold> / 共 <bold>{{total}}</bold> 条",
     "entity.partOf": "隶属于 {{entityName}}",
+    "inputFields.empty": "无输入字段",
     "properties.addProperty.title": "添加属性",
     "properties.added.success": "结构化属性添加成功！",
     "properties.adding.loading": "正在添加...",

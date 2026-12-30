@@ -42,6 +42,7 @@
     "groups.urnCopied": "URN 已复制到剪贴板",
     "inviteToken.copiedSuccess": "邀请链接已复制到剪贴板",
     "inviteToken.copyTooltip": "复制邀请链接。",
+    "inviteToken.expiresAt": "此链接将于 {{date}} 过期。过期后再次打开此对话框会显示新链接。",
     "inviteToken.createError": "为角色 {{roleName}} 创建邀请令牌失败：\n {{error}}",
     "inviteToken.footerText": "复制邀请链接并发送给你的用户。用户加入后将自动分配到所选角色。",
     "inviteToken.footerTextNoRole": "复制邀请链接并发送给你的用户。用户可以创建账户，但不会被分配角色。",

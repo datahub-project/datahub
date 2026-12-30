@@ -82,6 +82,7 @@
     "contractBuilder.exitEditor": "退出编辑器",
     "contractBuilder.failedCreate": "创建数据契约失败！发生了意外错误",
     "contractBuilder.newContractTitle": "新建数据契约",
+    "contractBuilder.noEditPermission": "你没有编辑此数据资产契约的权限",
     "contractBuilder.selectAssertionsHeader": "选择将构成契约的断言。",
     "contractBuilder.titleEdit": "编辑数据契约",
     "contractCategory.dataQuality": "数据质量",
