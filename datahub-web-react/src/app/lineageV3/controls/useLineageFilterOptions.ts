@@ -3,7 +3,12 @@ import { useTranslation } from 'react-i18next';
 
 import { SelectOption } from '@components/components/Select/types';
 
-import { LineageNodesContext, isTransformational, useIgnoreSchemaFieldStatus } from '@app/lineageV3/common';
+import {
+    LineageNodesContext,
+    isTransformational,
+    supportsCombineSiblings,
+    useIgnoreSchemaFieldStatus,
+} from '@app/lineageV3/common';
 
 import { EntityType } from '@types';
 
@@ -12,6 +17,7 @@ export enum LineageFilterOption {
     HideTransformations = 'hide-transformations',
     HideProcessInstances = 'hide-process-instances',
     ShowGhostEntities = 'show-ghost-entities',
+    CombineSiblings = 'combine-siblings',
 }
 
 type LineageFilterOptions = {
@@ -37,6 +43,8 @@ export default function useLineageFilterOptions(): LineageFilterOptions {
         setShowDataProcessInstances,
         showGhostEntities,
         setShowGhostEntities,
+        combineSiblings,
+        setCombineSiblings,
         outputPortsOnly,
         setOutputPortsOnly,
     } = useContext(LineageNodesContext);
@@ -51,6 +59,14 @@ export default function useLineageFilterOptions(): LineageFilterOptions {
         [rootUrn, rootType, nodes, nodeVersion, dataVersion],
     );
 
+    const hasSiblings = useMemo(
+        () => Array.from(nodes.values()).some((node) => !!node.entity?.siblingUrns?.length),
+        // nodes is mutated in place, and useBulkEntityLineage fills in entities bumping only dataVersion
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [nodes, nodeVersion, dataVersion],
+    );
+    const canCombineSiblings = supportsCombineSiblings(rootType);
+
     const isDataProduct = rootType === EntityType.DataProduct;
     const options: SelectOption[] = [
         ...(isDataProduct
@@ -59,6 +75,15 @@ export default function useLineageFilterOptions(): LineageFilterOptions {
         { value: LineageFilterOption.HideTransformations, label: t('controls.filters.hideTransformations.label') },
         { value: LineageFilterOption.HideProcessInstances, label: t('controls.filters.hideProcessInstances.label') },
         { value: LineageFilterOption.ShowGhostEntities, label: t('controls.filters.showHiddenEdges.label') },
+        ...(canCombineSiblings
+            ? [
+                  {
+                      value: LineageFilterOption.CombineSiblings,
+                      label: t('controls.filters.combineSiblings.label'),
+                      description: t('controls.filters.combineSiblings.description'),
+                  },
+              ]
+            : []),
     ];
 
     const active: Record<LineageFilterOption, boolean> = {
@@ -66,12 +91,15 @@ export default function useLineageFilterOptions(): LineageFilterOptions {
         [LineageFilterOption.HideTransformations]: hideTransformations,
         [LineageFilterOption.HideProcessInstances]: !showDataProcessInstances,
         [LineageFilterOption.ShowGhostEntities]: showGhostEntities,
+        [LineageFilterOption.CombineSiblings]: canCombineSiblings && combineSiblings,
     };
     const values = options.map((o) => o.value).filter((value) => active[value as LineageFilterOption]);
 
     const disabledValues = [
         ...(hasTransformations ? [] : [LineageFilterOption.HideTransformations]),
         ...(mustShowGhostEntities ? [LineageFilterOption.ShowGhostEntities] : []),
+        // An active filter stays removable even before sibling data has loaded
+        ...(hasSiblings || combineSiblings ? [] : [LineageFilterOption.CombineSiblings]),
     ];
 
     const onUpdate = (next: string[]) => {
@@ -87,6 +115,9 @@ export default function useLineageFilterOptions(): LineageFilterOptions {
         }
         if (!mustShowGhostEntities && isOn(LineageFilterOption.ShowGhostEntities) !== showGhostEntities) {
             setShowGhostEntities(isOn(LineageFilterOption.ShowGhostEntities));
+        }
+        if (canCombineSiblings && isOn(LineageFilterOption.CombineSiblings) !== combineSiblings) {
+            setCombineSiblings(isOn(LineageFilterOption.CombineSiblings));
         }
     };
 

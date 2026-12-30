@@ -19,6 +19,8 @@
     "controls.contractView.label": "Выйти из полноэкранного режима",
     "controls.expandView.label": "Полный экран",
     "controls.filter.label": "Фильтр",
+    "controls.filters.combineSiblings.description": "Показывает родственные датасеты, например модель dbt и её таблицу в хранилище, как один узел.",
+    "controls.filters.combineSiblings.label": "Объединять родственные датасеты",
     "controls.filters.description": "Скрывайте или показывайте ассеты на графе.",
     "controls.filters.hideProcessInstances.label": "Скрыть экземпляры процессов",
     "controls.filters.hideProcessInstances.tooltip": "Скрыть запуски задач. Домашний узел скрыт не будет.",

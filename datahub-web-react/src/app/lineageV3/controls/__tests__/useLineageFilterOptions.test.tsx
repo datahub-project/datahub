@@ -104,4 +104,59 @@ describe('useLineageFilterOptions', () => {
         expect(context.setHideTransformations).toHaveBeenCalledWith(false);
         expect(context.setShowDataProcessInstances).toHaveBeenCalledWith(true);
     });
+
+    describe('combine siblings', () => {
+        const TABLE = 'urn:li:dataset:(urn:li:dataPlatform:snowflake,db.orders,PROD)';
+        const MODEL = 'urn:li:dataset:(urn:li:dataPlatform:dbt,db.orders,PROD)';
+
+        function addSiblingData(context: NodeContext) {
+            const node = entityNodeDefault(TABLE, EntityType.Dataset, LineageDirection.Upstream, context.rootType);
+            node.entity = { urn: TABLE, type: EntityType.Dataset, name: 'orders', siblingUrns: [MODEL] };
+            context.nodes.set(TABLE, node);
+        }
+
+        it('is offered for graphs that can combine siblings, and not for a column graph', () => {
+            const dataset = renderOptions({ rootType: EntityType.Dataset }).result;
+            expect(dataset.options.map((o) => o.value)).toContain(LineageFilterOption.CombineSiblings);
+
+            const column = renderOptions({ rootType: EntityType.SchemaField }).result;
+            expect(column.options.map((o) => o.value)).not.toContain(LineageFilterOption.CombineSiblings);
+        });
+
+        it('is disabled until the graph has siblings, and can be removed while on', () => {
+            const { context, result, rerenderWith } = renderOptions({});
+            expect(result.disabledValues).toContain(LineageFilterOption.CombineSiblings);
+
+            addSiblingData(context);
+            expect(rerenderWith({ dataVersion: context.dataVersion + 1 }).disabledValues).not.toContain(
+                LineageFilterOption.CombineSiblings,
+            );
+
+            const active = renderOptions({ combineSiblings: true }).result;
+            expect(active.values).toContain(LineageFilterOption.CombineSiblings);
+            expect(active.disabledValues).not.toContain(LineageFilterOption.CombineSiblings);
+        });
+
+        it('turns the setting on and off', () => {
+            const { context, result } = renderOptions({});
+
+            result.onUpdate([LineageFilterOption.CombineSiblings]);
+
+            expect(context.setCombineSiblings).toHaveBeenCalledWith(true);
+        });
+
+        it('turns the setting off when cleared', () => {
+            const { context, result } = renderOptions({ combineSiblings: true });
+
+            result.onUpdate([]);
+
+            expect(context.setCombineSiblings).toHaveBeenCalledWith(false);
+        });
+
+        it('does not report the setting as on for a graph that cannot combine siblings', () => {
+            const { result } = renderOptions({ rootType: EntityType.SchemaField, combineSiblings: true });
+
+            expect(result.values).not.toContain(LineageFilterOption.CombineSiblings);
+        });
+    });
 });

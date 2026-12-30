@@ -19,6 +19,8 @@
     "controls.contractView.label": "全画面表示を終了",
     "controls.expandView.label": "全画面表示",
     "controls.filter.label": "フィルター",
+    "controls.filters.combineSiblings.description": "dbtモデルとそのウェアハウステーブルのような兄弟データセットを、1つのノードとして表示します。",
+    "controls.filters.combineSiblings.label": "兄弟データセットを結合",
     "controls.filters.description": "グラフ上のAssetの表示/非表示を切り替えます。",
     "controls.filters.hideProcessInstances.label": "プロセスインスタンスを非表示",
     "controls.filters.hideProcessInstances.tooltip": "タスクの実行を非表示にします。ホームノードは非表示になりません。",

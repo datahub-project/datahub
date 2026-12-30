@@ -29,6 +29,18 @@ export const BOUNDING_BOX_ENTITY_TYPES: ReadonlySet<EntityType> = new Set([
 ]);
 
 /**
+ * Whether the graph rooted at this type can combine sibling datasets into one node. Column, data flow
+ * and bounding-box graphs lay out their nodes differently, so they always draw siblings separately.
+ */
+export function supportsCombineSiblings(rootType: EntityType): boolean {
+    return (
+        rootType !== EntityType.SchemaField &&
+        rootType !== EntityType.DataFlow &&
+        !BOUNDING_BOX_ENTITY_TYPES.has(rootType)
+    );
+}
+
+/**
  * Root types whose non-home node membership is populated by a real bulk lookup hook
  * (see useBulkBoundingBoxMemberships). Nodes are hidden by the shared bounding-box filter
  * until their membership is known. Types not listed here treat unknown membership as
@@ -375,6 +387,9 @@ export interface NodeContext {
     setShowDataProcessInstances: (hide: boolean) => void;
     showGhostEntities: boolean;
     setShowGhostEntities: (hide: boolean) => void;
+    /** Draw each group of sibling datasets, e.g. a dbt model and its warehouse table, as one node. */
+    combineSiblings: boolean;
+    setCombineSiblings: (combine: boolean) => void;
     /** Display entities (DataProduct or SemanticModel) keyed by urn, for rendering bounding boxes. */
     boundingBoxEntities: Map<Urn, FetchedEntityV2>;
     outputPortsOnly: boolean; // Restrict the graph to the home product's output ports and their adjacent nodes
@@ -407,6 +422,8 @@ export const LineageNodesContext = React.createContext<NodeContext>({
     setShowDataProcessInstances: () => {},
     showGhostEntities: false,
     setShowGhostEntities: () => {},
+    combineSiblings: false,
+    setCombineSiblings: () => {},
     outputPortsOnly: false,
     setOutputPortsOnly: () => {},
 });

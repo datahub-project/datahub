@@ -411,6 +411,85 @@ describe('getFineGrainedLineage', () => {
         expect(Array.from(fgl.downstream.get(`${TABLE}::${FIELD}`)?.keys() ?? [])).toEqual([`${DOWNSTREAM}::${FIELD}`]);
     });
 
+    describe('combined siblings', () => {
+        // The dbt model is not drawn: the warehouse table stands for both
+        const representatives = new Map([
+            [SIBLING, TABLE],
+            [TABLE, TABLE],
+        ]);
+
+        function runCombined(nodes: Map<string, LineageEntity>) {
+            return getFineGrainedLineage(
+                { nodes, edges: new Map(), rootType: EntityType.Dataset, siblingRepresentatives: representatives },
+                entityRegistry,
+            ).indirect;
+        }
+
+        it('drops the edge between a column and the same column on its combined sibling', () => {
+            const fgl = runCombined(
+                new Map([
+                    [TABLE, node(TABLE)],
+                    [SIBLING, node(SIBLING, { fineGrainedLineages: [columnEdge(TABLE, FIELD, SIBLING, FIELD)] })],
+                ]),
+            );
+
+            expect(fgl.downstream.size).toBe(0);
+            expect(fgl.upstream.size).toBe(0);
+        });
+
+        it('draws the column lineage of a hidden sibling from its representative', () => {
+            const fgl = runCombined(
+                new Map([
+                    [TABLE, node(TABLE)],
+                    [SIBLING, node(SIBLING)],
+                    [
+                        DOWNSTREAM,
+                        node(DOWNSTREAM, { fineGrainedLineages: [columnEdge(SIBLING, FIELD, DOWNSTREAM, FIELD)] }),
+                    ],
+                ]),
+            );
+
+            expect(Array.from(fgl.downstream.get(`${TABLE}::${FIELD}`)?.keys() ?? [])).toEqual([
+                `${DOWNSTREAM}::${FIELD}`,
+            ]);
+            expect(fgl.downstream.has(`${SIBLING}::${FIELD}`)).toBe(false);
+        });
+
+        it('matches a column to its sibling regardless of case', () => {
+            const fgl = runCombined(
+                new Map([
+                    [TABLE, node(TABLE, { fields: ['ADDRESS_ID'] })],
+                    [SIBLING, node(SIBLING)],
+                    [
+                        DOWNSTREAM,
+                        node(DOWNSTREAM, { fineGrainedLineages: [columnEdge(SIBLING, FIELD, DOWNSTREAM, FIELD)] }),
+                    ],
+                ]),
+            );
+
+            expect(Array.from(fgl.downstream.get(`${TABLE}::ADDRESS_ID`)?.keys() ?? [])).toEqual([
+                `${DOWNSTREAM}::${FIELD}`,
+            ]);
+        });
+
+        it('keeps the column of the hidden sibling when its representative has no such column', () => {
+            const fgl = runCombined(
+                new Map([
+                    [TABLE, node(TABLE, { fields: [OTHER_FIELD] })],
+                    [SIBLING, node(SIBLING)],
+                    [
+                        DOWNSTREAM,
+                        node(DOWNSTREAM, { fineGrainedLineages: [columnEdge(SIBLING, FIELD, DOWNSTREAM, FIELD)] }),
+                    ],
+                ]),
+            );
+
+            expect(Array.from(fgl.downstream.get(`${SIBLING}::${FIELD}`)?.keys() ?? [])).toEqual([
+                `${DOWNSTREAM}::${FIELD}`,
+            ]);
+        });
+    });
+
     // An entity that reads columns without having any of its own, e.g. a metric, takes part in
     // column lineage as a whole: as an entity ref, whose field is empty
     describe('entity-level upstream fields', () => {

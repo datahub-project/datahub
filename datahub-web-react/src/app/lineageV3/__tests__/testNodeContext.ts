@@ -26,6 +26,8 @@ export default function makeNodeContext(overrides: Partial<NodeContext> = {}): N
         setShowDataProcessInstances: vi.fn(),
         showGhostEntities: false,
         setShowGhostEntities: vi.fn(),
+        combineSiblings: false,
+        setCombineSiblings: vi.fn(),
         outputPortsOnly: false,
         setOutputPortsOnly: vi.fn(),
         ...overrides,

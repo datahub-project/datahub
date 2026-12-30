@@ -57,6 +57,7 @@ export default function LineageDisplay({
         levelsMap,
         lineageFilters,
         adjacencyList: displayedAdjacencyList,
+        hiddenSiblingUrns,
     } = useComputeGraph();
 
     const addAnnotationNodes = useAddAnnotationNodes();
@@ -83,7 +84,9 @@ export default function LineageDisplay({
         flowNodes.forEach((node) => setDefault(map, node.data.urn || node.id, []).push(node.id));
         return map;
     }, [flowNodes]);
-    const { refetchUrn, loading: entitiesLoading } = useBulkEntityLineage(shownUrns);
+    // Combined siblings are not drawn, but their lineage and columns still make up the node that stands for them
+    const urnsToFetch = useMemo(() => [...shownUrns, ...hiddenSiblingUrns], [shownUrns, hiddenSiblingUrns]);
+    const { refetchUrn, loading: entitiesLoading } = useBulkEntityLineage(urnsToFetch);
     const { loading: membershipsLoading } = useBulkBoundingBoxMemberships();
 
     const { highlightedNodes, highlightedEdges } = useNodeHighlighting(hoveredNode, displayedAdjacencyList);

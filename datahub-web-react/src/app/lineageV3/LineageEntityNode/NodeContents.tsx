@@ -269,7 +269,9 @@ function NodeContents(props: Props & LineageEntity & DisplayedColumns) {
         [showColumns, setShowColumns, urn, type, entity?.platform?.urn],
     );
 
-    const platformIcons = [entity?.icon, entity?.lineageSiblingIcon].filter((icon): icon is string => !!icon);
+    const platformIcons =
+        entity?.combinedPlatformIcons ??
+        [entity?.icon, entity?.lineageSiblingIcon].filter((icon): icon is string => !!icon);
 
     const menuActions = [
         entity?.deprecation?.deprecated && (

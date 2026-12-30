@@ -7,10 +7,12 @@ import {
     LineageFilter,
     LineageNodesContext,
     NodeContext,
+    supportsCombineSiblings,
     useIgnoreSchemaFieldStatus,
 } from '@app/lineageV3/common';
 import { LineageVisualizationNode } from '@app/lineageV3/useComputeGraph/NodeBuilder';
 import computeBoundingBoxGraph from '@app/lineageV3/useComputeGraph/boundingBoxes/computeBoundingBoxGraph';
+import { computeSiblingRepresentatives, getHiddenSiblingUrns } from '@app/lineageV3/useComputeGraph/combineSiblings';
 import computeDataFlowGraph from '@app/lineageV3/useComputeGraph/computeDataFlowGraph';
 import computeImpactAnalysisGraph from '@app/lineageV3/useComputeGraph/computeImpactAnalysisGraph';
 import getFineGrainedLineage, { FineGrainedLineageData } from '@app/lineageV3/useComputeGraph/getFineGrainedLineage';
@@ -33,6 +35,8 @@ interface ProcessedData {
     /** Adjacency list of the computed graph, e.g. with edges connected through hidden nodes.
      * Used to compute node highlighting. */
     adjacencyList: NodeContext['adjacencyList'];
+    /** Combined siblings that are not drawn, but whose data is still needed, e.g. for their column lineage. */
+    hiddenSiblingUrns: string[];
 }
 
 /**
@@ -56,19 +60,31 @@ export default function useComputeGraph(): ProcessedData {
         hideTransformations,
         showDataProcessInstances,
         showGhostEntities,
+        combineSiblings: shouldCombineSiblings,
         outputPortsOnly,
         boundingBoxEntities,
     } = useContext(LineageNodesContext);
     const displayVersionNumber = displayVersion[0];
     const { isModuleView } = useContext(LineageGraphContext);
 
+    const siblingRepresentatives = useMemo(
+        () =>
+            shouldCombineSiblings && supportsCombineSiblings(rootType)
+                ? computeSiblingRepresentatives(nodes, rootUrn)
+                : new Map<string, string>(),
+        // nodes is mutated in place; entities loading bumps dataVersion, adding nodes bumps nodeVersion
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+        [shouldCombineSiblings, rootType, rootUrn, nodes, nodeVersion, dataVersion],
+    );
+    const hiddenSiblingUrns = useMemo(() => getHiddenSiblingUrns(siblingRepresentatives), [siblingRepresentatives]);
+
     const fineGrainedLineage = useMemo(
         () => {
-            const fgl = getFineGrainedLineage({ nodes, edges, rootType }, entityRegistry);
+            const fgl = getFineGrainedLineage({ nodes, edges, rootType, siblingRepresentatives }, entityRegistry);
             console.debug(fgl);
             return fgl;
         }, // eslint-disable-next-line react-hooks/exhaustive-deps
-        [nodes, edges, rootType, entityRegistry, dataVersion],
+        [nodes, edges, rootType, entityRegistry, dataVersion, siblingRepresentatives],
     );
 
     const {
@@ -91,6 +107,7 @@ export default function useComputeGraph(): ProcessedData {
                 showGhostEntities,
                 outputPortsOnly,
                 boundingBoxEntities,
+                siblingRepresentatives,
             };
 
             if (rootType === EntityType.DataFlow) {
@@ -150,6 +167,7 @@ export default function useComputeGraph(): ProcessedData {
             showDataProcessInstances,
             showGhostEntities,
             outputPortsOnly,
+            siblingRepresentatives,
             entityRegistry,
             ignoreSchemaFieldStatus,
             dataVersion,
@@ -167,5 +185,6 @@ export default function useComputeGraph(): ProcessedData {
         levelsMap,
         lineageFilters,
         adjacencyList: displayedAdjacencyList,
+        hiddenSiblingUrns,
     };
 }

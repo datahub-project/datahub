@@ -19,6 +19,8 @@
     "controls.contractView.label": "Esci da schermo intero",
     "controls.expandView.label": "Schermo intero",
     "controls.filter.label": "Filtro",
+    "controls.filters.combineSiblings.description": "Mostra i dataset fratelli, come un modello dbt e la sua tabella del warehouse, come un unico nodo.",
+    "controls.filters.combineSiblings.label": "Combina dataset fratelli",
     "controls.filters.description": "Nascondi o mostra gli asset nel grafico.",
     "controls.filters.hideProcessInstances.label": "Nascondi Process Instance",
     "controls.filters.hideProcessInstances.tooltip": "Nasconde i Run delle Attività. Non nasconde il nodo Home.",

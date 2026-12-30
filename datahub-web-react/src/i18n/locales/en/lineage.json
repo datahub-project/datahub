@@ -19,6 +19,8 @@
     "controls.contractView.label": "Exit Fullscreen",
     "controls.expandView.label": "Fullscreen",
     "controls.filter.label": "Filter",
+    "controls.filters.combineSiblings.description": "Show sibling datasets, such as a dbt model and its warehouse table, as one node.",
+    "controls.filters.combineSiblings.label": "Combine Sibling Datasets",
     "controls.filters.description": "Hide or show assets on the graph.",
     "controls.filters.hideProcessInstances.label": "Hide Process Instances",
     "controls.filters.hideProcessInstances.tooltip": "Hide task runs. Will not hide home node.",

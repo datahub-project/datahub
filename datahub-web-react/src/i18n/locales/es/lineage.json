@@ -19,6 +19,8 @@
     "controls.contractView.label": "Salir de pantalla completa",
     "controls.expandView.label": "Pantalla completa",
     "controls.filter.label": "Filtrar",
+    "controls.filters.combineSiblings.description": "Muestra los datasets hermanos, como un modelo de dbt y su tabla del almacén, como un solo nodo.",
+    "controls.filters.combineSiblings.label": "Combinar datasets hermanos",
     "controls.filters.description": "Ocultar o mostrar activos en el gráfico.",
     "controls.filters.hideProcessInstances.label": "Ocultar Process Instances",
     "controls.filters.hideProcessInstances.tooltip": "Ocultar las ejecuciones de Tasks. No ocultará el nodo de inicio.",

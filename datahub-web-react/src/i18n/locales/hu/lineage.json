@@ -19,6 +19,8 @@
     "controls.contractView.label": "Kilépés a teljes képernyőből",
     "controls.expandView.label": "Teljes képernyő",
     "controls.filter.label": "Szűrő",
+    "controls.filters.combineSiblings.description": "A testvér adathalmazokat, például egy dbt-modellt és annak raktártábláját egyetlen csomópontként jeleníti meg.",
+    "controls.filters.combineSiblings.label": "Testvér adathalmazok egyesítése",
     "controls.filters.description": "Eszközök elrejtése vagy megjelenítése a gráfon.",
     "controls.filters.hideProcessInstances.label": "Folyamatpéldányok elrejtése",
     "controls.filters.hideProcessInstances.tooltip": "Feladatfuttatások elrejtése. A kezdőcsomópontot nem rejti el.",

@@ -26,9 +26,10 @@ vi.mock('@app/useAppConfig', async (importOriginal) => ({
     useAppConfig: () => ({ config: { featureFlags: {} } }),
 }));
 
+const vizConfig = vi.hoisted(() => ({ current: null as Record<string, unknown> | null }));
 vi.mock('@app/useEntityRegistry', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@app/useEntityRegistry')>()),
-    useEntityRegistry: () => ({ getLineageVizConfigV2: () => null, getLineageAssets: () => [] }),
+    useEntityRegistry: () => ({ getLineageVizConfigV2: () => vizConfig.current, getLineageAssets: () => [] }),
 }));
 
 vi.mock('@app/lineageV3/common', async (importOriginal) => ({
@@ -86,6 +87,7 @@ function makeContext(): NodeContext {
 describe('useBulkEntityLineage', () => {
     beforeEach(() => {
         timeParams.current = { startTimeMillis: undefined, endTimeMillis: undefined };
+        vizConfig.current = null;
         notificationError.mockClear();
     });
 
@@ -142,5 +144,120 @@ describe('useBulkEntityLineage', () => {
         rerender();
 
         await waitFor(() => expect(requestCount).toBe(2));
+    });
+
+    describe('siblings combined into one node', () => {
+        const TABLE = 'urn:li:dataset:(urn:li:dataPlatform:snowflake,db.orders,PROD)';
+        const MODEL = 'urn:li:dataset:(urn:li:dataPlatform:dbt,db.orders,PROD)';
+        const NEXT_MODEL = 'urn:li:dataset:(urn:li:dataPlatform:dbt,db.order_totals,PROD)';
+
+        // The dbt model, found upstream of the home table, has a downstream model of its own. Only the
+        // model's upstream is needed in the separate view, but a combined node has lineage in both directions.
+        function makeSiblingContext(): NodeContext {
+            const context = makeContext();
+            const node = (urn: string, direction: LineageDirection | undefined, fetchStatus: Record<string, string>) =>
+                ({
+                    id: urn,
+                    urn,
+                    type: EntityType.Dataset,
+                    direction,
+                    isExpanded: {},
+                    fetchStatus,
+                    filters: {},
+                }) as unknown as LineageEntity;
+            context.nodes.clear();
+            context.nodes.set(TABLE, node(TABLE, undefined, { UPSTREAM: 'UNFETCHED', DOWNSTREAM: 'UNFETCHED' }));
+            context.nodes.set(
+                MODEL,
+                node(MODEL, LineageDirection.Upstream, { UPSTREAM: 'UNFETCHED', DOWNSTREAM: 'UNNEEDED' }),
+            );
+            return context;
+        }
+
+        async function loadModel(combineSiblings: boolean) {
+            vizConfig.current = {
+                urn: MODEL,
+                name: 'orders',
+                type: EntityType.Dataset,
+                exists: true,
+                siblingUrns: [TABLE],
+                downstreamRelationships: [
+                    { urn: NEXT_MODEL, entity: { urn: NEXT_MODEL, type: EntityType.Dataset }, paths: [] },
+                ],
+            };
+            const mocks = [
+                {
+                    request: { query: GetBulkEntityLineageV2Document },
+                    variableMatcher: () => true,
+                    result: { data: { entities: [{ type: EntityType.Dataset, urn: MODEL }] } },
+                },
+            ];
+            const context = { ...makeSiblingContext(), rootUrn: TABLE, combineSiblings };
+            const wrapper = ({ children }: { children?: ReactNode }) => (
+                <MockedProvider mocks={mocks} addTypename={false}>
+                    <LineageNodesContext.Provider value={context}>{children}</LineageNodesContext.Provider>
+                </MockedProvider>
+            );
+
+            renderHook(() => useBulkEntityLineage([MODEL]), { wrapper });
+            await waitFor(() => expect(context.nodes.get(MODEL)?.entity).toBeDefined());
+            return context;
+        }
+
+        it("adds a combined sibling's neighbors in a direction only its representative needs", async () => {
+            const context = await loadModel(true);
+
+            expect(context.nodes.has(NEXT_MODEL)).toBe(true);
+            expect(context.edges.has(`${MODEL}-:-${NEXT_MODEL}`)).toBe(true);
+        });
+
+        it('adds the neighbors of a sibling that loaded before its group was known', async () => {
+            const downstreamRelationships = [
+                { urn: NEXT_MODEL, entity: { urn: NEXT_MODEL, type: EntityType.Dataset }, paths: [] },
+            ];
+            // The model's entity is already set, without its downstream model, as it was not needed. Now the home
+            // table loads and says the model is its sibling.
+            vizConfig.current = {
+                urn: TABLE,
+                name: 'orders',
+                type: EntityType.Dataset,
+                exists: true,
+                siblingUrns: [MODEL],
+            };
+            const mocks = [
+                {
+                    request: { query: GetBulkEntityLineageV2Document },
+                    variableMatcher: () => true,
+                    result: { data: { entities: [{ type: EntityType.Dataset, urn: TABLE }] } },
+                },
+            ];
+            const context = { ...makeSiblingContext(), rootUrn: TABLE, combineSiblings: true };
+            const model = context.nodes.get(MODEL) as LineageEntity;
+            model.entity = {
+                urn: MODEL,
+                type: EntityType.Dataset,
+                name: 'orders',
+                exists: true,
+                siblingUrns: [TABLE],
+                downstreamRelationships,
+            } as unknown as LineageEntity['entity'];
+            const wrapper = ({ children }: { children?: ReactNode }) => (
+                <MockedProvider mocks={mocks} addTypename={false}>
+                    <LineageNodesContext.Provider value={context}>{children}</LineageNodesContext.Provider>
+                </MockedProvider>
+            );
+
+            renderHook(() => useBulkEntityLineage([TABLE]), { wrapper });
+
+            await waitFor(() => expect(context.nodes.has(NEXT_MODEL)).toBe(true));
+            expect(context.edges.has(`${MODEL}-:-${NEXT_MODEL}`)).toBe(true);
+        });
+
+        it('does not add them when siblings are not combined', async () => {
+            const context = await loadModel(false);
+
+            expect(context.nodes.has(NEXT_MODEL)).toBe(false);
+            expect(context.edges.has(`${MODEL}-:-${NEXT_MODEL}`)).toBe(false);
+        });
     });
 });

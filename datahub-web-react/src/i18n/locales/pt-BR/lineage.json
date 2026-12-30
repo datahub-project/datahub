@@ -19,6 +19,8 @@
     "controls.contractView.label": "Sair da Tela Cheia",
     "controls.expandView.label": "Tela Cheia",
     "controls.filter.label": "Filtro",
+    "controls.filters.combineSiblings.description": "Mostra datasets irmãos, como um modelo dbt e sua tabela do data warehouse, como um único nó.",
+    "controls.filters.combineSiblings.label": "Combinar datasets irmãos",
     "controls.filters.description": "Oculte ou exiba ativos no grafo.",
     "controls.filters.hideProcessInstances.label": "Ocultar Instâncias de Processo",
     "controls.filters.hideProcessInstances.tooltip": "Oculta execuções de tarefas. Não oculta o nó inicial.",

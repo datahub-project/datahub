@@ -40,6 +40,20 @@ By default, the UI shows the latest version of the lineage. The time picker can 
 
 In this example, data flows from between different Snowflake tables orchestrated by dbt into Looker views and explores.
 
+### Combining Sibling Datasets
+
+A dbt model and the warehouse table it builds are _siblings_: two datasets that describe the same asset. By default the lineage graph draws them as two nodes, with the model as a transformation step in front of the table.
+Open **Advanced** in the lineage toolbar and select **Combine Sibling Datasets** to draw each group of siblings as one node instead:
+
+- The node shows the platform icon of every sibling, the primary sibling's first, and takes the primary sibling's name. Selecting it opens the combined entity, with a link to each sibling.
+- It has the upstream and downstream lineage of all its siblings. The edge between the siblings is not drawn.
+- Column-level lineage is kept: a column of a sibling is shown on the same column of the combined node.
+
+Clear the option to return to separate nodes. The choice is remembered in your browser, and applies to the lineage graph of datasets, charts and other assets, not to column lineage, data flows or data products.
+Only siblings that are in the graph are combined, and **Hide Transformations** still applies to what remains.
+
+Separately, the deployment setting [`HIDE_DBT_SOURCE_IN_LINEAGE`](../../deploy/environment-vars.md) folds dbt _sources_, but not models, into their warehouse table for every user.
+
 ### Column Level Lineage
 
 Column-level lineage **tracks changes and movements for each specific data column.** This approach is often contrasted with table-level lineage, which specifies lineage at the table level. Column lineage can be visualized while viewing table-level

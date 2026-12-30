@@ -12,6 +12,7 @@ import DAGNodeInitializer from '@app/lineageV3/initialize/DataFlowGraphInitializ
 import DataProductGraphInitializer from '@app/lineageV3/initialize/DataProductGraphInitializer';
 import ImpactAnalysisNodeInitializer from '@app/lineageV3/initialize/ImpactAnalysisNodeInitializer';
 import SemanticModelGraphInitializer from '@app/lineageV3/initialize/SemanticModelGraphInitializer';
+import useShouldCombineSiblings from '@app/lineageV3/settings/useShouldCombineSiblings';
 import useShouldHideTransformations from '@app/lineageV3/settings/useShouldHideTransformations';
 import useShouldShowDataProcessInstances from '@app/lineageV3/settings/useShouldShowDataProcessInstances';
 import useShouldShowGhostEntities from '@app/lineageV3/settings/useShouldShowGhostEntities';
@@ -50,6 +51,7 @@ export default function LineageExplorer(props: Props) {
     const [showDataProcessInstances, setShowDataProcessInstances] = useShouldShowDataProcessInstances();
 
     const [showGhostEntities, setShowGhostEntities] = useShouldShowGhostEntities(type);
+    const [combineSiblings, setCombineSiblings] = useShouldCombineSiblings();
     const [outputPortsOnly, setOutputPortsOnly] = useState(false);
 
     const context: NodeContext = {
@@ -75,6 +77,8 @@ export default function LineageExplorer(props: Props) {
         setShowDataProcessInstances,
         showGhostEntities,
         setShowGhostEntities,
+        combineSiblings,
+        setCombineSiblings,
         outputPortsOnly,
         setOutputPortsOnly,
     };
