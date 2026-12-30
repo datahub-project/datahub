@@ -5,6 +5,8 @@
     "queriesTab.addUnauthorizedMessage": "Sinulla ei ole käyttöoikeutta lisätä kyselyjä tähän entiteettiin.",
     "queriesTab.downstreamQueriesTitle": "Alavirran kyselyt",
     "queriesTab.downstreamQueriesTooltip": "Kyselyt, jotka tukevat alavirran kohteita",
+    "queriesTab.emptyDescription": "Nosta esiin kyselyitä, jotka auttavat muita ymmärtämään ja käyttämään tätä tietoaineistoa.",
+    "queriesTab.emptyTitle": "Ei vielä kyselyitä",
     "queriesTab.highlightedQueriesTitle": "Korostetut kyselyt",
     "queriesTab.highlightedQueriesTooltip": "Tähän tietoaineistoon liittyvät kuratoidut kyselyt",
     "queriesTab.noViewPermission": "Sinulla ei ole käyttöoikeutta nähdä tämän tietoaineiston kyselyitä.",

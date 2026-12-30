@@ -33,6 +33,7 @@
     "list.created": "Luotu {{time}}",
     "list.createdBy": "Luotu {{time}} – <actor></actor>",
     "list.empty": "Ei vielä häiriöitä",
+    "list.emptyDescription": "Luo häiriö, jolla merkitset ja seuraat tämän kohteen dataongelmaa.",
     "list.noAdditionalDetails": "Ei lisätietoja",
     "list.reopen": "Avaa häiriö uudelleen",
     "list.resolved": "Ratkaistu {{time}}",

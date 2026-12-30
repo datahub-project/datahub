@@ -43,6 +43,7 @@
     "groups.urnCopied": "URN kopioitu leikepöydälle",
     "inviteToken.copiedSuccess": "Kutsulinkki kopioitu leikepöydälle",
     "inviteToken.copyTooltip": "Kopioi kutsulinkki.",
+    "inviteToken.expiresAt": "Tämä linkki vanhenee: {{date}}. Jos avaat tämän ikkunan sen jälkeen, näet uuden linkin.",
     "inviteToken.createError": "Kutsutunnuksen luominen roolille {{roleName}} epäonnistui: \n {{error}}",
     "inviteToken.footerText": "Kopioi kutsulinkki lähetettäväksi käyttäjillesi. Kun he liittyvät, käyttäjät saavat automaattisesti valitun roolin.",
     "inviteToken.footerTextNoRole": "Kopioi kutsulinkki lähetettäväksi käyttäjillesi. He voivat luoda tilin, eikä heille määritetä roolia.",
