@@ -8,7 +8,6 @@ from datahub.ingestion.source.documents.kit.builder import (
 from datahub.metadata.schema_classes import (
     DataPlatformInstanceClass,
     DocumentInfoClass,
-    StatusClass,
 )
 
 
@@ -23,7 +22,7 @@ def test_document_id_requires_a_native_id() -> None:
 
 
 @pytest.mark.parametrize("mode", list(DocumentImportMode))
-def test_both_import_modes_carry_the_platform_and_are_not_removed(
+def test_both_import_modes_carry_the_platform(
     mode: DocumentImportMode,
 ) -> None:
     doc = SourceDocumentBuilder("example", "tenant", mode).build(
@@ -42,5 +41,3 @@ def test_both_import_modes_carry_the_platform_and_are_not_removed(
     assert instance is not None
     assert instance.platform == "urn:li:dataPlatform:example"
     assert instance.instance is not None and "tenant" in instance.instance
-    status = doc._get_aspect(StatusClass)
-    assert status is not None and status.removed is False

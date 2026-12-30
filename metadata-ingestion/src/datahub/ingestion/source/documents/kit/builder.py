@@ -16,7 +16,6 @@ from datahub.metadata.schema_classes import (
     OwnerClass,
     OwnershipClass,
     OwnershipTypeClass,
-    StatusClass,
 )
 from datahub.sdk.document import Document
 from datahub.specific.aspect_helpers.ownership import HasOwnershipPatch
@@ -117,9 +116,6 @@ class SourceDocumentBuilder:
         )
         if browse_path:
             doc._set_aspect(browse_path)
-        # The source system is the source of truth: an item that exists again there
-        # must not stay soft-deleted from an earlier run.
-        doc._set_aspect(StatusClass(removed=False))
         return doc
 
     def ownership_workunits(
