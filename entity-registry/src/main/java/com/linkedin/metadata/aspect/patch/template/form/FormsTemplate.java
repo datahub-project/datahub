@@ -120,7 +120,7 @@ public class FormsTemplate implements ArrayMergingTemplate<Forms> {
         .elements()
         .forEachRemaining(
             node -> {
-              boolean isComplete = node.get(IS_COMPLETE_FIELD_NAME).asBoolean();
+              boolean isComplete = node.path(IS_COMPLETE_FIELD_NAME).asBoolean();
               JsonNode rebased = formAssociationTemplate.rebaseFields(node);
               if (isComplete) {
                 completedForms.add(rebased);

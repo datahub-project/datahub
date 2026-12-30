@@ -129,4 +129,31 @@ public class FormsPatchBuilderTest {
     assertNotNull(pathValues);
     assertEquals(pathValues.size(), 2);
   }
+
+  @Test
+  public void testCompleteFormEncodesSlashInUrn() throws Exception {
+    FormAssociation form = new FormAssociation().setUrn(UrnUtils.getUrn("urn:li:form:a/b"));
+
+    builder.completeForm(form);
+
+    List<ImmutableTriple<String, String, JsonNode>> pathValues = builder.getPathValues();
+    assertEquals(pathValues.size(), 1);
+    assertEquals(pathValues.get(0).getMiddle(), "/forms/urn:li:form:a~1b");
+  }
+
+  @Test
+  public void testPromptPathsEncodeSlashInUrnAndPromptId() throws Exception {
+    Urn formUrn = UrnUtils.getUrn("urn:li:form:a/b");
+    FormPromptAssociation prompt = new FormPromptAssociation();
+    prompt.setId("p/1");
+    prompt.setLastModified(
+        new AuditStamp().setActor(UrnUtils.getUrn("urn:li:corpuser:testUser")).setTime(123L));
+
+    builder.completePrompt(formUrn, prompt).markPromptIncomplete(formUrn, prompt);
+
+    List<ImmutableTriple<String, String, JsonNode>> pathValues = builder.getPathValues();
+    assertEquals(pathValues.size(), 2);
+    assertEquals(pathValues.get(0).getMiddle(), "/forms/urn:li:form:a~1b/prompts/p~11");
+    assertEquals(pathValues.get(1).getMiddle(), "/forms/urn:li:form:a~1b/prompts/p~11");
+  }
 }

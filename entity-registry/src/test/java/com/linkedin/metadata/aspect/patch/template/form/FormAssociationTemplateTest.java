@@ -140,4 +140,26 @@ public class FormAssociationTemplateTest {
     FormAssociation cleanResult = template.applyPatch(completeResult, cleanupBuilder.build());
     assertEquals(cleanResult, template.getDefault());
   }
+
+  @Test
+  public void testAddPromptWithoutIsCompleteLandsIncomplete() throws Exception {
+    FormAssociationTemplate template = new FormAssociationTemplate();
+    Urn actor = UrnUtils.getUrn("urn:li:corpuser:testUser");
+
+    JsonPatchBuilder patchBuilder = Json.createPatchBuilder();
+    patchBuilder.add(
+        "/prompts/p1",
+        Json.createObjectBuilder()
+            .add("id", "p1")
+            .add(
+                "lastModified",
+                Json.createObjectBuilder().add("time", 123L).add("actor", actor.toString()))
+            .build());
+
+    FormAssociation result = template.applyPatch(template.getDefault(), patchBuilder.build());
+
+    assertEquals(result.getIncompletePrompts().size(), 1);
+    assertEquals(result.getIncompletePrompts().get(0).getId(), "p1");
+    assertEquals(result.getCompletedPrompts().size(), 0);
+  }
 }

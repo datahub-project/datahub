@@ -4,6 +4,7 @@ import static org.testng.Assert.*;
 
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.FormAssociation;
+import com.linkedin.common.FormAssociationArray;
 import com.linkedin.common.FormPromptAssociation;
 import com.linkedin.common.FormVerificationAssociation;
 import com.linkedin.common.FormVerificationAssociationArray;
@@ -235,6 +236,66 @@ public class FormsTemplateTest {
     assertEquals(
         cleanResult,
         template.getDefault().setVerifications(new FormVerificationAssociationArray()));
+  }
+
+  @Test
+  public void testAddFormWithoutIsCompleteLandsIncomplete() throws Exception {
+    FormsTemplate template = new FormsTemplate();
+    Urn formUrn = UrnUtils.getUrn("urn:li:form:testForm1");
+
+    JsonPatchBuilder patchBuilder = Json.createPatchBuilder();
+    patchBuilder.add(
+        "/forms/" + formUrn, Json.createObjectBuilder().add("urn", formUrn.toString()).build());
+
+    Forms result = template.applyPatch(template.getDefault(), patchBuilder.build());
+
+    assertEquals(result.getIncompleteForms().size(), 1);
+    assertEquals(result.getIncompleteForms().get(0).getUrn(), formUrn);
+    assertEquals(result.getCompletedForms().size(), 0);
+  }
+
+  @Test
+  public void testAddPromptUnderAbsentFormWithoutIsComplete() throws Exception {
+    FormsTemplate template = new FormsTemplate();
+    Urn formUrn = UrnUtils.getUrn("urn:li:form:notOnAsset");
+    Urn actor = UrnUtils.getUrn("urn:li:corpuser:testUser");
+
+    JsonPatchBuilder patchBuilder = Json.createPatchBuilder();
+    patchBuilder.add(
+        "/forms/" + formUrn + "/prompts/p1",
+        Json.createObjectBuilder()
+            .add("id", "p1")
+            .add(
+                "lastModified",
+                Json.createObjectBuilder().add("time", 123L).add("actor", actor.toString()))
+            .build());
+
+    Forms result = template.applyPatch(template.getDefault(), patchBuilder.build());
+
+    assertEquals(result.getCompletedForms().size(), 0);
+    assertEquals(result.getIncompleteForms().size(), 1);
+    FormAssociation form = result.getIncompleteForms().get(0);
+    assertEquals(form.getIncompletePrompts().size(), 1);
+    assertEquals(form.getIncompletePrompts().get(0).getId(), "p1");
+    assertEquals(form.getCompletedPrompts().size(), 0);
+  }
+
+  @Test
+  public void testCompleteFormWithSlashInUrn() throws Exception {
+    FormsTemplate template = new FormsTemplate();
+    Urn datasetUrn = UrnUtils.getUrn(TEST_DATASET_URN);
+    Urn formUrn = UrnUtils.getUrn("urn:li:form:a/b");
+    Forms forms = template.getDefault();
+    forms.setIncompleteForms(new FormAssociationArray(new FormAssociation().setUrn(formUrn)));
+
+    FormsPatchBuilder builder = new FormsPatchBuilder();
+    builder.urn(datasetUrn);
+    builder.completeForm(new FormAssociation().setUrn(formUrn));
+    Forms result = template.applyPatch(forms, convertToJsonPatch(builder.build()));
+
+    assertEquals(result.getIncompleteForms().size(), 0);
+    assertEquals(result.getCompletedForms().size(), 1);
+    assertEquals(result.getCompletedForms().get(0).getUrn(), formUrn);
   }
 
   public static JsonPatch convertToJsonPatch(MetadataChangeProposal mcp) {

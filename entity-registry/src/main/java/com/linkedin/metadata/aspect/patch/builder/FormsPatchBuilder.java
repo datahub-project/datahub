@@ -36,11 +36,11 @@ public class FormsPatchBuilder extends AbstractMultiFieldPatchBuilder<FormsPatch
               "/"
                   + FORMS_FIELD
                   + "/"
-                  + formUrn
+                  + encodeValueUrn(formUrn)
                   + "/"
                   + PROMPTS_FIELD
                   + "/"
-                  + promptAssociation.getId(),
+                  + encodeValue(promptAssociation.getId()),
               promptNode));
       return this;
     } catch (JsonProcessingException e) {
@@ -61,11 +61,11 @@ public class FormsPatchBuilder extends AbstractMultiFieldPatchBuilder<FormsPatch
               "/"
                   + FORMS_FIELD
                   + "/"
-                  + formUrn
+                  + encodeValueUrn(formUrn)
                   + "/"
                   + PROMPTS_FIELD
                   + "/"
-                  + promptAssociation.getId(),
+                  + encodeValue(promptAssociation.getId()),
               promptNode));
       return this;
     } catch (JsonProcessingException e) {
@@ -84,7 +84,7 @@ public class FormsPatchBuilder extends AbstractMultiFieldPatchBuilder<FormsPatch
       pathValues.add(
           ImmutableTriple.of(
               PatchOperationType.ADD.getValue(),
-              "/" + FORMS_FIELD + "/" + formAssociation.getUrn(),
+              "/" + FORMS_FIELD + "/" + encodeValueUrn(formAssociation.getUrn()),
               formNode));
       return this;
     } catch (JsonProcessingException e) {

@@ -86,7 +86,7 @@ public class FormAssociationTemplate implements ArrayMergingTemplate<FormAssocia
         .elements()
         .forEachRemaining(
             node -> {
-              boolean isComplete = node.get(IS_COMPLETE_FIELD_NAME).asBoolean();
+              boolean isComplete = node.path(IS_COMPLETE_FIELD_NAME).asBoolean();
               ((ObjectNode) node).remove(IS_COMPLETE_FIELD_NAME);
               if (isComplete) {
                 completedPrompts.add(node);
