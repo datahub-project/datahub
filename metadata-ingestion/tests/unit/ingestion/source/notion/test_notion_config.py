@@ -222,11 +222,21 @@ def test_page_and_database_ids_accept_notion_urls():
         api_key=SecretStr("secret_test_key"),
         page_ids=[
             "https://www.notion.so/acme/Page-Title-2bffc6a642778024971c9d0f26faa480?v=abc#top",
+            "https://app.notion.com/p/Page-Title-2bffc6a642778024971c9d0f26faa481?pvs=4",
         ],
-        database_ids=["https://notion.so/abcdef01234567890123456789012345/"],
+        database_ids=[
+            "https://notion.so/abcdef01234567890123456789012345/",
+            "https://app.notion.com/p/abcdef01234567890123456789012346?v=abc",
+        ],
     )
-    assert config.page_ids == ["2bffc6a6-4277-8024-971c-9d0f26faa480"]
-    assert config.database_ids == ["abcdef01-2345-6789-0123-456789012345"]
+    assert config.page_ids == [
+        "2bffc6a6-4277-8024-971c-9d0f26faa480",
+        "2bffc6a6-4277-8024-971c-9d0f26faa481",
+    ]
+    assert config.database_ids == [
+        "abcdef01-2345-6789-0123-456789012345",
+        "abcdef01-2345-6789-0123-456789012346",
+    ]
 
 
 def test_notion_url_without_id_is_rejected():

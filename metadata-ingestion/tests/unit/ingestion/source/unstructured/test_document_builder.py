@@ -1,5 +1,7 @@
 """Tests for DocumentEntityBuilder import mode handling."""
 
+import pytest
+
 from datahub.ingestion.source.unstructured.config import (
     DocumentMappingConfig,
     TitleExtractionConfig,
@@ -60,13 +62,21 @@ def _title_extractor() -> TitleExtractor:
     return TitleExtractor(TitleExtractionConfig())
 
 
-def test_extract_title_prefers_notion_url_slug() -> None:
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "https://www.notion.so",
+        "https://www.notion.so/acme",
+        "https://app.notion.com/p",
+    ],
+)
+def test_extract_title_prefers_notion_url_slug(base_url: str) -> None:
     title = _title_extractor().extract_title(
         elements=[{"type": "NarrativeText", "text": "some body text"}],
         filename=f"{_NOTION_PAGE_ID}.html",
         metadata={
             "data_source": {
-                "url": f"https://www.notion.so/Patching-upsert-in-SDK-v2-{_NOTION_PAGE_ID}"
+                "url": f"{base_url}/Patching-upsert-in-SDK-v2-{_NOTION_PAGE_ID}?pvs=4"
             }
         },
     )

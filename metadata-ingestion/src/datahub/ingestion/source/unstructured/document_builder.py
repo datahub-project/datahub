@@ -6,12 +6,14 @@ import re
 import uuid
 from datetime import datetime
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
 from datahub.ingestion.source.unstructured.config import (
     DocumentMappingConfig,
     IdNormalizationConfig,
     TitleExtractionConfig,
 )
+from datahub.ingestion.source.unstructured.notion_urls import is_notion_url
 from datahub.metadata.schema_classes import DocumentStateClass
 from datahub.sdk.document import Document
 
@@ -90,17 +92,13 @@ class TitleExtractor:
 
         Notion URLs have format:
         https://www.notion.so/Title-With-Dashes-{32-char-uuid}
+        https://app.notion.com/p/Title-With-Dashes-{32-char-uuid}
         """
-        if not url or "notion.so" not in url:
+        if not url or not is_notion_url(url):
             return None
 
-        # Extract the path after notion.so/
         # Example: "Patching-upsert-in-SDK-v2-2aafc6a6427780d1b553d4afb741bf22"
-        match = re.search(r"notion\.so/(?:.*?/)?([^/?#]+)", url)
-        if not match:
-            return None
-
-        path_segment = match.group(1)
+        path_segment = urlparse(url).path.rstrip("/").split("/")[-1]
 
         # Remove the UUID suffix (last 32 hex chars, might be preceded by hyphen)
         # Pattern: anything followed by a hyphen and 32 hex chars at the end
