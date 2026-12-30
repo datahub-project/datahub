@@ -8,28 +8,26 @@ from pydantic import SecretStr
 
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
-from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.source.notion.notion_config import NotionSourceConfig
 from datahub.ingestion.source.notion.notion_hierarchy import NotionHierarchyExtractor
 from datahub.ingestion.source.notion.notion_report import NotionSourceReport
-from datahub.ingestion.source.notion.notion_source import NotionSource
+from datahub.ingestion.source.notion.notion_source import (
+    PROP_CONTENT_HASH,
+    NotionSource,
+)
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
-    StatefulStaleMetadataRemovalConfig,
+    StaleEntityRemovalHandler,
 )
 from datahub.ingestion.source.unstructured.chunking_source import (
-    DocumentChunkingReport,
     DocumentChunkingSource,
     SkipMarkerReadError,
 )
-from datahub.ingestion.source.unstructured.document_builder import (
-    ContentMapper,
-    DocumentEntityBuilder,
-)
-from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
-    AutoStaleEntityRemovalProcessor,
-)
 from datahub.sdk.document import Document
-from tests.unit.ingestion.source.notion.conftest import PAGE_ID, make_notion_source
+from tests.unit.ingestion.source.notion.conftest import (
+    PAGE_ID,
+    document_infos,
+    make_notion_source,
+)
 
 
 def test_source_initialization(notion_source):
@@ -333,29 +331,12 @@ def test_should_skip_file_text_long_enough():
 # Stateful Ingestion Tests
 
 
-def test_stateful_ingestion_processor_wired_up():
-    """Verify that AutoStaleEntityRemovalProcessor is in the workunit processor chain."""
-    config = NotionSourceConfig(
-        api_key=SecretStr("secret_test_key"),
-        page_ids=["2bffc6a6-4277-8024-97c9-d0f26faa4480"],
-        embedding={
-            "provider": "bedrock",
-            "model": "cohere.embed-english-v3",
-            "aws_region": "us-west-2",
-            "allow_local_embedding_config": True,
-        },
-        stateful_ingestion={"enabled": True, "remove_stale_metadata": True},
+def test_stale_removal_keeps_its_saved_state_across_the_upgrade(notion_source):
+    """Another job id would start from an empty state, so pages deleted in Notion
+    around the upgrade would never be removed from DataHub."""
+    assert notion_source.stale_entity_removal_handler.job_id == (
+        StaleEntityRemovalHandler.compute_job_id(notion_source.infer_platform())
     )
-    ctx = PipelineContext(run_id="test_run", pipeline_name="test_run")
-    ctx.graph = create_autospec(DataHubGraph, instance=True)
-    source = NotionSource(config=config, ctx=ctx)
-
-    processors = source.get_workunit_processors()
-    assert any(
-        isinstance(getattr(p, "__self__", None), AutoStaleEntityRemovalProcessor)
-        for p in processors
-        if p
-    ), "AutoStaleEntityRemovalProcessor must be in the workunit processor chain"
 
 
 def test_report_is_notion_source_report(notion_source):
@@ -553,292 +534,6 @@ def test_stateful_ingestion_config_settings():
     assert config.stateful_ingestion.enabled is True
     assert config.stateful_ingestion.remove_stale_metadata is True
     assert config.stateful_ingestion.fail_safe_threshold == 75.0
-
-
-# Content-based Change Detection Tests
-
-
-def test_get_processing_config_fingerprint():
-    """Test that processing config fingerprint includes all relevant settings."""
-    config = NotionSourceConfig(
-        api_key=SecretStr("secret_test_key"),
-        page_ids=["2bffc6a6-4277-8024-97c9-d0f26faa4480"],
-        chunking={"strategy": "by_title", "max_characters": 500},
-        embedding={
-            "provider": "bedrock",
-            "model": "cohere.embed-english-v3",
-            "aws_region": "us-west-2",
-            "allow_local_embedding_config": True,
-        },
-    )
-    ctx = PipelineContext(run_id="test")
-    source = NotionSource(config=config, ctx=ctx)
-
-    fingerprint = source._get_processing_config_fingerprint()
-
-    # Verify all config elements are included
-    assert fingerprint["chunking_enabled"] is True
-    assert fingerprint["chunking_strategy"] == "by_title"
-    assert fingerprint["chunking_max_characters"] == 500
-    assert fingerprint["embedding_enabled"] is True
-    assert fingerprint["embedding_provider"] == "bedrock"
-    assert fingerprint["embedding_model"] == "cohere.embed-english-v3"
-    assert "partition_strategy" in fingerprint
-    assert "hierarchy_enabled" in fingerprint
-
-
-def test_get_processing_config_fingerprint_no_chunking():
-    """Test config fingerprint when chunking is disabled (no embedding provider)."""
-    config = NotionSourceConfig(
-        api_key=SecretStr("secret_test_key"),
-        page_ids=["2bffc6a6-4277-8024-97c9-d0f26faa4480"],
-        # No embedding provider = chunking/embedding disabled
-        embedding={
-            "allow_local_embedding_config": True,
-        },
-    )
-    ctx = PipelineContext(run_id="test")
-    source = NotionSource(config=config, ctx=ctx)
-
-    fingerprint = source._get_processing_config_fingerprint()
-
-    # When chunking disabled, chunking/embedding settings should be None
-    assert fingerprint["chunking_enabled"] is False
-    assert fingerprint["chunking_strategy"] is None
-    assert fingerprint["embedding_enabled"] is False
-    assert fingerprint["embedding_provider"] is None
-
-
-def test_calculate_document_hash_includes_config():
-    """Test that document hash includes both content and config."""
-    config = NotionSourceConfig(
-        api_key=SecretStr("secret_test_key"),
-        page_ids=["2bffc6a6-4277-8024-97c9-d0f26faa4480"],
-        chunking={"strategy": "by_title"},
-        embedding={
-            "provider": "bedrock",
-            "model": "cohere.embed-english-v3",
-            "aws_region": "us-west-2",
-            "allow_local_embedding_config": True,
-        },
-    )
-    ctx = PipelineContext(run_id="test")
-    source = NotionSource(config=config, ctx=ctx)
-
-    text = "Test document content"
-    page_id = "test-page-id"
-
-    hash1 = source._calculate_document_hash(text, page_id)
-
-    # Hash should be deterministic
-    hash2 = source._calculate_document_hash(text, page_id)
-    assert hash1 == hash2
-
-    # Hash should be valid SHA256 (64 hex characters)
-    assert len(hash1) == 64
-    assert all(c in "0123456789abcdef" for c in hash1)
-
-
-def test_calculate_document_hash_changes_with_content():
-    """Test that hash changes when content changes."""
-    config = NotionSourceConfig(
-        api_key=SecretStr("secret_test_key"),
-        page_ids=["2bffc6a6-4277-8024-97c9-d0f26faa4480"],
-        embedding={
-            "provider": "bedrock",
-            "model": "cohere.embed-english-v3",
-            "aws_region": "us-west-2",
-            "allow_local_embedding_config": True,
-        },
-    )
-    ctx = PipelineContext(run_id="test")
-    source = NotionSource(config=config, ctx=ctx)
-
-    hash1 = source._calculate_document_hash("Content A", "page-1")
-    hash2 = source._calculate_document_hash("Content B", "page-1")
-
-    assert hash1 != hash2
-
-
-def test_calculate_document_hash_changes_with_config():
-    """Test that hash changes when processing config changes."""
-    # Config without embedding (chunking disabled)
-    config1 = NotionSourceConfig(
-        api_key=SecretStr("secret_test_key"),
-        page_ids=["2bffc6a6-4277-8024-97c9-d0f26faa4480"],
-        embedding={
-            "allow_local_embedding_config": True,
-        },
-    )
-    ctx = PipelineContext(run_id="test")
-    source1 = NotionSource(config=config1, ctx=ctx)
-
-    # Same config but with embedding provider (chunking enabled)
-    config2 = NotionSourceConfig(
-        api_key=SecretStr("secret_test_key"),
-        page_ids=["2bffc6a6-4277-8024-97c9-d0f26faa4480"],
-        chunking={"strategy": "by_title"},
-        embedding={
-            "provider": "bedrock",
-            "model": "cohere.embed-english-v3",
-            "aws_region": "us-west-2",
-            "allow_local_embedding_config": True,
-        },
-    )
-    source2 = NotionSource(config=config2, ctx=ctx)
-
-    text = "Same content"
-    page_id = "same-page"
-
-    hash1 = source1._calculate_document_hash(text, page_id)
-    hash2 = source2._calculate_document_hash(text, page_id)
-
-    # Hash should differ because config changed
-    assert hash1 != hash2
-
-
-def test_should_process_document_new_document():
-    """Test that new documents are processed."""
-    config = NotionSourceConfig(
-        api_key=SecretStr("secret_test_key"),
-        page_ids=["2bffc6a6-4277-8024-97c9-d0f26faa4480"],
-        stateful_ingestion={
-            "enabled": True,
-            "state_provider": {
-                "type": "file",
-                "config": {"filename": "/tmp/notion_test_state.json"},
-            },
-        },
-        embedding={
-            "provider": "bedrock",
-            "model": "cohere.embed-english-v3",
-            "aws_region": "us-west-2",
-            "allow_local_embedding_config": True,
-        },
-    )
-    ctx = PipelineContext(run_id="test", pipeline_name="test_pipeline")
-    source = NotionSource(config=config, ctx=ctx)
-
-    # New document (not in state)
-    assert source._should_process_document("urn:li:document:new", "content", "page-1")
-
-
-def test_should_process_document_unchanged():
-    """Test that unchanged documents are skipped."""
-    config = NotionSourceConfig(
-        api_key=SecretStr("secret_test_key"),
-        page_ids=["2bffc6a6-4277-8024-97c9-d0f26faa4480"],
-        stateful_ingestion={
-            "enabled": True,
-            "state_provider": {
-                "type": "file",
-                "config": {"filename": "/tmp/notion_test_state.json"},
-            },
-        },
-        embedding={
-            "provider": "bedrock",
-            "model": "cohere.embed-english-v3",
-            "aws_region": "us-west-2",
-            "allow_local_embedding_config": True,
-        },
-    )
-    ctx = PipelineContext(run_id="test", pipeline_name="test_pipeline")
-    source = NotionSource(config=config, ctx=ctx)
-
-    # Add document to state
-    doc_urn = "urn:li:document:existing"
-    text = "existing content"
-    page_id = "page-1"
-    source._update_document_state(doc_urn, text, page_id)
-
-    # Same content should be skipped
-    assert not source._should_process_document(doc_urn, text, page_id)
-
-
-def test_should_process_document_content_changed():
-    """Test that documents with changed content are processed."""
-    config = NotionSourceConfig(
-        api_key=SecretStr("secret_test_key"),
-        page_ids=["2bffc6a6-4277-8024-97c9-d0f26faa4480"],
-        stateful_ingestion={
-            "enabled": True,
-            "state_provider": {
-                "type": "file",
-                "config": {"filename": "/tmp/notion_test_state.json"},
-            },
-        },
-        embedding={
-            "provider": "bedrock",
-            "model": "cohere.embed-english-v3",
-            "aws_region": "us-west-2",
-            "allow_local_embedding_config": True,
-        },
-    )
-    ctx = PipelineContext(run_id="test", pipeline_name="test_pipeline")
-    source = NotionSource(config=config, ctx=ctx)
-
-    # Add document to state
-    doc_urn = "urn:li:document:existing"
-    source._update_document_state(doc_urn, "old content", "page-1")
-
-    # Changed content should trigger reprocessing
-    assert source._should_process_document(doc_urn, "new content", "page-1")
-
-
-def test_should_process_document_stateful_disabled():
-    """Test that all documents are processed when stateful ingestion is disabled."""
-    config = NotionSourceConfig(
-        api_key=SecretStr("secret_test_key"),
-        page_ids=["2bffc6a6-4277-8024-97c9-d0f26faa4480"],
-        embedding={
-            "provider": "bedrock",
-            "model": "cohere.embed-english-v3",
-            "aws_region": "us-west-2",
-            "allow_local_embedding_config": True,
-        },
-    )
-    ctx = PipelineContext(run_id="test")
-    source = NotionSource(config=config, ctx=ctx)
-
-    # Should always return True when stateful ingestion disabled
-    assert source._should_process_document("urn:li:document:any", "content", "page-1")
-
-
-def test_update_document_state():
-    """Test that document state is updated correctly."""
-    config = NotionSourceConfig(
-        api_key=SecretStr("secret_test_key"),
-        page_ids=["2bffc6a6-4277-8024-97c9-d0f26faa4480"],
-        stateful_ingestion={
-            "enabled": True,
-            "state_provider": {
-                "type": "file",
-                "config": {"filename": "/tmp/notion_test_state.json"},
-            },
-        },
-        embedding={
-            "provider": "bedrock",
-            "model": "cohere.embed-english-v3",
-            "aws_region": "us-west-2",
-            "allow_local_embedding_config": True,
-        },
-    )
-    ctx = PipelineContext(run_id="test", pipeline_name="test_pipeline")
-    source = NotionSource(config=config, ctx=ctx)
-
-    doc_urn = "urn:li:document:test"
-    text = "test content"
-    page_id = "test-page-id"
-
-    source._update_document_state(doc_urn, text, page_id)
-
-    # Verify state was updated
-    assert doc_urn in source.document_state
-    state = source.document_state[doc_urn]
-    assert "content_hash" in state
-    assert "last_processed" in state
-    assert "page_id" in state
-    assert state["page_id"] == page_id
 
 
 def test_max_documents_default():
@@ -1133,87 +828,29 @@ def test_empty_original_synced_block_is_reported(
     assert notion_source.report.num_synced_blocks_skipped == 1
 
 
-def _document_entity_test_setup(notion_source, side_effect):
-    """Wire a mocked document builder + chunking source whose inline processing raises
-    side_effect, with the stateful gate enabled so _update_document_state WOULD be
-    reached on the swallow-and-continue path (without this, assert_not_called on it is
-    vacuous)."""
+@pytest.mark.parametrize(
+    "error",
+    [
+        SkipMarkerReadError("read failed"),
+        RuntimeError("provider returned no vectors"),
+        Exception("AuthFailure: credentials could not be validated"),
+    ],
+)
+def test_embedding_failure_leaves_page_retryable(error: Exception) -> None:
+    """The page is emitted without a content hash, so the next run embeds it again."""
+    source = make_notion_source(page_ids=[PAGE_ID])
     data = {
         "elements": [{"type": "NarrativeText", "text": "hello", "metadata": {}}],
-        "metadata": {
-            "data_source": {"record_locator": {"page_id": "p1"}},
-            "filetype": "notion",
-        },
+        "metadata": {"data_source": {"record_locator": {"page_id": PAGE_ID}}},
     }
-    doc = create_autospec(Document, instance=True)
-    doc.urn = "urn:li:document:p1"
-    doc.as_workunits.return_value = []
-    builder = create_autospec(DocumentEntityBuilder, instance=True)
-    builder.build_document_entity.return_value = doc
-    builder.content_mapper = create_autospec(ContentMapper, instance=True)
-    builder.content_mapper.extract_text_content.return_value = "hello"
-    notion_source.document_builder = builder
-    chunking_source = create_autospec(DocumentChunkingSource, instance=True)
-    chunking_source.process_elements_inline.side_effect = side_effect
-    chunking_source.report = DocumentChunkingReport()
-    notion_source.chunking_source = chunking_source
-    notion_source.config.stateful_ingestion = StatefulStaleMetadataRemovalConfig(
-        enabled=True
-    )
-    return data
-
-
-def test_skip_marker_read_error_leaves_document_retryable(notion_source):
-    """A SkipMarkerReadError from the chunking sub-source must not record document
-    state (or count the document processed): state would permanently drop the skip
-    marker; returning early leaves the document retryable next run."""
-    data = _document_entity_test_setup(
-        notion_source, SkipMarkerReadError("read failed")
-    )
-
     with patch.object(
-        notion_source, "_update_document_state", autospec=True
-    ) as update_state:
-        list(notion_source._create_document_entity(data))
+        DocumentChunkingSource,
+        "process_elements_inline",
+        autospec=True,
+        side_effect=error,
+    ):
+        workunits = list(source._create_document_entity(data))
 
-    # Discriminates the dedicated SkipMarkerReadError handler: if it were removed,
-    # the generic RuntimeError handler swallows the error and execution falls
-    # through to report accounting and the (enabled) state update.
-    update_state.assert_not_called()
-    assert notion_source.report.num_files_processed == 0
-
-
-def test_embedding_failure_leaves_document_retryable(notion_source):
-    """An inline embedding failure (provider error or zero-vector response surfaces as a
-    RuntimeError) must not record document state or count the page as processed: no
-    semanticContent was written, and checkpointing would permanently skip the unchanged
-    page instead of retrying it."""
-    data = _document_entity_test_setup(
-        notion_source, RuntimeError("provider returned no vectors")
-    )
-
-    with patch.object(
-        notion_source, "_update_document_state", autospec=True
-    ) as update_state:
-        list(notion_source._create_document_entity(data))
-
-    # The non-limit RuntimeError handler must return: without the return, execution falls
-    # through to report accounting and the (enabled) state update, checkpointing the page.
-    update_state.assert_not_called()
-    assert notion_source.report.num_files_processed == 0
-
-
-def test_unexpected_embedding_exception_leaves_document_retryable(notion_source):
-    """A provider/credential error that is not a RuntimeError takes the generic
-    handler, which must likewise return before state is recorded."""
-    data = _document_entity_test_setup(
-        notion_source, Exception("AuthFailure: credentials could not be validated")
-    )
-
-    with patch.object(
-        notion_source, "_update_document_state", autospec=True
-    ) as update_state:
-        list(notion_source._create_document_entity(data))
-
-    update_state.assert_not_called()
-    assert notion_source.report.num_files_processed == 0
+    (info,) = document_infos(workunits).values()
+    assert info.customProperties[PROP_CONTENT_HASH] == ""
+    assert source.report.num_files_processed == 0

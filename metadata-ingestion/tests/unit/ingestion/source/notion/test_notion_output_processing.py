@@ -2,24 +2,30 @@
 
 Exercises the indexer-metadata loader, the two-pass output processing
 (filtering, parent exemption, hierarchy emission, malformed files), Notion
-timestamp parsing, the content-hash state file and work-dir cleanup. Only the
+timestamp parsing, change detection across runs and work-dir cleanup. Only the
 inline chunking/embedding step is stubbed.
 """
 
 import json
 import logging
+import uuid
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Set
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 from datahub.ingestion.api.common import PipelineContext
-from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.embeddings import ServerEmbeddingRunError
+from datahub.ingestion.source.documents.kit.change_detection import StoredDocument
 from datahub.ingestion.source.notion.notion_source import NotionSource
-from datahub.metadata.schema_classes import BrowsePathsV2Class
+from datahub.metadata.schema_classes import (
+    BrowsePathsV2Class,
+    DocumentInfoClass,
+    StatusClass,
+)
 from tests.unit.ingestion.source.notion.conftest import (
     CHILD_ID,
     DB_ID,
@@ -231,72 +237,162 @@ def test_should_skip_file_enforces_file_size_bounds(tmp_path: Path) -> None:
     assert source.report.num_files_skipped == 2
 
 
-def _stateful_source(tmp_path: Path) -> NotionSource:
+def _stateful_source(work_dir: Path, **overrides: Any) -> NotionSource:
     return _make_source(
-        tmp_path / "work",
+        work_dir,
         ctx=PipelineContext(run_id="test", pipeline_name="notion_pipeline"),
         stateful_ingestion={
             "enabled": True,
             "state_provider": {
                 "type": "file",
-                "config": {"filename": str(tmp_path / "checkpoint.json")},
+                "config": {"filename": str(work_dir / "checkpoint.json")},
             },
         },
+        **overrides,
     )
 
 
-def _run_once(tmp_path: Path) -> List[MetadataWorkUnit]:
-    """Run a fresh stateful source over one page, bypassing the Notion pipeline."""
-    source = _stateful_source(tmp_path)
-    output_dir = tmp_path / "work" / "output"
-    write_output_file(output_dir, ROOT_ID, ["Engineering", LONG_TEXT])
-    with patch.object(
-        source, "_run_unstructured_pipeline", autospec=True, return_value=output_dir
+def _run(
+    tmp_path: Path,
+    pages: Dict[str, List[str]],
+    previous: Optional["_Run"] = None,
+    parent_id: Optional[str] = None,
+    soft_deleted: bool = False,
+    **overrides: Any,
+) -> "_Run":
+    """Run a fresh stateful source over `pages`, bypassing the Notion pipeline.
+
+    DataHub holds what the `previous` run emitted, including its stale-removal state.
+    """
+    work_dir = tmp_path / uuid.uuid4().hex
+    source = _stateful_source(work_dir, **overrides)
+    for page_id, texts in pages.items():
+        write_output_file(work_dir / "output", page_id, texts)
+        write_indexer_record(
+            work_dir,
+            page_id,
+            {"type": "page_id", "page_id": parent_id}
+            if parent_id and page_id != parent_id
+            else {"type": "workspace", "workspace": True},
+        )
+    stored: Dict[str, StoredDocument] = {}
+    if previous is not None:
+        stored = {
+            urn: StoredDocument(info=info, removed=soft_deleted)
+            for urn, info in previous.documents.items()
+        }
+        handler = source.stale_entity_removal_handler
+        source.state_provider.last_checkpoints[handler.job_id] = (
+            previous.source.state_provider.get_current_checkpoint(handler.job_id)
+        )
+    with (
+        patch.object(
+            source,
+            "_run_unstructured_pipeline",
+            autospec=True,
+            return_value=work_dir / "output",
+        ),
+        patch.object(
+            source,
+            "_load_stored_documents",
+            side_effect=lambda urns: {u: stored[u] for u in urns if u in stored},
+        ),
     ):
-        return list(source.get_workunits_internal())
+        workunits = list(source.get_workunits())
+    documents = document_infos(workunits)
+    removed: Set[str] = set()
+    restored: Set[str] = set()
+    for wu in workunits:
+        status = wu.get_aspect_of_type(StatusClass)
+        if status is not None and status.removed:
+            removed.add(wu.get_urn())
+        elif status is not None and wu.get_urn() not in documents:
+            restored.add(wu.get_urn())
+    return _Run(source, documents, removed, restored)
 
 
-def test_state_file_written_after_run_and_loaded_by_next_source(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+@dataclass
+class _Run:
+    source: NotionSource
+    documents: Dict[str, DocumentInfoClass]
+    removed: Set[str]
+    restored: Set[str]
+
+
+ROOT_PAGE = {ROOT_ID: ["Engineering", LONG_TEXT]}
+CHILD_PAGE = {CHILD_ID: ["Backend", LONG_TEXT]}
+ORPHAN_PAGE = {ORPHAN_ID: ["Notes", LONG_TEXT]}
+
+
+def test_unchanged_page_is_skipped_and_only_the_deleted_page_is_removed(
+    tmp_path: Path, inline_processing_stub: MagicMock
 ) -> None:
-    """The content-hash state lands in ~/.datahub/notion_state/<pipeline>.json
-    keyed by emitted URN, and a new source for the same pipeline loads it."""
-    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+    first = _run(tmp_path, {**ROOT_PAGE, **CHILD_PAGE})
+    root_urn = first.source._build_notion_document_urn(ROOT_ID)
+    child_urn = first.source._build_notion_document_urn(CHILD_ID)
+    assert set(first.documents) == {root_urn, child_urn}
+    inline_processing_stub.reset_mock()
 
-    workunits = _run_once(tmp_path)
+    second = _run(tmp_path, ROOT_PAGE, previous=first)
 
-    emitted_urns = set(document_infos(workunits))
-    assert len(emitted_urns) == 1
-    state_file = (
-        tmp_path / "home" / ".datahub" / "notion_state" / "notion_pipeline.json"
-    )
-    saved = json.loads(state_file.read_text())
-    assert set(saved) == emitted_urns
-
-    next_run = _stateful_source(tmp_path)
-    assert set(next_run.document_state) == emitted_urns
+    assert second.documents == {}
+    assert second.source.report.num_documents_unchanged == 1
+    inline_processing_stub.assert_not_called()
+    assert second.removed == {child_urn}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason=(
-        "Bug: _create_document_entity checks state under "
-        "'urn:li:document:notion.<page_id>' but records it under the emitted URN "
-        "'urn:li:document:notion-<page_id>', so unchanged documents are never "
-        "skipped on later runs."
-    ),
-)
-def test_unchanged_document_skipped_on_second_run(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Change detection must skip a page whose content and config are unchanged."""
-    monkeypatch.setattr(Path, "home", lambda: tmp_path / "home")
+def test_only_the_edited_page_is_processed_again(tmp_path: Path) -> None:
+    first = _run(tmp_path, {**ROOT_PAGE, **CHILD_PAGE})
+    edited = {CHILD_ID: ["Backend", LONG_TEXT + " Edited."]}
 
-    first_run = _run_once(tmp_path)
-    second_run = _run_once(tmp_path)
+    second = _run(tmp_path, {**ROOT_PAGE, **edited}, previous=first)
 
-    assert len(document_infos(first_run)) == 1
-    assert document_infos(second_run) == {}
+    assert set(second.documents) == {second.source._build_notion_document_urn(CHILD_ID)}
+    assert second.removed == set()
+
+
+def test_moved_page_is_processed_again(tmp_path: Path) -> None:
+    """Moving a page changes its parent and breadcrumb, but not its text."""
+    pages = {**ROOT_PAGE, **CHILD_PAGE}
+    first = _run(tmp_path, pages)
+
+    second = _run(tmp_path, pages, previous=first, parent_id=ROOT_ID)
+
+    assert set(second.documents) == {second.source._build_notion_document_urn(CHILD_ID)}
+
+
+def test_changed_chunking_processes_unchanged_pages_again(tmp_path: Path) -> None:
+    first = _run(tmp_path, ROOT_PAGE)
+
+    second = _run(tmp_path, ROOT_PAGE, previous=first, chunking={"max_characters": 321})
+
+    assert set(second.documents) == set(first.documents)
+
+
+def test_unchanged_page_that_was_soft_deleted_is_restored(tmp_path: Path) -> None:
+    pages = {**ROOT_PAGE, **ORPHAN_PAGE}
+    first = _run(tmp_path, pages)
+
+    second = _run(tmp_path, pages, previous=first, soft_deleted=True)
+
+    assert second.documents == {}
+    assert second.restored == set(first.documents)
+
+
+def test_page_that_fails_is_not_removed(tmp_path: Path) -> None:
+    """The page is still in Notion, so its document from the last run has to stay."""
+    first = _run(tmp_path, {**ROOT_PAGE, **CHILD_PAGE})
+    edited = {CHILD_ID: ["Backend", LONG_TEXT + " Edited."]}
+
+    with patch.object(
+        NotionSource,
+        "_extract_last_modified_time",
+        side_effect=[None, ValueError("unexpected metadata")],
+    ):
+        second = _run(tmp_path, {**ROOT_PAGE, **edited}, previous=first)
+
+    assert second.source.report.num_files_failed == 1
+    assert second.removed == set()
 
 
 def test_close_removes_work_dir_unless_outputs_preserved(tmp_path: Path) -> None:

@@ -3,12 +3,14 @@
 from dataclasses import dataclass, field
 from typing import Dict
 
-from datahub.ingestion.source.documents.kit.source import DocumentSourceReport
+from datahub.ingestion.source.documents.kit.source import (
+    IncrementalDocumentSourceReport,
+)
 from datahub.utilities.lossy_collections import LossyDict, LossyList
 
 
 @dataclass
-class NotionSourceReport(DocumentSourceReport):
+class NotionSourceReport(IncrementalDocumentSourceReport):
     """Report for NotionSource combining stateful ingestion and file processing tracking."""
 
     # Files processed
@@ -19,6 +21,7 @@ class NotionSourceReport(DocumentSourceReport):
 
     # Documents created
     num_documents_created: int = 0
+    num_documents_unchanged: int = 0
     num_folder_documents_created: int = 0
 
     # Text extraction

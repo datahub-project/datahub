@@ -157,6 +157,11 @@ class GoogleDriveSource(IncrementalDocumentSourceBase):
         ctx: PipelineContext,
         drive_service: Optional[Resource] = None,
     ):
+        self.source_document_builder = SourceDocumentBuilder(
+            platform=PLATFORM,
+            platform_instance=config.platform_instance,
+            import_mode=config.document_import_mode,
+        )
         super().__init__(
             config,
             ctx,
@@ -164,11 +169,7 @@ class GoogleDriveSource(IncrementalDocumentSourceBase):
             chunking_source=create_inline_chunking_source(
                 ctx, config.chunking, config.embedding, config.max_documents
             ),
-            source_document_builder=SourceDocumentBuilder(
-                platform=PLATFORM,
-                platform_instance=config.platform_instance,
-                import_mode=config.document_import_mode,
-            ),
+            owner_attribution_source=self.source_document_builder.owner_attribution_source,
         )
         self.config = config
         self.client = GoogleDriveClient(config, self.report, service=drive_service)
