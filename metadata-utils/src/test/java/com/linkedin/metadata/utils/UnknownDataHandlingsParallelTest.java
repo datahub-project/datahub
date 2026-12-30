@@ -9,7 +9,6 @@ import java.util.List;
 import java.util.stream.Collectors;
 import org.testng.TestNG;
 import org.testng.annotations.AfterMethod;
-import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 import org.testng.xml.XmlClass;
 import org.testng.xml.XmlSuite;
@@ -93,23 +92,26 @@ public class UnknownDataHandlingsParallelTest {
   }
 
   public static class Switching {
-    @BeforeMethod
-    public void useTolerant() {
-      if (inNestedRun) {
-        UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
-      }
-    }
-
     @AfterMethod(alwaysRun = true)
     public void resetHandling() {
       UnknownDataHandlingsForTests.reset();
     }
 
     @Test
-    public void first() {}
+    public void first() {
+      useTolerant();
+    }
 
     @Test
-    public void second() {}
+    public void second() {
+      useTolerant();
+    }
+
+    private static void useTolerant() {
+      if (inNestedRun) {
+        UnknownDataHandlingsForTests.use(TolerantHandling.INSTANCE);
+      }
+    }
   }
 
   public static class Other {
