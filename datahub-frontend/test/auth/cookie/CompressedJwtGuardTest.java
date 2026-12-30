@@ -20,6 +20,7 @@ import play.api.http.SecretConfiguration;
 import play.api.http.SessionConfiguration;
 import play.api.libs.crypto.DefaultCookieSigner;
 import play.api.mvc.DefaultFlashCookieBaker;
+import play.api.mvc.DefaultJWTCookieDataCodec;
 import play.api.mvc.DefaultSessionCookieBaker;
 import play.api.mvc.FlashCookieBaker;
 import play.api.mvc.SessionCookieBaker;
@@ -106,8 +107,10 @@ public class CompressedJwtGuardTest {
     CustomSessionCookieBaker baker = sessionBaker();
     String token = signedCompressedJwt();
     // Control: Play's own JWT decoder accepts this validly signed, compressed token.
-    assertEquals(data(), baker.jwtCodec().decode(token));
+    assertEquals(
+        data(), DefaultJWTCookieDataCodec.apply(SECRET_CONFIG, baker.config().jwt()).decode(token));
     assertTrue(baker.decode(token).isEmpty());
+    assertTrue(baker.jwtCodec().decode(token).isEmpty());
   }
 
   @Test
@@ -120,8 +123,17 @@ public class CompressedJwtGuardTest {
   public void flashBakerDropsCompressedJwt() {
     CustomFlashCookieBaker baker = flashBaker();
     String token = signedCompressedJwt();
-    assertEquals(data(), baker.jwtCodec().decode(token));
+    assertEquals(
+        data(), DefaultJWTCookieDataCodec.apply(SECRET_CONFIG, baker.config().jwt()).decode(token));
     assertTrue(baker.decode(token).isEmpty());
+    assertTrue(baker.jwtCodec().decode(token).isEmpty());
+  }
+
+  @Test
+  public void bakersUseGuardedJwtCodec() {
+    // The guard sits in the JWT decoder itself, so it runs for every value Play sends there.
+    assertInstanceOf(GuardedJwtCookieDataCodec.class, sessionBaker().jwtCodec());
+    assertInstanceOf(GuardedJwtCookieDataCodec.class, flashBaker().jwtCodec());
   }
 
   @Test

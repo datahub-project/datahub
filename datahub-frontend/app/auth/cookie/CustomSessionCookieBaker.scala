@@ -3,7 +3,7 @@ package auth.cookie
 import javax.inject.Inject
 import play.api.http.{SecretConfiguration, SessionConfiguration}
 import play.api.libs.crypto.CookieSigner
-import play.api.mvc.DefaultSessionCookieBaker
+import play.api.mvc.{DefaultSessionCookieBaker, JWTCookieDataCodec}
 
 import scala.collection.immutable.Map
 
@@ -20,9 +20,10 @@ class CustomSessionCookieBaker @Inject() (
 ) extends DefaultSessionCookieBaker(config, secretConfiguration, cookieSigner) {
   // Has to be a Scala class because it extends a trait with concrete implementations, Scala does compilation tricks
 
+  // Drops cookies with a compressed JWT payload before the JWT library inflates them.
+  override val jwtCodec: JWTCookieDataCodec =
+    new GuardedJwtCookieDataCodec(secretConfiguration, config.jwt)
+
   // Forces use of jwt encoding and disallows fallback to legacy url encoding.
-  // Cookies with a compressed JWT payload are dropped before the JWT library inflates them.
-  override def decode(encodedData: String): Map[String, String] =
-    if (CompressedJwtGuard.shouldReject(encodedData)) Map.empty
-    else jwtCodec.decode(encodedData)
+  override def decode(encodedData: String): Map[String, String] = jwtCodec.decode(encodedData)
 }
