@@ -149,13 +149,15 @@ public class CreateProbeSourceRequestResolverTest {
   }
 
   @Test
-  public void testAnExplicitVersionWinsOverTheSources() throws Exception {
+  public void testAnExplicitVersionWinsUnlessBlank() throws Exception {
     EntityClient mockClient = Mockito.mock(EntityClient.class);
     mockSource(mockClient, sourceInfo("0.8.44", null));
 
     ExecutionRequestInput captured = runAndCapture(mockClient, forSource("1.2.0"));
 
     assertEquals(captured.getArgs().get("version"), "1.2.0");
+    assertEquals(
+        runAndCapture(mockClientWithSource(), forSource(" ")).getArgs().get("version"), "0.8.44");
   }
 
   @Test
@@ -164,6 +166,12 @@ public class CreateProbeSourceRequestResolverTest {
     assertEquals(executorFor("  ", null), "default");
     assertEquals(executorFor("my-executor", SOURCE_URN.toString()), "my-executor");
     assertEquals(executorFor("", SOURCE_URN.toString()), "remote-pool");
+  }
+
+  private static EntityClient mockClientWithSource() throws Exception {
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+    mockSource(mockClient, sourceInfo("0.8.44", "remote-pool"));
+    return mockClient;
   }
 
   private static String executorFor(String executorId, String sourceUrn) throws Exception {

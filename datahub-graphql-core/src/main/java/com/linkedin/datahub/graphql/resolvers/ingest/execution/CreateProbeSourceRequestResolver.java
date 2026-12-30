@@ -15,6 +15,7 @@ import com.linkedin.datahub.graphql.exception.AuthorizationException;
 import com.linkedin.datahub.graphql.exception.DataHubGraphQLErrorCode;
 import com.linkedin.datahub.graphql.exception.DataHubGraphQLException;
 import com.linkedin.datahub.graphql.generated.CreateProbeSourceRequestInput;
+import com.linkedin.datahub.graphql.types.ingestion.ExecutionRequestType;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.client.EntityClient;
@@ -50,7 +51,6 @@ import org.apache.commons.lang3.StringUtils;
 @Slf4j
 public class CreateProbeSourceRequestResolver implements DataFetcher<CompletableFuture<String>> {
 
-  private static final String PROBE_SOURCE_TASK_NAME = "PROBE_SOURCE";
   private static final String PROBE_SOURCE_SOURCE_NAME = "MANUAL_PROBE_SOURCE";
   private static final String RECIPE_ARG_NAME = "recipe";
   private static final String LIMIT_ARG_NAME = "limit";
@@ -107,7 +107,7 @@ public class CreateProbeSourceRequestResolver implements DataFetcher<Completable
                 EntityKeyUtils.convertEntityKeyToUrn(key, EXECUTION_REQUEST_ENTITY_NAME);
 
             final ExecutionRequestInput execInput = new ExecutionRequestInput();
-            execInput.setTask(PROBE_SOURCE_TASK_NAME);
+            execInput.setTask(ExecutionRequestType.PROBE_SOURCE_TASK_NAME);
             execInput.setSource(new ExecutionRequestSource().setType(PROBE_SOURCE_SOURCE_NAME));
             execInput.setExecutorId(resolveExecutorId(input, sourceConfig));
             execInput.setRequestedAt(System.currentTimeMillis());
@@ -136,8 +136,9 @@ public class CreateProbeSourceRequestResolver implements DataFetcher<Completable
             final String connectorType =
                 IngestionUtils.extractSourceType(
                     context.getOperationContext().getObjectMapper(), input.getRecipe());
+            // A form sends an unfilled field as a blank string.
             final String requestedVersion =
-                input.getVersion() != null || sourceConfig == null
+                StringUtils.isNotBlank(input.getVersion()) || sourceConfig == null
                     ? input.getVersion()
                     : sourceConfig.getVersion();
             final IngestionCliVersionResolutionHelper.Result resolution =

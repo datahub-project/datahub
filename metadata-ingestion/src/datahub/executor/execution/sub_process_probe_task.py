@@ -112,33 +112,34 @@ class SubProcessProbeTask(Task):
         # names real objects of the source.
         os.makedirs(self.tmp_dir, exist_ok=True)
         exec_out_dir = tempfile.mkdtemp(prefix=f"{ctx.exec_id}-", dir=self.tmp_dir)
-        try:
-            prepared = await SubProcessTaskUtil.prepare_recipe_run(
-                validated_args,
-                execution_ctx=ctx,
-                executor_ctx=self.ctx,
-                exec_out_dir=exec_out_dir,
-            )
-        except BaseException:
-            SubProcessTaskUtil._remove_directory(exec_out_dir)
-            raise
-
         cli_report_file = Path(exec_out_dir) / "probe_run.json"
         report_out_file = Path(exec_out_dir) / "probe_report.json"
         log_lines: Deque[str] = deque(maxlen=SubProcessTaskUtil.MAX_LOG_LINES)
-        masking_filter = SecretMaskingFilter()
+        masking_filter: Optional[SecretMaskingFilter] = None
         error: Optional[str] = None
 
         try:
-            return_code = await self._run_probe(
-                prepared, validated_args, cli_report_file, log_lines, masking_filter
-            )
-            report = self._build_report(
-                self._read_cli_report(cli_report_file),
-                return_code,
-                log_lines,
-                validated_args.limit,
-            )
+            try:
+                prepared = await SubProcessTaskUtil.prepare_recipe_run(
+                    validated_args,
+                    execution_ctx=ctx,
+                    executor_ctx=self.ctx,
+                    exec_out_dir=exec_out_dir,
+                )
+                masking_filter = SecretMaskingFilter()
+                return_code = await self._run_probe(
+                    prepared, validated_args, cli_report_file, log_lines, masking_filter
+                )
+                report = self._build_report(
+                    self._read_cli_report(cli_report_file),
+                    return_code,
+                    log_lines,
+                    validated_args.limit,
+                )
+            except Exception as e:
+                # Whoever asked reads the reason from the report, not from the logs.
+                logger.warning("The probe could not be run", exc_info=True)
+                report = {"supported": True, "error": str(e) or type(e).__name__}
             error = report.get("error")
             report_out_file.write_text(json.dumps(report))
         finally:
@@ -195,7 +196,7 @@ class SubProcessProbeTask(Task):
             )
         except asyncio.TimeoutError as e:
             raise TaskError(
-                "'datahub recipe probe' did not finish within "
+                "it did not finish within "
                 f"{self.config.timeout_seconds:g} seconds and was stopped"
             ) from e
         finally:

@@ -184,6 +184,25 @@ async def test_a_hanging_probe_is_stopped(
     with pytest.raises(ProcessLookupError):
         os.kill(int((tmp_path / "pid").read_text()), 0)
     assert list((tmp_path / "runs").iterdir()) == []
+    assert _report(exec_ctx) == {
+        "supported": True,
+        "error": "it did not finish within 3 seconds and was stopped",
+    }
+
+
+async def test_a_failed_setup_gives_its_reason_in_the_report(
+    tmp_path: Path, exec_ctx: ExecutionContext
+) -> None:
+    with (
+        patch(
+            "datahub.executor.execution.sub_process_task_common.setup_venv",
+            side_effect=TaskError("no such version"),
+        ),
+        pytest.raises(TaskError, match="no such version"),
+    ):
+        await _run(tmp_path, exec_ctx)
+    assert "no such version" in _report(exec_ctx)["error"]
+    assert list((tmp_path / "runs").iterdir()) == []
 
 
 @pytest.mark.parametrize(

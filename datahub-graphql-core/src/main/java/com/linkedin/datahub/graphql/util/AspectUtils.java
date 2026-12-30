@@ -59,7 +59,9 @@ public class AspectUtils {
                   Constants.DATA_PLATFORM_INSTANCE_ASPECT_NAME),
           // Authorization: DocumentMapper passes these to canViewDocument, which wrongly redacts a
           // bridge document when they are absent.
-          "Document", Set.of(Constants.DOCUMENT_INFO_ASPECT_NAME, Constants.SUB_TYPES_ASPECT_NAME));
+          "Document", Set.of(Constants.DOCUMENT_INFO_ASPECT_NAME, Constants.SUB_TYPES_ASPECT_NAME),
+          // Authorization: ExecutionRequestType restricts some requests by the task in the input.
+          "ExecutionRequest", Set.of(Constants.EXECUTION_REQUEST_INPUT_ASPECT_NAME));
 
   private AspectUtils() {}
 

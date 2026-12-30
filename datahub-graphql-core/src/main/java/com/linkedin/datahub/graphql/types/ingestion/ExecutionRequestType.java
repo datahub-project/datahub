@@ -4,12 +4,15 @@ import com.google.common.collect.ImmutableSet;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.QueryContext;
+import com.linkedin.datahub.graphql.authorization.AuthorizationUtils;
 import com.linkedin.datahub.graphql.generated.Entity;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.ExecutionRequest;
 import com.linkedin.datahub.graphql.util.AspectUtils;
 import com.linkedin.entity.EntityResponse;
+import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.client.EntityClient;
+import com.linkedin.execution.ExecutionRequestInput;
 import com.linkedin.metadata.Constants;
 import graphql.execution.DataFetcherResult;
 import java.util.ArrayList;
@@ -29,6 +32,8 @@ import lombok.RequiredArgsConstructor;
 @RequiredArgsConstructor
 public class ExecutionRequestType
     implements com.linkedin.datahub.graphql.types.EntityType<ExecutionRequest, String> {
+  public static final String PROBE_SOURCE_TASK_NAME = "PROBE_SOURCE";
+
   public static final Set<String> ASPECTS_TO_FETCH =
       ImmutableSet.of(
           Constants.EXECUTION_REQUEST_INPUT_ASPECT_NAME,
@@ -98,7 +103,7 @@ public class ExecutionRequestType
       return gmsResults.stream()
           .map(
               gmsResult ->
-                  gmsResult == null
+                  gmsResult == null || !canView(context, gmsResult)
                       ? null
                       : DataFetcherResult.<ExecutionRequest>newResult()
                           .data(ExecutionRequestMapper.map(context, gmsResult))
@@ -107,6 +112,18 @@ public class ExecutionRequestType
     } catch (Exception e) {
       throw new RuntimeException("Failed to batch load Execution requests", e);
     }
+  }
+
+  /** A probe's result names what is in a source, so reading it takes what requesting it takes. */
+  private static boolean canView(
+      @Nonnull final QueryContext context, @Nonnull final EntityResponse response) {
+    final EnvelopedAspect input =
+        response.getAspects().get(Constants.EXECUTION_REQUEST_INPUT_ASPECT_NAME);
+    final boolean isProbe =
+        input != null
+            && PROBE_SOURCE_TASK_NAME.equals(
+                new ExecutionRequestInput(input.getValue().data()).getTask());
+    return !isProbe || AuthorizationUtils.canManageIngestion(context);
   }
 
   private final EntityClient _entityClient;
