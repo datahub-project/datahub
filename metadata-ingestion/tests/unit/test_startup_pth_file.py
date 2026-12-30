@@ -1,11 +1,12 @@
-"""Verify the built wheel installs its startup .pth files where Python runs them.
+"""Verify the built wheel installs its startup .pth file where Python runs it.
 
 `site` only processes .pth files at the root of site-packages. The tests build a
 wheel from the real setup.py and pyproject.toml, but with only the few modules the
-startup hooks need, so the build takes seconds and never writes to the source tree.
+startup hook needs, so the build takes seconds and never writes to the source tree.
 """
 
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -19,10 +20,7 @@ import sqlglot
 _METADATA_INGESTION = Path(__file__).resolve().parents[2]
 _SQLGLOT_DIR = Path(sqlglot.__file__).parent
 
-_PTH_FILES = {
-    "datahub_force_pure_python_sqlglot.pth",
-    "datahub_setproctitle_patch.pth",
-}
+_PTH_FILE = "datahub_force_pure_python_sqlglot.pth"
 
 _PROJECT_FILES = [
     "setup.py",
@@ -30,7 +28,7 @@ _PROJECT_FILES = [
     "pyproject.toml",
     "README.md",
     "LICENSE",
-    *sorted(_PTH_FILES),
+    _PTH_FILE,
     "src/datahub/__init__.py",
     "src/datahub/_version.py",
     "src/datahub/_force_pure_python_sqlglot.py",
@@ -64,19 +62,18 @@ def wheel(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return built
 
 
-def test_wheel_installs_pth_files_at_site_packages_root(wheel: Path) -> None:
+def test_wheel_installs_only_sqlglot_pth_at_site_packages_root(wheel: Path) -> None:
     with zipfile.ZipFile(wheel) as zf:
         pth_paths = [name for name in zf.namelist() if name.endswith(".pth")]
 
+    # Every process in the environment runs these files, so no other hook may be
+    # added here unnoticed.
+    assert [path.rsplit("/", 1)[-1] for path in pth_paths] == [_PTH_FILE]
+
     # A wheel has two places that install to the root of site-packages: its own
     # root and the root of <name>.data/purelib.
-    installed_at_root = {
-        parts[-1]
-        for parts in (path.split("/") for path in pth_paths)
-        if len(parts) == 1
-        or (len(parts) == 3 and parts[0].endswith(".data") and parts[1] == "purelib")
-    }
-    assert installed_at_root == _PTH_FILES, pth_paths
+    parent = pth_paths[0].rpartition("/")[0]
+    assert re.fullmatch(r"|[^/]+\.data/purelib", parent), pth_paths
 
 
 @pytest.mark.skipif(

@@ -1,7 +1,7 @@
 # NOTE: This file is being migrated to pyproject.toml (PEP 621).
 # pyproject.toml is now the source of truth for uv lock / uv sync.
 # setup.py is kept during the transition for backward compatibility
-# (its data_files entry installs startup .pth files into site-packages).
+# (its data_files entry installs a startup .pth file into site-packages).
 #
 # After editing dependencies or entry points here, regenerate pyproject.toml:
 #   python scripts/generate_pyproject_deps.py
@@ -1529,11 +1529,9 @@ setuptools.setup(
         "datahub.cli.resources": ["*.md"],
         "datahub.cli.datapack.resources": ["*.md", "*.json"],
     },
-    # Install .pth files that run at interpreter startup:
-    # - setproctitle patch avoids a SIGSEGV when a multi-threaded process forks
-    #   and something calls setproctitle (macOS).
-    # - force_pure_python_sqlglot honours DATAHUB_SQLGLOT_DISABLE_C by loading
-    #   sqlglot from .py instead of the mypyc .so extensions.
+    # Install a .pth file that runs at interpreter startup. It honours
+    # DATAHUB_SQLGLOT_DISABLE_C by loading sqlglot from .py instead of the mypyc
+    # .so extensions, even when sqlglot is imported before datahub.
     #
     # `site` only reads .pth files at the root of site-packages, but data_files
     # paths are relative to a wheel's `<name>.data/data` directory, which installs
@@ -1541,16 +1539,13 @@ setuptools.setup(
     # site-packages. Do not use sysconfig.get_path() here: it is evaluated when
     # the wheel is built, so it bakes in the build environment's path.
     #
-    # Every interpreter in the environment runs these files, so each one imports
-    # datahub only when its hook applies. setuptools skips data_files for editable
-    # installs; there the hooks run when datahub is first imported.
+    # Every interpreter in the environment runs this file, so it imports datahub
+    # only when the variable is set. setuptools skips data_files for editable
+    # installs; there the hook runs when datahub is first imported.
     data_files=[
         (
             "../purelib",
-            [
-                "datahub_setproctitle_patch.pth",
-                "datahub_force_pure_python_sqlglot.pth",
-            ],
+            ["datahub_force_pure_python_sqlglot.pth"],
         ),
     ],
     entry_points=entry_points,
