@@ -40,9 +40,16 @@ def cloud_config_dict(**overrides: Any) -> Dict[str, Any]:
 
 
 def make_config(**overrides: Any) -> ConfluenceSourceConfig:
-    return ConfluenceSourceConfig.model_validate(
-        cloud_config_dict(**{"cloud": True, **overrides})
-    )
+    return ConfluenceSourceConfig.model_validate(datacenter_config_dict(**overrides))
+
+
+def datacenter_config_dict(**overrides: Any) -> Dict[str, Any]:
+    return {
+        "url": CLOUD_URL,
+        "personal_access_token": "test-pat-123",
+        "cloud": False,
+        **overrides,
+    }
 
 
 def make_source(
@@ -142,7 +149,7 @@ def run_test_connection(client: MagicMock, **overrides: Any) -> TestConnectionRe
             return_value=CapabilityReport(capable=True),
         ),
     ):
-        return ConfluenceSource.test_connection(cloud_config_dict(**overrides))
+        return ConfluenceSource.test_connection(datacenter_config_dict(**overrides))
 
 
 @pytest.fixture
@@ -152,13 +159,13 @@ def pipeline_context() -> PipelineContext:
 
 @pytest.fixture
 def base_config_dict() -> Dict[str, Any]:
-    """Raw Cloud config dict, for tests that add filters before validating."""
-    return cloud_config_dict(cloud=True)
+    """Raw Data Center config dict for tests using v1 fixtures."""
+    return datacenter_config_dict()
 
 
 @pytest.fixture
 def cloud_config() -> ConfluenceSourceConfig:
-    return make_config()
+    return ConfluenceSourceConfig.model_validate(cloud_config_dict())
 
 
 @pytest.fixture

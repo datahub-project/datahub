@@ -1,5 +1,5 @@
 import logging
-from typing import Iterator, List, Set
+from typing import Iterator, List, Optional, Set
 
 from datahub.ingestion.source.confluence.client import ConfluenceClient
 from datahub.ingestion.source.confluence.config import (
@@ -59,13 +59,15 @@ class ConfluenceCrawler:
 
     def _discover_spaces(self) -> List[str]:
         spaces: List[str] = []
-        start = 0
+        cursor: Optional[str] = None
+        seen_cursors: Set[str] = set()
         while len(spaces) < self.config.max_spaces:
             try:
                 batch = self.client.list_spaces(
-                    start=start,
                     limit=min(SPACE_PAGE_SIZE, self.config.max_spaces - len(spaces)),
+                    cursor=cursor,
                 )
+                cursor = _advance_cursor(batch.next_cursor, seen_cursors)
             except Exception as e:
                 # Keep the spaces already listed. The failure already stops
                 # stale removal, so ingesting them cannot delete anything.
@@ -73,11 +75,8 @@ class ConfluenceCrawler:
                 self._raise_unless_continuing(e)
                 return spaces
             spaces.extend(batch.keys)
-            if not batch.fetched or not batch.has_next:
+            if cursor is None:
                 return spaces
-            # Advance by what the server returned: it may cap the page size
-            # below the requested limit.
-            start += batch.fetched
 
         # A failure rather than a warning: stale removal would otherwise
         # soft-delete every page in the spaces beyond the cap.
@@ -100,28 +99,25 @@ class ConfluenceCrawler:
     def _pages_in_space(self, space_key: str) -> Iterator[ConfluencePage]:
         self.report.report_space_scanned(space_key)
         cap = self.config.max_pages_per_space
-        start = 0
+        cursor: Optional[str] = None
+        seen_cursors: Set[str] = set()
         count = 0
         try:
             while count < cap:
                 batch = self.client.list_space_pages(
-                    space_key, start=start, limit=min(PAGE_PAGE_SIZE, cap - count)
+                    space_key, limit=min(PAGE_PAGE_SIZE, cap - count), cursor=cursor
                 )
+                cursor = _advance_cursor(batch.next_cursor, seen_cursors)
                 for page in batch.pages:
                     self.report.report_page_scanned()
                     yield page
                 count += len(batch.pages)
-                if not batch.fetched or not batch.has_next:
+                if cursor is None:
                     break
-                # Advance by what the server returned, counting pages that could
-                # not be parsed: it may cap the page size below the requested
-                # limit, and advancing by the limit would skip pages in between.
-                start += batch.fetched
             else:
                 # The 4.x client returns a bare list with no next link, so a
                 # space with exactly `cap` pages looks the same as a larger one.
-                # start already points past the last batch.
-                if self.client.has_more_space_pages(space_key, start):
+                if self.client.has_more_space_pages(space_key, cursor):
                     self.report.report_space_truncated(space_key, cap)
                     return
         except Exception as e:
@@ -185,3 +181,11 @@ class ConfluenceCrawler:
     def _raise_unless_continuing(self, e: Exception) -> None:
         if not self.config.advanced.continue_on_failure:
             raise e
+
+
+def _advance_cursor(cursor: Optional[str], seen: Set[str]) -> Optional[str]:
+    if cursor is not None:
+        if cursor in seen:
+            raise ValueError("Confluence returned a repeated pagination cursor")
+        seen.add(cursor)
+    return cursor

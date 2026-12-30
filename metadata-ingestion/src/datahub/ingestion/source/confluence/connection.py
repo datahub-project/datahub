@@ -7,7 +7,7 @@ from datahub.ingestion.api.source import (
 )
 from datahub.ingestion.source.confluence.client import (
     ConfluenceClient,
-    create_atlassian_client,
+    create_confluence_client,
 )
 from datahub.ingestion.source.confluence.config import (
     ConfluenceSourceConfig,
@@ -47,11 +47,9 @@ def run_connection_test(
         )
 
     try:
-        client = ConfluenceClient(
-            create_atlassian_client(config), ConfluenceSourceReport()
-        )
+        client = create_confluence_client(config, ConfluenceSourceReport())
         try:
-            client.list_spaces(start=0, limit=1)
+            client.list_spaces(limit=1)
         except Exception as e:
             return TestConnectionReport(
                 basic_connectivity=CapabilityReport(
@@ -99,6 +97,8 @@ def _check_configured_items(
         try:
             if client.get_page(page_id, expand=PAGE_PROBE_EXPAND):
                 accessible_pages += 1
+            else:
+                inaccessible.append(f"page {page_id}: not found")
         except Exception as e:
             inaccessible.append(f"page {page_id}: {e.__class__.__name__}")
 
@@ -127,7 +127,7 @@ def _check_discovery(
 ) -> CapabilityReports:
     try:
         spaces = client.list_spaces(
-            start=0, limit=min(config.max_spaces, _DISCOVERY_SAMPLE_SIZE)
+            limit=min(config.max_spaces, _DISCOVERY_SAMPLE_SIZE)
         ).keys
     except Exception as e:
         return {
@@ -170,7 +170,6 @@ def _sample_page_count(client: ConfluenceClient, space_key: str) -> int:
         return len(
             client.list_space_pages(
                 space_key,
-                start=0,
                 limit=_PAGES_PER_SAMPLE,
                 expand=PAGE_PROBE_EXPAND,
             ).pages

@@ -21,6 +21,7 @@ from tests.unit.ingestion.source.confluence.confluence_test_fixtures import (
 )
 from tests.unit.ingestion.source.confluence.conftest import (
     crawl_tree,
+    datacenter_config_dict,
     document_infos,
     make_page,
     make_source,
@@ -53,7 +54,7 @@ def test_source_initialization_datacenter(
 
 
 def test_get_spaces_auto_discover(
-    cloud_config: ConfluenceSourceConfig, pipeline_context: PipelineContext
+    datacenter_config: ConfluenceSourceConfig, pipeline_context: PipelineContext
 ) -> None:
     """Test space auto-discovery when no space_allow is configured."""
     # No space_allow configured = auto-discovery mode
@@ -73,7 +74,7 @@ def test_get_spaces_auto_discover(
         mock_client.get_all_spaces.return_value = mock_spaces_response
         mock_confluence.return_value = mock_client
 
-        source = ConfluenceSource(cloud_config, pipeline_context)
+        source = ConfluenceSource(datacenter_config, pipeline_context)
         spaces = source.crawler.space_keys()
 
         assert spaces == ["TEAM", "DOCS", "ENG"]
@@ -81,11 +82,11 @@ def test_get_spaces_auto_discover(
 
 
 def test_get_spaces_with_space_allow(
-    cloud_config: ConfluenceSourceConfig, pipeline_context: PipelineContext
+    datacenter_config: ConfluenceSourceConfig, pipeline_context: PipelineContext
 ) -> None:
     """Test that space_allow limits spaces to specified list."""
     # Set space_allow directly
-    cloud_config._parsed_space_allow = ["TEAM", "DOCS"]
+    datacenter_config._parsed_space_allow = ["TEAM", "DOCS"]
 
     with patch(
         "datahub.ingestion.source.confluence.client.Confluence"
@@ -93,7 +94,7 @@ def test_get_spaces_with_space_allow(
         mock_client = MagicMock()
         mock_confluence.return_value = mock_client
 
-        source = ConfluenceSource(cloud_config, pipeline_context)
+        source = ConfluenceSource(datacenter_config, pipeline_context)
         spaces = source.crawler.space_keys()
 
         # Should return exactly the spaces in space_allow
@@ -103,11 +104,11 @@ def test_get_spaces_with_space_allow(
 
 
 def test_get_spaces_with_space_deny(
-    cloud_config: ConfluenceSourceConfig, pipeline_context: PipelineContext
+    datacenter_config: ConfluenceSourceConfig, pipeline_context: PipelineContext
 ) -> None:
     """Test that space_deny excludes specified spaces."""
     # Set space_deny
-    cloud_config._parsed_space_deny = ["ENG"]
+    datacenter_config._parsed_space_deny = ["ENG"]
 
     mock_spaces_response = {
         "results": [
@@ -124,7 +125,7 @@ def test_get_spaces_with_space_deny(
         mock_client.get_all_spaces.return_value = mock_spaces_response
         mock_confluence.return_value = mock_client
 
-        source = ConfluenceSource(cloud_config, pipeline_context)
+        source = ConfluenceSource(datacenter_config, pipeline_context)
         spaces = source.crawler.space_keys()
 
         # ENG should be filtered out by space_deny
@@ -283,11 +284,7 @@ def test_extract_parent_urn_parent_not_ingested(
 
 def test_connection_successful() -> None:
     """Test successful connection test."""
-    config_dict = {
-        "url": "https://test.atlassian.net/wiki",
-        "username": "test@example.com",
-        "api_token": "test-token-123",
-    }
+    config_dict = datacenter_config_dict()
 
     mock_spaces_response = {"results": [{"key": "TEAM"}]}
 
@@ -338,10 +335,10 @@ def test_get_report(
 
 
 def test_get_pages_recursively(
-    cloud_config: ConfluenceSourceConfig, pipeline_context: PipelineContext
+    datacenter_config: ConfluenceSourceConfig, pipeline_context: PipelineContext
 ) -> None:
     """Test recursive page crawling."""
-    cloud_config.recursive = True
+    datacenter_config.recursive = True
 
     # Mock page tree: parent -> child1, child2 -> grandchild
     mock_pages = {
@@ -375,7 +372,7 @@ def test_get_pages_recursively(
         mock_client.get_page_child_by_type.side_effect = get_children_side_effect
         mock_confluence.return_value = mock_client
 
-        source = ConfluenceSource(cloud_config, pipeline_context)
+        source = ConfluenceSource(datacenter_config, pipeline_context)
         pages = list(crawl_tree(source, "12345"))
 
         # Should get parent + 2 children + 1 grandchild = 4 total
@@ -390,10 +387,10 @@ def test_get_pages_recursively(
 
 
 def test_get_pages_recursively_non_recursive(
-    cloud_config: ConfluenceSourceConfig, pipeline_context: PipelineContext
+    datacenter_config: ConfluenceSourceConfig, pipeline_context: PipelineContext
 ) -> None:
     """Test non-recursive page fetching (single page only)."""
-    cloud_config.recursive = False
+    datacenter_config.recursive = False
 
     mock_page = {"id": "12345", "title": "Single Page"}
 
@@ -404,7 +401,7 @@ def test_get_pages_recursively_non_recursive(
         mock_client.get_page_by_id.return_value = mock_page
         mock_confluence.return_value = mock_client
 
-        source = ConfluenceSource(cloud_config, pipeline_context)
+        source = ConfluenceSource(datacenter_config, pipeline_context)
         pages = list(crawl_tree(source, "12345"))
 
         # Should only get the single page (no children)
@@ -413,10 +410,10 @@ def test_get_pages_recursively_non_recursive(
 
 
 def test_cycle_detection_prevents_infinite_loop(
-    cloud_config: ConfluenceSourceConfig, pipeline_context: PipelineContext
+    datacenter_config: ConfluenceSourceConfig, pipeline_context: PipelineContext
 ) -> None:
     """Test that cycle detection prevents infinite loops in page hierarchies."""
-    cloud_config.recursive = True
+    datacenter_config.recursive = True
 
     # Create circular reference: A -> B -> C -> A
     mock_pages = {
@@ -445,7 +442,7 @@ def test_cycle_detection_prevents_infinite_loop(
         )
         mock_confluence.return_value = mock_client
 
-        source = ConfluenceSource(cloud_config, pipeline_context)
+        source = ConfluenceSource(datacenter_config, pipeline_context)
         pages = list(crawl_tree(source, "A"))
 
         # Should get each page exactly once (no infinite loop)
@@ -565,7 +562,7 @@ def test_explicit_platform_instance(pipeline_context: PipelineContext) -> None:
 
 
 def test_browse_path_emitted_for_root_page(
-    cloud_config: ConfluenceSourceConfig, pipeline_context: PipelineContext
+    datacenter_config: ConfluenceSourceConfig, pipeline_context: PipelineContext
 ) -> None:
     """Test that BrowsePathsV2 is emitted for root pages with just space name."""
     from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -576,7 +573,7 @@ def test_browse_path_emitted_for_root_page(
     ) as mock_confluence:
         mock_confluence.return_value = create_mock_confluence_client("default")
 
-        source = ConfluenceSource(cloud_config, pipeline_context)
+        source = ConfluenceSource(datacenter_config, pipeline_context)
 
         # Mock the chunking source to avoid embedding generation
         with patch.object(
@@ -603,7 +600,7 @@ def test_browse_path_emitted_for_root_page(
 
 
 def test_browse_path_emitted_for_nested_page(
-    cloud_config: ConfluenceSourceConfig, pipeline_context: PipelineContext
+    datacenter_config: ConfluenceSourceConfig, pipeline_context: PipelineContext
 ) -> None:
     """Test that BrowsePathsV2 is emitted for nested pages with full hierarchy."""
     from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -614,7 +611,7 @@ def test_browse_path_emitted_for_nested_page(
     ) as mock_confluence:
         mock_confluence.return_value = create_mock_confluence_client("default")
 
-        source = ConfluenceSource(cloud_config, pipeline_context)
+        source = ConfluenceSource(datacenter_config, pipeline_context)
 
         # Mock the chunking source to avoid embedding generation
         with patch.object(
@@ -653,7 +650,7 @@ def test_browse_path_emitted_for_nested_page(
 
 
 def test_browse_path_deep_hierarchy(
-    cloud_config: ConfluenceSourceConfig, pipeline_context: PipelineContext
+    datacenter_config: ConfluenceSourceConfig, pipeline_context: PipelineContext
 ) -> None:
     """Test that BrowsePathsV2 handles deeply nested pages correctly."""
     from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -664,7 +661,7 @@ def test_browse_path_deep_hierarchy(
     ) as mock_confluence:
         mock_confluence.return_value = create_mock_confluence_client("default")
 
-        source = ConfluenceSource(cloud_config, pipeline_context)
+        source = ConfluenceSource(datacenter_config, pipeline_context)
 
         # Mock the chunking source to avoid embedding generation
         with patch.object(
@@ -707,13 +704,9 @@ def test_browse_path_ancestor_not_ingested(
     from datahub.metadata.schema_classes import BrowsePathsV2Class
 
     # Configure to only ingest specific pages (exclude ancestors)
-    config_dict = {
-        "url": "https://test.atlassian.net/wiki",
-        "username": "test@example.com",
-        "api_token": "test-token-123",
-        "cloud": True,
-        "pages": {"allow": ["20004"]},  # Only OAuth 2.0 Guide, not its ancestors
-    }
+    config_dict = datacenter_config_dict(
+        pages={"allow": ["20004"]},  # Only OAuth 2.0 Guide, not its ancestors
+    )
     config = ConfluenceSourceConfig.model_validate(config_dict)
 
     with patch(
@@ -1194,12 +1187,7 @@ def test_folder_entity_omits_parent_when_not_ingested(
 
 def test_connection_reports_inaccessible_configured_space() -> None:
     """Configured spaces that can't be reached surface as a failed capability."""
-    config_dict = {
-        "url": "https://test.atlassian.net/wiki",
-        "username": "test@example.com",
-        "api_token": "test-token-123",
-        "spaces": {"allow": ["SECRET"]},
-    }
+    config_dict = datacenter_config_dict(spaces={"allow": ["SECRET"]})
 
     with patch(
         "datahub.ingestion.source.confluence.client.Confluence"
@@ -1221,12 +1209,7 @@ def test_connection_reports_inaccessible_configured_space() -> None:
 
 def test_connection_validates_accessible_configured_space() -> None:
     """When configured spaces are reachable, access is reported as capable."""
-    config_dict = {
-        "url": "https://test.atlassian.net/wiki",
-        "username": "test@example.com",
-        "api_token": "test-token-123",
-        "spaces": {"allow": ["TEAM"]},
-    }
+    config_dict = datacenter_config_dict(spaces={"allow": ["TEAM"]})
 
     with patch(
         "datahub.ingestion.source.confluence.client.Confluence"
@@ -1245,11 +1228,7 @@ def test_connection_validates_accessible_configured_space() -> None:
 
 def test_connection_auto_discovery_reports_no_spaces() -> None:
     """Auto-discovery surfaces a clear capability failure when no spaces exist."""
-    config_dict = {
-        "url": "https://test.atlassian.net/wiki",
-        "username": "test@example.com",
-        "api_token": "test-token-123",
-    }
+    config_dict = datacenter_config_dict()
 
     with patch(
         "datahub.ingestion.source.confluence.client.Confluence"
