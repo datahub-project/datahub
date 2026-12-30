@@ -1,5 +1,5 @@
 import logging
-from typing import Any, Iterable, List, Optional, Union
+from typing import Iterable, List, Optional, Union
 
 import progressbar
 from pydantic import Field
@@ -28,9 +28,35 @@ from datahub.metadata.schema_classes import (
     OwnershipTypeClass,
     TagAssociationClass,
 )
+from datahub.metadata.urns import ContainerUrn, DatasetUrn, Urn
 from datahub.specific.dataset import DatasetPatchBuilder
+from datahub.utilities.urns.error import InvalidUrnError
 
 logger = logging.getLogger(__name__)
+
+
+def _build_association_patches(
+    urn: str, association_urn: str, association_type: str
+) -> Iterable[Union[MetadataChangeProposalWrapper, MetadataChangeProposalClass]]:
+    builder = DatasetPatchBuilder(urn)
+    if association_type == "tag":
+        yield from builder.add_tag(TagAssociationClass(association_urn)).build()
+    elif association_type == "term":
+        yield from builder.add_term(
+            GlossaryTermAssociationClass(association_urn)
+        ).build()
+    elif association_type == "owner":
+        yield from builder.add_owner(
+            OwnerClass(
+                owner=association_urn,
+                type=OwnershipTypeClass.TECHNICAL_OWNER,
+            )
+        ).build()
+    elif association_type == "domain":
+        yield MetadataChangeProposalWrapper(
+            entityUrn=urn,
+            aspect=DomainsClass(domains=[association_urn]),
+        )
 
 
 def apply_association_to_container(
@@ -41,11 +67,11 @@ def apply_association_to_container(
     graph: Optional[DataHubGraph] = None,
 ) -> Optional[List[Union[MetadataChangeProposalWrapper, MetadataChangeProposalClass]]]:
     """
-    Common function to add either tags, terms, domains, or owners to child datasets (for now).
+    Apply a tag, term, domain, or owner to a container and its descendants.
 
     Args:
         container_urn: The URN of the container
-        association_urn: The URN of the tag, term, or user to apply
+        association_urn: The URN of the tag, term, domain, or owner to apply
         association_type: One of 'tag', 'term', 'domain' or 'owner'
     """
     urns: List[str] = [container_urn]
@@ -60,31 +86,11 @@ def apply_association_to_container(
         )
     )
 
-    all_patches: List[Any] = []
-    for urn in urns:
-        builder = DatasetPatchBuilder(urn)
-        patches: List[Any] = []
-        if association_type == "tag":
-            patches = builder.add_tag(TagAssociationClass(association_urn)).build()
-        elif association_type == "term":
-            patches = builder.add_term(
-                GlossaryTermAssociationClass(association_urn)
-            ).build()
-        elif association_type == "owner":
-            patches = builder.add_owner(
-                OwnerClass(
-                    owner=association_urn,
-                    type=OwnershipTypeClass.TECHNICAL_OWNER,
-                )
-            ).build()
-        elif association_type == "domain":
-            patches = [
-                MetadataChangeProposalWrapper(
-                    entityUrn=urn,
-                    aspect=DomainsClass(domains=[association_urn]),
-                )
-            ]
-        all_patches.extend(patches)
+    all_patches = [
+        patch
+        for urn in urns
+        for patch in _build_association_patches(urn, association_urn, association_type)
+    ]
     if emit:
         mcps_iter = progressbar.progressbar(all_patches, redirect_stdout=True)
         for mcp in mcps_iter:
@@ -163,7 +169,7 @@ class DataHubApplySource(Source):
 
     def _yield_workunits(
         self,
-        proposals: List[
+        proposals: Iterable[
             Union[MetadataChangeProposalWrapper, MetadataChangeProposalClass]
         ],
     ) -> Iterable[MetadataWorkUnit]:
@@ -180,11 +186,27 @@ class DataHubApplySource(Source):
         self, assets: List[str], apply_urn: str, apply_type: str
     ) -> Iterable[MetadataWorkUnit]:
         for asset in assets:
-            change_proposals = apply_association_to_container(
-                asset, apply_urn, apply_type, emit=False, graph=self.graph
-            )
-            assert change_proposals is not None
-            yield from self._yield_workunits(change_proposals)
+            try:
+                asset_urn = Urn.from_string(asset)
+            except InvalidUrnError:
+                asset_urn = None
+
+            if isinstance(asset_urn, DatasetUrn):
+                yield from self._yield_workunits(
+                    _build_association_patches(asset, apply_urn, apply_type)
+                )
+            elif isinstance(asset_urn, ContainerUrn):
+                change_proposals = apply_association_to_container(
+                    asset, apply_urn, apply_type, emit=False, graph=self.graph
+                )
+                assert change_proposals is not None
+                yield from self._yield_workunits(change_proposals)
+            else:
+                self.report.failure(
+                    title="Invalid asset URN",
+                    message="Expected a valid dataset or container URN.",
+                    context=asset,
+                )
 
     def _yield_domain(self) -> Iterable[MetadataWorkUnit]:
         if not self.config.domain_apply:
