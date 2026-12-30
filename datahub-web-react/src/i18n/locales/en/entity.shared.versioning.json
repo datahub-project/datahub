@@ -2,6 +2,8 @@
     "copyVersionLink": "Copy Version Link",
     "createdInSource": "Created in Source",
     "latest": "Latest",
+    "latestVersion": "Latest version",
+    "live": "Live",
     "noteColumn": "Note",
     "searchPlaceholder": "Search versions by name...",
     "syncedToDataHub": "Synced to DataHub",

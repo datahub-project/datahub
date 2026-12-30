@@ -4,6 +4,8 @@ fragment versionProperties on VersionProperties {
         type
     }
     isLatest
+    isHead
+    isSnapshot
     version {
         versionTag
     }
@@ -35,27 +37,31 @@ fragment versionProperties on VersionProperties {
     }
 }
 
+fragment versionEntity on Entity {
+    urn
+    type
+    ... on HasStatus {
+        status {
+            lifecycleStage {
+                urn
+                name
+                description
+            }
+        }
+    }
+    ... on SupportsVersions {
+        versionProperties {
+            ...versionProperties
+        }
+    }
+}
+
 fragment versionsSearchResults on SearchResults {
     count
     total
     searchResults {
         entity {
-            urn
-            type
-            ... on HasStatus {
-                status {
-                    lifecycleStage {
-                        urn
-                        name
-                        description
-                    }
-                }
-            }
-            ... on SupportsVersions {
-                versionProperties {
-                    ...versionProperties
-                }
-            }
+            ...versionEntity
         }
     }
 }
@@ -66,6 +72,9 @@ fragment entityProfileVersionProperties on SupportsVersions {
         versionSet {
             urn
             type
+            head {
+                ...versionEntity
+            }
             versionsSearch(
                 input: { query: "*", count: 5, searchFlags: { skipCache: true, includeHiddenLifecycleStages: true } }
             ) {

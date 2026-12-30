@@ -18,6 +18,7 @@ query getDataProduct($urn: String!) {
             ...deprecationFields
         }
         ...notes
+        ...entityProfileVersionProperties
         settings {
             ...AssetSettingsFields
         }

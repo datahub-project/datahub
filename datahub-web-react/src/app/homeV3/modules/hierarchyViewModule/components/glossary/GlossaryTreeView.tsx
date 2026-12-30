@@ -105,11 +105,7 @@ export default function GlossaryTreeView({ assetUrns, shouldShowRelatedEntities,
                                     <TermBadges>
                                         {nameContent}
                                         {!!versionTag && (
-                                            <VersionPill
-                                                label={versionTag}
-                                                isLatest={term.versionProperties?.isLatest ?? false}
-                                                size="xs"
-                                            />
+                                            <VersionPill versionProperties={term.versionProperties} size="xs" />
                                         )}
                                         <LifecycleStageBadge lifecycleStage={lifecycleStage} size="xs" />
                                     </TermBadges>

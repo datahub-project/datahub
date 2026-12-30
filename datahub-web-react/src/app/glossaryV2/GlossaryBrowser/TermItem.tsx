@@ -112,9 +112,7 @@ function TermItem(props: Props) {
     const hasBadges = !!versionTag || !!lifecycleStage || deprecationBadge != null || afterLabel != null;
     const resolvedAfterLabel = hasBadges ? (
         <>
-            {!!versionTag && (
-                <VersionPill label={versionTag} isLatest={versionProperties?.isLatest ?? false} size="xs" />
-            )}
+            {!!versionTag && <VersionPill versionProperties={versionProperties} size="xs" />}
             <LifecycleStageBadge lifecycleStage={lifecycleStage} size="xs" />
             {deprecationBadge}
             {afterLabel}

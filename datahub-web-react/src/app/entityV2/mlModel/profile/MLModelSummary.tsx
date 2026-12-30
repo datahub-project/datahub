@@ -10,6 +10,7 @@ import { ColorValues } from '@components/theme/config';
 import { useBaseEntity } from '@app/entityV2/shared/EntityContext';
 import { InfoItem } from '@app/entityV2/shared/components/styled/InfoItem';
 import { notEmpty } from '@app/entityV2/shared/utils';
+import { getVersionLabel } from '@app/entityV2/shared/versioning/utils';
 import { TimestampPopover } from '@app/sharedV2/TimestampPopover';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
@@ -366,7 +367,7 @@ export default function MLModelSummary() {
                 <Typography.Title level={3}>{t('mlModel.modelDetails')}</Typography.Title>
                 <InfoItemContainer justifyContent="left">
                     <InfoItem title={t('shared.versionLabel')}>
-                        <InfoItemContent>{model?.versionProperties?.version?.versionTag}</InfoItemContent>
+                        <InfoItemContent>{getVersionLabel(model?.versionProperties)}</InfoItemContent>
                     </InfoItem>
                     <InfoItem title={t('mlModel.registeredAt')}>
                         <TimestampPopover

@@ -246,6 +246,7 @@ fragment lineageNodeProperties on EntityWithRelationships {
                 urn
                 type
             }
+            isHead
             version {
                 versionTag
             }

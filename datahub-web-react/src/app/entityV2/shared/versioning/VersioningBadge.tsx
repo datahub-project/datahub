@@ -30,8 +30,7 @@ export default function VersioningBadge({
             <Space>
                 <VersionPill
                     {...props}
-                    label={versionProperties?.version.versionTag}
-                    isLatest={versionProperties.isLatest}
+                    versionProperties={versionProperties}
                     clickable={showPopover}
                     className={className}
                 />

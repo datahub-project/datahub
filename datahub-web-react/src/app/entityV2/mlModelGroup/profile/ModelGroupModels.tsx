@@ -8,6 +8,7 @@ import { useBaseEntity } from '@app/entityV2/shared/EntityContext';
 import { EmptyTab } from '@app/entityV2/shared/components/styled/EmptyTab';
 import { InfoItem } from '@app/entityV2/shared/components/styled/InfoItem';
 import { notEmpty } from '@app/entityV2/shared/utils';
+import { getVersionLabel } from '@app/entityV2/shared/versioning/utils';
 import { TimestampPopover } from '@app/sharedV2/TimestampPopover';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 import { Pill } from '@src/alchemy-components/components/Pills';
@@ -110,7 +111,7 @@ export default function MLGroupModels() {
             key: 'version',
             width: 70,
             render: (_: any, record: any) => (
-                <VersionContainer>{record.versionProperties?.version?.versionTag || '-'}</VersionContainer>
+                <VersionContainer>{getVersionLabel(record.versionProperties) || '-'}</VersionContainer>
             ),
         },
         {
