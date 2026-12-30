@@ -123,6 +123,18 @@ public class SnapshotHeldPropertyDeleteValidatorTest {
     assertEquals(validate(STRUCTURED_PROPERTY_KEY_ASPECT_NAME).size(), 1);
   }
 
+  /** An update can empty the list while snapshots still hold values, so every type is searched. */
+  @Test
+  public void refusesHardDeleteWhenTheDefinitionListsNoEntityTypes() {
+    mockDefinitionFor();
+    when(searchRetriever.scroll(eq(List.of()), any(), any(), anyInt(), anyList(), any()))
+        .thenReturn(
+            new ScrollResult()
+                .setEntities(new SearchEntityArray(new SearchEntity().setEntity(SNAPSHOT_URN))));
+
+    assertEquals(validate(STRUCTURED_PROPERTY_KEY_ASPECT_NAME).size(), 1);
+  }
+
   @Test
   public void allowsHardDeleteWhenNoSnapshotHoldsValue() {
     mockSnapshotHolders();

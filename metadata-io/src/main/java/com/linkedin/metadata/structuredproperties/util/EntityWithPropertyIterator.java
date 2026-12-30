@@ -80,8 +80,9 @@ public class EntityWithPropertyIterator implements Iterator<ScrollResult> {
 
   @Override
   public boolean hasNext() {
-    // Every listed type unknown to this build: nothing to scroll. An empty type list must not
-    // reach the scroll, where it would search every entity type.
+    // Every listed type unknown to this build: nothing to scroll, and passing the emptied list on
+    // would search every entity type. A definition that lists no types does search them all: its
+    // list may have been emptied while entities still hold values.
     if (!started
         && entityRegistry != null
         && definition != null
