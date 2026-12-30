@@ -36,6 +36,7 @@
     "entity.list.loadError": "Az eredmények betöltése sikertelen! Váratlan hiba történt.",
     "entity.paginationRange": "<bold>{{start}} - {{end}}</bold> / <bold>{{total}}</bold>",
     "entity.partOf": "{{entityName}} része",
+    "inputFields.empty": "Nincsenek bemeneti mezők",
     "properties.addProperty.title": "Tulajdonság hozzáadása",
     "properties.added.success": "A strukturált tulajdonság sikeresen hozzáadva!",
     "properties.adding.loading": "Hozzáadás...",

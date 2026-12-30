@@ -10,6 +10,7 @@
     "nav.myNotifications": "Értesítéseim",
     "nav.mySubscriptions": "Feliratkozásaim",
     "nav.ownershipTypes": "Tulajdonlási típusok",
+    "nav.environments": "Környezetek",
     "nav.permissions": "Jogosultságok",
     "nav.personal": "Személyes",
     "nav.preferences": "Preferenciák",
@@ -18,5 +19,7 @@
     "nav.usersGroups": "Felhasználók és csoportok",
     "nav.views": "Nézetek",
     "subTitle": "Beállítások kezelése",
-    "title": "Beállítások"
+    "title": "Beállítások",
+    "nav.ai": "AI",
+    "nav.platform": "Platform"
 }

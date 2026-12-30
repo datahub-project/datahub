@@ -1,5 +1,12 @@
 {
     "resultText.failing": "Sikertelen",
     "resultText.passing": "Sikeres",
-    "summary.noTestsRun": "Nem futott le teszt"
+    "summary.failingLabel": "Sikertelen tesztek",
+    "summary.noTestsRun": "Nem futott le teszt",
+    "summary.passingLabel": "Sikeres tesztek",
+    "table.category": "Kategória",
+    "table.description": "Leírás",
+    "table.status": "Állapot",
+    "table.test": "Teszt",
+    "testResults.emptyDescription": "A Governance-tesztek a szervezete szabványaihoz mérik ezt az eszközt. Az eredmények a tesztek lefutása után jelennek meg itt."
 }
