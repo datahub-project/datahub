@@ -97,6 +97,14 @@ public class CompressedJwtGuardTest {
   }
 
   @Test
+  public void rejectsHeaderOverLengthCap() {
+    // Valid JSON with no compression field, so only the length cap rejects it.
+    assertTrue(
+        CompressedJwtGuard.shouldReject(
+            b64("{\"alg\":\"HS256\",\"x\":\"" + "a".repeat(1000) + "\"}") + ".e30.sig"));
+  }
+
+  @Test
   public void sessionBakerRoundTripStillWorks() {
     CustomSessionCookieBaker baker = sessionBaker();
     assertEquals(data(), baker.decode(baker.encode(data())));

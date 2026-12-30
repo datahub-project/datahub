@@ -7,7 +7,6 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.typesafe.config.ConfigFactory;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.TimeUnit;
-import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junitpioneer.jupiter.SetEnvironmentVariable;
@@ -36,12 +35,6 @@ public class SanitizedErrorHandlerTest {
             play.Environment.simple(),
             new OptionalSourceMapper(Option.empty()),
             () -> null);
-  }
-
-  @AfterEach
-  void tearDown() {
-    // Do not leave the test secret in the cached config for later tests in this JVM.
-    ConfigFactory.invalidateCaches();
   }
 
   @Test
