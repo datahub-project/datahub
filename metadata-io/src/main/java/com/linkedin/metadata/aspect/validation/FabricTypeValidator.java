@@ -1,5 +1,7 @@
 package com.linkedin.metadata.aspect.validation;
 
+import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
+
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.Deprecation;
 import com.linkedin.common.FabricTypeNames;
@@ -42,7 +44,9 @@ import lombok.experimental.Accessors;
  * custom types off, deprecating or deleting a type never blocks updates to entities that already
  * use it in pre-commit. At request time, with custom types off, a proposal carrying a custom env is
  * refused without reading the stored value, so it can block a non-key write to such an entity until
- * custom types are back on. Restore-indices (RESTATE) is not in scope.
+ * custom types are back on. With unknown-enum tolerance on, the stored value is read and kept
+ * instead, so after a rollback an entity whose environment only a newer version builds in can still
+ * be edited. Restore-indices (RESTATE) is not in scope.
  */
 @Setter
 @Getter
@@ -147,10 +151,12 @@ public class FabricTypeValidator extends AspectPayloadValidator {
    * #validatePreCommitAspects} then run. PATCH has no record before it is applied, so it is only
    * checked in pre-commit, which remains the authoritative check.
    *
-   * <p>With custom types off every non-built-in value is refused, so nothing is read: the stored
-   * value cannot make it acceptable. That refuses a write to an existing custom-env entity's
-   * non-key aspect while custom types are off; pre-commit still keeps stored values. A built-in env
-   * needs no read either way.
+   * <p>With custom types off every new non-built-in value is refused. Without unknown-enum
+   * tolerance nothing is read, so a write to an existing custom-env entity's non-key aspect is
+   * refused too while custom types are off; pre-commit still keeps stored values. With unknown-enum
+   * tolerance the stored value is read and kept, as pre-commit does: after a rollback, an
+   * environment that only the newer version builds in looks custom here, and every edit of such an
+   * entity would otherwise be refused. A built-in env needs no read either way.
    */
   @Override
   protected Stream<AspectValidationException> validateProposedAspects(
@@ -179,7 +185,7 @@ public class FabricTypeValidator extends AspectPayloadValidator {
     if (candidates.isEmpty()) {
       return Stream.empty();
     }
-    if (!customTypesEnabled.getAsBoolean()) {
+    if (!customTypesEnabled.getAsBoolean() && !handling().toleratesUnknownEnum()) {
       return evaluate(refusedWhenOff, operationContext, retrieverContext);
     }
 

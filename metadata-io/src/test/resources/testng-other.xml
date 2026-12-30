@@ -72,6 +72,11 @@
                     <exclude name=".*" />
                 </methods>
             </class>
+            <class name="com.linkedin.metadata.aspect.validation.FabricTypeValidatorTest">
+                <methods>
+                    <exclude name=".*" />
+                </methods>
+            </class>
             <class name="com.linkedin.metadata.aspect.validation.UrnAnnotationValidatorTest">
                 <methods>
                     <exclude name=".*" />

@@ -36,6 +36,10 @@ import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException
 import com.linkedin.metadata.key.CustomFabricTypeKey;
 import com.linkedin.metadata.key.DatasetKey;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.utils.StrictHandling;
+import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataHandling;
+import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.schema.SchemaMetadata;
 import com.linkedin.test.metadata.aspect.MockAspectRetriever;
 import io.datahubproject.metadata.context.RetrieverContext;
@@ -50,7 +54,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import javax.annotation.Nullable;
 import org.mockito.ArgumentCaptor;
+import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class FabricTypeValidatorTest {
@@ -74,6 +80,22 @@ public class FabricTypeValidatorTest {
     enabled.set(true);
     types.clear();
     validator = FabricTypeValidator.create(REGISTRY, enabled::get);
+  }
+
+  @AfterMethod
+  public void resetUnknownDataHandling() {
+    UnknownDataHandlingsForTests.reset();
+  }
+
+  /** Strict (flags off), both kinds tolerated, and each kind alone. */
+  @DataProvider(name = "handlings")
+  public static Object[][] handlings() {
+    return new Object[][] {
+      {"strict", StrictHandling.INSTANCE},
+      {"tolerant", TolerantHandling.INSTANCE},
+      {"entityAspectOnly", TolerantHandling.of(true, false, entityType -> true)},
+      {"enumOnly", TolerantHandling.of(false, true, entityType -> true)},
+    };
   }
 
   @Test
@@ -519,6 +541,55 @@ public class FabricTypeValidatorTest {
             .size(),
         1);
     verifyNoInteractions(retriever);
+  }
+
+  /**
+   * After a rollback, an environment only the newer version builds in looks custom here. With
+   * unknown-enum tolerance an edit that keeps the stored environment is accepted even with custom
+   * types off; without it the edit is refused without a read, as before.
+   */
+  @Test(dataProvider = "handlings")
+  public void proposalKeepsAStoredEnvWhenCustomTypesAreOffOnlyWithEnumTolerance(
+      String mode, UnknownDataHandling handling) {
+    UnknownDataHandlingsForTests.use(handling);
+    enabled.set(false);
+    types.put(DATASET, List.of(datasetKey("MY_ENV")));
+    types.put(DATA_FLOW, List.of(dataFlowInfo("MY_ENV")));
+    MockAspectRetriever retriever = spy(new MockAspectRetriever(types));
+
+    List<AspectValidationException> refusals =
+        validateProposed(
+            retriever,
+            List.of(
+                proposed(DATASET, "status", new Status().setRemoved(false)),
+                proposed(DATASET, "datasetProperties", new DatasetProperties()),
+                proposed(DATA_FLOW, "dataFlowInfo", dataFlowInfo("MY_ENV"))));
+
+    if (handling.toleratesUnknownEnum()) {
+      assertTrue(refusals.isEmpty());
+    } else {
+      assertEquals(refusals.size(), 3);
+      verifyNoInteractions(retriever);
+    }
+  }
+
+  /** A new non-built-in environment stays refused with custom types off, whatever the handling. */
+  @Test(dataProvider = "handlings")
+  public void proposalRefusesANewCustomEnvWhenCustomTypesAreOffInEveryMode(
+      String mode, UnknownDataHandling handling) {
+    UnknownDataHandlingsForTests.use(handling);
+    enabled.set(false);
+    register("OTHER_ENV", null, null);
+    types.put(DATA_FLOW, List.of(dataFlowInfo("MY_ENV")));
+
+    assertEquals(
+        validateProposed(
+                new MockAspectRetriever(types),
+                List.of(
+                    proposed(DATASET, "status", new Status().setRemoved(false)),
+                    proposed(DATA_FLOW, "dataFlowInfo", dataFlowInfo("OTHER_ENV"))))
+            .size(),
+        2);
   }
 
   @Test

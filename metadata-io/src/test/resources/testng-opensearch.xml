@@ -55,6 +55,7 @@
             <class name="com.linkedin.metadata.aspect.consistency.ConsistencyServiceTest"/>
             <class name="com.linkedin.metadata.aspect.validation.UrnAnnotationValidatorTest"/>
             <class name="com.linkedin.metadata.aspect.validation.PolicyFieldTypeValidatorTest"/>
+            <class name="com.linkedin.metadata.aspect.validation.FabricTypeValidatorTest"/>
             <class name="com.linkedin.metadata.search.SearchServiceUnknownEntityTypeTest"/>
             <!-- Container-free; they switch the process-wide AuthUtil REST API authorization flag,
                  so testng-other.xml leaves them out and they run here, one class at a time. -->
