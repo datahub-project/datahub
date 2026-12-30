@@ -128,6 +128,12 @@ class SchemaResolverInterface(Protocol):
 
     def includes_temp_tables(self) -> bool: ...
 
+    def temp_tables_cache_version(self) -> Optional[Tuple[int, int]]:
+        """Asked only when `includes_temp_tables()`: a value that changes whenever
+        this resolver may answer differently, or None if lineage parsed with it must
+        not be cached."""
+        return None
+
     def resolve_table(self, table: _TableName) -> Tuple[str, Optional[SchemaInfo]]: ...
 
     def __hash__(self) -> int:
@@ -182,6 +188,7 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         if self._lookup_version != "v1":
             self.report.lookup_version = self._lookup_version
         self._aliases = _AliasLookup(self) if self._lookup_version != "v1" else None
+        self._registration_count = 0
 
     @property
     def platform(self) -> str:
@@ -386,6 +393,16 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
         casings v2 picks from."""
         if self._aliases is not None:
             self._aliases.register(urn)
+        # Last, so that a parse on another thread cannot store an answer from before
+        # this registration under the new count.
+        self._registration_count += 1
+
+    @property
+    def registration_count(self) -> int:
+        """Grows with every dataset registered or schema fetched by URN, which can change
+        what a table resolves to. Schemas fetched by `resolve_table` itself don't count:
+        they only record the answer it already gave."""
+        return self._registration_count
 
     def resolve_table_parts(
         self,
@@ -440,6 +457,9 @@ class SchemaResolver(Closeable, SchemaResolverInterface):
                     # The casing search skips soft-deleted datasets, so v2 does too.
                     if not soft_deleted:
                         self.register_urn(urn)
+                    else:
+                        # Shadow mode answers with v1, which does use this schema.
+                        self._registration_count += 1
                     return schema_info
 
         self._save_to_cache(urn, None)
@@ -777,9 +797,14 @@ class _SchemaResolverWithExtras(SchemaResolverInterface):
         self,
         base_resolver: SchemaResolver,
         extra_schemas: Dict[str, Optional[SchemaInfo]],
+        cache_lineage: bool = False,
     ):
+        """`cache_lineage` is for a resolver reused across queries. One built per query
+        would never hit the cache, only fill it."""
         self._base_resolver = base_resolver
         self._extra_schemas = extra_schemas
+        self._cache_lineage = cache_lineage
+        self._extra_schemas_version = 0
         self.platform_instance = base_resolver.platform_instance
 
     @property
@@ -788,6 +813,11 @@ class _SchemaResolverWithExtras(SchemaResolverInterface):
 
     def includes_temp_tables(self) -> bool:
         return True
+
+    def temp_tables_cache_version(self) -> Optional[Tuple[int, int]]:
+        if not self._cache_lineage:
+            return None
+        return self._extra_schemas_version, self._base_resolver.registration_count
 
     def resolve_table(self, table: _TableName) -> Tuple[str, Optional[SchemaInfo]]:
         urn = self._base_resolver.get_urn_for_unresolved_table(table)
@@ -800,16 +830,29 @@ class _SchemaResolverWithExtras(SchemaResolverInterface):
     def add_temp_tables(
         self, temp_tables: Dict[str, Optional[List[SchemaFieldClass]]]
     ) -> None:
-        self._extra_schemas.update(
-            {
-                urn: (
-                    _convert_schema_field_list_to_info(fields)
-                    if fields is not None
-                    else None
-                )
-                for urn, fields in temp_tables.items()
-            }
-        )
+        changed = False
+        for urn, fields in temp_tables.items():
+            schema_info = (
+                _convert_schema_field_list_to_info(fields)
+                if fields is not None
+                else None
+            )
+            if urn not in self._extra_schemas or not _same_schema(
+                self._extra_schemas[urn], schema_info
+            ):
+                self._extra_schemas[urn] = schema_info
+                changed = True
+        # Re-running the statement that creates a temp table usually infers the same
+        # schema, so cached lineage stays valid.
+        if changed:
+            self._extra_schemas_version += 1
+
+
+def _same_schema(a: Optional[SchemaInfo], b: Optional[SchemaInfo]) -> bool:
+    # Unlike dict equality, compares column order, which `SELECT *` lineage follows.
+    if a is None or b is None:
+        return a is b
+    return list(a.items()) == list(b.items())
 
 
 def _column_rank(field_path: str) -> Tuple[int, bool, str]:
