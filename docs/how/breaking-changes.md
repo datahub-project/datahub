@@ -83,6 +83,14 @@ pick up this change.
 - **Post-commit side effects:** when the async write of a side effect (an aspect that another write causes) cannot be produced, the call still succeeds, because the write that caused it is already committed. Before, the call failed and the remaining side effects were skipped. The failure is logged at ERROR with the urn and aspect of every side effect in the failed batch, and counted per side effect in the `post_commit_side_effect_produce_failed` metric. A failed side-effect delete is counted in `post_commit_side_effect_delete_failed`.
 - **Action:** to remove a deleted form from the assets that kept it, run `datahub delete references --urn <form-urn>` once they accept the change. It finds those assets by search, so it works after the form itself is gone, including after a delete from the UI. Side effects that were not produced are not replayed: the ERROR log names each urn and aspect to check.
 
+### Snowflake: audit-log lineage and usage URNs preserve embedded quotes in identifiers ([#22560](https://github.com/datahub-project/datahub/pull/22560))
+
+**Affected:** Snowflake ingestion for accounts with databases, schemas or tables whose identifier contains a literal double quote (`"`).
+
+**Now:** qualified names from Snowflake audit logs (`ACCESS_HISTORY`, `LISTING_ACCESS_HISTORY`) and stream definitions decode Snowflake's doubled-quote escape (`""` -> `"`) instead of dropping quotes. Lineage edges, usage statistics and stream schemas now resolve to the dataset's actual URN (for example `db.s.source"table` instead of `db.s.sourcetable`), matching the URN emitted by schema ingestion.
+
+**What to do:** no configuration change is needed. Future runs emit lineage and usage under the corrected URN; any old edges or usage statistics written under the previous quote-stripped URN remain until removed or replaced.
+
 ### Search V3: two-character words are searchable ([#22492](https://github.com/datahub-project/datahub/pull/22492))
 
 **Affected:** deployments using Search V3. Search V2 is unchanged.

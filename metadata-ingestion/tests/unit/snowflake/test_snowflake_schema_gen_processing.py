@@ -602,6 +602,18 @@ def test_stream_gets_metadata_columns_and_copy_lineage_from_source() -> None:
     assert gen.report.num_streams_with_known_upstreams == 1
 
 
+def test_stream_source_with_escaped_quote_gets_real_source_columns() -> None:
+    gen = make_gen()
+    as_mock(gen.data_dictionary).get_columns_for_schema.return_value = {
+        'Source"Table': [column("ROW_KEY")],
+    }
+    source = stream("TEST_STREAM", '"Source""Table"').table_name
+
+    columns = gen.get_columns_for_stream(source)
+
+    assert [item.name for item in columns][:1] == ["ROW_KEY"]
+
+
 def test_external_table_ddl_lineage_only_for_discovered_s3_tables() -> None:
     """Only discovered tables on S3 get a DDL edge, and each edge is counted once."""
     gen = make_gen()
