@@ -7,7 +7,7 @@ This source is not supported with the Remote Executor in DataHub Cloud. It must 
 The SharePoint source ingests metadata from Microsoft SharePoint via the Microsoft Graph API. It supports two modes selected by the `mode` field:
 
 - **`data_lake`** (default): Ingests structured files (CSV, Parquet, JSON, Avro, Excel, PDF) from document libraries as DataHub Dataset entities with inferred schema, container hierarchy, and dataset properties.
-- **`document`**: Ingests SharePoint site pages and documents (Word, PDF, PowerPoint, Markdown) as DataHub Document entities with optional semantic embeddings for semantic search.
+- **`document`**: Ingests SharePoint site pages and documents (Word, PowerPoint, text, Markdown, and optionally PDF) as DataHub Document entities with optional semantic embeddings for semantic search.
 
 Both modes authenticate using an Azure AD service principal (client secret or certificate) via the Microsoft Graph API.
 
@@ -23,7 +23,7 @@ Both modes authenticate using an Azure AD service principal (client secret or ce
 ##### 2. Document Mode
 
 - **Page Ingestion**: Extracts text from SharePoint site pages via the Graph API canvas layout
-- **Document File Ingestion**: Parses Word, PDF, PowerPoint, and Markdown files using `unstructured`
+- **Document File Ingestion**: Parses Word, PowerPoint, text, and Markdown files using `unstructured`; PDF and legacy Office files need extra packages (see Known Limitations)
 - **Semantic Embeddings**: Optional vector embedding generation for semantic search (Cohere, AWS Bedrock)
 - **Stateful Ingestion**: Incremental updates using content-hash change detection
 

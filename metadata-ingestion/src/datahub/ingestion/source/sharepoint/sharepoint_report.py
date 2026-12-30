@@ -1,5 +1,5 @@
 from dataclasses import dataclass, field
-from typing import List, Tuple
+from typing import List, Set, Tuple
 
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalSourceReport,
@@ -16,6 +16,12 @@ class SharePointSourceReport(StaleEntityRemovalSourceReport):
     sites_processed: int = 0
     sites_failed: int = 0
     failed_sites: List[str] = field(default_factory=list)
+    # Mode 'both' reads each site and library once per mode, so the totals count
+    # distinct ids. The leading underscore keeps the sets out of the printed report.
+    _scanned_site_ids: Set[str] = field(default_factory=set, repr=False)
+    _processed_site_ids: Set[str] = field(default_factory=set, repr=False)
+    _failed_site_ids: Set[str] = field(default_factory=set, repr=False)
+    _scanned_library_ids: Set[str] = field(default_factory=set, repr=False)
 
     # Data lake mode
     libraries_scanned: int = 0
@@ -47,15 +53,25 @@ class SharePointSourceReport(StaleEntityRemovalSourceReport):
     embedding_failures: LossyList[str] = field(default_factory=LossyList)
     num_documents_limit_reached: bool = False
 
-    def report_site_scanned(self) -> None:
-        self.sites_scanned += 1
+    def report_site_scanned(self, site_id: str) -> None:
+        self._scanned_site_ids.add(site_id)
+        self.sites_scanned = len(self._scanned_site_ids)
 
-    def report_site_processed(self) -> None:
-        self.sites_processed += 1
+    def report_site_processed(self, site_id: str) -> None:
+        # A site that failed in one mode stays failed, whatever the other mode does.
+        if site_id not in self._failed_site_ids:
+            self._processed_site_ids.add(site_id)
+            self.sites_processed = len(self._processed_site_ids)
 
-    def report_site_failed(self, site_path: str, exc: BaseException) -> None:
-        self.sites_failed += 1
-        self.failed_sites.append(site_path)
+    def report_site_failed(
+        self, site_id: str, site_path: str, exc: BaseException
+    ) -> None:
+        if site_id not in self._failed_site_ids:
+            self._failed_site_ids.add(site_id)
+            self.failed_sites.append(site_path)
+        self._processed_site_ids.discard(site_id)
+        self.sites_failed = len(self._failed_site_ids)
+        self.sites_processed = len(self._processed_site_ids)
         # A failure, not a warning: only failures stop stale-entity removal from
         # deleting what this site held because it could not be read this run.
         self.failure(
@@ -65,8 +81,9 @@ class SharePointSourceReport(StaleEntityRemovalSourceReport):
             exc=exc,
         )
 
-    def report_library_scanned(self) -> None:
-        self.libraries_scanned += 1
+    def report_library_scanned(self, library_id: str) -> None:
+        self._scanned_library_ids.add(library_id)
+        self.libraries_scanned = len(self._scanned_library_ids)
 
     def report_library_processed(self) -> None:
         self.libraries_processed += 1
@@ -135,16 +152,29 @@ class SharePointSourceReport(StaleEntityRemovalSourceReport):
     def report_doc_file_skipped(self) -> None:
         self.doc_files_skipped += 1
 
+    def report_missing_parsers(self, file_types: List[str]) -> None:
+        # A failure, not a warning: an environment that lost a parser must not
+        # remove the Documents an earlier run ingested with it.
+        self.failure(
+            title="SharePoint document parsers are not installed",
+            message=(
+                "Files of these types are not read, and nothing is removed as stale. "
+                "'pdf' needs the unstructured[pdf] package, and 'doc' and 'ppt' need "
+                "LibreOffice. Install what is missing, or remove the types from "
+                "document_file_types."
+            ),
+            context=", ".join(file_types),
+        )
+
     def report_doc_file_unparseable(self, path: str, exc: BaseException) -> None:
-        # A warning, not a failure: the file type cannot be parsed with the packages
-        # installed here, so no run could ingest it and there is nothing to keep.
+        # A warning, not a failure: the content of this file is not one of the types
+        # in document_file_types, so there is no Document to keep.
         self.doc_files_skipped += 1
         self.warning(
             title="SharePoint document file type cannot be parsed",
             message=(
-                "Skipped a file whose type cannot be parsed with the installed "
-                "packages. Install the unstructured extra for that type, or remove "
-                "it from document_file_types."
+                "Skipped a file whose content does not match its extension or is not "
+                "a supported document format."
             ),
             context=path,
             exc=exc,

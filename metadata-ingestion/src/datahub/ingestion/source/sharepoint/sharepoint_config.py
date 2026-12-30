@@ -23,9 +23,6 @@ from datahub.ingestion.source.unstructured.chunking_config import (
 from datahub.ingestion.source.unstructured.config import (
     AdvancedConfig,
     DocumentMappingConfig,
-    FilteringConfig,
-    HierarchyConfig,
-    ProcessingConfig,
 )
 
 # Supported file extensions for data_lake mode ingestion.
@@ -39,6 +36,10 @@ SUPPORTED_FILE_TYPES = frozenset(
 SUPPORTED_DOCUMENT_FILE_TYPES = frozenset(
     ["docx", "doc", "pdf", "pptx", "ppt", "txt", "md"]
 )
+
+# The types the sharepoint extra can parse. The others need packages it leaves out:
+# pdf needs unstructured[pdf] (torch), and doc and ppt need LibreOffice.
+DEFAULT_DOCUMENT_FILE_TYPES = frozenset(["docx", "pptx", "txt", "md"])
 
 
 def _normalize_extensions(value: Union[str, List[str]]) -> List[str]:
@@ -243,16 +244,18 @@ class SharePointSourceConfig(
     ingest_files: bool = Field(
         default=True,
         description=(
-            "Whether to ingest Office files (Word, PDF, etc.) found in document "
-            "libraries as Document entities. Requires the 'unstructured' extra."
+            "Whether to ingest the files found in document libraries as Document "
+            "entities. document_file_types selects which files."
         ),
     )
     document_file_types: List[str] = Field(
-        default=sorted(SUPPORTED_DOCUMENT_FILE_TYPES),
+        default=sorted(DEFAULT_DOCUMENT_FILE_TYPES),
         description=(
             "File extensions to ingest as Documents when ingest_files is enabled in "
             "document mode. file_types applies to data_lake mode only. "
-            f"Supported values: {sorted(SUPPORTED_DOCUMENT_FILE_TYPES)}."
+            f"Supported values: {sorted(SUPPORTED_DOCUMENT_FILE_TYPES)}. "
+            "'pdf' also needs the unstructured[pdf] package, and 'doc' and 'ppt' "
+            "need LibreOffice (soffice) on the PATH."
         ),
     )
     max_documents: int = Field(
@@ -263,21 +266,9 @@ class SharePointSourceConfig(
             "Set to 0 or -1 to disable the limit."
         ),
     )
-    processing: ProcessingConfig = Field(
-        default_factory=ProcessingConfig,
-        description="Document processing configuration (partitioning strategy, OCR, etc.).",
-    )
     document_mapping: DocumentMappingConfig = Field(
         default_factory=DocumentMappingConfig,
         description="Configuration for mapping SharePoint pages to DataHub documents.",
-    )
-    hierarchy: HierarchyConfig = Field(
-        default_factory=HierarchyConfig,
-        description="Parent-child relationship configuration.",
-    )
-    filtering: FilteringConfig = Field(
-        default_factory=FilteringConfig,
-        description="Filtering options for document content.",
     )
     chunking: ChunkingConfig = Field(
         default_factory=ChunkingConfig,

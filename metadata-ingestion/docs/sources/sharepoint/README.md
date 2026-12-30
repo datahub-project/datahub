@@ -12,5 +12,5 @@ The DataHub integration for SharePoint covers two distinct use cases: ingesting 
 | Document Library          | Container       | Library within a site, e.g. `Documents`, `RawData`           |
 | Folder                    | Container       | Nested folder hierarchy within a library                     |
 | File (structured)         | Dataset         | CSV, Parquet, JSON, Avro, Excel, PDF files in data lake mode |
-| SharePoint Page / DocFile | Document        | Site pages and Word/PDF/PowerPoint files in document mode    |
+| SharePoint Page / DocFile | Document        | Site pages and Word/PowerPoint/text files in document mode   |
 | Schema fields             | SchemaField     | Inferred from CSV, Parquet, JSON, Avro, and Excel files      |

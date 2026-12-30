@@ -1,10 +1,14 @@
+import importlib
+import importlib.util
 import io
 import logging
 import re
+import shutil
 import time
 from collections import deque
-from typing import Deque, Iterable, List, Optional, Set
+from typing import Deque, FrozenSet, Iterable, List, Optional, Set
 
+from unstructured.file_utils.model import FileType  # type: ignore[import]
 from unstructured.partition.auto import partition  # type: ignore[import]
 from unstructured.partition.common import (  # type: ignore[import]
     UnsupportedFileFormatError,
@@ -101,6 +105,10 @@ _SITE_UNREADABLE_MESSAGE = (
     "access to it (with Sites.Selected, grant it on that site)."
 )
 
+# unstructured converts these legacy formats with LibreOffice before parsing them.
+_LIBREOFFICE_FILE_TYPES = frozenset(["doc", "ppt"])
+_LIBREOFFICE_COMMAND = "soffice"
+
 
 class _LimitReached(Exception):
     """Stops the run at max_files or max_documents after it has been reported."""
@@ -110,6 +118,29 @@ def _strip_html(html: str) -> str:
     """Return plain text by removing HTML tags and collapsing whitespace."""
     text = _HTML_TAG_RE.sub(" ", html)
     return " ".join(text.split())
+
+
+def _has_parser(extension: str) -> bool:
+    if extension in _LIBREOFFICE_FILE_TYPES and not shutil.which(_LIBREOFFICE_COMMAND):
+        return False
+    file_type = FileType.from_extension(f".{extension}")
+    if file_type is None:
+        return False
+    if any(
+        importlib.util.find_spec(package) is None
+        for package in file_type.importable_package_dependencies
+    ):
+        return False
+    try:
+        # The packages unstructured declares for pdf leave out unstructured_inference,
+        # which only importing the parser reveals.
+        importlib.import_module(file_type.partitioner_module_qname)
+    except Exception as exc:
+        # Not only ImportError: a broken native library raises OSError, and it must
+        # not stop the pages and the other file types from being read.
+        logger.warning(f"The parser for '{extension}' files cannot be loaded: {exc}")
+        return False
+    return True
 
 
 @platform_name("SharePoint")
@@ -344,7 +375,7 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
 
     def _iter_allowed_sites(self) -> Iterable[SharePointSite]:
         for site in self._iter_sites():
-            self.report.report_site_scanned()
+            self.report.report_site_scanned(site.id)
             if self._is_skipped_personal_site(site):
                 logger.debug(
                     f"Site '{site.path}' is a personal OneDrive site; "
@@ -360,7 +391,7 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
         for drive in self.client.list_drives(site.id):
             if not drive.is_document_library:
                 continue
-            self.report.report_library_scanned()
+            self.report.report_library_scanned(drive.id)
             if not self.config.site.library_pattern.allowed(drive.name):
                 logger.debug(
                     f"Library '{drive.name}' in site '{site.path}' "
@@ -382,13 +413,13 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
                 yield from self._iter_site_data_lake(
                     site, allowed_extensions, wu_creator
                 )
-                self.report.report_site_processed()
+                self.report.report_site_processed(site.id)
             except _LimitReached:
                 return
             except ServerEmbeddingRunError:
                 raise
             except Exception as exc:
-                self.report.report_site_failed(site.path, exc)
+                self.report.report_site_failed(site.id, site.path, exc)
                 if not self.config.advanced.continue_on_failure:
                     raise
 
@@ -579,20 +610,33 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
 
         yield from add_dataset_to_container(parent_key, dataset_urn)
 
+    def _get_parseable_file_types(self) -> FrozenSet[str]:
+        missing = sorted(
+            ext for ext in self.config.document_file_types if not _has_parser(ext)
+        )
+        if missing:
+            self.report.report_missing_parsers(missing)
+        return frozenset(self.config.document_file_types).difference(missing)
+
     def _get_document_workunits(self) -> Iterable[MetadataWorkUnit]:
+        doc_file_types = (
+            self._get_parseable_file_types()
+            if self.config.ingest_files
+            else frozenset()
+        )
         for site in self._iter_allowed_sites():
             try:
                 if self.config.ingest_pages:
                     yield from self._iter_site_pages(site)
                 if self.config.ingest_files:
-                    yield from self._iter_site_doc_files(site)
-                self.report.report_site_processed()
+                    yield from self._iter_site_doc_files(site, doc_file_types)
+                self.report.report_site_processed(site.id)
             except _LimitReached:
                 return
             except ServerEmbeddingRunError:
                 raise
             except Exception as exc:
-                self.report.report_site_failed(site.path, exc)
+                self.report.report_site_failed(site.id, site.path, exc)
                 if not self.config.advanced.continue_on_failure:
                     raise
 
@@ -705,11 +749,15 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
         except Exception as exc:
             self.report.report_embedding_failed(document_urn, exc)
 
-    def _iter_site_doc_files(self, site: SharePointSite) -> Iterable[MetadataWorkUnit]:
-        allowed_extensions = frozenset(self.config.document_file_types)
+    def _iter_site_doc_files(
+        self, site: SharePointSite, allowed_extensions: FrozenSet[str]
+    ) -> Iterable[MetadataWorkUnit]:
         for drive in self._iter_allowed_drives(site):
             for item in self.client.list_items_recursive(site.id, drive.id, drive.name):
                 if item.extension not in allowed_extensions:
+                    if item.extension in self.config.document_file_types:
+                        # The missing parser is reported once, before the walk.
+                        self.report.report_doc_file_skipped()
                     continue
                 if item.size == 0:
                     # An empty file has no text to index.
@@ -729,6 +777,8 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
                 except SharePointFileTooLargeError:
                     self._skip_oversized_doc_file(drive, item)
                 except (ImportError, UnsupportedFileFormatError) as exc:
+                    # unstructured picks the parser from the content, so a mislabelled
+                    # file can need one that no type in document_file_types needs.
                     self.report.report_doc_file_unparseable(
                         item.full_path(drive.name), exc
                     )
@@ -737,11 +787,11 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
                     if not self.config.advanced.continue_on_failure:
                         raise
 
-    def _doc_file_id(self, item: SharePointItem) -> str:
-        # Keyed on the stable Graph item id, so renames keep the entity and the
-        # entity and its embeddings share one URN.
+    def _doc_file_id(self, drive: SharePointDrive, item: SharePointItem) -> str:
+        # Keyed on Graph ids, so renames keep the entity and the entity and its
+        # embeddings share one URN. Graph item ids are unique only within a drive.
         instance_id = self.config.platform_instance or self.config.site.hostname
-        return f"sharepoint-{instance_id}-file-{item.id}"
+        return f"sharepoint-{instance_id}-file-{drive.id}-{item.id}"
 
     def _skip_oversized_doc_file(
         self, drive: SharePointDrive, item: SharePointItem
@@ -761,8 +811,8 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
         file_bytes = self.client.download_file_bytes(
             drive.id, item, self.config.max_file_size_bytes
         )
-        # A partitioning error propagates to the caller, which reports a file type
-        # the installed packages cannot parse as skipped and any other error as a
+        # A partitioning error propagates to the caller, which reports a file whose
+        # content unstructured does not recognise as skipped and any other error as a
         # failure, so the document is not removed as stale. The file name lets
         # unstructured pick a parser when Graph reports no or a generic mimeType.
         elements = partition(
@@ -774,9 +824,7 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
             {"type": type(e).__name__, "text": str(e), "metadata": {}} for e in elements
         ]
 
-        # Same id scheme as pages, keyed on the stable Graph item id, so the entity
-        # and its embeddings share one URN and renames keep the entity.
-        doc_id = self._doc_file_id(item)
+        doc_id = self._doc_file_id(drive, item)
         document_urn = f"urn:li:document:{doc_id}"
         title = self.document_builder.title_extractor.extract_title(
             element_dicts, item.name

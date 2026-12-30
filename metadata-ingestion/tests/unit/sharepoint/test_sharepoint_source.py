@@ -15,9 +15,13 @@ from datahub.ingestion.source.sharepoint.sharepoint_client import (
     SharePointPage,
     SharePointSite,
 )
-from datahub.ingestion.source.sharepoint.sharepoint_config import SharePointSourceConfig
+from datahub.ingestion.source.sharepoint.sharepoint_config import (
+    DEFAULT_DOCUMENT_FILE_TYPES,
+    SharePointSourceConfig,
+)
 from datahub.ingestion.source.sharepoint.sharepoint_source import (
     SharePointSource,
+    _has_parser,
     _strip_html,
 )
 
@@ -806,8 +810,8 @@ def test_document_files_get_distinct_urns(ctx: PipelineContext) -> None:
         workunits = list(source.get_workunits_internal())
 
     assert {wu.get_urn() for wu in workunits} == {
-        "urn:li:document:sharepoint-myorg.sharepoint.com-file-file-a",
-        "urn:li:document:sharepoint-myorg.sharepoint.com-file-file-b",
+        "urn:li:document:sharepoint-myorg.sharepoint.com-file-drive-1-file-a",
+        "urn:li:document:sharepoint-myorg.sharepoint.com-file-drive-1-file-b",
     }
     assert source.report.doc_files_processed == 2
 
@@ -855,8 +859,15 @@ def test_no_platform_info_emitted(ctx: PipelineContext) -> None:
     assert list(source.get_workunits_internal()) == []
 
 
-def test_unparseable_document_type_is_skipped_not_failed(
-    ctx: PipelineContext,
+@pytest.mark.parametrize(
+    "error",
+    [
+        UnsupportedFileFormatError("no parser"),
+        ImportError("partition_xlsx() is not available"),
+    ],
+)
+def test_unparseable_document_content_is_skipped_not_failed(
+    ctx: PipelineContext, error: Exception
 ) -> None:
     source, client = _source_with_client(
         _config(mode="document", ingest_pages=False, ingest_files=True), ctx
@@ -868,7 +879,7 @@ def test_unparseable_document_type_is_skipped_not_failed(
 
     with patch(
         f"{_SOURCE_MODULE}.partition",
-        side_effect=UnsupportedFileFormatError("no parser"),
+        side_effect=error,
     ):
         list(source.get_workunits_internal())
 
@@ -945,7 +956,104 @@ def test_sites_listed_once_in_both_mode(ctx: PipelineContext) -> None:
     list(source.get_workunits_internal())
 
     client.list_sites.assert_called_once()
-    assert source.report.sites_processed == 2
+
+
+def test_both_mode_counts_each_site_and_library_once(ctx: PipelineContext) -> None:
+    source, client = _source_with_client(_config(mode="both", ingest_pages=False), ctx)
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_drives.return_value = [_make_drive()]
+    client.list_items_recursive.return_value = []
+
+    list(source.get_workunits_internal())
+
+    assert client.list_drives.call_count == 2
+    assert source.report.sites_scanned == 1
+    assert source.report.sites_processed == 1
+    assert source.report.libraries_scanned == 1
+
+
+def test_both_mode_site_failed_in_one_mode_is_not_processed(
+    ctx: PipelineContext,
+) -> None:
+    source, client = _source_with_client(_config(mode="both", ingest_pages=False), ctx)
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_drives.side_effect = [[], SharePointClientError(503, "Unavailable")]
+
+    list(source.get_workunits_internal())
+
+    assert source.report.sites_processed == 0
+    assert source.report.sites_failed == 1
+    assert source.report.failed_sites == ["/sites/Engineering"]
+
+
+def test_same_item_id_in_two_drives_makes_two_documents(ctx: PipelineContext) -> None:
+    source, client = _source_with_client(
+        _config(mode="document", ingest_pages=False), ctx
+    )
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_drives.return_value = [
+        _make_drive(drive_id="drive-1"),
+        _make_drive(drive_id="drive-2", name="Archive"),
+    ]
+    client.list_items_recursive.return_value = [
+        _make_item(item_id="file-a", name="a.docx")
+    ]
+    client.download_file_bytes.return_value = b"content"
+
+    with patch(f"{_SOURCE_MODULE}.partition", return_value=["Some text"]):
+        workunits = list(source.get_workunits_internal())
+
+    assert {wu.get_urn() for wu in workunits} == {
+        "urn:li:document:sharepoint-myorg.sharepoint.com-file-drive-1-file-a",
+        "urn:li:document:sharepoint-myorg.sharepoint.com-file-drive-2-file-a",
+    }
+
+
+@pytest.mark.parametrize("extension", sorted(DEFAULT_DOCUMENT_FILE_TYPES))
+def test_default_document_types_have_a_parser(extension: str) -> None:
+    assert _has_parser(extension)
+
+
+def test_parser_that_fails_to_load_is_not_available() -> None:
+    with patch(
+        f"{_SOURCE_MODULE}.importlib.import_module",
+        side_effect=OSError("cannot open shared object file"),
+    ):
+        assert not _has_parser("docx")
+
+
+def test_missing_parser_is_one_failure_and_other_types_are_read(
+    ctx: PipelineContext,
+) -> None:
+    source, client = _source_with_client(
+        _config(
+            mode="document",
+            ingest_pages=False,
+            document_file_types=["doc", "docx"],
+        ),
+        ctx,
+    )
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_drives.return_value = [_make_drive()]
+    client.list_items_recursive.return_value = [
+        _make_item(item_id="old-1", name="old-1.doc"),
+        _make_item(item_id="old-2", name="old-2.doc"),
+        _make_item(item_id="new", name="new.docx"),
+    ]
+    client.download_file_bytes.return_value = b"content"
+
+    with (
+        patch(f"{_SOURCE_MODULE}.shutil.which", return_value=None),
+        patch(f"{_SOURCE_MODULE}.partition", return_value=["Some text"]),
+    ):
+        workunits = list(source.get_workunits_internal())
+
+    assert _failure_titles(source) == ["SharePoint document parsers are not installed"]
+    assert list(source.report.failures[0].context) == ["doc"]
+    assert source.report.doc_files_skipped == 2
+    assert {wu.get_urn() for wu in workunits} == {
+        "urn:li:document:sharepoint-myorg.sharepoint.com-file-drive-1-new"
+    }
 
 
 def test_page_canvas_error_is_reported_as_page_failure(ctx: PipelineContext) -> None:
@@ -1023,7 +1131,7 @@ def test_document_file_without_download_url_is_still_ingested(
         workunits = list(source.get_workunits_internal())
 
     assert {wu.get_urn() for wu in workunits} == {
-        "urn:li:document:sharepoint-myorg.sharepoint.com-file-file-a"
+        "urn:li:document:sharepoint-myorg.sharepoint.com-file-drive-1-file-a"
     }
 
 

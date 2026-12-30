@@ -1,6 +1,6 @@
 # SharePoint to DataHub ingestion recipe (document mode)
 #
-# Ingests SharePoint pages and documents (Word, PDF) as DataHub Document
+# Ingests SharePoint pages and documents (Word, PowerPoint) as DataHub Document
 # entities, with optional text chunking and semantic embeddings.
 #
 # Prerequisites:
@@ -38,10 +38,11 @@ source:
     # mode: both       — run both in a single pipeline
     mode: document
 
-    # File types to ingest as Documents (default: doc, docx, md, pdf, ppt, pptx, txt)
+    # File types to ingest as Documents (default: docx, md, pptx, txt).
+    # pdf also needs the unstructured[pdf] package; doc and ppt need LibreOffice.
     # document_file_types:
     #   - docx
-    #   - pdf
+    #   - pptx
 
     # Skip personal OneDrive sites
     # skip_personal_sites: true

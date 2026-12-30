@@ -605,6 +605,9 @@ sharepoint_common = {
     "tableschema>=1.20.2,<2.0.0",
     "ujson>=5.12.0,<6.0.0",
     *path_spec_common,
+    # Parsers for the default document_file_types. The pdf extra is left out: it needs
+    # unstructured-inference, which pulls in torch.
+    "unstructured[docx,md,pptx]==0.27.37",
 } | unstructured_lib
 
 google_drive_common = {
@@ -1195,6 +1198,7 @@ base_dev_requirements = {
             "redshift",
             "s3",
             "sap-datasphere",
+            "sharepoint",
             "snowflake",
             "snowplow",
             "snaplogic",

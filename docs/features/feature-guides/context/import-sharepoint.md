@@ -10,7 +10,7 @@ import FeatureAvailability from '@site/src/components/FeatureAvailability';
 
 ## Overview
 
-Import SharePoint site pages and document files (Word and PDF by default) into DataHub as Context Documents, with optional chunking and embeddings for semantic search.
+Import SharePoint site pages and document files (Word, PowerPoint, text, and Markdown by default) into DataHub as Context Documents, with optional chunking and embeddings for semantic search.
 
 SharePoint documents are always **External**: they are read-only in DataHub and link back to the page or file in SharePoint. Edits are made in SharePoint and picked up on the next run.
 

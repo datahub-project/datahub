@@ -86,6 +86,7 @@ Module behavior is constrained by the Microsoft Graph API, SharePoint permission
 #### Known Limitations
 
 - **Schema inference**: Only CSV, TSV, JSON, JSONL, Parquet, Avro, and Excel files support schema inference. PDF files are ingested as Datasets but without schema.
+- **PDF and legacy Office documents**: Document mode reads `docx`, `pptx`, `txt` and `md` files by default. To add `pdf` to `document_file_types`, install `unstructured[pdf]`; to add `doc` or `ppt`, install LibreOffice so that `soffice` is on the `PATH`. When a listed type has no parser, the run reports one failure, reads the other types, and removes nothing as stale.
 - **Large files**: Schema inference downloads files into memory. Very large files may cause memory pressure; consider setting `max_files` to limit scope.
 - **SharePoint Server (on-premises)**: Not supported. Only SharePoint Online (Microsoft 365) via the Graph API is supported.
 - **Graph API rate limits**: The connector retries HTTP 429, 502, 503 and 504 with backoff (honouring `Retry-After`) and refreshes the token once on 401, but sustained high-volume ingestion may hit tenant-level throttling.
