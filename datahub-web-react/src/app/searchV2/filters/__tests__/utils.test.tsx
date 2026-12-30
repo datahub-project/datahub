@@ -298,6 +298,19 @@ describe('filter utils - getNumActiveFiltersForFilter', () => {
 
         expect(getNumActiveFiltersForFilter(activeFilters, filter)).toBe(0);
     });
+
+    it('should count an exists filter applied without values as one active filter', () => {
+        const filter = { field: 'domains', aggregations: [{ value: 'urn:li:domain:sales', count: 3 }] };
+        const existsFilters = [{ field: 'domains', condition: FilterOperator.Exists, values: [] }];
+
+        expect(getNumActiveFiltersForFilter(existsFilters, filter)).toBe(1);
+    });
+
+    it('should not count a filter applied without values and without the exists condition', () => {
+        const filter = { field: 'tags', aggregations: [{ value: 'tag', count: 15 }] };
+
+        expect(getNumActiveFiltersForFilter([{ field: 'tags', values: [] }], filter)).toBe(0);
+    });
 });
 
 describe('filter utils - getNumActiveFiltersForGroupOfFilters', () => {

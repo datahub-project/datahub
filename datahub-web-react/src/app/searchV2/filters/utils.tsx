@@ -308,7 +308,11 @@ export function getFilterIconAndLabel(
 }
 
 export function getNumActiveFiltersForFilter(activeFilters: FacetFilterInput[], filter: FacetMetadata) {
-    return activeFilters.find((f) => f.field === filter.field)?.values?.length || 0;
+    const activeFilter = activeFilters.find((f) => f.field === filter.field);
+    if (!activeFilter) return 0;
+    // An "exists" filter is applied without values and still counts as one active filter.
+    if (!activeFilter.values?.length) return activeFilter.condition === FilterOperator.Exists ? 1 : 0;
+    return activeFilter.values.length;
 }
 
 export function getNumActiveFiltersForGroupOfFilters(activeFilters: FacetFilterInput[], filters: FacetMetadata[]) {
