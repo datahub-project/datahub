@@ -34,5 +34,6 @@ function createDocumentImportModeField(defaultMode: DocumentImportModeValue): Re
 
 export const GITHUB_DOCUMENTS_IMPORT_MODE = createDocumentImportModeField('NATIVE');
 export const GITLAB_DOCUMENTS_IMPORT_MODE = createDocumentImportModeField('NATIVE');
+export const GOOGLE_DRIVE_DOCUMENTS_IMPORT_MODE = createDocumentImportModeField('EXTERNAL');
 export const NOTION_DOCUMENTS_IMPORT_MODE = createDocumentImportModeField('EXTERNAL');
 export const CONFLUENCE_DOCUMENTS_IMPORT_MODE = createDocumentImportModeField('EXTERNAL');

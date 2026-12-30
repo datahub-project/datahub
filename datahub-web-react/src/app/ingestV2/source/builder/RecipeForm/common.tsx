@@ -16,6 +16,7 @@ export enum FieldType {
     DICT,
     TEXTAREA,
     DATE,
+    GCP_KEY_FILE,
 }
 
 interface Option {

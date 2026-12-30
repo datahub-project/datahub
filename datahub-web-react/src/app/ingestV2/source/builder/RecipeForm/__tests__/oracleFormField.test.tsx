@@ -17,7 +17,7 @@ function renderField(field: typeof ORACLE_PROFILING_ENABLED) {
         <MockedProvider mocks={[]} addTypename={false}>
             <TestPageContainer>
                 <Form onValuesChange={onValuesChange}>
-                    <FormField field={field} updateFormValue={() => undefined} />
+                    <FormField field={field} updateFormValue={() => undefined} updateFormValues={() => undefined} />
                 </Form>
             </TestPageContainer>
         </MockedProvider>,

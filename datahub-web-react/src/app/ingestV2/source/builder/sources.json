@@ -1007,7 +1007,7 @@
         "displayName": "Google Drive",
         "description": "Import Google Docs from Google Drive folders and shared drives as Documents.",
         "docsUrl": "https://docs.datahub.com/docs/generated/ingestion/sources/google_drive/",
-        "recipe": "source:\n    type: google-drive\n    config:\n        # Coordinates\n        root_folder_ids:\n            - # Your Drive folder ID, shared drive ID, or folder URL\n\n        # Credentials (service account key; omit to use Application Default Credentials)\n        # Add secret in Secrets Tab with relevant names for each variable\n        credential:\n            project_id: # Your GCP project ID\n            client_email: # Your service account email\n            client_id: # Your service account client ID\n            private_key_id: \"${GDRIVE_PRIVATE_KEY_ID}\"\n            private_key: \"${GDRIVE_PRIVATE_KEY}\"\n\n        # Options\n        recursive: true\n        document_import_mode: EXTERNAL\n        stateful_ingestion:\n            enabled: true",
+        "recipe": "source:\n  type: google-drive\n  config:\n    root_folder_ids: []\n    recursive: true\n    document_import_mode: EXTERNAL\n    stateful_ingestion:\n      enabled: true",
         "category": "Context Document Sources",
         "isPopular": false
     },

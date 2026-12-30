@@ -446,7 +446,7 @@ export const PLATFORM_URN_TO_LOGO = {
 const POWER_BI_REPORT_SERVER = 'powerbi-report-server';
 const HIVE_METASTORE = 'hive-metastore';
 const OPENAPI_SOURCE = 'openapi';
-const GOOGLE_DRIVE_SOURCE = 'google-drive';
+export const GOOGLE_DRIVE_SOURCE = 'google-drive';
 
 export const SOURCE_TO_PLATFORM_URN = {
     [CLICKHOUSE_USAGE]: CLICKHOUSE_URN,

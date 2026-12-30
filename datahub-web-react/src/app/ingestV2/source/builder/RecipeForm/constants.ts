@@ -151,6 +151,7 @@ import {
     CONFLUENCE_DOCUMENTS_IMPORT_MODE,
     GITHUB_DOCUMENTS_IMPORT_MODE,
     GITLAB_DOCUMENTS_IMPORT_MODE,
+    GOOGLE_DRIVE_DOCUMENTS_IMPORT_MODE,
     NOTION_DOCUMENTS_IMPORT_MODE,
 } from '@app/ingestV2/source/builder/RecipeForm/documentImportMode';
 import {
@@ -206,6 +207,21 @@ import {
     GLUE_PROFILING_ENABLED,
     GLUE_REMOVE_STALE_METADATA_ENABLED,
 } from '@app/ingestV2/source/builder/RecipeForm/glue';
+import {
+    GOOGLE_DRIVE_CLIENT_EMAIL,
+    GOOGLE_DRIVE_CLIENT_ID,
+    GOOGLE_DRIVE_DELEGATED_USER,
+    GOOGLE_DRIVE_DOCUMENT_ALLOW,
+    GOOGLE_DRIVE_DOCUMENT_DENY,
+    GOOGLE_DRIVE_EXTRACT_OWNERS,
+    GOOGLE_DRIVE_FOLDER_ALLOW,
+    GOOGLE_DRIVE_FOLDER_DENY,
+    GOOGLE_DRIVE_KEY_FILE,
+    GOOGLE_DRIVE_PRIVATE_KEY,
+    GOOGLE_DRIVE_PRIVATE_KEY_ID,
+    GOOGLE_DRIVE_RECURSIVE,
+    GOOGLE_DRIVE_ROOT_FOLDERS,
+} from '@app/ingestV2/source/builder/RecipeForm/google-drive';
 import {
     HEX_PROJECT_ALLOW,
     HEX_PROJECT_DENY,
@@ -571,6 +587,7 @@ import {
     DBT_CLOUD,
     GITHUB_DOCUMENTS,
     GITLAB_DOCUMENTS,
+    GOOGLE_DRIVE_SOURCE,
     INFORMIX,
     MATILLION_DPC,
     MICROSTRATEGY,
@@ -1183,6 +1200,26 @@ export const RECIPE_FIELDS: RecipeFields = {
         ],
         filterFields: [],
         advancedFields: [GITLAB_DOCUMENTS_CREATE_REPO_ROOT_DOCUMENT],
+    },
+    [GOOGLE_DRIVE_SOURCE]: {
+        fields: [
+            GOOGLE_DRIVE_KEY_FILE,
+            GOOGLE_DRIVE_CLIENT_EMAIL,
+            GOOGLE_DRIVE_PRIVATE_KEY,
+            GOOGLE_DRIVE_PRIVATE_KEY_ID,
+            GOOGLE_DRIVE_CLIENT_ID,
+            GOOGLE_DRIVE_ROOT_FOLDERS,
+            GOOGLE_DRIVE_DELEGATED_USER,
+            GOOGLE_DRIVE_DOCUMENTS_IMPORT_MODE,
+        ],
+        filterFields: [
+            GOOGLE_DRIVE_FOLDER_ALLOW,
+            GOOGLE_DRIVE_FOLDER_DENY,
+            GOOGLE_DRIVE_DOCUMENT_ALLOW,
+            GOOGLE_DRIVE_DOCUMENT_DENY,
+        ],
+        advancedFields: [GOOGLE_DRIVE_RECURSIVE, GOOGLE_DRIVE_EXTRACT_OWNERS, REMOVE_STALE_METADATA_ENABLED],
+        filterSectionTooltip: 'Include or exclude specific folders and Google Docs from ingestion.',
     },
     [CONFLUENCE]: {
         fields: [
