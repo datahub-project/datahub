@@ -2,11 +2,13 @@ package com.linkedin.metadata.entity;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.RETURNS_DEFAULTS;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
@@ -193,6 +195,39 @@ public class DeleteEntityServiceFormCleanupTest {
             store.opContext.withReadPreference(ReadPreference.READ), FORM, List.of(), true);
 
     assertFalse(store.hasForm(D1, FORM));
+  }
+
+  @Test
+  public void recreatedFormStopsTheSearch() {
+    // Regression: after the form is found recreated, the search goes on to the next page and every
+    // remaining asset takes another primary read, only to be kept.
+    store.putKey(FORM);
+    store.assign(D1, FORM);
+    store.assign(D2, FORM);
+    store.assign(D3, FORM);
+    final String secondPage = "secondPage";
+    doAnswer(
+            invocation -> {
+              final List<String> entityNames = invocation.getArgument(1);
+              if (!entityNames.contains("dataset")) {
+                return page(List.of());
+              }
+              return secondPage.equals(invocation.getArgument(5))
+                  ? page(List.of(D3))
+                  : page(List.of(D1, D2)).setScrollId(secondPage);
+            })
+        .when(searchService)
+        .structuredScroll(any(), any(), any(), any(), any(), any(), any(), any());
+    final EntityServiceImpl entityService = spy(store.entityService);
+    final ScriptedWriter writer = new ScriptedWriter(store.writer());
+
+    service(entityService, writer).deleteReferencesTo(store.opContext, FORM, List.of(), true);
+
+    verify(searchService, never())
+        .structuredScroll(any(), any(), any(), any(), any(), eq(secondPage), any(), any());
+    verify(entityService, times(1)).exists(any(OperationContext.class), eq(FORM), anyBoolean());
+    assertTrue(writer.outcomes.isEmpty());
+    assertTrue(store.hasForm(D3, FORM));
   }
 
   @Test

@@ -1344,6 +1344,9 @@ public class DeleteEntityService {
 
     final boolean afterKeyDelete;
 
+    /** The deleted form was seen to exist again: every remaining asset keeps it. */
+    boolean formRecreated;
+
     int rejectedCount;
     final List<MetadataChangeProposal> rejectedSample = new ArrayList<>();
 
@@ -1383,9 +1386,11 @@ public class DeleteEntityService {
       if (!dryRun) {
         assetsReferencingUrn.forEach(
             assetUrn -> {
-              if (formsPass != null && formExistsAgain(opContext, deletedUrn, formsPass)) {
-                // The form was recreated after its key delete. The check runs per asset, so from
-                // here on every asset is kept, including ones that still carry the old assignment.
+              if (formsPass != null
+                  && (formsPass.formRecreated
+                      || formExistsAgain(opContext, deletedUrn, formsPass))) {
+                // The form was recreated after its key delete: from here on every asset is kept,
+                // including ones that still carry the old assignment, without another read.
                 if (cascade != null) {
                   cascade.recordOutcome("referencing_asset_kept_form_exists");
                   cascade.recordEntityProcessed();
@@ -1415,23 +1420,29 @@ public class DeleteEntityService {
               }
             });
       }
-    } while (scrollId != null);
+      // Once the form is recreated every further asset would be kept: stop the search.
+    } while (scrollId != null && (formsPass == null || !formsPass.formRecreated));
     return totalAssetCount;
   }
 
   /**
    * Whether the deleted form exists again, read from the primary right before an asset's writes, on
    * a pass that runs after the form's key delete. Never read for other deletes, such as a
-   * structured property's.
+   * structured property's. Once it is found, {@link FormsPass#formRecreated} is set.
    */
   private boolean formExistsAgain(
       @Nonnull OperationContext opContext,
       @Nonnull final Urn deletedUrn,
       @Nonnull final FormsPass formsPass) {
-    return formsPass.afterKeyDelete
-        && deletedUrn.getEntityType().equals("form")
-        && _entityService.exists(
-            opContext.withReadPreference(ReadPreference.PRIMARY), deletedUrn, true);
+    final boolean exists =
+        formsPass.afterKeyDelete
+            && "form".equals(deletedUrn.getEntityType())
+            && _entityService.exists(
+                opContext.withReadPreference(ReadPreference.PRIMARY), deletedUrn, true);
+    if (exists) {
+      formsPass.formRecreated = true;
+    }
+    return exists;
   }
 
   /**

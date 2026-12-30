@@ -12,7 +12,7 @@ import com.linkedin.metadata.aspect.patch.template.ArrayMergingTemplate;
 import java.util.Collections;
 import javax.annotation.Nonnull;
 
-/** Combines fine grained lineage array into a map using upstream and downstream types as keys, */
+/** Patches incomplete and completed forms as one map keyed by form urn; verifications by form. */
 public class FormsTemplate implements ArrayMergingTemplate<Forms> {
 
   private static final String INCOMPLETE_FORMS_FIELD_NAME = "incompleteForms";

@@ -70,7 +70,7 @@ public class FormsPatchBuilder extends AbstractMultiFieldPatchBuilder<FormsPatch
       return this;
     } catch (JsonProcessingException e) {
       throw new IllegalArgumentException(
-          "Failed to mark form prompt as complete, failed to parse provided aspect json.", e);
+          "Failed to mark form prompt as incomplete, failed to parse provided aspect json.", e);
     }
   }
 
