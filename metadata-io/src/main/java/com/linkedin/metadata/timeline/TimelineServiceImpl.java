@@ -25,6 +25,7 @@ import com.linkedin.datajob.EditableDataJobProperties;
 import com.linkedin.glossary.GlossaryNodeInfo;
 import com.linkedin.glossary.GlossaryTermInfo;
 import com.linkedin.metadata.aspect.EntityAspect;
+import com.linkedin.metadata.aspect.patch.StoredAspectJson;
 import com.linkedin.metadata.entity.AspectDao;
 import com.linkedin.metadata.entity.EntityAspectIdentifier;
 import com.linkedin.metadata.models.AspectSpec;
@@ -1269,10 +1270,9 @@ public class TimelineServiceImpl implements TimelineService {
   private JsonPatch getRawDiff(EntityAspect previousValue, EntityAspect currentValue) {
     JsonValue prevNode = Json.createReader(new StringReader("{}")).readValue();
     if (previousValue.getVersion() != -1) {
-      prevNode = Json.createReader(new StringReader(previousValue.getMetadata())).readValue();
+      prevNode = StoredAspectJson.createReader(previousValue.getMetadata()).readValue();
     }
-    JsonValue currNode =
-        Json.createReader(new StringReader(currentValue.getMetadata())).readValue();
+    JsonValue currNode = StoredAspectJson.createReader(currentValue.getMetadata()).readValue();
     return Json.createDiff(prevNode.asJsonObject(), currNode.asJsonObject());
   }
 
