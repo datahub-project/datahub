@@ -377,6 +377,31 @@ public class EbeanAspectDaoTest {
   }
 
   @Test
+  public void testStreamAspectBatchesEmitsLatestVersionIndexHintOnlyWhenAsked() {
+    insertTestData();
+    var args = new com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs();
+    args.urnLike = "urn:li:test:%";
+
+    LoggedSql.start();
+    long plainRows =
+        testDao.streamAspectBatches(opContext, args, stream -> streamedRowCount(stream, args));
+    String plainSql = String.join(" ", snapshotStoppedSql()).toLowerCase();
+
+    args.latestVersionIndexHint = true;
+    LoggedSql.start();
+    long hintedRows =
+        testDao.streamAspectBatches(opContext, args, stream -> streamedRowCount(stream, args));
+    String hintedSql = String.join(" ", snapshotStoppedSql()).toLowerCase();
+
+    String hint = "select /*+ index(t0 idx_version_urn_aspect) */";
+    assertFalse(plainSql.contains(hint), plainSql);
+    assertTrue(hintedSql.contains(hint), hintedSql);
+    // H2 reads the hint as a comment, so the hinted scan returns the same rows.
+    assertEquals(plainRows, 3L);
+    assertEquals(hintedRows, 3L);
+  }
+
+  @Test
   public void testStreamAspectBatchesOrderByCreatedOnKeysetPagination() {
     long t1 = 1_700_000_001_000L;
     long t2 = 1_700_000_002_000L;
