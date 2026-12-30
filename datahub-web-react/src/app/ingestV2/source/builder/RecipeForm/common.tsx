@@ -26,6 +26,17 @@ interface Option {
 
 export type FieldsValues = Record<string, any>;
 
+// Lets a list field be filled in by picking from what the source contains.
+export interface BrowseConfig {
+    // The connector's probe command. It returns items with `id`, `name`, `type` and `configured`.
+    command: string;
+    buttonLabel: string;
+    emptyMessage: string;
+    typeLabels?: Record<string, string>;
+    // What a picked item adds to the field. Must contain the item's ID.
+    getValue: (id: string) => string;
+}
+
 export interface RecipeField {
     name: string;
     label: string;
@@ -43,6 +54,7 @@ export interface RecipeField {
     dynamicDisabled?: (values: FieldsValues) => boolean;
     options?: Option[];
     buttonLabel?: string;
+    browse?: BrowseConfig;
     keyField?: RecipeField;
     fields?: RecipeField[];
     getValueFromRecipeOverride?: (recipe: any) => any;

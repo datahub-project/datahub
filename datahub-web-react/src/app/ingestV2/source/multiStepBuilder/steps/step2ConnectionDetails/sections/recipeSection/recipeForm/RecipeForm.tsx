@@ -10,6 +10,7 @@ import { SourceConfig } from '@app/ingestV2/source/builder/types';
 import { MAX_FORM_WIDTH } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/constants';
 import { FormHeader } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/components/FormHeader';
 import { TestConnectionSection } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/components/TestConnection/TestConnectionSection';
+import { ProbeContext } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/fields/BrowseItems/ProbeContext';
 import { FormField } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/fields/FormField';
 import {
     resolveDynamicOptions,
@@ -172,21 +173,33 @@ function RecipeForm({
         [setFormValues],
     );
 
+    const probeContext = useMemo(
+        () => ({
+            recipe: displayRecipe,
+            version,
+            executorId: state.config?.executorId,
+            ingestionSourceUrn: state.ingestionSource?.urn,
+        }),
+        [displayRecipe, version, state.config?.executorId, state.ingestionSource?.urn],
+    );
+
     return (
         <Form layout="vertical" initialValues={initialValues} form={form} onValuesChange={updateFormValues}>
             <SectionsContainer>
                 <FormHeader />
 
-                <FieldsContainer>
-                    {fields.map((field) => (
-                        <FormField
-                            key={field.name}
-                            field={field}
-                            updateFormValue={updateFormValue}
-                            updateFormValues={setFormValues}
-                        />
-                    ))}
-                </FieldsContainer>
+                <ProbeContext.Provider value={probeContext}>
+                    <FieldsContainer>
+                        {fields.map((field) => (
+                            <FormField
+                                key={field.name}
+                                field={field}
+                                updateFormValue={updateFormValue}
+                                updateFormValues={setFormValues}
+                            />
+                        ))}
+                    </FieldsContainer>
+                </ProbeContext.Provider>
 
                 <TestConnectionSection
                     type={type}

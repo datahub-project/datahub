@@ -139,6 +139,10 @@ mutation createTestConnectionRequest($input: CreateTestConnectionRequestInput!) 
     createTestConnectionRequest(input: $input)
 }
 
+mutation createProbeSourceRequest($input: CreateProbeSourceRequestInput!) {
+    createProbeSourceRequest(input: $input)
+}
+
 mutation rollbackIngestion($input: RollbackIngestionInput!) {
     rollbackIngestion(input: $input)
 }

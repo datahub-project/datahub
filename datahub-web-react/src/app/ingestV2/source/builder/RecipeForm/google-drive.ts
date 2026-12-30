@@ -40,6 +40,18 @@ export const GOOGLE_DRIVE_ROOT_FOLDERS: RecipeField = {
     helper: 'Share each folder with the service account email as a Viewer. DataHub does not copy Drive permissions: anyone who can view a document in DataHub can read its text.',
     type: FieldType.LIST,
     buttonLabel: 'Add folder',
+    browse: {
+        command: 'browse_roots',
+        buttonLabel: 'Browse folders',
+        emptyMessage:
+            'No folders are shared with this account yet. In Google Drive, share a folder with the service account email as a Viewer, then try again.',
+        typeLabels: {
+            shared_drive: 'Shared drive',
+            shared_drive_folder: 'Folder in a shared drive',
+            my_drive_folder: 'Folder',
+        },
+        getValue: (id) => `https://drive.google.com/drive/folders/${id}`,
+    },
     fieldPath: rootFoldersFieldPath,
     placeholder: 'https://drive.google.com/drive/folders/...',
     // Required rules on a list item do not run when the list is empty, so the list validates itself.
