@@ -20,12 +20,24 @@ const DELEGATED_USER = 'delegated_user';
 const needsServiceAccountKey = (values: FieldsValues) =>
     [CLIENT_EMAIL, PRIVATE_KEY, PRIVATE_KEY_ID, CLIENT_ID, DELEGATED_USER].some((name) => !!get(values, name));
 
+export const GOOGLE_DRIVE_KEY_FILE: RecipeField = {
+    name: 'gcp_key_file',
+    label: 'Service Account Key',
+    tooltip: "Your service account's JSON key file.",
+    helper: 'Drop the JSON key to fill in the four fields below. The private key is saved as a DataHub secret.',
+    type: FieldType.GCP_KEY_FILE,
+    fieldPath: 'source.config.credential',
+    // Only fills in other fields; it has no value of its own.
+    getValueFromRecipeOverride: () => undefined,
+    rules: null,
+};
+
 const rootFoldersFieldPath = 'source.config.root_folder_ids';
 export const GOOGLE_DRIVE_ROOT_FOLDERS: RecipeField = {
     name: 'root_folder_ids',
     label: 'Folders',
     tooltip: 'Google Drive folders or shared drives to ingest, each as a URL or an ID.',
-    helper: 'Share each folder with the service account email as a Viewer, unless you impersonate a user.',
+    helper: 'Share each folder with the service account email as a Viewer. DataHub does not copy Drive permissions: anyone who can view a document in DataHub can read its text.',
     type: FieldType.LIST,
     buttonLabel: 'Add folder',
     fieldPath: rootFoldersFieldPath,
@@ -71,7 +83,7 @@ export const GOOGLE_DRIVE_PRIVATE_KEY_ID: RecipeField = {
     name: PRIVATE_KEY_ID,
     label: 'Private Key ID',
     tooltip: "The private_key_id in your service account's JSON key.",
-    type: FieldType.SECRET,
+    type: FieldType.TEXT,
     fieldPath: `source.config.${PRIVATE_KEY_ID}`,
     placeholder: 'd0121d0000882411234e11166c6aaa23ed5d74e0',
     rules: null,
@@ -93,7 +105,7 @@ export const GOOGLE_DRIVE_DELEGATED_USER: RecipeField = {
     name: DELEGATED_USER,
     label: 'Impersonated User',
     tooltip:
-        'Optional. Email of a Google Workspace user to read Drive as, through domain-wide delegation. DataHub then sees every file that user can see in the folders above.',
+        'Optional. Sharing folders with the service account is safer. Set this only if your admin set up domain-wide delegation: DataHub then reads Drive as this Google Workspace user.',
     type: FieldType.TEXT,
     fieldPath: `source.config.${DELEGATED_USER}`,
     placeholder: 'user@example.com',

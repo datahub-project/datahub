@@ -158,12 +158,18 @@ function RecipeForm({
         [runFormValidation, updateRecipe],
     );
 
-    const updateFormValue = useCallback(
-        (fieldName, fieldValue) => {
-            updateFormValues({ [fieldName]: fieldValue }, { [fieldName]: fieldValue });
-            form.setFieldsValue({ [fieldName]: fieldValue });
+    const setFormValues = useCallback(
+        (values: Record<string, unknown>) => {
+            // Set the values first: `updateFormValues` validates what the form holds.
+            form.setFieldsValue(values);
+            updateFormValues(values, values);
         },
         [updateFormValues, form],
+    );
+
+    const updateFormValue = useCallback(
+        (fieldName, fieldValue) => setFormValues({ [fieldName]: fieldValue }),
+        [setFormValues],
     );
 
     return (
@@ -173,7 +179,12 @@ function RecipeForm({
 
                 <FieldsContainer>
                     {fields.map((field) => (
-                        <FormField key={field.name} field={field} updateFormValue={updateFormValue} />
+                        <FormField
+                            key={field.name}
+                            field={field}
+                            updateFormValue={updateFormValue}
+                            updateFormValues={setFormValues}
+                        />
                     ))}
                 </FieldsContainer>
 
@@ -187,7 +198,11 @@ function RecipeForm({
 
                 <FiltersSection fields={filterFields} updateRecipe={updateRecipe} recipe={displayRecipe} />
 
-                <SettingsSection settingsFields={advancedFields} updateFormValue={updateFormValue} />
+                <SettingsSection
+                    settingsFields={advancedFields}
+                    updateFormValue={updateFormValue}
+                    updateFormValues={setFormValues}
+                />
             </SectionsContainer>
         </Form>
     );
