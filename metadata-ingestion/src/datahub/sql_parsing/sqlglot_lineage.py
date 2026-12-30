@@ -76,6 +76,7 @@ from datahub.sql_parsing.query_types import (
     is_copy_load,
     is_copy_source_uri_table,
     is_create_table_ddl,
+    is_schema_or_index_ddl,
     is_snowflake_stage_table,
 )
 from datahub.sql_parsing.schema_resolver import (
@@ -976,6 +977,9 @@ def _table_level_lineage(
         ):
             return _resolve_tsql_update_alias(table, tsql_alias_map)
         return table
+
+    if is_schema_or_index_ddl(statement):
+        return OrderedSet(), OrderedSet()
 
     # Generate table-level lineage.
     # ClickHouse: Extract TO tables from materialized view definitions (empty for other dialects)
@@ -2803,7 +2807,11 @@ def _sqlglot_lineage_inner(
 
     column_lineage: Optional[List[_ColumnLineageInfo]] = None
     joins = None
-    if generate_column_lineage and not isinstance(statement, _NO_COLUMN_LINEAGE_TYPES):
+    if (
+        generate_column_lineage
+        and not isinstance(statement, _NO_COLUMN_LINEAGE_TYPES)
+        and not is_schema_or_index_ddl(statement)
+    ):
         optimizer_stats = _OptimizerStats()
         try:
             with cooperative_timeout(

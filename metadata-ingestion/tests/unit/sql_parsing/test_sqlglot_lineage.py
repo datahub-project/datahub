@@ -7,6 +7,7 @@ import pytest
 
 from datahub.metadata.urns import DatasetUrn
 from datahub.sql_parsing.schema_resolver import SchemaResolver
+from datahub.sql_parsing.sql_parsing_common import QueryType
 from datahub.sql_parsing.sqlglot_lineage import (
     _CLICKHOUSE_DICTIONARY_FUNCTIONS,
     _column_name_from_node_name,
@@ -1975,6 +1976,88 @@ DROP SCHEMA my_schema
         dialect="snowflake",
         expected_file=RESOURCE_DIR / "test_snowflake_drop_schema.json",
     )
+
+
+@pytest.mark.parametrize(
+    "dialect",
+    [
+        "mysql",
+        "postgres",
+        "mssql",
+        "trino",
+        "snowflake",
+        "bigquery",
+        "databricks",
+        # sqlglot normalizes DATABASE to SCHEMA for this one.
+        "clickhouse",
+    ],
+)
+@pytest.mark.parametrize(
+    "sql, expected_query_type",
+    [
+        ("CREATE SCHEMA my_schema", QueryType.CREATE_OTHER),
+        ("CREATE SCHEMA IF NOT EXISTS my_db.my_schema", QueryType.CREATE_OTHER),
+        ("CREATE DATABASE my_db", QueryType.CREATE_OTHER),
+        ("DROP SCHEMA my_schema", QueryType.UNKNOWN),
+        ("DROP DATABASE my_db", QueryType.UNKNOWN),
+    ],
+)
+def test_schema_and_database_ddl_has_no_lineage(
+    dialect: str, sql: str, expected_query_type: QueryType
+) -> None:
+    result = sqlglot_lineage(
+        sql,
+        schema_resolver=SchemaResolver(platform=dialect),
+        default_db="default_db",
+        default_schema="default_schema",
+    )
+
+    assert result.debug_info.table_error is None
+    assert result.debug_info.column_error is None
+    assert result.query_type == expected_query_type
+    assert result.in_tables == []
+    assert result.out_tables == []
+    assert not result.column_lineage
+
+
+@pytest.mark.parametrize(
+    "dialect, sql, expected_query_type",
+    [
+        (
+            "postgres",
+            "CREATE INDEX ON my_schema.my_table (col_a)",
+            QueryType.CREATE_OTHER,
+        ),
+        (
+            "postgres",
+            "CREATE UNIQUE INDEX my_index ON my_schema.my_table (col_a)",
+            QueryType.CREATE_OTHER,
+        ),
+        ("mysql", "CREATE INDEX my_index ON my_table (col_a)", QueryType.CREATE_OTHER),
+        (
+            "mssql",
+            "CREATE CLUSTERED INDEX my_index ON my_schema.my_table (col_a)",
+            QueryType.CREATE_OTHER,
+        ),
+        ("postgres", "DROP INDEX my_index", QueryType.UNKNOWN),
+        ("mssql", "DROP INDEX my_index ON my_schema.my_table", QueryType.UNKNOWN),
+    ],
+)
+def test_index_ddl_has_no_lineage(
+    dialect: str, sql: str, expected_query_type: QueryType
+) -> None:
+    result = sqlglot_lineage(
+        sql,
+        schema_resolver=SchemaResolver(platform=dialect),
+        default_db="my_db",
+    )
+
+    assert result.debug_info.table_error is None
+    assert result.debug_info.column_error is None
+    assert result.query_type == expected_query_type
+    assert result.in_tables == []
+    assert result.out_tables == []
+    assert not result.column_lineage
 
 
 def test_bigquery_subquery_column_inference() -> None:
