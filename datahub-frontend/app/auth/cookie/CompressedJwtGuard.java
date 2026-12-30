@@ -4,6 +4,8 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import java.nio.charset.StandardCharsets;
 import java.util.Base64;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 /**
  * Rejects cookie JWTs whose header asks for a compressed payload.
@@ -14,7 +16,8 @@ import java.util.Base64;
  * Play's decoder and stops such cookies without inflating them.
  */
 public final class CompressedJwtGuard {
-  // A Play cookie header is about 40 characters. Anything much longer is not one of ours.
+  private static final Logger log = LoggerFactory.getLogger(CompressedJwtGuard.class);
+  // A Play cookie header is about 20 characters. Anything much longer is not one of ours.
   private static final int MAX_HEADER_LENGTH = 1024;
   private static final ObjectMapper MAPPER = new ObjectMapper();
 
@@ -30,16 +33,23 @@ public final class CompressedJwtGuard {
     }
     int dot = encodedJwt.indexOf('.');
     if (dot <= 0 || dot > MAX_HEADER_LENGTH) {
+      log.debug("Dropping cookie JWT: header is missing or too long");
       return true;
     }
     try {
       byte[] headerBytes = Base64.getUrlDecoder().decode(encodedJwt.substring(0, dot));
       JsonNode header = MAPPER.readTree(new String(headerBytes, StandardCharsets.UTF_8));
       if (header == null || !header.isObject()) {
+        log.debug("Dropping cookie JWT: header is not a JSON object");
         return true;
       }
-      return header.has("zip") || header.has("calg");
+      if (header.has("zip") || header.has("calg")) {
+        log.warn("Dropping cookie JWT with a compression header");
+        return true;
+      }
+      return false;
     } catch (Exception e) {
+      log.debug("Dropping cookie JWT: header cannot be parsed", e);
       return true;
     }
   }

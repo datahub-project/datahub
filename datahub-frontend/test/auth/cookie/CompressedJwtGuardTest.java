@@ -2,8 +2,12 @@ package auth.cookie;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertInstanceOf;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import com.google.inject.AbstractModule;
+import com.google.inject.Guice;
+import com.google.inject.Injector;
 import io.jsonwebtoken.CompressionCodecs;
 import io.jsonwebtoken.Jwts;
 import io.jsonwebtoken.SignatureAlgorithm;
@@ -11,10 +15,14 @@ import java.nio.charset.StandardCharsets;
 import java.util.Base64;
 import javax.crypto.spec.SecretKeySpec;
 import org.junit.jupiter.api.Test;
+import play.api.http.FlashConfiguration;
 import play.api.http.SecretConfiguration;
+import play.api.http.SessionConfiguration;
 import play.api.libs.crypto.DefaultCookieSigner;
 import play.api.mvc.DefaultFlashCookieBaker;
 import play.api.mvc.DefaultSessionCookieBaker;
+import play.api.mvc.FlashCookieBaker;
+import play.api.mvc.SessionCookieBaker;
 import scala.Option;
 import scala.collection.immutable.Map;
 
@@ -114,5 +122,31 @@ public class CompressedJwtGuardTest {
     String token = signedCompressedJwt();
     assertEquals(data(), baker.jwtCodec().decode(token));
     assertTrue(baker.decode(token).isEmpty());
+  }
+
+  @Test
+  public void flashBakerPassesLegacyUrlEncodedValuesThrough() {
+    // Values with '=' go to Play's URL encoded codec, not the JWT codec, so the guard must not
+    // drop them.
+    assertEquals(data(), flashBaker().decode("user=alice"));
+  }
+
+  @Test
+  public void cookiesModuleBindsGuardedBakers() {
+    Injector injector =
+        Guice.createInjector(
+            new CustomCookiesModule(),
+            new AbstractModule() {
+              @Override
+              protected void configure() {
+                bind(SecretConfiguration.class).toInstance(SECRET_CONFIG);
+                bind(SessionConfiguration.class)
+                    .toInstance(new DefaultSessionCookieBaker().config());
+                bind(FlashConfiguration.class).toInstance(new DefaultFlashCookieBaker().config());
+              }
+            });
+    assertInstanceOf(
+        CustomSessionCookieBaker.class, injector.getInstance(SessionCookieBaker.class));
+    assertInstanceOf(CustomFlashCookieBaker.class, injector.getInstance(FlashCookieBaker.class));
   }
 }
