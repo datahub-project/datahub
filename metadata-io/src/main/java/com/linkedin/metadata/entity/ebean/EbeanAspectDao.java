@@ -1632,24 +1632,22 @@ public class EbeanAspectDao implements AspectDao, AspectMigrationsDao {
     final int fetchSize =
         args.batchSize > 0 ? args.batchSize : RestoreIndicesArgs.DEFAULT_BATCH_SIZE;
     final int start = (args.urnBasedPagination || args.orderByCreatedOn) ? 0 : args.start;
+    Query<EbeanAspectV2> query = exp.query();
     if (args.orderByCreatedOn) {
-      return exp.orderBy()
-          .asc(EbeanAspectV2.CREATED_ON_COLUMN)
-          .orderBy()
-          .asc(EbeanAspectV2.URN_COLUMN)
-          .orderBy()
-          .asc(EbeanAspectV2.ASPECT_COLUMN)
-          .setFirstRow(start)
-          .setBufferFetchSizeHint(fetchSize)
-          .findStream();
+      query = query.orderBy().asc(EbeanAspectV2.CREATED_ON_COLUMN);
     }
-    return exp.orderBy()
-        .asc(EbeanAspectV2.URN_COLUMN)
-        .orderBy()
-        .asc(EbeanAspectV2.ASPECT_COLUMN)
-        .setFirstRow(start)
-        .setBufferFetchSizeHint(fetchSize)
-        .findStream();
+    query =
+        query
+            .orderBy()
+            .asc(EbeanAspectV2.URN_COLUMN)
+            .orderBy()
+            .asc(EbeanAspectV2.ASPECT_COLUMN)
+            .setFirstRow(start)
+            .setBufferFetchSizeHint(fetchSize);
+    if (args.queryTimeoutSeconds > 0) {
+      query = query.setTimeout(args.queryTimeoutSeconds);
+    }
+    return query.findStream();
   }
 
   private ExpressionList<EbeanAspectV2> buildExpressionList(

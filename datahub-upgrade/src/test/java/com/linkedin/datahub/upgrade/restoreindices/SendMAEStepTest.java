@@ -336,17 +336,11 @@ public class SendMAEStepTest {
     thirdResult.lastUrn = "urn:li:test:4";
     thirdResult.lastAspect = "testAspect";
 
-    // Empty result to terminate the loop
-    RestoreIndicesResult emptyResult = new RestoreIndicesResult();
-    emptyResult.rowsMigrated = 0;
-    emptyResult.ignored = 0;
-
     // Mock the sequential calls with different results
     when(mockEntityService.restoreIndices(eq(mockOpContext), any(RestoreIndicesArgs.class), any()))
         .thenReturn(Collections.singletonList(firstResult))
         .thenReturn(Collections.singletonList(secondResult))
-        .thenReturn(Collections.singletonList(thirdResult))
-        .thenReturn(Collections.singletonList(emptyResult));
+        .thenReturn(Collections.singletonList(thirdResult));
 
     // Execute
     UpgradeStepResult result = sendMAEStep.executable().apply(mockContext);
@@ -357,14 +351,14 @@ public class SendMAEStepTest {
     assertEquals(result.stepId(), sendMAEStep.id());
     assertEquals(result.action(), UpgradeStepResult.Action.CONTINUE);
 
-    // Verify the calls - should have 4 calls for pagination (3 with data + 1 empty to terminate)
-    verify(mockEntityService, times(4))
+    // The third batch is shorter than batchSize, so there is no fourth query
+    verify(mockEntityService, times(3))
         .restoreIndices(eq(mockOpContext), any(RestoreIndicesArgs.class), any());
 
     // Verify the args used for each call
     ArgumentCaptor<RestoreIndicesArgs> argsCaptor =
         ArgumentCaptor.forClass(RestoreIndicesArgs.class);
-    verify(mockEntityService, times(4))
+    verify(mockEntityService, times(3))
         .restoreIndices(eq(mockOpContext), argsCaptor.capture(), any());
 
     RestoreIndicesArgs firstCallArgs = argsCaptor.getAllValues().get(0);
@@ -534,8 +528,7 @@ public class SendMAEStepTest {
 
     when(mockEntityService.restoreIndices(eq(mockOpContext), any(RestoreIndicesArgs.class), any()))
         .thenReturn(Collections.singletonList(batch1))
-        .thenReturn(Collections.singletonList(batch2))
-        .thenReturn(Collections.emptyList());
+        .thenReturn(Collections.singletonList(batch2));
 
     UpgradeStepResult result = sendMAEStep.executable().apply(mockContext);
 
@@ -543,7 +536,7 @@ public class SendMAEStepTest {
 
     ArgumentCaptor<RestoreIndicesArgs> argsCaptor =
         ArgumentCaptor.forClass(RestoreIndicesArgs.class);
-    verify(mockEntityService, times(3))
+    verify(mockEntityService, times(2))
         .restoreIndices(eq(mockOpContext), argsCaptor.capture(), any());
 
     var calls = argsCaptor.getAllValues();
@@ -557,11 +550,6 @@ public class SendMAEStepTest {
     assertEquals(calls.get(1).lastUrn, "urn:li:test:1");
     assertEquals(calls.get(1).lastAspect, "aspectA");
     assertEquals(calls.get(1).start, 0);
-
-    assertEquals(calls.get(2).lastCreatedOn, t2);
-    assertEquals(calls.get(2).lastUrn, "urn:li:test:2");
-    assertEquals(calls.get(2).lastAspect, "aspectB");
-    assertEquals(calls.get(2).start, 0);
   }
 
   @Test
@@ -611,6 +599,7 @@ public class SendMAEStepTest {
   @Test
   public void testExecutableWithOrderByCreatedOnNonAdvancingCursorFails() {
     parsedArgs.put(RestoreIndices.ORDER_BY_CREATED_ON_ARG_NAME, Optional.of("true"));
+    parsedArgs.put(RestoreIndices.BATCH_SIZE_ARG_NAME, Optional.of("1"));
 
     Timestamp t1 = Timestamp.from(Instant.parse("2026-12-17T00:00:01Z"));
     RestoreIndicesResult stalled = new RestoreIndicesResult();
@@ -681,6 +670,7 @@ public class SendMAEStepTest {
   @Test
   public void testKeysetFailedBatchReportsTheCursorItStartsAfter() {
     parsedArgs.put(RestoreIndices.ORDER_BY_CREATED_ON_ARG_NAME, Optional.of("true"));
+    parsedArgs.put(RestoreIndices.BATCH_SIZE_ARG_NAME, Optional.of("1"));
     Timestamp t1 = Timestamp.from(Instant.parse("2026-12-17T00:00:01Z"));
     RestoreIndicesResult first = new RestoreIndicesResult();
     first.rowsMigrated = 1;
@@ -705,6 +695,80 @@ public class SendMAEStepTest {
             "The failed batch starts after lastCreatedOn=2026-12-17T00:00:01Z, "
                 + "lastUrn=urn:li:test:1, lastAspect=aspectA. Resuming from here hits the same "
                 + "batch again until the offending row is fixed or excluded.");
+  }
+
+  @Test
+  public void testUrnPaginationFailedBatchReportsTheCursorItStartsAfter() {
+    parsedArgs.put(RestoreIndices.URN_BASED_PAGINATION_ARG_NAME, Optional.of("true"));
+    parsedArgs.put(RestoreIndices.BATCH_SIZE_ARG_NAME, Optional.of("1"));
+    RestoreIndicesResult first = new RestoreIndicesResult();
+    first.rowsMigrated = 1;
+    first.lastUrn = "urn:li:test:1";
+    first.lastAspect = "aspectA";
+    when(mockEntityService.restoreIndices(eq(mockOpContext), any(RestoreIndicesArgs.class), any()))
+        .thenReturn(Collections.singletonList(first))
+        .thenThrow(new RuntimeException("Statement cancelled due to timeout"));
+
+    UpgradeStepResult result = sendMAEStep.executable().apply(mockContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    verify(mockReport)
+        .addLine(
+            startsWith("The failed batch starts after lastUrn=urn:li:test:1, lastAspect=aspectA."));
+  }
+
+  @Test
+  public void testUrnPaginationFirstBatchFailureReportsNoCursor() {
+    parsedArgs.put(RestoreIndices.URN_BASED_PAGINATION_ARG_NAME, Optional.of("true"));
+    when(mockEntityService.restoreIndices(eq(mockOpContext), any(RestoreIndicesArgs.class), any()))
+        .thenThrow(new RuntimeException("Statement cancelled due to timeout"));
+
+    UpgradeStepResult result = sendMAEStep.executable().apply(mockContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.FAILED);
+    verify(mockReport).addLine(startsWith("The first batch failed"));
+  }
+
+  @Test
+  public void testFullLastBatchIsFollowedByAnEmptyOne() {
+    parsedArgs.put(RestoreIndices.URN_BASED_PAGINATION_ARG_NAME, Optional.of("true"));
+    parsedArgs.put(RestoreIndices.BATCH_SIZE_ARG_NAME, Optional.of("2"));
+    // One migrated and one ignored row still fill the batch.
+    RestoreIndicesResult full = new RestoreIndicesResult();
+    full.rowsMigrated = 1;
+    full.ignored = 1;
+    full.lastUrn = "urn:li:test:1";
+    full.lastAspect = "aspectA";
+    when(mockEntityService.restoreIndices(eq(mockOpContext), any(RestoreIndicesArgs.class), any()))
+        .thenReturn(Collections.singletonList(full))
+        .thenReturn(Collections.emptyList());
+
+    UpgradeStepResult result = sendMAEStep.executable().apply(mockContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    verify(mockEntityService, times(2)).restoreIndices(eq(mockOpContext), any(), any());
+  }
+
+  @DataProvider(name = "queryTimeouts")
+  public Object[][] queryTimeouts() {
+    return new Object[][] {{null, 1800}, {"60", 60}, {"0", 0}};
+  }
+
+  @Test(dataProvider = "queryTimeouts")
+  public void testQueryTimeoutArg(String arg, int expected) {
+    if (arg != null) {
+      parsedArgs.put(RestoreIndices.QUERY_TIMEOUT_SECONDS_ARG_NAME, Optional.of(arg));
+    }
+    when(mockEntityService.countAspect(
+            any(OperationContext.class), any(RestoreIndicesArgs.class), any()))
+        .thenReturn(1);
+
+    sendMAEStep.executable().apply(mockContext);
+
+    ArgumentCaptor<RestoreIndicesArgs> argsCaptor =
+        ArgumentCaptor.forClass(RestoreIndicesArgs.class);
+    verify(mockEntityService).restoreIndices(eq(mockOpContext), argsCaptor.capture(), any());
+    assertEquals(argsCaptor.getValue().queryTimeoutSeconds, expected);
   }
 
   @Test

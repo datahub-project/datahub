@@ -14,6 +14,7 @@ import io.datahubproject.metadata.context.SystemTelemetryContext;
 import jakarta.inject.Named;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.testng.AbstractTestNGSpringContextTests;
@@ -43,6 +44,9 @@ public class UpgradeCliApplicationTest extends AbstractTestNGSpringContextTests 
 
   @Autowired private SystemTelemetryContext systemTelemetryContext;
 
+  @Value("${ebean.socketTimeoutSeconds}")
+  private int socketTimeoutSeconds;
+
   private String originalSqlSetupEnabled;
 
   @BeforeMethod
@@ -59,6 +63,11 @@ public class UpgradeCliApplicationTest extends AbstractTestNGSpringContextTests 
     } else {
       System.clearProperty("DATAHUB_SQL_SETUP_ENABLED");
     }
+  }
+
+  @Test
+  public void testUpgradeProfileEnablesSocketTimeout() {
+    assertEquals(socketTimeoutSeconds, 3600);
   }
 
   @Test

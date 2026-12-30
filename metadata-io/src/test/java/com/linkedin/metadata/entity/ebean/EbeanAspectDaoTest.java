@@ -9,6 +9,7 @@ import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
@@ -48,7 +49,9 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.ebean.Database;
 import io.ebean.DuplicateKeyException;
+import io.ebean.Query;
 import io.ebean.test.LoggedSql;
+import io.ebeaninternal.api.SpiQuery;
 import jakarta.persistence.PersistenceException;
 import java.sql.Timestamp;
 import java.util.ArrayList;
@@ -465,6 +468,45 @@ public class EbeanAspectDaoTest {
                 stream.partition(10).flatMap(java.util.function.Function.identity()).toList());
     assertEquals(rows.size(), 3, "orderByCreatedOn should ignore non-zero start offset");
     assertEquals(rows.get(0).getUrn(), "urn:li:test:1");
+  }
+
+  @DataProvider(name = "queryTimeouts")
+  public Object[][] queryTimeouts() {
+    return new Object[][] {{0, false}, {0, true}, {30, false}, {30, true}};
+  }
+
+  @Test(dataProvider = "queryTimeouts")
+  public void testStreamAspectBatchesQueryTimeout(int timeoutSeconds, boolean orderByCreatedOn) {
+    insertAspect("urn:li:test:1", "aspect1", 0, "m1", 1_700_000_010_000L);
+    AtomicReference<Query<EbeanAspectV2>> query = new AtomicReference<>();
+    Database spyServer = spy(server);
+    doAnswer(
+            invocation -> {
+              query.set((Query<EbeanAspectV2>) invocation.callRealMethod());
+              return query.get();
+            })
+        .when(spyServer)
+        .find(EbeanAspectV2.class);
+    EbeanAspectDao dao =
+        new EbeanAspectDao(
+            PrimaryStorageTestUtils.ebeanResolver(spyServer),
+            EbeanConfiguration.testDefault,
+            mock(MetricUtils.class),
+            List.of(),
+            null,
+            new PlainAspectTableResolver(),
+            new PassThroughScopedTransactionFactory(spyServer));
+    var args =
+        new com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs()
+            .batchSize(10)
+            .limit(10)
+            .orderByCreatedOn(orderByCreatedOn)
+            .queryTimeoutSeconds(timeoutSeconds);
+
+    long rows = dao.streamAspectBatches(opContext, args, stream -> streamedRowCount(stream, args));
+
+    assertEquals(rows, 1L);
+    assertEquals(((SpiQuery<?>) query.get()).timeout(), timeoutSeconds);
   }
 
   private static long streamedRowCount(

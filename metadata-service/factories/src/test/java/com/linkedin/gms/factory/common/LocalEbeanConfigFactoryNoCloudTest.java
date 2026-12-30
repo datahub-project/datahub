@@ -9,6 +9,7 @@ import com.linkedin.metadata.utils.metrics.MetricUtils;
 import io.ebean.datasource.DataSourceConfig;
 import io.ebean.datasource.DataSourcePoolListener;
 import java.sql.Connection;
+import java.util.Map;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -125,6 +126,24 @@ public class LocalEbeanConfigFactoryNoCloudTest extends AbstractTestNGSpringCont
     assertEquals(result.getMaxAgeMinutes(), Integer.valueOf(120));
     assertEquals(result.getLeakTimeMinutes(), Integer.valueOf(15));
     assertEquals(result.getWaitTimeoutMillis(), Integer.valueOf(1000));
+  }
+
+  /** The read pool is built through the same method, so it gets these timeouts too. */
+  @Test
+  public void testBuildDataSourceConfigAppliesDriverTimeouts() {
+    String url = "jdbc:mysql://localhost:3306/datahub";
+    assertEquals(
+        localEbeanConfigFactory.buildDataSourceConfig(url, mockMetricUtils).getCustomProperties(),
+        Map.of("connectTimeout", "10000"));
+
+    ReflectionTestUtils.setField(localEbeanConfigFactory, "ebeanSocketTimeoutSeconds", 60);
+    try {
+      assertEquals(
+          localEbeanConfigFactory.buildDataSourceConfig(url, mockMetricUtils).getCustomProperties(),
+          Map.of("connectTimeout", "10000", "socketTimeout", "60000"));
+    } finally {
+      ReflectionTestUtils.setField(localEbeanConfigFactory, "ebeanSocketTimeoutSeconds", 0);
+    }
   }
 
   @Test
