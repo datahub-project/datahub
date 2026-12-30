@@ -656,3 +656,35 @@ def test_struct_transforms_without_a_field_leave_columns_unchanged(
         "id": "id",
         "name": "name",
     }
+
+
+@pytest.mark.parametrize(
+    "transform_type,extra_config",
+    [
+        (
+            "org.apache.kafka.connect.transforms.ExtractField$Key",
+            {"transforms.t.field": "id"},
+        ),
+        (
+            "org.apache.kafka.connect.transforms.HoistField$Key",
+            {"transforms.t.field": "data"},
+        ),
+        (
+            "org.apache.kafka.connect.transforms.Flatten$Key",
+            {"transforms.t.delimiter": "_"},
+        ),
+    ],
+)
+def test_key_transforms_leave_value_columns_unchanged(
+    transform_type: str, extra_config: dict
+) -> None:
+    """$Key SMTs act on the record key, so value column lineage is unchanged."""
+    connector = _make_connector(
+        {"transforms": "t", "transforms.t.type": transform_type, **extra_config}
+    )
+
+    assert connector._apply_field_transforms(["id", "name", "user.name"]) == {
+        "id": "id",
+        "name": "name",
+        "user.name": "user.name",
+    }
