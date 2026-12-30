@@ -168,6 +168,28 @@ public class ChangeItemImpl implements ChangeMCP {
         .orElse(headers);
   }
 
+  /** A copy whose aspect and system metadata hooks can change without changing this item's. */
+  @SneakyThrows(CloneNotSupportedException.class)
+  ChangeItemImpl copy() {
+    return new ChangeItemImpl(
+        changeType,
+        urn,
+        aspectName,
+        recordTemplate.copy(),
+        systemMetadata.copy(),
+        auditStamp,
+        metadataChangeProposal,
+        entitySpec,
+        aspectSpec,
+        previousSystemAspect,
+        previousInBatch,
+        nextAspectVersion,
+        semanticNoOp,
+        semanticNoOpStrategyMask,
+        semanticNoOpProposedVersion,
+        headers);
+  }
+
   public static class ChangeItemImplBuilder {
 
     // Ensure use of other builders

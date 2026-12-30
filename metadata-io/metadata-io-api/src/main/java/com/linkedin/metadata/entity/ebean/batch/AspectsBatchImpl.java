@@ -254,7 +254,9 @@ public class AspectsBatchImpl implements AspectsBatch {
 
                   final ChangeItemImpl upsertItem;
                   if (item instanceof ChangeItemImpl) {
-                    upsertItem = (ChangeItemImpl) item;
+                    final ChangeItemImpl changeItem = (ChangeItemImpl) item;
+                    upsertItem =
+                        mutatesBeforeNextWrite(changeItem) ? changeItem.copy() : changeItem;
                   } else {
                     // patch to upsert
                     PatchItemImpl patchBatchItem = (PatchItemImpl) item;

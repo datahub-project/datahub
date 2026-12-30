@@ -7,6 +7,7 @@ import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertSame;
@@ -1160,6 +1161,18 @@ public class AspectsBatchImplTest {
     assertSame(written.get(2).getPreviousInBatch(), written.get(0));
     assertEquals(
         hook.itemsPerCall.stream().mapToInt(Integer::intValue).sum(), 4, "each write once");
+  }
+
+  @Test
+  public void retryOfABatchRunsTheHookOnTheWriteAsItWasSent() {
+    ChangeItemImpl sent = propertiesUpsert(FIRST_DATASET, "sent");
+
+    ChangeMCP written = writeInOneBatch(new CountingHook(true), sent).get(0);
+
+    assertEquals(writeCount(written), 1);
+    assertEquals(sent.getRecordTemplate(), new DatasetProperties().setDescription("sent"));
+    written.getSystemMetadata().setSchemaVersion(99L);
+    assertNotEquals(sent.getSystemMetadata().getSchemaVersion(), 99L);
   }
 
   @Test
