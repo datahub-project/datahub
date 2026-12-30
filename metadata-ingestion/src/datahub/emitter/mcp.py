@@ -12,11 +12,7 @@ from typing import (
     Union,
 )
 
-from datahub.emitter.aspect import (
-    ASPECT_MAP,
-    JSON_CONTENT_TYPE,
-    JSON_PATCH_CONTENT_TYPE,
-)
+from datahub.emitter.aspect import ASPECT_MAP, JSON_CONTENT_TYPE
 from datahub.emitter.serialization_helper import post_json_transform, pre_json_transform
 from datahub.emitter.transform_operation import cap_transform_operation
 from datahub.errors import DataHubDeprecationWarning
@@ -63,21 +59,6 @@ def validate_emitted_urn(urn: Optional[str]) -> None:
         raise InvalidUrnError(f"Cannot emit {urn}: {e}") from e
 
 
-def removed_set_by_patch(aspect: GenericAspectClass) -> Optional[bool]:
-    """The value a status patch sets ``removed`` to, or None if the payload is
-    malformed or does anything else."""
-    if aspect.contentType != JSON_PATCH_CONTENT_TYPE:
-        return None
-    try:
-        operations = json.loads(aspect.value)
-    except ValueError:
-        return None
-    for removed in (True, False):
-        if operations == [{"op": "add", "path": "/removed", "value": removed}]:
-            return removed
-    return None
-
-
 def _is_soft_delete(
     mcp: Union[MetadataChangeProposalClass, "MetadataChangeProposalWrapper"],
 ) -> bool:
@@ -86,8 +67,6 @@ def _is_soft_delete(
     if isinstance(mcp.aspect, StatusClass):
         return mcp.aspect.removed
     if isinstance(mcp.aspect, GenericAspectClass):
-        if removed_set_by_patch(mcp.aspect):
-            return True
         try:
             return json.loads(mcp.aspect.value).get("removed") is True
         except (ValueError, AttributeError):

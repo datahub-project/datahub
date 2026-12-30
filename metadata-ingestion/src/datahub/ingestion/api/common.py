@@ -60,6 +60,8 @@ class PipelineContext:
         self.dry_run_mode = dry_run
         self.preview_mode = preview_mode
         self.checkpointers: Dict[str, Committable] = {}
+        # Set by AutoStatusAspectProcessor when the server can patch the status aspect.
+        self.patch_status = False
 
         self._set_dataset_urn_to_lower_if_needed()
 

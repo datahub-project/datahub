@@ -16,7 +16,7 @@ from datahub.metadata.schema_classes import (
     StatusClass,
 )
 from datahub.metadata.urns import DataContractUrn
-from datahub.specific.status import is_plain_status, plain_status_to_patch
+from datahub.specific.status import StatusPatchBuilder
 from datahub.utilities.server_config_util import RestServiceConfig, get_gms_config
 from datahub.utilities.urns.urn import guess_entity_type
 
@@ -45,19 +45,22 @@ def _gms_supports_status_patch() -> bool:
         return service_config.is_version_at_least(1, 7, 0)
 
 
-def _should_patch_removed(wu: MetadataWorkUnit) -> bool:
-    """Whether the workunit replaces the whole status aspect just to say removed=False,
-    which would drop a lifecycle stage set in DataHub."""
-    mcp = wu.metadata
-    if not isinstance(mcp, MetadataChangeProposalWrapper) or not isinstance(
-        mcp.aspect, StatusClass
+def patch_plain_status(record: object) -> object:
+    """Turn an upsert that only says removed=False into a patch of ``/removed``, which
+    keeps a lifecycle stage set in DataHub. Any other record is returned as is."""
+    if (
+        not isinstance(record, MetadataChangeProposalWrapper)
+        or record.changeType != ChangeTypeClass.UPSERT
+        or record.aspect != StatusClass(removed=False)
+        # The ODCS source owns a contract's stage and clears it with this same write.
+        or record.entityType == DataContractUrn.ENTITY_TYPE
     ):
-        return False
-    is_upsert = mcp.changeType == ChangeTypeClass.UPSERT
-    is_plain_not_removed = is_plain_status(mcp.aspect) and not mcp.aspect.removed
-    # The ODCS source owns a contract's stage and clears it with this same write.
-    is_data_contract = guess_entity_type(wu.get_urn()) == DataContractUrn.ENTITY_TYPE
-    return is_upsert and is_plain_not_removed and not is_data_contract
+        return record
+    assert record.entityUrn
+    [patch] = StatusPatchBuilder(record.entityUrn).set_removed(False).build()
+    mcp = record.make_mcp()
+    mcp.changeType, mcp.aspect = patch.changeType, patch.aspect
+    return mcp
 
 
 @dataclass
@@ -66,7 +69,6 @@ class AutoStatusAspectProcessorReport(WorkunitProcessorReport):
 
     num_errors: int = 0  # Unexpected metadata types
     num_status_aspects_emitted: int = 0  # Status aspects added to entities
-    num_status_upserts_converted_to_patch: int = 0  # Source-emitted removed=False
     status_patch_mode: Optional[bool] = None  # True if using PATCH, False if UPSERT
 
 
@@ -76,8 +78,7 @@ class AutoStatusAspectProcessor(WorkunitProcessor[AutoStatusAspectProcessorRepor
     When the connected GMS supports PATCH on the status aspect (v1.7.0+ /
     Cloud v2.1.0+), emits a JSON Patch MCP that only sets ``/removed=false``
     without overwriting other fields like lifecycleStage. Falls back to a
-    full UPSERT on older servers. A plain ``removed=False`` upsert that a source
-    emits itself is turned into the same patch, except for data contracts.
+    full UPSERT on older servers.
     """
 
     def process(self, stream: Iterable[MetadataWorkUnit]) -> Iterable[MetadataWorkUnit]:
@@ -86,6 +87,9 @@ class AutoStatusAspectProcessor(WorkunitProcessor[AutoStatusAspectProcessorRepor
         """
         use_patch = _gms_supports_status_patch()
         self.report.status_patch_mode = use_patch
+        # Pipeline.transform then also patches the plain statuses that sources and
+        # transformers write.
+        self.ctx.pipeline_context.patch_status = use_patch
         all_urns: Set[str] = set()
         status_urns: Set[str] = set()
         for wu in stream:
@@ -111,12 +115,7 @@ class AutoStatusAspectProcessor(WorkunitProcessor[AutoStatusAspectProcessorRepor
                 self.report.num_errors += 1
                 raise ValueError(f"Unexpected type {type(wu.metadata)}")
 
-            if use_patch and _should_patch_removed(wu):
-                assert isinstance(wu.metadata, MetadataChangeProposalWrapper)
-                self.report.num_status_upserts_converted_to_patch += 1
-                yield wu.as_workunit(plain_status_to_patch(wu.metadata))
-            else:
-                yield wu
+            yield wu
 
         for urn in sorted(all_urns - status_urns):
             entity_type = guess_entity_type(urn)
@@ -126,14 +125,17 @@ class AutoStatusAspectProcessor(WorkunitProcessor[AutoStatusAspectProcessorRepor
                 # If not skipped gives error: java.lang.RuntimeException: Unknown aspect status for entity dataProcessInstance
                 continue
             self.report.num_status_aspects_emitted += 1
-            status = MetadataChangeProposalWrapper(
-                entityUrn=urn, aspect=StatusClass(removed=False)
-            )
             if use_patch:
                 # PATCH only sets removed=false without overwriting other
                 # fields (lifecycleStage, lifecycleState, lifecycleLastUpdated).
-                yield MetadataWorkUnit(
-                    id=f"{urn}-auto-status", mcp_raw=plain_status_to_patch(status)
-                )
+                patch_builder = StatusPatchBuilder(urn).set_removed(False)
+                for mcp in patch_builder.build():
+                    yield MetadataWorkUnit(
+                        id=f"{urn}-auto-status",
+                        mcp_raw=mcp,
+                    )
             else:
-                yield status.as_workunit()
+                yield MetadataChangeProposalWrapper(
+                    entityUrn=urn,
+                    aspect=StatusClass(removed=False),
+                ).as_workunit()
