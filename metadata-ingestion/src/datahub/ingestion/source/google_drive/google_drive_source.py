@@ -34,7 +34,7 @@ from datahub.ingestion.source.documents.kit.change_detection import (
     compute_ingest_fingerprint,
     load_stored_documents,
 )
-from datahub.ingestion.source.documents.kit.listing_guard import report_limit_reached
+from datahub.ingestion.source.documents.kit.limits import report_limit_reached
 from datahub.ingestion.source.google_drive.constants import (
     CAPABILITY_SEMANTIC_SEARCH,
     CHANGE_DETECTION_BATCH_SIZE,
