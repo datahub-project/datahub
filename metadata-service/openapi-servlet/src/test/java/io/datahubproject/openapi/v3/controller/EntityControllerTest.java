@@ -2117,7 +2117,7 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
                 .perform(deleteVersionSetRequest(SNAPSHOT_SET_URN))
                 .andExpect(status().isForbidden());
           }
-          verify(service, never()).deleteVersionSet(any(), any(), anyBoolean(), any());
+          verify(service, never()).deleteVersionSet(any(), any());
         });
   }
 
@@ -2125,10 +2125,10 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
   public void testDeleteVersionSetReturnsWhatWasDeleted() throws Exception {
     final EntityVersioningService service = mock(EntityVersioningService.class);
     storeSnapshotSetHead();
-    when(service.deleteVersionSet(any(), eq(SNAPSHOT_SET_URN), eq(false), eq(SNAPSHOT_LIVE_URN)))
+    when(service.deleteVersionSet(any(), eq(SNAPSHOT_SET_URN)))
         .thenReturn(
             new VersionSetDeleteResult(
-                SNAPSHOT_SET_URN, SNAPSHOT_LIVE_URN, List.of(SNAPSHOT_URN), 3, false, false));
+                SNAPSHOT_SET_URN, SNAPSHOT_LIVE_URN, List.of(SNAPSHOT_URN), 3, false));
 
     withSnapshotService(
         service,
@@ -2145,7 +2145,6 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
                   MockMvcResultMatchers.jsonPath("$.deletedSnapshots[0]")
                       .value(SNAPSHOT_URN.toString()))
               .andExpect(MockMvcResultMatchers.jsonPath("$.deletedColumnCopies").value(3))
-              .andExpect(MockMvcResultMatchers.jsonPath("$.headDeleted").value(false))
               .andExpect(MockMvcResultMatchers.jsonPath("$.queued").value(false));
         });
   }
@@ -2154,7 +2153,7 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
   public void testDeleteVersionSetSaysWhenItIsQueued() throws Exception {
     final EntityVersioningService service = mock(EntityVersioningService.class);
     storeSnapshotSetHead();
-    when(service.deleteVersionSet(any(), eq(SNAPSHOT_SET_URN), eq(false), eq(SNAPSHOT_LIVE_URN)))
+    when(service.deleteVersionSet(any(), eq(SNAPSHOT_SET_URN)))
         .thenReturn(VersionSetDeleteResult.queued(SNAPSHOT_SET_URN, SNAPSHOT_LIVE_URN));
 
     withSnapshotService(
@@ -2169,25 +2168,26 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
         });
   }
 
+  /** A set without a HEAD is refused before the delete, but only to a caller who may delete it. */
   @Test
   public void testDeleteVersionSetErrors() throws Exception {
     final EntityVersioningService service = mock(EntityVersioningService.class);
-    when(service.deleteVersionSet(any(), any(), eq(true), any()))
-        .thenThrow(
-            new VersionSnapshotException(VersionSnapshotException.Code.NOT_FOUND, "no such set"));
-    when(service.deleteVersionSet(any(), any(), eq(false), any()))
-        .thenThrow(
-            new VersionSnapshotException(
-                VersionSnapshotException.Code.NOT_SNAPSHOT_SET, "delete it directly"));
 
     withSnapshotService(
         service,
         () -> {
+          stubAuthorizer(request -> false);
+          mockMvc
+              .perform(deleteVersionSetRequest(SNAPSHOT_SET_URN))
+              .andExpect(status().isForbidden());
           stubAuthorizer(request -> true);
           mockMvc
-              .perform(deleteVersionSetRequest(SNAPSHOT_SET_URN).param("deleteHead", "true"))
+              .perform(deleteVersionSetRequest(SNAPSHOT_SET_URN))
               .andExpect(status().isNotFound())
               .andExpect(MockMvcResultMatchers.jsonPath("$.error").value("NOT_FOUND"));
+          when(testAspectRetriever.getLatestAspectObject(
+                  any(), eq(SNAPSHOT_SET_URN), eq(VERSION_SET_PROPERTIES_ASPECT_NAME)))
+              .thenReturn(new Aspect(new VersionSetProperties().data()));
           mockMvc
               .perform(deleteVersionSetRequest(SNAPSHOT_SET_URN))
               .andExpect(status().isBadRequest())
@@ -2195,6 +2195,7 @@ public class EntityControllerTest extends AbstractTestNGSpringContextTests {
           mockMvc
               .perform(deleteVersionSetRequest(SNAPSHOT_LIVE_URN))
               .andExpect(status().isBadRequest());
+          verify(service, never()).deleteVersionSet(any(), any());
         });
   }
 

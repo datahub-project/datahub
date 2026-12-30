@@ -16,16 +16,13 @@ import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doReturn;
-import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
-import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
@@ -59,7 +56,6 @@ import com.linkedin.metadata.query.filter.RelationshipDirection;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
-import com.linkedin.metadata.service.HardDeleteDispatcher;
 import com.linkedin.metadata.utils.SchemaFieldUtils;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.schema.SchemaField;
@@ -71,7 +67,6 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -183,8 +178,6 @@ public class VersionSetCascadeDeleterImplTest {
             UrnUtils.getUrn("urn:li:corpuser:caller"));
     final EntityService<?> entityService = entityService();
     hardDeleteService = mock(HardDeleteService.class);
-    when(hardDeleteService.deleteEntity(any(), any()))
-        .thenAnswer(inv -> entityService.deleteUrn(inv.getArgument(0), inv.<Urn>getArgument(1)));
     // As with hardDelete.delete-columns-enabled on.
     when(hardDeleteService.deleteColumnsOf(any(), any(), any()))
         .thenAnswer(
@@ -375,7 +368,7 @@ public class VersionSetCascadeDeleterImplTest {
   @Test
   public void deletesEverySnapshotAndLeavesHeadUnversionedEvenWhenTheIndexesLag() {
     // Neither index knows the snapshots; the set's naming rule does.
-    final VersionSetDeleteResult result = deleter.delete(caller, SET, false, HEAD);
+    final VersionSetDeleteResult result = deleter.delete(caller, SET);
 
     assertEquals(stored.keySet(), Set.of(HEAD));
     assertNull(aspect(HEAD, VERSION_PROPERTIES_ASPECT_NAME));
@@ -383,13 +376,12 @@ public class VersionSetCascadeDeleterImplTest {
     assertEquals(Set.copyOf(result.deletedSnapshots()), Set.of(SNAPSHOT_ONE, SNAPSHOT_TWO));
     assertEquals(result.deletedColumnCopies(), 1);
     assertEquals(result.headUrn(), HEAD);
-    assertFalse(result.headDeleted());
   }
 
   /** Each dataset snapshot's copies go as a dataset's columns do, bounded by its own versions. */
   @Test
   public void aSnapshotsColumnCopiesGoThroughTheDatasetColumnDelete() {
-    deleter.delete(caller, SET, false, HEAD);
+    deleter.delete(caller, SET);
 
     for (Urn snapshot : List.of(SNAPSHOT_ONE, SNAPSHOT_TWO)) {
       verify(hardDeleteService)
@@ -402,7 +394,7 @@ public class VersionSetCascadeDeleterImplTest {
   public void theColumnCopiesStayWhenColumnDeletesAreOff() {
     doReturn(0).when(hardDeleteService).deleteColumnsOf(any(), any(), any());
 
-    final VersionSetDeleteResult result = deleter.delete(caller, SET, false, HEAD);
+    final VersionSetDeleteResult result = deleter.delete(caller, SET);
 
     assertEquals(stored.keySet(), Set.of(HEAD, COLUMN_COPY));
     assertEquals(result.deletedColumnCopies(), 0);
@@ -417,7 +409,7 @@ public class VersionSetCascadeDeleterImplTest {
     graphMembers.add(fromGraph);
     searchMembers.add(fromSearch);
 
-    deleter.delete(caller, SET, false, HEAD);
+    deleter.delete(caller, SET);
 
     assertEquals(stored.keySet(), Set.of(HEAD));
   }
@@ -429,66 +421,21 @@ public class VersionSetCascadeDeleterImplTest {
     graphMembers.add(otherSnapshot);
     searchMembers.add(otherSnapshot);
 
-    final VersionSetDeleteResult result = deleter.delete(caller, SET, false, HEAD);
+    final VersionSetDeleteResult result = deleter.delete(caller, SET);
 
     assertEquals(stored.keySet(), Set.of(HEAD, otherSnapshot));
     assertFalse(result.deletedSnapshots().contains(otherSnapshot));
   }
 
   @Test
-  public void deleteHeadDeletesHeadToo() {
-    final VersionSetDeleteResult result = deleter.delete(caller, SET, true, HEAD);
-
-    assertEquals(stored.keySet(), Set.of());
-    assertTrue(result.headDeleted());
-  }
-
-  @Test
   public void aQueuedCascadeDeletesNothingHere() {
-    when(hardDeleteService.offerVersionSet(caller, SET, HEAD, true))
-        .thenReturn(HardDeleteDispatcher.Outcome.QUEUED);
+    when(hardDeleteService.offerVersionSet(caller, SET)).thenReturn(true);
 
-    final VersionSetDeleteResult result = deleter.delete(caller, SET, true, HEAD);
+    final VersionSetDeleteResult result = deleter.delete(caller, SET);
 
     assertEquals(result, VersionSetDeleteResult.queued(SET, HEAD));
     assertEquals(deleted, List.of());
     assertNotNull(aspect(HEAD, VERSION_PROPERTIES_ASPECT_NAME));
-  }
-
-  @Test
-  public void aDeclinedCascadeRunsHere() {
-    when(hardDeleteService.offerVersionSet(any(), any(), any(), anyBoolean()))
-        .thenReturn(HardDeleteDispatcher.Outcome.DECLINED);
-
-    final VersionSetDeleteResult result = deleter.delete(caller, SET, false, HEAD);
-
-    assertFalse(result.queued());
-    assertEquals(stored.keySet(), Set.of(HEAD));
-  }
-
-  /** Deleting again could remove a set created since under the same URN. */
-  @Test
-  public void aCascadeReportedAsDoneIsNotRunAgain() {
-    when(hardDeleteService.offerVersionSet(any(), any(), any(), anyBoolean()))
-        .thenReturn(HardDeleteDispatcher.Outcome.DONE);
-
-    expectThrows(IllegalStateException.class, () -> deleter.delete(caller, SET, true, HEAD));
-
-    assertEquals(deleted, List.of());
-  }
-
-  /** The caller must hear of a refusal, which a delete that runs later could not tell them. */
-  @Test
-  public void aRefusedCascadeIsNotOffered() {
-    doThrow(new IllegalStateException("refused"))
-        .when(hardDeleteService)
-        .validateDelete(any(), eq(HEAD));
-
-    expectThrows(IllegalStateException.class, () -> deleter.delete(caller, SET, true, HEAD));
-    expectThrows(
-        VersionSnapshotException.class, () -> deleter.delete(caller, SET, false, SNAPSHOT_ONE));
-
-    verify(hardDeleteService, never()).offerVersionSet(any(), any(), any(), anyBoolean());
   }
 
   @Test
@@ -501,7 +448,7 @@ public class VersionSetCascadeDeleterImplTest {
     // A stale index entry can name an assertion that is not a snapshot.
     storeAssertion(LIVE_ASSERTION, SNAPSHOT_ONE);
 
-    deleter.delete(caller, SET, false, HEAD);
+    deleter.delete(caller, SET);
 
     assertEquals(stored.keySet(), Set.of(HEAD, otherAssertionSnapshot, LIVE_ASSERTION));
     assertTrue(deleted.indexOf(ASSERTION_SNAPSHOT) < deleted.indexOf(SNAPSHOT_ONE));
@@ -509,31 +456,20 @@ public class VersionSetCascadeDeleterImplTest {
 
   @Test
   public void aSecondCallFinishesADeleteThatStoppedAtAnyStep() {
-    for (Urn stoppedAt : List.of(COLUMN_COPY, ASSERTION_SNAPSHOT, SNAPSHOT_ONE, HEAD, SET)) {
+    for (Urn stoppedAt : List.of(COLUMN_COPY, ASSERTION_SNAPSHOT, SNAPSHOT_ONE, SET)) {
       setup();
       storeAssertion(ASSERTION_SNAPSHOT, SNAPSHOT_ONE);
       marked.add(ASSERTION_SNAPSHOT);
       failOn = stoppedAt;
-      expectThrows(IllegalStateException.class, () -> deleter.delete(caller, SET, true, HEAD));
+      expectThrows(IllegalStateException.class, () -> deleter.delete(caller, SET));
       assertTrue(stored.containsKey(SET), "stopped at " + stoppedAt);
 
       failOn = null;
-      deleter.delete(caller, SET, true, HEAD);
+      deleter.delete(caller, SET);
 
-      assertEquals(stored.keySet(), Set.of(), "stopped at " + stoppedAt);
+      assertEquals(stored.keySet(), Set.of(HEAD), "stopped at " + stoppedAt);
+      assertNull(aspect(HEAD, VERSION_PROPERTIES_ASPECT_NAME));
     }
-  }
-
-  @Test
-  public void deleteHeadStillDeletesAHeadThatAnEarlierRunUnversioned() {
-    failOn = SET;
-    expectThrows(IllegalStateException.class, () -> deleter.delete(caller, SET, false, HEAD));
-    assertNull(aspect(HEAD, VERSION_PROPERTIES_ASPECT_NAME));
-    failOn = null;
-
-    assertTrue(deleter.delete(caller, SET, true, HEAD).headDeleted());
-
-    assertEquals(stored.keySet(), Set.of());
   }
 
   @Test
@@ -541,16 +477,14 @@ public class VersionSetCascadeDeleterImplTest {
     storeAssertion(ASSERTION_SNAPSHOT, SNAPSHOT_ONE);
     marked.add(ASSERTION_SNAPSHOT);
 
-    deleter.delete(caller, SET, true, HEAD);
+    deleter.delete(caller, SET);
 
     // Deleting an assertion needs a privilege on its target, which the caller may not have.
     assertTrue(deletedAs.get(ASSERTION_SNAPSHOT).isSystemAuth());
-    for (Urn urn : List.of(SNAPSHOT_ONE, COLUMN_COPY, HEAD, SET)) {
+    for (Urn urn : List.of(SNAPSHOT_ONE, COLUMN_COPY, SET)) {
       assertEquals(
           deletedAs.get(urn).getAuditStamp().getActor(), caller.getAuditStamp().getActor());
     }
-    // HEAD goes as in any other delete; everything else needs to pass the snapshot write rules.
-    assertFalse(VersionSnapshotWriters.isExempt(deletedAs.remove(HEAD)));
     for (OperationContext context : deletedAs.values()) {
       assertEquals(
           VersionSnapshotWriters.exemptWriter(context),
@@ -571,7 +505,7 @@ public class VersionSetCascadeDeleterImplTest {
           setVersion++;
         };
 
-    final VersionSetDeleteResult result = deleter.delete(caller, SET, false, HEAD);
+    final VersionSetDeleteResult result = deleter.delete(caller, SET);
 
     assertEquals(stored.keySet(), Set.of(HEAD));
     assertNull(aspect(HEAD, VERSION_PROPERTIES_ASPECT_NAME));
@@ -588,7 +522,7 @@ public class VersionSetCascadeDeleterImplTest {
         };
     beforeSetDelete = write[0];
 
-    assertEquals(refusalOf(HEAD), VersionSnapshotException.Code.HEAD_MODIFIED);
+    assertEquals(refusal(), VersionSnapshotException.Code.HEAD_MODIFIED);
 
     assertTrue(stored.containsKey(SET));
   }
@@ -602,7 +536,7 @@ public class VersionSetCascadeDeleterImplTest {
             .setVersioningScheme(VersioningScheme.LEXICOGRAPHIC_STRING)
             .setLatest(HEAD));
 
-    assertEquals(refusalOf(HEAD), VersionSnapshotException.Code.NOT_SNAPSHOT_SET);
+    assertEquals(refusal(), VersionSnapshotException.Code.NOT_SNAPSHOT_SET);
 
     assertEquals(deleted, List.of());
   }
@@ -615,7 +549,7 @@ public class VersionSetCascadeDeleterImplTest {
     VersionSnapshotMarkers.remember(SNAPSHOT_ONE, HEAD);
     VersionSnapshotMarkers.remember(LIVE_ASSERTION, HEAD);
     try {
-      deleter.delete(caller, SET, false, HEAD);
+      deleter.delete(caller, SET);
     } finally {
       VersionSnapshotMarkers.forget(SNAPSHOT_ONE);
       VersionSnapshotMarkers.forget(LIVE_ASSERTION);
@@ -628,11 +562,10 @@ public class VersionSetCascadeDeleterImplTest {
   public void aHeadThatIsAlreadyGoneDoesNotStopTheDelete() {
     stored.remove(HEAD);
 
-    final VersionSetDeleteResult result = deleter.delete(caller, SET, true, null);
+    final VersionSetDeleteResult result = deleter.delete(caller, SET);
 
     assertEquals(stored.keySet(), Set.of());
     assertEquals(result.headUrn(), HEAD);
-    assertFalse(result.headDeleted());
   }
 
   @Test
@@ -645,7 +578,7 @@ public class VersionSetCascadeDeleterImplTest {
           setCreatedOn++;
         };
 
-    deleter.delete(caller, SET, false, HEAD);
+    deleter.delete(caller, SET);
 
     assertEquals(stored.keySet(), Set.of(SET, HEAD, SNAPSHOT_ONE));
   }
@@ -654,7 +587,7 @@ public class VersionSetCascadeDeleterImplTest {
   public void aSetWithoutALatestIsDeleted() {
     ((VersionSetProperties) stored.get(SET).get(VERSION_SET_PROPERTIES_ASPECT_NAME)).removeLatest();
 
-    deleter.delete(caller, SET, false, HEAD);
+    deleter.delete(caller, SET);
 
     assertEquals(stored.keySet(), Set.of(HEAD));
   }
@@ -668,53 +601,15 @@ public class VersionSetCascadeDeleterImplTest {
           storeSnapshot(SNAPSHOT_TWO, SET);
         };
 
-    final VersionSetDeleteResult result = deleter.delete(caller, SET, false, HEAD);
+    final VersionSetDeleteResult result = deleter.delete(caller, SET);
 
     assertEquals(stored.keySet(), Set.of(HEAD));
     assertNull(aspect(HEAD, VERSION_PROPERTIES_ASPECT_NAME));
     assertEquals(result.deletedSnapshots().size(), 2);
   }
 
-  @Test
-  public void aHeadThatWasNotAuthorizedIsNotTouched() {
-    // Gone when the caller was checked, and back since; or not the HEAD that was checked.
-    for (Urn authorized : Arrays.asList(null, dataset("cascade.customers"))) {
-      assertEquals(refusalOf(authorized), VersionSnapshotException.Code.HEAD_MODIFIED);
-    }
-
-    assertEquals(deleted, List.of());
-  }
-
-  @Test
-  public void aHeadThatComesBackDuringTheDeleteIsNotDeleted() {
-    stored.remove(HEAD);
-    beforeSetDelete =
-        () -> {
-          storeMember(HEAD, SET);
-          setVersion++;
-        };
-
-    assertThrows(VersionSnapshotException.class, () -> deleter.delete(caller, SET, true, null));
-
-    assertTrue(stored.containsKey(HEAD));
-    assertNotNull(aspect(HEAD, VERSION_PROPERTIES_ASPECT_NAME));
-  }
-
-  @Test
-  public void aHeadThatMayNotBeDeletedLeavesTheSnapshots() {
-    doThrow(new IllegalArgumentException("refused"))
-        .when(hardDeleteService)
-        .validateDelete(any(), any());
-
-    expectThrows(IllegalArgumentException.class, () -> deleter.delete(caller, SET, true, HEAD));
-
-    assertEquals(deleted, List.of());
-  }
-
-  private VersionSnapshotException.Code refusalOf(Urn authorizedHead) {
-    return expectThrows(
-            VersionSnapshotException.class,
-            () -> deleter.delete(caller, SET, false, authorizedHead))
+  private VersionSnapshotException.Code refusal() {
+    return expectThrows(VersionSnapshotException.class, () -> deleter.delete(caller, SET))
         .getCode();
   }
 
@@ -722,7 +617,7 @@ public class VersionSetCascadeDeleterImplTest {
   public void aMissingSetIsNotFound() {
     stored.remove(SET);
 
-    assertEquals(refusalOf(HEAD), VersionSnapshotException.Code.NOT_FOUND);
+    assertEquals(refusal(), VersionSnapshotException.Code.NOT_FOUND);
     assertEquals(deleted, List.of());
   }
 }

@@ -29,6 +29,7 @@ import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -95,30 +96,22 @@ public final class VersionSnapshotApiSupport {
   }
 
   /**
-   * What the delete of a version set is authorized on.
+   * Whether the caller may delete a version set: they need DELETE on the set and on its recorded
+   * HEAD, whose history goes with it. A HEAD that was hard-deleted has nothing left to authorize
+   * on, so then it is the set alone. A failed lookup is thrown, never taken for a missing HEAD.
    *
-   * @param versionSet the set
-   * @param head its HEAD, or null when it has none that exists; pass it on to {@link
-   *     EntityVersioningService#deleteVersionSet}, which touches no other HEAD
-   */
-  public record SetDeleteTargets(@Nonnull Urn versionSet, @Nullable Urn head) {
-    @Nonnull
-    public Set<Urn> urns() {
-      return head == null ? Set.of(versionSet) : Set.of(versionSet, head);
-    }
-  }
-
-  /**
-   * What a caller must be allowed to DELETE to delete a version set: the set and its recorded HEAD,
-   * whether or not HEAD is deleted with it, since the delete also takes away HEAD's history. A HEAD
-   * that was hard-deleted has nothing left to authorize on, so then it is the set alone. A failed
-   * lookup is thrown, never taken for a missing HEAD.
+   * <p>A set that records no HEAD is refused here, not left to the delete: a first snapshot created
+   * in between would give it a HEAD that the caller was not checked on.
    *
+   * @param mayDelete the API's own check of DELETE on every URN given
    * @throws IllegalArgumentException when the URN isn't a version set
+   * @throws VersionSnapshotException NOT_FOUND or NOT_SNAPSHOT_SET, to a caller who may delete the
+   *     set, when it does not exist or records no HEAD
    */
-  @Nonnull
-  public static SetDeleteTargets targetsToAuthorizeForSetDelete(
-      @Nonnull OperationContext opContext, @Nonnull final Urn versionSetUrn) {
+  public static boolean mayDeleteVersionSet(
+      @Nonnull OperationContext opContext,
+      @Nonnull final Urn versionSetUrn,
+      @Nonnull final Predicate<Set<Urn>> mayDelete) {
     if (!VERSION_SET_ENTITY_NAME.equals(versionSetUrn.getEntityType())) {
       throw new IllegalArgumentException(versionSetUrn + " is not a version set");
     }
@@ -127,9 +120,15 @@ public final class VersionSnapshotApiSupport {
     final AspectRetriever retriever = opContext.getAspectRetriever();
     final Aspect aspect =
         retriever.getLatestAspectObject(primary, versionSetUrn, VERSION_SET_PROPERTIES_ASPECT_NAME);
-    final Urn headUrn = aspect == null ? null : new VersionSetProperties(aspect.data()).getHead();
-    final boolean headIsGone = headUrn != null && isGone(primary, retriever, headUrn);
-    return new SetDeleteTargets(versionSetUrn, headIsGone ? null : headUrn);
+    final VersionSetProperties set =
+        aspect == null ? null : new VersionSetProperties(aspect.data());
+    final Urn head = set == null ? null : set.getHead();
+    final boolean headExists = head != null && !isGone(primary, retriever, head);
+    if (!mayDelete.test(headExists ? Set.of(versionSetUrn, head) : Set.of(versionSetUrn))) {
+      return false;
+    }
+    VersionSnapshotSupport.requireHead(versionSetUrn, set);
+    return true;
   }
 
   /** True only when the lookup answered that {@code urn} has no rows; soft-deleted still counts. */

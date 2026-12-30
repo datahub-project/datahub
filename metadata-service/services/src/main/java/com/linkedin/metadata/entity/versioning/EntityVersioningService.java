@@ -110,25 +110,18 @@ public interface EntityVersioningService {
   /**
    * Deletes a version set, its snapshots and the assertion snapshots taken of them, with the
    * snapshots' column copies when {@code hardDelete.delete-columns-enabled} is on. HEAD becomes an
-   * ordinary unversioned entity, or is deleted too when {@code deleteHead}. The caller must be
-   * authorized to delete the set and its HEAD, whether or not HEAD is deleted. Safe to call again
-   * after a failure part-way. Works whatever the version snapshot flags say: a set with a HEAD
-   * can't be deleted any other way.
+   * ordinary unversioned entity. The caller must be authorized to delete the set and its HEAD. Safe
+   * to call again after a failure part-way. Works whatever the version snapshot flags say: a set
+   * with a HEAD can't be deleted any other way.
    *
    * <p>A deployment may run it later in another process; the result then says {@code queued}.
    *
-   * @param authorizedHead the HEAD the caller was authorized to delete, or null when the set had
-   *     none that still existed. No other HEAD is changed or deleted.
    * @throws VersionSnapshotException NOT_FOUND when the set does not exist, NOT_SNAPSHOT_SET when
-   *     it has no HEAD, HEAD_MODIFIED (retryable) when its HEAD is not {@code authorizedHead} or
-   *     snapshots keep being added to it
+   *     it has no HEAD, HEAD_MODIFIED (retryable) when it keeps changing
    */
   @Nonnull
   VersionSetDeleteResult deleteVersionSet(
-      @Nonnull OperationContext opContext,
-      @Nonnull Urn versionSetUrn,
-      boolean deleteHead,
-      @Nullable Urn authorizedHead);
+      @Nonnull OperationContext opContext, @Nonnull Urn versionSetUrn);
 
   /**
    * The time a snapshot was taken, for "as of" reads of HEAD's timeseries (profiles): read at or

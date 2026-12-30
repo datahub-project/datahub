@@ -33,8 +33,6 @@ import com.linkedin.metadata.query.filter.RelationshipDirection;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.utils.QueryUtils;
-import com.linkedin.metadata.service.DeleteKind;
-import com.linkedin.metadata.service.HardDeleteDispatcher;
 import com.linkedin.versionset.VersionSetProperties;
 import com.linkedin.versionset.VersioningScheme;
 import io.datahubproject.metadata.context.OperationContext;
@@ -46,15 +44,14 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
-import javax.annotation.Nullable;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
  * Deletes a version set, its snapshots and the assertion snapshots taken of them, with the
- * snapshots' column copies when {@code hardDelete.delete-columns-enabled} is on, and unversions (or
- * deletes) HEAD. Only HEAD and snapshots are touched: the caller was authorized on the set and its
- * HEAD, not on any other entity that names the set.
+ * snapshots' column copies when {@code hardDelete.delete-columns-enabled} is on, and unversions
+ * HEAD. Only HEAD and snapshots are touched: the caller was authorized on the set and its HEAD, not
+ * on any other entity that names the set.
  *
  * <p>No member list is stored, and the graph and the search index are both written asynchronously,
  * so members are looked for in every place that can name them, again and again until a pass finds
@@ -72,8 +69,8 @@ import lombok.extern.slf4j.Slf4j;
  * as well. It stays in its own assertion's version set and can be deleted with that set.
  *
  * <p>Each entity is removed before the one it is found through: assertion snapshots and column
- * copies, then their snapshot, then HEAD, then the set. A run that stops part-way therefore leaves
- * nothing that a second run can't find.
+ * copies, then their snapshot, and the set last, after HEAD has left it. A run that stops part-way
+ * therefore leaves nothing that a second run can't find.
  *
  * <p>What to delete is decided from primary storage, never from the marker cache or an index: the
  * deletes can't be undone.
@@ -108,7 +105,7 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
   private final VersionSnapshotSupport support;
 
   /**
-   * @param hardDeleteService deletes HEAD as any other delete, and each snapshot's column copies
+   * @param hardDeleteService offers the cascade to a dispatcher, and deletes column copies
    * @param systemOperationContext finds the members, so the caller's view restrictions can't hide
    *     one; may be a lazy proxy
    */
@@ -128,16 +125,9 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
   private static final class Run {
     private final Urn versionSet;
     private final Urn head;
-    private final boolean deleteHead;
-
-    /** False when HEAD no longer existed when the call was authorized. */
-    private final boolean mayTouchHead;
 
     /** Reads the stored state, as the system. */
     private final OperationContext primary;
-
-    /** The caller, as an ordinary delete runs. */
-    private final OperationContext caller;
 
     /** The caller, allowed to write to snapshots and to delete the set. */
     private final OperationContext exemptCaller;
@@ -149,38 +139,27 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
      * When the set to delete was created; a set created since under the same URN is another one.
      */
     private Long setCreatedOn;
-
-    private boolean headDeleted;
   }
 
   @Nonnull
   @Override
   public VersionSetDeleteResult delete(
-      @Nonnull OperationContext opContext,
-      @Nonnull final Urn versionSetUrn,
-      final boolean deleteHead,
-      @Nullable final Urn authorizedHead) {
+      @Nonnull OperationContext opContext, @Nonnull final Urn versionSetUrn) {
     final OperationContext primary = support.primary();
-    final Urn head = requireHead(primary, versionSetUrn);
-    final boolean isUnauthorizedHead = authorizedHead != null && !authorizedHead.equals(head);
-    if (isUnauthorizedHead) {
-      throw changedMeanwhile(versionSetUrn);
+    final Urn head =
+        VersionSnapshotSupport.requireHead(
+            versionSetUrn, support.versionSetProperties(primary, versionSetUrn));
+    if (hardDeleteService.offerVersionSet(opContext, versionSetUrn)) {
+      return VersionSetDeleteResult.queued(versionSetUrn, head);
     }
+
     final Run run =
         new Run(
             versionSetUrn,
             head,
-            deleteHead,
-            authorizedHead != null,
             primary,
-            opContext,
             VersionSnapshotWriters.markExempt(
                 opContext, VersionSnapshotWriters.DELETE_VERSION_SET_WRITER));
-    refuseIfHeadCannotBeReleased(run);
-    if (isQueued(run, authorizedHead)) {
-      return VersionSetDeleteResult.queued(versionSetUrn, head);
-    }
-
     boolean setIsGone = false;
     for (int pass = 0; pass < MAX_PASSES && !setIsGone; pass++) {
       setIsGone = runPass(run);
@@ -189,78 +168,20 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
       throw changedMeanwhile(versionSetUrn);
     }
     log.info(
-        "Deleted version set {}: {} snapshots, {} column copies, HEAD {} {}",
+        "Deleted version set {} of {}: {} snapshots, {} column copies",
         versionSetUrn,
+        run.head,
         run.deletedSnapshots.size(),
-        run.deletedColumnCopies,
-        run.head,
-        run.headDeleted ? "deleted" : "not deleted");
+        run.deletedColumnCopies);
     return new VersionSetDeleteResult(
-        versionSetUrn,
-        run.head,
-        List.copyOf(run.deletedSnapshots),
-        run.deletedColumnCopies,
-        run.headDeleted,
-        false);
+        versionSetUrn, run.head, List.copyOf(run.deletedSnapshots), run.deletedColumnCopies, false);
   }
 
   /**
-   * Whether a dispatcher took the whole cascade, to run it in another process.
-   *
-   * @throws IllegalStateException when it reports the cascade as done, which {@link
-   *     DeleteKind#VERSION_SET} rules out. Running it again could delete a set created since under
-   *     the same URN.
-   */
-  private boolean isQueued(@Nonnull final Run run, @Nullable final Urn authorizedHead) {
-    final HardDeleteDispatcher.Outcome outcome =
-        hardDeleteService.offerVersionSet(
-            run.caller, run.versionSet, authorizedHead, run.deleteHead);
-    if (outcome == HardDeleteDispatcher.Outcome.DONE) {
-      throw new IllegalStateException(
-          "The dispatcher must queue or decline the delete of " + run.versionSet + ", not run it");
-    }
-    return outcome == HardDeleteDispatcher.Outcome.QUEUED;
-  }
-
-  @Nonnull
-  private Urn requireHead(@Nonnull OperationContext primary, @Nonnull final Urn versionSetUrn) {
-    if (!entityService.exists(primary, versionSetUrn, true)) {
-      throw new VersionSnapshotException(
-          VersionSnapshotException.Code.NOT_FOUND, "No version set " + versionSetUrn);
-    }
-    final VersionSetProperties set = support.versionSetProperties(primary, versionSetUrn);
-    if (set == null || !set.hasHead()) {
-      throw new VersionSnapshotException(
-          VersionSnapshotException.Code.NOT_SNAPSHOT_SET,
-          versionSetUrn
-              + " has no HEAD, so it has no snapshots to delete with it. Delete it directly, like"
-              + " any other entity.");
-    }
-    return set.getHead();
-  }
-
-  /** Makes the checks on HEAD, those of its own delete included, before any snapshot is gone. */
-  private void refuseIfHeadCannotBeReleased(@Nonnull final Run run) {
-    if (authorizedHeadExists(run) && run.deleteHead) {
-      hardDeleteService.validateDelete(run.caller, run.head);
-      hardDeleteService.refuseIfDependentsOverLimit(run.caller, run.head);
-    }
-  }
-
-  /** Whether HEAD exists; refuses one that came back after the caller was checked without it. */
-  private boolean authorizedHeadExists(@Nonnull final Run run) {
-    final boolean exists = entityService.exists(run.primary, run.head, true);
-    if (exists && !run.mayTouchHead) {
-      throw changedMeanwhile(run.versionSet);
-    }
-    return exists;
-  }
-
-  /**
-   * Deletes the snapshots that can be found now; when there are none, releases HEAD and deletes the
-   * set, unless the set was written to since this pass started. A snapshot create writes to the set
-   * in its own transaction, so a set that did not change gained no snapshot, with one exception:
-   * see {@link #deleteRecreatedLatest}.
+   * Deletes the snapshots that can be found now; when there are none, unversions HEAD and deletes
+   * the set, unless the set was written to since this pass started. A snapshot create writes to the
+   * set in its own transaction, so a set that did not change gained no snapshot, with one
+   * exception: see {@link #deleteRecreatedLatest}.
    *
    * @return true when the set is gone; false to look again
    */
@@ -285,7 +206,7 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
       deleteSnapshots(run, snapshots);
       return false;
     }
-    releaseHead(run, members.contains(run.head));
+    unversionHead(run, members);
     final boolean setIsGone = deleteSet(run, setVersions.get());
     if (setIsGone) {
       deleteRecreatedLatest(run, set);
@@ -310,17 +231,15 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
       return;
     }
     deleteSnapshots(run, VersionSnapshotMarkers.storedSnapshotsAmong(run.primary, members));
-    if (run.mayTouchHead && members.contains(run.head)) {
-      unversionHead(run);
-    }
+    unversionHead(run, members);
   }
 
   /** The set's stored properties; refuses a set that has another HEAD by now. */
   @Nonnull
   private VersionSetProperties storedSet(@Nonnull final Run run) {
     final VersionSetProperties set = support.versionSetProperties(run.primary, run.versionSet);
-    final boolean isAuthorizedSet = set != null && run.head.equals(set.getHead());
-    if (!isAuthorizedSet) {
+    final boolean hasSameHead = set != null && run.head.equals(set.getHead());
+    if (!hasSameHead) {
       throw changedMeanwhile(run.versionSet);
     }
     return set;
@@ -334,24 +253,12 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
     }
   }
 
-  /**
-   * Turns HEAD back into an ordinary entity, then hard-deletes it when asked to, as any other
-   * entity is. It may be unversioned or gone already, from a run that stopped earlier.
-   */
-  private void releaseHead(@Nonnull final Run run, final boolean isVersioned) {
-    final boolean headExists = authorizedHeadExists(run);
-    if (headExists && isVersioned) {
-      unversionHead(run);
+  /** Turns HEAD back into an ordinary entity, unless it is gone or no longer a member. */
+  private void unversionHead(@Nonnull final Run run, @Nonnull final Set<Urn> members) {
+    if (members.contains(run.head)) {
+      entityService.deleteAspect(
+          run.exemptCaller, run.head.toString(), VERSION_PROPERTIES_ASPECT_NAME, Map.of(), true);
     }
-    if (headExists && run.deleteHead) {
-      hardDeleteService.deleteEntity(run.caller, run.head);
-      run.headDeleted = true;
-    }
-  }
-
-  private void unversionHead(@Nonnull final Run run) {
-    entityService.deleteAspect(
-        run.exemptCaller, run.head.toString(), VERSION_PROPERTIES_ASPECT_NAME, Map.of(), true);
   }
 
   /** Deletes the set as it was at {@code versions}; false when it was written to since. */
@@ -368,7 +275,7 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
   private static VersionSnapshotException changedMeanwhile(@Nonnull final Urn versionSetUrn) {
     return new VersionSnapshotException(
         VersionSnapshotException.Code.HEAD_MODIFIED,
-        versionSetUrn + " or its HEAD changed while it was being deleted; call again to finish.");
+        versionSetUrn + " changed while it was being deleted; call again to finish.");
   }
 
   /**

@@ -377,14 +377,6 @@ input DeleteVersionSetInput {
   URN of the version set to delete
   """
   versionSet: String!
-
-  """
-  Also hard-delete the live entity (HEAD) as the OpenAPI entity delete does: its own data, its
-  dependents, and its columns when column deletes are enabled. References other entities hold to it
-  are not removed.
-  Default false: HEAD stays, as an ordinary unversioned entity.
-  """
-  deleteHead: Boolean
 }
 
 """
@@ -397,7 +389,8 @@ type DeleteVersionSetResult {
   versionSet: String!
 
   """
-  URN of the live entity (HEAD), which may no longer exist
+  URN of the live entity (HEAD), which stays as an ordinary unversioned entity; it may have been
+  deleted before
   """
   head: String!
 
@@ -412,14 +405,8 @@ type DeleteVersionSetResult {
   deletedColumnCopies: Int!
 
   """
-  True when this call deleted HEAD or handed its delete off to run later; false when HEAD was kept
-  or no longer existed
-  """
-  headDeleted: Boolean!
-
-  """
-  True when the whole delete was accepted to run later: nothing is deleted yet, so no snapshots or
-  column copies are reported and headDeleted is false
+  True when the whole delete was accepted to run later, so no snapshots or column copies are
+  reported yet
   """
   queued: Boolean!
 }
@@ -429,9 +416,9 @@ extend type Mutation {
   Permanently delete a version set with all its snapshots and the assertion snapshots taken of them,
   and the snapshots' column copies when column deletes are enabled
   (DATAHUB_HARD_DELETE_DELETE_COLUMNS_ENABLED). Other assertions or incidents that target a snapshot
-  stay. HEAD stays, unversioned, unless deleteHead is true. Needs delete rights
-  on the version set and, while HEAD exists, on HEAD. A version set without a HEAD is refused;
-  delete it like any other entity. Works even when version snapshots are disabled. If the call fails
+  stay. HEAD stays, as an ordinary unversioned entity. Needs delete rights on the version set and,
+  while HEAD exists, on HEAD. A version set without a HEAD is refused; delete it like any other
+  entity. Works even when version snapshots are disabled. If the call fails
   or times out part-way, or reports that the set changed, call it again. A snapshot with a
   caller-supplied label is found through the search index or the graph, so one created moments
   before may be missed and left behind.

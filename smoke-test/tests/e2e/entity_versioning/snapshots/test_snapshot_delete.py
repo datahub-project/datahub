@@ -87,7 +87,7 @@ def test_delete_version_set_cascades(
             auth_session,
             """mutation($i: DeleteVersionSetInput!){
               deleteVersionSet(input:$i){ versionSet head deletedSnapshots
-                deletedColumnCopies headDeleted } }""",
+                deletedColumnCopies } }""",
             {"i": {"versionSet": version_set}},
         )
         result = body["data"]["deleteVersionSet"]
@@ -113,20 +113,6 @@ def test_delete_version_set_cascades(
     assert not sh.aspect_value(head, "versionProperties")
     code, text = sh.hard_delete(auth_session, "dataset", documented_orders)
     assert code == 200, (code, text)
-
-
-def test_delete_version_set_with_delete_head_removes_head(
-    auth_session: TestSessionWrapper, documented_orders: str
-) -> None:
-    first = sh.snapshot_ok(auth_session, documented_orders, expected_latest="HEAD")
-
-    code, result = sh.delete_set(auth_session, first["versionSet"], delete_head=True)
-    assert code == 200, (code, result)
-
-    assert sh.get_entity(auth_session, "dataset", documented_orders) is None
-    live_column = _id_column(documented_orders)
-    assert sh.get_entity(auth_session, "schemaField", live_column) is None
-    assert sh.get_entity(auth_session, "dataset", first["urn"]) is None
 
 
 def test_delete_version_set_deletes_assertion_snapshots_of_its_snapshots(

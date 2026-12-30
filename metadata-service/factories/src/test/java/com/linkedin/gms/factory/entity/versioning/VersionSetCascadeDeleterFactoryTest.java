@@ -1,7 +1,6 @@
 package com.linkedin.gms.factory.entity.versioning;
 
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -22,7 +21,6 @@ import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.versioning.VersionSetCascadeDeleter;
 import com.linkedin.metadata.graph.GraphService;
-import com.linkedin.metadata.service.HardDeleteDispatcher;
 import com.linkedin.versionset.VersionSetProperties;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RetrieverContext;
@@ -42,10 +40,8 @@ public class VersionSetCascadeDeleterFactoryTest {
   @SuppressWarnings("unchecked")
   public void theCascadeIsOfferedThroughTheHardDeleteService() {
     final EntityService<?> entityService = mock(EntityService.class);
-    when(entityService.exists(any(OperationContext.class), eq(SET), eq(true))).thenReturn(true);
     final HardDeleteService hardDeleteService = mock(HardDeleteService.class);
-    when(hardDeleteService.offerVersionSet(any(), eq(SET), any(), anyBoolean()))
-        .thenReturn(HardDeleteDispatcher.Outcome.QUEUED);
+    when(hardDeleteService.offerVersionSet(any(), eq(SET))).thenReturn(true);
     final OperationContext system = systemContextWith(new VersionSetProperties().setHead(HEAD));
 
     try (AnnotationConfigApplicationContext context = new AnnotationConfigApplicationContext()) {
@@ -57,14 +53,9 @@ public class VersionSetCascadeDeleterFactoryTest {
       context.register(VersionSetCascadeDeleterFactory.class);
       context.refresh();
 
-      assertTrue(
-          context
-              .getBean(VersionSetCascadeDeleter.class)
-              .delete(system, SET, false, HEAD)
-              .queued());
+      assertTrue(context.getBean(VersionSetCascadeDeleter.class).delete(system, SET).queued());
     }
 
-    verify(hardDeleteService).offerVersionSet(any(), eq(SET), eq(HEAD), eq(false));
     verify(entityService, never()).deleteUrn(any(), any(Urn.class));
   }
 

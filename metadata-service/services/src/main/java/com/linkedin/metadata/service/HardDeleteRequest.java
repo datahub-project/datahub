@@ -9,21 +9,26 @@ import javax.annotation.Nullable;
 
 /**
  * One hard delete, as a {@link HardDeleteDispatcher} is offered it: what to delete, the aspect
- * versions the entity had when the delete was requested, and what only its kind needs.
+ * versions the entity had when the delete was requested, and, for {@link
+ * DeleteKind#ENTITY_AND_TIMESERIES}, which timeseries aspect values to delete.
  *
  * @param versions required for the kinds that delete the entity, null for {@link
  *     DeleteKind#REFERENCES}
- * @param args of the type {@link DeleteKind#argsType()} names, null for a kind that takes none
+ * @param timeseriesAspects required for {@link DeleteKind#ENTITY_AND_TIMESERIES}, null otherwise
+ * @param startTimeMillis the oldest timeseries value deleted; null deletes from the oldest
+ * @param endTimeMillis the newest timeseries value deleted; null deletes up to the most recent
  */
 public record HardDeleteRequest(
     @Nonnull Urn urn,
     @Nonnull DeleteKind kind,
     @Nullable DeleteCeiling versions,
-    @Nullable KindSpecificArgs args) {
+    @Nullable List<String> timeseriesAspects,
+    @Nullable Long startTimeMillis,
+    @Nullable Long endTimeMillis) {
 
   /**
-   * @throws IllegalArgumentException when the versions or the args are missing for {@code kind}, or
-   *     given for a kind that does not take them
+   * @throws IllegalArgumentException when a field is missing for {@code kind}, or given for a kind
+   *     that does not take it
    */
   public HardDeleteRequest {
     Objects.requireNonNull(urn, "urn is required");
@@ -32,29 +37,29 @@ public record HardDeleteRequest(
       throw new IllegalArgumentException(
           kind + (versions == null ? " requires versions" : " takes no versions"));
     }
-    final Class<?> requiredArgs = kind.argsType().orElse(null);
-    final Class<?> givenArgs = args == null ? null : args.getClass();
-    if (requiredArgs != givenArgs) {
+    final boolean timeseries = kind == DeleteKind.ENTITY_AND_TIMESERIES;
+    if (timeseries != (timeseriesAspects != null)) {
       throw new IllegalArgumentException(
-          kind + " takes args of type " + requiredArgs + ", not " + givenArgs);
+          kind
+              + (timeseriesAspects == null
+                  ? " requires timeseries aspects"
+                  : " takes no timeseries aspects"));
     }
-  }
-
-  /** The args as the type this request's kind takes. */
-  @Nonnull
-  public <T extends KindSpecificArgs> T argsAs(@Nonnull final Class<T> type) {
-    return type.cast(Objects.requireNonNull(args, () -> kind + " takes no args"));
+    if (!timeseries && (startTimeMillis != null || endTimeMillis != null)) {
+      throw new IllegalArgumentException(kind + " takes no time window");
+    }
+    timeseriesAspects = timeseriesAspects == null ? null : List.copyOf(timeseriesAspects);
   }
 
   @Nonnull
   public static HardDeleteRequest entity(@Nonnull Urn urn, @Nonnull DeleteCeiling versions) {
-    return new HardDeleteRequest(urn, DeleteKind.ENTITY, versions, null);
+    return new HardDeleteRequest(urn, DeleteKind.ENTITY, versions, null, null, null);
   }
 
   @Nonnull
   public static HardDeleteRequest entityAndReferences(
       @Nonnull Urn urn, @Nonnull DeleteCeiling versions) {
-    return new HardDeleteRequest(urn, DeleteKind.ENTITY_AND_REFERENCES, versions, null);
+    return new HardDeleteRequest(urn, DeleteKind.ENTITY_AND_REFERENCES, versions, null, null, null);
   }
 
   @Nonnull
@@ -68,17 +73,18 @@ public record HardDeleteRequest(
         urn,
         DeleteKind.ENTITY_AND_TIMESERIES,
         versions,
-        new TimeseriesArgs(timeseriesAspects, startTimeMillis, endTimeMillis));
+        timeseriesAspects,
+        startTimeMillis,
+        endTimeMillis);
   }
 
   @Nonnull
   public static HardDeleteRequest references(@Nonnull Urn urn) {
-    return new HardDeleteRequest(urn, DeleteKind.REFERENCES, null, null);
+    return new HardDeleteRequest(urn, DeleteKind.REFERENCES, null, null, null, null);
   }
 
   @Nonnull
-  public static HardDeleteRequest versionSet(
-      @Nonnull Urn urn, @Nonnull DeleteCeiling versions, @Nonnull VersionSetArgs args) {
-    return new HardDeleteRequest(urn, DeleteKind.VERSION_SET, versions, args);
+  public static HardDeleteRequest versionSet(@Nonnull Urn urn, @Nonnull DeleteCeiling versions) {
+    return new HardDeleteRequest(urn, DeleteKind.VERSION_SET, versions, null, null, null);
   }
 }

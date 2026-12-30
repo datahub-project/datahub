@@ -143,11 +143,8 @@ public class EntityVersioningServiceImpl implements EntityVersioningService {
   @Override
   @Nonnull
   public VersionSetDeleteResult deleteVersionSet(
-      @Nonnull OperationContext opContext,
-      @Nonnull Urn versionSetUrn,
-      boolean deleteHead,
-      @Nullable Urn authorizedHead) {
-    return cascadeDeleter.delete(opContext, versionSetUrn, deleteHead, authorizedHead);
+      @Nonnull OperationContext opContext, @Nonnull Urn versionSetUrn) {
+    return cascadeDeleter.delete(opContext, versionSetUrn);
   }
 
   @Override

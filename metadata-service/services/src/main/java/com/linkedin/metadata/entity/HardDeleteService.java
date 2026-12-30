@@ -12,7 +12,6 @@ import com.linkedin.metadata.run.RelatedAspectArray;
 import com.linkedin.metadata.search.utils.QueryUtils;
 import com.linkedin.metadata.service.HardDeleteDispatcher;
 import com.linkedin.metadata.service.HardDeleteRequest;
-import com.linkedin.metadata.service.VersionSetArgs;
 import com.linkedin.metadata.service.async.delete.ReliableHardDelete;
 import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import com.linkedin.metadata.utils.CriterionUtils;
@@ -872,31 +871,17 @@ public class HardDeleteService {
   }
 
   /**
-   * Offers a version set's cascade delete to the dispatcher, with the versions the set has now, and
-   * HEAD's when it is deleted too, for {@code VersionSetCascadeDeleter}, which runs it in this
-   * process when it is not taken.
+   * Offers a version set's cascade delete to the dispatcher, with the versions the set has now, for
+   * {@code VersionSetCascadeDeleter}, which runs it in this process when it is not taken.
    *
-   * @param authorizedHead the HEAD the caller was authorized on, or null when it no longer existed
-   * @return DECLINED, without a read, when there is no dispatcher; also when the set is gone
+   * @return true when it was taken
    */
-  @Nonnull
-  public HardDeleteDispatcher.Outcome offerVersionSet(
-      @Nonnull final OperationContext opContext,
-      @Nonnull final Urn versionSetUrn,
-      @Nullable final Urn authorizedHead,
-      final boolean deleteHead) {
-    if (dispatcher == null) {
-      return HardDeleteDispatcher.Outcome.DECLINED;
-    }
-    final DeleteCeiling headVersions =
-        deleteHead && authorizedHead != null
-            ? capture(opContext, authorizedHead).orElse(null)
-            : null;
-    final VersionSetArgs args = new VersionSetArgs(authorizedHead, headVersions);
+  public boolean offerVersionSet(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn versionSetUrn) {
     return capture(opContext, versionSetUrn)
-        .map(versions -> HardDeleteRequest.versionSet(versionSetUrn, versions, args))
-        .map(request -> dispatcher.offer(opContext, request).outcome())
-        .orElse(HardDeleteDispatcher.Outcome.DECLINED);
+        .map(versions -> HardDeleteRequest.versionSet(versionSetUrn, versions))
+        .map(request -> offered(opContext, request))
+        .orElse(false);
   }
 
   private boolean offered(

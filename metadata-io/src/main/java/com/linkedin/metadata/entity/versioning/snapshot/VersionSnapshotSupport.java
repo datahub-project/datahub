@@ -242,6 +242,28 @@ public final class VersionSnapshotSupport {
   }
 
   /**
+   * @param set the stored properties of {@code versionSetUrn}, or null when it doesn't exist
+   * @return the HEAD the set records
+   * @throws VersionSnapshotException NOT_FOUND without a set, NOT_SNAPSHOT_SET without a HEAD
+   */
+  @Nonnull
+  static Urn requireHead(
+      @Nonnull final Urn versionSetUrn, @Nullable final VersionSetProperties set) {
+    if (set == null) {
+      throw new VersionSnapshotException(
+          VersionSnapshotException.Code.NOT_FOUND, "No version set " + versionSetUrn);
+    }
+    if (!set.hasHead()) {
+      throw new VersionSnapshotException(
+          VersionSnapshotException.Code.NOT_SNAPSHOT_SET,
+          versionSetUrn
+              + " has no HEAD, so it has no snapshots to delete with it. Delete it directly, like"
+              + " any other entity.");
+    }
+    return set.getHead();
+  }
+
+  /**
    * The set's latest member other than HEAD, snapshot or not. Latest names HEAD itself while the
    * set has no snapshot, and the result is then null.
    *

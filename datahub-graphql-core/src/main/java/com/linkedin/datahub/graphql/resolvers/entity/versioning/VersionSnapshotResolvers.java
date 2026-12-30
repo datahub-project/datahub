@@ -39,6 +39,7 @@ import com.linkedin.metadata.entity.versioning.VersionSnapshotResult;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotApiSupport;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
+import io.datahubproject.metadata.context.OperationContext;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
@@ -161,8 +162,8 @@ public final class VersionSnapshotResolvers {
   }
 
   /**
-   * deleteVersionSet: needs DELETE on the set and, while it exists, on its HEAD, whether or not
-   * HEAD is deleted too. Not gated by the flags: a set with a HEAD can't be deleted any other way.
+   * deleteVersionSet: needs DELETE on the set and, while it exists, on its HEAD. Not gated by the
+   * flags: a set with a HEAD can't be deleted any other way.
    */
   @RequiredArgsConstructor
   public static class DeleteVersionSetResolver
@@ -175,29 +176,26 @@ public final class VersionSnapshotResolvers {
       final DeleteVersionSetInput input =
           bindArgument(env.getArgument("input"), DeleteVersionSetInput.class);
       final Urn versionSetUrn = parseUrn(input.getVersionSet());
-      final boolean deleteHead = Boolean.TRUE.equals(input.getDeleteHead());
       return GraphQLConcurrencyUtils.supplyAsync(
           () -> {
-            final VersionSnapshotApiSupport.SetDeleteTargets targets =
-                VersionSnapshotApiSupport.targetsToAuthorizeForSetDelete(
-                    context.getOperationContext(), versionSetUrn);
-            if (!AuthUtil.isAuthorizedEntityUrns(
-                context.getOperationContext(), DELETE, targets.urns())) {
+            final OperationContext opContext = context.getOperationContext();
+            if (!VersionSnapshotApiSupport.mayDeleteVersionSet(
+                opContext,
+                versionSetUrn,
+                urns -> AuthUtil.isAuthorizedEntityUrns(opContext, DELETE, urns))) {
               throw new AuthorizationException(
                   "Unauthorized to delete "
                       + versionSetUrn
                       + ": delete rights on the version set and its HEAD are required.");
             }
             final VersionSetDeleteResult result =
-                entityVersioningService.deleteVersionSet(
-                    context.getOperationContext(), versionSetUrn, deleteHead, targets.head());
+                entityVersioningService.deleteVersionSet(opContext, versionSetUrn);
             final DeleteVersionSetResult out = new DeleteVersionSetResult();
             out.setVersionSet(result.versionSetUrn().toString());
             out.setHead(result.headUrn().toString());
             out.setDeletedSnapshots(
                 result.deletedSnapshots().stream().map(Urn::toString).collect(Collectors.toList()));
             out.setDeletedColumnCopies(result.deletedColumnCopies());
-            out.setHeadDeleted(result.headDeleted());
             out.setQueued(result.queued());
             return out;
           },
