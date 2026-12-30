@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useInView } from 'react-intersection-observer';
 
 import { getGlossaryScrollInput } from '@app/glossaryV2/glossarySidebarFilters/getGlossaryScrollInput';
@@ -100,6 +100,21 @@ export default function useScrollGlossaryEntities({
         }
     }, [scrollData, dataUrnsSet]);
 
+    const scrollIdRef = useRef(scrollId);
+    useEffect(() => {
+        scrollIdRef.current = scrollId;
+    }, [scrollId]);
+
+    // Refetching at the current scrollId reloads only the last page, so rows from earlier pages would keep
+    // stale counts. Go back to the first page; scrolling down then reloads the later pages.
+    const refetchFromFirstPage = useCallback(() => {
+        if (scrollIdRef.current === null) {
+            refetch();
+        } else {
+            setScrollId(null);
+        }
+    }, [refetch]);
+
     const nextScrollId = scrollData?.scrollAcrossEntities?.nextScrollId;
     const [scrollRef, inView] = useInView({ triggerOnce: false });
 
@@ -114,7 +129,7 @@ export default function useScrollGlossaryEntities({
         hasInitialized,
         loading,
         error,
-        refetch,
+        refetch: refetchFromFirstPage,
         scrollRef,
     };
 }
