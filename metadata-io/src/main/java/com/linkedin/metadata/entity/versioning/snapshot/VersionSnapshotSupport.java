@@ -251,7 +251,8 @@ public final class VersionSnapshotSupport {
       @Nonnull final Urn versionSetUrn, @Nullable final VersionSetProperties set) {
     if (set == null) {
       throw new VersionSnapshotException(
-          VersionSnapshotException.Code.NOT_FOUND, "No version set " + versionSetUrn);
+          VersionSnapshotException.Code.NOT_FOUND,
+          versionSetUrn + " does not exist or has no version set properties");
     }
     if (!set.hasHead()) {
       throw new VersionSnapshotException(

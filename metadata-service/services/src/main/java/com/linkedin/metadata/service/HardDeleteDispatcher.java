@@ -18,7 +18,8 @@ import javax.annotation.Nullable;
  * needs to.
  *
  * <p>A taken {@link DeleteKind#VERSION_SET} is the whole cascade: what runs it calls {@code
- * VersionSetCascadeDeleter} in a process that has no dispatcher.
+ * VersionSetCascadeDeleter} in a process that has no dispatcher. Answer QUEUED for one, not DONE:
+ * an {@link Outcome} cannot carry what was deleted, so the caller is told that it runs later.
  */
 public interface HardDeleteDispatcher {
 
