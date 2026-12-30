@@ -19,6 +19,8 @@ import com.linkedin.metadata.aspect.EntityAspect;
 import com.linkedin.metadata.aspect.GraphRetriever;
 import com.linkedin.metadata.aspect.hooks.AspectMigrationMutatorChain;
 import com.linkedin.metadata.aspect.hooks.DomainsSyncMutationHook;
+import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
+import com.linkedin.metadata.aspect.patch.PatchOperationType;
 import com.linkedin.metadata.aspect.patch.builder.DomainsPatchBuilder;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.config.EbeanConfiguration;
@@ -31,8 +33,10 @@ import com.linkedin.metadata.entity.ebean.EbeanAspectDao;
 import com.linkedin.metadata.entity.ebean.PassThroughScopedTransactionFactory;
 import com.linkedin.metadata.entity.ebean.PlainAspectTableResolver;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
+import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.entity.storage.PrimaryStorageResolver;
 import com.linkedin.metadata.event.EventProducer;
+import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.service.UpdateIndicesService;
 import com.linkedin.metadata.utils.AuditStampUtils;
@@ -99,6 +103,64 @@ public class DomainsPatchOnUnmigratedRowTest {
         stored.getDomainAssociations().stream().map(DomainAssociation::getDomain).toList(),
         List.of(DOMAIN_A));
     assertEquals(storedSchemaVersion(), 2L);
+  }
+
+  @DataProvider
+  public Object[][] legacyDomainsPatches() {
+    return new Object[][] {
+      {
+        "removeOne",
+        PatchOperationType.REMOVE,
+        DOMAIN_A,
+        List.of(DOMAIN_A, DOMAIN_B),
+        List.of(DOMAIN_B)
+      },
+      {"removeLast", PatchOperationType.REMOVE, DOMAIN_A, List.of(DOMAIN_A), List.of()},
+      {"addOne", PatchOperationType.ADD, DOMAIN_B, List.of(DOMAIN_A), List.of(DOMAIN_A, DOMAIN_B)},
+    };
+  }
+
+  /** As sent when a domain is deleted, to detach it from the assets in it. */
+  @Test(dataProvider = "legacyDomainsPatches")
+  public void patchOfTheLegacyFieldAppliesToBothFields(
+      String name, PatchOperationType op, Urn domain, List<Urn> stored, List<Urn> expected) {
+    for (boolean migrationEnabled : List.of(true, false)) {
+      setUp(migrationEnabled, name);
+      storeUnmigratedDomains(stored.toArray(Urn[]::new));
+
+      GenericJsonPatch.PatchOp patchOp = new GenericJsonPatch.PatchOp();
+      patchOp.setOp(op.getValue());
+      patchOp.setPath("/domains/" + domain);
+      if (op == PatchOperationType.ADD) {
+        patchOp.setValue(domain.toString());
+      }
+      EntitySpec spec = opContext.getEntityRegistry().getEntitySpec(DATASET_ENTITY_NAME);
+      ingest(
+          AspectsBatchImpl.builder()
+              .retrieverContext(opContext.getRetrieverContext())
+              .items(
+                  List.of(
+                      PatchItemImpl.builder()
+                          .urn(DATASET)
+                          .entitySpec(spec)
+                          .aspectName(DOMAINS_ASPECT_NAME)
+                          .aspectSpec(spec.getAspectSpec(DOMAINS_ASPECT_NAME))
+                          .patch(
+                              GenericJsonPatch.builder()
+                                  .patch(List.of(patchOp))
+                                  .build()
+                                  .getJsonPatch())
+                          .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+                          .build(opContext.getEntityRegistry())))
+              .build(opContext));
+
+      Domains result = storedDomains();
+      assertEquals(result.getDomains(), new UrnArray(expected));
+      assertEquals(
+          result.getDomainAssociations().stream().map(DomainAssociation::getDomain).toList(),
+          expected);
+      assertEquals(storedSchemaVersion(), 2L);
+    }
   }
 
   private void setUp(boolean migrationEnabled, String name) {
@@ -174,7 +236,7 @@ public class DomainsPatchOnUnmigratedRowTest {
   }
 
   /** Writes {@code domains} through the service, then rewrites the row as it looked before v2. */
-  private void storeUnmigratedDomains(Urn domain) {
+  private void storeUnmigratedDomains(Urn... domains) {
     ingest(
         new MetadataChangeProposal()
             .setEntityUrn(DATASET)
@@ -183,7 +245,7 @@ public class DomainsPatchOnUnmigratedRowTest {
             .setChangeType(ChangeType.UPSERT)
             .setAspect(
                 GenericRecordUtils.serializeAspect(
-                    new Domains().setDomains(new UrnArray(domain)))));
+                    new Domains().setDomains(new UrnArray(List.of(domains))))));
     int updated =
         server
             .sqlUpdate(
@@ -191,7 +253,7 @@ public class DomainsPatchOnUnmigratedRowTest {
                     + " WHERE urn = :urn AND aspect = :aspect AND version = 0")
             .setParameter(
                 "metadata",
-                RecordUtils.toJsonString(new Domains().setDomains(new UrnArray(domain))))
+                RecordUtils.toJsonString(new Domains().setDomains(new UrnArray(List.of(domains)))))
             .setParameter(
                 "sm",
                 RecordUtils.toJsonString(
@@ -203,15 +265,17 @@ public class DomainsPatchOnUnmigratedRowTest {
   }
 
   private void ingest(MetadataChangeProposal mcp) {
-    entityService.ingestProposal(
-        opContext,
+    ingest(
         AspectsBatchImpl.builder()
             .mcps(
                 List.of(mcp),
                 AuditStampUtils.createDefaultAuditStamp(),
                 opContext.getRetrieverContext())
-            .build(opContext),
-        false);
+            .build(opContext));
+  }
+
+  private void ingest(AspectsBatchImpl batch) {
+    entityService.ingestProposal(opContext, batch, false);
   }
 
   private EntityAspect storedRow() {
