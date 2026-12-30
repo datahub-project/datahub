@@ -1,9 +1,11 @@
 from datetime import datetime, timezone
+from pathlib import Path
 from typing import Dict, Iterable, List
 from unittest.mock import MagicMock, patch
 
 import pytest
 
+from datahub.emitter.mce_builder import make_dataset_urn
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.source.sharepoint.sharepoint_client import (
@@ -13,7 +15,9 @@ from datahub.ingestion.source.sharepoint.sharepoint_client import (
     SharePointSite,
 )
 from datahub.ingestion.source.sharepoint.sharepoint_config import SharePointSourceConfig
+from datahub.ingestion.source.sharepoint.sharepoint_report import SharePointSourceReport
 from datahub.ingestion.source.sharepoint.sharepoint_source import SharePointSource
+from tests.test_helpers.state_helpers import run_and_get_pipeline
 
 pytestmark = pytest.mark.integration
 
@@ -518,3 +522,61 @@ def test_document_mode_site_without_pages() -> None:
 
     assert workunits == []
     assert source.report.pages_processed == 0
+
+
+def test_file_removed_from_sharepoint_is_soft_deleted(tmp_path: Path) -> None:
+    recipe = {
+        "pipeline_name": "sharepoint-stateful",
+        "source": {
+            "type": "sharepoint",
+            "config": {
+                "auth": {
+                    "tenant_id": "tenant-integration",
+                    "client_id": "app-integration",
+                    "client_secret": "secret-integration",
+                },
+                "site": {"hostname": "testorg.sharepoint.com"},
+                "stateful_ingestion": {
+                    "enabled": True,
+                    "remove_stale_metadata": True,
+                    "fail_safe_threshold": 100.0,
+                    "state_provider": {
+                        "type": "file",
+                        "config": {"filename": str(tmp_path / "state.json")},
+                    },
+                },
+            },
+        },
+        "sink": {"type": "file", "config": {"filename": str(tmp_path / "out.json")}},
+    }
+
+    with (
+        patch(
+            "datahub.ingestion.source.sharepoint.sharepoint_source.SharePointClient"
+        ) as MockClient,
+        patch(
+            "datahub.ingestion.source.sharepoint.sharepoint_source.infer_schema",
+            return_value=None,
+        ),
+    ):
+        mock_client = MockClient.return_value
+        mock_client.list_sites.return_value = [_make_site()]
+        mock_client.list_subsites.return_value = []
+        mock_client.list_drives.return_value = [_make_drive()]
+        mock_client.list_items_recursive.side_effect = [
+            [_make_csv_item(), _make_xlsx_item()],
+            [_make_csv_item()],
+        ]
+        run_and_get_pipeline(recipe)
+        second_run = run_and_get_pipeline(recipe)
+
+    report = second_run.source.get_report()
+    assert isinstance(report, SharePointSourceReport)
+    removed = make_dataset_urn(
+        platform="sharepoint",
+        name=(
+            "testorg.sharepoint.com/sites/DataEngineering/RawData/"
+            f"{_make_xlsx_item().name}"
+        ),
+    )
+    assert list(report.soft_deleted_stale_entities) == [removed]

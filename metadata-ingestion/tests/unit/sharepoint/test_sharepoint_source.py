@@ -24,6 +24,7 @@ from datahub.ingestion.source.sharepoint.sharepoint_source import (
     _has_parser,
     _strip_html,
 )
+from datahub.metadata.schema_classes import DocumentInfoClass
 
 _SOURCE_MODULE = "datahub.ingestion.source.sharepoint.sharepoint_source"
 
@@ -1133,6 +1134,30 @@ def test_document_file_without_download_url_is_still_ingested(
     assert {wu.get_urn() for wu in workunits} == {
         "urn:li:document:sharepoint-myorg.sharepoint.com-file-drive-1-file-a"
     }
+
+
+def test_strip_html_decodes_entities() -> None:
+    assert _strip_html("<p>R&amp;D&nbsp;plan</p>") == "R&D plan"
+
+
+def test_page_with_only_markup_uses_its_title(ctx: PipelineContext) -> None:
+    source, client = _source_with_client(
+        _config(mode="document", ingest_pages=True, ingest_files=False), ctx
+    )
+    page = _make_page()
+    client.list_sites.return_value = iter([_make_site()])
+    client.list_pages.return_value = iter([page])
+    client.get_page_html.return_value = "<p>&nbsp;</p>"
+
+    workunits = list(source.get_workunits_internal())
+
+    texts = [
+        info.contents.text
+        for wu in workunits
+        for info in [wu.get_aspect_of_type(DocumentInfoClass)]
+        if info is not None
+    ]
+    assert texts == [page.title]
 
 
 def test_page_without_canvas_skips_canvas_fetch(ctx: PipelineContext) -> None:

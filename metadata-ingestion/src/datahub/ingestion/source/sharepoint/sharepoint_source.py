@@ -6,6 +6,7 @@ import re
 import shutil
 import time
 from collections import deque
+from html import unescape
 from typing import Deque, FrozenSet, Iterable, List, Optional, Set
 
 from unstructured.file_utils.model import FileType  # type: ignore[import]
@@ -115,8 +116,8 @@ class _LimitReached(Exception):
 
 
 def _strip_html(html: str) -> str:
-    """Return plain text by removing HTML tags and collapsing whitespace."""
-    text = _HTML_TAG_RE.sub(" ", html)
+    """Return plain text: tags removed, entities decoded, whitespace collapsed."""
+    text = unescape(_HTML_TAG_RE.sub(" ", html))
     return " ".join(text.split())
 
 
@@ -676,7 +677,7 @@ class SharePointSource(StatefulIngestionSourceBase, TestableSource):
         self, site: SharePointSite, page: SharePointPage
     ) -> Iterable[MetadataWorkUnit]:
         html = self.client.get_page_html(site.id, page.id) if page.has_canvas else ""
-        text = _strip_html(html) if html else page.title
+        text = _strip_html(html) or page.title
         self.report.report_text_extracted(len(text))
 
         instance_id = self.config.platform_instance or self.config.site.hostname

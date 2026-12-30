@@ -635,16 +635,25 @@ class SharePointClient:
             **{"$expand": "canvasLayout"},
         )
 
-        html_parts: List[str] = []
         canvas = data.get("canvasLayout", {})
-        for section in canvas.get("horizontalSections", []):
-            for column in section.get("columns", []):
-                for webpart in column.get("webparts", []):
-                    inner = webpart.get("innerHtml", "")
-                    if inner:
-                        html_parts.append(inner)
-
-        return "\n".join(html_parts)
+        if canvas is None:
+            raise SharePointClientError(
+                requests.codes.ok,
+                f"Page {page_id} was returned with a null canvasLayout",
+            )
+        # A section the page does not have can be null instead of missing.
+        webpart_holders = [
+            column
+            for section in canvas.get("horizontalSections") or []
+            for column in section.get("columns") or []
+        ]
+        webpart_holders.append(canvas.get("verticalSection") or {})
+        return "\n".join(
+            webpart["innerHtml"]
+            for holder in webpart_holders
+            for webpart in holder.get("webparts") or []
+            if webpart.get("innerHtml")
+        )
 
     def test_connectivity(self) -> None:
         """Raise SharePointClientError if basic connectivity fails."""

@@ -367,6 +367,51 @@ def test_get_page_html_extracts_inner_html(client: SharePointClient) -> None:
     assert "Second section" in html
 
 
+@pytest.mark.parametrize(
+    "canvas, expected",
+    [
+        (
+            {
+                "horizontalSections": [
+                    {"columns": [{"webparts": [{"innerHtml": "<p>Main</p>"}]}]}
+                ],
+                "verticalSection": {"webparts": [{"innerHtml": "<p>Side</p>"}]},
+            },
+            "<p>Main</p>\n<p>Side</p>",
+        ),
+        (
+            {
+                "horizontalSections": [],
+                "verticalSection": {"webparts": [{"innerHtml": "<p>Side</p>"}]},
+            },
+            "<p>Side</p>",
+        ),
+        (
+            {
+                "horizontalSections": [
+                    {"columns": [{"webparts": [{"innerHtml": "<p>Main</p>"}]}]}
+                ],
+                "verticalSection": None,
+            },
+            "<p>Main</p>",
+        ),
+    ],
+)
+def test_get_page_html_reads_the_vertical_section(
+    client: SharePointClient, canvas: Dict[str, object], expected: str
+) -> None:
+    with patch.object(client, "_get", return_value={"canvasLayout": canvas}):
+        assert client.get_page_html("site-1", "page-1") == expected
+
+
+def test_get_page_html_raises_on_null_canvas(client: SharePointClient) -> None:
+    with (
+        patch.object(client, "_get", return_value={"canvasLayout": None}),
+        pytest.raises(SharePointClientError),
+    ):
+        client.get_page_html("site-1", "page-1")
+
+
 def test_get_page_html_raises_on_error(client: SharePointClient) -> None:
     # Returning "" would overwrite the page's stored text with its title.
     with (
