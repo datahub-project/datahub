@@ -38,6 +38,7 @@ import com.linkedin.metadata.aspect.patch.template.dataset.EditableSchemaMetadat
 import com.linkedin.metadata.aspect.patch.template.dataset.UpstreamLineageTemplate;
 import com.linkedin.metadata.aspect.patch.template.domain.DomainPropertiesTemplate;
 import com.linkedin.metadata.aspect.patch.template.form.FormInfoTemplate;
+import com.linkedin.metadata.aspect.patch.template.form.FormsTemplate;
 import com.linkedin.metadata.aspect.patch.template.ml.EditableMLModelGroupPropertiesTemplate;
 import com.linkedin.metadata.aspect.patch.template.ml.MLModelPropertiesTemplate;
 import com.linkedin.metadata.aspect.patch.template.structuredproperty.StructuredPropertyDefinitionTemplate;
@@ -156,6 +157,7 @@ public class SnapshotEntityRegistry implements EntityRegistry {
         STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME, new StructuredPropertyDefinitionTemplate());
     aspectSpecTemplateMap.put(FORM_INFO_ASPECT_NAME, new FormInfoTemplate());
     aspectSpecTemplateMap.put(VERSION_PROPERTIES_ASPECT_NAME, new VersionPropertiesTemplate());
+    aspectSpecTemplateMap.put(FORMS_ASPECT_NAME, new FormsTemplate());
     aspectSpecTemplateMap.put(SIBLINGS_ASPECT_NAME, new SiblingsTemplate());
     aspectSpecTemplateMap.put(SEMANTIC_CONTENT_ASPECT_NAME, new SemanticContentTemplate());
     aspectSpecTemplateMap.put(STATUS_ASPECT_NAME, new StatusTemplate());
