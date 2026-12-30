@@ -23,6 +23,7 @@ _PARENT_RE = re.compile(r"'([A-Za-z0-9_-]+)' in parents")
 _FILES_MASK_RE = re.compile(r"files\((.*)\)")
 _MIME_CLAUSE_RE = re.compile(r"mimeType='([^']+)'")
 _NOT_TRASHED = "trashed=false"
+_SHARED_WITH_ME = "sharedWithMe"
 
 
 def mask_fields(raw: Dict[str, Any], fields: str) -> Dict[str, Any]:
@@ -120,6 +121,8 @@ class FakeDriveService:
     children: Dict[str, List[str]] = field(default_factory=dict)
     exports: Dict[Tuple[str, str], ExportValue] = field(default_factory=dict)
     shared_drives: Dict[str, str] = field(default_factory=dict)
+    # IDs of items shared with the account directly.
+    shared_with_me: List[str] = field(default_factory=list)
     list_errors: Dict[str, HttpError] = field(default_factory=dict)
     get_errors: Dict[str, HttpError] = field(default_factory=dict)
     page_size: int = 2
@@ -172,9 +175,12 @@ class _FakeFiles:
             self._svc.calls.append(("files.list", folder_id))
             if folder_id in self._svc.list_errors:
                 raise self._svc.list_errors[folder_id]
+            listed = list(self._svc.children.get(folder_id, []))
+            if _SHARED_WITH_ME in q:
+                listed = self._svc.shared_with_me + listed
             child_ids = [
                 c
-                for c in self._svc.children.get(folder_id, [])
+                for c in listed
                 if not (hide_trashed and self._svc.files_by_id[c].get("trashed"))
                 and (
                     not mime_types or self._svc.files_by_id[c]["mimeType"] in mime_types

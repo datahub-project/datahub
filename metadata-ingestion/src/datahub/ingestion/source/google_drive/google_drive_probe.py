@@ -17,6 +17,10 @@ from datahub.ingestion.agent.verdicts import (
     VerdictContext,
 )
 from datahub.ingestion.source.common.subtypes import DocumentSubTypes
+from datahub.ingestion.source.documents.kit.browse import (
+    BROWSE_DEFAULT_LIMIT,
+    BrowseItem,
+)
 from datahub.ingestion.source.google_drive.constants import (
     ATTR_ANCESTORS,
     ATTR_FOLDERS,
@@ -40,6 +44,7 @@ from datahub.ingestion.source.google_drive.constants import (
     ROOT_PROBLEM_FORBIDDEN,
     ROOT_PROBLEM_NOT_A_FOLDER,
     ROOT_PROBLEM_NOT_FOUND,
+    STAND_IN_ROOT_ID,
 )
 from datahub.ingestion.source.google_drive.google_drive_client import (
     GoogleDriveClient,
@@ -255,6 +260,40 @@ class GoogleDriveMetadataProbe(ProbeProviderBase):
                     for drive in self._client().iter_shared_drives()
                 ),
                 limit,
+            )
+
+    @probe_method(
+        row_limit_param="limit",
+        stand_in_config={"root_folder_ids": [STAND_IN_ROOT_ID]},
+    )
+    def browse_roots(
+        self, limit: int = BROWSE_DEFAULT_LIMIT
+    ) -> List[Dict[str, object]]:
+        """What root_folder_ids could be set to: shared drives the account is a
+        member of, then folders shared with it directly or at the top of its My
+        Drive. Subfolders are not listed. Works on a recipe with no
+        root_folder_ids yet; `configured` marks the ones it already has."""
+        with self._source_access():
+            return take((item.to_dict() for item in self._browse_items()), limit)
+
+    def _browse_items(self) -> Iterator[BrowseItem]:
+        configured = set(self._config.root_folder_ids)
+        client = self._client()
+        for drive in client.iter_shared_drives():
+            yield BrowseItem(
+                id=drive.id,
+                name=drive.name or drive.id,
+                type=ROOT_KIND_SHARED_DRIVE,
+                configured=drive.id in configured,
+            )
+        for folder in client.iter_top_level_folders():
+            yield BrowseItem(
+                id=folder.id,
+                name=folder.name,
+                type=ROOT_KIND_SHARED_DRIVE_FOLDER
+                if folder.drive_id
+                else ROOT_KIND_MY_DRIVE_FOLDER,
+                configured=folder.id in configured,
             )
 
     @probe_method(kind=KIND_FOLDER, row_limit_param="limit")
