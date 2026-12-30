@@ -124,7 +124,7 @@ versions:
   collapsed: true
   period: '2026-07-14'
   status: Draft Note
-  use: Background reading.
+  use: Incomplete; don't rely on it yet.
   sources:
   - https://www.w3.org/TR/2026/DNOTE-rdf12-new-20260714/
   commits: []
