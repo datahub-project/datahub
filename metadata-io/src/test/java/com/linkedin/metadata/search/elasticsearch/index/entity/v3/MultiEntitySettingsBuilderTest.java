@@ -31,6 +31,7 @@ public class MultiEntitySettingsBuilderTest {
     v3Config = mock(EntityIndexVersionConfiguration.class);
     when(entityIndexConfiguration.getV3()).thenReturn(v3Config);
     when(v3Config.getMaxFieldsLimit()).thenReturn(null);
+    when(v3Config.getMinTokenLength()).thenReturn(2);
   }
 
   @Test
@@ -563,8 +564,10 @@ public class MultiEntitySettingsBuilderTest {
         List.of(
             V3SearchFields.TEXT_ANALYZER,
             V3SearchFields.TEXT_SEARCH_ANALYZER,
+            V3SearchFields.TEXT_PHRASE_ANALYZER,
             V3SearchFields.STEMMED_ANALYZER,
-            V3SearchFields.STEMMED_SEARCH_ANALYZER)) {
+            V3SearchFields.STEMMED_SEARCH_ANALYZER,
+            V3SearchFields.STEMMED_PHRASE_ANALYZER)) {
       Map<String, Object> analyzer = (Map<String, Object>) analyzers.get(name);
       assertNotNull(analyzer, name);
       assertTrue(tokenizers.containsKey((String) analyzer.get("tokenizer")), name);
@@ -573,7 +576,30 @@ public class MultiEntitySettingsBuilderTest {
             builtInFilters.contains(filter) || filters.containsKey((String) filter),
             name + " uses undefined filter " + filter);
       }
+      assertTrue(((List<Object>) analyzer.get("filter")).contains("min_length"), name);
     }
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testV3MinTokenLengthIsIndependentOfV2() throws IOException {
+    assertEquals(new EntityIndexVersionConfiguration().getMinTokenLength(), 2);
+    assertEquals(EntityIndexVersionConfiguration.builder().build().getMinTokenLength(), 2);
+    when(v3Config.getMinTokenLength()).thenReturn(4);
+    when(v3Config.getAnalyzerConfig()).thenReturn("search_entity_analyzer_config.yaml");
+    IndexConvention indexConvention = mock(IndexConvention.class);
+    when(indexConvention.isV3EntityIndexType("datasetindex_v3")).thenReturn(true);
+
+    Map<String, Object> analysis =
+        (Map<String, Object>)
+            new MultiEntitySettingsBuilder(entityIndexConfiguration, indexConvention)
+                .getSettings(
+                    IndexConfiguration.builder().minSearchFilterLength(3).build(),
+                    "datasetindex_v3")
+                .get("analysis");
+
+    Map<String, Object> filters = (Map<String, Object>) analysis.get("filter");
+    assertEquals(filters.get("min_length"), Map.of("type", "length", "min", 4));
   }
 
   @Test

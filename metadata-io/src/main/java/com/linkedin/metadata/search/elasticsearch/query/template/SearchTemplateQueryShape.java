@@ -1,11 +1,14 @@
 package com.linkedin.metadata.search.elasticsearch.query.template;
 
+import com.linkedin.metadata.search.elasticsearch.query.request.v3.MatchedFields;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.V3SearchQueryBuilder;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.understanding.QueryIntent;
 import com.linkedin.metadata.search.elasticsearch.query.request.v3.understanding.QueryUnderstanding;
+import com.linkedin.metadata.search.utils.ESUtils;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -22,6 +25,20 @@ public final class SearchTemplateQueryShape {
       Pattern.compile("^urn:li:[a-z][a-z0-9]*[:()].*", Pattern.CASE_INSENSITIVE);
   private static final Pattern LONG_DIGITS = Pattern.compile("\\d{6,}");
   private static final Pattern DELIMITER = Pattern.compile("[_\\-./:]+");
+  private static final Pattern NAME_SEPARATORS = Pattern.compile("[\\s_\\-./]+");
+
+  /** What a name may put between two words, in the order {@link #separatorForms} lists them. */
+  static final List<String> SEPARATORS = List.of(" ", "_", "-", ".", "/");
+
+  /** The most {@link #queryWords}, so a pasted sentence adds a bounded number of clauses. */
+  static final int MAX_QUERY_WORDS = 10;
+
+  /**
+   * The default of {@code elasticsearch.entityIndex.v3.minTokenLength}. On an instance that sets a
+   * higher one, {@link #queryWords} can hold a word the index drops, so a clause that requires
+   * every word sets {@code zero_terms_query} to {@code all}.
+   */
+  private static final int MIN_INDEXED_WORD_LENGTH = 2;
 
   private static final List<String> SPACELESS_DOTTED_KEYS =
       List.of(
@@ -79,6 +96,26 @@ public final class SearchTemplateQueryShape {
   /** Dot segments before {@link #terminalSegment}. Empty when {@link #spacelessDotted} is false. */
   public final List<String> qualifierSegments;
 
+  /**
+   * The query's words, lowercase and in typed order, joined by each of {@link #SEPARATORS}. Empty
+   * for a query of fewer than two words.
+   */
+  public final List<Map<String, String>> separatorForms;
+
+  /**
+   * The query's distinct words in typed order, at most {@link #MAX_QUERY_WORDS}: those a Search V3
+   * {@code .text} subfield indexes, or every typed word when it indexes none. Empty for a blank
+   * query only.
+   */
+  public final List<Map<String, String>> queryWords;
+
+  /**
+   * The typed text as a dotted path: the segments of a dotted one, or the words of any other query,
+   * joined by dots, with case and accents folded as in a {@code .lowercase} subfield. Null for
+   * fewer than two of them and for more than {@link #MAX_QUERY_WORDS}.
+   */
+  public final String typedPath;
+
   private SearchTemplateQueryShape(
       String raw,
       String escaped,
@@ -105,7 +142,10 @@ public final class SearchTemplateQueryShape {
       List<String> exactSynonyms,
       boolean spacelessDotted,
       String terminalSegment,
-      List<String> qualifierSegments) {
+      List<String> qualifierSegments,
+      List<Map<String, String>> separatorForms,
+      List<Map<String, String>> queryWords,
+      String typedPath) {
     this.raw = raw;
     this.escaped = escaped;
     this.unsplit = unsplit;
@@ -132,6 +172,9 @@ public final class SearchTemplateQueryShape {
     this.spacelessDotted = spacelessDotted;
     this.terminalSegment = terminalSegment;
     this.qualifierSegments = qualifierSegments;
+    this.separatorForms = separatorForms;
+    this.queryWords = queryWords;
+    this.typedPath = typedPath;
   }
 
   @Nonnull
@@ -169,9 +212,17 @@ public final class SearchTemplateQueryShape {
     String fqnQuery =
         dots >= 2 ? raw.trim().replace('.', ' ').replaceAll("\\s+", " ").trim() : null;
     boolean delimitedIdentifier =
-        !raw.contains(" ") && (raw.indexOf('_') >= 0 || raw.indexOf('-') >= 0);
+        !raw.contains(" ")
+            && (raw.indexOf('_') >= 0 || raw.indexOf('-') >= 0 || raw.indexOf('/') >= 0);
     List<String> dottedSegments = dotSegments(raw);
     boolean spacelessDotted = !dottedSegments.isEmpty();
+    // More words than the limit are a sentence and not a path. The templates read a path in several
+    // fields, so one with more parts could pass the engine's clause limit
+    List<String> pathParts = spacelessDotted ? dottedSegments : Arrays.asList(words);
+    String typedPath =
+        pathParts.size() >= 2 && pathParts.size() <= MAX_QUERY_WORDS
+            ? ESUtils.keywordNormalize(String.join(".", pathParts))
+            : null;
     return new SearchTemplateQueryShape(
         raw,
         plain,
@@ -200,7 +251,54 @@ public final class SearchTemplateQueryShape {
         spacelessDotted ? dottedSegments.get(dottedSegments.size() - 1) : null,
         spacelessDotted
             ? List.copyOf(dottedSegments.subList(0, dottedSegments.size() - 1))
-            : List.of());
+            : List.of(),
+        separatorForms(raw),
+        queryWords(raw),
+        typedPath);
+  }
+
+  @Nonnull
+  private static List<Map<String, String>> separatorForms(@Nonnull String raw) {
+    List<String> words = nameWords(raw);
+    return words.size() < 2
+        ? List.of()
+        : SEPARATORS.stream()
+            .map(
+                separator ->
+                    Map.of(SearchTemplateContextVariables.FORM, String.join(separator, words)))
+            .toList();
+  }
+
+  @Nonnull
+  private static List<Map<String, String>> queryWords(@Nonnull String raw) {
+    Set<String> words = new LinkedHashSet<>();
+    for (String word : SearchTemplateSynonyms.words(raw)) {
+      List<String> forms = MatchedFields.keptForms(word, MIN_INDEXED_WORD_LENGTH);
+      // The parts of an identifier follow the whole one and stand for it, so customer_orders also
+      // matches customer_orders_daily
+      words.addAll(forms.size() > 1 ? forms.subList(1, forms.size()) : forms);
+    }
+    if (words.isEmpty()) {
+      words.addAll(nameWords(raw));
+    }
+    if (words.isEmpty() && !raw.isEmpty()) {
+      // Only separators, such as "--": no term starts with them, so a clause on them matches
+      // nothing, while no clause at all would match everything
+      words.add(raw);
+    }
+    return words.stream()
+        .limit(MAX_QUERY_WORDS)
+        .map(word -> Map.of(SearchTemplateContextVariables.WORD, word))
+        .toList();
+  }
+
+  /** The words of a name as a reader sees them: the lowercase runs between separators. */
+  @Nonnull
+  private static List<String> nameWords(@Nonnull String raw) {
+    return NAME_SEPARATORS
+        .splitAsStream(raw.toLowerCase(Locale.ROOT))
+        .filter(word -> !word.isEmpty())
+        .toList();
   }
 
   /**
@@ -255,6 +353,15 @@ public final class SearchTemplateQueryShape {
     flag(context, SearchTemplateContextVariables.FQN_PARTS, fqnQuery != null);
     set(context, SearchTemplateContextVariables.FQN_QUERY, fqnQuery);
     putSpacelessDotted(context);
+    set(
+        context,
+        SearchTemplateContextVariables.SEPARATOR_FORMS,
+        separatorForms.isEmpty() ? null : separatorForms);
+    set(
+        context,
+        SearchTemplateContextVariables.QUERY_WORDS,
+        queryWords.isEmpty() ? null : queryWords);
+    set(context, SearchTemplateContextVariables.TYPED_PATH, typedPath);
   }
 
   /** The {@code flags} section of a render context. */
@@ -278,10 +385,10 @@ public final class SearchTemplateQueryShape {
    * Completeness tiers for a spaceless dotted query. The full path and the qualifier prefix are
    * each one bounded keyword match, so a deeper name does not add clauses. Patterns treat {@code
    * *}, {@code ?}, and {@code \} as literals. The name whole-identifier clause uses the full-path
-   * patterns as a filter: the dataset key is indexed on {@code name}, and a shorter key that merely
-   * contains the same tokens would otherwise outrank the bounded path. Patterns keep the written
-   * case. A keyword-root wildcard cannot set {@code case_insensitive}: OpenSearch 3 fails that
-   * shard. {@link SearchTemplateJson#parseQuery} drops the flag and adds the lowercase pattern.
+   * patterns as a filter: a shorter name that merely contains the same tokens would otherwise
+   * outrank the bounded path. Patterns keep the written case. A keyword-root wildcard cannot set
+   * {@code case_insensitive}: OpenSearch 3 fails that shard. {@link SearchTemplateJson#parseQuery}
+   * drops the flag and adds the lowercase pattern.
    */
   private void putSpacelessDotted(@Nonnull Map<String, Object> context) {
     if (!spacelessDotted) {

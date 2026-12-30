@@ -8,12 +8,15 @@
 import { test } from '../../fixtures/base-test';
 import { HomePagePostsPage } from '../../pages/settings/home-page-posts.page';
 import { withRandomSuffix } from '../../utils/random';
+import { TIMEOUTS } from '../../utils/constants';
 import { DomainTag, TestTag } from '../../utils/test-tags';
 
 test.describe('create announcement and link post', () => {
   let postsPage: HomePagePostsPage;
 
   test.beforeEach(async ({ apiMock, page, cleanup }) => {
+    // A new post can take up to 90s to show while another suite's writes are being indexed.
+    test.setTimeout(TIMEOUTS.TEST_LONG);
     await apiMock.setFeatureFlags({ showHomePageRedesign: false });
     postsPage = new HomePagePostsPage(page, { cleanup });
     await postsPage.navigate();
@@ -27,20 +30,13 @@ test.describe('create announcement and link post', () => {
     await postsPage.openCreateForm();
     await postsPage.fillTitle(announcementTitle);
     await postsPage.submitCreate();
-
-    // Navigate back to the posts page to ensure table is updated
-    await postsPage.navigate();
-    await postsPage.navigateToAnnouncements();
-    await postsPage.verifyPostVisible(announcementTitle);
+    await postsPage.expectAnnouncementOnHome(announcementTitle);
 
     await postsPage.navigate();
     await postsPage.editPost(announcementTitle);
     await postsPage.fillTitle(announcementUpdated);
     await postsPage.submitUpdate();
-
-    await postsPage.navigate();
-    await postsPage.navigateToAnnouncements();
-    await postsPage.verifyPostVisible(announcementUpdated);
+    await postsPage.expectAnnouncementOnHome(announcementUpdated);
 
     await postsPage.navigate();
     await postsPage.deletePost(announcementUpdated);
@@ -57,13 +53,8 @@ test.describe('create announcement and link post', () => {
     await postsPage.fillLink('https://www.example.com');
     await postsPage.fillMediaLocation('https://www.example.com/images/example-image.jpg');
     await postsPage.submitCreate();
-
-    // Navigate back to the posts page to ensure table is updated
-    await postsPage.navigate();
-    await postsPage.verifyPostVisible(linkTitle);
-
-    await postsPage.navigateToPinnedLinks();
-    await postsPage.verifyPostVisible(linkTitle);
+    await postsPage.expectPostInSettings(linkTitle);
+    await postsPage.expectPinnedLinkOnHome(linkTitle);
 
     await postsPage.navigate();
     await postsPage.editPost(linkTitle);
@@ -72,12 +63,8 @@ test.describe('create announcement and link post', () => {
     await postsPage.fillLink('https://www.updatedexample.com');
     await postsPage.fillMediaLocation('https://www.updatedexample.com/images/example-image.jpg');
     await postsPage.submitUpdate();
-
-    await postsPage.navigate();
-    await postsPage.verifyPostVisible(linkUpdated);
-
-    await postsPage.navigateToPinnedLinks();
-    await postsPage.verifyPostVisible(linkUpdated);
+    await postsPage.expectPostInSettings(linkUpdated);
+    await postsPage.expectPinnedLinkOnHome(linkUpdated);
 
     await postsPage.navigate();
     await postsPage.deletePost(linkUpdated);

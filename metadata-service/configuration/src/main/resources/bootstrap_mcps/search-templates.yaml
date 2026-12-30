@@ -3,6 +3,14 @@
 # {{tags}} so those tags are stored literally.
 # fulltext, exact, structured, and identity set the entity-type weights.
 # list and autocomplete do not. A child that does not set entityTypeBoosts keeps them.
+# An ID, such as the path of a dataset, is not a name. The text templates match it for every entity
+# type, with less weight than a name. A typed path weighs more than its single words do, so it finds
+# its dataset before the names that hold just some of them. When a name holds at least one word of a
+# longer query, the words of that name and of the ID count together. The tie breaker of that clause
+# counts every part of a word such as customer_order, where one part is enough for a match. The clause
+# reads the words twice. The first text finds a word that is cut short, such as customer_ord. The
+# second needs every part of a word, and keeps one such as t7, which the first splits into two
+# characters that the index drops.
 - entityUrn: urn:li:searchTemplate:search
   entityType: searchTemplate
   aspectName: searchTemplateProperties
@@ -56,7 +64,7 @@
   changeType: UPSERT
   aspect:
     name: Fulltext
-    description: "Complete text query. Matches analyzed fields, a name prefix, and an exact name, and adds clauses for synonyms, identifiers, dotted names, and long phrases. A query of four or more tokens also scores a description that contains every term and a description that contains a share of them."
+    description: "Complete text query. Matches analyzed fields, the start of a name or, for one typed word, of an ID, and an exact name, and adds clauses for synonyms, identifiers, dotted names, words split between a name and an ID, and long phrases. A query of four or more tokens also scores a description that contains every term and a description that contains a share of them."
     dialect: ELASTICSEARCH
     apiVersion: 2
     editable: false
@@ -67,6 +75,17 @@
     retrieval:
       combine: keywordRerank
     knn: '{"others": "keepKeywordPlaces"}'
+    # A dotted path has two clauses that read names and IDs. The first finds the start of one. The
+    # second needs the whole name, the whole ID, the start of the ID up to a dot, or an asset that has
+    # the last typed part as its whole name. No pattern on an ID starts with a wildcard, which would read
+    # every ID of the index. It counts twice as much for an ID and four times as much for a name, so a
+    # whole name comes first even when its words are rarer in IDs. The
+    # score of a phrase prefix adds up every word it expands to, and one part of a word such as
+    # sales_db is enough for a match, so without the second clause tables of another database can score
+    # like the typed one. Several words have it too, for a whole ID or a whole name typed with spaces.
+    # A text of more than ten parts has neither: it could pass the clause limit of the engine.
+    # An exact name scores twice an exact ID. A name with some of the typed words can pass 100 when
+    # the words are rare in names, as view_from_orders does in a search for view1.
     query: |
       {{=<% %>=}}
       {
@@ -170,7 +189,7 @@
               "simple_query_string": {
                 "query": "{{broadQuery}}",
                 "default_operator": "OR",
-                "minimum_should_match": "2<50%",
+                "minimum_should_match": "2<-1 3<50%",
                 "fields": {{&nameFieldsJson}},
                 "boost": 1.5
               }
@@ -182,7 +201,7 @@
               "simple_query_string": {
                 "query": "{{broadQuery}}",
                 "default_operator": "OR",
-                "minimum_should_match": "2<50%",
+                "minimum_should_match": "2<-1 3<50%",
                 "fields": {{&qualifiedNameFieldsJson}},
                 "boost": 1.5
               }
@@ -194,7 +213,7 @@
               "simple_query_string": {
                 "query": "{{broadQuery}}",
                 "default_operator": "OR",
-                "minimum_should_match": "2<50%",
+                "minimum_should_match": "2<-1 3<50%",
                 "fields": {{&idFieldsJson}},
                 "boost": 1.5
               }
@@ -205,7 +224,7 @@
               "simple_query_string": {
                 "query": "{{broadQuery}}",
                 "default_operator": "OR",
-                "minimum_should_match": "2<50%",
+                "minimum_should_match": "2<-1 3<50%",
                 "fields": ["{{emailText}}^2.0"],
                 "boost": 1.5
               }
@@ -223,12 +242,27 @@
               }
             }
             {{/prefixFields}}
+            {{#nameOnly}}
+            {{#idFields}}
+            {{^spacelessDotted}}
+            ,{
+              "multi_match": {
+                "query": "{{unquoted}}",
+                "type": "phrase_prefix",
+                "fields": {{&idFieldsJson}},
+                "max_expansions": {{prefixMaxExpansions}},
+                "boost": 12.0
+              }
+            }
+            {{/spacelessDotted}}
+            {{/idFields}}
+            {{/nameOnly}}
             ,{
               "term": {
                 "{{nameKeyword}}": {
                   "value": "{{unquoted}}",
                   "case_insensitive": true,
-                  "boost": 100.0,
+                  "boost": 200.0,
                   "_name": "matchedField:name"
                 }
               }
@@ -293,6 +327,43 @@
             }
             {{/wildcardFields}}
             {{/wildcardTerm}}
+            {{^nameOnly}}
+            {{#nameFields}}
+            {{#idFields}}
+            ,{
+              "bool": {
+                "filter": { "match": { "{{nameText}}": "{{#queryWords}}{{word}} {{/queryWords}}" } },
+                "must": {
+                  "dis_max": {
+                    "queries": [
+                      {
+                        "multi_match": {
+                          "query": "{{lightQueryText}}",
+                          "type": "cross_fields",
+                          "fields": ["{{nameText}}", "{{idKeyword}}.text"],
+                          "operator": "AND",
+                          "tie_breaker": 0.3,
+                          "boost": 15.0
+                        }
+                      },
+                      {
+                        "multi_match": {
+                          "query": "{{#queryWords}}{{word}} {{/queryWords}}",
+                          "type": "cross_fields",
+                          "fields": ["{{nameText}}", "{{idKeyword}}.text"],
+                          "operator": "AND",
+                          "tie_breaker": 0.3,
+                          "boost": 15.0
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+            {{/idFields}}
+            {{/nameFields}}
+            {{/nameOnly}}
             {{#multiWord}}
             ,{
               "simple_query_string": {
@@ -402,6 +473,19 @@
               }
             }
             {{/qualifiedNameFields}}
+            {{#typedPath}}
+            {{#idFields}}
+            ,{
+              "multi_match": {
+                "query": "{{unquoted}}",
+                "type": "phrase_prefix",
+                "fields": ["{{nameText}}", "{{nameKeyword}}.stemmed^0.5", "{{idKeyword}}.text^0.8", "{{idKeyword}}.stemmed^0.4"],
+                "max_expansions": {{prefixMaxExpansions}},
+                "boost": 100.0
+              }
+            }
+            {{/idFields}}
+            {{/typedPath}}
             ,{
               "bool": {
                 "must": [
@@ -499,6 +583,51 @@
               }
             }
             {{/spacelessDotted}}
+            {{#typedPath}}
+            {{#idFields}}
+            ,{
+              "bool": {
+                "must": {
+                  "multi_match": {
+                    "query": "{{unquoted}}",
+                    "type": "phrase_prefix",
+                    "fields": ["{{nameText}}^2.0", "{{nameKeyword}}.stemmed", "{{idKeyword}}.text^0.8", "{{idKeyword}}.stemmed^0.4"],
+                    "max_expansions": {{prefixMaxExpansions}},
+                    "boost": 200.0
+                  }
+                },
+                "filter": {
+                  "bool": {
+                    "should": [
+                      {{#spacelessDotted}}
+                      {
+                        "prefix": {
+                          "{{idKeyword}}.lowercase": { "value": "{{typedPath}}." }
+                        }
+                      },
+                      {
+                        "term": {
+                          "{{nameKeyword}}": { "value": "{{terminalSegment}}", "case_insensitive": true }
+                        }
+                      },
+                      {{/spacelessDotted}}
+                      {
+                        "term": {
+                          "{{nameKeyword}}": { "value": "{{unquoted}}", "case_insensitive": true }
+                        }
+                      },
+                      {
+                        "term": {
+                          "{{idKeyword}}.lowercase": { "value": "{{typedPath}}" }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+            {{/idFields}}
+            {{/typedPath}}
             {{#longPhrase}}
             ,{
               "match": {
@@ -598,6 +727,16 @@
     parent: urn:li:searchTemplate:fulltext
     # Leaves retrieval and knn unset on purpose: it inherits the fulltext keywordRerank and its
     # blend, so the keyword surface reranks the same way whichever of the two rungs serves.
+    # The clause of an identifier on the ID needs every word of the query. AND alone does not check
+    # that: the analyzer puts the parts of customer_order at one position, where any of them is a
+    # match. A dotted path has two clauses on the ID. The first needs the whole ID, its start up to a
+    # dot, or an asset that has the last typed part as its whole name, so no pattern starts with a
+    # wildcard. It is also there for a whole path typed with spaces. The second finds
+    # a path that is cut short. Its phrase prefix only selects: the score of one adds up every word
+    # it expands to, so for sales.order it would put hundreds of tables under sales_db.order_area
+    # above the table sales_order. A whole name has a clause twice as strong as the first, so a file
+    # named orders.csv stays above the files in a folder of that name. It reads the name alone, so an
+    # ID that repeats the name does not count twice.
     query: |
       {{=<% %>=}}
       {
@@ -665,7 +804,7 @@
                 "{{nameKeyword}}": {
                   "value": "{{unquoted}}",
                   "case_insensitive": true,
-                  "boost": 100.0,
+                  "boost": 200.0,
                   "_name": "matchedField:name"
                 }
               }
@@ -883,7 +1022,68 @@
             }
             {{/spacelessDotted}}
             {{/qualifiedNameFields}}
+            {{#idFields}}
+            {{^spacelessDotted}}
+            ,{
+              "bool": {
+                "must": [
+                  {
+                    "simple_query_string": {
+                      "query": "{{escaped}}",
+                      "fields": {{&idFieldsJson}},
+                      "default_operator": "AND",
+                      "boost": 4.5
+                    }
+                  }
+                ],
+                "filter": [
+                  {{#queryWords}}
+                  { "match": { "{{idKeyword}}.text": { "query": "{{word}}", "zero_terms_query": "all" } } },
+                  {{/queryWords}}
+                  { "exists": { "field": "{{idKeyword}}" } }
+                ]
+              }
+            }
+            {{/spacelessDotted}}
+            {{/idFields}}
             {{/wholeIdentifier}}
+            {{^nameOnly}}
+            {{#nameFields}}
+            {{#idFields}}
+            ,{
+              "bool": {
+                "filter": { "match": { "{{nameText}}": "{{#queryWords}}{{word}} {{/queryWords}}" } },
+                "must": {
+                  "dis_max": {
+                    "queries": [
+                      {
+                        "multi_match": {
+                          "query": "{{lightQueryText}}",
+                          "type": "cross_fields",
+                          "fields": ["{{nameText}}", "{{idKeyword}}.text"],
+                          "operator": "AND",
+                          "tie_breaker": 0.3,
+                          "boost": 15.0
+                        }
+                      },
+                      {
+                        "multi_match": {
+                          "query": "{{#queryWords}}{{word}} {{/queryWords}}",
+                          "type": "cross_fields",
+                          "fields": ["{{nameText}}", "{{idKeyword}}.text"],
+                          "operator": "AND",
+                          "tie_breaker": 0.3,
+                          "boost": 15.0
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+            {{/idFields}}
+            {{/nameFields}}
+            {{/nameOnly}}
             {{#multiWord}}
             ,{
               "simple_query_string": {
@@ -973,6 +1173,27 @@
               }
             }
             {{/qualifiedNameFields}}
+            {{#idFields}}
+            ,{
+              "bool": {
+                "filter": {
+                  "multi_match": {
+                    "query": "{{unquoted}}",
+                    "type": "phrase_prefix",
+                    "fields": {{&idFieldsJson}},
+                    "max_expansions": {{prefixMaxExpansions}}
+                  }
+                },
+                "should": {
+                  "simple_query_string": {
+                    "query": "{{escaped}}",
+                    "fields": {{&idFieldsJson}},
+                    "boost": 4.5
+                  }
+                }
+              }
+            }
+            {{/idFields}}
             ,{
               "bool": {
                 "must": [
@@ -1070,6 +1291,62 @@
               }
             }
             {{/spacelessDotted}}
+            {{#typedPath}}
+            {{#idFields}}
+            ,{
+              "bool": {
+                "must": {
+                  "simple_query_string": {
+                    "query": "{{escaped}}",
+                    "default_operator": "AND",
+                    "fields": ["{{nameText}}", "{{nameKeyword}}.stemmed^0.5"],
+                    "boost": 120.0
+                  }
+                },
+                "filter": {
+                  "term": {
+                    "{{nameKeyword}}": { "value": "{{unquoted}}", "case_insensitive": true }
+                  }
+                }
+              }
+            }
+            ,{
+              "bool": {
+                "must": {
+                  "simple_query_string": {
+                    "query": "{{escaped}}",
+                    "default_operator": "AND",
+                    "fields": ["{{idKeyword}}.text^0.8", "{{idKeyword}}.stemmed^0.4"],
+                    "boost": 60.0
+                  }
+                },
+                "filter": {
+                  "bool": {
+                    "should": [
+                      {{#spacelessDotted}}
+                      {
+                        "prefix": {
+                          "{{idKeyword}}.lowercase": { "value": "{{typedPath}}." }
+                        }
+                      },
+                      {
+                        "term": {
+                          "{{nameKeyword}}": { "value": "{{terminalSegment}}", "case_insensitive": true }
+                        }
+                      },
+                      {{/spacelessDotted}}
+                      {
+                        "term": {
+                          "{{idKeyword}}.lowercase": { "value": "{{typedPath}}" }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+            {{/idFields}}
+            {{/typedPath}}
             {{#longPhrase}}
             ,{
               "match": {
@@ -1223,7 +1500,7 @@
   changeType: UPSERT
   aspect:
     name: Exact
-    description: "Quoted text query. Matches a name prefix, an exact name, and the URN, without the broader analyzed-text clauses. A query of four or more tokens also matches a description that contains every term."
+    description: "Quoted text query. Matches the start of a name or an ID, an exact name or ID, and the URN, without the broader analyzed-text clauses. A query of four or more tokens also matches a description that contains every term."
     dialect: ELASTICSEARCH
     apiVersion: 1
     editable: false
@@ -1250,6 +1527,25 @@
                 }
               }
             },
+            {{#idFields}}
+            {
+              "multi_match": {
+                "query": "{{unquoted}}",
+                "type": "phrase_prefix",
+                "fields": {{&idFieldsJson}},
+                "boost": 0.25
+              }
+            },
+            {
+              "term": {
+                "{{idKeyword}}": {
+                  "value": "{{unquoted}}",
+                  "case_insensitive": true,
+                  "_name": "matchedField:id"
+                }
+              }
+            },
+            {{/idFields}}
             {
               "term": {
                 "{{urnFoldedField}}": {
@@ -1340,7 +1636,7 @@
   changeType: UPSERT
   aspect:
     name: Structured
-    description: "Field query used when fulltext is off and for /q syntax. The field clause is the Java structured-query fragment, plus a name prefix and an exact name and URN. A DataHub URN or storage path, including one written after the /q prefix, uses identity, an empty query or * uses list, and a quoted query uses structuredExact. Any other query stays here."
+    description: "Field query used when fulltext is off and for /q syntax. The field clause is the Java structured-query fragment, plus the start of a name or an ID, and an exact name and URN. A DataHub URN or storage path, including one written after the /q prefix, uses identity, an empty query or * uses list, and a quoted query uses structuredExact. Any other query stays here."
     dialect: ELASTICSEARCH
     apiVersion: 1
     editable: false
@@ -1358,6 +1654,26 @@
                 }
               }
             },
+            {{#qualifiedNameFields}}
+            {
+              "match_phrase_prefix": {
+                "{{qualifiedNameText}}": {
+                  "query": "{{unquoted}}",
+                  "boost": {{prefixFactor}}
+                }
+              }
+            },
+            {{/qualifiedNameFields}}
+            {{#idFields}}
+            {
+              "multi_match": {
+                "query": "{{unquoted}}",
+                "type": "phrase_prefix",
+                "fields": {{&idFieldsJson}},
+                "boost": 0.25
+              }
+            },
+            {{/idFields}}
             {
               "term": {
                 "{{entityNameField}}": {
@@ -1608,7 +1924,7 @@
   changeType: UPSERT
   aspect:
     name: Autocomplete
-    description: "Typeahead prefix. The lowercase keyword of the name matches a prefix of the whole name, so a one- or two-character prefix still finds it, and the email keyword matches a prefix of the address. The analyzed text matches a later word. Expansions are capped. Java sets the field, the keyword field when the field has one, the email keyword for the default field, the limit, the filters, and skips the total-hit count."
+    description: "Typeahead prefix. The lowercase keyword of the name matches a prefix of the whole name, so a one- or two-character prefix still finds it, and the email keyword matches a prefix of the address. The analyzed text matches a later word. An exact name comes first. The ID matches the same ways and scores below every name that starts with the typed text. It counts when the typed text has several words or looks like an ID, with a dot, a slash, an underscore, a hyphen, or a letter next to a digit, and for an asset without a name. Expansions are capped. Java sets the field, the keyword field when the field has one, the email and ID keywords for the default field, the shape of the typed text, the limit, the filters, and skips the total-hit count."
     dialect: ELASTICSEARCH
     apiVersion: 1
     editable: false
@@ -1619,6 +1935,7 @@
         "bool": {
           "should": [
             {{#prefixKeyword}}
+            { "term": { "{{prefixKeyword}}": { "value": "{{normalizedKeyword}}", "boost": 10.0 } } },
             {
               "prefix": {
                 "{{prefixKeyword}}": {
@@ -1650,6 +1967,51 @@
                 }
               }
             }
+            {{#idKeyword}}
+            ,{
+              "bool": {
+                "should": [
+                  {
+                    "term": {
+                      "{{idKeyword}}.lowercase": {
+                        "value": "{{normalizedKeyword}}",
+                        "case_insensitive": true,
+                        "boost": 5.0
+                      }
+                    }
+                  },
+                  {
+                    "prefix": {
+                      "{{idKeyword}}.lowercase": {
+                        "value": "{{normalizedKeyword}}",
+                        "case_insensitive": true,
+                        "rewrite": "top_terms_{{prefixMaxExpansions}}",
+                        "boost": 0.1
+                      }
+                    }
+                  },
+                  {
+                    "match_phrase_prefix": {
+                      "{{idKeyword}}.text": {
+                        "query": "{{unquoted}}",
+                        "analyzer": "partial",
+                        "max_expansions": {{prefixMaxExpansions}},
+                        "boost": 0.01
+                      }
+                    }
+                  }
+                ],
+                {{^dottedQuery}}
+                {{^wholeIdentifier}}
+                {{^multiWord}}
+                "must_not": { "exists": { "field": "{{prefixField}}" } },
+                {{/multiWord}}
+                {{/wholeIdentifier}}
+                {{/dottedQuery}}
+                "minimum_should_match": 1
+              }
+            }
+            {{/idKeyword}}
           ],
           "minimum_should_match": 1
         }

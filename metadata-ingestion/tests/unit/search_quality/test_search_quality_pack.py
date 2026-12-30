@@ -334,7 +334,8 @@ def test_quickstart_search_judgments_are_recorded_not_gated() -> None:
     for item in quickstart:
         assert item["query"] == "sample"
         assert item["surfaces"] == ["keyword"]
-        assert item["containsInTop"] == {"n": 10, "values": urns}
+        assert item["containsInTop"]["values"] == urns
+    assert [item["containsInTop"]["n"] for item in quickstart] == [10, 12]
     assert quickstart[0]["entityTypes"] == ["dataset"]
     assert quickstart[1]["entityTypes"] == []
 

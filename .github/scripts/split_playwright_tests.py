@@ -34,58 +34,28 @@ import os
 import statistics
 import sys
 
-
-def _canonical(path: str) -> str:
-    return os.path.normcase(os.path.abspath(path))
-
-
-def _resolve_glob(pattern: str, repo_root: str) -> str:
-    return pattern if os.path.isabs(pattern) else os.path.join(repo_root, pattern)
-
-
-def _relative_to_test_dir(path: str, test_dir: str) -> str | None:
-    rel = os.path.relpath(os.path.abspath(path), test_dir)
-    if rel == ".." or rel.startswith(".." + os.sep):
-        return None
-    return rel.replace(os.sep, "/")
+from utils import test_sharding
 
 
 def discover_spec_files(glob_pattern: str, exclude_globs: list[str], test_dir: str) -> list[str]:
     """Spec file paths relative to test_dir, matching the junit reporter's testsuite name."""
     excluded = {
-        _canonical(p)
+        test_sharding.canonical(p)
         for pattern in exclude_globs
-        for p in glob.glob(_resolve_glob(pattern, test_dir), recursive=True)
+        for p in glob.glob(test_sharding.resolve_glob(pattern, test_dir), recursive=True)
     }
     specs = []
-    for path in glob.glob(_resolve_glob(glob_pattern, test_dir), recursive=True):
-        if not os.path.isfile(path) or _canonical(path) in excluded:
+    for path in glob.glob(test_sharding.resolve_glob(glob_pattern, test_dir), recursive=True):
+        if not os.path.isfile(path) or test_sharding.canonical(path) in excluded:
             continue
-        rel = _relative_to_test_dir(path, test_dir)
+        rel = test_sharding.relative_path(path, test_dir)
         if rel is not None:
             specs.append(rel)
     return specs
 
 
 def load_weights(weights_path: str | None) -> dict[str, float]:
-    if not weights_path or not os.path.isfile(weights_path):
-        return {}
-    try:
-        with open(weights_path, encoding="utf-8") as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
-        return {}
-    weights: dict[str, float] = {}
-    for item in data:
-        file_path = item.get("filePath")
-        duration = item.get("duration", "")
-        if not file_path or not isinstance(duration, str) or not duration.endswith("s"):
-            continue
-        try:
-            weights[file_path] = float(duration[:-1])
-        except ValueError:
-            continue
-    return weights
+    return test_sharding.load_weights(weights_path, "filePath")
 
 
 def spec_weights(specs: list[str], weights: dict[str, float]) -> dict[str, float]:

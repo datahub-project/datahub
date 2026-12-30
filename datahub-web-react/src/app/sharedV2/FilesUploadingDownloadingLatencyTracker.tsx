@@ -35,13 +35,13 @@ export function FilesUploadingDownloadingLatencyTracker() {
                         analytics.event({
                             type: EventType.FileUploadLatencyEvent,
                             url: entry.name,
-                            duration: entry.duration,
+                            duration: String(entry.duration),
                         });
                     } else if (isDownloading(entry)) {
                         analytics.event({
                             type: EventType.FileDownloadLatencyEvent,
                             url: entry.name,
-                            duration: entry.duration,
+                            duration: String(entry.duration),
                         });
                     }
                 });

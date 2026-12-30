@@ -1,6 +1,7 @@
 from datahub.sql_parsing._sqlglot_patch import SQLGLOT_PATCHED
 
 import contextlib
+import copy
 import dataclasses
 import functools
 import logging
@@ -13,6 +14,7 @@ from typing import (
     Any,
     Callable,
     Dict,
+    Hashable,
     Iterable,
     Iterator,
     List,
@@ -76,6 +78,7 @@ from datahub.sql_parsing.query_types import (
     is_copy_load,
     is_copy_source_uri_table,
     is_create_table_ddl,
+    is_schema_or_index_ddl,
     is_snowflake_stage_table,
 )
 from datahub.sql_parsing.schema_resolver import (
@@ -266,6 +269,7 @@ def _table_name_from_sqlglot_table(
 Urn = str
 
 SQL_PARSE_RESULT_CACHE_SIZE = get_sql_parse_cache_size()
+_COLUMN_NAME_CACHE_SIZE = 10_000
 SQL_LINEAGE_TIMEOUT_ENABLED = get_boolean_env_variable(
     "SQL_LINEAGE_TIMEOUT_ENABLED", True
 )
@@ -976,6 +980,9 @@ def _table_level_lineage(
             return _resolve_tsql_update_alias(table, tsql_alias_map)
         return table
 
+    if is_schema_or_index_ddl(statement):
+        return OrderedSet(), OrderedSet()
+
     # Generate table-level lineage.
     # ClickHouse: Extract TO tables from materialized view definitions (empty for other dialects)
     clickhouse_to_tables = clickhouse_extract_to_tables(statement, dialect)
@@ -1271,7 +1278,11 @@ def _prepare_query_columns(
             # cooperative_timeout cannot stop it. Interrupt on the same deadline.
             with interrupt_on_cooperative_deadline():
                 optimized = sqlglot.optimizer.optimizer.optimize(
-                    statement,
+                    # Skipping the copy is safe because _sqlglot_lineage_inner owns
+                    # this tree, but a copy also has no parent. Some rules walk up
+                    # past the select, e.g. into the aliased subquery of a MERGE's
+                    # USING, so detach it to keep them inside it.
+                    statement.pop(),
                     dialect=dialect,
                     schema=sqlglot_db_schema,
                     qualify_columns=True,
@@ -1282,6 +1293,7 @@ def _prepare_query_columns(
                     catalog=default_db,
                     db=default_schema,
                     rules=_OPTIMIZE_RULES,
+                    copy=False,
                     datahub_optimizer_stats=optimizer_stats,
                 )
             if not isinstance(optimized, sqlglot.exp.Expression):
@@ -1884,6 +1896,13 @@ def _parent_leaf_subfields(
     return subfields_by_leaf
 
 
+@functools.lru_cache(maxsize=_COLUMN_NAME_CACHE_SIZE)
+def _column_name_from_node_name(node_name: str) -> str:
+    # Sqlglot names lineage nodes by calling .sql(), so we have to do the inverse.
+    # sqlglot renders them without a dialect, so they are parsed without one too.
+    return sqlglot.parse_one(node_name).this.name
+
+
 def _get_direct_raw_col_upstreams(
     lineage_node: sqlglot.lineage.Node,
     dialect: Optional[sqlglot.Dialect] = None,
@@ -1926,9 +1945,7 @@ def _get_direct_raw_col_upstreams(
                 # column-level lineage, so we skip it.
                 continue
 
-            # Parse the column name out of the node name.
-            # Sqlglot calls .sql(), so we have to do the inverse.
-            normalized_col = sqlglot.parse_one(node.name).this.name
+            normalized_col = _column_name_from_node_name(node.name)
 
             # No parent (root leaf) or a name absent from the map means no subfield;
             # the "" fallback emits the base column.
@@ -2063,9 +2080,15 @@ def _drop_unnamed_tables(tables: Iterable[_TableName]) -> OrderedSet[_TableName]
     return OrderedSet(t for t in tables if not _is_unnamed_table(t))
 
 
+# Physical tables reachable from each scope. Only valid while the scope tree is unchanged,
+# so it must not outlive a single _list_joins call.
+_ScopeTablesCache = Dict[sqlglot.optimizer.Scope, OrderedSet[_TableName]]
+
+
 def _collect_tables_from_scope(
     scope: sqlglot.optimizer.Scope,
     dialect: sqlglot.Dialect,
+    cache: _ScopeTablesCache,
 ) -> OrderedSet[_TableName]:
     """Collect physical tables from a scope by walking scope.sources.
 
@@ -2074,7 +2097,14 @@ def _collect_tables_from_scope(
     those that are actually referenced in the scope's FROM/JOIN clauses — not
     sibling CTEs that are merely visible from the same WITH clause. Skips
     UDTF scopes (LATERAL/UNNEST) since those include correlated references.
+
+    A CTE referenced several times is the same scope object each time, so results are
+    cached per scope. Otherwise, chained self-joined CTEs take time exponential in the
+    length of the chain. Callers must not mutate the returned set.
     """
+    if (cached := cache.get(scope)) is not None:
+        return cached
+
     tables: OrderedSet[_TableName] = OrderedSet()
 
     # Determine which source names are actually used as FROM/JOIN targets
@@ -2096,7 +2126,9 @@ def _collect_tables_from_scope(
                     }
                 if name not in referenced_names:
                     continue
-            tables.update(_collect_tables_from_scope(source, dialect))
+            tables.update(_collect_tables_from_scope(source, dialect, cache))
+
+    cache[scope] = tables
     return tables
 
 
@@ -2104,6 +2136,7 @@ def _get_join_side_tables(
     target: sqlglot.exp.Expression,
     dialect: sqlglot.Dialect,
     scope: sqlglot.optimizer.Scope,
+    cache: _ScopeTablesCache,
 ) -> OrderedSet[_TableName]:
     target_alias_or_name = target.alias_or_name
     source = scope.sources.get(target_alias_or_name)
@@ -2115,7 +2148,7 @@ def _get_join_side_tables(
             # direct Table sources, which would pollute results. These are
             # handled by the dedicated LATERAL section in _list_joins.
             return OrderedSet()
-        return _collect_tables_from_scope(source, dialect)
+        return _collect_tables_from_scope(source, dialect, cache)
     return OrderedSet()
 
 
@@ -2164,6 +2197,11 @@ def _list_joins(
     resolve_join_column_case = is_dialect_instance(dialect, "databricks")
 
     joins: List[_JoinInfo] = []
+    scope_tables_cache: _ScopeTablesCache = {}
+
+    # Every scope lies within the root expression, so one search can rule out the
+    # full subtree walk that each scope would otherwise need.
+    has_lateral = root_scope.expression.find(sqlglot.exp.Lateral) is not None
 
     scope: sqlglot.optimizer.Scope
     for scope in root_scope.traverse():
@@ -2179,6 +2217,7 @@ def _list_joins(
                     target=from_clause.this,
                     dialect=dialect,
                     scope=scope,
+                    cache=scope_tables_cache,
                 )
             )
 
@@ -2192,6 +2231,7 @@ def _list_joins(
                     target=join_target,
                     dialect=dialect,
                     scope=scope,
+                    cache=scope_tables_cache,
                 )
 
             # We don't need to check for `using` here because it's normalized to `on`
@@ -2218,8 +2258,17 @@ def _list_joins(
                 #   SELECT * FROM users
                 #   JOIN cte_alias ON users.id = cte_alias.user_id
                 # would incorrectly include t2 as part of the left side tables.
-                left_side_tables = OrderedSet(left_side_tables & unique_tables)
-                right_side_tables = OrderedSet(right_side_tables & unique_tables)
+                #
+                # Keep the order in which the tables appear in the query. unique_tables is
+                # only good for membership checks: sqlglot collects the columns of the join
+                # condition in a plain set, so its order changes with the hash seed. Note
+                # that `left_side_tables & unique_tables` would take on that order.
+                left_side_tables = OrderedSet(
+                    t for t in left_side_tables if t in unique_tables
+                )
+                right_side_tables = OrderedSet(
+                    t for t in right_side_tables if t in unique_tables
+                )
             else:
                 # Some joins (cross join, lateral join, etc.) don't have an ON clause.
                 # In those cases, we have some best-effort logic at least extract the
@@ -2279,14 +2328,17 @@ def _list_joins(
                 )
             )
 
-        # Handle LATERAL constructs
-        for lateral in scope.expression.find_all(sqlglot.exp.Lateral):
+        # PART 2: Handle LATERAL constructs
+        laterals = scope.expression.find_all(sqlglot.exp.Lateral) if has_lateral else ()
+        for lateral in laterals:
             # Get tables from non-lateral FROM clauses
             qualified_left: OrderedSet[_TableName] = OrderedSet()
             for from_clause in scope.find_all(sqlglot.exp.From):
                 if not isinstance(from_clause.this, sqlglot.exp.Lateral):
                     qualified_left.update(
-                        _get_join_side_tables(from_clause.this, dialect, scope)
+                        _get_join_side_tables(
+                            from_clause.this, dialect, scope, scope_tables_cache
+                        )
                     )
 
             # Get tables from lateral subquery
@@ -2787,7 +2839,11 @@ def _sqlglot_lineage_inner(
 
     column_lineage: Optional[List[_ColumnLineageInfo]] = None
     joins = None
-    if generate_column_lineage and not isinstance(statement, _NO_COLUMN_LINEAGE_TYPES):
+    if (
+        generate_column_lineage
+        and not isinstance(statement, _NO_COLUMN_LINEAGE_TYPES)
+        and not is_schema_or_index_ddl(statement)
+    ):
         optimizer_stats = _OptimizerStats()
         try:
             with cooperative_timeout(
@@ -2967,9 +3023,84 @@ def _sqlglot_lineage_nocache(
             raise
 
 
-_sqlglot_lineage_cached = functools.lru_cache(maxsize=SQL_PARSE_RESULT_CACHE_SIZE)(
-    _sqlglot_lineage_nocache
-)
+def _dialect_settings_key(
+    dialect: Optional[DialectOrStr],
+) -> Optional[Tuple[Hashable, ...]]:
+    """What sqlglot's dialect equality leaves out: instances compare equal to any other
+    instance of their class, and to its name, whatever their settings."""
+    if not isinstance(dialect, sqlglot.Dialect):
+        return None
+    return (
+        dialect.version,
+        dialect.normalization_strategy,
+        # By repr, since setting values need not be hashable.
+        tuple(sorted((name, repr(value)) for name, value in dialect.settings.items())),
+    )
+
+
+def _copy_result(result: SqlParsingResult) -> SqlParsingResult:
+    """Copy everything a caller could modify in place. Not `model_copy(deep=True)`,
+    which also copies the frozen models, and the exceptions in `debug_info`, not all of
+    which support it."""
+    column_lineage = result.column_lineage
+    if column_lineage is not None:
+        column_lineage = [
+            info.model_copy(
+                update={
+                    "downstream": info.downstream.model_copy(
+                        update={
+                            "column_type": copy.deepcopy(info.downstream.column_type)
+                        }
+                    ),
+                    "upstreams": list(info.upstreams),
+                }
+            )
+            for info in column_lineage
+        ]
+    joins = result.joins
+    if joins is not None:
+        joins = [
+            join.model_copy(
+                update={
+                    "left_tables": list(join.left_tables),
+                    "right_tables": list(join.right_tables),
+                    "columns_involved": list(join.columns_involved),
+                }
+            )
+            for join in joins
+        ]
+    return result.model_copy(
+        update={
+            "query_type_props": result.query_type_props.copy(),
+            "in_tables": list(result.in_tables),
+            "out_tables": list(result.out_tables),
+            "column_lineage": column_lineage,
+            "joins": joins,
+            "debug_info": result.debug_info.model_copy(),
+        }
+    )
+
+
+@functools.lru_cache(maxsize=SQL_PARSE_RESULT_CACHE_SIZE)
+def _sqlglot_lineage_cached(
+    sql: sqlglot.exp.ExpOrStr,
+    schema_resolver: SchemaResolverInterface,
+    default_db: Optional[str] = None,
+    default_schema: Optional[str] = None,
+    override_dialect: Optional[DialectOrStr] = None,
+    generate_column_lineage: bool = True,
+    # Only part of the cache key. See sqlglot_lineage.
+    temp_tables_cache_version: Optional[Tuple[int, int]] = None,
+    dialect_settings_key: Optional[Tuple[Hashable, ...]] = None,
+) -> SqlParsingResult:
+    return _sqlglot_lineage_nocache(
+        sql=sql,
+        schema_resolver=schema_resolver,
+        default_db=default_db,
+        default_schema=default_schema,
+        override_dialect=override_dialect,
+        generate_column_lineage=generate_column_lineage,
+    )
 
 
 def sqlglot_lineage(
@@ -2980,24 +3111,50 @@ def sqlglot_lineage(
     override_dialect: Optional[DialectOrStr] = None,
     generate_column_lineage: bool = True,
 ) -> SqlParsingResult:
+    # A result depends on the arguments and on what the resolver answers for the
+    # tables in the query. Resolvers hash by identity, so a cached result is only ever
+    # shared between queries using the same resolver object. That is safe as long as
+    # the resolver's answers have not changed in between:
+    # - Session with temp tables: the aggregator builds a resolver for each query, so
+    #   there is nothing to share, and caching would only keep those resolvers alive.
+    #   Its version is None and we skip the cache.
+    # - No session ID: all such queries share one resolver, which gains temp tables as
+    #   the run goes on. Its version goes in the cache key and changes when a temp
+    #   table is added or altered, or a schema is registered, so a result from before
+    #   that is not reused.
+    # - Otherwise: the plain resolver, keyed by identity alone. Schemas registered with
+    #   it after a query was cached are not picked up when that query repeats.
+    # Errors are cached too, including column lineage timeouts, so a repeat of a query
+    # that timed out is not retried.
+    temp_tables_cache_version: Optional[Tuple[int, int]] = None
     if schema_resolver.includes_temp_tables():
-        return _sqlglot_lineage_nocache(
-            sql=sql,
-            schema_resolver=schema_resolver,
-            default_db=default_db,
-            default_schema=default_schema,
-            override_dialect=override_dialect,
-            generate_column_lineage=generate_column_lineage,
-        )
-    else:
-        return _sqlglot_lineage_cached(
-            sql=sql,
-            schema_resolver=schema_resolver,
-            default_db=default_db,
-            default_schema=default_schema,
-            override_dialect=override_dialect,
-            generate_column_lineage=generate_column_lineage,
-        )
+        # Resolvers that match SchemaResolverInterface without subclassing it may
+        # predate this method.
+        get_version = getattr(schema_resolver, "temp_tables_cache_version", None)
+        if get_version is not None:
+            temp_tables_cache_version = get_version()
+        if temp_tables_cache_version is None:
+            return _sqlglot_lineage_nocache(
+                sql=sql,
+                schema_resolver=schema_resolver,
+                default_db=default_db,
+                default_schema=default_schema,
+                override_dialect=override_dialect,
+                generate_column_lineage=generate_column_lineage,
+            )
+
+    cached = _sqlglot_lineage_cached(
+        sql=sql,
+        schema_resolver=schema_resolver,
+        default_db=default_db,
+        default_schema=default_schema,
+        override_dialect=override_dialect,
+        generate_column_lineage=generate_column_lineage,
+        temp_tables_cache_version=temp_tables_cache_version,
+        dialect_settings_key=_dialect_settings_key(override_dialect),
+    )
+    # Some callers extend the lists in the result, which must not reach the cache.
+    return _copy_result(cached)
 
 
 @functools.lru_cache(maxsize=128)

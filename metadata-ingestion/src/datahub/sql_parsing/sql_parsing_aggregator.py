@@ -684,7 +684,9 @@ class SqlParsingAggregator(Closeable):
         # Schema resolver for special case (_MISSING_SESSION_ID)
         # This is particularly useful for via temp table lineage if session id is not available.
         self._missing_session_schema_resolver = _SchemaResolverWithExtras(
-            base_resolver=self._schema_resolver, extra_schemas={}
+            base_resolver=self._schema_resolver,
+            extra_schemas={},
+            cache_lineage=True,
         )
 
         # Log join processing configuration

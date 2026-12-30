@@ -25,6 +25,7 @@ import com.linkedin.datajob.EditableDataJobProperties;
 import com.linkedin.glossary.GlossaryNodeInfo;
 import com.linkedin.glossary.GlossaryTermInfo;
 import com.linkedin.metadata.aspect.EntityAspect;
+import com.linkedin.metadata.aspect.patch.StoredAspectJson;
 import com.linkedin.metadata.entity.AspectDao;
 import com.linkedin.metadata.entity.EntityAspectIdentifier;
 import com.linkedin.metadata.models.AspectSpec;
@@ -73,6 +74,7 @@ import com.linkedin.semanticmodel.SemanticModelInfo;
 import io.datahubproject.metadata.context.OperationContext;
 import jakarta.json.Json;
 import jakarta.json.JsonPatch;
+import jakarta.json.JsonReader;
 import jakarta.json.JsonValue;
 import java.io.StringReader;
 import java.sql.Timestamp;
@@ -1269,11 +1271,16 @@ public class TimelineServiceImpl implements TimelineService {
   private JsonPatch getRawDiff(EntityAspect previousValue, EntityAspect currentValue) {
     JsonValue prevNode = Json.createReader(new StringReader("{}")).readValue();
     if (previousValue.getVersion() != -1) {
-      prevNode = Json.createReader(new StringReader(previousValue.getMetadata())).readValue();
+      prevNode = readStoredValue(previousValue.getMetadata());
     }
-    JsonValue currNode =
-        Json.createReader(new StringReader(currentValue.getMetadata())).readValue();
+    JsonValue currNode = readStoredValue(currentValue.getMetadata());
     return Json.createDiff(prevNode.asJsonObject(), currNode.asJsonObject());
+  }
+
+  private static JsonValue readStoredValue(String json) {
+    try (JsonReader reader = StoredAspectJson.createReader(json)) {
+      return reader.readValue();
+    }
   }
 
   private void combineComputedDiffsPerTransactionId(

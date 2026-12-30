@@ -84,6 +84,30 @@
                 }
               }
             }, {
+              "match_phrase_prefix" : {
+                "qualifiedName.text" : {
+                  "boost" : 1.1,
+                  "max_expansions" : 50,
+                  "query" : "orders",
+                  "slop" : 0,
+                  "zero_terms_query" : "NONE"
+                }
+              }
+            }, {
+              "multi_match" : {
+                "auto_generate_synonyms_phrase_query" : true,
+                "boost" : 0.25,
+                "fields" : [ "id.stemmed^0.4", "id.text^0.8" ],
+                "fuzzy_transpositions" : true,
+                "max_expansions" : 50,
+                "operator" : "OR",
+                "prefix_length" : 0,
+                "query" : "orders",
+                "slop" : 0,
+                "type" : "phrase_prefix",
+                "zero_terms_query" : "NONE"
+              }
+            }, {
               "term" : {
                 "name" : {
                   "_name" : "matchedField:name",

@@ -27,7 +27,7 @@ interface Props {
     fieldToFacetStateMap?: FieldToFacetStateMap;
     shouldUpdateFacetsForFieldsWithAppliedFilters?: boolean;
     shouldUpdateFacetsForFieldsWithoutAppliedFilters?: boolean;
-    shouldUpdateEntityTypeFacets?: boolean;
+    fieldMaxAggValues?: Partial<Record<FieldName, number>>;
 }
 
 export default function SearchFilters({
@@ -41,7 +41,7 @@ export default function SearchFilters({
     fieldToFacetStateMap,
     shouldUpdateFacetsForFieldsWithAppliedFilters,
     shouldUpdateFacetsForFieldsWithoutAppliedFilters,
-    shouldUpdateEntityTypeFacets,
+    fieldMaxAggValues,
 }: Props) {
     const [internalFieldToFacetStateMap, setInternalFieldToFacetStateMap] = useState<FieldToFacetStateMap>(new Map());
     const [dynamicFieldToFacetStateMap, setDynamicFieldToFacetStateMap] = useState<FieldToFacetStateMap>(new Map());
@@ -82,7 +82,7 @@ export default function SearchFilters({
                 onFieldFacetsUpdated={onFieldFacetsUpdated}
                 shouldUpdateFacetsForFieldsWithAppliedFilters={shouldUpdateFacetsForFieldsWithAppliedFilters}
                 shouldUpdateFacetsForFieldsWithoutAppliedFilters={shouldUpdateFacetsForFieldsWithoutAppliedFilters}
-                shouldUpdateEntityTypeFacets={shouldUpdateEntityTypeFacets}
+                fieldMaxAggValues={fieldMaxAggValues}
             />
             {/* Renders filters */}
             <FiltersRenderingRunner fieldNames={fields} hideEmptyFilters />

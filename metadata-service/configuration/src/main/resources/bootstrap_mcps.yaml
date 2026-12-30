@@ -13,7 +13,7 @@ bootstrap:
       mcps_location: "bootstrap_mcps/root-user.yaml"
 
     - name: data-platforms
-      version: v25
+      version: v26
       blocking: true
       async: false
       mcps_location: "bootstrap_mcps/data-platforms.yaml"
@@ -75,8 +75,13 @@ bootstrap:
     # v22 adds opt-in column search templates: fulltext-columns, exact-columns, and searchColumns.
     # v23 adds structured-columns and structuredExact-columns and routes /q queries under
     # searchColumns to them.
+    # v24 requires two words, not one, of a three-word query with a letter and digit run in fulltext
+    # names, since the analyzers now keep two-character words.
+    # v25 matches a typed ID, such as the path of a dataset, or the start or a part of one, in fulltext,
+    # light, exact, structured, and autocomplete. An exact name scores twice as much, and comes first in
+    # autocomplete.
     - name: search-templates
-      version: v23
+      version: v25
       blocking: true
       async: false
       mcps_location: "bootstrap_mcps/search-templates.yaml"
