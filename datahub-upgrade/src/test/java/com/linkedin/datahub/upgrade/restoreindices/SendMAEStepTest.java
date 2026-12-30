@@ -124,6 +124,25 @@ public class SendMAEStepTest {
     }
   }
 
+  private void mockAspectCount(int count) {
+    when(mockEntityService.countAspect(
+            any(OperationContext.class), any(RestoreIndicesArgs.class), any()))
+        .thenReturn(count);
+  }
+
+  /** Enables createdOn pagination with one row per batch and returns a migrated first batch. */
+  private RestoreIndicesResult setupSingleRowCreatedOnBatch() {
+    parsedArgs.put(RestoreIndices.ORDER_BY_CREATED_ON_ARG_NAME, Optional.of("true"));
+    parsedArgs.put(RestoreIndices.BATCH_SIZE_ARG_NAME, Optional.of("1"));
+
+    RestoreIndicesResult batch = new RestoreIndicesResult();
+    batch.rowsMigrated = 1;
+    batch.lastCreatedOn = Timestamp.from(Instant.parse("2026-12-17T00:00:01Z"));
+    batch.lastUrn = "urn:li:test:1";
+    batch.lastAspect = "aspectA";
+    return batch;
+  }
+
   @Test
   public void testId() {
     assertEquals(sendMAEStep.id(), "SendMAEStep");
@@ -598,19 +617,9 @@ public class SendMAEStepTest {
 
   @Test
   public void testExecutableWithOrderByCreatedOnNonAdvancingCursorFails() {
-    parsedArgs.put(RestoreIndices.ORDER_BY_CREATED_ON_ARG_NAME, Optional.of("true"));
-    parsedArgs.put(RestoreIndices.BATCH_SIZE_ARG_NAME, Optional.of("1"));
+    RestoreIndicesResult stalled = setupSingleRowCreatedOnBatch();
 
-    Timestamp t1 = Timestamp.from(Instant.parse("2026-12-17T00:00:01Z"));
-    RestoreIndicesResult stalled = new RestoreIndicesResult();
-    stalled.rowsMigrated = 1;
-    stalled.lastCreatedOn = t1;
-    stalled.lastUrn = "urn:li:test:1";
-    stalled.lastAspect = "aspectA";
-
-    when(mockEntityService.countAspect(
-            any(OperationContext.class), any(RestoreIndicesArgs.class), any()))
-        .thenReturn(2);
+    mockAspectCount(2);
     when(mockEntityService.restoreIndices(eq(mockOpContext), any(RestoreIndicesArgs.class), any()))
         .thenReturn(Collections.singletonList(stalled))
         .thenReturn(Collections.singletonList(stalled));
@@ -669,20 +678,11 @@ public class SendMAEStepTest {
 
   @Test
   public void testKeysetFailedBatchReportsTheCursorItStartsAfter() {
-    parsedArgs.put(RestoreIndices.ORDER_BY_CREATED_ON_ARG_NAME, Optional.of("true"));
-    parsedArgs.put(RestoreIndices.BATCH_SIZE_ARG_NAME, Optional.of("1"));
-    Timestamp t1 = Timestamp.from(Instant.parse("2026-12-17T00:00:01Z"));
-    RestoreIndicesResult first = new RestoreIndicesResult();
-    first.rowsMigrated = 1;
-    first.lastCreatedOn = t1;
-    first.lastUrn = "urn:li:test:1";
-    first.lastAspect = "aspectA";
+    RestoreIndicesResult first = setupSingleRowCreatedOnBatch();
     RestoreIndicesResult failedBatch = new RestoreIndicesResult();
     failedBatch.failed = true;
 
-    when(mockEntityService.countAspect(
-            any(OperationContext.class), any(RestoreIndicesArgs.class), any()))
-        .thenReturn(5);
+    mockAspectCount(5);
     when(mockEntityService.restoreIndices(eq(mockOpContext), any(RestoreIndicesArgs.class), any()))
         .thenReturn(Collections.singletonList(first))
         .thenReturn(Collections.singletonList(failedBatch));
@@ -781,9 +781,7 @@ public class SendMAEStepTest {
     allIgnored.lastUrn = "urn:li:test:1";
     allIgnored.lastAspect = "aspectA";
 
-    when(mockEntityService.countAspect(
-            any(OperationContext.class), any(RestoreIndicesArgs.class), any()))
-        .thenReturn(2);
+    mockAspectCount(2);
     when(mockEntityService.restoreIndices(eq(mockOpContext), any(RestoreIndicesArgs.class), any()))
         .thenReturn(Collections.singletonList(allIgnored))
         .thenReturn(Collections.singletonList(new RestoreIndicesResult()));
