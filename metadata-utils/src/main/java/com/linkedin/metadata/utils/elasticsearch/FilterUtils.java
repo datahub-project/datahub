@@ -154,12 +154,23 @@ public class FilterUtils {
    */
   @Nonnull
   public static Filter excludeVersionSnapshots(@Nonnull final Filter filter) {
-    final Criterion notSnapshot =
-        CriterionUtils.buildCriterion(IS_SNAPSHOT_FIELD_NAME, Condition.EQUAL, true, "true");
+    return withSnapshotCriterion(filter, true);
+  }
+
+  /** The filter with "is a version snapshot" added to every OR branch. */
+  @Nonnull
+  public static Filter onlyVersionSnapshots(@Nonnull final Filter filter) {
+    return withSnapshotCriterion(filter, false);
+  }
+
+  @Nonnull
+  private static Filter withSnapshotCriterion(@Nonnull final Filter filter, final boolean negated) {
+    final Criterion snapshotCriterion =
+        CriterionUtils.buildCriterion(IS_SNAPSHOT_FIELD_NAME, Condition.EQUAL, negated, "true");
     final ConjunctiveCriterionArray branches = new ConjunctiveCriterionArray();
     for (ConjunctiveCriterion branch : filter.getOr()) {
       final CriterionArray and = new CriterionArray(branch.getAnd());
-      and.add(notSnapshot);
+      and.add(snapshotCriterion);
       branches.add(new ConjunctiveCriterion().setAnd(and));
     }
     return new Filter().setOr(branches);

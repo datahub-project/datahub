@@ -21,6 +21,7 @@ import com.linkedin.structured.StructuredPropertyDefinition;
 import java.util.Collections;
 import java.util.Iterator;
 import java.util.List;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -38,6 +39,8 @@ public class EntityWithPropertyIterator implements Iterator<ScrollResult> {
   @Nullable private final EntityRegistry entityRegistry;
   // When set, replaces the retriever's default flags, which leave out soft-deleted entities.
   @Nullable private final SearchFlags searchFlags;
+  // Narrows the search further, e.g. to leave out version snapshots when every version is searched.
+  @Builder.Default private final UnaryOperator<Filter> narrowFilter = UnaryOperator.identity();
   private int count;
   @Builder.Default private String scrollId = null;
   @Builder.Default private boolean started = false;
@@ -56,13 +59,6 @@ public class EntityWithPropertyIterator implements Iterator<ScrollResult> {
   }
 
   private Filter getFilter() {
-    return propertyExistsFilter(propertyUrn, definition);
-  }
-
-  /** Matches documents that hold a value for the property. */
-  @Nonnull
-  public static Filter propertyExistsFilter(
-      @Nonnull Urn propertyUrn, @Nullable StructuredPropertyDefinition definition) {
     Filter propertyFilter = new Filter();
     final ConjunctiveCriterionArray disjunction = new ConjunctiveCriterionArray();
     final ConjunctiveCriterion conjunction = new ConjunctiveCriterion();
@@ -79,7 +75,7 @@ public class EntityWithPropertyIterator implements Iterator<ScrollResult> {
     disjunction.add(conjunction);
     propertyFilter.setOr(disjunction);
 
-    return propertyFilter;
+    return narrowFilter.apply(propertyFilter);
   }
 
   @Override

@@ -1,14 +1,10 @@
 package com.linkedin.metadata.entity.versioning.validation;
 
-import static com.linkedin.metadata.Constants.IS_SNAPSHOT_FIELD_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
-import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_KEY_ASPECT_NAME;
-import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
 
 import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.entity.Aspect;
-import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
@@ -17,26 +13,14 @@ import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.metadata.entity.SearchRetriever;
-import com.linkedin.metadata.models.StructuredPropertyUtils;
-import com.linkedin.metadata.models.registry.EntityRegistry;
-import com.linkedin.metadata.query.filter.Condition;
-import com.linkedin.metadata.query.filter.ConjunctiveCriterion;
-import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
-import com.linkedin.metadata.query.filter.Criterion;
-import com.linkedin.metadata.query.filter.CriterionArray;
-import com.linkedin.metadata.query.filter.Filter;
-import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.structuredproperties.util.EntityWithPropertyIterator;
-import com.linkedin.metadata.utils.CriterionUtils;
+import com.linkedin.metadata.utils.elasticsearch.FilterUtils;
 import com.linkedin.structured.StructuredPropertyDefinition;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ValidationContext;
-import java.util.ArrayList;
 import java.util.Collection;
-import java.util.List;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
-import javax.annotation.Nullable;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.experimental.Accessors;
@@ -47,7 +31,8 @@ import lombok.experimental.Accessors;
  * values), and a property recreated under the same URN must not take over the frozen values. The
  * reference cleanup that follows a hard delete doesn't reach snapshots, so without this check they
  * would keep values with no definition. System callers are checked too. A soft delete leaves the
- * definition in place and stays allowed.
+ * definition in place and stays allowed: this is registered only for a DELETE of the key or
+ * definition aspect.
  *
  * <p>Not checked: an ingestion rollback, which must not stop halfway through its rows (and whose
  * soft form deletes the key aspect here as well), and the removal of an oversized aspect.
@@ -73,8 +58,7 @@ public class SnapshotHeldPropertyDeleteValidator extends AspectPayloadValidator 
     }
     final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
     for (BatchItem item : mcpItems) {
-      if (isHardDelete(item)
-          && snapshotHoldsValue(item.getUrn(), operationContext, retrieverContext)) {
+      if (snapshotHoldsValue(item.getUrn(), operationContext, retrieverContext)) {
         exceptions.addException(
             AspectValidationException.forItem(
                 item,
@@ -104,76 +88,31 @@ public class SnapshotHeldPropertyDeleteValidator extends AspectPayloadValidator 
         && (validationContext.isRollbackDeletion() || validationContext.isRemediationDeletion());
   }
 
-  private static boolean isHardDelete(@Nonnull BatchItem item) {
-    final boolean deletesDefinition =
-        STRUCTURED_PROPERTY_KEY_ASPECT_NAME.equals(item.getAspectName())
-            || STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME.equals(item.getAspectName());
-    return ChangeType.DELETE.equals(item.getChangeType()) && deletesDefinition;
-  }
-
   private static boolean snapshotHoldsValue(
       @Nonnull Urn propertyUrn,
       @Nonnull OperationFingerprint operationContext,
       @Nonnull RetrieverContext retrieverContext) {
-    final StructuredPropertyDefinition definition =
-        currentDefinition(propertyUrn, operationContext, retrieverContext);
-    if (definition == null || !definition.hasEntityTypes()) {
-      return false;
-    }
-    final Filter filter = snapshotHolderFilter(propertyUrn, definition);
-    final EntityRegistry entityRegistry = retrieverContext.getAspectRetriever().getEntityRegistry();
-    // One search per entity type with a limit of 1: a single hit is enough to refuse.
-    return definition.getEntityTypes().stream()
-        .map(StructuredPropertyUtils::getValueTypeId)
-        .filter(entityType -> !handling().isUnknown(entityRegistry, entityType, null))
-        .anyMatch(entityType -> hasHit(entityType, filter, retrieverContext));
-  }
-
-  @Nullable
-  private static StructuredPropertyDefinition currentDefinition(
-      @Nonnull Urn propertyUrn,
-      @Nonnull OperationFingerprint operationContext,
-      @Nonnull RetrieverContext retrieverContext) {
-    final Aspect aspect =
+    final Aspect definition =
         retrieverContext
             .getAspectRetriever()
             .getLatestAspectObject(
                 operationContext, propertyUrn, STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME);
-    return aspect == null ? null : new StructuredPropertyDefinition(aspect.data());
-  }
-
-  /** The property-exists filter used by reference cleanup, limited to version snapshots. */
-  @Nonnull
-  static Filter snapshotHolderFilter(
-      @Nonnull Urn propertyUrn, @Nonnull StructuredPropertyDefinition definition) {
-    final Criterion isSnapshot =
-        CriterionUtils.buildCriterion(IS_SNAPSHOT_FIELD_NAME, Condition.EQUAL, "true");
-    final ConjunctiveCriterionArray branches = new ConjunctiveCriterionArray();
-    for (ConjunctiveCriterion branch :
-        EntityWithPropertyIterator.propertyExistsFilter(propertyUrn, definition).getOr()) {
-      final CriterionArray and = new CriterionArray(branch.getAnd());
-      and.add(isSnapshot);
-      branches.add(new ConjunctiveCriterion().setAnd(and));
+    if (definition == null) {
+      return false;
     }
-    return new Filter().setOr(branches);
-  }
-
-  private static boolean hasHit(
-      @Nonnull String entityType,
-      @Nonnull Filter filter,
-      @Nonnull RetrieverContext retrieverContext) {
     // All versions and soft-deleted documents: a snapshot is never the latest version, and a
     // soft-deleted snapshot still holds its value.
-    final ScrollResult result =
-        retrieverContext
-            .getSearchRetriever()
-            .scroll(
-                List.of(entityType),
-                filter,
-                null,
-                1,
-                new ArrayList<>(),
-                SearchRetriever.RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS_INCLUDE_SOFT_DELETED);
-    return result != null && result.getEntities() != null && !result.getEntities().isEmpty();
+    final EntityWithPropertyIterator holders =
+        EntityWithPropertyIterator.builder()
+            .propertyUrn(propertyUrn)
+            .definition(new StructuredPropertyDefinition(definition.data()))
+            .searchRetriever(retrieverContext.getSearchRetriever())
+            .entityRegistry(retrieverContext.getAspectRetriever().getEntityRegistry())
+            .searchFlags(
+                SearchRetriever.RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS_INCLUDE_SOFT_DELETED)
+            .narrowFilter(FilterUtils::onlyVersionSnapshots)
+            .count(1)
+            .build();
+    return holders.hasNext() && !holders.next().getEntities().isEmpty();
   }
 }

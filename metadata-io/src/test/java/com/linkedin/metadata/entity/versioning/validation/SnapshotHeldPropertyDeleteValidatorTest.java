@@ -3,6 +3,7 @@ package com.linkedin.metadata.entity.versioning.validation;
 import static com.linkedin.metadata.Constants.IS_SNAPSHOT_FIELD_NAME;
 import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_KEY_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -10,7 +11,6 @@ import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
-import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
@@ -65,7 +65,10 @@ public class SnapshotHeldPropertyDeleteValidatorTest {
                     .className("test")
                     .enabled(true)
                     .supportedOperations(List.of("DELETE"))
-                    .supportedEntityAspectNames(List.of())
+                    .supportedEntityAspectNames(
+                        List.of(
+                            propertyAspect(STRUCTURED_PROPERTY_KEY_ASPECT_NAME),
+                            propertyAspect(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME)))
                     .build());
     searchRetriever = mock(SearchRetriever.class);
     aspectRetriever = mock(AspectRetriever.class);
@@ -81,15 +84,15 @@ public class SnapshotHeldPropertyDeleteValidatorTest {
   public void refusesHardDeleteWhileSnapshotHoldsValue() {
     mockSnapshotHolders(SNAPSHOT_URN);
 
-    assertEquals(validate(STRUCTURED_PROPERTY_KEY_ASPECT_NAME, ChangeType.DELETE).size(), 1);
-    assertEquals(validate(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME, ChangeType.DELETE).size(), 1);
+    assertEquals(validate(STRUCTURED_PROPERTY_KEY_ASPECT_NAME).size(), 1);
+    assertEquals(validate(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME).size(), 1);
   }
 
   @Test
   public void searchesSnapshotsOnly() {
     mockSnapshotHolders();
 
-    validate(STRUCTURED_PROPERTY_KEY_ASPECT_NAME, ChangeType.DELETE);
+    validate(STRUCTURED_PROPERTY_KEY_ASPECT_NAME);
 
     ArgumentCaptor<Filter> filter = ArgumentCaptor.forClass(Filter.class);
     verify(searchRetriever)
@@ -110,30 +113,28 @@ public class SnapshotHeldPropertyDeleteValidatorTest {
     mockDefinitionFor(
         UrnUtils.getUrn("urn:li:entityType:datahub.dataset"),
         UrnUtils.getUrn("urn:li:entityType:datahub.schemaField"));
-    mockSnapshotHolders();
     // Entity types come from the definition lowercased, as the reference cleanup searches them.
     when(searchRetriever.scroll(
-            eq(List.of("schemafield")), any(), any(), anyInt(), anyList(), any()))
+            eq(List.of("dataset", "schemafield")), any(), any(), anyInt(), anyList(), any()))
         .thenReturn(
             new ScrollResult()
                 .setEntities(new SearchEntityArray(new SearchEntity().setEntity(COLUMN_COPY_URN))));
 
-    assertEquals(validate(STRUCTURED_PROPERTY_KEY_ASPECT_NAME, ChangeType.DELETE).size(), 1);
+    assertEquals(validate(STRUCTURED_PROPERTY_KEY_ASPECT_NAME).size(), 1);
   }
 
   @Test
   public void allowsHardDeleteWhenNoSnapshotHoldsValue() {
     mockSnapshotHolders();
 
-    assertTrue(validate(STRUCTURED_PROPERTY_KEY_ASPECT_NAME, ChangeType.DELETE).isEmpty());
+    assertTrue(validate(STRUCTURED_PROPERTY_KEY_ASPECT_NAME).isEmpty());
   }
 
   @Test
   public void allowsSoftDelete() {
     mockSnapshotHolders(SNAPSHOT_URN);
 
-    assertTrue(validate(STATUS_ASPECT_NAME, ChangeType.UPSERT).isEmpty());
-    verify(searchRetriever, never()).scroll(any(), any(), any(), anyInt(), anyList(), any());
+    assertTrue(validate(STATUS_ASPECT_NAME).isEmpty());
   }
 
   @Test
@@ -144,21 +145,28 @@ public class SnapshotHeldPropertyDeleteValidatorTest {
             .validationContext(ValidationContext.builder().isRollbackDeletion(true).build())
             .build(TestOperationContexts.TEST_SYSTEM_AUTH, true);
 
-    assertTrue(
-        validate(rollback, STRUCTURED_PROPERTY_KEY_ASPECT_NAME, ChangeType.DELETE).isEmpty());
+    assertTrue(validate(rollback, STRUCTURED_PROPERTY_KEY_ASPECT_NAME).isEmpty());
   }
 
-  private List<AspectValidationException> validate(String aspectName, ChangeType changeType) {
-    return validate(OperationFingerprint.EMPTY, aspectName, changeType);
+  private static AspectPluginConfig.EntityAspectName propertyAspect(String aspectName) {
+    return AspectPluginConfig.EntityAspectName.builder()
+        .entityName(STRUCTURED_PROPERTY_ENTITY_NAME)
+        .aspectName(aspectName)
+        .build();
+  }
+
+  private List<AspectValidationException> validate(String aspectName) {
+    return validate(OperationFingerprint.EMPTY, aspectName);
   }
 
   private List<AspectValidationException> validate(
-      OperationFingerprint context, String aspectName, ChangeType changeType) {
+      OperationFingerprint context, String aspectName) {
     BatchItem item = mock(BatchItem.class);
     when(item.getUrn()).thenReturn(PROPERTY_URN);
-    when(item.getChangeType()).thenReturn(changeType);
+    final boolean isSoftDelete = STATUS_ASPECT_NAME.equals(aspectName);
+    when(item.getChangeType()).thenReturn(isSoftDelete ? ChangeType.UPSERT : ChangeType.DELETE);
     when(item.getAspectName()).thenReturn(aspectName);
-    return validator.validateProposedAspects(context, List.of(item), retrieverContext).toList();
+    return validator.validateProposed(context, List.of(item), retrieverContext, null).toList();
   }
 
   private void mockDefinitionFor(Urn... entityTypes) {

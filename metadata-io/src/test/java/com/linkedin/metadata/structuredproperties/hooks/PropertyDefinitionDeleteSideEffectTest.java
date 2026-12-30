@@ -3,7 +3,8 @@ package com.linkedin.metadata.structuredproperties.hooks;
 import static com.linkedin.metadata.Constants.IF_ENTITY_EXISTS_HEADER_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_KEY_ASPECT_NAME;
-import static com.linkedin.metadata.entity.SearchRetriever.RETRIEVER_SEARCH_FLAGS_INCLUDE_SOFT_DELETED;
+import static com.linkedin.metadata.entity.SearchRetriever.RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS_INCLUDE_SOFT_DELETED;
+import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
 import static com.linkedin.metadata.utils.CriterionUtils.buildExistsCriterion;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -30,6 +31,7 @@ import com.linkedin.metadata.aspect.batch.PatchMCP;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.query.filter.Condition;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterion;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
 import com.linkedin.metadata.query.filter.Criterion;
@@ -123,7 +125,7 @@ public class PropertyDefinitionDeleteSideEffectTest {
             nullable(String.class),
             anyInt(),
             anyList(),
-            eq(RETRIEVER_SEARCH_FLAGS_INCLUDE_SOFT_DELETED)))
+            eq(RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS_INCLUDE_SOFT_DELETED)))
         .thenReturn(scrollResult);
 
     retrieverContext =
@@ -169,7 +171,7 @@ public class PropertyDefinitionDeleteSideEffectTest {
             nullable(String.class),
             anyInt(),
             anyList(),
-            eq(RETRIEVER_SEARCH_FLAGS_INCLUDE_SOFT_DELETED));
+            eq(RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS_INCLUDE_SOFT_DELETED));
 
     JsonPatch expectedPatch =
         Json.createPatchBuilder().remove("/properties/" + TEST_PROPERTY_URN).build();
@@ -219,7 +221,7 @@ public class PropertyDefinitionDeleteSideEffectTest {
             nullable(String.class),
             anyInt(),
             anyList(),
-            eq(RETRIEVER_SEARCH_FLAGS_INCLUDE_SOFT_DELETED));
+            eq(RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS_INCLUDE_SOFT_DELETED));
   }
 
   @Test
@@ -257,7 +259,7 @@ public class PropertyDefinitionDeleteSideEffectTest {
             nullable(String.class),
             anyInt(),
             anyList(),
-            eq(RETRIEVER_SEARCH_FLAGS_INCLUDE_SOFT_DELETED));
+            eq(RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS_INCLUDE_SOFT_DELETED));
 
     JsonPatch expectedPatch =
         Json.createPatchBuilder().remove("/properties/" + TEST_PROPERTY_URN).build();
@@ -292,7 +294,7 @@ public class PropertyDefinitionDeleteSideEffectTest {
             nullable(String.class),
             anyInt(),
             anyList(),
-            eq(RETRIEVER_SEARCH_FLAGS_INCLUDE_SOFT_DELETED)))
+            eq(RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS_INCLUDE_SOFT_DELETED)))
         .thenReturn(scrollResult);
 
     List<MCPItem> result = runDefinitionDelete(definition);
@@ -304,7 +306,7 @@ public class PropertyDefinitionDeleteSideEffectTest {
             nullable(String.class),
             anyInt(),
             anyList(),
-            eq(RETRIEVER_SEARCH_FLAGS_INCLUDE_SOFT_DELETED));
+            eq(RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS_INCLUDE_SOFT_DELETED));
     assertEquals(result.size(), 1);
     assertEquals(result.get(0).getUrn(), TEST_DATASET_URN);
   }
@@ -339,7 +341,7 @@ public class PropertyDefinitionDeleteSideEffectTest {
             nullable(String.class),
             anyInt(),
             anyList(),
-            eq(RETRIEVER_SEARCH_FLAGS_INCLUDE_SOFT_DELETED)))
+            eq(RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS_INCLUDE_SOFT_DELETED)))
         .thenReturn(scrollResult);
 
     List<MCPItem> result = runDefinitionDelete(definition);
@@ -368,7 +370,7 @@ public class PropertyDefinitionDeleteSideEffectTest {
             nullable(String.class),
             anyInt(),
             anyList(),
-            eq(RETRIEVER_SEARCH_FLAGS_INCLUDE_SOFT_DELETED));
+            eq(RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS_INCLUDE_SOFT_DELETED));
   }
 
   @Test
@@ -426,6 +428,7 @@ public class PropertyDefinitionDeleteSideEffectTest {
         .collect(Collectors.toList());
   }
 
+  /** Holders of the property, never version snapshots: a cleanup patch must not reach one. */
   private static Filter expectedFilter() {
     Filter propertyFilter = new Filter();
     final ConjunctiveCriterionArray disjunction = new ConjunctiveCriterionArray();
@@ -437,6 +440,7 @@ public class PropertyDefinitionDeleteSideEffectTest {
             "structuredProperties._versioned.io_acryl_privacy_retentionTime.00000000000001.string");
 
     andCriterion.add(propertyExistsCriterion);
+    andCriterion.add(buildCriterion("isSnapshot", Condition.EQUAL, true, "true"));
     conjunction.setAnd(andCriterion);
     disjunction.add(conjunction);
     propertyFilter.setOr(disjunction);
