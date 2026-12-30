@@ -1262,15 +1262,11 @@ class SnowflakeSemanticModelMapper:
     ) -> List[BrowsePathEntryClass]:
         entries: List[BrowsePathEntryClass] = []
         if self.config.platform_instance:
-            entries.append(
-                BrowsePathEntryClass(
-                    id=self.config.platform_instance,
-                    urn=make_dataplatform_instance_urn(
-                        self.platform, self.config.platform_instance
-                    ),
-                )
+            instance_urn = make_dataplatform_instance_urn(
+                self.platform, self.config.platform_instance
             )
-        # Id-only db/schema entries render as separate browse folders, and an
+            entries.append(BrowsePathEntryClass(id=instance_urn, urn=instance_urn))
+        # Id-only instance/db/schema entries render as separate browse folders, and an
         # explicit browsePathsV2 wins over the path derived from container.
         db_urn = self.identifiers.gen_database_key(db_name).as_urn()
         entries.append(BrowsePathEntryClass(id=db_urn, urn=db_urn))
