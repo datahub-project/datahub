@@ -120,6 +120,15 @@ public class SearchTemplateGoldenTest {
         "structuredExact/dataset.json",
         render("urn:li:searchTemplate:structuredExact", "\"orders\"", dataset));
     rendered.put(
+        "structured-columns/dataset.json",
+        render(
+            "urn:li:searchTemplate:structured-columns",
+            SearchTemplateFixtures.FULLTEXT_QUERY,
+            dataset));
+    rendered.put(
+        "structuredExact-columns/dataset.json",
+        render("urn:li:searchTemplate:structuredExact-columns", "\"orders\"", dataset));
+    rendered.put(
         "identity/dataset.json",
         render(
             "urn:li:searchTemplate:identity",

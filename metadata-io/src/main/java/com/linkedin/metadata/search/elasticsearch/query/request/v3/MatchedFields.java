@@ -698,20 +698,26 @@ public final class MatchedFields {
     return lastQueryForms.stream().anyMatch(form::startsWith);
   }
 
-  /**
-   * The forms the analyzers keep of one word: the word, with case and accents folded, and for an
-   * identifier its parts around the underscores, without short words and stop words.
-   */
   @Nonnull
   private List<String> forms(@Nonnull final String word) {
+    return keptForms(word, minWordLength);
+  }
+
+  /**
+   * The forms the analyzers keep of one word: the word, with case and accents folded, and for an
+   * identifier its parts around the underscores, without stop words and words shorter than {@code
+   * minWordLength}.
+   */
+  @Nonnull
+  public static List<String> keptForms(@Nonnull final String word, final int minWordLength) {
     final String folded = SearchTemplateSynonyms.fold(word);
     final List<String> forms = new ArrayList<>();
-    if (isKept(folded)) {
+    if (isKept(folded, minWordLength)) {
       forms.add(folded);
     }
     if (folded.indexOf('_') >= 0) {
       for (String part : UNDERSCORES.split(folded)) {
-        if (isKept(part) && !forms.contains(part)) {
+        if (isKept(part, minWordLength) && !forms.contains(part)) {
           forms.add(part);
         }
       }
@@ -775,7 +781,7 @@ public final class MatchedFields {
     return parts;
   }
 
-  private boolean isKept(@Nonnull final String word) {
+  private static boolean isKept(@Nonnull final String word, final int minWordLength) {
     return word.length() >= Math.max(1, minWordLength)
         && !DATAHUB_STOP_WORDS_LIST.contains(word)
         && !EnglishAnalyzer.ENGLISH_STOP_WORDS_SET.contains(word);
