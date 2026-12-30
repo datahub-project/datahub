@@ -1924,7 +1924,10 @@ module.exports = {
             type: "doc",
             id: "docs/rfcs/README",
           },
-          items: ["docs/rfcs/active/15918-cli-profile-management"],
+          items: [
+            "docs/rfcs/active/15918-cli-profile-management",
+            "docs/rfcs/active/22305-semantic-model-member-reuse",
+          ],
         },
         "SECURITY",
       ],
