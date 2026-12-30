@@ -12,6 +12,8 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from typing import Optional
+
 from datahub.metadata.schema_classes import AuditStampClass, EntityChangeEventClass
 from datahub_actions.utils.social_util import get_message_from_entity_change_event
 
@@ -51,3 +53,22 @@ def test_social_util_tech_schema():
         message
         == ">✏️ *System* has added field *payload* in schema for kafka dataset <http://localhost:9002/dataset/urn:li:dataset:(urn:li:dataPlatform:kafka,PlatformEvent_v1,PROD)|PlatformEvent_v1>."
     )
+
+
+def test_structured_property_change_is_posted_once():
+    def message(category: str) -> Optional[str]:
+        event = EntityChangeEventClass(
+            entityType="dataset",
+            entityUrn="urn:li:dataset:(urn:li:dataPlatform:kafka,PlatformEvent_v1,PROD)",
+            category=category,
+            operation="ADD",
+            modifier="urn:li:structuredProperty:retention",
+            auditStamp=AuditStampClass(time=123, actor="urn:li:corpuser:jdoe"),
+            version=0,
+        )
+        return get_message_from_entity_change_event(
+            event, "http://localhost:9002", None, "slack"
+        )
+
+    assert message("STRUCTURED_PROPERTY") is not None
+    assert message("STRUCTURED_PROPERTY_BY_SOURCE") is None
