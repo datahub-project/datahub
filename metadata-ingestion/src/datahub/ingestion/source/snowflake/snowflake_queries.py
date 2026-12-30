@@ -9,7 +9,7 @@ import tempfile
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import cached_property
-from typing import Any, Dict, Iterable, List, Optional, Set, Union
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple, Union
 
 import pydantic
 from typing_extensions import Self
@@ -140,6 +140,7 @@ class _DownstreamTarget:
     downstream: Optional[UrnStr]
     column_lineage: Optional[List[ColumnLineageInfo]]
     secondary_id: Optional[str]
+    has_unusable_column_lineage: bool = False
 
     def __post_init__(self) -> None:
         if (self.downstream is None) != (self.column_lineage is None):
@@ -911,25 +912,6 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
             )
             return
 
-        # Reaching here with has_stream_objects=True means stream_clean is True
-        # (the bypass above returned early for all other stream cases).
-        if stream_clean:
-            self.report.num_stream_queries_clean_fast_path += 1
-            n_cll_cols = sum(
-                len(col.get("directSources") or [])
-                for obj in objects_modified
-                for col in obj.get("columns") or []
-            )
-            downstream_names = [obj.get("objectName", "?") for obj in objects_modified]
-            logger.debug(
-                "Stream query preserved on PreparsedQuery path: "
-                "query_id=%s, query_type=%s, cll_columns=%d, downstreams=%s",
-                res["query_id"],
-                snowflake_query_type,
-                n_cll_cols,
-                downstream_names,
-            )
-
         if snowflake_query_type == "CALL":
             # The statements a procedure runs are logged as their own rows, with
             # root_query_id set to the outermost CALL (also for nested calls), and
@@ -981,6 +963,7 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                         user=user,
                         default_db=res["default_db"],
                         default_schema=res["default_schema"],
+                        usage_multiplier=res["query_count"],
                         query_hash=get_query_fingerprint(
                             query_text, self.identifiers.platform, fast=True
                         ),
@@ -1028,12 +1011,12 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
             query_id=res["query_id"],
         )
 
-        if objects_modified and not targets:
-            self.structured_reporter.warning(
-                "All downstream objects failed; falling back to SQL-based lineage",
-                context=f"query_id={res['query_id']}, "
-                f"num_objects={len(objects_modified)}",
-            )
+        if self._should_fallback_downstream_targets(
+            objects_modified,
+            targets,
+            is_multi_target,
+            query_id=res["query_id"],
+        ):
             yield ObservedQuery(
                 query=query_text,
                 session_id=res["session_id"],
@@ -1049,6 +1032,21 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                 source_query_id=res["query_id"],
             )
             return
+
+        if stream_clean:
+            self.report.num_stream_queries_clean_fast_path += 1
+            logger.debug(
+                "Stream query preserved on PreparsedQuery path: "
+                "query_id=%s, query_type=%s, cll_sources=%d, downstreams=%s",
+                res["query_id"],
+                snowflake_query_type,
+                sum(
+                    len(col.upstreams)
+                    for target in targets
+                    for col in target.column_lineage or []
+                ),
+                [target.downstream for target in targets if target.downstream],
+            )
 
         for i, target in enumerate(targets):
             # Only the first entry carries query_count; subsequent entries get 0
@@ -1134,51 +1132,10 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
         else:
             for obj in objects_modified:
                 try:
+                    object_name = obj["objectName"]
                     obj_downstream = self.identifiers.gen_dataset_urn(
                         self.identifiers.get_dataset_identifier_from_qualified_name(
-                            obj["objectName"]
-                        )
-                    )
-                    obj_column_lineage: List[ColumnLineageInfo] = []
-                    for modified_column in obj["columns"]:
-                        obj_column_lineage.append(
-                            ColumnLineageInfo(
-                                downstream=DownstreamColumnRef(
-                                    table=obj_downstream,
-                                    column=self.identifiers.snowflake_column_identifier(
-                                        modified_column["columnName"]
-                                    ),
-                                ),
-                                upstreams=[
-                                    ColumnRef(
-                                        table=self.identifiers.gen_dataset_urn(
-                                            self.identifiers.get_dataset_identifier_from_qualified_name(
-                                                upstream["objectName"]
-                                            )
-                                        ),
-                                        column=self.identifiers.snowflake_column_identifier(
-                                            upstream["columnName"]
-                                        ),
-                                    )
-                                    for upstream in modified_column["directSources"]
-                                    if upstream["objectDomain"]
-                                    in SnowflakeQuery.ACCESS_HISTORY_TABLE_VIEW_DOMAINS
-                                ],
-                            )
-                        )
-
-                    # Multi-target INSERTs need a unique query_id per downstream table
-                    # so SqlParsingAggregator treats each as a distinct lineage entry.
-                    secondary_id = query_secondary_fingerprint
-                    if is_multi_target:
-                        base = secondary_id or ""
-                        secondary_id = f"{base}_{obj['objectName']}"
-
-                    targets.append(
-                        _DownstreamTarget(
-                            downstream=obj_downstream,
-                            column_lineage=obj_column_lineage,
-                            secondary_id=secondary_id,
+                            object_name
                         )
                     )
                 except (KeyError, TypeError, ValueError) as e:
@@ -1188,8 +1145,109 @@ class SnowflakeQueriesExtractor(SnowflakeStructuredReportMixin, Closeable):
                         f"object={obj.get('objectName') or '<unknown>'}",
                         exc=e,
                     )
+                    continue
+
+                # Multi-target INSERTs need a unique query_id per downstream table
+                # so SqlParsingAggregator treats each as a distinct lineage entry.
+                secondary_id = query_secondary_fingerprint
+                if is_multi_target:
+                    secondary_id = f"{secondary_id or ''}_{object_name}"
+
+                column_lineage, has_unusable_column_lineage = (
+                    self._build_downstream_column_lineage(
+                        obj.get("columns"),
+                        obj_downstream,
+                        context=f"query_id={query_id}, object={object_name}",
+                    )
+                )
+                targets.append(
+                    _DownstreamTarget(
+                        downstream=obj_downstream,
+                        column_lineage=column_lineage,
+                        secondary_id=secondary_id,
+                        has_unusable_column_lineage=has_unusable_column_lineage,
+                    )
+                )
 
         return targets
+
+    def _should_fallback_downstream_targets(
+        self,
+        objects_modified: List[Dict[str, Any]],
+        targets: List[_DownstreamTarget],
+        is_multi_target: bool,
+        query_id: str,
+    ) -> bool:
+        if objects_modified and not targets:
+            self.structured_reporter.warning(
+                "All downstream objects failed; falling back to SQL-based lineage",
+                context=f"query_id={query_id}, num_objects={len(objects_modified)}",
+            )
+            return True
+        return (
+            not is_multi_target
+            and len(targets) == 1
+            and targets[0].has_unusable_column_lineage
+            and not any(col.upstreams for col in targets[0].column_lineage or [])
+        )
+
+    def _build_downstream_column_lineage(
+        self, columns: Any, downstream: UrnStr, context: str
+    ) -> Tuple[List[ColumnLineageInfo], bool]:
+        if not isinstance(columns, list):
+            self.structured_reporter.warning(
+                "Invalid downstream columns in audit log", context=context
+            )
+            return [], True
+
+        lineage: List[ColumnLineageInfo] = []
+        has_unusable_column_lineage = False
+        for i, modified_column in enumerate(columns):
+            try:
+                if not isinstance(modified_column, dict):
+                    raise TypeError("Expected a column object")
+                column_name = modified_column["columnName"]
+                if not isinstance(column_name, str) or not column_name.strip():
+                    raise ValueError("Expected a non-empty column name")
+                sources = modified_column.get("directSources")
+                if sources is None:
+                    has_unusable_column_lineage = True
+                    continue
+                if not isinstance(sources, list):
+                    raise TypeError("Expected a list of direct sources")
+                lineage.append(
+                    ColumnLineageInfo(
+                        downstream=DownstreamColumnRef(
+                            table=downstream,
+                            column=self.identifiers.snowflake_column_identifier(
+                                column_name
+                            ),
+                        ),
+                        upstreams=[
+                            ColumnRef(
+                                table=self.identifiers.gen_dataset_urn(
+                                    self.identifiers.get_dataset_identifier_from_qualified_name(
+                                        upstream["objectName"]
+                                    )
+                                ),
+                                column=self.identifiers.snowflake_column_identifier(
+                                    upstream["columnName"]
+                                ),
+                            )
+                            for upstream in sources
+                            if upstream["objectDomain"]
+                            in SnowflakeQuery.ACCESS_HISTORY_TABLE_VIEW_DOMAINS
+                        ],
+                    )
+                )
+            except (AttributeError, KeyError, TypeError, ValueError) as e:
+                has_unusable_column_lineage = True
+                self.structured_reporter.warning(
+                    "Failed to process downstream column",
+                    context=f"{context}, column_index={i}",
+                    exc=e,
+                )
+        return lineage, has_unusable_column_lineage
 
     @staticmethod
     def _get_ddl_property(properties: dict, key: str) -> str:
