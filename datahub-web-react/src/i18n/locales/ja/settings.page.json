@@ -10,6 +10,7 @@
     "nav.myNotifications": "自分の通知",
     "nav.mySubscriptions": "自分のサブスクリプション",
     "nav.ownershipTypes": "Ownership Type",
+    "nav.environments": "環境",
     "nav.permissions": "権限",
     "nav.personal": "個人設定",
     "nav.preferences": "環境設定",
@@ -18,5 +19,7 @@
     "nav.collapseSidebar": "設定サイドバーを折りたたむ",
     "nav.expandSidebar": "設定サイドバーを展開する",
     "subTitle": "設定を管理します",
-    "title": "設定"
+    "title": "設定",
+    "nav.ai": "AI",
+    "nav.platform": "プラットフォーム"
 }

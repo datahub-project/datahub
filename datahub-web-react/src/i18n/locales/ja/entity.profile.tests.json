@@ -1,5 +1,12 @@
 {
     "resultText.failing": "失敗",
     "resultText.passing": "成功",
-    "summary.noTestsRun": "テストが実行されていません"
+    "summary.failingLabel": "失敗したテスト",
+    "summary.noTestsRun": "テストが実行されていません",
+    "summary.passingLabel": "成功したテスト",
+    "table.category": "カテゴリ",
+    "table.description": "説明",
+    "table.status": "ステータス",
+    "table.test": "テスト",
+    "testResults.emptyDescription": "ガバナンステストは、このAssetが組織の基準を満たしているかを確認します。テストの実行後、ここに結果が表示されます。"
 }

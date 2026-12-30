@@ -5,6 +5,8 @@
     "queriesTab.addUnauthorizedMessage": "このEntityにクエリを追加する権限がありません。",
     "queriesTab.downstreamQueriesTitle": "下流のクエリ",
     "queriesTab.downstreamQueriesTooltip": "下流のAssetで使用されるクエリ",
+    "queriesTab.emptyDescription": "このDatasetの理解と活用に役立つクエリを紹介しましょう。",
+    "queriesTab.emptyTitle": "クエリはまだありません",
     "queriesTab.highlightedQueriesTitle": "注目のクエリ",
     "queriesTab.highlightedQueriesTooltip": "このDatasetに関連する厳選されたクエリ",
     "queriesTab.noViewPermission": "このDatasetのクエリを表示する権限がありません。",
