@@ -1,5 +1,12 @@
 {
     "resultText.failing": "Non superato",
     "resultText.passing": "Superato",
-    "summary.noTestsRun": "Nessun test eseguito"
+    "summary.failingLabel": "Test non superati",
+    "summary.noTestsRun": "Nessun test eseguito",
+    "summary.passingLabel": "Test superati",
+    "table.category": "Categoria",
+    "table.description": "Descrizione",
+    "table.status": "Stato",
+    "table.test": "Test",
+    "testResults.emptyDescription": "I test di governance verificano questo asset rispetto agli standard dell'organizzazione. I risultati verranno mostrati qui dopo l'esecuzione dei test."
 }
