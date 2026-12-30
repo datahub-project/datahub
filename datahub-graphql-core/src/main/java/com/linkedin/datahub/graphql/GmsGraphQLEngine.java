@@ -4745,6 +4745,10 @@ public class GmsGraphQLEngine {
                     new EntityTypeResolver(
                         entityTypes, (env) -> ((VersionSet) env.getSource()).getLatestVersion()))
                 .dataFetcher(
+                    "head",
+                    new EntityTypeResolver(
+                        entityTypes, (env) -> ((VersionSet) env.getSource()).getHead()))
+                .dataFetcher(
                     "versionsSearch",
                     new VersionsSearchResolver(this.entityClient, this.viewService)));
     // Both fields hold URN-only stubs; load them so nested fields such as

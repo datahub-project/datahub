@@ -43,5 +43,8 @@ public class VersionSetMapper implements ModelMapper<EntityResponse, VersionSet>
     com.linkedin.versionset.VersionSetProperties versionProperties =
         new com.linkedin.versionset.VersionSetProperties(dataMap);
     versionSet.setLatestVersion(UrnToEntityMapper.map(context, versionProperties.getLatest()));
+    if (versionProperties.hasHead()) {
+      versionSet.setHead(UrnToEntityMapper.map(context, versionProperties.getHead()));
+    }
   }
 }
