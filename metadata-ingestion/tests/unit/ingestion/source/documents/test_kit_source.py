@@ -7,8 +7,6 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.source import TestConnectionReport
 from datahub.ingestion.api.workunit import MetadataWorkUnit
-from datahub.ingestion.source.documents.document_import_mode import DocumentImportMode
-from datahub.ingestion.source.documents.kit.builder import SourceDocumentBuilder
 from datahub.ingestion.source.documents.kit.change_detection import StoredDocument
 from datahub.ingestion.source.documents.kit.embedding import (
     create_inline_chunking_source,
@@ -50,9 +48,7 @@ class ExampleSource(IncrementalDocumentSourceBase):
             )
             if embeds
             else None,
-            source_document_builder=SourceDocumentBuilder(
-                "example", None, DocumentImportMode.EXTERNAL
-            ),
+            owner_attribution_source="urn:li:dataPlatform:example",
         )
         self.failure = failure
 

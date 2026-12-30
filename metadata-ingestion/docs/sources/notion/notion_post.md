@@ -103,9 +103,10 @@ source:
 
 The source uses content-based change detection:
 
-- Calculates SHA-256 hash of document content + embedding configuration
-- Compares hash with previous run to detect changes
-- Only reprocesses documents when hash changes
+- Stores a hash of each page's content and place in the hierarchy on its document in DataHub, along with a fingerprint of the processing and embedding settings
+- Compares both with the document DataHub already holds, so no local state file is needed
+- Skips embedding and emitting pages that did not change; pages are still downloaded on every run
+- Retries pages whose embedding failed on the next run
 - Tracks all emitted URNs to detect deletions
 
 This means:
@@ -203,8 +204,7 @@ Module behavior is constrained by source APIs, permissions, and metadata exposed
 
 - Ensure `stateful_ingestion.enabled: true` in config
 - Check DataHub connection (source needs to query previous state)
-- Verify state file path is writable (if using file-based state)
-- Look for state persistence logs in ingestion output
+- Check `num_documents_unchanged` in the ingestion report to see how many pages were skipped
 
 **Missing hierarchy/parent relationships:**
 

@@ -20,7 +20,6 @@ from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.source import MetadataWorkUnitProcessor, TestableSource
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.api.workunit_processor import WorkunitProcessor
-from datahub.ingestion.source.documents.kit.builder import SourceDocumentBuilder
 from datahub.ingestion.source.documents.kit.change_detection import (
     DOCUMENT_ENTITY_TYPE,
     DocumentChangeDetectionReport,
@@ -158,10 +157,12 @@ class IncrementalDocumentSourceBase(DocumentSourceBase):
         ctx: PipelineContext,
         report: IncrementalDocumentSourceReport,
         chunking_source: Optional[DocumentChunkingSource],
-        source_document_builder: SourceDocumentBuilder,
+        owner_attribution_source: str,
     ):
+        """`owner_attribution_source` marks the owners this source writes, so they can be
+        told apart from owners added in DataHub."""
         super().__init__(config, ctx, report, chunking_source)
-        self.source_document_builder = source_document_builder
+        self._owner_attribution_source = owner_attribution_source
         self.stale_entity_removal_handler = StaleEntityRemovalHandler(
             state_provider=self.state_provider,
             report=report,
@@ -245,6 +246,6 @@ class IncrementalDocumentSourceBase(DocumentSourceBase):
         return load_stored_documents(
             self.ctx.graph,
             urns,
-            self.source_document_builder.owner_attribution_source,
+            self._owner_attribution_source,
             self.report,
         )

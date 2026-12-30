@@ -37,7 +37,7 @@ Supports smart incremental updates via stateful ingestion:
 - **Content Change Detection**: Only reprocesses documents when content or embeddings config changes
 - **Deletion Detection**: Automatically removes stale entities from DataHub
 - **Recursive Discovery**: Start from root pages/databases, automatically discovers and ingests child pages
-- **State Persistence**: Maintains processing state between runs to skip unchanged documents
+- **Unchanged Pages**: Compares each page with what DataHub already holds and skips embedding it again if nothing changed. This needs a connection to DataHub. Pages are still downloaded on every run.
 
 #### Related Documentation
 

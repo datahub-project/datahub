@@ -23,10 +23,15 @@ from datahub.ingestion.api.source import (
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.embeddings import ServerEmbeddingRunError
+from datahub.ingestion.source.documents.kit.change_detection import (
+    StoredDocument,
+    check_unchanged,
+    compute_ingest_fingerprint,
+)
 from datahub.ingestion.source.documents.kit.embedding import (
     create_inline_chunking_source,
 )
-from datahub.ingestion.source.documents.kit.source import DocumentSourceBase
+from datahub.ingestion.source.documents.kit.source import IncrementalDocumentSourceBase
 from datahub.ingestion.source.notion.notion_config import NotionSourceConfig
 from datahub.ingestion.source.notion.notion_hierarchy import NotionHierarchyExtractor
 from datahub.ingestion.source.notion.notion_report import NotionSourceReport
@@ -37,15 +42,23 @@ from datahub.ingestion.source.unstructured.chunking_source import (
 from datahub.ingestion.source.unstructured.document_builder import (
     DocumentEntityBuilder,
 )
+from datahub.metadata.schema_classes import BrowsePathsV2Class
 
 logger = logging.getLogger(__name__)
+
+NOTION_PLATFORM_URN = "urn:li:dataPlatform:notion"
+PROP_CONTENT_HASH = "content_hash"
+PROP_INGEST_FINGERPRINT = "ingest_fingerprint"
+# Bump when the connector changes what it extracts from an unchanged page, so already
+# ingested pages are processed again.
+EXTRACTION_ALGO_VERSION = "1"
 
 
 @platform_name("Notion")
 @config_class(NotionSourceConfig)
 @support_status(SupportStatus.ALPHA)
 @capability(SourceCapability.TEST_CONNECTION, "Enabled by default")
-class NotionSource(DocumentSourceBase):
+class NotionSource(IncrementalDocumentSourceBase):
     platform = "notion"  # Required for stateful ingestion checkpoint job_id
     """
     Extract documents, pages, and databases from Notion as DataHub Document entities.
@@ -216,7 +229,7 @@ class NotionSource(DocumentSourceBase):
     - **Content Change Detection**: Only reprocesses documents when content or embeddings config changes
     - **Deletion Detection**: Automatically removes stale entities from DataHub
     - **Recursive Discovery**: Start from root pages/databases, automatically discovers and ingests child pages
-    - **State Persistence**: Maintains processing state between runs to skip unchanged documents
+    - **Unchanged Pages**: Skips embedding pages that match what DataHub already holds
 
     ## Common Use Cases
 
@@ -268,9 +281,8 @@ class NotionSource(DocumentSourceBase):
     ### Document Updates
 
     With stateful ingestion enabled (default):
-    - **Incremental Updates**: Only reprocesses documents when content or config changes (via content hash comparison)
+    - **Incremental Updates**: Only reprocesses documents when content or config changes (via a content hash stored on each document)
     - **Deletion Detection**: Automatically removes documents from DataHub when deleted from Notion
-    - **State Tracking**: Maintains state between runs to skip unchanged documents
 
     ## Troubleshooting
 
@@ -321,6 +333,7 @@ class NotionSource(DocumentSourceBase):
             chunking_source=create_inline_chunking_source(
                 ctx, config.chunking, config.embedding, config.max_documents
             ),
+            owner_attribution_source=NOTION_PLATFORM_URN,
         )
         self.config = config
 
@@ -345,14 +358,15 @@ class NotionSource(DocumentSourceBase):
         else:
             self._browse_path_root_ids = set()
 
-        # Initialize stateful ingestion handler for stale entity removal
-
-        # Initialize document state tracking for content-based change detection
-        self.document_state: Dict[str, Dict[str, Any]] = {}
-        self.state_file_path: Optional[Path] = None
-
-        if self.config.stateful_ingestion and self.config.stateful_ingestion.enabled:
-            self._initialize_state_tracking()
+        # The text length and file filters are not in here: they run on every page
+        # before the comparison with DataHub.
+        self._ingest_fingerprint = compute_ingest_fingerprint(
+            {
+                "algo": EXTRACTION_ALGO_VERSION,
+                "partition_strategy": config.processing.partition.strategy,
+                **self.embedding_fingerprint(),
+            }
+        )
 
         # Validate embedding configuration
         if self.config.embedding.provider is not None:
@@ -645,194 +659,50 @@ class NotionSource(DocumentSourceBase):
             "Wrapped Block.from_dict to report original synced blocks with empty children"
         )
 
-    def _initialize_state_tracking(self) -> None:
-        """Initialize state tracking for content-based change detection.
-
-        Stores document content hashes and processing config to detect when
-        documents need reprocessing due to content or config changes.
-        """
-        # Determine state file path
-        if (
-            self.config.stateful_ingestion is not None
-            and hasattr(self.config.stateful_ingestion, "state_file_path")
-            and self.config.stateful_ingestion.state_file_path
-        ):
-            self.state_file_path = Path(self.config.stateful_ingestion.state_file_path)
-        else:
-            # Default: ~/.datahub/notion_state/{pipeline_name}.json
-            state_dir = Path.home() / ".datahub" / "notion_state"
-            state_dir.mkdir(parents=True, exist_ok=True)
-            pipeline_name = self.ctx.pipeline_name or "default"
-            self.state_file_path = state_dir / f"{pipeline_name}.json"
-
-        # Load existing state
-        self._load_state()
-        logger.info(
-            f"Content-based change detection enabled, state file: {self.state_file_path}, "
-            f"tracking {len(self.document_state)} documents"
+    def _change_detection_enabled(self) -> bool:
+        return bool(
+            self.config.stateful_ingestion and self.config.stateful_ingestion.enabled
         )
 
-    def _load_state(self) -> None:
-        """Load document state from file."""
-        if self.state_file_path and self.state_file_path.exists():
-            try:
-                with open(self.state_file_path) as f:
-                    self.document_state = json.load(f)
-                logger.debug(f"Loaded state for {len(self.document_state)} documents")
-            except Exception as e:
-                logger.warning(f"Failed to load state file: {e}")
-                self.document_state = {}
+    def _checkable_document_urn(self, data: Dict[str, Any]) -> Optional[str]:
+        page_id = self._page_id(data)
+        if page_id is None or not self._change_detection_enabled():
+            return None
+        return self._build_notion_document_urn(page_id)
 
-    def _save_state(self) -> None:
-        """Save document state to file."""
-        if self.state_file_path:
-            try:
-                with open(self.state_file_path, "w") as f:
-                    json.dump(self.document_state, f, indent=2)
-                logger.debug(f"Saved state for {len(self.document_state)} documents")
-            except Exception as e:
-                logger.warning(f"Failed to save state file: {e}")
+    @staticmethod
+    def _page_id(data: Dict[str, Any]) -> Optional[str]:
+        data_source = data.get("metadata", {}).get("data_source", {})
+        return data_source.get("record_locator", {}).get("page_id")
 
-    def _get_processing_config_fingerprint(self) -> Dict[str, Any]:
-        """Extract processing configuration that affects output artifacts.
+    @staticmethod
+    def _compute_content_hash(
+        elements: List[Dict[str, Any]],
+        external_url: Optional[str],
+        parent_urn: Optional[str],
+        browse_path: Optional[BrowsePathsV2Class],
+        last_modified_time: Optional[datetime],
+    ) -> str:
+        """Hash of everything a page contributes to its document besides the title.
 
-        This fingerprint is included in the document hash to trigger reprocessing
-        when configuration changes (e.g., enabling chunking, changing embedding model).
-
-        Returns:
-            Dictionary of config values that affect processing output.
+        The place in the hierarchy is included because moving or renaming an ancestor
+        changes the document without changing the page's own text.
         """
-        from datahub.ingestion.source.unstructured.chunking_config import (
-            DEFAULT_MAX_CHUNKS_PER_DOCUMENT,
+        payload = json.dumps(
+            {
+                "elements": [[e.get("type"), e.get("text", "")] for e in elements],
+                "external_url": external_url,
+                "parent_urn": parent_urn,
+                "browse_path": [[entry.id, entry.urn] for entry in browse_path.path]
+                if browse_path
+                else None,
+                "last_modified": last_modified_time.isoformat()
+                if last_modified_time
+                else None,
+            },
+            sort_keys=True,
         )
-
-        # Chunking/embedding is enabled when embedding provider is configured
-        embedding_enabled = self.config.embedding.provider is not None
-
-        fingerprint: Dict[str, Any] = {
-            # Chunking affects chunk boundaries and structure
-            "chunking_enabled": embedding_enabled,
-            "chunking_strategy": self.config.chunking.strategy
-            if embedding_enabled
-            else None,
-            "chunking_max_characters": self.config.chunking.max_characters
-            if embedding_enabled
-            else None,
-            "chunking_overlap": self.config.chunking.overlap
-            if embedding_enabled
-            else None,
-            # Embedding affects vector embeddings on chunks
-            "embedding_enabled": embedding_enabled,
-            "embedding_provider": self.config.embedding.provider
-            if embedding_enabled
-            else None,
-            "embedding_model": self.config.embedding.model
-            if embedding_enabled
-            else None,
-            # Partitioning affects how text is extracted
-            "partition_strategy": self.config.processing.partition.strategy,
-            # Hierarchy affects parent relationships
-            "hierarchy_enabled": self.config.hierarchy.enabled,
-        }
-        # Only fingerprint the chunk cap when non-default, so upgrading to a build that
-        # adds the knob does not re-hash (and re-embed) every already-processed document;
-        # a tuned cap changes emitted output and must re-hash.
-        if (
-            embedding_enabled
-            and self.config.chunking.max_chunks_per_document
-            != DEFAULT_MAX_CHUNKS_PER_DOCUMENT
-        ):
-            fingerprint["chunking_max_chunks_per_document"] = (
-                self.config.chunking.max_chunks_per_document
-            )
-        return fingerprint
-
-    def _calculate_document_hash(self, text: str, page_id: str) -> str:
-        """Calculate hash of document content AND processing configuration.
-
-        This ensures documents are reprocessed when:
-        1. Content changes (text is different)
-        2. Processing config changes (chunking enabled, embedding model changed, etc.)
-
-        Args:
-            text: Document text content
-            page_id: Notion page ID (for logging)
-
-        Returns:
-            SHA256 hash hex string
-        """
-        hash_input = {
-            "content": text,
-            "config": self._get_processing_config_fingerprint(),
-        }
-        # Deterministic JSON serialization
-        hash_str = json.dumps(hash_input, sort_keys=True)
-        return hashlib.sha256(hash_str.encode("utf-8")).hexdigest()
-
-    def _should_process_document(
-        self, document_urn: str, text: str, page_id: str
-    ) -> bool:
-        """Check if document should be processed based on content and config hash.
-
-        Args:
-            document_urn: DataHub document URN
-            text: Document text content
-            page_id: Notion page ID (for logging)
-
-        Returns:
-            True if document should be processed, False to skip
-        """
-        if (
-            not self.config.stateful_ingestion
-            or not self.config.stateful_ingestion.enabled
-        ):
-            return True
-
-        # Force reprocess overrides incremental mode
-        if (
-            hasattr(self.config.stateful_ingestion, "incremental")
-            and hasattr(self.config.stateful_ingestion.incremental, "force_reprocess")
-            and self.config.stateful_ingestion.incremental.force_reprocess
-        ):
-            logger.debug(f"Force reprocess enabled, processing {page_id}")
-            return True
-
-        # Calculate current hash (content + config)
-        current_hash = self._calculate_document_hash(text, page_id)
-
-        # Check if we've seen this document before
-        if document_urn not in self.document_state:
-            logger.debug(f"New document {page_id}, will process")
-            return True
-
-        # Compare hashes
-        previous_hash = self.document_state[document_urn].get("content_hash")
-        if previous_hash != current_hash:
-            logger.debug(
-                f"Document {page_id} changed (content or config), will reprocess"
-            )
-            return True
-
-        logger.debug(f"Document {page_id} unchanged, skipping")
-        return False
-
-    def _update_document_state(
-        self, document_urn: str, text: str, page_id: str
-    ) -> None:
-        """Update state after successfully processing document.
-
-        Args:
-            document_urn: DataHub document URN
-            text: Document text content
-            page_id: Notion page ID (for logging)
-        """
-        from datetime import datetime
-
-        self.document_state[document_urn] = {
-            "content_hash": self._calculate_document_hash(text, page_id),
-            "last_processed": datetime.utcnow().isoformat(),
-            "page_id": page_id,
-        }
+        return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     @staticmethod
     def _test_semantic_search_capability(
@@ -992,17 +862,7 @@ class NotionSource(DocumentSourceBase):
             output_dir = self._run_unstructured_pipeline()
 
             # Process output files
-            # The stale_entity_removal_handler.workunit_processor registered in
-            # get_workunit_processors() will automatically wrap this stream to track URNs
             yield from self._process_unstructured_output(output_dir)
-
-            # Save state after successful processing
-            if (
-                self.config.stateful_ingestion
-                and self.config.stateful_ingestion.enabled
-            ):
-                self._save_state()
-                logger.info(f"Saved state for {len(self.document_state)} documents")
 
         except Exception as e:
             logger.error(f"Failed to run Unstructured pipeline: {e}", exc_info=True)
@@ -1433,10 +1293,12 @@ class NotionSource(DocumentSourceBase):
         )
 
         # Second pass: create documents with validated parent references
-        for data in files_to_process:
+        for data, stored in self.with_stored_documents(
+            files_to_process, self._checkable_document_urn
+        ):
             try:
                 # Create document entity, passing ingested page IDs for parent validation
-                yield from self._create_document_entity(data, ingested_page_ids)
+                yield from self._create_document_entity(data, ingested_page_ids, stored)
 
             except ServerEmbeddingRunError:
                 raise
@@ -1450,6 +1312,11 @@ class NotionSource(DocumentSourceBase):
                 error_msg = f"Failed to create document entity for {filename}: {e}"
                 logger.error(error_msg, exc_info=True)
                 self.report.report_file_failed(error_msg)
+                # The page still exists in Notion, so stale-entity removal must not
+                # delete the document an earlier run created for it.
+                page_id = self._page_id(data)
+                if page_id is not None:
+                    self.keep_document(self._build_notion_document_urn(page_id))
 
                 if (
                     not self.config.advanced.continue_on_failure
@@ -1707,29 +1574,19 @@ class NotionSource(DocumentSourceBase):
         return self.notion_page_titles.get(page_id) or page_id
 
     def _create_document_entity(
-        self, data: dict, ingested_page_ids: Optional[Set[str]] = None
+        self,
+        data: dict,
+        ingested_page_ids: Optional[Set[str]] = None,
+        stored: Optional[StoredDocument] = None,
     ) -> Iterable[MetadataWorkUnit]:
-        """Create a Document entity from Unstructured output."""
+        """Create a Document entity from Unstructured output.
+
+        A page that matches its `stored` document is only registered as present.
+        """
         elements = data.get("elements", [])
         metadata = data.get("metadata", {})
 
-        # Extract page ID for change detection
-        data_source = metadata.get("data_source", {})
-        record_locator = data_source.get("record_locator", {})
-        page_id = record_locator.get("page_id", "unknown")
-
-        # Extract text content for hashing
-        text_content = " ".join(elem.get("text", "") for elem in elements)
-
-        # Build document URN early (needed for state tracking)
-        # Use the same logic as document_builder to ensure consistency
-        doc_id = f"notion.{page_id}"
-        document_urn = f"urn:li:document:{doc_id}"
-
-        # Check if we should process this document (content/config changed)
-        if not self._should_process_document(document_urn, text_content, page_id):
-            logger.info(f"Skipping unchanged document: {page_id}")
-            return  # Skip processing, document hasn't changed
+        page_id = self._page_id(data) or "unknown"
 
         # Custom properties are no longer extracted - important metadata like
         # last_modified now goes in proper DocumentInfo fields instead of customProperties
@@ -1747,7 +1604,7 @@ class NotionSource(DocumentSourceBase):
         )
 
         # Inject Notion URL into data_source for DocumentSource aspect
-        self._inject_notion_url(metadata)
+        external_url = self._inject_notion_url(metadata)
 
         # Determine parent URN
         parent_urn = None
@@ -1773,9 +1630,7 @@ class NotionSource(DocumentSourceBase):
         # Add dataPlatformInstance aspect
         from datahub.metadata.schema_classes import DataPlatformInstanceClass
 
-        platform_instance = DataPlatformInstanceClass(
-            platform="urn:li:dataPlatform:notion"
-        )
+        platform_instance = DataPlatformInstanceClass(platform=NOTION_PLATFORM_URN)
         doc._set_aspect(platform_instance)
 
         # Add BrowsePathsV2 for hierarchical navigation, mirroring Confluence.
@@ -1783,6 +1638,7 @@ class NotionSource(DocumentSourceBase):
         # reconstructs the full ancestor chain from the parent-metadata map.
         # Browse paths are a navigation enhancement, not core document data, so
         # any failure here must degrade gracefully rather than drop the document.
+        browse_path_v2: Optional[BrowsePathsV2Class] = None
         if self.config.hierarchy.enabled:
             try:
                 browse_path_v2 = NotionHierarchyExtractor.build_browse_path_v2(
@@ -1810,9 +1666,26 @@ class NotionSource(DocumentSourceBase):
         # Get document URN for chunking/embedding (convert to string)
         document_urn = str(doc.urn)
 
-        # Generate work units from Document entity
-        for wu in doc.as_workunits():
-            yield wu
+        # Stays blank unless the page is embedded below, so that a page without its
+        # embeddings counts as changed on the next run.
+        doc.set_custom_property(PROP_CONTENT_HASH, "")
+        doc.set_custom_property(PROP_INGEST_FINGERPRINT, self._ingest_fingerprint)
+        content_hash = self._compute_content_hash(
+            elements, external_url, parent_urn, browse_path_v2, last_modified_time
+        )
+        check = check_unchanged(
+            stored,
+            title=doc.title or "",
+            revision_property=PROP_CONTENT_HASH,
+            expected_properties={
+                PROP_CONTENT_HASH: content_hash,
+                PROP_INGEST_FINGERPRINT: self._ingest_fingerprint,
+            },
+        )
+        if check.unchanged:
+            self.report.num_documents_unchanged += 1
+            yield from self.unchanged.record(document_urn, check.soft_deleted)
+            return
 
         # Hash the exact text build_document_entity put on DocumentInfo (the same
         # extraction over the same elements), so the embeddings' sourceTextSha256
@@ -1820,19 +1693,24 @@ class NotionSource(DocumentSourceBase):
         source_text = self.document_builder.content_mapper.extract_text_content(
             elements
         )
-        embedded = self.embed_document(
-            document_urn=document_urn,
-            elements=elements,
-            source_text_sha256=compute_source_text_sha256(source_text),
-            context=f"page_id={page_id}",
-        )
+        try:
+            embedded = self.embed_document(
+                document_urn=document_urn,
+                elements=elements,
+                source_text_sha256=compute_source_text_sha256(source_text),
+                context=f"page_id={page_id}",
+            )
+        except ServerEmbeddingRunError:
+            # The run ends here, but the page itself was read fine.
+            yield from doc.as_workunits()
+            raise
+        if embedded.succeeded:
+            doc.set_custom_property(PROP_CONTENT_HASH, content_hash)
+        yield from doc.as_workunits()
         yield from embedded.workunits
         if embedded.limit_error is not None:
             raise embedded.limit_error
         if embedded.error is not None:
-            # Return before the report accounting and _update_document_state below:
-            # recording state would checkpoint the page as done and permanently skip it,
-            # so it would never get its embeddings or skip marker.
             return
 
         # Update report
@@ -1843,10 +1721,6 @@ class NotionSource(DocumentSourceBase):
         self.report.report_partitioning_strategy(
             self.config.processing.partition.strategy
         )
-
-        # Update document state after successful processing
-        if self.config.stateful_ingestion and self.config.stateful_ingestion.enabled:
-            self._update_document_state(document_urn, text_content, page_id)
 
     def get_report(self) -> NotionSourceReport:
         super().get_report()
