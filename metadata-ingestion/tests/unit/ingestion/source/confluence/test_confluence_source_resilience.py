@@ -843,3 +843,23 @@ def test_semantic_search_capability_consults_configured_datahub_server() -> None
     assert test_capability.call_args.kwargs["graph"] is graph
     # Created for the check, so closed after it.
     graph.close.assert_called_once_with()
+
+
+def test_embedding_problems_reach_the_ingestion_report() -> None:
+    """Both a failed embedding and one the chunker truncated must be visible to the
+    operator, not only in the log."""
+    source = make_source()
+    serve_space(as_mock(source.confluence_client), [make_page("1")])
+    stub_chunking(source, side_effect=RuntimeError("embedding backend down"))
+    source.chunking_source.report.warning(
+        title="Document truncated to chunk cap", message="Dropped chunks"
+    )
+
+    list(source.get_workunits_internal())
+
+    assert {warning.title for warning in source.report.warnings} >= {
+        "Embedding generation deferred",
+        "Document truncated to chunk cap",
+    }
+    assert source.report.documents_embedding_deferred == 1
+    assert not source.report.failures

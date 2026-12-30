@@ -73,8 +73,6 @@ PROP_EXTRACTION_ALGO_VERSION = "extraction_algo_version"
 
 FOLDER_PATH_SEPARATOR = "/"
 
-ELEMENT_TYPE_NARRATIVE_TEXT = "NarrativeText"
-
 FAILURE_NOT_FOUND = "not_found"
 FAILURE_TOO_LARGE = "too_large"
 FAILURE_EXPORT_FAILED = "export_failed"

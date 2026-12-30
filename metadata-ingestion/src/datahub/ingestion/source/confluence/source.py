@@ -1,6 +1,6 @@
 import logging
 import time
-from typing import Dict, Generator, Iterable, List, Optional, Set
+from typing import Dict, Iterable, List, Optional, Set
 
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.decorators import (
@@ -46,19 +46,22 @@ from datahub.ingestion.source.confluence.users import (
     ConfluenceUserResolver,
     DataHubUserMatcher,
 )
+from datahub.ingestion.source.documents.kit.embedding import (
+    EmbedResult,
+    create_inline_chunking_source,
+    embed_inline,
+    merge_chunking_logs,
+    sync_embedding_report,
+    text_element,
+)
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionSourceBase,
-)
-from datahub.ingestion.source.unstructured.chunking_config import (
-    DataHubConnectionConfig,
-    DocumentChunkingSourceConfig,
 )
 from datahub.ingestion.source.unstructured.chunking_source import (
     DocumentChunkingSource,
     SkipMarkerReadError,
     compute_source_text_sha256,
 )
-from datahub.utilities.lossy_collections import LossyList
 
 logger = logging.getLogger(__name__)
 
@@ -104,16 +107,8 @@ class ConfluenceSource(StatefulIngestionSourceBase, TestableSource):
         )
         self.jira_links = ConfluenceJiraLinker(self.client, self.report)
 
-        self.chunking_source = DocumentChunkingSource(
-            ctx=ctx,
-            config=DocumentChunkingSourceConfig(
-                datahub=DataHubConnectionConfig(),  # Not used in inline mode
-                chunking=config.chunking,
-                embedding=config.embedding,
-                max_documents=config.max_documents,
-            ),
-            standalone=False,
-            graph=ctx.graph,  # Loads the embedding config from the server
+        self.chunking_source = create_inline_chunking_source(
+            ctx, config.chunking, config.embedding, config.max_documents
         )
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
@@ -154,18 +149,23 @@ class ConfluenceSource(StatefulIngestionSourceBase, TestableSource):
             yield from workunits
             self.report.folders_ingested += 1
 
-        for page in pages:
-            try:
-                yield from self._page_workunits(page, ingested_ids, parent_ids)
-            except ServerEmbeddingRunError:
-                raise
-            except Exception as e:
-                self.report.report_page_failed(page.id, page.space.key or "", str(e))
-                if (
-                    not self.config.advanced.continue_on_failure
-                    or self.chunking_source.report.num_documents_limit_reached
-                ):
+        try:
+            for page in pages:
+                try:
+                    yield from self._page_workunits(page, ingested_ids, parent_ids)
+                except ServerEmbeddingRunError:
                     raise
+                except Exception as e:
+                    self.report.report_page_failed(
+                        page.id, page.space.key or "", str(e)
+                    )
+                    if (
+                        not self.config.advanced.continue_on_failure
+                        or self.chunking_source.report.num_documents_limit_reached
+                    ):
+                        raise
+        finally:
+            merge_chunking_logs(self.report, self.chunking_source.report)
 
     def _page_workunits(
         self, page: ConfluencePage, ingested_ids: Set[str], parent_ids: Set[str]
@@ -184,7 +184,13 @@ class ConfluenceSource(StatefulIngestionSourceBase, TestableSource):
 
         yield from self.documents.page_document(page, text, ingested_ids).as_workunits()
 
-        if not (yield from self._embed(page, text)):
+        embedded = self._embed(page, text)
+        yield from embedded.workunits
+        if embedded.limit_error is not None:
+            raise embedded.limit_error
+        if isinstance(embedded.error, SkipMarkerReadError):
+            # The page still needs its skip marker, so it is not done yet. Any other
+            # embedding error loses only the embeddings.
             return
         self.report.report_page_processed(page.id, time.time() - start_time)
         self.report.report_text_extracted(len(text))
@@ -231,51 +237,24 @@ class ConfluenceSource(StatefulIngestionSourceBase, TestableSource):
             )
             return strip_html_tags(page.storage)
 
-    def _embed(
-        self, page: ConfluencePage, text: str
-    ) -> Generator[MetadataWorkUnit, None, bool]:
-        """Chunk and embed the page text. Returns False when the page must be
-        retried next run rather than counted as processed."""
-        document_urn = self.documents.page_urn(page.id)
-        elements = [
-            {
-                "type": "NarrativeText",
-                "text": text,
-                "metadata": {
-                    "page_id": page.id,
-                    "title": page.title,
-                    "url": self.documents.page_url(page),
-                },
-            }
-        ]
-        try:
-            yield from self.chunking_source.process_elements_inline(
-                document_urn=document_urn,
-                elements=elements,
-                # Hash the exact text placed on DocumentInfo, so the embeddings'
-                # sourceTextSha256 byte-matches the server's resolvedTextSha256.
-                source_text_sha256=compute_source_text_sha256(text),
-            )
-        except SkipMarkerReadError as e:
-            # The skip marker was not written, so the page must be retried next
-            # run rather than treated like an embedding failure.
-            logger.warning(f"Skip marker deferred for {document_urn}: {e}")
-            return False
-        except Exception as e:
-            if (
-                isinstance(e, ServerEmbeddingRunError)
-                or self.chunking_source.report.num_documents_limit_reached
-            ):
-                self.report.num_documents_limit_reached = (
-                    self.chunking_source.report.num_documents_limit_reached
+    def _embed(self, page: ConfluencePage, text: str) -> EmbedResult:
+        return embed_inline(
+            self.chunking_source,
+            self.report,
+            document_urn=self.documents.page_urn(page.id),
+            elements=[
+                text_element(
+                    text,
+                    {
+                        "page_id": page.id,
+                        "title": page.title,
+                        "url": self.documents.page_url(page),
+                    },
                 )
-                raise
-            logger.warning(
-                f"Failed to generate embeddings for {document_urn}: {e}. "
-                "Document will be ingested without embeddings.",
-                exc_info=True,
-            )
-        return True
+            ],
+            source_text_sha256=compute_source_text_sha256(text),
+            context=f"page_id={page.id}, title={page.title}",
+        )
 
     @staticmethod
     def _test_semantic_search_capability(
@@ -295,18 +274,7 @@ class ConfluenceSource(StatefulIngestionSourceBase, TestableSource):
         )
 
     def get_report(self) -> ConfluenceSourceReport:
-        # get_report is called more than once per run, so copy the chunking
-        # stats rather than appending to them.
-        chunking_report = self.chunking_source.report
-        self.report.num_documents_with_embeddings = (
-            chunking_report.num_documents_with_embeddings
-        )
-        self.report.num_embedding_failures = chunking_report.num_embedding_failures
-        self.report.embedding_failures = LossyList()
-        self.report.embedding_failures.extend(chunking_report.embedding_failures)
-        self.report.num_documents_limit_reached = (
-            chunking_report.num_documents_limit_reached
-        )
+        sync_embedding_report(self.report, self.chunking_source.report)
         return self.report
 
     def close(self) -> None:

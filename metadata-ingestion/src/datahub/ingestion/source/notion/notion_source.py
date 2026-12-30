@@ -24,11 +24,20 @@ from datahub.ingestion.api.source import (
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.embeddings import ServerEmbeddingRunError
+from datahub.ingestion.source.documents.kit.embedding import (
+    create_inline_chunking_source,
+    embed_inline,
+    merge_chunking_logs,
+    sync_embedding_report,
+)
 from datahub.ingestion.source.notion.notion_config import NotionSourceConfig
 from datahub.ingestion.source.notion.notion_hierarchy import NotionHierarchyExtractor
 from datahub.ingestion.source.notion.notion_report import NotionSourceReport
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionSourceBase,
+)
+from datahub.ingestion.source.unstructured.chunking_source import (
+    compute_source_text_sha256,
 )
 from datahub.ingestion.source.unstructured.document_builder import (
     DocumentEntityBuilder,
@@ -319,29 +328,8 @@ class NotionSource(StatefulIngestionSourceBase, TestableSource):
             source_type="notion",
         )
 
-        # Initialize chunking/embedding sub-component
-        from datahub.ingestion.source.unstructured.chunking_config import (
-            DataHubConnectionConfig,
-            DocumentChunkingSourceConfig,
-        )
-        from datahub.ingestion.source.unstructured.chunking_source import (
-            DocumentChunkingSource,
-        )
-
-        # Create chunking config (embedding will be auto-configured by DocumentChunkingSource)
-        chunking_config = DocumentChunkingSourceConfig(
-            datahub=DataHubConnectionConfig(),  # Not used in inline mode
-            chunking=config.chunking,
-            embedding=config.embedding,
-            max_documents=config.max_documents,
-        )
-
-        # Pass graph to DocumentChunkingSource so it can load server config
-        self.chunking_source = DocumentChunkingSource(
-            ctx=ctx,
-            config=chunking_config,
-            standalone=False,  # Run as sub-component
-            graph=ctx.graph,  # Pass graph for server config loading
+        self.chunking_source = create_inline_chunking_source(
+            ctx, config.chunking, config.embedding, config.max_documents
         )
 
         # Notion parent metadata tracking
@@ -1447,29 +1435,32 @@ class NotionSource(StatefulIngestionSourceBase, TestableSource):
         )
 
         # Second pass: create documents with validated parent references
-        for data in files_to_process:
-            try:
-                # Create document entity, passing ingested page IDs for parent validation
-                yield from self._create_document_entity(data, ingested_page_ids)
+        try:
+            for data in files_to_process:
+                try:
+                    # Create document entity, passing ingested page IDs for parent validation
+                    yield from self._create_document_entity(data, ingested_page_ids)
 
-            except ServerEmbeddingRunError:
-                raise
-            except Exception as e:
-                metadata = data.get("metadata", {})
-                filename = (
-                    metadata.get("filename", "unknown")
-                    if isinstance(metadata, dict)
-                    else "unknown"
-                )
-                error_msg = f"Failed to create document entity for {filename}: {e}"
-                logger.error(error_msg, exc_info=True)
-                self.report.report_file_failed(error_msg)
-
-                if (
-                    not self.config.advanced.continue_on_failure
-                    or self.chunking_source.report.num_documents_limit_reached
-                ):
+                except ServerEmbeddingRunError:
                     raise
+                except Exception as e:
+                    metadata = data.get("metadata", {})
+                    filename = (
+                        metadata.get("filename", "unknown")
+                        if isinstance(metadata, dict)
+                        else "unknown"
+                    )
+                    error_msg = f"Failed to create document entity for {filename}: {e}"
+                    logger.error(error_msg, exc_info=True)
+                    self.report.report_file_failed(error_msg)
+
+                    if (
+                        not self.config.advanced.continue_on_failure
+                        or self.chunking_source.report.num_documents_limit_reached
+                    ):
+                        raise
+        finally:
+            merge_chunking_logs(self.report, self.chunking_source.report)
 
     def _should_skip_file(
         self, data: dict, parent_page_ids: Optional[Set[str]] = None
@@ -1828,70 +1819,27 @@ class NotionSource(StatefulIngestionSourceBase, TestableSource):
         for wu in doc.as_workunits():
             yield wu
 
-        # Generate embeddings inline using ChunkingSource.
-        # DocumentChunkingSource enforces max_documents and raises RuntimeError when exceeded.
-        from datahub.ingestion.source.unstructured.chunking_source import (
-            SkipMarkerReadError,
-            compute_source_text_sha256,
-        )
-
         # Hash the exact text build_document_entity put on DocumentInfo (the same
         # extraction over the same elements), so the embeddings' sourceTextSha256
         # byte-matches the server-stamped resolvedTextSha256 of the indexed body.
         source_text = self.document_builder.content_mapper.extract_text_content(
             elements
         )
-        try:
-            yield from self.chunking_source.process_elements_inline(
-                document_urn=document_urn,
-                elements=elements,
-                source_text_sha256=compute_source_text_sha256(source_text),
-            )
-        except SkipMarkerReadError as e:
-            # Do not fall through to _update_document_state: recording state here would
-            # permanently drop the skip marker. Leaving the document unrecorded retries
-            # it next run.
-            logger.warning(f"Skip marker deferred for {page_id}: {e}")
-            return
-        except ServerEmbeddingRunError:
-            raise
-        except RuntimeError as e:
-            if self.chunking_source.report.num_documents_limit_reached:
-                self.report.num_documents_limit_reached = True
-                raise
-            # No semanticContent was written: return before the report accounting and the
-            # (stateful) _update_document_state below. Recording state would checkpoint the
-            # page as done and permanently skip it next run; leaving it unrecorded retries it.
-            short_error = str(e).split("\n")[0][:150]
-            logger.warning(
-                f"Embeddings deferred for {page_id}, will retry next run: {short_error}"
-            )
-            return
-        except Exception as e:
-            short_error = str(e).split("\n")[0][:150]
-            is_credential_error = any(
-                keyword in str(e).lower()
-                for keyword in [
-                    "authfailure",
-                    "credentials",
-                    "unauthorized",
-                    "invalid_api_key",
-                    "accessdenied",
-                ]
-            )
-
-            if is_credential_error:
-                logger.error(
-                    f"EMBEDDING CREDENTIAL ERROR for {page_id}: {short_error}\n"
-                    f"Document left without embeddings; will retry next run after "
-                    f"credentials are fixed."
-                )
-            else:
-                logger.warning(
-                    f"Embeddings deferred for {page_id}, will retry next run: {short_error}"
-                )
-            # Same rationale as the RuntimeError branch: return before state is recorded so
-            # the page is retried next run instead of being checkpointed as done.
+        embedded = embed_inline(
+            self.chunking_source,
+            self.report,
+            document_urn=document_urn,
+            elements=elements,
+            source_text_sha256=compute_source_text_sha256(source_text),
+            context=f"page_id={page_id}",
+        )
+        yield from embedded.workunits
+        if embedded.limit_error is not None:
+            raise embedded.limit_error
+        if embedded.error is not None:
+            # Return before the report accounting and _update_document_state below:
+            # recording state would checkpoint the page as done and permanently skip it,
+            # so it would never get its embeddings or skip marker.
             return
 
         # Update report
@@ -1908,25 +1856,7 @@ class NotionSource(StatefulIngestionSourceBase, TestableSource):
             self._update_document_state(document_urn, text_content, page_id)
 
     def get_report(self) -> NotionSourceReport:
-        # Copy statistics from chunking source report
-        if self.chunking_source:
-            chunking_report = self.chunking_source.report
-            self.report.num_documents_with_embeddings = (
-                chunking_report.num_documents_with_embeddings
-            )
-            self.report.num_embedding_failures = chunking_report.num_embedding_failures
-            # Extend LossyList with items from the regular list
-            for failure in chunking_report.embedding_failures:
-                self.report.embedding_failures.append(failure)
-            self.report.num_documents_limit_reached = (
-                chunking_report.num_documents_limit_reached
-            )
-            self.report.num_documents_truncated_oversized = (
-                chunking_report.num_documents_truncated_oversized
-            )
-            self.report.num_documents_dropped_oversized = (
-                chunking_report.num_documents_dropped_oversized
-            )
+        sync_embedding_report(self.report, self.chunking_source.report)
 
         # Log prominent warning if all embeddings failed
         if (
