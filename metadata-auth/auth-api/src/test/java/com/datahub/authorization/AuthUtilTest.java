@@ -494,6 +494,45 @@ public class AuthUtilTest {
   }
 
   @Test
+  public void testExecutionRequestReadNeedsManageIngestion() {
+    final Urn urn = UrnUtils.getUrn("urn:li:dataHubExecutionRequest:test-run");
+    final Authorizer mockAuthorizer =
+        mockAuthorizer(
+            Map.of(
+                "urn:li:corpuser:viewer",
+                Map.of(
+                    "VIEW_ENTITY_PAGE", Set.of(urn),
+                    "GET_ENTITY_PRIVILEGE", Set.of(urn)),
+                "urn:li:corpuser:editor",
+                Map.of(
+                    "EDIT_ENTITY", Set.of(urn),
+                    "CREATE_ENTITY", Set.of(urn),
+                    "DELETE_ENTITY", Set.of(urn)),
+                "urn:li:corpuser:ingestionManager",
+                Map.of("MANAGE_INGESTION", Set.of(urn))));
+    final AuthorizationSession viewer =
+        TestAuthSession.from(
+            new Authentication(new Actor(ActorType.USER, "viewer"), ""), mockAuthorizer);
+    final AuthorizationSession editor =
+        TestAuthSession.from(
+            new Authentication(new Actor(ActorType.USER, "editor"), ""), mockAuthorizer);
+    final AuthorizationSession ingestionManager =
+        TestAuthSession.from(
+            new Authentication(new Actor(ActorType.USER, "ingestionManager"), ""), mockAuthorizer);
+
+    assertFalse(AuthUtil.isAPIAuthorizedEntityUrns(viewer, READ, List.of(urn)));
+    assertFalse(AuthUtil.isAPIAuthorizedEntityUrns(editor, READ, List.of(urn)));
+    assertTrue(AuthUtil.isAPIAuthorizedEntityUrns(ingestionManager, READ, List.of(urn)));
+
+    // Ingestion tokens record their runs with the default write privileges.
+    final List<Pair<ChangeType, Urn>> writes =
+        List.of(Pair.of(ChangeType.UPSERT, urn), Pair.of(ChangeType.CREATE_ENTITY, urn));
+    assertEquals(
+        AuthUtil.isAPIAuthorizedUrns(editor, ENTITY, writes),
+        Map.of(writes.get(0), 200, writes.get(1), 200));
+  }
+
+  @Test
   public void testVersionSnapshotPolicyRestApiAuthorization() {
     Authorizer mockAuthorizer =
         mockAuthorizer(

@@ -4,6 +4,7 @@ import static com.linkedin.metadata.authorization.Disjunctive.DENY_ACCESS;
 
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
+import com.google.common.collect.Maps;
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.StringArray;
@@ -1418,6 +1419,18 @@ public class PoliciesConfig {
                       .put(
                           ApiOperation.EXISTS,
                           API_PRIVILEGE_MAP.get(ApiGroup.ENTITY).get(ApiOperation.EXISTS))
+                      .build())
+              .put(
+                  // Execution requests hold recipes, run logs and the names of objects in a source.
+                  // Only reads are restricted: ingestion tokens record their runs with the default
+                  // write privileges.
+                  Constants.EXECUTION_REQUEST_ENTITY_NAME,
+                  ImmutableMap.<ApiOperation, Disjunctive<Conjunctive<Privilege>>>builder()
+                      .putAll(
+                          Maps.filterKeys(
+                              API_PRIVILEGE_MAP.get(ApiGroup.ENTITY),
+                              operation -> operation != ApiOperation.READ))
+                      .put(ApiOperation.READ, Disjunctive.disjoint(MANAGE_INGESTION_PRIVILEGE))
                       .build())
               .put(
                   Constants.DOCUMENT_ENTITY_NAME,
