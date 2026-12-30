@@ -3,15 +3,12 @@
 from dataclasses import dataclass, field
 from typing import Dict
 
-from datahub.ingestion.source.documents.kit.embedding import DocumentEmbeddingReport
-from datahub.ingestion.source.state.stale_entity_removal_handler import (
-    StaleEntityRemovalSourceReport,
-)
+from datahub.ingestion.source.documents.kit.source import DocumentSourceReport
 from datahub.utilities.lossy_collections import LossyDict, LossyList
 
 
 @dataclass
-class NotionSourceReport(StaleEntityRemovalSourceReport, DocumentEmbeddingReport):
+class NotionSourceReport(DocumentSourceReport):
     """Report for NotionSource combining stateful ingestion and file processing tracking."""
 
     # Files processed

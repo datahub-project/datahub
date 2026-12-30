@@ -1,6 +1,5 @@
 import logging
-from functools import partial
-from typing import Dict, Iterable, List, Optional, Type, Union
+from typing import Dict, Iterable, List, Optional, Union
 
 from googleapiclient.discovery import Resource
 
@@ -14,37 +13,28 @@ from datahub.ingestion.api.decorators import (
 )
 from datahub.ingestion.api.source import (
     CapabilityReport,
-    MetadataWorkUnitProcessor,
     SourceCapability,
-    TestableSource,
     TestConnectionReport,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
-from datahub.ingestion.api.workunit_processor import WorkunitProcessor
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.graph.embeddings import ServerEmbeddingRunError
 from datahub.ingestion.source.common.subtypes import DocumentSubTypes
 from datahub.ingestion.source.documents.kit.builder import SourceDocumentBuilder
 from datahub.ingestion.source.documents.kit.change_detection import (
-    DOCUMENT_ENTITY_TYPE,
     StoredDocument,
     UnchangedCheck,
-    UnchangedDocumentTracker,
     check_unchanged,
     compute_ingest_fingerprint,
-    load_stored_documents,
 )
 from datahub.ingestion.source.documents.kit.embedding import (
     EmbedResult,
     create_inline_chunking_source,
-    embed_inline,
-    merge_chunking_logs,
-    sync_embedding_report,
     text_element,
 )
+from datahub.ingestion.source.documents.kit.source import IncrementalDocumentSourceBase
 from datahub.ingestion.source.google_drive.constants import (
     CAPABILITY_SEMANTIC_SEARCH,
-    CHANGE_DETECTION_BATCH_SIZE,
     DRIVE_SCOPES,
     EXCESS_BLANK_LINES_RE,
     EXTRACTION_ALGO_VERSION,
@@ -102,20 +92,9 @@ from datahub.ingestion.source.google_drive.models import (
     ExportResult,
     FolderNode,
 )
-from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
-from datahub.ingestion.source.state.stale_entity_removal_handler import (
-    StaleEntityRemovalHandler,
-    auto_stale_entity_removal,
-)
-from datahub.ingestion.source.state.stateful_ingestion_base import (
-    StatefulIngestionSourceBase,
-)
 from datahub.ingestion.source.unstructured.chunking_source import (
     DocumentChunkingSource,
     compute_source_text_sha256,
-)
-from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
-    AutoStaleEntityRemovalProcessor,
 )
 from datahub.metadata.schema_classes import BrowsePathsV2Class
 from datahub.metadata.urns import CorpUserUrn
@@ -164,11 +143,13 @@ class DocumentExportError(Exception):
     SourceCapability.PROBE,
     "Check what a recipe would ingest before running it, with `datahub recipe probe`",
 )
-class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
+class GoogleDriveSource(IncrementalDocumentSourceBase):
     """Ingest Google Docs from Google Drive folders and shared drives as DataHub
     Document entities, preserving the folder hierarchy."""
 
     platform = PLATFORM
+    report: GoogleDriveSourceReport
+    chunking_source: DocumentChunkingSource
 
     def __init__(
         self,
@@ -176,49 +157,27 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
         ctx: PipelineContext,
         drive_service: Optional[Resource] = None,
     ):
-        # The base class is typed for StatefulIngestionConfigBase[StatefulIngestionConfig]
-        # and its generic parameter is invariant, so the more specific config is rejected.
-        super().__init__(config, ctx)  # type: ignore[arg-type]
+        super().__init__(
+            config,
+            ctx,
+            report=GoogleDriveSourceReport(),
+            chunking_source=create_inline_chunking_source(
+                ctx, config.chunking, config.embedding, config.max_documents
+            ),
+            source_document_builder=SourceDocumentBuilder(
+                platform=PLATFORM,
+                platform_instance=config.platform_instance,
+                import_mode=config.document_import_mode,
+            ),
+        )
         self.config = config
-        self.report: GoogleDriveSourceReport = GoogleDriveSourceReport()
         self.client = GoogleDriveClient(config, self.report, service=drive_service)
-        self.chunking_source = create_inline_chunking_source(
-            ctx, config.chunking, config.embedding, config.max_documents
-        )
-        self.stale_entity_removal_handler = StaleEntityRemovalHandler(
-            state_provider=self.state_provider,
-            report=self.report,
-            config=self.config,
-            state_type_class=GenericCheckpointState,
-            pipeline_name=ctx.pipeline_name,
-            run_id=ctx.run_id,
-            platform=self.platform,
-        )
         self._ingest_fingerprint = self._compute_ingest_fingerprint()
-        self._document_builder = SourceDocumentBuilder(
-            platform=PLATFORM,
-            platform_instance=config.platform_instance,
-            import_mode=config.document_import_mode,
-        )
-        self._unchanged = UnchangedDocumentTracker(self.report, self._keep_in_state)
 
     @classmethod
     def create(cls, config_dict: dict, ctx: PipelineContext) -> "GoogleDriveSource":
         config = GoogleDriveSourceConfig.model_validate(config_dict)
         return cls(config, ctx)
-
-    def get_excluded_workunit_processors(
-        self,
-    ) -> List[Union[str, Type[WorkunitProcessor]]]:
-        # The manual handler below lets unchanged documents that are skipped without
-        # emitting be registered as still present, so they are not soft-deleted.
-        return [AutoStaleEntityRemovalProcessor]
-
-    def get_workunit_processors(self) -> List[Optional[MetadataWorkUnitProcessor]]:
-        return [
-            *super().get_workunit_processors(),
-            partial(auto_stale_entity_removal, self.stale_entity_removal_handler),
-        ]
 
     def _compute_ingest_fingerprint(self) -> str:
         """Hash of everything besides the Drive file itself that shapes the output.
@@ -239,15 +198,11 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
                 "skip_empty_documents": self.config.skip_empty_documents,
                 "min_text_length": self.config.min_text_length,
                 "max_text_length": self.config.max_text_length,
-                # A run without an embedding provider still records the Drive
-                # version, so enabling or switching the model must re-embed.
-                "embedding_model": self.chunking_source.embedding_model,
-                "embedding_key": self.chunking_source.get_model_embedding_key(),
-                "chunking": self.config.chunking.model_dump(mode="json"),
+                **self.embedding_fingerprint(),
             }
         )
 
-    def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
+    def generate_workunits(self) -> Iterable[MetadataWorkUnit]:
         with self.report.new_stage(STAGE_DISCOVERY):
             self._log_authenticated_user()
             roots = self._resolve_roots()
@@ -257,7 +212,7 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
             # An unparseable Doc may still exist in DataHub; keep it rather than
             # letting stale removal soft-delete it.
             for file_id in tree.unparseable_document_ids:
-                self._keep_in_state(make_document_urn(file_id))
+                self.keep_document(make_document_urn(file_id))
             logger.info(
                 "Discovered %d folders and %d Google Docs under %d root(s)",
                 len(tree.folders),
@@ -271,44 +226,25 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
                 for folder in tree.folders.values()
                 if not folder.is_root or root_document_verdict(self.config).included
             ]
-            for start in range(0, len(folders), CHANGE_DETECTION_BATCH_SIZE):
-                folder_page = folders[start : start + CHANGE_DETECTION_BATCH_SIZE]
-                stored_folders = self._load_stored_documents(
-                    [folder.id for folder in folder_page if folder.version]
-                )
-                for folder in folder_page:
-                    yield from self._emit_folder_safely(
-                        folder, tree, stored_folders.get(make_document_urn(folder.id))
-                    )
+            for folder, stored in self.with_stored_documents(
+                folders, lambda f: make_document_urn(f.id) if f.version else None
+            ):
+                yield from self._emit_folder_safely(folder, tree, stored)
 
         with self.report.new_stage(STAGE_DOCUMENTS):
             total = len(tree.documents)
-            processed = 0
-            try:
-                for start in range(0, total, CHANGE_DETECTION_BATCH_SIZE):
-                    page = tree.documents[start : start + CHANGE_DETECTION_BATCH_SIZE]
-                    stored = self._load_stored_documents(
-                        [ref.file.id for ref in page if ref.file.version]
-                    )
-                    for ref in page:
-                        if self.report.num_documents_limit_reached:
-                            return
-                        yield from self._process_document_safely(
-                            ref, tree, stored.get(make_document_urn(ref.file.id))
-                        )
-                        processed += 1
-                        if processed % PROGRESS_LOG_INTERVAL == 0 or processed == total:
-                            logger.info(
-                                "Processed %d of %d Google Docs", processed, total
-                            )
-            finally:
-                # Kept when a server-wide embedding failure ends the run, so the
-                # report still shows what happened to the documents before it.
-                merge_chunking_logs(self.report, self.chunking_source.report)
-            yield from self._unchanged.presence_if_idle()
-
-    def _keep_in_state(self, urn: str) -> None:
-        self.stale_entity_removal_handler.add_entity_to_state(DOCUMENT_ENTITY_TYPE, urn)
+            for processed, (ref, stored) in enumerate(
+                self.with_stored_documents(
+                    tree.documents,
+                    lambda r: make_document_urn(r.file.id) if r.file.version else None,
+                ),
+                start=1,
+            ):
+                yield from self._process_document_safely(ref, tree, stored)
+                if processed % PROGRESS_LOG_INTERVAL == 0 or processed == total:
+                    logger.info("Processed %d of %d Google Docs", processed, total)
+                if self.report.num_documents_limit_reached:
+                    return
 
     def _emit_folder_safely(
         self, folder: FolderNode, tree: DriveTree, stored: Optional[StoredDocument]
@@ -318,7 +254,7 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
         except Exception as e:
             self.report.folders_failed += 1
             # Keep the folder in state: its documents still point to it as parent.
-            self._keep_in_state(make_document_urn(folder.id))
+            self.keep_document(make_document_urn(folder.id))
             self.report.warning(
                 title="Failed to ingest Drive folder",
                 message="A folder document could not be built; documents beneath "
@@ -339,7 +275,7 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
             self.report.failed_documents.append(f"{ref.file.id} ({ref.file.name})")
             # The failure may be transient; keep what DataHub already has rather than
             # letting stale removal soft-delete the document.
-            self._keep_in_state(make_document_urn(ref.file.id))
+            self.keep_document(make_document_urn(ref.file.id))
             self.report.warning(
                 title="Failed to ingest Google Doc",
                 message="A Google Doc could not be ingested; the copy already in "
@@ -388,7 +324,7 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
         )
         if check.unchanged:
             self.report.folders_skipped_unchanged += 1
-            yield from self._unchanged.record(urn, check.soft_deleted)
+            yield from self.unchanged.record(urn, check.soft_deleted)
             return
 
         parent_folder = tree.folders.get(folder.parent_id) if folder.parent_id else None
@@ -408,7 +344,7 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
         if folder.drive_id:
             custom_properties[PROP_DRIVE_ID] = folder.drive_id
 
-        doc = self._document_builder.build(
+        doc = self.source_document_builder.build(
             document_id=make_document_id(folder.id),
             external_id=folder.id,
             title=folder.title,
@@ -440,7 +376,7 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
         )
         if check.unchanged:
             self.report.documents_skipped_unchanged += 1
-            yield from self._unchanged.record(urn, check.soft_deleted)
+            yield from self.unchanged.record(urn, check.soft_deleted)
             return
 
         result = self.client.export_markdown(file.id)
@@ -472,7 +408,7 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
         custom_properties = self._document_properties(
             file, folder, text_sha256, embedding_ok=embedded.succeeded
         )
-        doc = self._document_builder.build(
+        doc = self.source_document_builder.build(
             document_id=make_document_id(file.id),
             external_id=file.id,
             title=file.name,
@@ -490,7 +426,7 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
         )
         self.report.documents_emitted += 1
         yield from doc.as_workunits()
-        yield from self._document_builder.ownership_workunits(
+        yield from self.source_document_builder.ownership_workunits(
             urn,
             current=self._owner_urns(file),
             previous=stored.connector_owners if stored else [],
@@ -530,9 +466,7 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
         failed embedding is retried on the next run instead of being skipped as
         unchanged.
         """
-        return embed_inline(
-            self.chunking_source,
-            self.report,
+        return self.embed_document(
             document_urn=urn,
             elements=[
                 text_element(
@@ -546,14 +480,6 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
             ],
             source_text_sha256=text_sha256,
             context=f"file_id={file.id}, title={file.name}",
-        )
-
-    def _load_stored_documents(self, file_ids: List[str]) -> Dict[str, StoredDocument]:
-        return load_stored_documents(
-            self.ctx.graph,
-            [make_document_urn(file_id) for file_id in file_ids],
-            self._document_builder.owner_attribution_source,
-            self.report,
         )
 
     def _check_unchanged(
@@ -636,10 +562,6 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
             )
             return None
 
-    def get_report(self) -> GoogleDriveSourceReport:
-        sync_embedding_report(self.report, self.chunking_source.report)
-        return self.report
-
     @staticmethod
     def _test_semantic_search_capability(
         config: GoogleDriveSourceConfig,
@@ -706,9 +628,3 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
             basic_connectivity=CapabilityReport(capable=True),
             capability_report=capability_report,
         )
-
-    def close(self) -> None:
-        try:
-            self.chunking_source.close()
-        finally:
-            super().close()

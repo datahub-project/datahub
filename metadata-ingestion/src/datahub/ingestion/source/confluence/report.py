@@ -3,14 +3,11 @@
 from dataclasses import dataclass, field
 from typing import List, Tuple
 
-from datahub.ingestion.source.documents.kit.embedding import DocumentEmbeddingReport
-from datahub.ingestion.source.state.stale_entity_removal_handler import (
-    StaleEntityRemovalSourceReport,
-)
+from datahub.ingestion.source.documents.kit.source import DocumentSourceReport
 
 
 @dataclass
-class ConfluenceSourceReport(StaleEntityRemovalSourceReport, DocumentEmbeddingReport):
+class ConfluenceSourceReport(DocumentSourceReport):
     """Ingestion report for Confluence source."""
 
     # Space-level metrics
