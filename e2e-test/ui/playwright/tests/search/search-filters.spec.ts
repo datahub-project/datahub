@@ -5,7 +5,7 @@
  * needed. SearchPage constructed in beforeEach with logger.
  */
 
-import { test, expect } from '../../fixtures/base-test';
+import { test } from '../../fixtures/base-test';
 import { SearchPage } from '../../pages/search.page';
 import { GLOBAL_FEATURE_FLAGS } from '../../utils/test-feature-flags';
 import { DomainTag, TestTag } from '../../utils/test-tags';
@@ -57,7 +57,7 @@ test.describe('Search Filters V2', () => {
     await searchPage.search('Playwright Search Service Account');
     await searchPage.selectFilterOption('Type', 'Service Accounts');
     await searchPage.expectActiveFilter('Service Account');
-    await expect(searchPage.searchResults.getByText('Playwright Search Service Account')).toBeVisible();
+    await searchPage.expectResultVisible('Playwright Search Service Account');
   });
 
   test('should filter by type and verify results', { tag: [DomainTag.Catalog] }, async () => {
