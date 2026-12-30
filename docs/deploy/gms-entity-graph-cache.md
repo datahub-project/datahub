@@ -410,6 +410,8 @@ When `entityGraphCache.enabled=true`, GMS **automatically bootstraps** the share
 
 Quickstart and CI, which are not running in Kubernetes, start a single member when the default discovery name `hazelcast-service` does not resolve. The lookup is retried before that choice. A failure inside Kubernetes keeps Kubernetes join so discovery can recover. A name that resolves only to loopback is a single node. A custom name that fails DNS outside Kubernetes also keeps Kubernetes join.
 
+A single member uses the address in `searchService.cache.hazelcast.singleNodeLocalAddress` (default `127.0.0.1`, env `SEARCH_SERVICE_HAZELCAST_SINGLE_NODE_LOCAL_ADDRESS`), so Hazelcast does not scan the host's network interfaces at startup. Set it to empty to restore the scan. It has no effect with Kubernetes join.
+
 GMS also starts that instance for access-token revocation when the graph cache is off.
 
 | Map                              | Purpose                                                                                                                                                                                                             |
