@@ -33,6 +33,7 @@
     "list.created": "Criado {{time}}",
     "list.createdBy": "Criado {{time}} por <actor></actor>",
     "list.empty": "Nenhum incident ainda",
+    "list.emptyDescription": "Crie um incident para sinalizar e acompanhar um problema de dados neste ativo.",
     "list.noAdditionalDetails": "Sem detalhes adicionais",
     "list.reopen": "Reabrir incident",
     "list.resolved": "Resolvido {{time}}",

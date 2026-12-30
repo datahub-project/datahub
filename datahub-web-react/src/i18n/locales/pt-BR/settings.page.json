@@ -10,6 +10,7 @@
     "nav.myNotifications": "Minhas Notificações",
     "nav.mySubscriptions": "Minhas Assinaturas",
     "nav.ownershipTypes": "Tipos de Propriedade",
+    "nav.environments": "Ambientes",
     "nav.permissions": "Permissões",
     "nav.personal": "Pessoal",
     "nav.preferences": "Preferências",
@@ -18,5 +19,7 @@
     "nav.usersGroups": "Usuários e Grupos",
     "nav.views": "Visualizações",
     "subTitle": "Gerencie suas configurações",
-    "title": "Configurações"
+    "title": "Configurações",
+    "nav.ai": "IA",
+    "nav.platform": "Plataforma"
 }

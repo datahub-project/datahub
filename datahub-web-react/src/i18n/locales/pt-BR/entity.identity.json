@@ -43,6 +43,7 @@
     "groups.urnCopied": "URN copiado para a área de transferência",
     "inviteToken.copiedSuccess": "Link de convite copiado para a área de transferência",
     "inviteToken.copyTooltip": "Copiar link de convite.",
+    "inviteToken.expiresAt": "Este link expira em {{date}}. Se você abrir esta caixa de diálogo depois disso, um novo link será exibido.",
     "inviteToken.createError": "Falha ao criar Token de Convite para a função {{roleName}} : \n {{error}}",
     "inviteToken.footerText": "Copie um link de convite para enviar aos seus usuários. Ao entrar, os usuários serão automaticamente atribuídos à função selecionada.",
     "inviteToken.footerTextNoRole": "Copie um link de convite para enviar aos seus usuários. Eles poderão criar uma conta e não receberão nenhuma função.",

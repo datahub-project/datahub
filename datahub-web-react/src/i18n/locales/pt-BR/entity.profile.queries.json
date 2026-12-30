@@ -5,6 +5,8 @@
     "queriesTab.addUnauthorizedMessage": "Você não tem autorização para adicionar consultas a esta entidade.",
     "queriesTab.downstreamQueriesTitle": "Consultas Downstream",
     "queriesTab.downstreamQueriesTooltip": "Consultas que alimentam ativos downstream",
+    "queriesTab.emptyDescription": "Destaque consultas que ajudam as pessoas a entender e usar este dataset.",
+    "queriesTab.emptyTitle": "Nenhuma consulta ainda",
     "queriesTab.highlightedQueriesTitle": "Consultas Destacadas",
     "queriesTab.highlightedQueriesTooltip": "Consultas selecionadas relevantes para este Dataset",
     "queriesTab.noViewPermission": "Você não tem permissão para ver as consultas deste dataset.",
