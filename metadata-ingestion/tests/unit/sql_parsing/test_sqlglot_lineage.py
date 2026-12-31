@@ -565,6 +565,106 @@ def test_insert_column_list_maps_positionally(
     )
 
 
+@pytest.mark.parametrize(
+    "sql, dialect, expected",
+    [
+        pytest.param(
+            "INSERT INTO tgt SELECT x, SUM(y), MAX(z) FROM src GROUP BY x",
+            "redshift",
+            {"id": ["x"], "ds": ["y"], "total": ["z"]},
+            id="names_differ",
+        ),
+        pytest.param(
+            "INSERT INTO tgt SELECT x AS total, y AS id, z AS ds FROM src",
+            "postgres",
+            {"id": ["x"], "ds": ["y"], "total": ["z"]},
+            id="names_match_other_positions",
+        ),
+        pytest.param(
+            "INSERT OVERWRITE INTO tgt SELECT * FROM src",
+            "snowflake",
+            {"id": ["x"], "ds": ["y"], "total": ["z"]},
+            id="overwrite_select_star",
+        ),
+        pytest.param(
+            "INSERT INTO tgt SELECT x, y, z FROM src UNION ALL SELECT z, y, x FROM src",
+            "bigquery",
+            {"id": ["x", "z"], "ds": ["y"], "total": ["x", "z"]},
+            id="union",
+        ),
+        pytest.param(
+            "WITH q AS (SELECT y, x, z FROM src) INSERT INTO tgt SELECT * FROM q",
+            "mssql",
+            {"id": ["y"], "ds": ["x"], "total": ["z"]},
+            id="cte",
+        ),
+        pytest.param(
+            "INSERT OVERWRITE TABLE tgt PARTITION (ds = '2024-01-01') "
+            "SELECT x, y FROM src",
+            "hive",
+            {"id": ["x"], "total": ["y"]},
+            id="static_partition_is_not_selected",
+        ),
+        pytest.param(
+            "INSERT OVERWRITE TABLE tgt PARTITION (ds) SELECT x, y, z FROM src",
+            "databricks",
+            {"id": ["x"], "total": ["y"], "ds": ["z"]},
+            id="dynamic_partition_is_selected_last",
+        ),
+        pytest.param(
+            "INSERT INTO tgt PARTITION (p0) SELECT x, y, z FROM src",
+            "mysql",
+            {"id": ["x"], "ds": ["y"], "total": ["z"]},
+            id="partition_name_is_not_a_column",
+        ),
+        pytest.param(
+            "INSERT INTO tgt BY NAME SELECT x AS total, y AS id FROM src",
+            "databricks",
+            {"total": ["x"], "id": ["y"]},
+            id="by_name",
+        ),
+        pytest.param(
+            "INSERT INTO tgt SELECT x, y FROM src",
+            "postgres",
+            {"x": ["x"], "y": ["y"]},
+            id="count_mismatch_keeps_select_names",
+        ),
+        pytest.param(
+            "INSERT INTO unknown SELECT x, y, z FROM src",
+            "postgres",
+            {"x": ["x"], "y": ["y"], "z": ["z"]},
+            id="unknown_target_keeps_select_names",
+        ),
+    ],
+)
+def test_insert_without_column_list_maps_positionally(
+    sql: str, dialect: str, expected: Dict[str, List[str]]
+) -> None:
+    # Without a column list, the i-th SELECT output feeds the target's i-th column.
+    schema_resolver = SchemaResolver(platform=dialect)
+    for table, columns in {
+        "src": ["x", "y", "z"],
+        "tgt": ["id", "ds", "total"],
+    }.items():
+        schema_resolver.add_raw_schema_info(
+            DatasetUrn(dialect, f"my_db.my_schema.{table}").urn(),
+            dict.fromkeys(columns, "VARCHAR"),
+        )
+
+    result = sqlglot_lineage(
+        sql,
+        schema_resolver=schema_resolver,
+        default_db="my_db",
+        default_schema="my_schema",
+    )
+
+    assert result.column_lineage is not None
+    assert {
+        lineage.downstream.column: [upstream.column for upstream in lineage.upstreams]
+        for lineage in result.column_lineage
+    } == expected
+
+
 def test_select_with_full_col_name() -> None:
     # In this case, `widget` is a struct column.
     # This also tests the `default_db` functionality.

@@ -1699,6 +1699,45 @@ def _get_insert_column_list(
     return identifiers
 
 
+def _get_implicit_insert_columns(
+    statement: sqlglot.exp.Expression,
+    downstream_table: Optional[_TableName],
+    column_resolver: _ColumnResolver,
+) -> Optional[List[sqlglot.exp.Identifier]]:
+    """The columns an INSERT without a column list writes, in SELECT output order.
+
+    `INSERT INTO t SELECT ...` binds to all of the table's columns in declared order,
+    so this needs the target's schema and returns None without it.
+    """
+    if not (
+        isinstance(statement, sqlglot.exp.Insert)
+        and isinstance(statement.this, sqlglot.exp.Table)
+        # `INSERT INTO t BY NAME SELECT ...` binds by the SELECT's output names.
+        and not statement.args.get("by_name")
+        and downstream_table
+    ):
+        return None
+    # .get(), because the mapping is a defaultdict.
+    columns = list(
+        column_resolver.table_schema_normalized_mapping.get(downstream_table, {})
+    )
+
+    # Hive and Spark: `PARTITION (ds = '2024-01-01', hr)` takes ds from the spec, and
+    # hr from the end of the SELECT wherever the table declares it.
+    partition = statement.this.args.get("partition")
+    for spec in partition.expressions if partition else []:
+        is_static = isinstance(spec, sqlglot.exp.EQ)
+        name = (spec.this if is_static else spec).name.lower()
+        # Other dialects list partition names here, which don't match a column.
+        matches = [column for column in columns if column.lower() == name]
+        if len(matches) == 1:
+            columns.remove(matches[0])
+            if not is_static:
+                columns.append(matches[0])
+
+    return [sqlglot.exp.to_identifier(column, quoted=True) for column in columns]
+
+
 def _alias_projections_to_insert_columns(
     select_statement: sqlglot.exp.Query,
     insert_columns: List[sqlglot.exp.Identifier],
@@ -1707,10 +1746,10 @@ def _alias_projections_to_insert_columns(
 ) -> Optional[List[str]]:
     """Rename the i-th projection to the i-th INSERT target column.
 
-    An INSERT column list binds by position, not by the SELECT's output names. This
-    runs after qualification so a `SELECT *` is already expanded when its schema is
-    known. When the counts differ or a star is left unexpanded the positions can't be
-    matched, so the projections are left as they are.
+    An INSERT binds by position, not by the SELECT's output names. This runs after
+    qualification so a `SELECT *` is already expanded when its schema is known. When
+    the counts differ or a star is left unexpanded the positions can't be matched, so
+    the projections are left as they are.
     """
     projections = select_statement.selects
     # is_star covers a bare `*` and a qualified `t.*`, whatever name sqlglot gives it.
@@ -1718,7 +1757,7 @@ def _alias_projections_to_insert_columns(
         projection.is_star for projection in projections
     ):
         logger.debug(
-            "Not mapping INSERT column list positionally: %d target columns, "
+            "Not mapping INSERT columns positionally: %d target columns, "
             "projections %s",
             len(insert_columns),
             [projection.alias_or_name for projection in projections],
@@ -1811,7 +1850,9 @@ def _column_level_lineage(
         )
 
     assert isinstance(select_statement, _SupportedColumnLineageTypesTuple)
-    insert_columns = _get_insert_column_list(statement)
+    insert_columns = _get_insert_column_list(statement) or _get_implicit_insert_columns(
+        statement, downstream_table, column_resolver
+    )
     if insert_columns and isinstance(select_statement, sqlglot.exp.Query):
         target_names = _alias_projections_to_insert_columns(
             select_statement,
