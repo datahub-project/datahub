@@ -252,8 +252,8 @@ public class DeleteEntityServiceGuardHandlingTest {
         .searchService(_searchService)
         .metricUtils(_metricUtils)
         .conditionalReferenceWrites(conditional)
-        .formReferenceRejections(mock(FormReferenceRejections.class))
         .conditionalWriteLimit(3)
+        .formReferenceWriter(mock(FormReferenceWriter.class))
         .build();
   }
 

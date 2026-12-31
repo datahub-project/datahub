@@ -9,7 +9,6 @@ import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
 import com.linkedin.assertion.AssertionInfo;
 import com.linkedin.common.AuditStamp;
-import com.linkedin.common.Forms;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.schema.PathSpec;
@@ -89,7 +88,7 @@ public class DeleteEntityService {
   private final int _conditionalWriteLimit;
   private final int _dependentDeleteLimit;
   private final boolean _deleteDependentsEnabled;
-  @Nullable private final FormReferenceRejections _formReferenceRejections;
+  @Nullable private final FormReferenceWriter _formReferenceWriter;
 
   /** Per target entity type, the relationships whose source is deleted with the target. */
   private final Map<String, Set<String>> _dependentRelationships = new ConcurrentHashMap<>();
@@ -121,8 +120,8 @@ public class DeleteEntityService {
    *     depend on the deleted entity ({@code hardDelete.dependents-in-request-limit}); at least 0
    * @param deleteDependentsEnabled {@code hardDelete.delete-dependents-enabled}; when false, an
    *     entity is never deleted because the entity it depends on was deleted
-   * @param formReferenceRejections classifies a rejected removal of a deleted form from an asset;
-   *     required with {@code conditionalReferenceWrites}
+   * @param formReferenceWriter writes the patches removing a deleted form from assets; required
+   *     with {@code conditionalReferenceWrites}
    */
   @Builder
   public DeleteEntityService(
@@ -135,7 +134,7 @@ public class DeleteEntityService {
       final int conditionalWriteLimit,
       final int dependentDeleteLimit,
       final boolean deleteDependentsEnabled,
-      @Nullable final FormReferenceRejections formReferenceRejections) {
+      @Nullable final FormReferenceWriter formReferenceWriter) {
     if (conditionalWriteLimit < 1) {
       throw new IllegalArgumentException(
           "conditionalWriteLimit must be at least 1, got " + conditionalWriteLimit);
@@ -144,9 +143,9 @@ public class DeleteEntityService {
       throw new IllegalArgumentException(
           "dependentDeleteLimit must be at least 0, got " + dependentDeleteLimit);
     }
-    if (conditionalReferenceWrites && formReferenceRejections == null) {
+    if (conditionalReferenceWrites && formReferenceWriter == null) {
       throw new IllegalArgumentException(
-          "formReferenceRejections is required with conditionalReferenceWrites");
+          "formReferenceWriter is required with conditionalReferenceWrites");
     }
     _entityService = entityService;
     _graphService = graphService;
@@ -157,7 +156,7 @@ public class DeleteEntityService {
     _conditionalWriteLimit = conditionalWriteLimit;
     _dependentDeleteLimit = dependentDeleteLimit;
     _deleteDependentsEnabled = deleteDependentsEnabled;
-    _formReferenceRejections = formReferenceRejections;
+    _formReferenceWriter = formReferenceWriter;
     log.info("Hard delete dependents enabled={}", deleteDependentsEnabled);
   }
 
@@ -489,11 +488,10 @@ public class DeleteEntityService {
    * {@code urn} keep their reference: the hard delete deletes them ({@link HardDeleteService}),
    * never this pass.
    *
-   * <p>With conditional reference writes on, an asset that rejects the removal of a deleted form
-   * keeps it, and the pass goes on with the next asset. An asset whose forms kept changing until
-   * the write limit ran out is tried once more after every phase ran. Then the assets that still
-   * keep the form fail the call with one exception ({@link FormReferenceRejections#rejected}). A
-   * missing privilege, or any failure of that write that is not a rejection, ends the pass at once.
+   * <p>With conditional reference writes on, an asset that rejects the patch removing a deleted
+   * form keeps it, and the pass goes on with the next asset. The rejections fail the call with one
+   * exception once every phase ran ({@link FormReferenceWriter#rejected}). Any other failure of
+   * that write ends the pass at once.
    *
    * @param urn The urn for which to delete references in DataHub's metadata graph.
    * @param graphReferrers the graph references to remove; null reads them from the graph. An empty
@@ -501,9 +499,8 @@ public class DeleteEntityService {
    *     dropped the edges, so scrolling again would find none.
    * @param afterKeyDelete this pass runs after the key of {@code urn} was deleted. For a form, each
    *     asset is then left alone when the form exists again: it was recreated. Once that happens,
-   *     every remaining asset is left alone, including ones that still carry the old assignment,
-   *     and the search for assets stops after the current page. The check runs before the asset's
-   *     forms are read, again right before its write, and again when that write conflicts.
+   *     every remaining asset is left alone, including ones that still carry the old assignment.
+   *     The check runs right before the asset's write.
    * @return A {@link DeleteReferencesResponse} instance detailing the response of deleting
    *     references to the provided urn.
    */
@@ -582,18 +579,9 @@ public class DeleteEntityService {
       } while (true);
       log.info("Reference cleanup complete for {}: {} references processed", urn, totalProcessed);
       warnIfUnknownReferencesLeft(urn, unknownReferencesLeft);
-      if (formsPass != null) {
-        retryExhaustedFormWrites(opContext, urn, cascade, formsPass);
-        if (formsPass.rejectedCount > 0) {
-          log.warn(
-              "Reference cleanup of {} could not remove it from the forms of {} asset(s). To remove"
-                  + " it from them later, run `datahub delete references --urn {}`.",
-              urn,
-              formsPass.rejectedCount,
-              urn);
-          throw _formReferenceRejections.rejected(
-              opContext, urn, formsPass.rejectedCount, formsPass.rejectedSample);
-        }
+      if (formsPass != null && formsPass.rejectedCount > 0) {
+        throw _formReferenceWriter.rejected(
+            opContext, urn, formsPass.rejectedCount, formsPass.rejectedSample);
       }
     }
 
@@ -873,9 +861,7 @@ public class DeleteEntityService {
                   updatedAspect.get(),
                   latest ->
                       withReferenceRemoved(urn, latest, aspectSpec, relationshipType, cascade),
-                  cascade,
-                  null,
-                  null);
+                  cascade);
             } else if (updatedAspect.get() == null) {
               // Then we should remove the aspect.
               deleteAspect(opContext, relatedUrn, aspectName, aspect, null, cascade);
@@ -948,14 +934,6 @@ public class DeleteEntityService {
    * @param removeReference removes the reference from the aspect as stored now, as {@link
    *     #withReferenceRemoved} does: the copy, holding null to delete the aspect; null when the
    *     aspect could not be copied (already reported)
-   * @param formsPass set only for the removal of a deleted form from an asset's {@code forms}: a
-   *     rejection is counted there and the pass goes on, unless it must end the pass ({@link
-   *     FormReferenceRejections#endsPass}, a missing privilege), when {@link
-   *     FormReferenceRejections#passEnded} is thrown. A write dropped with no exception is reported
-   *     as a failed write and counted the same way. When the aspect kept changing until the write
-   *     limit ran out, the asset is set aside for one more round at the end of the pass; in that
-   *     round, running out again is counted as a rejection.
-   * @param deletedUrn the deleted urn; set with {@code formsPass}, null otherwise
    */
   private void writeIfUnchanged(
       @Nonnull OperationContext opContext,
@@ -967,9 +945,7 @@ public class DeleteEntityService {
       final boolean readVersionStored,
       @Nullable final Aspect updatedAspect,
       @Nonnull final Function<Aspect, AtomicReference<Aspect>> removeReference,
-      @Nonnull final CascadeOperationContext cascade,
-      @Nullable final FormsPass formsPass,
-      @Nullable final Urn deletedUrn) {
+      @Nonnull final CascadeOperationContext cascade) {
     Aspect current = readAspect;
     long version = readVersion;
     boolean versionStored = readVersionStored;
@@ -1014,53 +990,16 @@ public class DeleteEntityService {
       final boolean versionMoved = latestVersion != version;
       if (!versionMoved && rejection != null) {
         if (rejection instanceof WriteRejectedException) {
-          if (formsPass != null) {
-            if (_formReferenceRejections.endsPass(rejection)) {
-              // The rejection names the asset, which the caller may not be allowed to see: log it
-              // and fail naming only the form.
-              log.warn(
-                  "Removing {} from {} of {} was rejected; ending the cleanup pass",
-                  deletedUrn,
-                  aspectName,
-                  relatedUrn,
-                  rejection);
-              throw _formReferenceRejections.passEnded(deletedUrn, rejection);
-            }
-            if (updated != null) {
-              formsPass.recordRejected(formsProposal(relatedUrn, aspectName, updated));
-            }
-          }
           reportUpdateRejected(relatedUrn, aspectName, rejection, cascade);
           return;
         }
         // Not a rejection (an outage, a timeout): thrown as is so it stays retryable, not a 422.
         throw rejection;
       }
-      if (versionMoved
-          && formsPass != null
-          && deletedUrn != null
-          && formExistsAgain(opContext, deletedUrn, formsPass)) {
-        // The conflict may be the form's recreate assigning it to this asset again: keep the
-        // asset, as the check before its first write does.
-        cascade.recordOutcome("referencing_asset_kept_form_exists");
-        return;
-      }
       if (!versionMoved || writes >= _conditionalWriteLimit) {
-        if (versionMoved && formsPass != null && !formsPass.endOfPassRound) {
-          // The aspect kept changing, which a later try may get past: retried once at the end of
-          // the pass instead of being counted as a rejection now.
-          formsPass.exhausted.add(new ExhaustedWrite(relatedUrn, aspectName));
-          return;
-        }
         if (updated == null) {
           reportDeleteFailed(relatedUrn, aspectName, current, cascade);
         } else {
-          if (formsPass != null) {
-            // The asset keeps the form, whether the write was dropped without an exception or the
-            // aspect kept changing in the end-of-pass round too, so the pass must fail as for a
-            // rejection.
-            formsPass.recordRejected(formsProposal(relatedUrn, aspectName, updated));
-          }
           reportUpdateFailed(
               current,
               updated,
@@ -1074,12 +1013,6 @@ public class DeleteEntityService {
       versionStored = hasStoredVersion(latest);
       updated = latestUpdated.get();
     }
-  }
-
-  /** The forms proposal a counted rejection carries in the failure after the pass. */
-  private static MetadataChangeProposal formsProposal(
-      final Urn assetUrn, final String aspectName, @Nonnull final Aspect updated) {
-    return AspectUtils.buildMetadataChangeProposal(assetUrn, aspectName, new Forms(updated.data()));
   }
 
   /** The aspect as stored now, read from primary storage so a lagging replica cannot hide it. */
@@ -1406,57 +1339,26 @@ public class DeleteEntityService {
 
   /** The forms writes of one pass with conditional reference writes on. */
   private static final class FormsPass {
-    /** Most rejected proposals the failure after the pass carries. */
+    /** Most rejected patches the failure after the pass carries. */
     private static final int REJECTED_SAMPLE_SIZE = 10;
 
     final boolean afterKeyDelete;
 
-    int rejectedCount;
-    final List<MetadataChangeProposal> rejectedSample = new ArrayList<>();
-
-    /** The forms writes that ran out of conflict retries, tried once more at the end. */
-    final List<ExhaustedWrite> exhausted = new ArrayList<>();
-
-    /** Set while those are tried again: running out then counts as a rejection. */
-    boolean endOfPassRound;
-
     /** The deleted form was seen to exist again: every remaining asset keeps it. */
     boolean formRecreated;
+
+    int rejectedCount;
+    final List<MetadataChangeProposal> rejectedSample = new ArrayList<>();
 
     FormsPass(final boolean afterKeyDelete) {
       this.afterKeyDelete = afterKeyDelete;
     }
 
-    void recordRejected(@Nonnull final MetadataChangeProposal proposal) {
+    void recordRejected(@Nonnull final MetadataChangeProposal patch) {
       rejectedCount++;
       if (rejectedSample.size() < REJECTED_SAMPLE_SIZE) {
-        rejectedSample.add(proposal);
+        rejectedSample.add(patch);
       }
-    }
-  }
-
-  /** A forms write of one asset that ran out of conflict retries. */
-  private record ExhaustedWrite(@Nonnull Urn assetUrn, @Nonnull String aspectName) {}
-
-  /**
-   * Gives each asset whose forms kept changing until the write limit ran out one more round, once
-   * every phase ran: the recreate check, a fresh read and a conditional write with the same limit.
-   * Only an asset that runs out again, or rejects the removal now, is counted as rejected. A
-   * rejection in the first round is never retried.
-   */
-  private void retryExhaustedFormWrites(
-      @Nonnull OperationContext opContext,
-      @Nonnull final Urn deletedUrn,
-      @Nonnull final CascadeOperationContext cascade,
-      @Nonnull final FormsPass formsPass) {
-    formsPass.endOfPassRound = true;
-    for (ExhaustedWrite write : formsPass.exhausted) {
-      if (formsPass.formRecreated || formExistsAgain(opContext, deletedUrn, formsPass)) {
-        cascade.recordOutcome("referencing_asset_kept_form_exists");
-        continue;
-      }
-      removeFormIfUnchanged(
-          opContext, write.assetUrn(), deletedUrn, write.aspectName(), cascade, formsPass);
     }
   }
 
@@ -1464,7 +1366,7 @@ public class DeleteEntityService {
    * Method that will find references through the search index and clean aspects up. Right now this
    * only works for deleting Forms entities. Later, we need to extend this for all searchables.
    *
-   * @param formsPass with conditional reference writes on, what the forms writes left; null
+   * @param formsPass with conditional reference writes on, what the forms patches left; null
    *     otherwise and on a dry run
    */
   private int deleteSearchReferences(
@@ -1496,8 +1398,7 @@ public class DeleteEntityService {
                 return;
               }
               List<MetadataChangeProposal> mcps =
-                  deleteSearchReferencesForAsset(
-                      opContext, assetUrn, deletedUrn, cascade, formsPass);
+                  deleteSearchReferencesForAsset(opContext, assetUrn, deletedUrn, cascade);
               mcps.forEach(
                   mcp -> {
                     if (cascade != null) {
@@ -1506,7 +1407,13 @@ public class DeleteEntityService {
                       }
                       cascade.attachToSystemMetadata(mcp.getSystemMetadata());
                     }
-                    _entityService.ingestProposal(opContext, mcp, createAuditStamp(), true);
+                    if (formsPass != null) {
+                      // With conditional reference writes on, the only patch built here is the
+                      // forms one; formInfo is rewritten in place.
+                      writeFormsPatch(opContext, deletedUrn, mcp, cascade, formsPass);
+                    } else {
+                      _entityService.ingestProposal(opContext, mcp, createAuditStamp(), true);
+                    }
                   });
               if (cascade != null) {
                 cascade.recordEntityProcessed();
@@ -1519,10 +1426,9 @@ public class DeleteEntityService {
   }
 
   /**
-   * Whether the deleted form exists again, read from the primary right before an asset's writes,
-   * again after its forms are read and again when its forms write conflicts, on a pass that runs
-   * after the form's key delete. Never read for other deletes, such as a structured property's.
-   * Once it is found, {@link FormsPass#formRecreated} is set.
+   * Whether the deleted form exists again, read from the primary right before an asset's writes, on
+   * a pass that runs after the form's key delete. Never read for other deletes, such as a
+   * structured property's. Once it is found, {@link FormsPass#formRecreated} is set.
    */
   private boolean formExistsAgain(
       @Nonnull OperationContext opContext,
@@ -1537,6 +1443,27 @@ public class DeleteEntityService {
       formsPass.formRecreated = true;
     }
     return exists;
+  }
+
+  /**
+   * Writes one asset's forms patch. A rejection is recorded and the pass goes on; any other failure
+   * propagates and ends the pass.
+   */
+  private void writeFormsPatch(
+      @Nonnull OperationContext opContext,
+      @Nonnull final Urn deletedUrn,
+      @Nonnull final MetadataChangeProposal patch,
+      @Nullable final CascadeOperationContext cascade,
+      @Nonnull final FormsPass formsPass) {
+    final FormReferenceWriter.Outcome outcome =
+        _formReferenceWriter.write(opContext, deletedUrn, patch, createAuditStamp(), false);
+    if (outcome == FormReferenceWriter.Outcome.REJECTED) {
+      // The writer logged the asset and the reason.
+      if (cascade != null) {
+        cascade.recordError("search_ref_update_failed");
+      }
+      formsPass.recordRejected(patch);
+    }
   }
 
   /**
@@ -1602,38 +1529,27 @@ public class DeleteEntityService {
     return result;
   }
 
-  /**
-   * Get all the aspects that need updating, then loop over and update them.
-   *
-   * @param formsPass with conditional reference writes on, what the forms writes left; any failure
-   *     of the forms write that is not a counted rejection is thrown and ends the pass
-   */
+  /** Get all the aspects that need updating, then loop over and update them */
   private List<MetadataChangeProposal> deleteSearchReferencesForAsset(
       @Nonnull OperationContext opContext,
       @Nonnull final Urn assetUrn,
       @Nonnull final Urn deletedUrn,
-      @Nullable final CascadeOperationContext cascade,
-      @Nullable final FormsPass formsPass) {
+      @Nullable final CascadeOperationContext cascade) {
     if (shouldDeleteAssetReferencingUrn(assetUrn, deletedUrn)) {
       deleteReferencingEntity(opContext, assetUrn, cascade);
     }
 
     List<MetadataChangeProposal> mcps = new ArrayList<>();
-    List<String> aspectsToUpdate = getAspectsToUpdate(deletedUrn, assetUrn);
+    List<String> aspectsToUpdate = getAspectsToUpdate(opContext, deletedUrn, assetUrn);
     aspectsToUpdate.forEach(
         aspectName -> {
           try {
-            // formInfo and forms are rewritten only if still at the version read, as the graph
-            // phase does. Flag off stays the existing async whole-aspect path.
+            // Only formInfo is rewritten whole; the forms aspect is changed by a patch, applied to
+            // the aspect as stored when it is written, so it cannot overwrite a concurrent edit.
             if (_conditionalReferenceWrites
                 && aspectName.equals("formInfo")
                 && deletedUrn.getEntityType().equals("structuredProperty")) {
               removePromptsIfUnchanged(opContext, assetUrn, deletedUrn, aspectName, cascade);
-              return;
-            }
-            if (_conditionalReferenceWrites && aspectName.equals("forms")) {
-              removeFormIfUnchanged(
-                  opContext, assetUrn, deletedUrn, aspectName, cascade, formsPass);
               return;
             }
             MetadataChangeProposal mcp =
@@ -1642,9 +1558,6 @@ public class DeleteEntityService {
               mcps.add(mcp);
             }
           } catch (Exception e) {
-            if (formsPass != null && aspectName.equals("forms")) {
-              throw e instanceof RuntimeException runtime ? runtime : new RuntimeException(e);
-            }
             log.error(
                 String.format(
                     "Error trying to update aspect %s for asset %s when deleting %s",
@@ -1700,69 +1613,7 @@ public class DeleteEntityService {
         hasStoredVersion(read),
         updated,
         removePrompts,
-        cascade,
-        null,
-        null);
-  }
-
-  /**
-   * Removes {@code deletedUrn} from an asset's {@code forms} only if it is still at the version
-   * read, as the graph phase does, so a form assignment edited meanwhile is kept. The write is
-   * synchronous: an asynchronous one could not report a version mismatch. Search can name an entity
-   * type that has no forms aspect; do not write in that case.
-   */
-  private void removeFormIfUnchanged(
-      @Nonnull OperationContext opContext,
-      @Nonnull final Urn assetUrn,
-      @Nonnull final Urn deletedUrn,
-      @Nonnull final String aspectName,
-      @Nonnull final CascadeOperationContext cascade,
-      @Nullable final FormsPass formsPass) {
-    final AspectSpec aspectSpec =
-        opContext
-            .getEntityRegistry()
-            .getEntitySpec(assetUrn.getEntityType())
-            .getAspectSpec(aspectName);
-    if (aspectSpec == null) {
-      return;
-    }
-    final EnvelopedAspect read = readLatestAspect(opContext, assetUrn, aspectName, aspectSpec);
-    if (read == null) {
-      return;
-    }
-    final Function<Aspect, AtomicReference<Aspect>> removeForm =
-        current -> {
-          final Forms updated =
-              DeleteEntityUtils.removeFormFromForms(new Forms(current.data()), deletedUrn);
-          if (updated == null) {
-            return null;
-          }
-          return new AtomicReference<>(new Aspect(updated.data()));
-        };
-    final AtomicReference<Aspect> updated = removeForm.apply(read.getValue());
-    if (updated == null) {
-      return;
-    }
-    if (formsPass != null && formExistsAgain(opContext, deletedUrn, formsPass)) {
-      // Checked again after the read: a recreate that assigned the form between the check before
-      // this asset and the read is in what was read, at the version read, so the write would
-      // strip it.
-      cascade.recordOutcome("referencing_asset_kept_form_exists");
-      return;
-    }
-    writeIfUnchanged(
-        opContext,
-        assetUrn,
-        aspectName,
-        aspectSpec,
-        read.getValue(),
-        ConditionalWriteValidator.resolveAspectVersion(read),
-        hasStoredVersion(read),
-        updated.get(),
-        removeForm,
-        cascade,
-        formsPass,
-        deletedUrn);
+        cascade);
   }
 
   /**
@@ -1806,14 +1657,26 @@ public class DeleteEntityService {
   }
 
   /**
-   * Get the names of all the aspects that need to be updated when the deleted urn is removed.
+   * Get the names of all the aspects that need to be updated when the deleted urn is removed. With
+   * conditional reference writes on, {@code forms} only for assets whose type has it: the form's
+   * tests are found too, and a forms patch on them is invalid.
    *
    * <p>TODO: extend this to support other types of deletes and be more dynamic depending on aspects
    * that the asset has
    */
   private List<String> getAspectsToUpdate(
-      @Nonnull final Urn deletedUrn, @Nonnull final Urn assetUrn) {
+      @Nonnull OperationContext opContext,
+      @Nonnull final Urn deletedUrn,
+      @Nonnull final Urn assetUrn) {
     if (deletedUrn.getEntityType().equals("form")) {
+      if (_conditionalReferenceWrites
+          && !opContext
+              .getEntityRegistry()
+              .findEntitySpec(assetUrn.getEntityType())
+              .map(spec -> spec.hasAspect("forms"))
+              .orElse(false)) {
+        return new ArrayList<>();
+      }
       return ImmutableList.of("forms");
     }
     if (deletedUrn.getEntityType().equals("structuredProperty")
@@ -1857,11 +1720,14 @@ public class DeleteEntityService {
       @Nonnull OperationContext opContext,
       @Nonnull final Urn assetUrn,
       @Nonnull final Urn deletedUrn) {
+    if (_conditionalReferenceWrites) {
+      // No read: the patch is skipped when the asset has no forms aspect (If-Match: *).
+      return DeleteEntityUtils.removeFormFromFormsAspect(assetUrn, deletedUrn);
+    }
     RecordTemplate record = _entityService.getLatestAspect(opContext, assetUrn, "forms");
     if (record == null) return null;
 
-    return DeleteEntityUtils.removeFormFromFormsAspect(
-        new Forms(record.data()), assetUrn, deletedUrn);
+    return DeleteEntityUtils.removeFormFromFormsAspect(assetUrn, deletedUrn);
   }
 
   @Nullable

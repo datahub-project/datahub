@@ -2,10 +2,6 @@ package com.linkedin.metadata.entity;
 
 import com.datahub.util.RecordUtils;
 import com.google.common.collect.ImmutableList;
-import com.linkedin.common.FormAssociationArray;
-import com.linkedin.common.FormVerificationAssociation;
-import com.linkedin.common.FormVerificationAssociationArray;
-import com.linkedin.common.Forms;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.DataList;
@@ -461,27 +457,16 @@ public class DeleteEntityUtilsTest extends TestCase {
   }
 
   @Test
-  public void testRemoveFormProposalOnlyAppliesToExistingFormsAspect() {
-    // Regression: written asynchronously without If-Match: *, the forms proposal recreates an
-    // asset hard-deleted before it is applied.
-    final Urn deletedFormUrn = UrnUtils.getUrn("urn:li:form:deleted");
-    final Forms forms =
-        new Forms()
-            .setIncompleteForms(new FormAssociationArray())
-            .setCompletedForms(new FormAssociationArray())
-            .setVerifications(
-                new FormVerificationAssociationArray(
-                    new FormVerificationAssociation().setForm(deletedFormUrn)));
-
-    final MetadataChangeProposal proposal =
+  public void testRemoveFormPatchOnlyAppliesToExistingFormsAspect() {
+    // Regression: a forms patch without If-Match: * recreates a hard-deleted asset when the
+    // consumer applies it.
+    MetadataChangeProposal patch =
         DeleteEntityUtils.removeFormFromFormsAspect(
-            forms,
             UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,asset,PROD)"),
-            deletedFormUrn);
+            UrnUtils.getUrn("urn:li:form:1"));
 
-    assertNotNull(proposal);
-    assertNotNull(proposal.getHeaders());
-    assertEquals(proposal.getHeaders().get(MCPItem.HTTP_HEADER_IF_MATCH), MCPItem.IF_MATCH_ANY);
+    assertNotNull(patch.getHeaders());
+    assertEquals(MCPItem.IF_MATCH_ANY, patch.getHeaders().get(MCPItem.HTTP_HEADER_IF_MATCH));
   }
 
   @Test

@@ -92,10 +92,20 @@ pick up this change.
 ### Hard delete: deleting a form can fail on assets that keep it ([#22465](https://github.com/datahub-project/datahub/pull/22465))
 
 - **Affected:** deployments with `RELIABLE_HARD_DELETE_ENABLED` (`featureFlags.reliableHardDelete`) on, for form deletes; deployments on pgQueue, for async writes; and every deployment, for post-commit side effects.
-- **Form deletes:** hard-deleting a form can now fail where it used to succeed. If some assets reject the removal of the form, the delete still cleans the other assets and then fails with a validation error (422 on Rest.li). A failed precondition (412) on an asset is counted the same way. An asset that kept changing until the conflict retries (`ENTITY_SERVICE_DELETE_REFERENCE_WRITE_LIMIT`) ran out is tried once more after the other assets, and counted only if it runs out again. A missing privilege (403) on an asset ends the cleanup at once. Before, those assets were logged and kept the deleted form while the delete reported success. Deleting a form in the UI runs this cleanup in the background and only logs the failure.
+- **Form deletes:** hard-deleting a form can now fail where it used to succeed. Each asset's `forms` aspect gets a patch that removes only the deleted form and its verification, applied to the aspect as stored, so a form completed or assigned to that asset meanwhile is kept; an asset with no `forms` aspect is skipped. If some assets reject the patch, the delete still cleans the other assets and then fails with a validation error (422 on Rest.li). A missing privilege (403) on an asset ends the cleanup at once. Before, those assets were logged and kept the deleted form while the delete reported success. A failed precondition (412) on an asset now also ends the cleanup at once, instead of being counted with the assets that rejected the patch. If the form is created again while its cleanup runs, each asset checks the primary database for the form just before its patch; once the form is found, that asset and all remaining ones keep it and the search for assets stops. Deleting a form in the UI runs this cleanup in the background and only logs the failure.
 - **pgQueue:** an async write that could not be enqueued now fails the call instead of being dropped.
 - **Post-commit side effects:** when the async write of a side effect (an aspect that another write causes) cannot be produced, the call still succeeds, because the write that caused it is already committed. Before, the call failed and the remaining side effects were skipped. The failure is logged at ERROR with the urn and aspect of every side effect in the failed batch, and counted per side effect in the `post_commit_side_effect_produce_failed` metric. A failed side-effect delete is counted in `post_commit_side_effect_delete_failed`.
 - **Action:** to remove a deleted form from the assets that kept it, run `datahub delete references --urn <form-urn>` once they accept the change. It finds those assets by search, so it works after the form itself is gone, including after a delete from the UI. Side effects that were not produced are not replayed: the ERROR log names each urn and aspect to check.
+
+### Forms: a PATCH to `forms` addresses entries by form urn
+
+**Affected:** any client that sends a PATCH to the `forms` aspect. This applies to every deployment, whatever `RELIABLE_HARD_DELETE_ENABLED` is set to.
+
+**Before:** `forms` had no patch template, so a PATCH was applied as a plain JSON patch and addressed entries by their index in `incompleteForms`/`completedForms`.
+
+**Now:** `forms` has a patch template. A PATCH addresses entries by form urn (`/forms/<urn>`, `/verifications/<urn>`), not by array index. A patch sent in the generic envelope with `"forceGenericPatch": true` (or with `arrayPrimaryKeys`) still skips the template and is applied as a plain JSON patch. Any other patch that addresses `/incompleteForms` or `/completedForms` is rejected with an error instead of being applied.
+
+**Action:** clients that send index-path patches to `forms` should send the whole aspect, use `FormsPatchBuilder` (Java only), or wrap the patch as `{"patch": [...], "forceGenericPatch": true}`.
 
 ### Search V3: two-character words are searchable ([#22492](https://github.com/datahub-project/datahub/pull/22492))
 

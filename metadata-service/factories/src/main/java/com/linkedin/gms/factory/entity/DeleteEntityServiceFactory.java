@@ -3,7 +3,7 @@ package com.linkedin.gms.factory.entity;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.metadata.entity.DeleteEntityService;
 import com.linkedin.metadata.entity.EntityService;
-import com.linkedin.metadata.entity.ValidationFormReferenceRejections;
+import com.linkedin.metadata.entity.EntityServiceFormReferenceWriter;
 import com.linkedin.metadata.graph.GraphService;
 import com.linkedin.metadata.search.EntitySearchService;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
@@ -67,7 +67,7 @@ public class DeleteEntityServiceFactory {
         .conditionalWriteLimit(_deleteReferenceWriteLimit)
         .dependentDeleteLimit(_dependentsInRequestLimit)
         .deleteDependentsEnabled(_deleteDependentsEnabled)
-        .formReferenceRejections(new ValidationFormReferenceRejections())
+        .formReferenceWriter(new EntityServiceFormReferenceWriter(_entityService))
         .build();
   }
 }
