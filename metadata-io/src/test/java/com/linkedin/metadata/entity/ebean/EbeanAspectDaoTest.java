@@ -33,6 +33,7 @@ import com.linkedin.metadata.EbeanTestUtils;
 import com.linkedin.metadata.aspect.EntityAspect;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
+import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.config.EbeanConfiguration;
 import com.linkedin.metadata.entity.AspectWriteDisabledException;
 import com.linkedin.metadata.entity.ConditionalSaveResult;
@@ -42,6 +43,7 @@ import com.linkedin.metadata.entity.OptimisticLockConflictException;
 import com.linkedin.metadata.entity.TransactionResult;
 import com.linkedin.metadata.entity.storage.PrimaryStorageResolver;
 import com.linkedin.metadata.entity.storage.PrimaryStorageTestUtils;
+import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.utils.AuditStampUtils;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.SystemMetadata;
@@ -1853,6 +1855,45 @@ public class EbeanAspectDaoTest {
                 after.getSystemMetadata())
             .getVersion(),
         "3");
+  }
+
+  @DataProvider(name = "keyOnlyBatches")
+  public Object[][] keyOnlyBatches() {
+    return new Object[][] {
+      // The duplicate proves the only key exists, so there is nothing left to write
+      {List.of("urn:li:corpuser:keyOnly1"), 1},
+      // The rollback also discarded the other key, so the batch must be retried
+      {List.of("urn:li:corpuser:keyOnly1", "urn:li:corpuser:keyOnly2"), 2}
+    };
+  }
+
+  @Test(dataProvider = "keyOnlyBatches")
+  public void testDuplicateKeyRetryForKeyOnlyBatch(List<String> urns, int expectedAttempts) {
+    EntitySpec corpUserSpec = opContext.getEntityRegistry().getEntitySpec(CORP_USER_ENTITY_NAME);
+    List<BatchItem> items = new ArrayList<>();
+    for (String urn : urns) {
+      BatchItem item = mock(BatchItem.class);
+      when(item.getUrn()).thenReturn(UrnUtils.getUrn(urn));
+      when(item.getAspectName()).thenReturn(corpUserSpec.getKeyAspectName());
+      when(item.getEntitySpec()).thenReturn(corpUserSpec);
+      items.add(item);
+    }
+    AspectsBatch batch = mock(AspectsBatch.class);
+    doReturn(items).when(batch).getItems();
+
+    AtomicInteger attempts = new AtomicInteger();
+    testDao.runInTransactionWithRetryUnlocked(
+        opContext,
+        txContext -> {
+          if (attempts.incrementAndGet() == 1) {
+            throw new DuplicateKeyException("dup", null);
+          }
+          return TransactionResult.commit("");
+        },
+        batch,
+        3);
+
+    assertEquals(attempts.get(), expectedAttempts);
   }
 
   @Test
