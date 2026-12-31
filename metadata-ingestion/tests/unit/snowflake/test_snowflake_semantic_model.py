@@ -423,7 +423,10 @@ def test_semantic_model_browse_paths_keep_platform_instance_first():
     )
     instance_urn = make_dataplatform_instance_urn("snowflake", "my_instance")
     model_path = _browse_path_v2(workunits, model_urn)
-    assert model_path[0].id == "my_instance" and model_path[0].urn == instance_urn
+    # The id must be the instance urn, as the standard browse path generator
+    # writes it. A bare instance name would be indexed as a different folder from
+    # every other asset in the same instance.
+    assert model_path[0].id == instance_urn and model_path[0].urn == instance_urn
     _assert_db_schema_browse_entries(model_path, db_urn, schema_urn, start=1)
 
 
