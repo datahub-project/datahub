@@ -420,4 +420,41 @@ public class PrivateKeyJwtAuthConfigTest {
     // SsoManager rebuilds the provider only when the configs differ.
     assertNotEquals(before, build(config));
   }
+
+  @Test
+  void unknownAudienceIsRejected() {
+    final Config invalid =
+        baseConfig()
+            .withValue("auth.oidc.privateKey", ConfigValueFactory.fromAnyRef(rsaPem))
+            .withValue(
+                "auth.oidc.privateKeyJwtAudience",
+                ConfigValueFactory.fromAnyRef("https://tenant.auth0.com/"));
+
+    assertThrows(
+        IllegalArgumentException.class, () -> PrivateKeyJwtAuthConfig.from(build(invalid)));
+  }
+
+  @Test
+  void dynamicSsoSettingsPreserveEnvClientAuthenticationMethod() {
+    final Config envConfig =
+        baseConfig().withValue("auth.oidc.privateKey", ConfigValueFactory.fromAnyRef(rsaPem));
+    final String jsonWithoutMethod =
+        "{\"baseUrl\":\"http://localhost:9002\",\"oidcEnabled\":true,"
+            + "\"clientId\":\"client-1\",\"clientSecret\":\"stored-secret\","
+            + "\"discoveryUri\":\"https://idp.example.com/.well-known/openid-configuration\"}";
+
+    final OidcConfigs preserved =
+        new OidcConfigs.Builder().from(envConfig, jsonWithoutMethod).build();
+    assertTrue(preserved.usesPrivateKeyJwt());
+
+    final String jsonWithMethod =
+        "{\"baseUrl\":\"http://localhost:9002\",\"oidcEnabled\":true,"
+            + "\"clientId\":\"client-1\",\"clientSecret\":\"stored-secret\","
+            + "\"discoveryUri\":\"https://idp.example.com/.well-known/openid-configuration\","
+            + "\"clientAuthenticationMethod\":\"client_secret_post\"}";
+
+    final OidcConfigs overridden =
+        new OidcConfigs.Builder().from(envConfig, jsonWithMethod).build();
+    assertEquals("client_secret_post", overridden.getClientAuthenticationMethod());
+  }
 }

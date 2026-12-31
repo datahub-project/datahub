@@ -407,6 +407,12 @@ public class OidcConfigs extends SsoConfigs {
       }
       if (jsonNode.has(CLIENT_AUTHENTICATION_METHOD)) {
         clientAuthenticationMethod = jsonNode.get(CLIENT_AUTHENTICATION_METHOD).asText();
+      } else {
+        clientAuthenticationMethod =
+            getOptional(
+                configs,
+                OIDC_CLIENT_AUTHENTICATION_METHOD_CONFIG_PATH,
+                DEFAULT_OIDC_CLIENT_AUTHENTICATION_METHOD);
       }
       if (jsonNode.has(JIT_PROVISIONING_ENABLED)) {
         jitProvisioningEnabled = jsonNode.get(JIT_PROVISIONING_ENABLED).asBoolean();

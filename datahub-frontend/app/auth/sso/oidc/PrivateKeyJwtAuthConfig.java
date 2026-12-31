@@ -1,5 +1,6 @@
 package auth.sso.oidc;
 
+import com.datahub.authentication.oidc.OidcClientAuthentication;
 import com.datahub.authentication.oidc.OidcSigningKey;
 import com.nimbusds.jose.JOSEException;
 import com.nimbusds.jose.JWSAlgorithm;
@@ -21,6 +22,7 @@ import java.security.cert.CertificateFactory;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Locale;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.Getter;
@@ -73,6 +75,17 @@ public class PrivateKeyJwtAuthConfig {
    */
   @Nonnull
   public static PrivateKeyJwtAuthConfig from(@Nonnull final OidcConfigs configs) {
+    configs
+        .getPrivateKeyJwtAudience()
+        .ifPresent(
+            audience -> {
+              if (!OidcClientAuthentication.AUDIENCES.contains(
+                  audience.trim().toLowerCase(Locale.ROOT))) {
+                throw new IllegalArgumentException(
+                    "The private_key_jwt audience must be one of "
+                        + OidcClientAuthentication.AUDIENCES);
+              }
+            });
     final OidcSigningKey key =
         OidcSigningKey.parse(readKey(configs), configs.getPrivateKeyJwsAlgorithm().orElse(null));
     final JWSAlgorithm algorithm = JWSAlgorithm.parse(key.algorithm());
