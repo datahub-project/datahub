@@ -55,20 +55,27 @@ import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 import org.apache.commons.io.IOUtils;
 import org.apache.http.HttpEntity;
 import org.apache.lucene.search.TotalHits;
 import org.mockito.ArgumentCaptor;
+import org.opensearch.action.admin.indices.refresh.RefreshRequest;
 import org.opensearch.action.search.SearchRequest;
 import org.opensearch.action.search.SearchResponse;
+import org.opensearch.action.search.ShardSearchFailure;
 import org.opensearch.action.update.UpdateRequest;
 import org.opensearch.client.Request;
+import org.opensearch.client.core.CountRequest;
+import org.opensearch.client.core.CountResponse;
+import org.opensearch.index.reindex.BulkByScrollResponse;
 import org.opensearch.search.SearchHit;
 import org.opensearch.search.SearchHits;
 import org.opensearch.search.aggregations.Aggregations;
@@ -1513,5 +1520,90 @@ public class TimeseriesAspectServiceUnitTest {
     Assert.assertTrue(source.contains("1d"), source);
     // The date_histogram is serialized after the outer terms agg → nested under it, not a sibling.
     Assert.assertTrue(source.indexOf("date_histogram") > source.indexOf("batch_urn_outer"), source);
+  }
+
+  private static final String PROFILE_INDEX = "dataset_datasetprofileaspect_v1";
+
+  private void stubTimeseriesDelete(long deleted, long versionConflicts) {
+    var response = mock(BulkByScrollResponse.class);
+    when(response.getDeleted()).thenReturn(deleted);
+    when(response.getVersionConflicts()).thenReturn(versionConflicts);
+    when(indexConvention.getTimeseriesAspectIndexName(eq(opContext), anyString(), anyString()))
+        .thenReturn(PROFILE_INDEX);
+    when(bulkProcessor.deleteByQuery(
+            eq(opContext), any(), eq(false), anyInt(), any(), eq(PROFILE_INDEX)))
+        .thenReturn(Optional.of(response));
+  }
+
+  private static CountResponse countOf(long count) {
+    return new CountResponse(
+        count, false, new CountResponse.ShardStats(1, 1, 0, ShardSearchFailure.EMPTY_ARRAY));
+  }
+
+  @Test
+  public void timeseriesDeleteFailsWhenAConflictingDocumentIsLeftBehind() throws Exception {
+    stubTimeseriesDelete(4L, 1L);
+    when(searchClient.count(any(), any(), any())).thenReturn(countOf(1L));
+
+    Assert.expectThrows(
+        ESQueryException.class,
+        () ->
+            _timeseriesAspectService.deleteAspectValues(
+                opContext, "dataset", "datasetProfile", QueryUtils.newFilter("runId", "example")));
+
+    ArgumentCaptor<CountRequest> counted = ArgumentCaptor.forClass(CountRequest.class);
+    verify(searchClient).count(any(), counted.capture(), any());
+    Assert.assertEquals(counted.getValue().indices(), new String[] {PROFILE_INDEX});
+    Assert.assertTrue(counted.getValue().query().toString().contains("example"));
+  }
+
+  @Test
+  public void timeseriesDeleteSucceedsWhenConflictingDocumentsWereAlreadyDeleted()
+      throws Exception {
+    stubTimeseriesDelete(0L, 513L);
+    // Already-deleted documents stay visible to a count until the index is refreshed.
+    AtomicBoolean refreshed = new AtomicBoolean();
+    when(searchClient.refreshIndex(any(), any(), any()))
+        .thenAnswer(
+            call -> {
+              RefreshRequest request = call.getArgument(1);
+              refreshed.set(List.of(request.indices()).contains(PROFILE_INDEX));
+              return null;
+            });
+    when(searchClient.count(any(), any(), any()))
+        .thenAnswer(call -> countOf(refreshed.get() ? 0L : 513L));
+
+    Assert.assertEquals(
+        _timeseriesAspectService
+            .deleteAspectValues(
+                opContext, "dataset", "datasetProfile", QueryUtils.newFilter("runId", "example"))
+            .getNumDocsDeleted(),
+        0L);
+  }
+
+  @Test
+  public void timeseriesDeleteWithoutConflictsSendsNoRefreshOrCount() {
+    stubTimeseriesDelete(2L, 0L);
+
+    Assert.assertEquals(
+        _timeseriesAspectService
+            .deleteAspectValues(
+                opContext, "dataset", "datasetProfile", QueryUtils.newFilter("runId", "example"))
+            .getNumDocsDeleted(),
+        2L);
+    verifyNoInteractions(searchClient);
+  }
+
+  @Test
+  public void timeseriesDeleteFailsWhenConflictsCannotBeChecked() throws Exception {
+    stubTimeseriesDelete(4L, 1L);
+    when(searchClient.refreshIndex(any(), any(), any())).thenThrow(new IOException("refresh"));
+    when(searchClient.count(any(), any(), any())).thenReturn(countOf(0L));
+
+    Assert.expectThrows(
+        ESQueryException.class,
+        () ->
+            _timeseriesAspectService.deleteAspectValues(
+                opContext, "dataset", "datasetProfile", QueryUtils.newFilter("runId", "example")));
   }
 }
