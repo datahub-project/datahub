@@ -56,9 +56,9 @@ from datahub.utilities.urn_aliases.provider import (
 from datahub.utilities.urn_aliases.resolver import (
     UrnAliasResolver,
     dataset_aliases_backfilled,
-    lowercased_urn,
 )
 from datahub.utilities.urns.error import InvalidUrnError
+from datahub.utilities.urns.urn import lowercased_urn
 
 if TYPE_CHECKING:
     from datahub.ingestion.graph.client import DataHubGraph
@@ -303,6 +303,9 @@ class AutoResolveLineageUrnsProcessor(
             return False
         # Until the backfill succeeds, a dataset it has not reached has no alias, so its
         # stored casing reads as an absence rather than a match.
+        # TODO: since #22307 a token without Manage System Operations gets a 403 on
+        # the backfill marker, which turns this processor off. Gate on
+        # ServiceFeature.DATASET_ALIASES instead, as lookup_version_for does.
         try:
             backfilled = dataset_aliases_backfilled(graph)
         except Exception as e:

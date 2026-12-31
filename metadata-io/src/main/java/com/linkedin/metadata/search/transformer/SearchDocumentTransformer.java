@@ -15,8 +15,11 @@ import com.google.common.annotations.VisibleForTesting;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.DataMap;
+import com.linkedin.data.schema.ArrayDataSchema;
 import com.linkedin.data.schema.DataSchema;
 import com.linkedin.data.schema.MapDataSchema;
+import com.linkedin.data.schema.PathSpec;
+import com.linkedin.data.schema.RecordDataSchema;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
@@ -35,6 +38,8 @@ import com.linkedin.metadata.models.annotation.SearchableAnnotation.FieldType;
 import com.linkedin.metadata.models.annotation.SearchableRefAnnotation;
 import com.linkedin.metadata.models.extractor.FieldExtractor;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.search.elasticsearch.index.entity.SemanticEmbeddingMappings;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.UrnSearchIdentity;
 import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.search.utils.SearchDocumentSanitizer;
 import com.linkedin.metadata.utils.AuditStampUtils;
@@ -47,7 +52,9 @@ import java.net.URISyntaxException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Comparator;
 import java.util.Iterator;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -57,6 +64,7 @@ import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
+import lombok.Getter;
 import lombok.RequiredArgsConstructor;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
@@ -106,7 +114,17 @@ public class SearchDocumentTransformer {
    * Search V3 copies a business attribute's searchable fields only when this is set. The default
    * stores the URN from the event. V2 expansion does not read this flag.
    */
-  @Setter private boolean v3BusinessAttributeExpansionEnabled;
+  @Getter @Setter private boolean v3BusinessAttributeExpansionEnabled;
+
+  /**
+   * Maximum number of distinct clean columns/fields to index per aspect with a {@code
+   * SchemaFieldPath} field ({@code schemaMetadata}, {@code apiSignature}, {@code inputFields}) in
+   * Search V3. {@code fieldPaths} holds up to {@code maxColumns} distinct clean paths (copied into
+   * {@code qualifiedName_1}), and deduplicated leaf names are projected separately into {@code
+   * _aspects.<aspect>.<field>__leaf_name} (copied into {@code name_1}). Non-positive values fall
+   * back to {@link #maxArrayLength}.
+   */
+  @Getter @Setter private int maxColumns;
 
   private List<SearchDocumentEnricher> enrichers = List.of();
 
@@ -198,6 +216,26 @@ public class SearchDocumentTransformer {
   }
 
   /**
+   * The document to write to a V2 base entity index: a copy without the semantic-only root fields
+   * ({@link SemanticEmbeddingMappings#V2_BASE_EXCLUDED_ROOT_FIELDS}), which belong to the semantic
+   * sidecar. Empty when stripping removed those fields and left nothing but {@code urn}, so a
+   * semanticContent-only event has nothing to write to the base index. A document that carried none
+   * of those fields is returned unchanged, including a urn-only one from an aspect with no
+   * searchable fields.
+   */
+  public static Optional<ObjectNode> toV2BaseIndexDocument(@Nonnull ObjectNode searchDocument) {
+    final ObjectNode copy = searchDocument.deepCopy();
+    boolean removedAny = false;
+    for (String field : SemanticEmbeddingMappings.V2_BASE_EXCLUDED_ROOT_FIELDS) {
+      removedAny |= copy.remove(field) != null;
+    }
+    if (removedAny && copy.size() == 1 && copy.has("urn")) {
+      return Optional.empty();
+    }
+    return Optional.of(copy);
+  }
+
+  /**
    * While initially created to handle object type UPSERTS where the new value to upsert removes a
    * previous key for enabling structured properties, this has been extended for removing other
    * fields and nested values.
@@ -275,8 +313,12 @@ public class SearchDocumentTransformer {
       final Boolean forDelete,
       final AuditStamp mclCreateAuditStamp)
       throws RemoteInvocationException, URISyntaxException {
+    final EntitySpec entitySpec = opContext.getEntityRegistry().getEntitySpec(urn.getEntityType());
     final Map<SearchableFieldSpec, List<Object>> extractedSearchableFields =
-        FieldExtractor.extractFields(aspect, aspectSpec.getSearchableFieldSpecs(), maxValueLength);
+        FieldExtractor.extractFields(
+            aspect,
+            withSiblingFieldPathSpecs(aspectSpec, entityDocumentFieldSpecs(entitySpec, aspectSpec)),
+            maxValueLength);
     final Map<SearchableRefFieldSpec, List<Object>> extractedSearchRefFields =
         FieldExtractor.extractFields(
             aspect, aspectSpec.getSearchableRefFieldSpecs(), maxValueLength);
@@ -289,15 +331,20 @@ public class SearchDocumentTransformer {
     searchDocument.put("urn", urn.toString());
 
     // Check if the entity has any searchable aspects
-    EntitySpec entitySpec = opContext.getEntityRegistry().getEntitySpec(urn.getEntityType());
     boolean entityHasSearchableAspects = !entitySpec.getSearchableFieldSpecs().isEmpty();
 
     if (!extractedSearchableFields.isEmpty()
         || !extractedSearchScoreFields.isEmpty()
         || !extractedSearchRefFields.isEmpty()) {
-      extractedSearchableFields.forEach(
-          (key, values) ->
-              setSearchableValue(key, values, searchDocument, forDelete, mclCreateAuditStamp));
+      orderedForProjection(extractedSearchableFields)
+          .forEach(
+              entry ->
+                  setSearchableValue(
+                      entry.getKey(),
+                      entry.getValue(),
+                      searchDocument,
+                      forDelete,
+                      mclCreateAuditStamp));
       extractedSearchRefFields.forEach(
           (key, values) ->
               setSearchableRefValue(
@@ -334,6 +381,29 @@ public class SearchDocumentTransformer {
       }
     }
     return result;
+  }
+
+  /**
+   * A timeseries aspect is written into the entity document as a partial update, so a field it
+   * shares with a versioned aspect of the same entity (both include the same record, e.g.
+   * CustomProperties or ExternalReference) would replace that aspect's value on every event, or
+   * clear it when the event does not carry the field. The versioned aspect owns such a field.
+   */
+  private static List<SearchableFieldSpec> entityDocumentFieldSpecs(
+      @Nonnull final EntitySpec entitySpec, @Nonnull final AspectSpec aspectSpec) {
+    if (!aspectSpec.isTimeseries()) {
+      return aspectSpec.getSearchableFieldSpecs();
+    }
+    final Set<String> versionedFieldNames =
+        entitySpec.getAspectSpecs().stream()
+            .filter(spec -> !spec.isTimeseries())
+            .flatMap(spec -> spec.getSearchableFieldSpecs().stream())
+            .map(spec -> spec.getSearchableAnnotation().getFieldName())
+            .collect(Collectors.toSet());
+    return aspectSpec.getSearchableFieldSpecs().stream()
+        .filter(
+            spec -> !versionedFieldNames.contains(spec.getSearchableAnnotation().getFieldName()))
+        .collect(Collectors.toList());
   }
 
   public void setSearchableValue(
@@ -427,6 +497,11 @@ public class SearchDocumentTransformer {
       if (fieldType == FieldType.BROWSE_PATH_V2) {
         String browsePathV2Value = getBrowsePathV2Value(fieldValues);
         searchDocument.set(fieldName, JsonNodeFactory.instance.textNode(browsePathV2Value));
+      } else if (v3Projection() && fieldSpec.getSearchableAnnotation().isV3FieldPath()) {
+        searchDocument.set(
+            fieldName,
+            buildV3FieldPathsArray(
+                searchDocument.get(fieldName), fieldValues, valueType, fieldType, fieldSpec));
       } else {
         ArrayNode arrayNode = JsonNodeFactory.instance.arrayNode();
         fieldValues
@@ -558,6 +633,109 @@ public class SearchDocumentTransformer {
                 "SearchScore fields must be a numeric type: field %s, value %s",
                 fieldName, fieldValue));
     }
+  }
+
+  /**
+   * The model keeps one searchable field per name in an aspect. {@code apiSignature} holds two
+   * {@code SchemaField} arrays, so only {@code inputFields} has a {@code fieldPaths} spec and the
+   * output columns have none. For Search V3 this adds the same field-path spec for every other
+   * array of that record in the aspect. Search V2 keeps the specs the model declares.
+   */
+  private static List<SearchableFieldSpec> withSiblingFieldPathSpecs(
+      @Nonnull final AspectSpec aspectSpec, @Nonnull final List<SearchableFieldSpec> fieldSpecs) {
+    if (!v3Projection()
+        || fieldSpecs.stream().noneMatch(spec -> spec.getSearchableAnnotation().isV3FieldPath())) {
+      return fieldSpecs;
+    }
+    final Set<PathSpec> declaredPaths =
+        fieldSpecs.stream().map(SearchableFieldSpec::getPath).collect(Collectors.toSet());
+    final List<SearchableFieldSpec> result = new ArrayList<>(fieldSpecs);
+    for (SearchableFieldSpec spec : fieldSpecs) {
+      final List<String> path = spec.getPath().getPathComponents();
+      if (!spec.getSearchableAnnotation().isV3FieldPath()
+          || path.size() < 2
+          || !PathSpec.WILDCARD.equals(path.get(1))) {
+        continue;
+      }
+      final RecordDataSchema schema = aspectSpec.getPegasusSchema();
+      final Optional<DataSchema> items = arrayItems(schema.getField(path.get(0)));
+      if (items.isEmpty()) {
+        continue;
+      }
+      for (RecordDataSchema.Field sibling : schema.getFields()) {
+        final List<String> siblingPath = new ArrayList<>(path);
+        siblingPath.set(0, sibling.getName());
+        final PathSpec siblingSpec = new PathSpec(siblingPath);
+        if (arrayItems(sibling).equals(items) && declaredPaths.add(siblingSpec)) {
+          result.add(
+              new SearchableFieldSpec(
+                  siblingSpec, spec.getSearchableAnnotation(), spec.getPegasusSchema()));
+        }
+      }
+    }
+    return result;
+  }
+
+  private static Optional<DataSchema> arrayItems(@Nullable final RecordDataSchema.Field field) {
+    return field != null
+            && field.getType().getDereferencedDataSchema() instanceof ArrayDataSchema array
+        ? Optional.of(array.getItems().getDereferencedDataSchema())
+        : Optional.empty();
+  }
+
+  /**
+   * Extraction returns a hash map, so its order is arbitrary. Search V3 merges {@code
+   * SchemaFieldPath} fields that share a name under one cap, so those are visited in path order to
+   * keep the same columns on every run ({@code inputFields} before {@code outputFields}).
+   */
+  private static List<Map.Entry<SearchableFieldSpec, List<Object>>> orderedForProjection(
+      @Nonnull final Map<SearchableFieldSpec, List<Object>> extractedFields) {
+    final List<Map.Entry<SearchableFieldSpec, List<Object>>> entries =
+        new ArrayList<>(extractedFields.entrySet());
+    if (v3Projection()) {
+      entries.sort(
+          Comparator.comparing(
+              entry ->
+                  entry.getKey().getSearchableAnnotation().isV3FieldPath()
+                      ? entry.getKey().getPath().toString()
+                      : ""));
+    }
+    return entries;
+  }
+
+  /**
+   * Distinct clean paths for one aspect. {@code existing} holds paths already written by another
+   * field of the same aspect ({@code apiSignature} has inputs and outputs). They are kept, and
+   * count toward the cap.
+   */
+  private ArrayNode buildV3FieldPathsArray(
+      @Nullable final JsonNode existing,
+      @Nonnull final List<Object> fieldValues,
+      @Nonnull final DataSchema.Type valueType,
+      @Nonnull final FieldType fieldType,
+      @Nonnull final SearchableFieldSpec fieldSpec) {
+    final int cap = maxColumns > 0 ? maxColumns : maxArrayLength;
+    final LinkedHashSet<String> distinctCleanPaths = new LinkedHashSet<>();
+    if (existing != null && existing.isArray()) {
+      existing.forEach(path -> distinctCleanPaths.add(path.asText()));
+    }
+    for (Object rawValue : fieldValues) {
+      if (distinctCleanPaths.size() >= cap) {
+        break;
+      }
+      if (rawValue == null) {
+        continue;
+      }
+      String cleaned = UrnSearchIdentity.cleanSchemaFieldPath(rawValue.toString());
+      if (!cleaned.isEmpty()) {
+        distinctCleanPaths.add(cleaned);
+      }
+    }
+    ArrayNode arrayNode = JsonNodeFactory.instance.arrayNode();
+    for (String value : distinctCleanPaths) {
+      getNodeForValue(valueType, value, fieldType, fieldSpec).ifPresent(arrayNode::add);
+    }
+    return arrayNode;
   }
 
   private Optional<JsonNode> getNodeForValue(
@@ -758,11 +936,17 @@ public class SearchDocumentTransformer {
       searchDocument.set("embeddings", JsonNodeFactory.instance.nullNode());
       searchDocument.set("skipReason", JsonNodeFactory.instance.nullNode());
       searchDocument.set("skippedAt", JsonNodeFactory.instance.nullNode());
+      // V3 stores the entity marker at the document root. A delete has to null it or
+      // doc_as_upsert keeps the previous marker.
+      if (v3Projection()) {
+        searchDocument.set("refreshMarker", JsonNodeFactory.instance.nullNode());
+      }
       return;
     }
     try {
       // Direct pass-through - PDL camelCase matches OpenSearch camelCase
       ObjectMapper mapper = new ObjectMapper();
+      boolean projectProfileState = v3Projection();
       Object embeddings = aspect.data().get("embeddings");
       // An empty embeddings map (skip marker) must project as an explicit null: under
       // doc_as_upsert an empty object is a merge no-op, so {} could not clear a previous
@@ -772,7 +956,21 @@ public class SearchDocumentTransformer {
       if (embeddings instanceof Map && ((Map<?, ?>) embeddings).isEmpty()) {
         searchDocument.set("embeddings", JsonNodeFactory.instance.nullNode());
       } else {
-        searchDocument.set("embeddings", mapper.valueToTree(embeddings));
+        JsonNode embeddingsNode = mapper.valueToTree(embeddings);
+        // The V2 sidecar maps chunks and the source digest only. V3 mappings include the
+        // profile state, and the lift step copies whatever this projection wrote.
+        if (!projectProfileState) {
+          stripProfileControlFields(embeddingsNode);
+        }
+        searchDocument.set("embeddings", embeddingsNode);
+      }
+      if (projectProfileState) {
+        Object refreshMarker = aspect.data().get("refreshMarker");
+        searchDocument.set(
+            "refreshMarker",
+            refreshMarker != null
+                ? mapper.valueToTree(refreshMarker)
+                : JsonNodeFactory.instance.nullNode());
       }
       // Skip marker fields are ALWAYS set (value or explicit null): index updates merge via
       // doc_as_upsert, so omitting them after a real embed would leave a previous skip marker
@@ -793,6 +991,38 @@ public class SearchDocumentTransformer {
     } catch (Exception e) {
       log.error("Error transforming SemanticContent aspect to search document", e);
     }
+  }
+
+  /**
+   * The V2 semantic sidecar maps chunks and sourceTextSha256 only. Control fields stay on the
+   * aspect and on the V3 document.
+   */
+  private static final List<String> PROFILE_CONTROL_FIELDS =
+      List.of(
+          "vectorState",
+          "workState",
+          "stateReason",
+          "policyVersion",
+          "current",
+          "refreshMarker",
+          "dirty",
+          "partial",
+          "contentHash",
+          "vectorDimension",
+          "textVersion");
+
+  private static void stripProfileControlFields(JsonNode embeddingsNode) {
+    if (!(embeddingsNode instanceof ObjectNode embeddings)) {
+      return;
+    }
+    embeddings
+        .fields()
+        .forEachRemaining(
+            entry -> {
+              if (entry.getValue() instanceof ObjectNode profile) {
+                profile.remove(PROFILE_CONTROL_FIELDS);
+              }
+            });
   }
 
   public void setSearchableRefValue(

@@ -187,9 +187,11 @@ public class PolicyEngine {
       final PolicyEvaluationContext context,
       final List<ResolvedEntitySpec> subResources) {
 
-    // If policy is inactive, simply return DENY.
-    if (PoliciesConfig.INACTIVE_POLICY_STATE.equals(policy.getState())) {
-      return new PolicyEvaluationResult(policy.getDisplayName(), false, "Inactive Policy");
+    // Only an active policy applies, as authorization only evaluates active ones: any other state
+    // (INACTIVE, DRAFT, or one only a newer version defines) denies, so getGrantedPrivileges
+    // doesn't report what authorization refuses.
+    if (!PoliciesConfig.ACTIVE_POLICY_STATE.equals(policy.getState())) {
+      return new PolicyEvaluationResult(policy.getDisplayName(), false, "Policy is not active");
     }
 
     final DataHubActorFilter actorFilter = policy.getActors();
@@ -331,20 +333,33 @@ public class PolicyEngine {
       log.debug("No resource defined on the policy.");
       return true;
     }
+    // A list filters the sub-resources the action names. An action that names none is not filtered.
     if (subResources.isEmpty()) {
       log.debug("No subresources to evaluate.");
       return true;
     }
-    if (policyResourceFilter.getPrivilegeConstraints() != null) {
-      PolicyMatchFilter filter = policyResourceFilter.getPrivilegeConstraints();
-      return subResources.stream()
-          .allMatch(
-              subResource ->
-                  WILDCARD_URN.toString().equals(subResource.getSpec().getEntity())
-                      || checkFilter(filter, subResource));
+    if (!hasPrivilegeConstraints(policyResourceFilter)) {
+      log.debug("No modification constraints specified.");
+      return true;
     }
-    log.debug("No modification constraints specified.");
-    return true;
+    // A wildcard sub-resource is the coarse check used by the ingest gate and privilege flags;
+    // the validator then evaluates the real URNs.
+    PolicyMatchFilter filter = policyResourceFilter.getPrivilegeConstraints();
+    return subResources.stream()
+        .allMatch(
+            subResource ->
+                WILDCARD_URN.toString().equals(subResource.getSpec().getEntity())
+                    || checkFilter(filter, subResource));
+  }
+
+  private static boolean hasPrivilegeConstraints(
+      @Nonnull final DataHubResourceFilter policyResourceFilter) {
+    if (!policyResourceFilter.hasPrivilegeConstraints()
+        || policyResourceFilter.getPrivilegeConstraints() == null) {
+      return false;
+    }
+    PolicyMatchFilter filter = policyResourceFilter.getPrivilegeConstraints();
+    return filter.hasCriteria() && !filter.getCriteria().isEmpty();
   }
 
   /**
@@ -379,6 +394,10 @@ public class PolicyEngine {
 
   private boolean checkCriterion(
       final PolicyMatchCriterion criterion, final ResolvedEntitySpec resource) {
+    if (isUnresolvableVersion(resource)) {
+      // Its field values are unknown, not empty: a NOT_EQUALS criterion must not match on them.
+      return false;
+    }
     EntityFieldType entityFieldType;
     try {
       entityFieldType = EntityFieldType.valueOf(criterion.getField().toUpperCase());
@@ -395,6 +414,11 @@ public class PolicyEngine {
 
     Set<String> fieldValues = resource.getFieldValues(entityFieldType);
     return checkCondition(fieldValues, criterion.getValues(), criterion.getCondition());
+  }
+
+  /** A snapshot, column copy or version set whose HEAD could not be determined. */
+  private static boolean isUnresolvableVersion(final ResolvedEntitySpec resource) {
+    return resource instanceof VersionedResolvedEntitySpec versioned && versioned.isUnresolvable();
   }
 
   private boolean checkCondition(
@@ -579,19 +603,29 @@ public class PolicyEngine {
 
   private Set<String> getOwnersForType(
       @Nonnull OperationContext opContext,
-      @Nonnull EntitySpec resourceSpec,
+      @Nonnull ResolvedEntitySpec resolvedResource,
       @Nonnull List<Urn> ownershipTypes,
       @Nonnull PolicyEvaluationContext context) {
+    final EntitySpec resourceSpec = resolvedResource.getSpec();
     if (resourceSpec.getEntity().isEmpty()) {
       return Set.of();
     }
     // A resource's ownership is actor-independent. Fetch the full owner list once per resource per
     // authorize() call (multiple ownership policies on the same resource reuse the cached fetch),
     // then filter by ownership type in memory.
+    // Snapshots, column copies and version sets are owned by their HEAD, not by their frozen copy.
+    // A spec whose HEAD could not be resolved has no owners.
+    String ownedUrn = resourceSpec.getEntity();
+    if (resolvedResource instanceof VersionedResolvedEntitySpec versioned) {
+      if (versioned.isUnresolvable()) {
+        return Set.of();
+      }
+      ownedUrn = versioned.getVersionHead().toString();
+    }
     final List<Owner> owners =
         context
             .getResourceOwnersByUrn()
-            .computeIfAbsent(resourceSpec.getEntity(), urn -> fetchOwners(opContext, urn));
+            .computeIfAbsent(ownedUrn, urn -> fetchOwners(opContext, urn));
 
     Stream<Owner> ownersStream = owners.stream();
     if (ownershipTypes != null) {
@@ -627,8 +661,7 @@ public class PolicyEngine {
       ResolvedEntitySpec resourceSpec,
       List<Urn> ownershipTypes,
       PolicyEvaluationContext context) {
-    Set<String> owners =
-        this.getOwnersForType(opContext, resourceSpec.getSpec(), ownershipTypes, context);
+    Set<String> owners = this.getOwnersForType(opContext, resourceSpec, ownershipTypes, context);
     if (isUserOwner(resolvedActorSpec, owners)) {
       return true;
     }

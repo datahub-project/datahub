@@ -1,6 +1,7 @@
 from unittest import mock
 
 import pytest
+import yaml
 from click import ClickException
 
 from datahub.cli.quickstart_versioning import (
@@ -67,6 +68,11 @@ def test_quickstart_version_config_stable():
         docker_tag="v1.2.1", composefile_git_ref="v1.2.1", mysql_tag="8.2"
     )
     assert execution_plan == expected
+
+
+def test_quickstart_rejects_version_below_minimum_when_unmapped():
+    with pytest.raises(ClickException, match="Minimum supported version not met"):
+        example_version_mapper.get_quickstart_execution_plan("v0.13.0")
 
 
 def test_quickstart_no_version_does_not_prompt():
@@ -380,7 +386,57 @@ def test_quickstart_version_older_than_v1_2_0_uses_commit_hash():
     assert execution_plan == expected
 
 
-def test_fetch_quickstart_config_offline_fallback_is_v1_8_0() -> None:
+@pytest.mark.parametrize(
+    "latest_release, expected_ref",
+    [
+        ("v1.10.0", "master"),
+        ("v1.11.0", "v1.11.0"),
+    ],
+    ids=["mapped-release-reuses-entry", "unmapped-release-uses-tag"],
+)
+def test_fetch_quickstart_config_stable_follows_latest_release(
+    latest_release: str, expected_ref: str
+) -> None:
+    remote_mapping = yaml.safe_dump(
+        {
+            "quickstart_version_map": {
+                "default": {
+                    "composefile_git_ref": "master",
+                    "docker_tag": "v1.10.0",
+                    "mysql_tag": "8.2",
+                },
+                "v1.10.0": {
+                    "composefile_git_ref": "master",
+                    "docker_tag": "v1.10.0",
+                    "mysql_tag": "8.2",
+                },
+            }
+        }
+    )
+    with (
+        mock.patch(
+            "datahub.cli.quickstart_versioning.requests.get",
+            return_value=mock.Mock(text=remote_mapping),
+        ),
+        mock.patch(
+            "datahub.cli.quickstart_versioning.LOCAL_QUICKSTART_MAPPING_FILE",
+            None,
+        ),
+        mock.patch.object(
+            QuickstartVersionMappingConfig,
+            "_fetch_latest_version",
+            return_value=latest_release,
+        ),
+        mock.patch("datahub.cli.quickstart_versioning.save_quickstart_config"),
+    ):
+        config = QuickstartVersionMappingConfig.fetch_quickstart_config()
+
+    stable = config.quickstart_version_map["stable"]
+    assert stable.composefile_git_ref == expected_ref
+    assert stable.docker_tag == latest_release
+
+
+def test_fetch_quickstart_config_offline_fallback_matches_default() -> None:
     with (
         mock.patch(
             "datahub.cli.quickstart_versioning.requests.get",
@@ -398,5 +454,5 @@ def test_fetch_quickstart_config_offline_fallback_is_v1_8_0() -> None:
         config = QuickstartVersionMappingConfig.fetch_quickstart_config()
 
     plan = config.quickstart_version_map["default"]
-    assert plan.composefile_git_ref == "v1.9.0"
-    assert plan.docker_tag == "v1.9.0"
+    assert plan.composefile_git_ref == "master"
+    assert plan.docker_tag == "v1.10.0"

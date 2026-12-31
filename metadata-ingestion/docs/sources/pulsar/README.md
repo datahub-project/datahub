@@ -6,8 +6,10 @@ The DataHub integration for Pulsar covers streaming/integration entities such as
 
 ## Concept Mapping
 
-| Source Concept | DataHub Concept                                                    | Notes                                                                     |
-| -------------- | ------------------------------------------------------------------ | ------------------------------------------------------------------------- |
-| `pulsar`       | [Data Platform](docs/generated/metamodel/entities/dataPlatform.md) |                                                                           |
-| Pulsar Topic   | [Dataset](docs/generated/metamodel/entities/dataset.md)            | _subType_: `topic`                                                        |
-| Pulsar Schema  | [SchemaField](docs/generated/metamodel/entities/schemaField.md)    | Maps to the fields defined within the `Avro` or `JSON` schema definition. |
+| Source Concept                    | DataHub Concept                                                        | Notes                                                                                       |
+| --------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `pulsar`                          | [Data Platform](../../metamodel/entities/dataPlatform.md) (subtype: —) |                                                                                             |
+| Pulsar Topic                      | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Topic`)      | One per topic; partitions are skipped when `exclude_individual_partitions` (default `true`) |
+| Pulsar Schema                     | `schemaMetadata` aspect                                                | Fields parsed from `AVRO` or `JSON` schemas; other schema types get no fields               |
+| Schema description and properties | `datasetProperties` aspect                                             | Adds `schema_version`, `schema_type` and `partitioned` custom properties                    |
+| Domain pattern match              | [Domain](../../metamodel/entities/domain.md) (subtype: —)              | Assigned to matching topics via `domain` (default empty); the domain is not created         |

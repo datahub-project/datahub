@@ -3,6 +3,7 @@ from typing import Iterator, List, Optional, Set, Tuple
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 from google.cloud.aiplatform import ExperimentRun, ModelEvaluation, PipelineJob
 from google.cloud.aiplatform.metadata import constants as metadata_constants
 from google.cloud.aiplatform.metadata.context import Context as MetadataContext
@@ -10,7 +11,6 @@ from google.cloud.aiplatform.metadata.execution import Execution as MetadataExec
 from google.cloud.aiplatform.metadata.experiment_resources import Experiment
 from google.cloud.aiplatform.models import Model
 from google.cloud.aiplatform_v1 import PipelineTaskDetail
-from google.cloud.aiplatform_v1.types import PipelineJob as PipelineJobType
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
@@ -26,12 +26,17 @@ from datahub.ingestion.source.vertexai.vertexai_models import (
     ExperimentMetadata,
     VertexAIResourceCategoryKey,
 )
+from datahub.ingestion.source.vertexai.vertexai_scope import CheckpointReadError
 from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.metadata.schema_classes import (
     DataProcessInstancePropertiesClass,
 )
 from tests.integration.vertexai.mock_vertexai import (
     gen_mock_experiment,
+    gen_mock_pipeline_resource,
+    gen_mock_root_task_detail,
+    serve_listings,
+    serve_task_details_from_mock,
 )
 
 PROJECT_ID = "acryl-poc"
@@ -73,7 +78,7 @@ def test_pipeline_task_with_none_timestamps(
     end_time: datetime | None,
     task_name: str,
 ) -> None:
-    """Test that pipeline tasks with None start_time or end_time don't crash the ingestion."""
+    """A detail without start_time gets no task run; its DataJob is still written."""
     mock_pipeline_job = MagicMock(spec=PipelineJob)
     mock_pipeline_job.name = f"test_pipeline_{task_name}"
     mock_pipeline_job.display_name = f"stable_pipeline_{task_name}"
@@ -85,21 +90,23 @@ def test_pipeline_task_with_none_timestamps(
     mock_pipeline_job.update_time = datetime.now(timezone.utc) - timedelta(days=2)
     mock_pipeline_job.location = "us-west2"
 
-    gca_resource = MagicMock(spec=PipelineJobType)
-    gca_resource.update_time = mock_pipeline_job.update_time
+    gca_resource = gen_mock_pipeline_resource(mock_pipeline_job.update_time)
     mock_pipeline_job.gca_resource = gca_resource
 
-    task_detail = MagicMock(spec=PipelineTaskDetail)
-    task_detail.task_name = task_name
-    task_detail.task_id = 123
-    task_detail.state = MagicMock()
-    task_detail.start_time = start_time
-    task_detail.create_time = datetime.now(timezone.utc) - timedelta(days=3)
-    task_detail.end_time = end_time
-    task_detail.inputs = {}
-    task_detail.outputs = {}
+    task_detail = PipelineTaskDetail(
+        task_id=123,
+        parent_task_id=2,
+        task_name=task_name,
+        state=PipelineTaskDetail.State.SUCCEEDED,
+        create_time=datetime.now(timezone.utc) - timedelta(days=3),
+    )
+    if start_time is not None:
+        task_detail.start_time = start_time
+    if end_time is not None:
+        task_detail.end_time = end_time
 
-    mock_pipeline_job.task_details = [task_detail]
+    mock_pipeline_job.task_details = [task_detail, gen_mock_root_task_detail()]
+    serve_task_details_from_mock(mock_pipeline_job)
     gca_resource.pipeline_spec = {
         "root": {
             "dag": {
@@ -117,8 +124,13 @@ def test_pipeline_task_with_none_timestamps(
         "datahub.ingestion.source.vertexai.vertexai_pipeline_extractor.rate_limited_gapic_list",
         return_value=[mock_pipeline_job],
     ):
-        mcps = list(source.pipeline_extractor.get_workunits())
-        assert len(mcps) > 0, "Should generate MCPs for pipeline task"
+        urns = {wu.get_urn() for wu in source.pipeline_extractor.get_workunits()}
+    assert any(
+        urn.startswith("urn:li:dataJob:") and urn.endswith(f",{task_name})")
+        for urn in urns
+    )
+    task_runs = [urn for urn in urns if ".pipeline_task_run." in urn]
+    assert bool(task_runs) == (start_time is not None)
 
 
 def test_training_reset_regional_caches_refetches_datasets(
@@ -132,8 +144,8 @@ def test_training_reset_regional_caches_refetches_datasets(
 
     region2_dataset = MagicMock()
     region2_dataset.name = "ds-region-2"
-    with patch(
-        "datahub.ingestion.source.vertexai.vertexai_training_extractor.rate_limited_gapic_list",
+    with serve_listings(
+        "datahub.ingestion.source.vertexai.vertexai_training_extractor",
         return_value=[region2_dataset],
     ):
         assert ext._search_dataset("ds-region-2") is region2_dataset
@@ -154,7 +166,7 @@ def test_model_reset_regional_caches_refetches_endpoints(
     region2_model = MagicMock()
     region2_model.resource_name = "projects/p/locations/r2/models/m2"
     region2_endpoint = MagicMock()
-    region2_endpoint.list_models.return_value = [
+    region2_endpoint._gca_resource.deployed_models = [
         MagicMock(model="projects/p/locations/r2/models/m2")
     ]
     with patch(
@@ -209,7 +221,10 @@ def test_evaluation_reuses_models_cache_within_region(
             "datahub.ingestion.source.vertexai.vertexai_model_extractor.rate_limited_gapic_list",
             side_effect=gapic_side_effect,
         ) as mock_list,
-        patch.object(ext, "_list_versions", return_value=[]),
+        patch(
+            "datahub.ingestion.source.vertexai.vertexai_model_extractor.list_labelled_model_versions",
+            return_value=[],
+        ),
         patch.object(
             ext, "_gen_model_evaluation_mcps", return_value=iter([])
         ) as gen_eval,
@@ -297,6 +312,7 @@ def test_experiment_run_with_none_timestamps(source: VertexAISource) -> None:
 
     mock_exp_run = MagicMock(spec=ExperimentRun)
     mock_exp_run.name = "test_run_none_timestamps"
+    mock_exp_run._is_legacy_experiment_run.return_value = False
     mock_exp_run.create_time = datetime(2022, 3, 21, 10, 0, 0, tzinfo=timezone.utc)
     mock_exp_run.update_time = datetime(2022, 3, 21, 10, 0, 0, tzinfo=timezone.utc)
     mock_exp_run.get_state.return_value = "COMPLETE"
@@ -306,7 +322,7 @@ def test_experiment_run_with_none_timestamps(source: VertexAISource) -> None:
     mock_execution = MagicMock()
     mock_execution.name = "test_execution"
     mock_execution.create_time = None
-    mock_execution.update_time = None
+    mock_execution.gca_resource.update_time = None
     mock_execution.state = "COMPLETE"
     mock_execution.get_input_artifacts.return_value = []
     mock_execution.get_output_artifacts.return_value = []
@@ -566,9 +582,11 @@ def test_list_experiments_excludes_tensorboard_and_wraps_the_rest(
     experiment_extractor: VertexAIExperimentExtractor,
 ) -> None:
     regular_ctx = MagicMock()
-    regular_ctx.metadata = {}
+    regular_ctx.gca_resource.metadata = {}
     tb_ctx = MagicMock()
-    tb_ctx.metadata = {metadata_constants.TENSORBOARD_CUSTOM_JOB_EXPERIMENT_FIELD: True}
+    tb_ctx.gca_resource.metadata = {
+        metadata_constants.TENSORBOARD_CUSTOM_JOB_EXPERIMENT_FIELD: True
+    }
 
     with (
         patch(
@@ -655,6 +673,20 @@ def test_state_handler_checkpointing_disabled_returns_empty_state() -> None:
     handler = _make_state_handler(stateful_ingestion_config=None)
     state = handler.get_last_checkpoint_state()
     assert state.last_update_times == {}
+
+
+def test_a_failed_checkpoint_read_is_not_repeated() -> None:
+    handler = _make_state_handler()
+    with patch.object(
+        handler,
+        "get_last_checkpoint_state",
+        side_effect=requests.exceptions.ConnectionError("DataHub is down"),
+    ) as read:
+        for _ in range(3):
+            with pytest.raises(CheckpointReadError):
+                handler.get_last_update_time("model")
+
+    assert read.call_count == 1
 
 
 @patch("datahub.ingestion.source.vertexai.vertexai.resolve_gcp_projects")

@@ -19,6 +19,7 @@ public class RelationshipAnnotation {
   private static final String ENTITY_TYPES_FIELD = "entityTypes";
   private static final String IS_UPSTREAM_FIELD = "isUpstream";
   private static final String IS_LINEAGE_FIELD = "isLineage";
+  private static final String DELETE_WITH_DESTINATION_FIELD = "deleteWithDestination";
   private static final String CREATED_ON = "createdOn";
   private static final String CREATED_ACTOR = "createdActor";
   private static final String UPDATED_ON = "updatedOn";
@@ -37,6 +38,13 @@ public class RelationshipAnnotation {
   String updatedActor;
   String properties;
   String via;
+
+  /**
+   * When the destination entity is hard-deleted, the source entity has no reason to exist and is
+   * hard-deleted after it, instead of having this reference removed. Set it only on a required
+   * field that names the source's single target.
+   */
+  boolean deleteWithDestination;
 
   @Nonnull
   public static RelationshipAnnotation fromPegasusAnnotationObject(
@@ -84,6 +92,8 @@ public class RelationshipAnnotation {
         AnnotationUtils.getField(map, UPDATED_ACTOR, String.class);
     final Optional<String> properties = AnnotationUtils.getField(map, PROPERTIES, String.class);
     final Optional<String> via = AnnotationUtils.getField(map, VIA, String.class);
+    final Optional<Boolean> deleteWithDestination =
+        AnnotationUtils.getField(map, DELETE_WITH_DESTINATION_FIELD, Boolean.class);
 
     return new RelationshipAnnotation(
         name.get(),
@@ -95,7 +105,33 @@ public class RelationshipAnnotation {
         updatedOn.orElse(null),
         updatedActor.orElse(null),
         properties.orElse(null),
-        via.orElse(null));
+        via.orElse(null),
+        deleteWithDestination.orElse(false));
+  }
+
+  /**
+   * Returns a copy that also accepts {@code entityType}. The existing destination types stay. When
+   * {@code entityType} is already allowed, returns this annotation.
+   */
+  @Nonnull
+  public RelationshipAnnotation withAdditionalDestinationType(@Nonnull final String entityType) {
+    if (validDestinationTypes.contains(entityType)) {
+      return this;
+    }
+    List<String> updated = new ArrayList<>(validDestinationTypes);
+    updated.add(entityType);
+    return new RelationshipAnnotation(
+        name,
+        List.copyOf(updated),
+        isUpstream,
+        isLineage,
+        createdOn,
+        createdActor,
+        updatedOn,
+        updatedActor,
+        properties,
+        via,
+        deleteWithDestination);
   }
 
   /**
@@ -131,6 +167,7 @@ public class RelationshipAnnotation {
         updatedOn,
         updatedActor,
         properties,
-        null);
+        null,
+        false);
   }
 }

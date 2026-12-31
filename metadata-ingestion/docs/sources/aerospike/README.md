@@ -6,9 +6,9 @@ The DataHub integration for Aerospike extracts namespaces as containers and sets
 
 ## Concept Mapping
 
-| Source Concept | DataHub Concept   | Notes                                             |
-| -------------- | ----------------- | ------------------------------------------------- |
-| Namespace      | Container         | Top-level grouping of sets within a cluster.      |
-| Set            | Dataset           | Primary ingested entity, analogous to a table.    |
-| Record bins    | SchemaField       | Inferred from sampled records via schema probing. |
-| Cluster        | Platform Instance | Optional; use when ingesting multiple clusters.   |
+| Source Concept | DataHub Concept                                                                         | Notes                                                                                  |
+| -------------- | --------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Namespace      | [Container](../../metamodel/entities/container.md) (subtype: `Namespace`)               | Top-level grouping of sets within a cluster.                                           |
+| Set            | [Dataset](../../metamodel/entities/dataset.md) (subtype: —)                             | Primary ingested entity, analogous to a table.                                         |
+| Record bins    | Schema fields (`schemaMetadata`)                                                        | Inferred from sampled records; skipped when `infer_schema_depth` is `0` (default `1`). |
+| Cluster        | [Data Platform Instance](../../metamodel/entities/dataPlatformInstance.md) (subtype: —) | Optional via `platform_instance`; use when ingesting multiple clusters.                |

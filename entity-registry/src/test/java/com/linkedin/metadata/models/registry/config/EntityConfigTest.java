@@ -21,6 +21,7 @@ public class EntityConfigTest {
             Arrays.asList("aspect1", "aspect2"),
             "core",
             "search",
+            null,
             null);
 
     assertEquals(entity.getName(), "testEntity");
@@ -42,6 +43,7 @@ public class EntityConfigTest {
             Arrays.asList("aspect1"),
             "core",
             "timeseries",
+            null,
             null);
 
     assertEquals(entity.getName(), "testEntity");
@@ -58,6 +60,7 @@ public class EntityConfigTest {
             Arrays.asList("aspect1"),
             "core",
             "customGroup",
+            null,
             null);
 
     assertEquals(entity.getName(), "testEntity");
@@ -73,6 +76,7 @@ public class EntityConfigTest {
             "testKey",
             Arrays.asList("aspect1"),
             "core",
+            null,
             null,
             null);
 
@@ -90,6 +94,7 @@ public class EntityConfigTest {
             Arrays.asList("aspect1"),
             "core",
             "default",
+            null,
             null);
 
     assertEquals(entity.getName(), "testEntity");
@@ -106,6 +111,7 @@ public class EntityConfigTest {
             Arrays.asList("aspect1"),
             "core",
             "query",
+            null,
             null);
 
     assertEquals(entity.getName(), "testEntity");
@@ -122,6 +128,7 @@ public class EntityConfigTest {
             Arrays.asList("aspect1"),
             "core",
             "schemaField",
+            null,
             null);
 
     assertEquals(entity.getName(), "testEntity");
@@ -138,6 +145,7 @@ public class EntityConfigTest {
             Collections.emptyList(),
             "core",
             "search",
+            null,
             null);
 
     assertEquals(entity.getName(), "testEntity");
@@ -155,6 +163,7 @@ public class EntityConfigTest {
             Arrays.asList("aspect1"),
             null,
             "search",
+            null,
             null);
 
     assertEquals(entity.getName(), "testEntity");
@@ -165,7 +174,8 @@ public class EntityConfigTest {
   @Test
   public void testEntityWithoutDoc() {
     Entity entity =
-        new Entity("testEntity", null, "testKey", Arrays.asList("aspect1"), "core", "search", null);
+        new Entity(
+            "testEntity", null, "testKey", Arrays.asList("aspect1"), "core", "search", null, null);
 
     assertEquals(entity.getName(), "testEntity");
     assertNull(entity.getDoc());
@@ -182,7 +192,8 @@ public class EntityConfigTest {
             Arrays.asList("corpUserInfo"),
             "core",
             "primary",
-            true);
+            true,
+            null);
 
     assertTrue(entity.getViewUnrestricted());
   }

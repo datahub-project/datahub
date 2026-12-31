@@ -141,7 +141,7 @@ public class GlossaryTermMapper implements ModelMapper<EntityResponse, GlossaryT
         VERSION_PROPERTIES_ASPECT_NAME,
         (entity, dataMap) ->
             entity.setVersionProperties(
-                VersionPropertiesMapper.map(context, new VersionProperties(dataMap))));
+                VersionPropertiesMapper.map(context, entityUrn, new VersionProperties(dataMap))));
 
     // If there's no name property, resort to the legacy name computation.
     if (result.getGlossaryTermInfo() != null && result.getGlossaryTermInfo().getName() == null) {

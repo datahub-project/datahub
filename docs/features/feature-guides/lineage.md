@@ -95,7 +95,7 @@ For detailed instructions, refer to the [source documentation](https://docs.data
 
 ### UI
 
-As of `v0.9.5`, DataHub supports the manual editing of lineage between entities. Data experts are free to add or remove upstream and downstream lineage edges in both the Lineage Visualization screen as well as the Lineage tab on entity pages. Use this feature to supplement automatic lineage extraction or establish important entity relationships in sources that do not support automatic extraction. Editing lineage by hand is supported for Datasets, Charts, Dashboards, and Data Jobs.
+As of `v0.9.5`, DataHub supports the manual editing of lineage between entities. Data experts are free to add or remove upstream and downstream lineage edges in both the Lineage Visualization screen as well as the Lineage tab on entity pages. Use this feature to supplement automatic lineage extraction or establish important entity relationships in sources that do not support automatic extraction. Editing lineage by hand is supported for Datasets, Charts, Dashboards, Data Jobs, ML Models and ML Model Groups.
 Please refer to our [UI Guides on Lineage](./ui-lineage.md) for more information.
 
 :::caution Recommendation on UI-based lineage
@@ -105,6 +105,8 @@ It is strongly recommend that lineage is edited manually in cases where lineage 
 automatically ingested, see if the appropriate ingestion source supports `incremental_lineage` and if so, consider enabling
 that configuration flag. Note that if you do set this flag, lineage edges that used to exist will not be removed, and so
 you may need to use time-based filtering to accurately determine current lineage.
+
+ML Models and ML Model Groups keep jobs added by hand in the same aspect that ingestion writes. A source that writes that aspect, such as MLflow, removes jobs added by hand on its next run.
 
 :::
 

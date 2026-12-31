@@ -35,8 +35,10 @@ import com.linkedin.policy.PolicyMatchCriterion;
 import com.linkedin.policy.PolicyMatchCriterionArray;
 import com.linkedin.policy.PolicyMatchFilter;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import org.testng.annotations.Test;
 
@@ -158,6 +160,51 @@ public class ActorContextTest {
         "Expected differences with ownership type policy");
   }
 
+  /**
+   * Every system-auth session shares one key, and a user with no policies does not share it: the
+   * system sees unrestricted results, which view authorization withholds from that user.
+   */
+  @Test
+  public void systemSessionsShareAKeyNoUserHas() {
+    Authentication system = new Authentication(new Actor(ActorType.USER, "__datahub_system"), "");
+    Authentication other = new Authentication(new Actor(ActorType.USER, "otherSystem"), "");
+    Authentication user = new Authentication(new Actor(ActorType.USER, "USER"), "");
+
+    assertEquals(
+        ActorContext.asSystem(system, true).getCacheKeyComponent(),
+        ActorContext.asSystem(other, false).getCacheKeyComponent());
+    assertNotEquals(
+        ActorContext.asSystem(system, true).getCacheKeyComponent(),
+        ActorContext.asSessionRestricted(user, Set.of(), Set.of(), Set.of(), true)
+            .getCacheKeyComponent());
+  }
+
+  /** An ownership policy keys on its content and the actor, not on the actor alone. */
+  @Test
+  public void ownershipPoliciesKeyOnTheirContent() {
+    Authentication userAuth = new Authentication(new Actor(ActorType.USER, "USER"), "");
+    Authentication otherAuth = new Authentication(new Actor(ActorType.USER, "OTHER"), "");
+
+    assertNotEquals(
+        ActorContext.asSessionRestricted(userAuth, Set.of(POLICY_D_OWNER), Set.of(), Set.of(), true)
+            .getCacheKeyComponent(),
+        ActorContext.asSessionRestricted(
+                userAuth, Set.of(POLICY_D_OWNER, POLICY_D_OWNER_TYPE), Set.of(), Set.of(), true)
+            .getCacheKeyComponent());
+    assertNotEquals(
+        ActorContext.asSessionRestricted(userAuth, Set.of(POLICY_D_OWNER), Set.of(), Set.of(), true)
+            .getCacheKeyComponent(),
+        ActorContext.asSessionRestricted(
+                otherAuth, Set.of(POLICY_D_OWNER), Set.of(), Set.of(), true)
+            .getCacheKeyComponent());
+    // Without an ownership policy, two users with the same policies share results
+    assertEquals(
+        ActorContext.asSessionRestricted(userAuth, Set.of(POLICY_D), Set.of(), Set.of(), true)
+            .getCacheKeyComponent(),
+        ActorContext.asSessionRestricted(otherAuth, Set.of(POLICY_D), Set.of(), Set.of(), true)
+            .getCacheKeyComponent());
+  }
+
   @Test
   public void indexPoliciesByPrivilegeGroupsPoliciesByPrivilege() {
     Map<String, List<RecordTemplate>> indexed =
@@ -169,6 +216,55 @@ public class ActorContextTest {
     assertEquals(indexed.get("d"), List.of(POLICY_D));
     assertEquals(ActorContext.indexPoliciesByPrivilege(Set.of()).size(), 0);
     assertEquals(ActorContext.indexPoliciesByPrivilege(null).size(), 0);
+  }
+
+  @Test
+  public void indexPoliciesByPrivilegeOrdersCheapestPoliciesFirst() {
+    DataHubPolicyInfo ownerBased =
+        new DataHubPolicyInfo()
+            .setPrivileges(new StringArray("VIEW_ENTITY_PAGE"))
+            .setActors(new DataHubActorFilter().setResourceOwners(true));
+    DataHubPolicyInfo glossaryScoped =
+        new DataHubPolicyInfo()
+            .setPrivileges(new StringArray("VIEW_ENTITY_PAGE"))
+            .setActors(new DataHubActorFilter())
+            .setResources(
+                resourceFilter(
+                    criterion("GLOSSARY", "urn:li:glossaryNode:unit"),
+                    criterion("TYPE", "glossaryTerm")));
+    DataHubPolicyInfo typeScoped =
+        new DataHubPolicyInfo()
+            .setPrivileges(new StringArray("VIEW_ENTITY_PAGE"))
+            .setActors(new DataHubActorFilter())
+            .setResources(resourceFilter(criterion("type", "glossaryTerm")));
+    DataHubPolicyInfo unscoped =
+        new DataHubPolicyInfo()
+            .setPrivileges(new StringArray("VIEW_ENTITY_PAGE"))
+            .setActors(new DataHubActorFilter());
+    // Iteration order puts the expensive policies first, as a HashSet may after any policy edit.
+    Set<DataHubPolicyInfo> policies = new LinkedHashSet<>();
+    policies.add(ownerBased);
+    policies.add(glossaryScoped);
+    policies.add(typeScoped);
+    policies.add(unscoped);
+
+    Map<String, List<RecordTemplate>> indexed = ActorContext.indexPoliciesByPrivilege(policies);
+
+    assertEquals(
+        indexed.get("VIEW_ENTITY_PAGE"), List.of(unscoped, typeScoped, ownerBased, glossaryScoped));
+  }
+
+  private static PolicyMatchCriterion criterion(String field, String value) {
+    return new PolicyMatchCriterion()
+        .setField(field)
+        .setValues(new StringArray(value))
+        .setCondition(PolicyMatchCondition.EQUALS);
+  }
+
+  private static DataHubResourceFilter resourceFilter(PolicyMatchCriterion... criteria) {
+    return new DataHubResourceFilter()
+        .setFilter(
+            new PolicyMatchFilter().setCriteria(new PolicyMatchCriterionArray(List.of(criteria))));
   }
 
   @Test
@@ -313,5 +409,43 @@ public class ActorContextTest {
 
     verify(retriever, times(1))
         .getLatestAspectObjects(any(OperationFingerprint.class), any(), any());
+  }
+
+  @Test
+  public void inactiveReasonDistinguishesMissingRemovedAndSuspended() {
+    assertEquals(
+        inactiveReasonFor("nobody", Map.of()), Optional.of(ActorContext.InactiveReason.NOT_FOUND));
+    assertEquals(
+        inactiveReasonFor(
+            "gone",
+            Map.of(
+                "corpUserKey", new Aspect(new CorpUserKey().setUsername("gone").data()),
+                "status", new Aspect(new Status().setRemoved(true).data()))),
+        Optional.of(ActorContext.InactiveReason.REMOVED));
+    assertEquals(
+        inactiveReasonFor(
+            "paused",
+            Map.of(
+                "corpUserKey", new Aspect(new CorpUserKey().setUsername("paused").data()),
+                "corpUserStatus",
+                    new Aspect(new CorpUserStatus().setStatus(CORP_USER_STATUS_SUSPENDED).data()))),
+        Optional.of(ActorContext.InactiveReason.SUSPENDED));
+    assertEquals(
+        inactiveReasonFor(
+            "fine",
+            Map.of("corpUserKey", new Aspect(new CorpUserKey().setUsername("fine").data()))),
+        Optional.empty());
+  }
+
+  private static Optional<ActorContext.InactiveReason> inactiveReasonFor(
+      String username, Map<String, Aspect> aspects) {
+    Urn userUrn = UrnUtils.getUrn("urn:li:corpuser:" + username);
+    Authentication userAuth = new Authentication(new Actor(ActorType.USER, username), "");
+    ActorContext ctx =
+        ActorContext.asSessionRestricted(userAuth, Set.of(), List.of(), Set.of(), true);
+    AspectRetriever retriever = mock(AspectRetriever.class);
+    when(retriever.getLatestAspectObjects(any(OperationFingerprint.class), any(), any()))
+        .thenReturn(Map.of(userUrn, aspects));
+    return ctx.inactiveReason(mock(OperationContext.class), retriever);
   }
 }

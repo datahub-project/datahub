@@ -130,7 +130,7 @@ jobs:
         run: |
           set -euo pipefail
           runs_json=$(bash .github/scripts/resolve_workflow_runs.sh \
-            --workflow docker-unified.yml \
+            --workflow e2e-tests.yml \
             --repository "${{ github.repository }}" \
             --branch master \
             --event push \
@@ -183,7 +183,7 @@ jobs:
             echo "### Images under test"
             echo
             echo "- Commit: \`${short_sha}\`"
-            echo "- Built: ${created_at} ([docker-unified run](${html_url}))"
+            echo "- Built: ${created_at} ([E2E Tests run](${html_url}))"
           } >> "$GITHUB_STEP_SUMMARY"
           echo "Resolved ${short_sha} from run ${run_id}"
           echo "${images}"
@@ -226,7 +226,7 @@ jobs:
 
       - name: Set up Depot CLI
         if: ${{ needs.setup.outputs.use_depot_cache == 'true' }}
-        uses: depot/setup-action@15c09a5f77a0840ad4bce955686522a257853461 # v1
+        uses: depot/setup-action@91bc8495a33ebfc504ffc89e5674379ccf23c29c # v1.7.2
 
       - name: Set up toolchain
         uses: ./.github/actions/setup-toolchain
@@ -293,7 +293,7 @@ jobs:
 
           # Verify we got XML files
           # Pytest XMLs are in smoke-test/junit.*.xml
-          if find . -path "*/junit*.xml" -print -quit | grep -q .; then
+          if [[ -n "$(find . -path "*/junit*.xml" -print -quit)" ]]; then
             echo "Successfully downloaded pytest test results"
             echo "download_success=true" >> "$GITHUB_OUTPUT"
           else
@@ -353,7 +353,7 @@ jobs:
           exit 0
 
       - name: Login to registry
-        uses: docker/login-action@b45d80f862d83dbcd57f89517bcf500b2ab88fb2 # v4.0.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: ${{ needs.setup.outputs.docker-login == 'true' && env.DOCKER_REGISTRY == 'docker.io' }}
         with:
           username: ${{ secrets.ACRYL_DOCKER_USERNAME }}
@@ -474,20 +474,20 @@ jobs:
           TEST_STRATEGY="-${{ matrix.test_strategy }}"
           source .github/scripts/docker_logs.sh
       - name: Upload logs
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: docker-logs-${{ matrix.profile }}-${{ matrix.test_strategy }}-${{ matrix.architecture }}
           path: "docker_logs/*.log"
           retention-days: 5
       - name: Upload pytest logs
-        uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: failure()
         with:
           name: pytest-smoke-logs-${{ matrix.profile }}-${{ matrix.test_strategy }}-${{ matrix.architecture }}
           path: "smoke-test/test-results/pytest-smoke.log"
           retention-days: 5
-      - uses: actions/upload-artifact@bbbca2ddaa5d8feaa63e36b76fdaad77386f024f # v7.0.0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
           name: Test Results (smoke tests) ${{ matrix.profile }} ${{ matrix.test_strategy }} ${{ matrix.architecture }}
@@ -532,7 +532,7 @@ jobs:
           rm -rf "$TEMP_DIR"
       - name: Upload test results to Codecov
         if: ${{ !cancelled() }}
-        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5 # v7.1.1
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           report_type: test_results
@@ -607,7 +607,7 @@ jobs:
           echo "Using repository: ${{ env.DOCKER_REPOSITORY }}"
 
       - name: Login to registry
-        uses: docker/login-action@b45d80f862d83dbcd57f89517bcf500b2ab88fb2 # v4.0.0
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
         if: ${{ env.DOCKER_REGISTRY == 'docker.io' }}
         with:
           username: ${{ secrets.ACRYL_DOCKER_USERNAME }}

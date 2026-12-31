@@ -7,7 +7,6 @@ import humanfriendly
 # These imports verify that the dependencies are available.
 import redshift_connector
 
-from datahub.configuration.common import AllowDenyPattern
 from datahub.configuration.pattern_utils import is_schema_allowed
 from datahub.configuration.time_window_config import BaseTimeWindowConfig
 from datahub.emitter.mce_builder import (
@@ -52,6 +51,7 @@ from datahub.ingestion.source.redshift.datashares import RedshiftDatasharesHelpe
 from datahub.ingestion.source.redshift.exception import handle_redshift_exceptions_yield
 from datahub.ingestion.source.redshift.lineage import RedshiftSqlLineage
 from datahub.ingestion.source.redshift.profile import RedshiftProfiler
+from datahub.ingestion.source.redshift.query_retry import RedshiftQueryRetry
 from datahub.ingestion.source.redshift.redshift_data_reader import RedshiftDataReader
 from datahub.ingestion.source.redshift.redshift_schema import (
     RedshiftColumn,
@@ -64,7 +64,6 @@ from datahub.ingestion.source.redshift.redshift_schema import (
 )
 from datahub.ingestion.source.redshift.report import RedshiftReport
 from datahub.ingestion.source.redshift.usage import RedshiftUsageExtractor
-from datahub.ingestion.source.sql.sql_common import SqlWorkUnit
 from datahub.ingestion.source.sql.sql_types import resolve_postgres_modified_type
 from datahub.ingestion.source.sql.sql_utils import (
     add_table_to_schema_container,
@@ -255,7 +254,10 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
 
             test_report.capability_report = {}
             try:
-                RedshiftDataDictionary.get_schemas(connection, database=config.database)
+                RedshiftDataDictionary(
+                    is_serverless=config.is_serverless,
+                    query_retry=RedshiftQueryRetry.disabled(),
+                ).get_schemas(connection, database=config.database)
                 test_report.capability_report[SourceCapability.SCHEMA_METADATA] = (
                     CapabilityReport(capable=True)
                 )
@@ -312,7 +314,13 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
             )
 
         self.data_dictionary = RedshiftDataDictionary(
-            is_serverless=self.config.is_serverless
+            is_serverless=self.config.is_serverless,
+            query_retry=RedshiftQueryRetry(
+                max_attempts=self.config.query_retry_max_attempts,
+                initial_backoff_seconds=self.config.query_retry_initial_backoff_seconds,
+                on_retry=self.report.record_query_retry,
+                on_exhausted=self.report.record_query_retries_exhausted,
+            ),
         )
 
         self.db: Optional[RedshiftDatabase] = None
@@ -364,7 +372,7 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
             self.config.match_fully_qualified_names is not None
             and not self.config.match_fully_qualified_names
             and self.config.schema_pattern is not None
-            and self.config.schema_pattern != AllowDenyPattern.allow_all()
+            and not self.config.schema_pattern.is_allow_all()
         ):
             self.report.warning(
                 message="Please update `schema_pattern` to match against fully qualified schema name `<database_name>.<schema_name>` and set config `match_fully_qualified_names : True`."
@@ -418,7 +426,7 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
                 log=False,
             )
 
-    def get_workunits_internal(self) -> Iterable[Union[MetadataWorkUnit, SqlWorkUnit]]:
+    def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
         self._warn_deprecated_configs()
         connection = self._try_get_redshift_connection(self.config)
 
@@ -444,7 +452,7 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
 
     def _extract_metadata(
         self, connection: redshift_connector.Connection, database: str
-    ) -> Iterable[Union[MetadataWorkUnit, SqlWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         yield from self.gen_database_container(
             database=database,
         )
@@ -464,6 +472,7 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
         with RedshiftSqlLineage(
             config=self.config,
             report=self.report,
+            data_dictionary=self.data_dictionary,
             context=self.ctx,
             database=database,
             redundant_run_skip_handler=self.redundant_lineage_run_skip_handler,
@@ -1054,6 +1063,7 @@ class RedshiftSource(StatefulIngestionSourceBase, TestableSource):
                 config=self.config,
                 connection=connection,
                 report=self.report,
+                data_dictionary=self.data_dictionary,
                 dataset_urn_builder=self.gen_dataset_urn,
                 redundant_run_skip_handler=redundant_usage_run_skip_handler,
                 context=self.ctx,

@@ -1,0 +1,112 @@
+[
+{
+    "entityType": "mlModel",
+    "entityUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,test-project-id.model.mock_prediction_model_2_2,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "mlModelProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {
+                "versionId": "2",
+                "resourceName": "projects/123/locations/us-central1/models/345"
+            },
+            "externalUrl": "https://console.cloud.google.com/vertex-ai/models/locations/us-west2/models/mock_prediction_model_2/versions/2?project=test-project-id",
+            "downstreamJobs": [
+                "urn:li:dataProcessInstance:stored-run"
+            ],
+            "name": "mock_prediction_model_2_display_name_2",
+            "description": "test version",
+            "created": {
+                "time": 1647878400000
+            },
+            "lastModified": {
+                "time": 1647878500000
+            },
+            "version": {
+                "versionTag": "2"
+            },
+            "type": "ML Model",
+            "tags": [],
+            "deployments": [],
+            "groups": [
+                "urn:li:mlModelGroup:(urn:li:dataPlatform:vertexai,test-project-id.model_group.mock_prediction_model_2,PROD)"
+            ]
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797369417063,
+        "runId": "vertexai-source-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "mlModelGroup",
+    "entityUrn": "urn:li:mlModelGroup:(urn:li:dataPlatform:vertexai,test-project-id.model_group.mock_prediction_model_2,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "mlModelGroupProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {},
+            "externalUrl": "https://console.cloud.google.com/vertex-ai/models/locations/us-west2/models/mock_prediction_model_2?project=test-project-id",
+            "name": "mock_prediction_model_2_display_name",
+            "description": "mock_prediction_model_2_description",
+            "created": {
+                "time": 1647878400000
+            },
+            "lastModified": {
+                "time": 1647878500000
+            }
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797369417064,
+        "runId": "vertexai-source-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "mlModel",
+    "entityUrn": "urn:li:mlModel:(urn:li:dataPlatform:vertexai,test-project-id.model.mock_prediction_model_1_1,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "mlModelProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {},
+            "trainingJobs": [
+                "urn:li:dataProcessInstance:stored-training-job",
+                "urn:li:dataProcessInstance:test-project-id.job.mock_auto_automl_tabular_job"
+            ],
+            "name": "mock_prediction_model_1",
+            "description": "stored description",
+            "tags": []
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797156901850,
+        "runId": "vertexai-source-test",
+        "lastRunId": "no-run-id-provided"
+    }
+},
+{
+    "entityType": "mlModelGroup",
+    "entityUrn": "urn:li:mlModelGroup:(urn:li:dataPlatform:vertexai,test-project-id.model_group.mock_prediction_model_1,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "mlModelGroupProperties",
+    "aspect": {
+        "json": {
+            "customProperties": {},
+            "trainingJobs": [
+                "urn:li:dataProcessInstance:stored-training-job",
+                "urn:li:dataProcessInstance:test-project-id.job.mock_auto_automl_tabular_job"
+            ],
+            "name": "mock_prediction_model_1",
+            "description": "stored description"
+        }
+    },
+    "systemMetadata": {
+        "lastObserved": 1797156901850,
+        "runId": "vertexai-source-test",
+        "lastRunId": "no-run-id-provided"
+    }
+}
+]

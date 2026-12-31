@@ -163,7 +163,7 @@
     "aspect": {
         "json": {
             "customProperties": {},
-            "description": "Acc rate",
+            "description": "Share of the offered trips that the driver accepted",
             "dataType": "CONTINUOUS",
             "sources": [
                 "urn:li:dataset:(urn:li:dataPlatform:file,data.driver_stats_with_string.parquet,PROD)"
@@ -338,6 +338,7 @@
     "aspect": {
         "json": {
             "customProperties": {},
+            "description": "Hourly statistics of each driver",
             "mlFeatures": [
                 "urn:li:mlFeature:(feature_store.driver_hourly_stats,conv_rate)",
                 "urn:li:mlFeature:(feature_store.driver_hourly_stats,acc_rate)",
@@ -491,6 +492,7 @@
     "aspect": {
         "json": {
             "customProperties": {},
+            "description": "Conversion rate plus the values of the request",
             "mlFeatures": [
                 "urn:li:mlFeature:(feature_store.transformed_conv_rate,conv_rate_plus_val1)",
                 "urn:li:mlFeature:(feature_store.transformed_conv_rate,conv_rate_plus_val2)"

@@ -35,7 +35,7 @@ from datahub.ingestion.source.fivetran.response_models import (
     FivetranSchema,
     FivetranTable,
 )
-from tests.integration.fivetran._mock_engine import wire_sa2_engine_mock
+from tests.test_helpers.sa2_engine_mock import wire_sa2_engine_mock
 
 # Frozen time so DB and REST runs produce the same timestamps in MCEs.
 FROZEN_TIME = "2024-06-01 12:00:00"
@@ -102,21 +102,26 @@ def _db_query_handler(query: str) -> List[Dict]:
                 "destination_table_id": "7779",
                 "destination_table_name": DEST_TABLE,
                 "destination_schema_name": DEST_SCHEMA,
+                "total_table_lineage_rows": 1,
             }
         ]
     if query == q.get_column_lineage_query(connector_ids=[CONNECTOR_ID]):
         return [
             {
+                "connection_id": CONNECTOR_ID,
                 "source_table_id": "10040",
                 "destination_table_id": "7779",
                 "source_column_name": "id",
                 "destination_column_name": "id",
+                "total_column_lineage_rows": 2,
             },
             {
+                "connection_id": CONNECTOR_ID,
                 "source_table_id": "10040",
                 "destination_table_id": "7779",
                 "source_column_name": "name",
                 "destination_column_name": "name",
+                "total_column_lineage_rows": 2,
             },
         ]
     if query == q.get_users_query():

@@ -1,6 +1,12 @@
-import { Locator, Page, expect } from '@playwright/test';
+import { Locator, Page, Response, expect } from '@playwright/test';
 import { BaseSettingsPage, type PageOptions } from './base.settings.page';
 import { TOAST_MESSAGES } from './constants';
+import { isDataHubGraphqlUrl } from '../../utils/api-mock';
+import { LONG_TIMEOUT, TIMEOUTS } from '../../utils/constants';
+
+// Post lists (settings table, home page) read post URNs from the search index, which trails
+// writes and can fall far behind while another suite floods it. Reload until the post shows.
+const INDEX_POLL_INTERVALS = [1000, 2000, 3000, 5000];
 
 export class HomePagePostsPage extends BaseSettingsPage {
   private readonly managePostsContainer: Locator;
@@ -63,6 +69,11 @@ export class HomePagePostsPage extends BaseSettingsPage {
     await tab.click();
   }
 
+  async verifyPinnedLinkOptionHidden(): Promise<void> {
+    await expect(this.titleInput).toBeVisible();
+    await expect(this.postTypePinnedLinkTab).toBeHidden();
+  }
+
   async fillTitle(title: string): Promise<void> {
     await this.titleInput.clear();
     await this.titleInput.fill(title);
@@ -81,10 +92,7 @@ export class HomePagePostsPage extends BaseSettingsPage {
   async submitCreate(): Promise<void> {
     await this.submitCreateButton.waitFor({ state: 'visible' });
     await this.submitCreateButton.click();
-    // Wait for the toast first (confirms API call completed)
-    // Then wait for networkidle to ensure page is fully updated
     await this.toast.expectVisibleThenHidden(TOAST_MESSAGES.CREATED_POST);
-    await this.page.waitForLoadState('networkidle');
   }
 
   async submitUpdate(): Promise<void> {
@@ -111,7 +119,21 @@ export class HomePagePostsPage extends BaseSettingsPage {
     await menuButton.click();
     await this.menuDeleteItem.waitFor({ state: 'visible' });
     await this.menuDeleteItem.click();
+    // Navigating away before the response can cancel the delete request.
+    const deleted = this.waitForMutation('deletePost');
     await this.confirmButton.click();
+    const response = await deleted;
+    expect(response.ok()).toBe(true);
+    expect((await response.json()).errors).toBeUndefined();
+  }
+
+  private waitForMutation(operationName: string): Promise<Response> {
+    return this.page.waitForResponse(
+      (response) =>
+        isDataHubGraphqlUrl(new URL(response.url())) &&
+        response.request().postDataJSON()?.operationName === operationName,
+      { timeout: TIMEOUTS.MEDIUM },
+    );
   }
 
   async navigateToAnnouncements(): Promise<void> {
@@ -122,14 +144,41 @@ export class HomePagePostsPage extends BaseSettingsPage {
     await this.v2HomePageAnnouncementsTab.click();
   }
 
-  async verifyPostVisible(title: string): Promise<void> {
-    const isOnHomePage = await this.page.evaluate(() => window.location.pathname === '/');
+  // Pinned links show in the Pinned Links section of the Discover tab, the home page's default tab.
+  async navigateToPinnedLinks(): Promise<void> {
+    await this.page.goto('/');
+    await this.skipOnboarding();
+    await this.skipIntroducePage();
+    await this.page.keyboard.press('Escape');
+  }
 
-    if (isOnHomePage) {
-      await expect(this.page.getByText(new RegExp(title, 'i'))).toBeVisible();
-    } else {
-      await expect(this.getPostRow(title)).toBeVisible();
-    }
+  async expectPostInSettings(title: string): Promise<void> {
+    await this.retryAfterNavigating(
+      () => this.navigate(),
+      () => expect(this.getPostRow(title)).toBeVisible({ timeout: TIMEOUTS.SHORT }),
+    );
+  }
+
+  async expectAnnouncementOnHome(title: string): Promise<void> {
+    await this.retryAfterNavigating(
+      () => this.navigateToAnnouncements(),
+      () => expect(this.page.getByText(new RegExp(title, 'i'))).toBeVisible({ timeout: TIMEOUTS.SHORT }),
+    );
+  }
+
+  async expectPinnedLinkOnHome(title: string): Promise<void> {
+    await this.retryAfterNavigating(
+      () => this.navigateToPinnedLinks(),
+      () => expect(this.page.getByText(new RegExp(title, 'i'))).toBeVisible({ timeout: TIMEOUTS.SHORT }),
+    );
+  }
+
+  /** Each navigation loads the post list again, picking up whatever the index now has. */
+  private async retryAfterNavigating(open: () => Promise<void>, assertion: () => Promise<void>): Promise<void> {
+    await expect(async () => {
+      await open();
+      await assertion();
+    }).toPass({ timeout: LONG_TIMEOUT, intervals: INDEX_POLL_INTERVALS });
   }
 
   async verifyPostRemovedFromHome(title: string): Promise<void> {
@@ -138,6 +187,12 @@ export class HomePagePostsPage extends BaseSettingsPage {
     await this.skipIntroducePage();
     await this.page.keyboard.press('Escape');
     await this.v2HomePageAnnouncementsTab.click();
+    await this.page.waitForLoadState('networkidle');
+    await expect(this.page.getByText(title)).toBeHidden();
+  }
+
+  async verifyPinnedLinkRemovedFromHome(title: string): Promise<void> {
+    await this.navigateToPinnedLinks();
     await this.page.waitForLoadState('networkidle');
     await expect(this.page.getByText(title)).toBeHidden();
   }

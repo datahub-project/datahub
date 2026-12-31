@@ -1,0 +1,162 @@
+standard: odcs
+checker: odcs
+last_checked: '2026-12-07'
+upstream_commit: bce4b869ac4e615e59bda3875f4575144cedd1e2
+repository: https://github.com/bitol-io/open-data-contract-standard
+other_repositories:
+- https://github.com/bitol-io/tsc
+page: docs/standards/odcs.md
+catalog:
+  name: ODCS
+  current_version: v3.2.0
+  context: Schema, quality, ownership, and service agreements for data
+  group: format
+  steward: Bitol, LF AI & Data Foundation; graduated
+  status: Released.
+snapshots:
+- id: v3.2.0-tag
+  label: v3.2.0
+  commit: f0bdad95346905d500be5ef4b2c2d9b1d95223b7
+  upstream_path: schema/odcs-json-schema-v3.2.0.json
+  file: ../../metadata-ingestion/src/datahub/ingestion/source/odcs/odcs_schema/odcs-v3.2.0.json
+  sha256: edb41f33ec46e84780e99872ab2bd67f074959d2bf3e9c9fc54e61f8982b0d93
+versions:
+- label: v1
+  period: Never released
+  status: Deprecated
+  summary: Internal template for tables, quality, and system ratings.
+  sources:
+  - https://github.com/bitol-io/open-data-contract-standard/blob/bce4b869ac4e615e59bda3875f4575144cedd1e2/CHANGELOG.md
+  commits:
+  - bce4b869ac4e615e59bda3875f4575144cedd1e2
+  changes: []
+- label: v2.0.0
+  period: Not recorded
+  status: Superseded; no tag
+  summary: Added versioning, descriptions, team, and SLAs.
+  sources:
+  - https://github.com/bitol-io/open-data-contract-standard/blob/bce4b869ac4e615e59bda3875f4575144cedd1e2/CHANGELOG.md
+  commits:
+  - bce4b869ac4e615e59bda3875f4575144cedd1e2
+  changes: []
+- label: v2.1.0
+  period: 2023-03-23 (changelog)
+  status: Superseded; no tag
+  summary: Expanded quality rules and physical names.
+  sources:
+  - https://github.com/bitol-io/open-data-contract-standard/blob/bce4b869ac4e615e59bda3875f4575144cedd1e2/CHANGELOG.md
+  commits:
+  - bce4b869ac4e615e59bda3875f4575144cedd1e2
+  changes: []
+- label: v2.1.1
+  period: 2023-04-26 (changelog)
+  status: Superseded
+  summary: First open-source version; extended SLA values.
+  sources:
+  - https://github.com/bitol-io/open-data-contract-standard/tree/v2.1.1
+  commits:
+  - 8b77deaebd12476e012a4524eb89d2ccc0b04f21
+  changes: []
+- label: v2.2.0
+  period: '2023-07-27'
+  status: Superseded
+  summary: Named ODCS; moved to the AIDA User Group.
+  sources:
+  - https://github.com/bitol-io/open-data-contract-standard/tree/v2.2.0
+  commits:
+  - 8ad4d160f9a9c46ea22fc735fc542bd696cfe98d
+  changes: []
+- label: v2.2.1
+  period: '2023-12-18'
+  status: Superseded
+  summary: First JSON Schema; joined Bitol.
+  sources:
+  - https://github.com/bitol-io/open-data-contract-standard/tree/v2.2.1
+  commits:
+  - edd82c16a190b09829abe326fdcf16f88b627582
+  changes: []
+- label: v2.2.2
+  period: '2024-05-23'
+  status: Approved; final v2
+  summary: Fixed schema types; added documentation site.
+  sources:
+  - https://github.com/bitol-io/open-data-contract-standard/tree/v2.2.2
+  commits:
+  - 25a0698512ee79fed984d4308b9365f03f23966f
+  changes: []
+- label: v3.0.0
+  period: '2024-10-20'
+  status: Superseded
+  summary: Redesigned schema, quality, servers, and team.
+  sources:
+  - https://github.com/bitol-io/open-data-contract-standard/tree/v3.0.0
+  commits:
+  - 51bffe22e0954d57417bb1ca3e961cbb5567c5fe
+  changes: []
+- label: v3.0.1
+  period: '2025-01-08'
+  status: Superseded
+  summary: Extended definition links and custom properties.
+  sources:
+  - https://github.com/bitol-io/open-data-contract-standard/tree/v3.0.1
+  commits:
+  - f313988438bdaad1d04fc134f59d7c2c41141bf2
+  changes: []
+- label: v3.0.2
+  period: '2025-03-31'
+  status: Superseded
+  summary: Added physical column names and team details.
+  sources:
+  - https://github.com/bitol-io/open-data-contract-standard/tree/v3.0.2
+  commits:
+  - 009d4e88d781f148c490b02129c9da333aa2b440
+  changes: []
+- label: v3.1.0
+  period: '2025-12-08'
+  status: Approved; older release
+  summary: Added relationships, stable IDs, and metric library.
+  sources:
+  - https://github.com/bitol-io/open-data-contract-standard/tree/v3.1.0
+  commits:
+  - b9d3ffc5aabe9e058afe4469cabe5a218fe9946d
+  changes: []
+- label: v3.2.0
+  period: '2026-09-08'
+  status: Approved; current
+  summary: Added AI context, synonyms, maps, and vectors.
+  sources:
+  - https://github.com/bitol-io/open-data-contract-standard/tree/v3.2.0
+  commits:
+  - f0bdad95346905d500be5ef4b2c2d9b1d95223b7
+  changes: []
+examples:
+- file: examples/odcs/orders.odcs.yaml
+  schema: v3.2.0-tag
+  marker: contract
+- file: examples/odcs/missing-api-version.yaml
+  schema: v3.2.0-tag
+  expected_error:
+    path: /apiVersion
+    validator: required
+- file: examples/odcs/missing-v-prefix.yaml
+  schema: v3.2.0-tag
+  expected_error:
+    path: /apiVersion
+    validator: enum
+- file: examples/odcs/rule-instead-of-metric.yaml
+  schema: v3.2.0-tag
+  expected_error:
+    path: /schema/0/quality/0/metric
+    validator: required
+- file: examples/odcs/unknown-top-level.yaml
+  schema: v3.2.0-tag
+  expected_error:
+    path: /
+    validator: additionalProperties
+commit_metadata:
+  bce4b869ac4e615e59bda3875f4575144cedd1e2:
+    date: '2026-12-07'
+    subject: 'Merge pull request #378 from bitol-io/revert-355-fix-relationship-type-enum'
+  f0bdad95346905d500be5ef4b2c2d9b1d95223b7:
+    date: '2026-09-08'
+    subject: 'Merge pull request #336 from bitol-io/dev'

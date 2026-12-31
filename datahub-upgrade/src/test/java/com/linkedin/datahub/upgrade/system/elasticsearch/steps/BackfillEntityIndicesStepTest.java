@@ -52,6 +52,7 @@ import com.linkedin.upgrade.DataHubUpgradeState;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.ebean.annotation.TxIsolation;
+import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
@@ -278,6 +279,46 @@ public class BackfillEntityIndicesStepTest {
         5L * entityNames.size());
     // In place: the alias already points at the filled index, nothing to swap.
     verify(indexBuilder, never()).swapAlias(any(OperationContext.class), anyString(), anyString());
+  }
+
+  @Test
+  public void testCompletedFillRecordsTheHashOfTheIndexItLeavesLive() throws Exception {
+    seedPhase1(
+        IncrementalReindexState.setTargetHash(
+            IncrementalReindexState.setBackfillPending(null, alias, alias, 1000L),
+            alias,
+            "target-hash"));
+    ReindexConfig readBack = mock(ReindexConfig.class);
+    when(readBack.currentStateHash()).thenReturn("live-hash");
+    when(indexBuilder.buildReindexState(any(OperationContext.class), eq(alias), any(), any()))
+        .thenReturn(readBack);
+
+    UpgradeStepResult result = createStep(null).executable().apply(upgradeContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    Map<String, String> state = persistedState();
+    assertEquals(IncrementalReindexState.getStatus(state, alias), Optional.of(Status.COMPLETED));
+    assertEquals(
+        IncrementalReindexState.get(state, alias, IncrementalReindexState.TARGET_HASH),
+        Optional.of("target-hash"));
+    assertEquals(
+        IncrementalReindexState.get(state, alias, IncrementalReindexState.LIVE_HASH),
+        Optional.of("live-hash"));
+  }
+
+  @Test
+  public void testCompletedFillWhoseIndexCannotBeReadBackHasNoLiveHash() throws Exception {
+    seedPhase1(IncrementalReindexState.setBackfillPending(null, alias, alias, 1000L));
+    when(indexBuilder.buildReindexState(any(OperationContext.class), eq(alias), any(), any()))
+        .thenThrow(new IOException("read timed out"));
+
+    UpgradeStepResult result = createStep(null).executable().apply(upgradeContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    Map<String, String> state = persistedState();
+    assertEquals(IncrementalReindexState.getStatus(state, alias), Optional.of(Status.COMPLETED));
+    assertTrue(
+        IncrementalReindexState.get(state, alias, IncrementalReindexState.LIVE_HASH).isEmpty());
   }
 
   @Test
@@ -680,5 +721,59 @@ public class BackfillEntityIndicesStepTest {
     verify(upgrade, never()).setUpgradeResult(any(), any(), any(), any(), any());
     assertEquals(
         IncrementalReindexState.getStatus(persistedState(), alias), Optional.of(Status.FAILED));
+  }
+
+  @Test
+  public void testUnmanagedPendingFillIsSkippedAndRowPreserved() throws Exception {
+    // Switching entityIndex.mode from v3 back to v2 leaves _v3 fill rows in Phase 1 state while
+    // getAllReindexConfigs only returns V2 indices. Skip those rows without failing or dropping
+    // their progress so a later return to v3 can resume.
+    ReindexConfig v2Config = mock(ReindexConfig.class);
+    when(v2Config.name()).thenReturn("datasetindex_v2");
+    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(v2Config));
+
+    String firstEntity = entityNames.get(0);
+    String cursorUrn = "urn:li:" + firstEntity + ":checkpoint";
+    Map<String, String> state =
+        IncrementalReindexState.setBackfillPending(null, alias, alias, 1000L);
+    state =
+        IncrementalReindexState.setBackfillCheckpoint(
+            state, alias, new BackfillCheckpoint(firstEntity, cursorUrn, 5L, 0L));
+    seedPhase1(state);
+
+    UpgradeStepResult result = createStep(null).executable().apply(upgradeContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    verify(loader, never()).load(any(), any(), any(), any(), any());
+    verify(entityService, never()).ingestProposal(any(), any(), any(), anyBoolean());
+    assertEquals(
+        IncrementalReindexState.getStatus(persistedState(), alias),
+        Optional.of(Status.BACKFILL_IN_PROGRESS));
+    assertEquals(
+        IncrementalReindexState.getBackfillCheckpoint(persistedState(), alias)
+            .map(BackfillCheckpoint::cursorUrn),
+        Optional.of(cursorUrn));
+  }
+
+  @Test
+  public void testUnmanagedPendingFillIsSkippedWhileManagedPeerCompletes() throws Exception {
+    String unmanagedAlias =
+        opContext
+            .getSearchContext()
+            .getIndexConvention()
+            .getEntityIndexNameV3(opContext, "unmanaged_group");
+    Map<String, String> state =
+        IncrementalReindexState.setBackfillPending(null, unmanagedAlias, unmanagedAlias, 1000L);
+    state = IncrementalReindexState.setBackfillPending(state, alias, alias, 1000L);
+    seedPhase1(state);
+
+    UpgradeStepResult result = createStep(null).executable().apply(upgradeContext);
+
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    assertEquals(
+        IncrementalReindexState.getStatus(persistedState(), unmanagedAlias),
+        Optional.of(Status.BACKFILL_PENDING));
+    assertEquals(
+        IncrementalReindexState.getStatus(persistedState(), alias), Optional.of(Status.COMPLETED));
   }
 }

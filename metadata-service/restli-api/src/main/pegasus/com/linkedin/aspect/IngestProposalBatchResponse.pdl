@@ -1,0 +1,18 @@
+namespace com.linkedin.aspect
+
+import com.linkedin.entity.EntityResponse
+
+/**
+ * The response of the ingestProposalBatchReturningWritten action.
+ **/
+record IngestProposalBatchResponse {
+
+  /**
+   * The aspects the call committed, as stored, one entry per entity that had at least one. This is
+   * not a view of the entity: an aspect that the call did not commit, such as one a validator
+   * dropped, is absent, and an aspect that was not proposed is never present. A proposal that left
+   * the stored aspect unchanged is not reported; a semantic no-op is reported with the stored
+   * value. Callers read back what is not reported.
+   **/
+  written: array[EntityResponse]
+}

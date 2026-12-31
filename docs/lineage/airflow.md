@@ -647,14 +647,6 @@ DataHub also previously supported an Airflow [lineage backend](https://airflow.a
 
 ## Changelog
 
-### Next
-
-- _Fixes_:
-  - Installing with Apache Airflow's constraint file needs those two pins relaxed first.
-    `click` is `>=8.3.3` and `anyio` is `>=4.14.2`, and Airflow's file still pins older
-    releases, so a constrained install cannot resolve until the file is rewritten. See
-    [Installing with Airflow constraints](#installing-with-airflow-constraints).
-
 `acryl-datahub-airflow-plugin` is published to PyPI on **every** DataHub release and carries that
 release's version, so `acryl-datahub-airflow-plugin==1.7.0.10` is the plugin built from DataHub
 `v1.7.0.10`. Most releases change nothing in the plugin, so only the versions that changed it are
@@ -665,6 +657,12 @@ Entries start at `1.3.1.5`. For anything earlier, and for the full migration det
 breaking changes below, see [Breaking Changes](../how/breaking-changes.md).
 
 ### Next
+
+- _Fixes_:
+  - Installing with Apache Airflow's constraint file needs those two pins relaxed first.
+    `click` is `>=8.3.3` and `anyio` is `>=4.14.2`, and Airflow's file still pins older
+    releases, so a constrained install cannot resolve until the file is rewritten. See
+    [Installing with Airflow constraints](#installing-with-airflow-constraints).
 
 _Changes_
 

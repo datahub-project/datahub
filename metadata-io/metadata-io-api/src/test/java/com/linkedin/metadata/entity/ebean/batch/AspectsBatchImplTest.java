@@ -6,36 +6,50 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertSame;
 import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 
 import com.datahub.context.OperationFingerprint;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableList;
 import com.linkedin.common.AuditStamp;
 import com.linkedin.common.FabricType;
 import com.linkedin.common.Status;
+import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.DataPlatformUrn;
 import com.linkedin.common.urn.DatasetUrn;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.ByteString;
 import com.linkedin.data.schema.annotation.PathSpecBasedSchemaAnnotationVisitor;
+import com.linkedin.data.template.RecordTemplate;
+import com.linkedin.data.template.StringMap;
 import com.linkedin.dataset.DatasetProperties;
+import com.linkedin.domain.DomainAssociation;
+import com.linkedin.domain.DomainAssociationArray;
+import com.linkedin.domain.Domains;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.CachingAspectRetriever;
 import com.linkedin.metadata.aspect.GraphRetriever;
+import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.batch.MCPItem;
+import com.linkedin.metadata.aspect.hooks.AspectMigrationMutator;
+import com.linkedin.metadata.aspect.hooks.AspectMigrationMutatorChain;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.PatchOperationType;
 import com.linkedin.metadata.aspect.patch.builder.DatasetPropertiesPatchBuilder;
+import com.linkedin.metadata.aspect.patch.builder.DomainsPatchBuilder;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MutationHook;
 import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.models.registry.ConfigEntityRegistry;
@@ -51,14 +65,17 @@ import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.MetadataChangeProposal;
+import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.structured.StructuredProperties;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
+import com.linkedin.test.metadata.aspect.batch.TestSystemAspect;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ReadPreference;
 import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.List;
@@ -171,6 +188,25 @@ public class AspectsBatchImplTest {
   }
 
   @Test
+  public void testBuildingKeepsFailsOnRejection() {
+    // Both builds keep the caller's choice; buildSkippingRejected goes through build.
+    assertTrue(
+        AspectsBatchImpl.builder()
+            .items(List.of())
+            .retrieverContext(retrieverContext)
+            .failsOnRejection(true)
+            .build(TestOperationContexts.systemContextNoSearchAuthorization())
+            .failsOnRejection());
+    assertTrue(
+        AspectsBatchImpl.builder()
+            .items(List.of())
+            .retrieverContext(retrieverContext)
+            .failsOnRejection(true)
+            .buildWithoutValidation()
+            .failsOnRejection());
+  }
+
+  @Test
   public void toUpsertBatchItemsChangeItemTest() {
     List<ChangeItemImpl> testItems =
         List.of(
@@ -214,6 +250,124 @@ public class AspectsBatchImplTest {
             (changeMCP, systemAspect) -> systemAspect),
         Pair.of(Map.of(), testItems),
         "Expected noop, pass through with no additional MCPs or changes");
+  }
+
+  @Test
+  public void buildStripsAppSourceAndSemanticApplyTogether() {
+    StringMap properties = new StringMap();
+    properties.put(APP_SOURCE, SYSTEM_UPDATE_SOURCE);
+    properties.put(SEMANTIC_APPLY_PROPERTY, "true");
+    SystemMetadata systemMetadata = new SystemMetadata().setProperties(properties);
+    ChangeItemImpl item =
+        ChangeItemImpl.builder()
+            .urn(
+                UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD)"))
+            .changeType(ChangeType.UPSERT)
+            .aspectName(STATUS_ASPECT_NAME)
+            .entitySpec(testRegistry.getEntitySpec(DATASET_ENTITY_NAME))
+            .aspectSpec(
+                testRegistry.getEntitySpec(DATASET_ENTITY_NAME).getAspectSpec(STATUS_ASPECT_NAME))
+            .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+            .recordTemplate(new Status().setRemoved(false))
+            .systemMetadata(systemMetadata)
+            .build(mockAspectRetriever);
+
+    AspectsBatchImpl.builder().items(List.of(item)).retrieverContext(retrieverContext).build(null);
+
+    StringMap remaining = item.getSystemMetadata().getProperties();
+    assertFalse(remaining.containsKey(APP_SOURCE));
+    assertFalse(remaining.containsKey(SEMANTIC_APPLY_PROPERTY));
+  }
+
+  @Test
+  public void buildStripsAVersionSnapshotMarkerFromANonSystemWrite() {
+    // Validators and mutation hooks skip marked rows, so a caller must never keep a marker, even
+    // when the snapshot feature (and with it the write guard) is off.
+    Urn urn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD)");
+    StringMap properties = new StringMap();
+    properties.put(VersionSnapshotMarker.SYSTEM_METADATA_KEY, urn.toString());
+    properties.put(VersionSnapshotMarker.HEAD_KEY, urn.toString());
+    ChangeItemImpl item =
+        ChangeItemImpl.builder()
+            .urn(urn)
+            .changeType(ChangeType.UPSERT)
+            .aspectName(STATUS_ASPECT_NAME)
+            .entitySpec(testRegistry.getEntitySpec(DATASET_ENTITY_NAME))
+            .aspectSpec(
+                testRegistry.getEntitySpec(DATASET_ENTITY_NAME).getAspectSpec(STATUS_ASPECT_NAME))
+            .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+            .recordTemplate(new Status().setRemoved(false))
+            .systemMetadata(new SystemMetadata().setProperties(properties))
+            .build(mockAspectRetriever);
+
+    AspectsBatchImpl.builder().items(List.of(item)).retrieverContext(retrieverContext).build(null);
+
+    assertFalse(VersionSnapshotMarker.isSnapshotRow(item));
+    assertFalse(
+        item.getSystemMetadata().getProperties().containsKey(VersionSnapshotMarker.HEAD_KEY));
+  }
+
+  @Test
+  public void buildStripsAspectCreatedFromANonSystemWrite() {
+    SystemMetadata systemMetadata =
+        new SystemMetadata().setAspectCreated(AuditStampUtils.createDefaultAuditStamp());
+    ChangeItemImpl item =
+        ChangeItemImpl.builder()
+            .urn(
+                UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD)"))
+            .changeType(ChangeType.UPSERT)
+            .aspectName(STATUS_ASPECT_NAME)
+            .entitySpec(testRegistry.getEntitySpec(DATASET_ENTITY_NAME))
+            .aspectSpec(
+                testRegistry.getEntitySpec(DATASET_ENTITY_NAME).getAspectSpec(STATUS_ASPECT_NAME))
+            .auditStamp(AuditStampUtils.createDefaultAuditStamp())
+            .recordTemplate(new Status().setRemoved(false))
+            .systemMetadata(systemMetadata)
+            .build(mockAspectRetriever);
+
+    AspectsBatchImpl.builder().items(List.of(item)).retrieverContext(retrieverContext).build(null);
+
+    assertFalse(item.getSystemMetadata().hasAspectCreated());
+  }
+
+  @Test
+  public void anIfMatchPatchOnAMissingAspectIsSkippedWithoutDroppingTheRest() {
+    Urn missing =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_created,PROD)");
+    Urn created =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,fct_users_deleted,PROD)");
+    PatchItemImpl conditional =
+        PatchItemImpl.builder()
+            .build(
+                new DatasetPropertiesPatchBuilder()
+                    .urn(missing)
+                    .setDescription("only if present")
+                    .ifAspectExists()
+                    .build(),
+                AuditStampUtils.createDefaultAuditStamp(),
+                testRegistry);
+    PatchItemImpl plain =
+        PatchItemImpl.builder()
+            .build(
+                new DatasetPropertiesPatchBuilder().urn(created).setDescription("always").build(),
+                AuditStampUtils.createDefaultAuditStamp(),
+                testRegistry);
+
+    List<ChangeMCP> upserts =
+        AspectsBatchImpl.builder()
+            .items(List.of(conditional, plain))
+            .retrieverContext(retrieverContext)
+            .build(null)
+            .toUpsertBatchItems(
+                OperationFingerprint.EMPTY,
+                new HashMap<>(),
+                new HashMap<>(),
+                (changeMCP, systemAspect) -> systemAspect)
+            .getSecond();
+
+    assertTrue(conditional.requiresExistingAspect());
+    assertEquals(upserts.size(), 1);
+    assertEquals(upserts.get(0).getUrn(), created);
   }
 
   @Test
@@ -758,7 +912,7 @@ public class AspectsBatchImplTest {
     MetadataChangeProposal valid = datasetStatus("valid");
     MetadataChangeProposal malformedUrn =
         datasetStatus("malformed")
-            .setEntityUrn(UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,INVALID)"));
+            .setEntityUrn(UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,invalid)"));
     MetadataChangeProposal unknownAspect = datasetStatus("unknown").setAspectName("INVALID");
 
     AspectsBatchImpl batch =
@@ -775,6 +929,46 @@ public class AspectsBatchImplTest {
     assertEquals(
         batch.getRejectedProposals().stream().map(Pair::getFirst).toList(),
         List.of(malformedUrn, unknownAspect));
+  }
+
+  @Test
+  public void mcpsRecordsTheProposalsItSkips() {
+    MetadataChangeProposal valid = datasetStatus("valid");
+    MetadataChangeProposal malformedUrn =
+        datasetStatus("malformed")
+            .setEntityUrn(
+                UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,not_a_fabric_type)"));
+
+    AspectsBatchImpl batch =
+        AspectsBatchImpl.builder()
+            .mcps(
+                List.of(valid, malformedUrn),
+                AuditStampUtils.createDefaultAuditStamp(),
+                retrieverContext)
+            .build(null);
+
+    assertEquals(batch.getItems().size(), 1);
+    assertEquals(
+        batch.getRejectedProposals().stream().map(Pair::getFirst).toList(), List.of(malformedUrn));
+  }
+
+  @Test
+  public void mcpsStaysLenientUntilACallerAsksToFail() {
+    // Upgrade and bootstrap steps build batches this way and rely on invalid proposals (e.g.
+    // legacy rows) being skipped; only API-facing callers opt into throwIfAllRejected.
+    MetadataChangeProposal malformedUrn =
+        datasetStatus("malformed")
+            .setEntityUrn(
+                UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,t,not_a_fabric_type)"));
+
+    AspectsBatchImpl batch =
+        AspectsBatchImpl.builder()
+            .mcps(
+                List.of(malformedUrn), AuditStampUtils.createDefaultAuditStamp(), retrieverContext)
+            .build(null);
+
+    assertTrue(batch.getItems().isEmpty());
+    assertThrows(IllegalArgumentException.class, batch::throwIfAllRejected);
   }
 
   @Test
@@ -804,6 +998,37 @@ public class AspectsBatchImplTest {
     assertTrue(batch.getRejectedProposals().get(0).getSecond() instanceof ValidationException);
   }
 
+  @Test
+  public void rejectedProposalsJsonNamesEveryOneAndDescriptionIsCapped() throws Exception {
+    List<Pair<MetadataChangeProposal, Exception>> rejected = new ArrayList<>();
+    for (int i = 0; i < 12; i++) {
+      rejected.add(
+          Pair.of(datasetStatus("rejected" + i), new IllegalArgumentException("bad " + i + "; x")));
+    }
+    rejected.add(Pair.of(datasetStatus("long"), new IllegalArgumentException("x".repeat(10_000))));
+    AspectsBatchImpl batch =
+        AspectsBatchImpl.builder()
+            .retrieverContext(retrieverContext)
+            .rejectedProposals(rejected)
+            .buildWithoutValidation();
+
+    JsonNode json = new ObjectMapper().readTree(batch.rejectedProposalsJson());
+    assertEquals(json.size(), 13);
+    for (int i = 0; i < 12; i++) {
+      assertEquals(
+          json.get(i).get("urn").asText(), datasetStatus("rejected" + i).getEntityUrn().toString());
+      assertEquals(json.get(i).get("aspectName").asText(), "status");
+      assertEquals(json.get(i).get("reason").asText(), "bad " + i + "; x");
+    }
+    assertTrue(json.get(12).get("reason").asText().length() < 1_000);
+
+    // An error message names only the first ten.
+    String described = batch.describeRejectedProposals();
+    assertTrue(described.contains("rejected9,PROD) status: bad 9"));
+    assertFalse(described.contains("rejected10,"));
+    assertTrue(described.endsWith("; and 3 more"));
+  }
+
   @Test(expectedExceptions = ValidationException.class)
   public void buildStillFailsTheWholeBatch() {
     registerNameBasedValidator();
@@ -814,6 +1039,158 @@ public class AspectsBatchImplTest {
             AuditStampUtils.createDefaultAuditStamp(),
             retrieverContext)
         .build(null);
+  }
+
+  private static final Urn PATCHED_DATASET =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,patched,PROD)");
+  private static final Urn DOMAIN_A = UrnUtils.getUrn("urn:li:domain:a");
+  private static final Urn DOMAIN_B = UrnUtils.getUrn("urn:li:domain:b");
+
+  @Test
+  public void patchOnAStoredV1RowAppliesToTheUpgradedValue() {
+    BackfillDomainAssociations mutator = registerDomainsMigration();
+    TestSystemAspect stored = storedDomains(null);
+
+    ChangeMCP upsert = patchDomains(stored, addDomainB(null));
+
+    assertEquals(associatedDomains(upsert), List.of(DOMAIN_A, DOMAIN_B));
+    assertEquals(upsert.getSystemMetadata().getSchemaVersion(), 2L);
+    assertEquals(mutator.calls, 1);
+    assertFalse(((Domains) stored.getRecordTemplate()).hasDomainAssociations());
+    assertFalse(stored.getSystemMetadata().hasSchemaVersion());
+  }
+
+  @Test
+  public void patchLabelledBelowTheUpgradedVersionIsRelabelled() {
+    registerDomainsMigration();
+
+    ChangeMCP upsert =
+        patchDomains(storedDomains(null), addDomainB(new SystemMetadata().setSchemaVersion(1L)));
+
+    assertEquals(upsert.getSystemMetadata().getSchemaVersion(), 2L);
+  }
+
+  @Test
+  public void patchOnACurrentRowIsNotUpgraded() {
+    BackfillDomainAssociations mutator = registerDomainsMigration();
+
+    ChangeMCP upsert = patchDomains(storedDomains(2L), addDomainB(null));
+
+    assertEquals(associatedDomains(upsert), List.of(DOMAIN_B));
+    assertEquals(mutator.calls, 0);
+  }
+
+  @Test
+  public void patchWithoutMigrationMutatorsUsesTheStoredValue() {
+    useDomainsRegistry(List.of());
+
+    ChangeMCP upsert = patchDomains(storedDomains(null), addDomainB(null));
+
+    assertEquals(associatedDomains(upsert), List.of(DOMAIN_B));
+  }
+
+  private BackfillDomainAssociations registerDomainsMigration() {
+    BackfillDomainAssociations mutator = new BackfillDomainAssociations();
+    AspectMigrationMutatorChain chain = new AspectMigrationMutatorChain(List.of(mutator));
+    chain.setConfig(
+        AspectPluginConfig.builder()
+            .className(AspectMigrationMutatorChain.class.getName())
+            .enabled(true)
+            .supportedOperations(List.of("*"))
+            .supportedEntityAspectNames(List.of(AspectPluginConfig.EntityAspectName.ALL))
+            .build());
+    useDomainsRegistry(List.of(chain));
+    return mutator;
+  }
+
+  /** The test registry has no {@code domains} aspect on datasets; use the full one. */
+  private void useDomainsRegistry(List<MutationHook> mutationHooks) {
+    EntityRegistry registry = spy(TestOperationContexts.defaultEntityRegistry());
+    doReturn(mutationHooks).when(registry).getAllMutationHooks();
+    when(mockAspectRetriever.getEntityRegistry()).thenReturn(registry);
+  }
+
+  /** Stored row with {@code domains: [A]} and no associations, as written before v2. */
+  private TestSystemAspect storedDomains(Long schemaVersion) {
+    SystemMetadata systemMetadata = new SystemMetadata();
+    if (schemaVersion != null) {
+      systemMetadata.setSchemaVersion(schemaVersion);
+    }
+    return TestSystemAspect.builder()
+        .urn(PATCHED_DATASET)
+        .entitySpec(registry().getEntitySpec(DATASET_ENTITY_NAME))
+        .aspectSpec(
+            registry().getEntitySpec(DATASET_ENTITY_NAME).getAspectSpec(DOMAINS_ASPECT_NAME))
+        .recordTemplate(new Domains().setDomains(new UrnArray(DOMAIN_A)))
+        .systemMetadata(systemMetadata)
+        .build();
+  }
+
+  private static MetadataChangeProposal addDomainB(SystemMetadata systemMetadata) {
+    MetadataChangeProposal mcp =
+        new DomainsPatchBuilder().urn(PATCHED_DATASET).addDomain(DOMAIN_B, null).build();
+    return systemMetadata == null ? mcp : mcp.setSystemMetadata(systemMetadata);
+  }
+
+  private ChangeMCP patchDomains(TestSystemAspect stored, MetadataChangeProposal patch) {
+    PatchItemImpl item =
+        PatchItemImpl.builder().build(patch, AuditStampUtils.createDefaultAuditStamp(), registry());
+    Map<String, Map<String, SystemAspect>> latest = new HashMap<>();
+    latest.put(PATCHED_DATASET.toString(), new HashMap<>(Map.of(DOMAINS_ASPECT_NAME, stored)));
+    List<ChangeMCP> upserts =
+        AspectsBatchImpl.builder()
+            .items(List.of(item))
+            .retrieverContext(retrieverContext)
+            .build(null)
+            .toUpsertBatchItems(
+                OperationFingerprint.EMPTY,
+                latest,
+                new HashMap<>(),
+                (changeMCP, systemAspect) -> systemAspect)
+            .getSecond();
+    assertEquals(upserts.size(), 1);
+    return upserts.get(0);
+  }
+
+  private EntityRegistry registry() {
+    return mockAspectRetriever.getEntityRegistry();
+  }
+
+  private static List<Urn> associatedDomains(ChangeMCP upsert) {
+    return new Domains(upsert.getRecordTemplate().data())
+        .getDomainAssociations().stream().map(DomainAssociation::getDomain).toList();
+  }
+
+  /** v1 → v2: fills {@code domainAssociations} from {@code domains}. */
+  private static class BackfillDomainAssociations extends AspectMigrationMutator {
+    private int calls;
+
+    @Nonnull
+    @Override
+    public String getAspectName() {
+      return DOMAINS_ASPECT_NAME;
+    }
+
+    @Override
+    public long getSourceVersion() {
+      return 1L;
+    }
+
+    @Override
+    public long getTargetVersion() {
+      return 2L;
+    }
+
+    @Override
+    protected RecordTemplate transform(
+        @Nonnull RecordTemplate sourceAspect,
+        @Nonnull com.linkedin.metadata.aspect.RetrieverContext context) {
+      calls++;
+      Domains domains = new Domains(sourceAspect.data());
+      DomainAssociationArray associations = new DomainAssociationArray();
+      domains.getDomains().forEach(d -> associations.add(new DomainAssociation().setDomain(d)));
+      return domains.setDomainAssociations(associations);
+    }
   }
 
   /** Converts unsupported to status aspect */

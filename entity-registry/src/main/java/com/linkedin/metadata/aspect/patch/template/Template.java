@@ -7,10 +7,10 @@ import com.datahub.util.RecordUtils;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.linkedin.data.template.RecordTemplate;
-import jakarta.json.Json;
+import com.linkedin.metadata.aspect.patch.StoredAspectJson;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonPatch;
-import java.io.StringReader;
+import jakarta.json.JsonReader;
 import javax.annotation.Nonnull;
 
 public interface Template<T extends RecordTemplate> {
@@ -52,22 +52,44 @@ public interface Template<T extends RecordTemplate> {
       throws JsonProcessingException {
     TemplateUtil.validatePatch(jsonPatch);
 
-    JsonNode transformed = populateTopLevelKeys(preprocessTemplate(recordTemplate), jsonPatch);
-    try {
-      // Hack in a more efficient patcher. Even with the serialization overhead 140% faster
-      JsonObject patched =
-          jsonPatch.apply(
-              Json.createReader(new StringReader(OBJECT_MAPPER.writeValueAsString(transformed)))
-                  .readObject());
+    JsonNode stored = preprocessTemplate(recordTemplate);
+    JsonPatch effectivePatch = preprocessPatch(stored, jsonPatch);
+    JsonNode transformed = populateParents(stored, effectivePatch);
+    // Hack in a more efficient patcher. Even with the serialization overhead 140% faster
+    try (JsonReader reader =
+        StoredAspectJson.createReader(OBJECT_MAPPER.writeValueAsString(transformed))) {
+      JsonObject patched = effectivePatch.apply(reader.readObject());
       JsonNode postProcessed = rebaseFields(OBJECT_MAPPER.readTree(patched.toString()));
       return RecordUtils.toRecordTemplate(getTemplateType(), postProcessed.toString());
     } catch (JsonProcessingException | jakarta.json.JsonException e) {
       throw new RuntimeException(
           String.format(
               "Error performing JSON PATCH on aspect %s. Patch: %s Target: %s",
-              recordTemplate.schema().getName(), jsonPatch, transformed.toString()),
+              recordTemplate.schema().getName(), effectivePatch, transformed.toString()),
           e);
     }
+  }
+
+  /** Creates the missing parents of the patch paths, which JSON Patch requires to exist. */
+  default JsonNode populateParents(JsonNode transformed, JsonPatch jsonPatch) {
+    return populateTopLevelKeys(transformed, jsonPatch);
+  }
+
+  /**
+   * Extension point for an aspect whose patch operations deviate from RFC 6902. It runs on the
+   * stored aspect, after {@link #transformFields} and before the patch is applied, and returns the
+   * patch to apply. An implementation can consume operations it evaluates itself and may throw to
+   * reject the patch before anything is applied. The default applies the patch as given, which is
+   * the standard behavior.
+   *
+   * @param stored the stored aspect as patch-compatible json
+   * @param jsonPatch the patch as requested
+   * @return the patch to apply to {@code stored}
+   * @throws JsonProcessingException if there is an issue reading a patch value
+   */
+  default JsonPatch preprocessPatch(@Nonnull JsonNode stored, @Nonnull JsonPatch jsonPatch)
+      throws JsonProcessingException {
+    return jsonPatch;
   }
 
   /**

@@ -1,7 +1,7 @@
 import json
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Dict, Iterator, List, Set
+from typing import Dict, Iterator, List, Optional, Set
 from unittest.mock import Mock, patch
 
 import pytest
@@ -16,6 +16,9 @@ from datahub.metadata.schema_classes import (
     AIAgentInfoClass,
     StatusClass,
     UpstreamLineageClass,
+)
+from tests.test_helpers.platform_instance_helpers import (
+    assert_platform_instance_honoured,
 )
 
 pytestmark = pytest.mark.integration_batch_1
@@ -49,7 +52,9 @@ def test_sdk_transport_recovers_from_throttled_listing() -> None:
         assert listing.call_count == 2
 
 
-def run_pipeline(tmp_path: Path, run: str) -> Pipeline:
+def run_pipeline(
+    tmp_path: Path, run: str, platform_instance: Optional[str] = None
+) -> Pipeline:
     pipeline = Pipeline.create(
         {
             "run_id": run,
@@ -63,6 +68,7 @@ def run_pipeline(tmp_path: Path, run: str) -> Pipeline:
                     "include_ownership": False,
                     "include_usage_statistics": False,
                     "include_genie_spaces": True,
+                    "platform_instance": platform_instance,
                     "stateful_ingestion": {
                         "enabled": True,
                         "remove_stale_metadata": True,
@@ -200,6 +206,25 @@ def test_http_pipeline_preserves_checkpoint_on_partial_scan(
         recovered = run_pipeline(tmp_path, "recovered")
         recovered.raise_from_status()
         assert soft_deleted_urns(tmp_path, "recovered") == {agents["b"]}
+
+
+def test_agents_carry_the_platform_instance(tmp_path: Path) -> None:
+    with mocked_workspace() as http:
+        summary = {"space_id": "a", "title": "a"}
+        http.get(SPACES_URL, json={"spaces": [summary]})
+        mock_space(http, summary)
+        run_pipeline(tmp_path, "initial", platform_instance="my_instance")
+
+    assert_platform_instance_honoured(
+        emitted_proposals(tmp_path, "initial"),
+        platform="databricks",
+        instance="my_instance",
+        entity_types={"aiAgent"},
+        # Unique per workspace without it: the URN hashes workspace_url.
+        urn_without_instance={"aiAgent"},
+        # The aiAgent entity has no browsePathsV2 aspect.
+        without_browse_path={"aiAgent"},
+    )
 
 
 def test_never_ingested_space_is_not_soft_deleted(tmp_path: Path) -> None:

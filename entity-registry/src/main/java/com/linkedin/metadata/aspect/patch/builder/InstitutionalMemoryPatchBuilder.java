@@ -31,6 +31,33 @@ public class InstitutionalMemoryPatchBuilder
   public InstitutionalMemoryPatchBuilder addLink(
       @Nonnull String url, @Nonnull String description, @Nonnull Urn actor) {
     InstitutionalMemoryLinkUrls.validate(url);
+    pathValues.add(
+        ImmutableTriple.of(
+            PatchOperationType.ADD.getValue(),
+            BASE_PATH + encodeValue(url) + "/" + encodeValue(description),
+            linkValue(url, description, actor)));
+    return this;
+  }
+
+  /**
+   * Makes this the only link stored for {@code url}, dropping any other description it had. Use it
+   * when the description changes over time for the same URL. {@link #removeLink(String)} followed
+   * by {@link #addLink} cannot do this in one patch: the removal deletes the entry the add writes
+   * into, and the patch fails.
+   */
+  public InstitutionalMemoryPatchBuilder replaceLinks(
+      @Nonnull String url, @Nonnull String description, @Nonnull Urn actor) {
+    InstitutionalMemoryLinkUrls.validate(url);
+    ObjectNode linksForUrl = instance.objectNode();
+    linksForUrl.set(description, linkValue(url, description, actor));
+    pathValues.add(
+        ImmutableTriple.of(
+            PatchOperationType.ADD.getValue(), BASE_PATH + encodeValue(url), linksForUrl));
+    return this;
+  }
+
+  private static ObjectNode linkValue(
+      @Nonnull String url, @Nonnull String description, @Nonnull Urn actor) {
     ObjectNode createStamp = instance.objectNode();
     createStamp.put(TIME_KEY, System.currentTimeMillis());
     createStamp.put(ACTOR_KEY, actor.toString());
@@ -39,13 +66,7 @@ public class InstitutionalMemoryPatchBuilder
     value.put(URL_KEY, url);
     value.put(DESCRIPTION_KEY, description);
     value.set(CREATE_STAMP_KEY, createStamp);
-
-    pathValues.add(
-        ImmutableTriple.of(
-            PatchOperationType.ADD.getValue(),
-            BASE_PATH + encodeValue(url) + "/" + encodeValue(description),
-            value));
-    return this;
+    return value;
   }
 
   /** Removes every link with this URL, regardless of description. */

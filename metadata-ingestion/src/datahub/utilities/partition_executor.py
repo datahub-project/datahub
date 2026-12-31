@@ -140,20 +140,24 @@ class PartitionExecutor(Closeable):
     def flush(self) -> None:
         """Wait for all pending requests to complete."""
 
-        # Acquire all the semaphore permits so that no more requests can be submitted.
-        for _i in range(self.max_pending):
-            self._semaphore.acquire()
+        acquired = 0
+        try:
+            # Acquire all the semaphore permits so that no more requests can be submitted.
+            for _i in range(self.max_pending):
+                self._semaphore.acquire()
+                acquired += 1
 
-        # Now, wait for all the pending requests to complete.
-        while len(self._pending_by_key) > 0:
-            # TODO: There should be a better way to wait for all executor threads to be idle.
-            # One option would be to just shutdown the existing executor and create a new one.
-            time.sleep(_PARTITION_EXECUTOR_FLUSH_SLEEP_INTERVAL)
-
-        # Now allow new requests to be submitted.
-        # TODO: With Python 3.9, release() can take a count argument.
-        for _i in range(self.max_pending):
-            self._semaphore.release()
+            # Now, wait for all the pending requests to complete.
+            while len(self._pending_by_key) > 0:
+                # TODO: There should be a better way to wait for all executor threads to be idle.
+                # One option would be to just shutdown the existing executor and create a new one.
+                time.sleep(_PARTITION_EXECUTOR_FLUSH_SLEEP_INTERVAL)
+        finally:
+            # Now allow new requests to be submitted. After a KeyboardInterrupt as well:
+            # shutdown() takes the permits again.
+            # TODO: With Python 3.9, release() can take a count argument.
+            for _i in range(acquired):
+                self._semaphore.release()
 
     def shutdown(self) -> None:
         """See concurrent.futures.Executor#shutdown. Behaves as if wait=True."""
@@ -234,7 +238,9 @@ class BatchPartitionExecutor(Closeable):
         # Due to limitations of Python's typing, we can't express the type of the list
         # effectively. Ideally we'd use ParamSpec here, but that's not allowed in a
         # class context like this.
-        process_batch: Callable[[List], None],
+        # Its return value is the result of the batch's future, which each item's
+        # done_callback can read.
+        process_batch: Callable[[List], object],
         max_per_batch: int = 100,
         min_process_interval: timedelta = _DEFAULT_BATCHER_MIN_PROCESS_INTERVAL,
         # Why 3 seconds? It's somewhat arbitrary.
@@ -252,7 +258,9 @@ class BatchPartitionExecutor(Closeable):
         flight concurrently, except when part of the same batch. Requests for a given key
         will also be executed in the order they were submitted.
 
-        Unlike the PartitionExecutor, this does not support return values or kwargs.
+        Unlike the PartitionExecutor, this does not support kwargs, and an item's result
+        is not its own: process_batch's return value is the result of every item's
+        future in the batch, read through done_callback.
 
         Args:
             max_workers: The maximum number of threads to use for executing requests.
@@ -292,6 +300,11 @@ class BatchPartitionExecutor(Closeable):
         # If this is true, that means shutdown() has been called and self._pending is empty.
         self._queue_empty_for_shutdown = False
 
+        # While flush() waits, batches go out without waiting for more items.
+        self._flushing = False
+        # Items whose done_callback has not run yet; _pending_count is released earlier.
+        self._unfinished = 0
+
         _live_executors.add(self)
 
     def _clearinghouse_worker(self) -> None:  # noqa: C901
@@ -319,9 +332,13 @@ class BatchPartitionExecutor(Closeable):
                     self._pending_count.release()
 
             # Separate from the above loop to avoid holding the lock while calling the callbacks.
-            for item in batch:
-                if item.done_callback:
-                    item.done_callback(future)
+            try:
+                for item in batch:
+                    if item.done_callback:
+                        item.done_callback(future)
+            finally:
+                with self._state_lock:
+                    self._unfinished -= len(batch)
 
         def _find_ready_items(max_to_add: int) -> List[_BatchPartitionWorkItem]:
             with clearinghouse_state_lock:
@@ -353,7 +370,10 @@ class BatchPartitionExecutor(Closeable):
                 blocking = True
                 if (
                     next_batch
-                    and _now() - last_submit_time > self.min_process_interval
+                    and (
+                        self._flushing
+                        or _now() - last_submit_time > self.min_process_interval
+                    )
                     and workers_available > 0
                 ):
                     # If we're past the submit deadline, pull from the queue
@@ -367,12 +387,18 @@ class BatchPartitionExecutor(Closeable):
                         next_item = self._pending.get_nowait()
                     else:
                         next_item = self._pending.get(
-                            timeout=self.read_from_pending_interval.total_seconds(),
+                            timeout=_PARTITION_EXECUTOR_FLUSH_SLEEP_INTERVAL
+                            if self._flushing
+                            else self.read_from_pending_interval.total_seconds(),
                         )
 
-                    if next_item is None:  # None is the shutdown signal
-                        self._queue_empty_for_shutdown = True
-                        break
+                    if next_item is None:
+                        # From flush(), only to end the wait above, or from shutdown().
+                        # Nothing is submitted after a shutdown().
+                        if self._shutting_down and self._pending.empty():
+                            self._queue_empty_for_shutdown = True
+                            break
+                        continue
 
                     with clearinghouse_state_lock:
                         if next_item.key in keys_in_flight:
@@ -473,7 +499,23 @@ class BatchPartitionExecutor(Closeable):
         self._ensure_clearinghouse_started()
 
         self._pending_count.acquire()
+        with self._state_lock:
+            self._unfinished += 1
         self._pending.put(_BatchPartitionWorkItem(key, args, done_callback))
+
+    def flush(self) -> None:
+        """Process everything submitted so far, without waiting for full batches, and
+        return once every done_callback has run. The executor stays usable, also when
+        the wait is interrupted.
+        """
+        self._flushing = True
+        try:
+            if self._clearinghouse_started:
+                self._pending.put(None)
+            while self._unfinished and self._clearinghouse_started:
+                time.sleep(_PARTITION_EXECUTOR_FLUSH_SLEEP_INTERVAL)
+        finally:
+            self._flushing = False
 
     def shutdown(self) -> None:
         self._shutting_down = True

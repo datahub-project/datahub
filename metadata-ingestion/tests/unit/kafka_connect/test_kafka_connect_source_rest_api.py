@@ -5,6 +5,8 @@ degrades when parts of the API fail, and how the Confluent Cloud topic list
 is located and read.
 """
 
+import logging
+import sys
 from typing import Any, Dict, List
 from unittest.mock import MagicMock, patch
 
@@ -22,6 +24,7 @@ from datahub.ingestion.source.kafka_connect.common import (
 from datahub.ingestion.source.kafka_connect.confluent_catalog import (
     ConnectorCatalog,
 )
+from datahub.ingestion.source.kafka_connect.java_regex import load_java_pattern_class
 from datahub.ingestion.source.kafka_connect.kafka_connect import (
     KafkaConnectSource,
     SinkTopicFilter,
@@ -201,27 +204,48 @@ class TestConnectorManifestParsing:
 
 
 class TestJvmUnavailable:
-    def test_source_still_constructs_when_no_jvm_can_start(self) -> None:
+    def test_source_still_constructs_when_no_jvm_can_start(
+        self, caplog: pytest.LogCaptureFixture
+    ) -> None:
         """A host without a JDK loses RegexRouter support, not the whole
-        source: construction must succeed and report no failure."""
+        source: construction must succeed and report no failure. The JVM start is
+        tried once and warned about once, not again on the first regex lookup."""
         jpype_stub = MagicMock()
         jpype_stub.isJVMStarted.return_value = False
         jpype_stub.startJVM.side_effect = RuntimeError("no JDK on this host")
-        with (
-            requests_mock.Mocker() as m,
-            patch(
-                "datahub.ingestion.source.kafka_connect.kafka_connect.jpype",
-                jpype_stub,
-            ),
-            patch(
-                "datahub.ingestion.source.kafka_connect.kafka_connect.prepare_jvm_settings",
-                return_value=(),
-            ),
-        ):
-            source = self_hosted_source(m)
+        load_java_pattern_class.cache_clear()
+        try:
+            with (
+                requests_mock.Mocker() as m,
+                patch.dict(sys.modules, {"jpype": jpype_stub}),
+                # Any jpype the source module holds directly must see no JVM too.
+                patch(
+                    "datahub.ingestion.source.kafka_connect.kafka_connect.jpype",
+                    jpype_stub,
+                    create=True,
+                ),
+                patch(
+                    "datahub.ingestion.source.kafka_connect.kafka_connect.prepare_jvm_settings",
+                    return_value=(),
+                    create=True,
+                ),
+                patch(
+                    "datahub.ingestion.source.kafka_connect.java_regex.prepare_jvm_settings",
+                    return_value=(),
+                ),
+                caplog.at_level(logging.WARNING),
+            ):
+                source = self_hosted_source(m)
+                load_java_pattern_class()
+        finally:
+            load_java_pattern_class.cache_clear()
 
         assert source.report.failures == []
         jpype_stub.startJVM.assert_called_once()
+        assert (
+            sum("Java regex not available" in r.getMessage() for r in caplog.records)
+            == 1
+        )
 
 
 class TestConfluentCloudInit:

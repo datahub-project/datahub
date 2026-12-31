@@ -15,7 +15,7 @@ import handleGraphQLError from '@app/sharedV2/handleGraphQLError';
 import { useEnterKeyListener } from '@app/sharedV2/useEnterKeyListener';
 import { Modal } from '@src/alchemy-components';
 
-import { useCreatePostMutation, useUpdatePostMutation } from '@graphql/mutations.generated';
+import { useCreatePostMutation, useUpdatePostMutation } from '@graphql/post.generated';
 import { MediaType, PostContentType, PostType, SubResourceType } from '@types';
 
 const SubFormItem = styled(Form.Item)`

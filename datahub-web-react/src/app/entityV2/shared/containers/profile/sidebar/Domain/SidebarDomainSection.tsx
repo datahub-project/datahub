@@ -96,7 +96,7 @@ export const SidebarDomainSection = ({ readOnly, properties }: Props) => {
                             <DomainLinkWrapper>
                                 <DomainLink
                                     domain={domain}
-                                    closable={!readOnly && !updateOnly}
+                                    closable={!readOnly && !updateOnly && canEditDomains}
                                     readOnly={readOnly}
                                     onClose={(e) => {
                                         e.preventDefault();
@@ -109,9 +109,7 @@ export const SidebarDomainSection = ({ readOnly, properties }: Props) => {
                                 />
                             </DomainLinkWrapper>
                         )}
-                        {(!domain || !!updateOnly) && (
-                            <>{!domain && <EmptySectionText message={EMPTY_MESSAGES.domain.title} />}</>
-                        )}
+                        {!domain && <EmptySectionText message={EMPTY_MESSAGES.domain.title} />}
                     </Content>
                 }
                 extra={

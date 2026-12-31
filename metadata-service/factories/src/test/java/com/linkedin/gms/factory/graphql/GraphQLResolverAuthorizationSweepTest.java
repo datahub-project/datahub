@@ -43,7 +43,9 @@ import com.linkedin.metadata.aspect.plugins.PluginFactory;
 import com.linkedin.metadata.config.DataHubAppConfiguration;
 import com.linkedin.metadata.connection.ConnectionService;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.entity.versioning.CurrentVersionsPage;
 import com.linkedin.metadata.entity.versioning.EntityVersioningService;
+import com.linkedin.metadata.entity.versioning.ResolvedVersion;
 import com.linkedin.metadata.graph.GraphClient;
 import com.linkedin.metadata.graph.GraphService;
 import com.linkedin.metadata.graph.SiblingGraphService;
@@ -67,6 +69,8 @@ import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.metadata.utils.objectstorage.ObjectStorageClient;
 import com.linkedin.metadata.version.GitVersion;
+import com.linkedin.search.template.SearchTemplateProperties;
+import com.linkedin.search.template.SearchTemplateType;
 import graphql.ExecutionResult;
 import graphql.GraphQLError;
 import graphql.schema.GraphQLEnumType;
@@ -151,6 +155,7 @@ import org.testng.annotations.Test;
       "platformAnalytics.enabled=true",
       "featureFlags.businessAttributeEntityEnabled=true",
       "featureFlags.entityVersioning=true",
+      "featureFlags.entitySnapshotting=true",
       "graphQL.concurrency.separateThreadPool=true",
       "LINEAGE_DEFAULT_LAST_DAYS_FILTER=30",
       "authentication.tokenService.signingKey=test-signing-key-for-tests",
@@ -208,7 +213,6 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
               Map.entry("deletePageTemplate", Outcome.WROTE),
               Map.entry("linkPhysicalChild", Outcome.WROTE),
               Map.entry("setLogicalParent", Outcome.WROTE),
-              Map.entry("submitFormPrompt", Outcome.WROTE),
               Map.entry("unlinkPhysicalChild", Outcome.WROTE),
               // PRECONDITION: the generated arguments fail an existence or input check that runs
               // before the authorization check (the check exists on the success path).
@@ -229,9 +233,7 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
               Map.entry("patchEntity", Outcome.RETURNED),
               // FOLLOW-UP: baselined, see follow-up.
               Map.entry("batchUpdateStepStates", Outcome.WROTE),
-              Map.entry("createDataHubFile", Outcome.FAILED),
-              Map.entry("deleteAssertion", Outcome.WROTE),
-              Map.entry("deleteQuery", Outcome.WROTE)));
+              Map.entry("createDataHubFile", Outcome.FAILED)));
 
   /**
    * Query fields that are not refused for an actor without privileges, with the outcome observed
@@ -249,6 +251,7 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
               Map.entry("connection", Outcome.RETURNED),
               Map.entry("corpGroup", Outcome.RETURNED),
               Map.entry("corpUser", Outcome.RETURNED),
+              Map.entry("customFabricType", Outcome.RETURNED),
               Map.entry("dataPlatform", Outcome.RETURNED),
               Map.entry("dataPlatformInstance", Outcome.RETURNED),
               Map.entry("docPropagationSettings", Outcome.RETURNED),
@@ -259,6 +262,7 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
               Map.entry("globalViewsSettings", Outcome.RETURNED),
               Map.entry("isAnalyticsEnabled", Outcome.RETURNED),
               Map.entry("latestProductUpdate", Outcome.RETURNED),
+              Map.entry("listCustomFabricTypes", Outcome.RETURNED),
               Map.entry("listLifecycleStages", Outcome.RETURNED),
               Map.entry("role", Outcome.RETURNED),
               Map.entry("structuredProperty", Outcome.RETURNED),
@@ -272,7 +276,11 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
               Map.entry("browse", Outcome.FAILED),
               Map.entry("browsePaths", Outcome.FAILED),
               Map.entry("browseV2", Outcome.FAILED),
-              Map.entry("getQuickFilters", Outcome.FAILED),
+              // The sweep actor has no default search entity types, so getQuickFilters returns no
+              // quick filters before searching, as searchAcrossEntities does. Otherwise it searches
+              // as the caller: see GetQuickFiltersResolverTest's
+              // testGetQuickFiltersSearchesAsTheCallingUser.
+              Map.entry("getQuickFilters", Outcome.RETURNED),
               Map.entry("getRootDataProducts", Outcome.FAILED),
               Map.entry("getRootGlossaryNodes", Outcome.FAILED),
               Map.entry("getRootGlossaryTerms", Outcome.FAILED),
@@ -287,6 +295,7 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
               Map.entry("listPosts", Outcome.FAILED),
               Map.entry("listRecommendations", Outcome.RETURNED),
               Map.entry("listRoles", Outcome.FAILED),
+              Map.entry("listSearchTemplates", Outcome.FAILED),
               Map.entry("scrollAcrossEntities", Outcome.RETURNED),
               Map.entry("scrollAcrossLineage", Outcome.FAILED),
               Map.entry("search", Outcome.FAILED),
@@ -376,6 +385,7 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
           Map.entry("connection", "urn:li:dataHubConnection:sweep"),
           Map.entry("pagemodule", "urn:li:dataHubPageModule:sweep"),
           Map.entry("module", "urn:li:dataHubPageModule:sweep"),
+          Map.entry("searchtemplate", "urn:li:searchTemplate:sweep"),
           Map.entry("pagetemplate", "urn:li:dataHubPageTemplate:sweep"),
           Map.entry("template", "urn:li:dataHubPageTemplate:sweep"),
           Map.entry("document", "urn:li:document:sweep"),
@@ -523,6 +533,10 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
   @MockitoBean
   @Qualifier("viewService")
   private ViewService viewService;
+
+  @MockitoBean
+  @Qualifier("searchTemplateService")
+  private SearchTemplateService searchTemplateService;
 
   @MockitoBean
   @Qualifier("ownerShipTypeService")
@@ -851,9 +865,19 @@ public class GraphQLResolverAuthorizationSweepTest extends AbstractTestNGSpringC
   private void stubExistence() throws Exception {
     when(metricUtils.getRegistry()).thenReturn(new SimpleMeterRegistry());
     when(graphService.supportsMultiHop()).thenReturn(true);
+    // One HEAD, so listCurrentVersions reaches its per-item view check.
+    final Urn listedHead = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,listed,PROD)");
+    when(entityVersioningService.listCurrentVersions(any(), any(), anyInt(), any()))
+        .thenReturn(
+            new CurrentVersionsPage(
+                List.of(new ResolvedVersion(listedHead, "HEAD", listedHead)), null));
     // Services that gate on their own existence lookup.
     when(dataProductService.verifyEntityExists(any(), any())).thenReturn(true);
     when(applicationService.verifyEntityExists(any(), any())).thenReturn(true);
+    // Every search template is a stored global template the sweep actor does not own.
+    when(searchTemplateService.getSearchTemplateProperties(any(), any()))
+        .thenReturn(
+            new SearchTemplateProperties().setName("sweep").setType(SearchTemplateType.GLOBAL));
     for (EntityClient client : List.of(entityClient, systemEntityClient)) {
       when(client.exists(any(), any(Urn.class))).thenReturn(true);
       when(client.exists(any(), any(Urn.class), any(Boolean.class))).thenReturn(true);

@@ -128,7 +128,8 @@ public class ViewUtilsTest {
                         true,
                         FilterOperator.CONTAIN)),
                 null, // orFilters - using old format
-                null)); // json
+                null), // json
+            null); // searchTemplate
 
     DataHubViewDefinition expectedResult =
         new DataHubViewDefinition()
@@ -176,7 +177,8 @@ public class ViewUtilsTest {
                                 ImmutableList.of("value1"),
                                 false,
                                 FilterOperator.EQUAL)))),
-                null)); // json
+                null), // json
+            null); // searchTemplate
 
     DataHubViewDefinition result = ViewUtils.mapDefinition(input, mock(AspectRetriever.class));
 
@@ -197,7 +199,7 @@ public class ViewUtilsTest {
                 "field1", ImmutableList.of("value1"), false, FilterOperator.EQUAL)));
 
     DataHubViewDefinitionInput input =
-        new DataHubViewDefinitionInput(ImmutableList.of(EntityType.DATASET), filterInput);
+        new DataHubViewDefinitionInput(ImmutableList.of(EntityType.DATASET), filterInput, null);
 
     // Manually set an unknown operator (this would require reflection or mocking)
     // For now, we test the explicit unknown operator validation
@@ -209,12 +211,62 @@ public class ViewUtilsTest {
                 "field1", ImmutableList.of("value1"), false, FilterOperator.EQUAL)));
 
     DataHubViewDefinitionInput invalidInput =
-        new DataHubViewDefinitionInput(ImmutableList.of(EntityType.DATASET), invalidFilter);
+        new DataHubViewDefinitionInput(ImmutableList.of(EntityType.DATASET), invalidFilter, null);
 
     // Both operator and filters without valid operator should handle gracefully
     assertThrows(
         IllegalArgumentException.class,
         () -> ViewUtils.mapDefinition(invalidInput, mock(AspectRetriever.class)));
+  }
+
+  @Test
+  public void testMapDefinitionSearchTemplate() throws Exception {
+    DataHubViewDefinitionInput input =
+        new DataHubViewDefinitionInput(
+            ImmutableList.of(EntityType.DATASET),
+            new DataHubViewFilterInput(null, null, null, null),
+            "urn:li:searchTemplate:my-template");
+
+    assertEquals(
+        ViewUtils.mapDefinition(input, mock(AspectRetriever.class)).getSearchTemplate(),
+        UrnUtils.getUrn("urn:li:searchTemplate:my-template"));
+
+    input.setSearchTemplate(null);
+    assertFalse(ViewUtils.mapDefinition(input, mock(AspectRetriever.class)).hasSearchTemplate());
+  }
+
+  @Test
+  public void testMapDefinitionTemplateOnlyStoresAnEmptyFilter() throws Exception {
+    // The View form saves a View with a search template and no condition this way
+    DataHubViewDefinition result =
+        ViewUtils.mapDefinition(
+            new DataHubViewDefinitionInput(
+                ImmutableList.of(),
+                new DataHubViewFilterInput(null, null, ImmutableList.of(), "{}"),
+                "urn:li:searchTemplate:my-template"),
+            mock(AspectRetriever.class));
+
+    assertTrue(result.getFilter().getOr().isEmpty());
+    assertTrue(result.getEntityTypes().isEmpty());
+    assertTrue(result.hasSearchTemplate());
+  }
+
+  @Test
+  public void testMapDefinitionRejectsNonSearchTemplateUrn() {
+    DataHubViewDefinitionInput input =
+        new DataHubViewDefinitionInput(
+            ImmutableList.of(EntityType.DATASET),
+            new DataHubViewFilterInput(null, null, null, null),
+            "urn:li:corpuser:not-a-template");
+
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> ViewUtils.mapDefinition(input, mock(AspectRetriever.class)));
+
+    input.setSearchTemplate("not a urn");
+    assertThrows(
+        IllegalArgumentException.class,
+        () -> ViewUtils.mapDefinition(input, mock(AspectRetriever.class)));
   }
 
   private static ViewService initViewService(DataHubViewType viewType) {

@@ -1,8 +1,11 @@
+import threading
 from functools import lru_cache
 from typing import Any, Dict, Optional
 
+import requests
 from pydantic import Field
 
+from datahub.configuration.common import OperationalError
 from datahub.ingestion.api.ingestion_job_checkpointing_provider_base import JobId
 from datahub.ingestion.source.state.checkpoint import Checkpoint, CheckpointStateBase
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
@@ -11,6 +14,7 @@ from datahub.ingestion.source.state.stale_entity_removal_handler import (
 from datahub.ingestion.source.state.use_case_handler import (
     StatefulIngestionUsecaseHandlerBase,
 )
+from datahub.ingestion.source.vertexai.vertexai_scope import CheckpointReadError
 
 
 class VertexAICheckpointState(CheckpointStateBase):
@@ -48,10 +52,14 @@ class VertexAIStateHandler(
         )
         self.run_id = source.ctx.run_id
         self.pipeline_name = source.ctx.pipeline_name
-        self._last_state: Optional[VertexAICheckpointState] = None
 
         if self.is_checkpointing_enabled():
             self.state_provider.register_stateful_ingestion_usecase_handler(self)
+        self._prior_state: Optional[VertexAICheckpointState] = None
+        self._prior_error: Optional[Exception] = None
+        self._running_state: Optional[VertexAICheckpointState] = None
+        # Phase-1 worker threads can make the first read or update together.
+        self._lock = threading.RLock()
 
     @lru_cache(maxsize=1)
     def is_checkpointing_enabled(self) -> bool:
@@ -65,27 +73,44 @@ class VertexAIStateHandler(
                 self.job_id, VertexAICheckpointState
             )
             if last_checkpoint and last_checkpoint.state:
-                self._last_state = last_checkpoint.state
                 return last_checkpoint.state
 
         return VertexAICheckpointState()
 
-    def get_last_update_time(self, resource_type: str) -> Optional[int]:
-        if not self._last_state:
-            self._last_state = self.get_last_checkpoint_state()
+    def _prior(self) -> VertexAICheckpointState:
+        with self._lock:
+            # One failed read is about 28 s of client retries, or minutes on
+            # timeouts, so the run does not read again.
+            if self._prior_state is None and self._prior_error is None:
+                try:
+                    self._prior_state = self.get_last_checkpoint_state()
+                # What the DataHub client raises: HTTP statuses arrive wrapped in
+                # OperationalError, a lost connection as the requests error.
+                except (requests.exceptions.RequestException, OperationalError) as e:
+                    self._prior_error = e
+            if self._prior_error is not None:
+                error = self._prior_error
+                raise CheckpointReadError(f"{type(error).__name__}: {error}") from error
+            assert self._prior_state is not None
+            return self._prior_state
 
-        return self._last_state.last_update_times.get(resource_type)
+    def _running(self) -> VertexAICheckpointState:
+        with self._lock:
+            if self._running_state is None:
+                self._running_state = self._prior().model_copy(deep=True)
+            return self._running_state
+
+    def get_last_update_time(self, resource_type: str) -> Optional[int]:
+        # Reads only the previous run's checkpoint; the running maximum would
+        # make a later project or region drop items an earlier one recorded.
+        return self._prior().last_update_times.get(resource_type)
 
     def update_resource_timestamp(
         self, resource_type: str, update_time_millis: int
     ) -> None:
-        if not self._last_state:
-            self._last_state = VertexAICheckpointState()
-
-        current_max = self._last_state.last_update_times.get(resource_type, 0)
-        self._last_state.last_update_times[resource_type] = max(
-            current_max, update_time_millis
-        )
+        with self._lock:
+            times = self._running().last_update_times
+            times[resource_type] = max(times.get(resource_type, 0), update_time_millis)
 
     def create_checkpoint(self) -> Optional[Checkpoint[VertexAICheckpointState]]:
         if not self.is_checkpointing_enabled() or getattr(
@@ -98,12 +123,9 @@ class VertexAIStateHandler(
                 "Pipeline name must be set to use stateful Vertex AI ingestion"
             )
 
-        if not self._last_state:
-            self._last_state = VertexAICheckpointState()
-
         return Checkpoint(
             job_name=self.job_id,
             pipeline_name=self.pipeline_name,
             run_id=self.run_id,
-            state=self._last_state,
+            state=self._running(),
         )

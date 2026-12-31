@@ -739,6 +739,16 @@
     displayName: Elasticsearch
     type: OTHERS
     logoUrl: "assets/platforms/elasticsearchlogo.png"
+- entityUrn: urn:li:dataPlatform:opensearch
+  entityType: dataPlatform
+  aspectName: dataPlatformInfo
+  changeType: UPSERT
+  aspect:
+    datasetNameDelimiter: "."
+    name: opensearch
+    displayName: OpenSearch
+    type: SEARCH_ENGINE
+    logoUrl: "assets/platforms/opensearchlogo.svg"
 - entityUrn: urn:li:dataPlatform:great-expectations
   entityType: dataPlatform
   aspectName: dataPlatformInfo
@@ -759,6 +769,16 @@
     displayName: Power BI
     type: OTHERS
     logoUrl: "assets/platforms/powerbilogo.svg"
+- entityUrn: urn:li:dataPlatform:azure-analysis-services
+  entityType: dataPlatform
+  aspectName: dataPlatformInfo
+  changeType: UPSERT
+  aspect:
+    datasetNameDelimiter: "."
+    name: azure-analysis-services
+    displayName: Azure Analysis Services
+    type: OLAP_DATASTORE
+    logoUrl: "assets/platforms/azure-analysis-services.svg"
 - entityUrn: urn:li:dataPlatform:presto-on-hive
   entityType: dataPlatform
   aspectName: dataPlatformInfo
@@ -1218,6 +1238,16 @@
     displayName: GitHub
     type: OTHERS
     logoUrl: "assets/platforms/githublogo.png"
+- entityUrn: urn:li:dataPlatform:gitlab
+  entityType: dataPlatform
+  aspectName: dataPlatformInfo
+  changeType: UPSERT
+  aspect:
+    datasetNameDelimiter: "."
+    name: gitlab
+    displayName: GitLab
+    type: OTHERS
+    logoUrl: "assets/platforms/gitlablogo.png"
 - entityUrn: urn:li:dataPlatform:fabric
   entityType: dataPlatform
   aspectName: dataPlatformInfo

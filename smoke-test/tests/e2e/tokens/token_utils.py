@@ -241,3 +241,33 @@ def wait_for_user_in_list(
         f"Timed out waiting for {username} to be {state} in listUsers after "
         f"{max_timeout_in_sec}s (last users: {last_users})"
     )
+
+
+def create_personal_access_token(session, actorUrn, token_name: str):
+    # Create new token
+    json = {
+        "query": """mutation createAccessToken($input: CreateAccessTokenInput!) {
+            createAccessToken(input: $input) {
+              accessToken
+              metadata {
+                id
+                actorUrn
+                ownerUrn
+                name
+                description
+              }
+            }
+        }""",
+        "variables": {
+            "input": {
+                "type": "PERSONAL",
+                "actorUrn": actorUrn,
+                "duration": "ONE_HOUR",
+                "name": token_name,
+            }
+        },
+    }
+
+    response = session.post(f"{get_frontend_url()}/api/v2/graphql", json=json)
+    response.raise_for_status()
+    return response.json()

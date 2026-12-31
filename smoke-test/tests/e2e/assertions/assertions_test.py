@@ -367,6 +367,31 @@ def test_gms_get_assertion_info(auth_session, test_run_ingestion):
     ]
 
 
+@with_test_retry()
+def _search_assertions_by_custom_property(graph_client):
+    urns = list(
+        graph_client.get_urns_by_filter(
+            entity_types=["assertion"],
+            extraFilters=[
+                {
+                    "field": "customProperties",
+                    "values": ["suite_name=demo_suite"],
+                    "condition": "EQUAL",
+                }
+            ],
+        )
+    )
+    assert urns == ["urn:li:assertion:2d3b06a6e77e1f24adc9860a05ea089b"]
+
+
+def test_search_assertion_by_custom_property_after_run_events(
+    graph_client, test_run_ingestion
+):
+    """Run events (written after assertionInfo) must not replace its custom properties in search."""
+    wait_for_writes_to_sync()
+    _search_assertions_by_custom_property(graph_client)
+
+
 def test_assertion_info_patch_preserves_note(graph_client):
     assertion_urn = f"urn:li:assertion:{uuid.uuid4()}"
     dataset_urn = make_dataset_urn(

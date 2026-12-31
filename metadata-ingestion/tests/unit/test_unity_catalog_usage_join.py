@@ -249,7 +249,6 @@ def _extractor(
         ("catalog_pattern", None),
         ("include_tables", True),
         ("include_views", True),
-        ("include_metastore", False),
         ("include_hive_metastore", False),
     ):
         if isinstance(getattr(config, flag), MagicMock):
@@ -491,12 +490,8 @@ def test_is_allowed_table_predicate_scopes_to_ingested_tables(
 
     ex = _extractor(config, proxy)
 
-    ref_a = TableReference(
-        metastore=None, catalog="main", schema="sales", table="orders"
-    )
-    ref_b = TableReference(
-        metastore=None, catalog="main", schema="sales", table="customers"
-    )
+    ref_a = TableReference(catalog="main", schema="sales", table="orders")
+    ref_b = TableReference(catalog="main", schema="sales", table="customers")
     table_refs = {ref_a, ref_b}
 
     list(ex.get_usage_workunits(table_refs))
@@ -579,9 +574,7 @@ def test_is_allowed_table_predicate_platform_instance_safe(
         env="PROD",
     )
 
-    ref = TableReference(
-        metastore=None, catalog="main", schema="lineagedemo", table="price"
-    )
+    ref = TableReference(catalog="main", schema="lineagedemo", table="price")
     # qualified_table_name for this ref is "main.lineagedemo.price" — 3-part, no prefix.
     assert ref.qualified_table_name == "main.lineagedemo.price"
 
@@ -694,12 +687,8 @@ def test_default_db_set_to_single_catalog(
     ex = _extractor(config, proxy)
 
     refs = {
-        TableReference(
-            metastore=None, catalog="main", schema="lineagedemo", table="dinner"
-        ),
-        TableReference(
-            metastore=None, catalog="main", schema="lineagedemo", table="lunch"
-        ),
+        TableReference(catalog="main", schema="lineagedemo", table="dinner"),
+        TableReference(catalog="main", schema="lineagedemo", table="lunch"),
     }
     list(ex.get_usage_workunits(refs))
 
@@ -750,8 +739,8 @@ def test_default_db_none_for_multi_catalog(
     ex = _extractor(config, proxy)
 
     refs = {
-        TableReference(metastore=None, catalog="main", schema="s", table="t"),
-        TableReference(metastore=None, catalog="other", schema="s", table="t2"),
+        TableReference(catalog="main", schema="s", table="t"),
+        TableReference(catalog="other", schema="s", table="t2"),
     }
     list(ex.get_usage_workunits(refs))
 
@@ -913,9 +902,7 @@ def test_auto_empty_usage_emitted_for_unqueried_tables(
     ex.report = UnityCatalogReport()
 
     # ref_unqueried is the table that had no matching query in this window.
-    ref_unqueried = TableReference(
-        metastore=None, catalog="main", schema="sales", table="orders"
-    )
+    ref_unqueried = TableReference(catalog="main", schema="sales", table="orders")
     expected_urn = ex.table_urn_builder(ref_unqueried)
 
     workunits = list(ex.get_usage_workunits({ref_unqueried}))
@@ -993,7 +980,7 @@ def test_zero_queries_emits_empty_usage_for_idle_window(
     # Use a real report so num_queries starts at 0 and the comparison works correctly.
     ex.report = UnityCatalogReport()
 
-    ref = TableReference(metastore=None, catalog="main", schema="sales", table="orders")
+    ref = TableReference(catalog="main", schema="sales", table="orders")
     expected_urn = ex.table_urn_builder(ref)
     workunits = list(ex.get_usage_workunits({ref}))
 
@@ -1016,9 +1003,7 @@ def test_zero_queries_emits_empty_usage_for_idle_window(
     # Zeros must be scoped to the ingested table set, not over-stamped onto
     # tables this recipe didn't ingest.
     other_urn = ex.table_urn_builder(
-        TableReference(
-            metastore=None, catalog="main", schema="sales", table="not_ingested"
-        )
+        TableReference(catalog="main", schema="sales", table="not_ingested")
     )
     assert not any(
         wu.get_urn() == other_urn
@@ -1082,7 +1067,7 @@ def test_fetch_failure_reports_failure_and_no_usage_workunits(
     ex = _extractor(config, proxy)
     ex.report = report
 
-    ref = TableReference(metastore=None, catalog="main", schema="sales", table="orders")
+    ref = TableReference(catalog="main", schema="sales", table="orders")
     workunits = list(ex.get_usage_workunits({ref}))
 
     # (a) A 'Failed to fetch query history' failure must be recorded.
@@ -1379,7 +1364,7 @@ def test_midstream_fetch_failure_with_some_queries_reports_failure(
     ex = _extractor(config, proxy)
     ex.report = report
 
-    ref = TableReference(metastore=None, catalog="main", schema="s", table="t")
+    ref = TableReference(catalog="main", schema="s", table="t")
     workunits = list(ex.get_usage_workunits({ref}))
 
     # num_queries > 0 (one query was processed) AND fetch_failed → must report_failure
@@ -3665,7 +3650,7 @@ def test_audit_log_persists_and_second_run_reloads(
     proxy = MagicMock()
     proxy.warehouse_id = "wh1"
     proxy.get_query_history_via_system_tables.side_effect = _fetch
-    ref = TableReference(metastore=None, catalog="main", schema="sales", table="orders")
+    ref = TableReference(catalog="main", schema="sales", table="orders")
 
     # First run: cache miss -> fetches, and leaves the audit log behind.
     ex1 = _extractor(config, proxy)
@@ -3716,7 +3701,7 @@ def test_audit_log_cache_hit_skips_fetch(
 
     proxy.get_query_history_via_system_tables.side_effect = _fetch
 
-    ref = TableReference(metastore=None, catalog="main", schema="sales", table="orders")
+    ref = TableReference(catalog="main", schema="sales", table="orders")
     list(ex.get_usage_workunits({ref}))
 
     assert not fetch_calls, "fetch must be skipped on a cache hit"
@@ -3765,7 +3750,7 @@ def test_audit_log_different_window_does_not_reuse_cache(
     proxy = MagicMock()
     proxy.warehouse_id = "wh1"
     proxy.get_query_history_via_system_tables.side_effect = _fetch
-    ref = TableReference(metastore=None, catalog="main", schema="sales", table="orders")
+    ref = TableReference(catalog="main", schema="sales", table="orders")
 
     # Window A: fetch + persist.
     ex1 = _extractor(config, proxy)
@@ -3803,7 +3788,7 @@ def test_no_caching_when_local_temp_path_unset(
     proxy = MagicMock()
     proxy.warehouse_id = "wh1"
     proxy.get_query_history_via_system_tables.side_effect = _fetch
-    ref = TableReference(metastore=None, catalog="main", schema="sales", table="orders")
+    ref = TableReference(catalog="main", schema="sales", table="orders")
 
     ex = _extractor(config, proxy)
     ex.report = UnityCatalogReport()
@@ -3841,7 +3826,7 @@ def test_corrupt_cached_audit_log_discarded_and_refetched(
     audit_file = tmp_path / ex._audit_log_filename()
     audit_file.write_bytes(b"this is not a sqlite database")
 
-    ref = TableReference(metastore=None, catalog="main", schema="sales", table="orders")
+    ref = TableReference(catalog="main", schema="sales", table="orders")
     list(ex.get_usage_workunits({ref}))
 
     assert len(fetch_calls) == 1, "a corrupt cache must trigger a re-fetch"
@@ -3858,9 +3843,7 @@ def test_corrupt_cached_audit_log_discarded_and_refetched(
 # ---------------------------------------------------------------------------
 
 _INGESTED_URN = _dataset_urn("main.sales.orders")
-_INGESTED_REF = TableReference(
-    metastore=None, catalog="main", schema="sales", table="orders"
-)
+_INGESTED_REF = TableReference(catalog="main", schema="sales", table="orders")
 
 
 def _real_usage_extractor(
@@ -4084,7 +4067,7 @@ def test_operations_only_for_ingested_targets() -> None:
 
 
 _HIVE_METASTORE_REF = TableReference(
-    metastore=None, catalog="hive_metastore", schema="sales", table="orders"
+    catalog="hive_metastore", schema="sales", table="orders"
 )
 _HIVE_METASTORE_URN = _dataset_urn("hive_metastore.sales.orders")
 
@@ -4160,7 +4143,7 @@ def test_run_that_ingested_no_tables_falls_back_to_recipe_patterns(
 
 
 _METRIC_VIEW_REF = TableReference(
-    metastore=None, catalog="main", schema="sales", table="revenue_metrics"
+    catalog="main", schema="sales", table="revenue_metrics"
 )
 
 
@@ -4256,20 +4239,6 @@ def test_metadata_recipe_without_ingested_tables_warns(
     )
 
 
-def test_include_metastore_usage_warns() -> None:
-    ex = _real_usage_extractor(
-        _history_proxy(_cross_catalog_queries()), {"include_metastore": True}
-    )
-    _register_tables(ex, ["main.sales.orders"])
-
-    _run_usage(ex, {_INGESTED_REF})
-
-    assert any(
-        w.title == "Usage with include_metastore is not attributed to tables"
-        for w in ex.report.warnings
-    )
-
-
 @pytest.mark.parametrize("platform_instance", [None, "Inst"])
 def test_ingested_table_with_reserved_characters_gets_usage(
     platform_instance: Optional[str],
@@ -4287,9 +4256,7 @@ def test_ingested_table_with_reserved_characters_gets_usage(
         {"platform_instance": platform_instance},
     )
     _register_tables(ex, ["main.sales.inv(2024)"])
-    ref = TableReference(
-        metastore=None, catalog="main", schema="sales", table="inv(2024)"
-    )
+    ref = TableReference(catalog="main", schema="sales", table="inv(2024)")
 
     workunits = _run_usage(ex, {ref})
 

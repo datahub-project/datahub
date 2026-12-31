@@ -318,7 +318,54 @@ When David logs in and searches, he can only discover entities in the Finance Da
 Policies can filter resources by:
 
 - **Domain**: Most common for organizational boundaries
+- **Glossary**: Grants the selected term groups, the term groups nested under them, their terms, and assets that use those terms. See [Scaling Search Access Controls](#scaling-search-access-controls) before granting large glossary sections.
 - **Tag**: Useful for classification-based access (e.g., PII, Confidential) or granting access to specific entities
+
+## Scaling Search Access Controls
+
+Search access controls apply a user's policies to every search, browse, and autocomplete request. For Domain and Glossary filters, DataHub expands each filter into the full list of values it grants and sends that list with the search. Large grants make every search slower, and past certain sizes the search engine rejects the request.
+
+### How a policy is expanded
+
+- A **Domain** filter expands to the selected domains and all of their child domains.
+- A **Glossary** filter expands to the selected term groups, every term group nested under them, and every term in those groups. Assets that use those terms also match.
+- Each filter is expanded on its own, and the limits below apply per filter.
+- All of a user's policies are combined into one search filter, so search cost grows with the total number of expanded values across that user's policies.
+
+Glossary expansion uses the glossary cache when the glossary fits the cache's size bounds. A larger glossary is walked on every search, which can add tens of seconds to each search under concurrent load.
+
+The glossary cache is organized by root: a glossary under a single root is one cache component. If that root's subtree does not fit the cache's size bounds, one large shared root can push the whole glossary out of the cache. Separate top-level roots are cached independently.
+
+### Limits
+
+DataHub does not enforce a separate cap on policy size. The limits below come from the search engine.
+
+| Limit                                            | Applies to                                                                                                  | Value  | Versions                                                                  | What happens when exceeded                                                                                                                                                                                                                             |
+| ------------------------------------------------ | ----------------------------------------------------------------------------------------------------------- | ------ | ------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Glossary nodes under one Glossary filter         | Nodes at any depth under the selected term groups. Applies when the glossary cache cannot serve the filter. | 1,024  | Before `v2.6.x-cloud`. From `v2.6.x-cloud`, this limit does not apply.    | DataHub ignores that policy for search. Its users lose that content, with no error in the UI. GMS logs an error.                                                                                                                                       |
+| Expanded values in one Domain or Glossary filter | Domains, or term groups and terms                                                                           | 65,536 | Before the first release after `v2.6.x-cloud` that includes the guard     | Every search by every user the policy applies to fails with an error.                                                                                                                                                                                  |
+| Expanded values in one Domain or Glossary filter | Domains, or term groups and terms                                                                           | 65,536 | The first release after `v2.6.x-cloud` that includes the guard, and later | Only that policy is dropped from search. The user's other policies still apply. GMS logs an error that names the policy and `reason=too_many_values`, and the `search.access_control.hierarchy_expansion.truncated` metric is tagged with that reason. |
+
+DataHub does not raise the 65,536 limit. Keep each filter below it.
+
+These are not counted: the total size of the glossary, the number of assets tagged with a term, the number of users or groups named in a policy, and policies that do not grant View Entity or do not apply to the user.
+
+### Keep each user's total small
+
+For large glossaries shared by many countries, business units, or regions, prefer filters that match one or a few entities over filters that expand a whole glossary subtree:
+
+- **Use Domains for broad segregation.** Glossary term groups, glossary terms, and data assets all support Domains. Assign one Domain per boundary, then grant View Entity with a **Domain** filter. Each boundary adds a few URNs to the search filter, not every term beneath it. Assign the Domain explicitly on each term group, term, and asset. A **Glossary** filter matches assets through the terms they use, but a **Domain** filter matches only the Domain each entity has. Entities without a Domain are hidden from users whose policies use Domain filters.
+- **Use Tags as the flat alternative.** Tags work on glossary terms, term groups, and assets. Tags have no hierarchy, so a grant on one tag does not cover another tag. Tag new terms and assets when they are created.
+
+The guidance below still applies to Glossary filters.
+
+- **Grant the narrowest section each group needs.** Grant a country's glossary section, not a parent that contains every country.
+- **Add groups to one policy as actors.** Actors do not add search cost. A policy per group is harder to maintain and gives no benefit.
+- **Avoid overlapping grants.** DataHub evaluates identical filters once for each user. Overlapping filters are each expanded in full. For example, a policy for "Global glossary + Country X" and a policy for "Country X" both expand Country X.
+- **Tag large sections that everyone can read.** Tag the terms and term groups, then grant View Entity with a **Tag** filter, together with **Type** set to Glossary Term and Glossary Term Group. A tag adds one value to the filter, however many terms carry it. Tag new terms when they are created.
+- **Use Domain or Tag filters for data assets.** A Glossary filter expands to every term under the selected roots, which is usually larger than a domain or tag filter.
+- **Keep lists of individual URNs short.** Each URN counts toward the same per-filter limit.
+- **Count before a large import.** Before adding a large glossary section, count the nodes and terms under each granted section and compare them with the limits above.
 
 ## FAQ
 
@@ -368,3 +415,19 @@ via a Cloud-only URN prefix. See
 **Can I create a policy that denies access instead of granting it?**
 
 DataHub policies are grant-based. To deny access, you must remove the grant. Note that you also need to disable or remove the default read access policies that grant "View Entity" to all users (see Step 3 above). Once the default policies are removed and Search Access Controls are enabled, users have no access until explicitly granted.
+
+**Why do searches fail for some users after our glossary grew?**
+
+On releases before the first release after `v2.6.x-cloud` that includes the per-policy guard, a Domain or Glossary filter in one of the user's policies with more than 65,536 expanded values makes every search by users under that policy fail. On releases with the guard, only that policy is dropped from search, and the user's other policies still apply. To remove the failure, reduce the filter below 65,536 values, using the practices in [Scaling Search Access Controls](#scaling-search-access-controls). Domain or Tag filters are usually the best fit for large glossaries.
+
+**Why is some content from a large glossary grant missing, while other content works?**
+
+DataHub drops a policy from search, rather than applying a partial list of values, when any of these happens:
+
+- Before `v2.6.x-cloud`, the policy's Glossary filter has more than 1,024 nodes and the glossary cache cannot serve the filter. Upgrading to `v2.6.x-cloud` or later removes this limit.
+- On releases with the per-policy guard, a Domain or Glossary filter has more than 65,536 expanded values (`reason=too_many_values`).
+- The hierarchy walk for a Domain or Glossary filter fails or times out (`reason=expansion_failed`).
+
+In each case, GMS logs `Returning deny for policy due to failed hierarchy expansion in search access-control filters`. On releases with the guard, the log line also includes the policy name and reason. The `search.access_control.hierarchy_expansion.truncated` metric is tagged with the same reason, so you can use it to find affected policies.
+
+To restore the content, use Domain or Tag filters for broad segregation, or split the grant into several policies, each covering a subset of the selected roots. Splitting keeps each filter within the per-filter limit but does not reduce search cost, so also keep each user's combined total small. If searches stay slow after you split the grant, contact DataHub Cloud support about the glossary cache size for your deployment.

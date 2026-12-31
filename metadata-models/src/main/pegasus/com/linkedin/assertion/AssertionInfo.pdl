@@ -10,7 +10,7 @@ import com.linkedin.common.Urn
  */
 @Aspect = {
   "name": "assertionInfo",
-  "schemaVersion": 7
+  "schemaVersion": 8
 }
 record AssertionInfo includes CustomProperties, ExternalReference {
     /**
@@ -120,7 +120,10 @@ record AssertionInfo includes CustomProperties, ExternalReference {
       "fieldType": "URN",
       "fieldName": "entity",
       "v3": {
-        "copyToOther": true
+        "copyToOther": true,
+        "mappings": [
+          { "type": "URN" }
+        ]
       }
     }
     entityUrn: optional Urn

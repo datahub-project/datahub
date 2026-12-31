@@ -6,12 +6,10 @@ The DataHub integration for File Based Lineage covers file/lakehouse metadata en
 
 ## Concept Mapping
 
-While the specific concept mapping is still pending, this shows the generic concept mapping in DataHub.
+| Source Concept                                            | DataHub Concept                                              | Notes                                                                                                                                                                                                                                      |
+| --------------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `entity` (`name`, `platform`, `env`, `platform_instance`) | [Dataset](../../metamodel/entities/dataset.md) (subtype: —)  | Only `type: dataset` is supported; the URN is built from the platform, name, env and platform instance. Only lineage is written to it.                                                                                                     |
+| `upstream` entries                                        | Table-level lineage (UpstreamLineage)                        | Each upstream dataset becomes an upstream of type `TRANSFORMED`. Only top-level `lineage` entries are processed.                                                                                                                           |
+| `fineGrainedLineages`                                     | Column-level lineage (UpstreamLineage `fineGrainedLineages`) | `upstreams` / `downstreams` are [Schema Field](../../metamodel/entities/schemaField.md) URNs; `upstreamType`, `downstreamType`, `transformOperation` and `confidenceScore` are copied. Only emitted for entries that also list `upstream`. |
 
-| Source Concept                                           | DataHub Concept              | Notes                                                            |
-| -------------------------------------------------------- | ---------------------------- | ---------------------------------------------------------------- |
-| Platform/account/project scope                           | Platform Instance, Container | Organizes assets within the platform context.                    |
-| Core technical asset (for example table/view/topic/file) | Dataset                      | Primary ingested technical asset.                                |
-| Schema fields / columns                                  | SchemaField                  | Included when schema extraction is supported.                    |
-| Ownership and collaboration principals                   | CorpUser, CorpGroup          | Emitted by modules that support ownership and identity metadata. |
-| Dependencies and processing relationships                | Lineage edges                | Available when lineage extraction is supported and enabled.      |
+When `preserve_upstream` is enabled (default), existing table-level upstreams in DataHub are kept and merged with the file's; existing column-level lineage is replaced.

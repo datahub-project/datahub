@@ -63,6 +63,13 @@ public class VersionPropertiesAuthorizationValidatorTest {
       UrnUtils.getUrn("urn:li:versionSet:(own-set,dataset)");
   private static final Urn NEW_VERSION_SET_URN =
       UrnUtils.getUrn("urn:li:versionSet:(new-set,dataset)");
+  // Snapshot-style set whose latest names its HEAD; OLD_VERSION_URN is linked below HEAD.
+  private static final Urn HEAD_VERSION_SET_URN =
+      UrnUtils.getUrn("urn:li:versionSet:(head-set,dataset)");
+  private static final Urn HEAD_URN =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,head,PROD)");
+  private static final Urn OLD_VERSION_URN =
+      UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,old-version,PROD)");
 
   private VersionPropertiesAuthorizationValidator validator;
   private AuthorizationSession session;
@@ -99,7 +106,13 @@ public class VersionPropertiesAuthorizationValidatorTest {
                 OWN_VERSION_SET_URN,
                 List.of(setProperties(ENTITY_URN)),
                 ENTITY_URN,
-                List.of(versionProperties(OWN_VERSION_SET_URN, "v1", "aaa"))));
+                List.of(versionProperties(OWN_VERSION_SET_URN, "v1", "aaa")),
+                HEAD_VERSION_SET_URN,
+                List.of(setProperties(HEAD_URN).setHead(HEAD_URN)),
+                HEAD_URN,
+                List.of(versionProperties(HEAD_VERSION_SET_URN, "HEAD", "bbb")),
+                OLD_VERSION_URN,
+                List.of(versionProperties(HEAD_VERSION_SET_URN, "v0", "aaa"))));
     aspectRetriever.setEntityRegistry(TEST_REGISTRY);
     aspectRetriever = Mockito.spy(aspectRetriever);
     retrieverContext =
@@ -141,6 +154,14 @@ public class VersionPropertiesAuthorizationValidatorTest {
   public void testOlderVersionDoesNotRequireEditOnLatest() {
     allowEdit(ENTITY_URN, OTHER_VERSION_SET_URN);
     Assert.assertTrue(validate(upsert(OTHER_VERSION_SET_URN, "v0", "aaa")).isEmpty());
+  }
+
+  @Test
+  public void testRewritingVersionWhenLatestIsHeadRequiresEditOnVersionSet() {
+    // The side effect makes any non-HEAD version the new latest over HEAD, whatever its sortId.
+    allowEdit(OLD_VERSION_URN);
+    Assert.assertFalse(
+        validate(upsertFor(OLD_VERSION_URN, HEAD_VERSION_SET_URN, "v0", "aaa")).isEmpty());
   }
 
   @Test

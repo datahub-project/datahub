@@ -1,4 +1,5 @@
-from typing import Any, Dict, List, Optional, Tuple, Type, TypeVar
+import pathlib
+from typing import Any, Dict, List, Optional, Set, Tuple, Type, TypeVar
 from unittest import mock
 
 import pytest
@@ -11,27 +12,39 @@ from datahub.ingestion.source.dbt.dbt_common import (
     DBTCommonConfig,
     DBTMetric,
     DBTNode,
+    DBTProject,
     DBTSourceReport,
+    compile_owner_extraction_pattern,
+    extract_dbt_metrics,
+    make_meta_action_processor,
+    parse_dbt_metric_filter,
     parse_semantic_model,
 )
 from datahub.ingestion.source.dbt.dbt_core import (
     DBTCoreConfig,
     DBTCoreSource,
     _resolve_database_schema,
-    extract_dbt_metrics,
 )
-from datahub.ingestion.source.dbt.dbt_semantic_model import DbtSemanticModelMapper
+from datahub.ingestion.source.dbt.dbt_semantic_model import (
+    DbtSemanticModelMapper,
+)
 from datahub.metadata.schema_classes import (
+    AuditStampClass,
     BrowsePathsV2Class,
     DatasetPropertiesClass,
     DialectClass,
     DialectExpressionClass,
+    DomainsClass,
     ERModelRelationshipCardinalityClass,
     GlobalTagsClass,
+    GlossaryTermAssociationClass,
+    GlossaryTermsClass,
     MetricExpressionClass,
     MetricInfoClass,
     MetricRelationshipsClass,
     MetricUpstreamsClass,
+    OwnerClass,
+    OwnershipClass,
     SchemaMetadataClass,
     SemanticFieldAnnotationClass,
     SemanticFieldTypeClass,
@@ -40,6 +53,7 @@ from datahub.metadata.schema_classes import (
     SemanticModelRelationshipClass,
     StructuredPropertiesClass,
     SubTypesClass,
+    TagAssociationClass,
     UpstreamLineageClass,
 )
 from datahub.sdk.semantic_model import SemanticModel, SemanticModelDataset
@@ -60,6 +74,8 @@ def _mapper(
         report=DBTSourceReport(),
         project_name=project_name,
         platform_instance=config.platform_instance,
+        meta_processor=make_meta_action_processor(config),
+        compiled_owner_extraction_pattern=compile_owner_extraction_pattern(config),
     )
 
 
@@ -70,6 +86,7 @@ def _sm_node(
     upstreams: Optional[List[str]] = None,
     package_name: str = _PROJECT,
     convert_urns_to_lowercase: bool = False,
+    description: str = "",
 ) -> DBTNode:
     return DBTNode(
         dbt_name=f"semantic_model.{package_name}.{name}",
@@ -83,7 +100,7 @@ def _sm_node(
         node_type="semantic_model",
         max_loaded_at=None,
         comment="",
-        description="",
+        description=description,
         upstream_nodes=upstreams or [],
         materialization=None,
         catalog_type=None,
@@ -110,6 +127,8 @@ def _emit(
         mapper.emit(
             semantic_model_nodes=nodes,
             metric_definitions=metrics or [],
+            filtered_semantic_model_nodes=[],
+            filtered_metric_names={},
         )
     )
 
@@ -852,6 +871,295 @@ def test_a_ratio_keeps_lineage_to_the_dataset_its_expression_reads():
     ]
 
 
+# --- metric column-level lineage --------------------------------------------
+
+
+def _field_upstreams(workunits: List[MetadataWorkUnit]) -> Dict[str, List[str]]:
+    return {
+        urn: _destinations(aspect.fieldUpstreams or [])
+        for urn, aspect in _aspects(workunits, MetricUpstreamsClass)
+    }
+
+
+def _field(node: DBTNode, field_path: str) -> str:
+    return f"urn:li:schemaField:({node.get_urn('dbt', 'PROD', None)},{field_path})"
+
+
+def test_a_create_metric_measure_reads_its_own_column():
+    node = _sm_node("orders", _ORDERS)
+    workunits = _emit(_mapper(), [node])
+
+    assert _field_upstreams(workunits) == {
+        "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,order_total)": [
+            _field(node, "order_total")
+        ]
+    }
+
+
+def test_metric_columns_follow_the_column_lowercase_rule():
+    # The schemaField has to be the one the dbt path emitted, which is
+    # lowercased under convert_column_urns_to_lowercase.
+    node = _sm_node("orders", {"measures": [{"name": "Order_Total", "agg": "sum"}]})
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.revenue": {
+                "name": "revenue",
+                "type": "simple",
+                "type_params": {"measure": {"name": "Order_Total"}},
+            }
+        }
+    )
+    workunits = _emit(_mapper(convert_column_urns_to_lowercase=True), [node], metrics)
+
+    revenue = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,revenue)"
+    assert _field_upstreams(workunits)[revenue] == [_field(node, "order_total")]
+
+
+def test_a_ratio_over_measures_reads_a_column_on_each_side():
+    orders = _sm_node("orders", _ORDERS)
+    customers = _sm_node("customers", _CUSTOMERS)
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.ltv_per_order": {
+                "name": "ltv_per_order",
+                "type": "ratio",
+                "type_params": {
+                    "numerator": {"name": "customer_ltv"},
+                    "denominator": {"name": "order_count"},
+                },
+            }
+        }
+    )
+    workunits = _emit(_mapper(), [orders, customers], metrics)
+
+    metric = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,ltv_per_order)"
+    assert _field_upstreams(workunits)[metric] == [
+        _field(customers, "customer_ltv"),
+        _field(orders, "order_count"),
+    ]
+    upstreams = {
+        urn: aspect for urn, aspect in _aspects(workunits, MetricUpstreamsClass)
+    }
+    assert _destinations(upstreams[metric].datasetUpstreams) == [
+        customers.get_urn("dbt", "PROD", None),
+        orders.get_urn("dbt", "PROD", None),
+    ]
+
+
+def test_a_derived_metric_reads_the_columns_dbt_lists_as_its_input_measures():
+    # A compiled manifest fills a derived metric's input_measures with the
+    # measures of every metric it builds on.
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.base": {
+                "name": "base",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+            },
+            "metric.jaffle_shop.discounted": {
+                "name": "discounted",
+                "type": "derived",
+                "type_params": {
+                    "expr": "base * 0.9",
+                    "metrics": [{"name": "base"}],
+                    "input_measures": [{"name": "order_count"}],
+                },
+            },
+        }
+    )
+    mapper = _mapper()
+    orders = _sm_node("orders", _ORDERS)
+    workunits = _emit(mapper, [orders], metrics)
+
+    discounted = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,discounted)"
+    assert _field_upstreams(workunits)[discounted] == [_field(orders, "order_count")]
+    assert mapper.report.num_metric_upstream_fields_unresolved == 0
+
+
+def test_a_missing_measure_named_twice_is_counted_once():
+    # A dbt 1.6-style ratio over measures lists each side in input_measures too.
+    mapper = _mapper()
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.ratio": {
+                "name": "ratio",
+                "type": "ratio",
+                "type_params": {
+                    "numerator": {"name": "nowhere"},
+                    "denominator": {"name": "order_count"},
+                    "input_measures": [{"name": "nowhere"}, {"name": "order_count"}],
+                },
+            }
+        }
+    )
+    _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    assert mapper.report.num_metric_upstream_fields_unresolved == 1
+
+
+def test_an_unresolvable_measure_is_counted_not_referenced():
+    # A schemaField urn for a column the dataset does not have would dangle.
+    mapper = _mapper()
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.revenue": {
+                "name": "revenue",
+                "type": "simple",
+                "type_params": {"measure": {"name": "nowhere"}},
+            }
+        }
+    )
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    revenue = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,revenue)"
+    assert _field_upstreams(workunits)[revenue] == []
+    assert mapper.report.num_metric_upstream_fields_unresolved == 1
+
+
+def test_a_ratio_side_naming_a_metric_is_not_counted_as_unresolved():
+    # Each side is a derivedFrom edge, not a measure that failed to resolve;
+    # the columns of both sides come from input_measures.
+    mapper = _mapper()
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.revenue": {
+                "name": "revenue",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_total"}},
+            },
+            "metric.jaffle_shop.orders": {
+                "name": "orders",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+            },
+            "metric.jaffle_shop.revenue_per_order": {
+                "name": "revenue_per_order",
+                "type": "ratio",
+                "type_params": {
+                    "numerator": {"name": "revenue"},
+                    "denominator": {"name": "orders"},
+                    "input_measures": [
+                        {"name": "order_total"},
+                        {"name": "order_count"},
+                    ],
+                },
+            },
+        }
+    )
+    orders = _sm_node("orders", _ORDERS)
+    workunits = _emit(mapper, [orders], metrics)
+
+    metric = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,revenue_per_order)"
+    assert _field_upstreams(workunits)[metric] == [
+        _field(orders, "order_total"),
+        _field(orders, "order_count"),
+    ]
+    assert mapper.report.num_metric_upstream_fields_unresolved == 0
+
+
+def test_a_ratio_side_naming_a_metric_skips_a_measure_that_only_shares_its_name():
+    # The metric customer_ltv aggregates orders.order_total; the measure of the
+    # same name on customers is not something the ratio reads.
+    mapper = _mapper()
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.customer_ltv": {
+                "name": "customer_ltv",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_total"}},
+            },
+            "metric.jaffle_shop.ltv_per_order": {
+                "name": "ltv_per_order",
+                "type": "ratio",
+                "type_params": {
+                    "numerator": {"name": "customer_ltv"},
+                    "denominator": {"name": "order_count"},
+                    "input_measures": [
+                        {"name": "order_total"},
+                        {"name": "order_count"},
+                    ],
+                },
+            },
+        }
+    )
+    orders = _sm_node("orders", _ORDERS)
+    customers = _sm_node("customers", _CUSTOMERS)
+    workunits = _emit(mapper, [orders, customers], metrics)
+
+    ratio = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,ltv_per_order)"
+    assert _field_upstreams(workunits)[ratio] == [
+        _field(orders, "order_total"),
+        _field(orders, "order_count"),
+    ]
+
+
+def test_a_ratio_over_metrics_without_input_measures_gets_no_column_lineage():
+    # Columns come from input_measures, which older manifests leave out on a
+    # ratio. A side naming a metric is a derivedFrom edge only, even when a
+    # measure shares the metric's name, so both sides are treated alike.
+    mapper = _mapper()
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.order_total": {
+                "name": "order_total",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_total"}},
+            },
+            "metric.jaffle_shop.average_order": {
+                "name": "average_order",
+                "type": "ratio",
+                "type_params": {
+                    "numerator": {"name": "order_total"},
+                    "denominator": {"name": "order_count"},
+                },
+            },
+        }
+    )
+    orders = _sm_node("orders", _ORDERS)
+    workunits = _emit(mapper, [orders], metrics)
+
+    ratio = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,average_order)"
+    # `order_count` names no metric, so it is a dbt 1.6-style measure side.
+    assert _field_upstreams(workunits)[ratio] == [_field(orders, "order_count")]
+
+
+def test_no_metric_column_lineage_when_column_lineage_is_disabled():
+    mapper = _mapper(include_column_lineage=False)
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.ltv_per_order": {
+                "name": "ltv_per_order",
+                "type": "ratio",
+                "type_params": {
+                    "numerator": {"name": "customer_ltv"},
+                    "denominator": {"name": "nowhere"},
+                    "input_measures": [
+                        {"name": "customer_ltv"},
+                        {"name": "nowhere"},
+                    ],
+                },
+            }
+        }
+    )
+    orders = _sm_node("orders", _ORDERS)
+    customers = _sm_node("customers", _CUSTOMERS)
+    workunits = _emit(mapper, [orders, customers], metrics)
+
+    upstreams = dict(_aspects(workunits, MetricUpstreamsClass))
+    order_total = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,order_total)"
+    ratio = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,ltv_per_order)"
+    assert set(upstreams) == {order_total, ratio}
+    assert all(aspect.fieldUpstreams is None for aspect in upstreams.values())
+    # Dataset-level lineage is not governed by the column-lineage option.
+    assert _destinations(upstreams[order_total].datasetUpstreams) == [
+        orders.get_urn("dbt", "PROD", None)
+    ]
+    assert _destinations(upstreams[ratio].datasetUpstreams) == [
+        customers.get_urn("dbt", "PROD", None)
+    ]
+    assert mapper.report.num_metric_upstream_fields_unresolved == 0
+
+
 def test_unresolvable_metric_reference_is_dropped_with_a_warning():
     # derivedFrom is indexed as lineage, so a wrong edge is worse than none.
     mapper = _mapper()
@@ -987,6 +1295,9 @@ def test_metric_filter_is_folded_into_the_expression():
         _expression_of(info[big].expression).expression
         == "sum(orders.order_total) FILTER (WHERE amount > 100)"
     )
+    # A filter in neither the string nor the where_filters shape is not read.
+    assert parse_dbt_metric_filter({"unexpected": True}) is None
+    assert parse_dbt_metric_filter(None) is None
 
 
 def test_two_predicates_are_parenthesised_so_or_keeps_its_scope():
@@ -1080,6 +1391,456 @@ def test_a_filter_on_a_ratio_is_stated_not_hung_off_the_denominator():
         "sum(orders.order_total) / count(orders.order_count) "
         "/* filtered: region = 'EU' */"
     )
+
+
+# --- meta_mapping on metrics -----------------------------------------------
+
+_TERM_MAPPING = {
+    "datahub.business_term": {
+        "match": "^(.*)$",
+        "operation": "add_term",
+        "config": {"term": "{{ $match }}"},
+    }
+}
+_REVENUE_URN = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,revenue)"
+
+
+def _revenue(**fields: Any) -> List[DBTMetric]:
+    return _metrics(
+        {
+            "metric.jaffle_shop.revenue": {
+                "name": "revenue",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+                **fields,
+            }
+        }
+    )
+
+
+def _metric_aspect(
+    workunits: List[MetadataWorkUnit], aspect_type: Type[_A]
+) -> Optional[_A]:
+    return dict(_aspects(workunits, aspect_type)).get(_REVENUE_URN)
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        pytest.param(
+            {"config": {"meta": {"datahub": {"business_term": "sales.revenue"}}}},
+            id="config_meta",
+        ),
+        pytest.param(
+            {"meta": {"datahub": {"business_term": "sales.revenue"}}},
+            id="top_level_meta",
+        ),
+    ],
+)
+def test_meta_mapping_adds_glossary_terms_to_a_metric(fields: Dict[str, Any]) -> None:
+    mapper = _mapper(enable_meta_mapping=True, meta_mapping=_TERM_MAPPING)
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], _revenue(**fields))
+
+    terms = _metric_aspect(workunits, GlossaryTermsClass)
+    assert terms is not None
+    assert [t.urn for t in terms.terms] == ["urn:li:glossaryTerm:sales.revenue"]
+
+
+def test_meta_mapping_is_not_applied_to_metrics_when_disabled():
+    mapper = _mapper(enable_meta_mapping=False, meta_mapping=_TERM_MAPPING)
+    metrics = _revenue(config={"meta": {"datahub": {"business_term": "x"}}})
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    assert _metric_aspect(workunits, GlossaryTermsClass) is None
+
+
+def test_meta_mapped_tags_merge_with_the_metrics_own_tags():
+    mapper = _mapper(
+        enable_meta_mapping=True,
+        meta_mapping={
+            "tier": {
+                "match": ".*",
+                "operation": "add_tag",
+                "config": {"tag": "tier_{{ $match }}"},
+            }
+        },
+    )
+    metrics = _revenue(tags=["finance"], config={"meta": {"tier": "gold"}})
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    tags = _metric_aspect(workunits, GlobalTagsClass)
+    assert tags is not None
+    # The processor applies tag_prefix ("dbt:" by default) as it does for
+    # models; _metrics() parses the metric's own tags with an empty prefix.
+    assert [t.tag for t in tags.tags] == [
+        "urn:li:tag:dbt:tier_gold",
+        "urn:li:tag:finance",
+    ]
+
+
+def test_meta_mapped_owners_follow_enable_owner_extraction():
+    owner_mapping = {
+        "owner": {
+            "match": ".*",
+            "operation": "add_owner",
+            "config": {"owner_type": "user"},
+        }
+    }
+    metrics = _revenue(config={"meta": {"owner": "alice"}})
+
+    enabled = _emit(
+        _mapper(enable_meta_mapping=True, meta_mapping=owner_mapping),
+        [_sm_node("orders", _ORDERS)],
+        metrics,
+    )
+    ownership = _metric_aspect(enabled, OwnershipClass)
+    assert ownership is not None
+    assert [o.owner for o in ownership.owners] == ["urn:li:corpuser:alice"]
+
+    disabled = _emit(
+        _mapper(
+            enable_meta_mapping=True,
+            meta_mapping=owner_mapping,
+            enable_owner_extraction=False,
+        ),
+        [_sm_node("orders", _ORDERS)],
+        metrics,
+    )
+    assert _metric_aspect(disabled, OwnershipClass) is None
+
+
+@pytest.mark.parametrize(
+    "meta_owner, expected",
+    [
+        ("team:alice@example.com", ["urn:li:corpuser:alice"]),
+        (
+            ["team:alice@example.com", "team:bob@example.com"],
+            ["urn:li:corpuser:alice", "urn:li:corpuser:bob"],
+        ),
+    ],
+)
+def test_metric_owner_falls_back_to_meta_owner_like_a_dbt_node(
+    meta_owner: Any, expected: List[str]
+) -> None:
+    # No add_owner rule: a model with this meta gets the owner from meta.owner,
+    # after owner_extraction_pattern and strip_user_ids_from_email, applied to
+    # each owner of a list.
+    mapper = _mapper(
+        owner_extraction_pattern=r"^team:(?P<owner>.+)$",
+        strip_user_ids_from_email=True,
+    )
+    metrics = _revenue(meta={"owner": meta_owner})
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    ownership = _metric_aspect(workunits, OwnershipClass)
+    assert ownership is not None
+    assert [o.owner for o in ownership.owners] == expected
+
+
+def _two_metrics(**revenue_fields: Any) -> List[DBTMetric]:
+    return _metrics(
+        {
+            "metric.jaffle_shop.revenue": {
+                "name": "revenue",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+                **revenue_fields,
+            },
+            "metric.jaffle_shop.orders_placed": {
+                "name": "orders_placed",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+            },
+        }
+    )
+
+
+def _metric_info_urns(workunits: List[MetadataWorkUnit]) -> Set[str]:
+    return {urn for urn, _ in _aspects(workunits, MetricInfoClass)}
+
+
+_ORDERS_PLACED_URN = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,orders_placed)"
+
+
+def test_a_failed_server_merge_skips_only_that_metric_like_a_dbt_node() -> None:
+    def failing_merge(urn: str, aspects: List[Any]) -> None:
+        if urn == _REVENUE_URN:
+            raise RuntimeError("503 from GMS")
+
+    mapper = _mapper(enable_meta_mapping=True, meta_mapping=_TERM_MAPPING)
+    mapper.merge_with_server_aspects = failing_merge
+    metrics = _two_metrics(
+        tags=["finance"], config={"meta": {"datahub": {"business_term": "t"}}}
+    )
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    # Not written without its merged aspects, which would overwrite the server's.
+    emitted = _metric_info_urns(workunits)
+    assert _ORDERS_PLACED_URN in emitted and _REVENUE_URN not in emitted
+    assert mapper.report.node_emission_failures == 1
+    assert mapper.report.num_metrics_dropped == 1
+    assert len(mapper.report.warnings) == 1
+
+
+def test_a_failed_meta_mapping_skips_only_that_metric_like_a_dbt_node() -> None:
+    mapper = _mapper(enable_meta_mapping=True, meta_mapping=_TERM_MAPPING)
+    metrics = _two_metrics(config={"meta": {"datahub": {"business_term": "t"}}})
+    with mock.patch.object(
+        mapper.meta_processor, "process", side_effect=ValueError("bad rule")
+    ):
+        workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    # orders_placed has no meta, so the processor never runs for it.
+    emitted = _metric_info_urns(workunits)
+    assert _ORDERS_PLACED_URN in emitted and _REVENUE_URN not in emitted
+    assert mapper.report.node_emission_failures == 1
+    assert mapper.report.num_metrics_dropped == 1
+    assert len(mapper.report.warnings) == 1
+
+
+def _reconciles(report: DBTSourceReport) -> bool:
+    return (
+        report.num_metrics_from_measures + report.num_metrics_from_manifest
+        == report.num_metrics_emitted + report.num_metrics_dropped
+    )
+
+
+def test_a_skipped_metric_is_not_replaced_by_its_create_metric_measure() -> None:
+    # dbt copies every create_metric measure into `metrics:`, so a metric
+    # sharing a measure's name is the common case.
+    order_total = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,order_total)"
+    mapper = _mapper(enable_meta_mapping=True, meta_mapping=_TERM_MAPPING)
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.order_total": {
+                "name": "order_total",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_total"}},
+                "config": {"meta": {"datahub": {"business_term": "t"}}},
+            }
+        }
+    )
+    with mock.patch.object(
+        mapper.meta_processor, "process", side_effect=ValueError("bad rule")
+    ):
+        workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    assert order_total not in {wu.get_urn() for wu in workunits}
+    assert mapper.report.num_metrics_dropped == 1
+    assert _reconciles(mapper.report)
+
+
+def test_a_derived_metric_has_no_edge_to_a_skipped_metric() -> None:
+    mapper = _mapper(enable_meta_mapping=True, meta_mapping=_TERM_MAPPING)
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.base": {
+                "name": "base",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+                "config": {"meta": {"datahub": {"business_term": "t"}}},
+            },
+            "metric.jaffle_shop.discounted": {
+                "name": "discounted",
+                "type": "derived",
+                "type_params": {"expr": "base * 0.9", "metrics": [{"name": "base"}]},
+            },
+        }
+    )
+    with mock.patch.object(
+        mapper.meta_processor, "process", side_effect=ValueError("bad rule")
+    ):
+        workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    rels = dict(_aspects(workunits, MetricRelationshipsClass))
+    discounted = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,discounted)"
+    assert _destinations(rels[discounted].derivedFrom) == []
+    # Only the skip itself is reported, not an "unknown metric" reference.
+    assert len(mapper.report.warnings) == 1
+
+
+@pytest.mark.parametrize(
+    "meta_owner",
+    [{"email": "alice@example.com"}, 7, ["alice", 7]],
+)
+def test_an_unusable_meta_owner_is_reported_and_the_metric_still_emitted(
+    meta_owner: Any,
+) -> None:
+    mapper = _mapper()
+    metrics = _revenue(meta={"owner": meta_owner})
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    assert _REVENUE_URN in _metric_info_urns(workunits)
+    assert _metric_aspect(workunits, OwnershipClass) is None
+    assert [w.title for w in mapper.report.warnings] == [
+        "Ignored the owner of a dbt metric"
+    ]
+
+
+@pytest.mark.parametrize("meta_owner", ["", []])
+def test_an_empty_meta_owner_is_treated_as_absent(meta_owner: Any) -> None:
+    mapper = _mapper()
+    metrics = _revenue(meta={"owner": meta_owner})
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    assert _metric_aspect(workunits, OwnershipClass) is None
+    assert not mapper.report.warnings
+
+
+def test_an_unusable_meta_owner_is_not_reported_when_add_owner_matched() -> None:
+    mapper = _mapper(
+        enable_meta_mapping=True,
+        meta_mapping={
+            "team": {
+                "match": ".*",
+                "operation": "add_owner",
+                "config": {"owner_type": "user"},
+            }
+        },
+    )
+    metrics = _revenue(meta={"owner": {"email": "alice@example.com"}, "team": "bob"})
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    ownership = _metric_aspect(workunits, OwnershipClass)
+    assert ownership is not None
+    assert [o.owner for o in ownership.owners] == ["urn:li:corpuser:bob"]
+    assert not mapper.report.warnings
+
+
+def test_meta_mapping_adds_a_domain_to_a_metric() -> None:
+    mapper = _mapper(
+        enable_meta_mapping=True,
+        meta_mapping={
+            "area": {
+                "match": ".*",
+                "operation": "add_domain",
+                "config": {"domain": "Finance"},
+            }
+        },
+    )
+    metrics = _revenue(config={"meta": {"area": "finance"}})
+    workunits = _emit(mapper, [_sm_node("orders", _ORDERS)], metrics)
+
+    domains = _metric_aspect(workunits, DomainsClass)
+    assert domains is not None
+    assert domains.domains == ["urn:li:domain:Finance"]
+
+
+def _server_graph() -> mock.MagicMock:
+    graph = mock.MagicMock()
+    graph.get_ownership.return_value = OwnershipClass(
+        owners=[OwnerClass(owner="urn:li:corpuser:ui_owner", type="DATAOWNER")]
+    )
+    graph.get_tags.return_value = GlobalTagsClass(
+        tags=[
+            TagAssociationClass(tag="urn:li:tag:server_tag"),
+            # Written by an earlier run; this run no longer has it.
+            TagAssociationClass(tag="urn:li:tag:dbt:old"),
+        ]
+    )
+    graph.get_glossary_terms.return_value = GlossaryTermsClass(
+        terms=[GlossaryTermAssociationClass(urn="urn:li:glossaryTerm:server_term")],
+        auditStamp=AuditStampClass(time=0, actor="urn:li:corpuser:ui"),
+    )
+    return graph
+
+
+@pytest.mark.parametrize(
+    "write_semantics, keeps_server_values",
+    [("PATCH", True), ("OVERRIDE", False)],
+)
+def test_patch_keeps_server_owners_tags_and_terms_on_metrics(
+    write_semantics: str, keeps_server_values: bool
+) -> None:
+    source = _source(
+        write_semantics=write_semantics,
+        graph=_server_graph(),
+        target_platform="bigquery",
+        emit_semantic_model_entities=True,
+        enable_meta_mapping=True,
+        meta_mapping=_TERM_MAPPING,
+    )
+    metrics = extract_dbt_metrics(
+        manifest_metrics={
+            "metric.jaffle_shop.revenue": {
+                "name": "revenue",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+                "tags": ["finance"],
+                "meta": {"owner": "alice"},
+                "config": {"meta": {"datahub": {"business_term": "sales.revenue"}}},
+            }
+        },
+        tag_prefix="dbt:",
+    )
+    node = _sm_node("orders", _ORDERS)
+    project = DBTProject(
+        nodes=[node],
+        exposures=[],
+        metrics=metrics,
+        platform_instance=None,
+        project_name=_PROJECT,
+        manifest_path=None,
+        artifact_props={},
+        catalog_generated_at=None,
+        manifest_generated_at=None,
+    )
+    workunits = list(
+        source._create_semantic_model_workunits(
+            project,
+            [node],
+            filtered_semantic_model_nodes=[],
+        )
+    )
+
+    ownership = _metric_aspect(workunits, OwnershipClass)
+    tags = _metric_aspect(workunits, GlobalTagsClass)
+    terms = _metric_aspect(workunits, GlossaryTermsClass)
+    assert ownership is not None and tags is not None and terms is not None
+    owner_urns = [o.owner for o in ownership.owners]
+    tag_urns = [t.tag for t in tags.tags]
+    term_urns = [t.urn for t in terms.terms]
+    assert ("urn:li:corpuser:ui_owner" in owner_urns) is keeps_server_values
+    assert ("urn:li:tag:server_tag" in tag_urns) is keeps_server_values
+    assert ("urn:li:glossaryTerm:server_term" in term_urns) is keeps_server_values
+    assert "urn:li:corpuser:alice" in owner_urns
+    assert "urn:li:tag:dbt:finance" in tag_urns
+    # A dbt-prefixed tag on the server is this source's own, so it is replaced.
+    assert "urn:li:tag:dbt:old" not in tag_urns
+    assert "urn:li:glossaryTerm:sales.revenue" in term_urns
+
+
+@pytest.mark.parametrize(
+    "fields, expected",
+    [
+        ({"config": {"meta": {"a": 1}}, "meta": {"b": 2}}, {"a": 1}),
+        ({"config": {"meta": {}}, "meta": {"b": 2}}, {"b": 2}),
+        ({"config": {"meta": "not an object"}, "meta": {"b": 2}}, {"b": 2}),
+        ({"meta": "not an object"}, {}),
+        ({}, {}),
+    ],
+)
+def test_metric_meta_prefers_config_meta(
+    fields: Dict[str, Any], expected: Dict[str, Any]
+) -> None:
+    assert _revenue(**fields)[0].meta == expected
+
+
+@pytest.mark.parametrize(
+    "fields, expected",
+    [
+        # Unlike meta, top-level meta.owner wins, as for dbt nodes.
+        (
+            {"config": {"meta": {"owner": "a"}}, "meta": {"owner": "b"}},
+            "b",
+        ),
+        ({"config": {"meta": {"owner": "a"}}, "meta": {}}, "a"),
+    ],
+)
+def test_metric_owner_prefers_top_level_meta(
+    fields: Dict[str, Any], expected: str
+) -> None:
+    assert _revenue(**fields)[0].owner == expected
 
 
 # --- browse paths -----------------------------------------------------------
@@ -1384,7 +2145,9 @@ def test_an_explicit_request_the_server_refuses_is_warned_about():
     source = _source(emit_semantic_model_entities=True, graph=graph)
 
     assert not source._emit_semantic_model_entities()
-    assert source.report.warnings
+    assert [w.title for w in source.report.warnings] == [
+        "emit_semantic_model_entities forced off"
+    ]
 
 
 def test_a_failed_metrics_probe_warns_even_on_the_auto_enable_path():
@@ -1399,11 +2162,6 @@ def test_a_failed_metrics_probe_warns_even_on_the_auto_enable_path():
 
 
 # --- project name -----------------------------------------------------------
-
-
-def test_config_pins_the_project_name_over_the_manifest():
-    source = _source(semantic_model_project_name="pinned")
-    assert source._resolve_semantic_model_project_name("from_manifest", []) == "pinned"
 
 
 def test_the_package_name_is_the_fallback_when_there_is_no_manifest_metadata():
@@ -1440,13 +2198,28 @@ def test_an_undeterminable_project_name_is_a_failure_not_a_guess():
     assert source.report.failures
 
 
+def test_the_deprecated_top_level_project_name_still_pins_it():
+    source = _source(semantic_model_project_name="pinned")
+    assert source._resolve_semantic_model_project_name("from_manifest", []) == "pinned"
+
+
+def test_emit_semantic_model_entities_is_a_boolean():
+    config = DBTCommonConfig.model_validate(
+        {"target_platform": "postgres", "emit_semantic_model_entities": True}
+    )
+    assert config.emit_semantic_model_entities is True
+
+
 @pytest.mark.parametrize("value", ["", "   ", "a,b", "a(b", "a)b"])
 def test_an_unusable_project_name_override_is_rejected_at_config_time(
     value: str,
 ) -> None:
     with pytest.raises(ValueError):
         DBTCommonConfig.model_validate(
-            {"target_platform": "postgres", "semantic_model_project_name": value}
+            {
+                "target_platform": "postgres",
+                "semantic_model_project_name": value,
+            }
         )
 
 
@@ -1531,3 +2304,331 @@ def test_an_author_written_expr_keeps_the_accumulation_note():
     assert _expression_of(info.expression).expression == (
         "order_count * 2 /* cumulative over 7 day */"
     )
+
+
+# --- node_name_pattern and metrics, through the dbt Core source -------------
+
+_FIXTURES = pathlib.Path(__file__).parents[2] / "integration" / "dbt"
+_SAMPLE = "sample_dbt"
+
+
+def _sample_metric_urn(name: str) -> str:
+    return f"urn:li:metric:(urn:li:dataPlatform:dbt,{_SAMPLE},{name})"
+
+
+def _run_sample_project(
+    node_name_pattern: Dict[str, Any], **overrides: Any
+) -> Tuple[List[MetadataWorkUnit], DBTSourceReport]:
+    """Ingest the semantic-model fixture manifest with a node_name_pattern.
+
+    Goes through the source rather than the mapper: node_name_pattern is
+    applied by the source, and metrics reach the mapper from the source.
+    """
+    source = _source(
+        manifest_path=str(_FIXTURES / "dbt_manifest_semantic_models.json"),
+        catalog_path=str(_FIXTURES / "sample_dbt_catalog_2.json"),
+        sources_path=str(_FIXTURES / "sample_dbt_sources_2.json"),
+        emit_semantic_model_entities=True,
+        node_name_pattern=node_name_pattern,
+        **overrides,
+    )
+    # nodes_filtered samples past its cap; keep it whole so tests can assert
+    # on every filtered id.
+    source.report.nodes_filtered.max_elements = 1000
+    workunits = [
+        wu for wu in source.get_workunits() if isinstance(wu, MetadataWorkUnit)
+    ]
+    return workunits, source.report
+
+
+def _emitted_metric_urns(workunits: List[MetadataWorkUnit]) -> Set[str]:
+    return {urn for urn, _ in _aspects(workunits, MetricInfoClass)}
+
+
+def test_node_name_pattern_baseline_emits_every_metric() -> None:
+    """Guards the fixture the tests below rely on."""
+    workunits, report = _run_sample_project({"allow": [".*"]})
+
+    assert _emitted_metric_urns(workunits) == {
+        _sample_metric_urn(name)
+        for name in (
+            "average_payment",
+            "discounted_payments",
+            "large_payment_amount",
+            "payment_amount",
+            "payment_count",
+        )
+    }
+    assert _reconciles(report)
+
+
+def test_node_name_pattern_denies_a_top_level_metric() -> None:
+    workunits, report = _run_sample_project(
+        {"deny": [r"metric\.sample_dbt\.large_payment_amount"]}
+    )
+
+    assert _sample_metric_urn("large_payment_amount") not in _emitted_metric_urns(
+        workunits
+    )
+    assert _sample_metric_urn("payment_count") in _emitted_metric_urns(workunits)
+    # Only the denied metric: the allowed ones are not listed.
+    assert [
+        unique_id
+        for unique_id in report.nodes_filtered
+        if unique_id.startswith("metric.")
+    ] == ["metric.sample_dbt.large_payment_amount"]
+    # Never built, so neither read from the manifest nor emitted nor dropped.
+    assert report.num_metrics_from_manifest == 4
+    assert report.num_metrics_dropped == 0
+    assert _reconciles(report)
+
+
+def test_a_pattern_allowing_only_models_filters_every_metric() -> None:
+    workunits, report = _run_sample_project({"allow": [r"model\..*"]})
+
+    assert _emitted_metric_urns(workunits) == set()
+    assert {
+        f"metric.sample_dbt.{name}"
+        for name in (
+            "average_payment",
+            "discounted_payments",
+            "large_payment_amount",
+            "payment_amount",
+            "payment_count",
+        )
+    } <= set(report.nodes_filtered)
+
+
+def test_a_filtered_metric_is_not_emitted_but_metrics_built_on_it_keep_their_edge() -> (
+    None
+):
+    """dbt writes a top-level `metrics:` entry for every `create_metric` measure.
+
+    Denying that entry must not let the measure re-emit the same urn, and a
+    metric derived from it keeps its edge, as any dbt node keeps its lineage
+    to a filtered upstream.
+    """
+    workunits, report = _run_sample_project(
+        {"deny": [r"metric\.sample_dbt\.payment_amount"]}
+    )
+
+    assert _sample_metric_urn("payment_amount") not in _emitted_metric_urns(workunits)
+    assert report.num_metrics_from_measures == 0
+    rels = dict(_aspects(workunits, MetricRelationshipsClass))
+    assert _destinations(
+        rels[_sample_metric_urn("discounted_payments")].derivedFrom
+    ) == [_sample_metric_urn("payment_amount")]
+    assert not [
+        w
+        for w in report.warnings
+        if w.title == "dbt metric references an unknown metric"
+    ]
+    assert _reconciles(report)
+
+
+def test_a_filtered_unreadable_metric_is_not_warned_about_or_rebuilt() -> None:
+    source = _source(
+        target_platform="bigquery",
+        emit_semantic_model_entities=True,
+        node_name_pattern={"deny": [r"metric\.p\.order_total"]},
+    )
+    metrics = extract_dbt_metrics(
+        manifest_metrics={
+            "metric.p.order_total": {
+                "name": "order_total",
+                "type_params": "not an object",
+            }
+        },
+        tag_prefix="",
+    )
+    project = DBTProject(
+        nodes=[_sm_node("orders", _ORDERS, package_name="p")],
+        exposures=[],
+        metrics=metrics,
+        platform_instance=None,
+        project_name="p",
+        manifest_path=None,
+        artifact_props={},
+        catalog_generated_at=None,
+        manifest_generated_at=None,
+    )
+    workunits = [
+        wu for wu in source._emit_project(project) if isinstance(wu, MetadataWorkUnit)
+    ]
+
+    assert not [
+        w for w in source.report.warnings if w.title == "Could not read a dbt metric"
+    ]
+    assert "metric.p.order_total" in source.report.nodes_filtered
+    assert _emitted_metric_urns(workunits) == set()
+
+
+def test_metrics_on_a_filtered_semantic_model_keep_the_lineage_of_an_unfiltered_run() -> (
+    None
+):
+    """As any dbt node keeps its lineage to a filtered upstream."""
+    overrides = {"platform_instance": "my_instance", "convert_urns_to_lowercase": True}
+    unfiltered, _ = _run_sample_project({"allow": [".*"]}, **overrides)
+    filtered, report = _run_sample_project(
+        {"deny": [r"semantic_model\.sample_dbt\.payments"]}, **overrides
+    )
+
+    def lineage(workunits: List[MetadataWorkUnit]) -> Dict[str, Any]:
+        expressions = {
+            urn: info.expression for urn, info in _aspects(workunits, MetricInfoClass)
+        }
+        return {
+            urn: (upstreams.to_obj(), expressions[urn])
+            for urn, upstreams in _aspects(workunits, MetricUpstreamsClass)
+        }
+
+    assert len(lineage(filtered)) == 5
+    assert lineage(filtered) == lineage(unfiltered)
+    assert report.num_metrics_without_upstreams == 0
+
+    # The filtered semantic model itself is still not annotated.
+    def annotated(workunits: List[MetadataWorkUnit]) -> Set[str]:
+        return {urn for urn, _ in _aspects(workunits, SemanticModelPropertiesClass)}
+
+    assert annotated(unfiltered) - annotated(filtered) == {
+        "urn:li:dataset:(urn:li:dataPlatform:dbt,"
+        "my_instance.semantic_model.sample_dbt.payments,PROD)"
+    }
+    assert _reconciles(report)
+
+
+def _emit_with_filtered(
+    mapper: DbtSemanticModelMapper,
+    nodes: List[DBTNode],
+    filtered: List[DBTNode],
+    metrics: List[DBTMetric],
+) -> List[MetadataWorkUnit]:
+    return list(
+        mapper.emit(
+            semantic_model_nodes=nodes,
+            metric_definitions=metrics,
+            filtered_semantic_model_nodes=filtered,
+            filtered_metric_names={},
+        )
+    )
+
+
+def test_a_filtered_semantic_model_does_not_borrow_an_allowed_models_alias() -> None:
+    allowed = _sm_node("orders", _CUSTOMERS, package_name="pkg_a")
+    denied = _sm_node("orders", _ORDERS, package_name="pkg_b")
+    metrics = _metrics(
+        {
+            "metric.pkg_b.order_count": {
+                "name": "order_count",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+                "depends_on": {"nodes": ["semantic_model.pkg_b.orders"]},
+            }
+        }
+    )
+    workunits = _emit_with_filtered(_mapper(), [allowed], [denied], metrics)
+
+    info = dict(_aspects(workunits, MetricInfoClass))[
+        "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,order_count)"
+    ]
+    assert (
+        _expression_of(info.expression).expression == "count(pkg_b_orders.order_count)"
+    )
+
+
+def test_metric_column_lineage_reaches_a_filtered_semantic_model() -> None:
+    orders = _sm_node("orders", _ORDERS)
+    customers = _sm_node("customers", _CUSTOMERS)
+    metrics = _metrics(
+        {
+            "metric.jaffle_shop.order_count": {
+                "name": "order_count",
+                "type": "simple",
+                "type_params": {"measure": {"name": "order_count"}},
+                "depends_on": {"nodes": ["semantic_model.jaffle_shop.orders"]},
+            }
+        }
+    )
+    mapper = _mapper()
+    workunits = _emit_with_filtered(mapper, [customers], [orders], metrics)
+
+    metric = "urn:li:metric:(urn:li:dataPlatform:dbt,jaffle_shop,order_count)"
+    upstreams = dict(_aspects(workunits, MetricUpstreamsClass))
+    assert _destinations(upstreams[metric].datasetUpstreams) == [
+        orders.get_urn("dbt", "PROD", None)
+    ]
+    assert _field_upstreams(workunits)[metric] == [_field(orders, "order_count")]
+    # The filtered model is neither annotated nor rebuilt as create_metric
+    # metrics.
+    annotated = {urn for urn, _ in _aspects(workunits, SemanticModelPropertiesClass)}
+    assert annotated == {customers.get_urn("dbt", "PROD", None)}
+    assert _emitted_metric_urns(workunits) == {metric}
+    assert _reconciles(mapper.report)
+
+
+def test_an_ambiguous_measure_on_a_filtered_semantic_model_is_warned_about() -> None:
+    orders = _sm_node("orders", _ORDERS)
+    more_orders = _sm_node("more_orders", _ORDERS)
+    mapper = _mapper()
+    _emit_with_filtered(
+        mapper, [_sm_node("customers", _CUSTOMERS)], [orders, more_orders], []
+    )
+
+    assert [w.title for w in mapper.report.warnings] == ["Ambiguous dbt measure name"]
+
+
+def test_a_filtered_semantic_model_raises_no_warnings_an_allowed_one_would() -> None:
+    allowed = _sm_node("orders", _CUSTOMERS, package_name="pkg_a")
+    # Its name is taken by the allowed model, an entity and a measure have no
+    # name, and a dimension and a measure repeat an entity's name.
+    malformed = _sm_node(
+        "orders",
+        {
+            "entities": [{"name": "order_id", "type": "primary"}, {"type": "foreign"}],
+            "dimensions": [{"name": "order_id", "type": "categorical"}],
+            "measures": [
+                {"name": "order_count", "agg": "count"},
+                {"agg": "sum"},
+                {"name": "order_id", "agg": "count"},
+            ],
+        },
+        package_name="pkg_b",
+    )
+    filtered_mapper = _mapper()
+    _emit_with_filtered(filtered_mapper, [allowed], [malformed], [])
+    allowed_mapper = _mapper()
+    _emit_with_filtered(allowed_mapper, [allowed, malformed], [], [])
+
+    assert not filtered_mapper.report.warnings
+    contexts = {
+        w.title: " ".join(w.context or []) for w in allowed_mapper.report.warnings
+    }
+    assert "dbt semantic model did not get its own name as alias" in contexts
+    for title in (
+        "dbt semantic model field has no name",
+        "Duplicate dbt semantic model field name",
+    ):
+        assert "(measure)" in contexts[title]
+
+
+def test_a_filtered_create_metric_name_shared_by_two_measures_is_not_warned_about() -> (
+    None
+):
+    measure = {"name": "total", "agg": "sum", "create_metric": True}
+    mapper = _mapper()
+    workunits = list(
+        mapper.emit(
+            semantic_model_nodes=[
+                _sm_node("orders", {"measures": [measure]}),
+                _sm_node("payments", {"measures": [measure]}),
+            ],
+            metric_definitions=[],
+            filtered_semantic_model_nodes=[],
+            filtered_metric_names={"total": "total"},
+        )
+    )
+
+    assert _emitted_metric_urns(workunits) == set()
+    assert "Duplicate dbt metric name" not in {w.title for w in mapper.report.warnings}
+    assert mapper.report.num_metrics_from_measures == 0
+    assert _reconciles(mapper.report)

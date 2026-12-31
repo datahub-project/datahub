@@ -389,6 +389,39 @@ def test_localstack_endpoint_defaults_region_for_console_links() -> None:
     assert "region=us-east-1" in url
 
 
+def test_emulator_host_gets_region_and_console_link_consistently() -> None:
+    """A LocalStack hostname is classified once: us-east-1 region and a console link."""
+    source = make_s3_source(
+        {"include": "s3://bkt/data/*.csv"},
+        aws_config={
+            **AWS_CONFIG,
+            "aws_endpoint_url": "http://localstack.internal:4566",
+        },
+    )
+    url = source.get_external_url(make_table_data("s3://bkt/data/a.csv"))
+    assert url is not None
+    assert "region=us-east-1" in url
+
+
+@pytest.mark.parametrize(
+    "endpoint_url, has_console_link",
+    [
+        ("https://s3.example-region.example.com", False),
+        ("https://s3.us-west-2.amazonaws.com", True),
+    ],
+)
+def test_console_link_only_for_aws_endpoints(
+    endpoint_url: str, has_console_link: bool
+) -> None:
+    """Non-AWS S3-compatible endpoints have no AWS console, so no externalUrl."""
+    source = make_s3_source(
+        {"include": "s3://bkt/data/*.csv"},
+        aws_config={**AWS_CONFIG, "aws_endpoint_url": endpoint_url},
+    )
+    url = source.get_external_url(make_table_data("s3://bkt/data/a.csv"))
+    assert (url is not None) == has_console_link
+
+
 # --------------------------------------------------------------------------- #
 # Templated paths
 # --------------------------------------------------------------------------- #
@@ -438,6 +471,28 @@ def test_table_folder_without_matching_files_emits_nothing(
     )
 
     assert dataset_urns(aspects_by_urn(source.get_workunits_internal())) == []
+
+
+def test_convert_urns_to_lowercase_preserves_qualified_name_case(
+    s3_client: S3Client,
+) -> None:
+    """convert_urns_to_lowercase lowercases the URN but preserves the original-case
+    object path in datasetProperties.qualifiedName."""
+    s3_client.create_bucket(Bucket="bkt")
+    s3_client.put_object(Bucket="bkt", Key="Reports/Q4.csv", Body=CSV_BODY)
+
+    source = make_s3_source(
+        {"include": "s3://bkt/Reports/*.csv"},
+        aws_config=AWS_CONFIG,
+        convert_urns_to_lowercase=True,
+    )
+    aspects = aspects_by_urn(source.get_workunits_internal())
+
+    urns = dataset_urns(aspects)
+    assert len(urns) == 1
+    assert "bkt/reports/q4.csv" in urns[0]
+    props = single_aspect(aspects[urns[0]], DatasetPropertiesClass)
+    assert props.qualifiedName == "bkt/Reports/Q4.csv"
 
 
 @pytest.mark.xfail(

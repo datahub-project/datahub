@@ -37,6 +37,7 @@ from tests.unit.snowflake.conftest import (
 )
 
 V2 = "datahub.ingestion.source.snowflake.snowflake_v2"
+GATE = "datahub.ingestion.source.common.semantic_model_gate"
 
 
 def _databases(
@@ -300,15 +301,15 @@ def _decision(**overrides: object) -> ResolvedEmitDecision:
 def test_server_veto_of_requested_semantic_model_emission_warns_and_falls_back() -> (
     None
 ):
-    """Every reason the server could not confirm support is surfaced, and the
+    """The reason the server could not confirm support is surfaced once, and the
     recipe's request is forced off rather than emitting entities GMS may reject."""
     source = make_source(
         semantic_views={"enabled": True, "emit_semantic_model_entities": True}
     )
-    decision = _decision(version_unparseable=True, metrics_probe_failed=True)
+    decision = _decision(metrics_probe_failed=True)
 
     with patch(
-        f"{V2}.resolve_emit_semantic_model_entities",
+        f"{GATE}.resolve_emit_semantic_model_entities",
         autospec=True,
         return_value=decision,
     ):
@@ -316,11 +317,7 @@ def test_server_veto_of_requested_semantic_model_emission_warns_and_falls_back()
 
     assert source.config.semantic_views.emit_semantic_model_entities is False
     assert not source.report.semantic_model_emission_effective
-    assert {
-        "Could not parse DataHub server version",
-        "Could not verify Metrics kill-switch",
-        "semantic_views.emit_semantic_model_entities forced off",
-    } <= log_keys(source.report.warnings)
+    assert log_keys(source.report.warnings) == {"Could not verify Metrics kill-switch"}
 
 
 def test_auto_enabled_semantic_model_emission_warns_about_ignored_settings() -> None:
@@ -330,7 +327,7 @@ def test_auto_enabled_semantic_model_emission_warns_about_ignored_settings() -> 
     )
 
     with patch(
-        f"{V2}.resolve_emit_semantic_model_entities",
+        f"{GATE}.resolve_emit_semantic_model_entities",
         autospec=True,
         return_value=_decision(enabled=True, entity_types_capable=True),
     ):
@@ -346,7 +343,9 @@ def test_auto_enabled_semantic_model_emission_warns_about_ignored_settings() -> 
 def test_semantic_model_resolution_is_skipped_when_semantic_views_are_off() -> None:
     source = make_source()
 
-    with patch(f"{V2}.resolve_emit_semantic_model_entities", autospec=True) as resolve:
+    with patch(
+        f"{GATE}.resolve_emit_semantic_model_entities", autospec=True
+    ) as resolve:
         source._resolve_semantic_model_emission()
 
     resolve.assert_not_called()

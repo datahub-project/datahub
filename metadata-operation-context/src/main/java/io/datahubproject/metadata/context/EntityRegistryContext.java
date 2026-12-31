@@ -58,8 +58,8 @@ public class EntityRegistryContext implements ContextInterface {
   }
 
   @Override
-  public Optional<Integer> getCacheKeyComponent() {
-    return Optional.ofNullable(entityRegistry.getIdentifier()).map(String::hashCode);
+  public Optional<String> getCacheKeyComponent() {
+    return Optional.ofNullable(entityRegistry.getIdentifier());
   }
 
   public static class EntityRegistryContextBuilder {

@@ -11,6 +11,7 @@ import com.linkedin.metadata.query.filter.RelationshipDirection;
 import com.linkedin.metadata.query.filter.RelationshipFilter;
 import com.linkedin.metadata.query.filter.SortCriterion;
 import io.datahubproject.metadata.context.OperationContext;
+import java.util.Collection;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -241,6 +242,29 @@ public interface GraphService {
       @Nonnull final Set<String> relationshipTypes,
       @Nonnull final RelationshipFilter relationshipFilter);
 
+  /**
+   * Removes every edge whose {@code lifecycleOwner} is {@code lifecycleOwner}, across all nodes.
+   */
+  default void removeEdgesByLifecycleOwner(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn lifecycleOwner) {
+    throw new UnsupportedOperationException(
+        "Removing edges by lifecycleOwner is not supported by this graph service implementation.");
+  }
+
+  /**
+   * Removes every edge from {@code urn} whose {@code properties.source} is {@code edgeSource},
+   * whatever its relationship type and including edges marked soft-deleted, except {@code kept}.
+   * Kept edges are left in place, so their soft-delete marks survive being added again.
+   */
+  default void removeOutgoingEdgesBySource(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final Urn urn,
+      @Nonnull final String edgeSource,
+      @Nonnull final Collection<Edge> kept) {
+    throw new UnsupportedOperationException(
+        "Removing edges by source is not supported by this graph service implementation.");
+  }
+
   default void configure() {}
 
   /** Removes all edges and nodes from the graph. */
@@ -312,6 +336,14 @@ public interface GraphService {
         startTimeMillis,
         endTimeMillis);
   }
+
+  /**
+   * Releases a scroll the caller will not continue. Elasticsearch closes the point-in-time the
+   * scroll id carries. Other stores do nothing. A null scroll id, or one with no point-in-time, is
+   * nothing to close.
+   */
+  default void closeRelatedEntitiesScroll(
+      @Nonnull OperationContext opContext, @Nullable String scrollId) {}
 
   @Nonnull
   RelatedEntitiesScrollResult scrollRelatedEntities(

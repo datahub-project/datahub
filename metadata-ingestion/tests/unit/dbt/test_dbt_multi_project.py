@@ -1,4 +1,5 @@
 import json
+import logging
 import pathlib
 import threading
 from typing import Any, Dict, List, NoReturn, Optional, Set
@@ -6,6 +7,7 @@ from unittest import mock
 
 import dateutil.parser
 import pytest
+from pydantic import ValidationError
 
 import datahub.ingestion.source.dbt.dbt_artifacts as dbt_artifacts_module
 import datahub.ingestion.source.dbt.dbt_core as dbt_core_module
@@ -24,6 +26,11 @@ from datahub.ingestion.source.dbt.dbt_common import (
 )
 from datahub.ingestion.source.dbt.dbt_core import DBTCoreConfig, DBTCoreSource
 from datahub.ingestion.source.dbt.dbt_tests import DBTTest
+from datahub.ingestion.source.state.stale_entity_removal_handler import (
+    StatefulStaleMetadataRemovalConfig,
+)
+from datahub.masking.masking_filter import SecretMaskingFilter
+from datahub.masking.secret_registry import SecretRegistry
 from datahub.metadata.schema_classes import (
     AssertionInfoClass,
     AssertionRunEventClass,
@@ -33,7 +40,92 @@ from datahub.metadata.schema_classes import (
 from datahub.utilities.time import datetime_to_ts_millis
 from tests.unit.dbt.test_helpers import (  # type: ignore[import-untyped]
     make_freshness_info,
+    run_stateful_dbt_source,
+    soft_deleted_urns,
 )
+
+
+def test_single_project_without_required_catalog_retains_previous_models(
+    tmp_path: pathlib.Path, mock_datahub_graph: mock.MagicMock
+) -> None:
+    _write_project(
+        tmp_path,
+        "project",
+        [{"name": "orders", "database": "db", "schema": "schema"}],
+        catalog_generated_at="2026-01-01T00:00:00.000000Z",
+    )
+    manifest_path = tmp_path / "project" / "manifest.json"
+    catalog_path = tmp_path / "project" / "catalog.json"
+    model_id = "model.project.orders"
+    manifest = json.loads(manifest_path.read_text())
+    manifest["nodes"]["test.project.not_null_orders"] = {
+        **manifest["nodes"][model_id],
+        "name": "not_null_orders",
+        "resource_type": "test",
+        "config": {"materialized": "test"},
+        "depends_on": {"nodes": [model_id]},
+        "test_metadata": {"name": "not_null", "kwargs": {"column_name": "col_a"}},
+    }
+    manifest_path.write_text(json.dumps(manifest))
+    catalog = json.loads(catalog_path.read_text())
+    catalog["nodes"][model_id] = {
+        "metadata": {"type": "BASE TABLE"},
+        "columns": {},
+    }
+    catalog_path.write_text(json.dumps(catalog))
+
+    def new_source(run_id: str, catalog: Optional[str]) -> DBTCoreSource:
+        return DBTCoreSource(
+            DBTCoreConfig.model_construct(
+                manifest_path=str(manifest_path),
+                catalog_path=catalog,
+                only_include_if_in_catalog=True,
+                target_platform="postgres",
+                enable_meta_mapping=False,
+                write_semantics="OVERRIDE",
+                stateful_ingestion=StatefulStaleMetadataRemovalConfig(
+                    enabled=True, fail_safe_threshold=100.0
+                ),
+            ),
+            PipelineContext(
+                run_id=run_id, pipeline_name="dbt", graph=mock_datahub_graph
+            ),
+        )
+
+    first_source = new_source("first", str(catalog_path))
+    _, previous = run_stateful_dbt_source(first_source, None)
+    assert not first_source.report.failures
+    model_urn = make_dataset_urn("dbt", "db.schema.orders", "PROD")
+    assert model_urn in previous.state.urns
+
+    second_source = new_source("second", None)
+    workunits, checkpoint = run_stateful_dbt_source(second_source, previous)
+    assert not soft_deleted_urns(workunits)
+    assert set(previous.state.urns) <= set(checkpoint.state.urns)
+    assert [failure.title for failure in second_source.report.failures] == [
+        "No catalog file configured"
+    ]
+    assert any(wu.get_urn().startswith("urn:li:assertion:") for wu in workunits)
+    assert model_urn not in {wu.get_urn() for wu in workunits}
+
+
+def test_single_project_requires_catalog_when_filtering_on_catalog() -> None:
+    with pytest.raises(
+        ValidationError,
+        match="catalog_path must be set when only_include_if_in_catalog is enabled",
+    ):
+        DBTCoreConfig(
+            manifest_path="x/manifest.json",
+            only_include_if_in_catalog=True,
+            target_platform="postgres",
+        )
+
+    config = DBTCoreConfig(
+        manifest_path="*/manifest.json",
+        only_include_if_in_catalog=True,
+        target_platform="postgres",
+    )
+    assert config.catalog_path is None
 
 
 def _make_source(**config_overrides: Any) -> DBTCoreSource:
@@ -112,6 +204,88 @@ def test_http_glob_matching_nothing_keeps_the_query_string_out_of_the_failure() 
     assert source.report.failures
     for entry in [*source.report.failures, *source.report.warnings]:
         assert "secret" not in " ".join(entry.context)
+
+
+_URL_PASSWORD = "my_password"
+_URL_SIGNATURE = "my_signature"
+_CREDENTIALED_HTTP_GLOB = (
+    f"https://my_user:{_URL_PASSWORD}@host.example/dbt/*/manifest.json"
+    f"?X-Amz-Signature={_URL_SIGNATURE}"
+)
+
+
+def test_http_glob_report_entries_omit_url_credentials(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """Basic-auth credentials embedded in an artifact URL are kept out of the
+    report and the log, which still name the host and path."""
+    source = _make_source(manifest_path=_CREDENTIALED_HTTP_GLOB)
+
+    with caplog.at_level(logging.WARNING):
+        assert _load_projects(source) == []
+
+    # The unsupported-glob warning and the matched-nothing failure both name the URL.
+    assert len(source.report.warnings) == 1
+    assert len(source.report.failures) == 1
+    entries = [*source.report.warnings, *source.report.failures]
+    for text in [*(" ".join(entry.context) for entry in entries), caplog.text]:
+        assert "https://host.example/dbt/*/manifest.json" in text
+        assert _URL_PASSWORD not in text
+        assert _URL_SIGNATURE not in text
+
+
+def test_artifact_url_credentials_are_registered_for_masking() -> None:
+    """Credentials in an artifact URL reach strings this source does not build,
+    such as an HTTP library's error, so the config registers them and the masking
+    layer hides them wherever they surface."""
+    run_results_url = (
+        f"https://my_user:{_URL_PASSWORD}@host.example/dbt/run_results.json"
+        f"?X-Amz-Signature={_URL_SIGNATURE}"
+    )
+    _make_source(
+        manifest_path="https://host.example/dbt/manifest.json",
+        run_results_paths=[run_results_url],
+    )
+    library_error = f"404 Client Error: Not Found for url: {run_results_url}"
+
+    masked = SecretMaskingFilter(SecretRegistry.get_instance()).mask_text(library_error)
+
+    assert "host.example/dbt/run_results.json" in masked
+    assert _URL_PASSWORD not in masked
+    assert _URL_SIGNATURE not in masked
+
+
+def test_run_results_paths_in_the_report_omit_url_credentials(
+    tmp_path: pathlib.Path,
+) -> None:
+    _write_project(
+        tmp_path, "project_a", [{"name": "orders", "database": "db", "schema": "a"}]
+    )
+    run_results_file = tmp_path / "run_results.json"
+    _write_run_results(run_results_file, "model.project_a.orders", "inv-a")
+    run_results_url = (
+        f"https://my_user:{_URL_PASSWORD}@host.example/dbt/run_results.json"
+        f"?X-Amz-Signature={_URL_SIGNATURE}"
+    )
+    source = _make_source(
+        manifest_path=str(tmp_path / "project_a" / "manifest.json"),
+        run_results_paths=[run_results_url],
+    )
+    real_read = dbt_artifacts_module.read_file_as_bytes
+
+    def fake_read(uri: str, *args: Any, **kwargs: Any) -> bytes:
+        if uri == run_results_url:
+            return run_results_file.read_bytes()
+        return real_read(uri, *args, **kwargs)
+
+    with mock.patch.object(
+        dbt_artifacts_module, "read_file_as_bytes", side_effect=fake_read
+    ):
+        _load_projects(source)
+
+    assert list(source.report.run_results_paths_expanded) == [
+        "https://host.example/dbt/run_results.json"
+    ]
 
 
 def test_refused_cloud_listing_is_reported_once(tmp_path: pathlib.Path) -> None:

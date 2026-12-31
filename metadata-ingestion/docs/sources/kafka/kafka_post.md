@@ -76,9 +76,9 @@ source:
 
 #### Confluent Cloud Stream Catalog
 
-On Confluent Cloud, tags and business metadata curated in Stream Governance are held in the
-Stream Catalog rather than on the topics themselves. Enable the `confluent_catalog` block to
-bring them across onto the corresponding DataHub topic datasets.
+On Confluent Cloud, the tags, business metadata, owner and description curated in Stream
+Governance are held in the Stream Catalog rather than on the topics themselves. Enable the
+`confluent_catalog` block to bring them across onto the corresponding DataHub topic datasets.
 
 The catalog is served from the Schema Registry endpoint and accepts the same API key, so a
 recipe that already reaches Schema Registry needs nothing beyond `enabled: true`:
@@ -97,8 +97,31 @@ source:
       enabled: true
 ```
 
-Confluent tags become DataHub tags and business metadata attributes become custom properties on
-the topic. Set `include_tags` or `include_business_metadata` to `false` to take only one of the two.
+Confluent tags become DataHub tags, business metadata attributes become custom properties, the
+topic owner becomes a DataHub technical owner, the topic description fills the dataset
+description, and the topic's creation and last-modified times become the dataset's
+source-platform timestamps. Each is independently switchable via `include_tags`,
+`include_business_metadata`, `include_owners`, `include_descriptions` and `include_timestamps`.
+All are on by default except `include_owners`: the ownership aspect DataHub emits replaces any
+owners added in the DataHub UI, so turn it on only if Confluent is your source of truth for
+topic ownership.
+
+Beyond tags and business metadata, only fields the Stream Catalog defines on a topic are read:
+`owner`, `ownerEmail`, `description`, `createTime` and `updateTime`. Business metadata attributes are
+organisation-specific, so they continue to arrive as custom properties under whatever names your
+Stream Governance setup uses; nothing here depends on a particular attribute being present.
+
+Two details worth knowing:
+
+- Ownership is taken from the catalog's `ownerEmail`, since the owner display name on its own
+  cannot identify a DataHub user. A topic owned by name but with no email recorded is left
+  unowned rather than guessed at, and counted in the report as `catalog_owners_without_email`.
+  `strip_user_ids_from_email` applies here as it does to `meta_mapping` owners, and both sets of
+  owners are kept when a topic has both. Removing a topic's owner in Confluent clears it in
+  DataHub only when the topic also has `meta_mapping` owners; otherwise no ownership aspect is
+  emitted and the last catalog owner stays until it is changed or removed in DataHub.
+- A description parsed from the Avro schema's `doc` field takes precedence over the catalog's,
+  so `include_descriptions` only fills topics that would otherwise have none.
 
 Requirements and limitations:
 
@@ -327,10 +350,48 @@ sink:
 #### Enriching DataHub metadata with automated meta mapping
 
 :::note
-Meta mapping is currently only available for Avro schemas, and requires that those Avro schemas are pushed to the schema registry.
+Meta mapping reads annotations from schemas in the schema registry: Avro attributes, JSON Schema keywords and Protobuf custom options.
 :::
 
-Avro schemas are permitted to have additional attributes not defined by the specification as arbitrary metadata. A common pattern is to utilize this for business metadata. The Kafka source has the ability to transform this directly into DataHub Owners, Tags and Terms.
+Avro schemas are permitted to have additional attributes not defined by the specification as arbitrary metadata. A common pattern is to utilize this for business metadata. The Kafka source has the ability to transform this directly into DataHub Owners, Tags, Terms and Structured Properties.
+
+The same mappings work for JSON Schema and Protobuf topics. In JSON Schema, add the annotation as an extra keyword on the schema or on a property. In Protobuf, declare a custom option on `google.protobuf.MessageOptions` or `google.protobuf.FieldOptions` in an imported schema and set it on the message or field; its fields are read as a nested object. A dotted path such as `acme.event.owner` reaches into nested annotations, and Protobuf comments become descriptions.
+
+Example Protobuf schema (with `acme/annotations.proto` registered as a schema reference that declares the `acme.event` and `acme.field` options):
+
+```protobuf
+syntax = "proto3";
+package acme.events;
+
+import "acme/annotations.proto";
+
+// A customer placed an order.
+message OrderPlaced {
+  option (acme.event) = {owner: "orders-team" tags: ["alpha", "beta"]};
+
+  // Identifier of the customer.
+  string customer_id = 1 [(acme.field) = {glossary_terms: ["Customer ID"]}];
+}
+```
+
+```yaml
+config:
+  schema_tags_field: acme.event.tags
+  meta_mapping:
+    acme.event.owner:
+      match: ".+"
+      operation: "add_owner"
+      config:
+        owner_type: group
+  field_meta_mapping:
+    acme.field.glossary_terms:
+      match: ".+"
+      operation: "add_terms"
+      config:
+        separator: ","
+```
+
+By default (`write_semantics: OVERRIDE`) topic-level tags, terms, owners and structured properties from the schema replace the ones already in DataHub. Set `write_semantics: PATCH` to keep edits made in the UI and tags, terms and structured properties set elsewhere; it needs a DataHub connection (a `datahub-rest` sink or `datahub_api`) to read the current values. Under `PATCH`, existing owners with the `SERVICE` source type are treated as written by this source and replaced, so owners another service-type source added are replaced too; with a `tag_prefix`, existing tags carrying that prefix are replaced. Glossary terms are only added under `PATCH`: a term removed from the schema stays until it is removed in DataHub. Owners written by earlier `OVERRIDE` runs have no source type, so after switching an existing recipe to `PATCH` they are kept as if added in the UI; remove any that no longer apply once.
 
 ##### Simple tags
 

@@ -155,11 +155,9 @@ def get_field_info(
         return None
 
 
-def test_field_terms_patch(patch_dataset):
-    graph_client, dataset_urn = patch_dataset
-
-    field_path = "foo.bar"
-
+def _seed_editable_field(
+    graph_client: DataHubGraph, dataset_urn: str, field_path: str
+) -> None:
     editable_field = EditableSchemaMetadataClass(
         [
             EditableSchemaFieldInfoClass(
@@ -174,39 +172,52 @@ def test_field_terms_patch(patch_dataset):
     assert field_info
     assert field_info.description == "This is a test field"
 
+
+def _apply_field_patch(
+    graph_client: DataHubGraph,
+    dataset_urn: str,
+    field_path: str,
+    patch: DatasetPatchBuilder,
+) -> EditableSchemaFieldInfoClass:
+    for patch_mcp in patch.build():
+        graph_client.emit_mcp(patch_mcp)
+
+    field_info = get_field_info(graph_client, dataset_urn, field_path)
+    assert field_info
+    assert field_info.description == "This is a test field"
+    return field_info
+
+
+def test_field_terms_patch(patch_dataset):
+    graph_client, dataset_urn = patch_dataset
+
+    field_path = "foo.bar"
+
+    _seed_editable_field(graph_client, dataset_urn, field_path)
+
     new_term = GlossaryTermAssociationClass(urn=make_term_urn(f"test-{uuid.uuid4()}"))
-    for patch_mcp in (
+    field_info = _apply_field_patch(
+        graph_client,
+        dataset_urn,
+        field_path,
         DatasetPatchBuilder(dataset_urn)
         .for_field(field_path)
         .add_term(new_term)
-        .parent()
-        .build()
-    ):
-        graph_client.emit_mcp(patch_mcp)
-        pass
-
-    field_info = get_field_info(graph_client, dataset_urn, field_path)
-
-    assert field_info
-    assert field_info.description == "This is a test field"
+        .parent(),
+    )
     assert field_info.glossaryTerms is not None
     assert len(field_info.glossaryTerms.terms) == 1
     assert field_info.glossaryTerms.terms[0].urn == new_term.urn
 
-    for patch_mcp in (
+    field_info = _apply_field_patch(
+        graph_client,
+        dataset_urn,
+        field_path,
         DatasetPatchBuilder(dataset_urn)
         .for_field(field_path)
         .remove_term(new_term.urn)
-        .parent()
-        .build()
-    ):
-        graph_client.emit_mcp(patch_mcp)
-        pass
-
-    field_info = get_field_info(graph_client, dataset_urn, field_path)
-
-    assert field_info
-    assert field_info.description == "This is a test field"
+        .parent(),
+    )
     assert field_info.glossaryTerms is not None
     assert len(field_info.glossaryTerms.terms) == 0
 
@@ -216,75 +227,40 @@ def test_field_tags_patch(patch_dataset):
 
     field_path = "foo.bar"
 
-    editable_field = EditableSchemaMetadataClass(
-        [
-            EditableSchemaFieldInfoClass(
-                fieldPath=field_path, description="This is a test field"
-            )
-        ]
-    )
-    mcpw = MetadataChangeProposalWrapper(entityUrn=dataset_urn, aspect=editable_field)
-
-    graph_client.emit_mcp(mcpw)
-    field_info = get_field_info(graph_client, dataset_urn, field_path)
-    assert field_info
-    assert field_info.description == "This is a test field"
+    _seed_editable_field(graph_client, dataset_urn, field_path)
 
     new_tag_urn = make_tag_urn(tag=f"testTag-{uuid.uuid4()}")
 
     new_tag = TagAssociationClass(tag=new_tag_urn, context="test")
 
-    for patch_mcp in (
-        DatasetPatchBuilder(dataset_urn)
-        .for_field(field_path)
-        .add_tag(new_tag)
-        .parent()
-        .build()
-    ):
-        graph_client.emit_mcp(patch_mcp)
-        pass
+    def add_tag_and_check_single_entry() -> None:
+        field_info = _apply_field_patch(
+            graph_client,
+            dataset_urn,
+            field_path,
+            DatasetPatchBuilder(dataset_urn)
+            .for_field(field_path)
+            .add_tag(new_tag)
+            .parent(),
+        )
+        assert field_info.globalTags is not None
+        assert len(field_info.globalTags.tags) == 1
+        assert field_info.globalTags.tags[0].tag == new_tag.tag
 
-    field_info = get_field_info(graph_client, dataset_urn, field_path)
-
-    assert field_info
-    assert field_info.description == "This is a test field"
-    assert field_info.globalTags is not None
-    assert len(field_info.globalTags.tags) == 1
-    assert field_info.globalTags.tags[0].tag == new_tag.tag
+    add_tag_and_check_single_entry()
 
     # Add the same tag again and verify that it doesn't get added
-    for patch_mcp in (
-        DatasetPatchBuilder(dataset_urn)
-        .for_field(field_path)
-        .add_tag(new_tag)
-        .parent()
-        .build()
-    ):
-        graph_client.emit_mcp(patch_mcp)
-        pass
+    add_tag_and_check_single_entry()
 
-    field_info = get_field_info(graph_client, dataset_urn, field_path)
-
-    assert field_info
-    assert field_info.description == "This is a test field"
-    assert field_info.globalTags is not None
-    assert len(field_info.globalTags.tags) == 1
-    assert field_info.globalTags.tags[0].tag == new_tag.tag
-
-    for patch_mcp in (
+    field_info = _apply_field_patch(
+        graph_client,
+        dataset_urn,
+        field_path,
         DatasetPatchBuilder(dataset_urn)
         .for_field(field_path)
         .remove_tag(new_tag.tag)
-        .parent()
-        .build()
-    ):
-        graph_client.emit_mcp(patch_mcp)
-        pass
-
-    field_info = get_field_info(graph_client, dataset_urn, field_path)
-
-    assert field_info
-    assert field_info.description == "This is a test field"
+        .parent(),
+    )
     assert field_info.globalTags is not None
     assert len(field_info.globalTags.tags) == 0
 
@@ -688,6 +664,37 @@ def test_remove_without_attribution_deletes_all_entries(patch_dataset):
     assert any(t == other_tag for t, _ in stored), "other_tag must be untouched"
 
 
+def _attributed_doc(now: int, text: str, source: str) -> DocumentationAssociationClass:
+    return DocumentationAssociationClass(
+        documentation=text,
+        attribution=MetadataAttributionClass(
+            time=now,
+            actor="urn:li:corpuser:datahub",
+            source=source,
+        ),
+    )
+
+
+def _seed_documentation(
+    graph_client, dataset_urn, now, src_a, src_b, *, include_unattributed=False
+):
+    builder = DatasetPatchBuilder(dataset_urn)
+    if include_unattributed:
+        builder = builder.add_documentation(
+            DocumentationAssociationClass(documentation="Unattributed doc")
+        )
+    for mcp in (
+        builder.add_documentation(_attributed_doc(now, "Doc from A", src_a))
+        .add_documentation(_attributed_doc(now, "Doc from B", src_b))
+        .build()
+    ):
+        graph_client.emit_mcp(mcp)
+
+    return graph_client.get_aspect(
+        entity_urn=dataset_urn, aspect_type=DocumentationClass
+    )
+
+
 def test_documentation_patch(patch_dataset):
     """Test add and remove of documentation entries via the DocumentationTemplate.
 
@@ -700,28 +707,8 @@ def test_documentation_patch(patch_dataset):
     src_b = "urn:li:dataHubAction:docSrcB"
     now = int(time.time() * 1000)
 
-    def make_doc(text: str, source: str) -> DocumentationAssociationClass:
-        return DocumentationAssociationClass(
-            documentation=text,
-            attribution=MetadataAttributionClass(
-                time=now,
-                actor="urn:li:corpuser:datahub",
-                source=source,
-            ),
-        )
-
     # Add two documentation entries from different sources.
-    for mcp in (
-        DatasetPatchBuilder(dataset_urn)
-        .add_documentation(make_doc("Doc from A", src_a))
-        .add_documentation(make_doc("Doc from B", src_b))
-        .build()
-    ):
-        graph_client.emit_mcp(mcp)
-
-    aspect = graph_client.get_aspect(
-        entity_urn=dataset_urn, aspect_type=DocumentationClass
-    )
+    aspect = _seed_documentation(graph_client, dataset_urn, now, src_a, src_b)
     assert aspect is not None
     stored = {
         d.attribution.source if d.attribution else None: d.documentation
@@ -764,30 +751,9 @@ def test_remove_all_documentation(patch_dataset):
     src_b = "urn:li:dataHubAction:removeSrcB"
     now = int(time.time() * 1000)
 
-    def make_doc(text: str, source: str) -> DocumentationAssociationClass:
-        return DocumentationAssociationClass(
-            documentation=text,
-            attribution=MetadataAttributionClass(
-                time=now,
-                actor="urn:li:corpuser:datahub",
-                source=source,
-            ),
-        )
-
     # Seed: one unattributed doc and two attributed docs.
-    for mcp in (
-        DatasetPatchBuilder(dataset_urn)
-        .add_documentation(
-            DocumentationAssociationClass(documentation="Unattributed doc")
-        )
-        .add_documentation(make_doc("Doc from A", src_a))
-        .add_documentation(make_doc("Doc from B", src_b))
-        .build()
-    ):
-        graph_client.emit_mcp(mcp)
-
-    aspect = graph_client.get_aspect(
-        entity_urn=dataset_urn, aspect_type=DocumentationClass
+    aspect = _seed_documentation(
+        graph_client, dataset_urn, now, src_a, src_b, include_unattributed=True
     )
     assert aspect is not None
     assert len(aspect.documentations) == 3, (

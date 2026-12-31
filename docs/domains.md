@@ -63,6 +63,31 @@ By default, you don't need to worry about this. DataHub will auto-generate a uni
 
 Once you've chosen a name and a description, click 'Create' to create the new Domain.
 
+### Managing Domains as YAML
+
+Domains can also be kept in YAML files and applied with the [`datahub domain`](./cli.md#domain-domain-entity) CLI command:
+
+```yaml
+id: campaigns # the domain id, used in its urn: urn:li:domain:campaigns
+display_name: Campaigns
+description: Campaign planning and performance data.
+parent_domain: Marketing # a display name, a domain id or a urn:li:domain:... urn
+owners:
+  - jdoe # a user id, added as a technical owner
+  - id: asmith
+    type: BUSINESS_OWNER
+institutional_memory:
+  elements:
+    - url: https://wiki.example.com/campaigns
+      description: Campaigns runbook
+```
+
+```shell
+datahub domain upsert -f campaigns.domain.yaml
+```
+
+A parent given by display name must match exactly one domain. Use its id or urn when several domains share the name.
+
 ### Assigning an Asset to a Domain
 
 You can assign assets to Domain using the UI or programmatically using the API or during ingestion.
@@ -169,7 +194,17 @@ can edit its description, add / remove owners, and view the assets inside the Do
 </p>
 
 Once you've added assets to a Domain, you can filter search results to limit to those Assets
-within a particular Domain using the left-side search filters.
+within a particular Domain using the left-side search filters. With the **within** operator, the
+filter also matches assets in the Domain's nested Domains.
+
+:::note
+A **within** Domain filter can also match the assets of the [Data Products](./dataproducts.md)
+that belong to the Domain or its nested Domains, even when those assets have no Domain of their own.
+This is off by default. On self-hosted DataHub, set
+`SEARCH_SERVICE_FILTER_DOMAIN_EXPANSION_INCLUDE_DATA_PRODUCTS=true` on GMS (see
+[Environment Variables](./deploy/environment-vars.md)). On DataHub Cloud, contact your DataHub
+representative to turn it on.
+:::
 
 <p align="center">
   <img width="70%"  src="https://raw.githubusercontent.com/datahub-project/static-assets/master//imgs/search-by-domain.png"/>

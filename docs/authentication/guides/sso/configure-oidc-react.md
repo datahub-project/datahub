@@ -19,7 +19,7 @@ Before you do anything, you'll want to set up DataHub with your SSO provider, an
 
 The next step to enabling OIDC involves configuring `datahub-frontend` to enable OIDC authentication with your Identity Provider.
 
-To do so, you must update the `datahub-frontend` [docker.env](../../../../docker/datahub-frontend/env/docker.env) file with the
+To do so, you must update the `datahub-frontend` [frontend.env](../../../../env/docker/frontend.env) file with the
 values received from your identity provider:
 
 ```

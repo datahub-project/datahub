@@ -130,6 +130,15 @@
         "isPopular": true
     },
     {
+        "urn": "urn:li:dataPlatform:azure-analysis-services",
+        "name": "azure-analysis-services",
+        "displayName": "Azure Analysis Services",
+        "description": "Import tabular models, tables, measures, calculated columns, relationships, and lineage from Azure Analysis Services and Power BI Premium XMLA endpoints.",
+        "docsUrl": "https://docs.datahub.com/docs/generated/ingestion/sources/azure-analysis-services/",
+        "recipe": "source:\n    type: azure-analysis-services\n    config:\n        # Azure AS endpoint or Power BI Premium XMLA endpoint.\n        server: \"asazure://<region>.asazure.windows.net/<server>\"\n        # Service principal auth. Add secrets in the Secrets tab and reference them by name.\n        auth_type: service_principal\n        tenant_id: \"${AAS_TENANT_ID}\"\n        client_id: \"${AAS_CLIENT_ID}\"\n        client_secret: \"${AAS_CLIENT_SECRET}\"\n        extract_lineage: true\n        extract_column_level_lineage: true\n        stateful_ingestion:\n            enabled: true\n            remove_stale_metadata: true",
+        "category": "BI & Analytics"
+    },
+    {
         "urn": "urn:li:dataPlatform:powerbi",
         "name": "powerbi-report-server",
         "displayName": "Power BI Report Server",
@@ -866,6 +875,16 @@
         "isPopular": false
     },
     {
+        "urn": "urn:li:dataPlatform:opensearch",
+        "name": "opensearch",
+        "displayName": "OpenSearch",
+        "description": "Import Indices, Index Templates, and Data Streams from OpenSearch and Amazon OpenSearch Service.",
+        "docsUrl": "https://docs.datahub.com/docs/generated/ingestion/sources/opensearch/",
+        "recipe": "source:\n    type: opensearch\n    config:\n        # Coordinates\n        host: # Your OpenSearch host and port, e.g. localhost:9200\n\n        # Credentials\n        # Add secret in Secrets Tab with relevant names for each variable\n        username: null # Your OpenSearch username, e.g. admin\n        password: \"${OPENSEARCH_PASSWORD}\"\n\n        # SSL (enable both for HTTPS clusters)\n        use_ssl: false\n        verify_certs: false\n\n        # Options\n        index_pattern:\n            deny:\n                - '^\\..*'\n        ingest_index_templates: false\n        stateful_ingestion:\n            enabled: true",
+        "category": "Database",
+        "isPopular": false
+    },
+    {
         "urn": "urn:li:dataPlatform:iceberg",
         "name": "iceberg",
         "displayName": "Iceberg",
@@ -967,6 +986,17 @@
         "description": "Import files from a GitHub repository as context Documents.",
         "docsUrl": "https://docs.datahub.com/docs/generated/ingestion/sources/github/",
         "recipe": "source:\n  type: github-documents\n  config:\n    github_token: null\n    repository: org/repo\n    branch: main\n    path_prefix: \"\"\n    file_extensions:\n      - .md\n      - .txt\n    document_import_mode: NATIVE\n    create_repo_root_document: true\n    show_in_global_context: true",
+        "category": "Context Document Sources",
+        "isPopular": false,
+        "isNew": true
+    },
+    {
+        "urn": "urn:li:dataPlatform:gitlab",
+        "name": "gitlab-documents",
+        "displayName": "GitLab",
+        "description": "Import files from a GitLab project as context Documents.",
+        "docsUrl": "https://docs.datahub.com/docs/generated/ingestion/sources/gitlab/",
+        "recipe": "source:\n  type: gitlab-documents\n  config:\n    gitlab_token: null\n    base_url: https://gitlab.com\n    repository: group/project\n    branch: main\n    path_prefix: \"\"\n    file_extensions:\n      - .md\n      - .txt\n    document_import_mode: NATIVE\n    create_repo_root_document: true\n    show_in_global_context: true",
         "category": "Context Document Sources",
         "isPopular": false,
         "isNew": true

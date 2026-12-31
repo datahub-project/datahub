@@ -30,7 +30,11 @@ a legacy URN array and a newer Edge array). The same aspect may be attached to m
 
 This is enforced when entity specs are built (model / registry load) and again when registries are merged at GMS
 startup — including custom / plugin entity registries. Relationship edge uniqueness failures from plugins are never
-soft-ignored, even when `IGNORE_FAILURE_WHEN_LOADING_ENTITY_REGISTRY_PLUGIN` is true.
+soft-ignored, even when `IGNORE_FAILURE_WHEN_LOADING_ENTITY_REGISTRY_PLUGIN` is true. An invalid `referenceableFrom`
+declaration, including one that would create a duplicate edge, follows that flag like any other plugin load error.
+
+A plugin can add an entity type it defines to the destinations of existing relationships with `referenceableFrom`. See
+[referencing a plugin entity from existing URN fields](../modeling/extending-the-metadata-model.md#referencing-a-plugin-entity-from-existing-urn-fields).
 
 While it’s possible to model relationships in rest.li
 as [association resources](https://linkedin.github.io/rest.li/modeling/modeling#association), which often get stored as

@@ -212,7 +212,10 @@ class TestDirectLakeLineageExtraction:
         upstream = mcps[0].aspect.upstreams[0]
         assert "fabric-onelake" in upstream.dataset
 
-    def test_extract_directlake_lineage_with_platform_instance(self):
+    @pytest.mark.parametrize("shared", [False, True])
+    def test_extract_directlake_lineage_with_platform_instance(
+        self, shared: bool
+    ) -> None:
         """Test DirectLake lineage extraction with platform instance mapping."""
         # Create config with server_to_platform_instance mapping
         config = PowerBiDashboardSourceConfig(
@@ -248,7 +251,14 @@ class TestDirectLakeLineageExtraction:
 
         ds_urn = "urn:li:dataset:(urn:li:dataPlatform:powerbi,TestWorkspace.TestDataset.green_tripdata_2017,PROD)"
 
-        mcps = mapper.extract_directlake_lineage(table, ds_urn, workspace)
+        if shared:
+            consumer = self.create_workspace_with_artifact()
+            consumer.id = "consumer"
+            assert mapper.extract_directlake_lineage(table, ds_urn, consumer) == []
+            with mapper.workspace_context({workspace.id: workspace}):
+                mcps = mapper.extract_directlake_lineage(table, ds_urn, consumer)
+        else:
+            mcps = mapper.extract_directlake_lineage(table, ds_urn, workspace)
 
         assert len(mcps) == 1
         assert mcps[0].entityUrn == ds_urn

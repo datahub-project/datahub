@@ -55,6 +55,7 @@
     "executions.summaryRunning": "Ingestion kjører...",
     "executions.summarySucceededWithWarnings": "Ingestion ble fullført med noen advarsler.",
     "executions.summarySuccess": "Ingestion ble fullført uten feil eller advarsler.",
+    "executions.summaryTimedOut": "Ingestion ble ikke fullført innen tidsgrensen.",
     "executions.summaryUnknown": "Ingestion-status ikke gjenkjent.",
     "executions.viewMore": "Vis mer",
     "filters.allStatuses": "Alle statuser",
@@ -123,6 +124,8 @@
     "source.createError": "Kunne ikke opprette ingestion-kilde!",
     "source.createErrorInterpolated": "Kunne ikke opprette ingestion-kilde!: \n {{error}}",
     "source.createSuccess": "Ingestion-kilde opprettet!",
+    "source.emptyLastRunFilterSubtitle": "Kilder som kjørte før en oppgradering kan bruke noen minutter på å vises mens siste kjøring indekseres.",
+    "source.emptyLastRunFilterTitle": "Ingen kilder med denne statusen for siste kjøring",
     "source.emptySearchSubtitle": "Prøv et annet søk med minst 3 tegn...",
     "source.emptySearchTitle": "Ingen søkeresultater!",
     "source.emptyTitle": "Ingen {{sourceType}} ennå!",
@@ -162,5 +165,6 @@
     "status.succeeded": "Vellykket",
     "status.succeededWithWarnings": "Vellykket med advarsler",
     "status.success": "Vellykket",
+    "status.timedOut": "Tidsavbrudd",
     "status.upForRetry": "Klar for nytt forsøk"
 }

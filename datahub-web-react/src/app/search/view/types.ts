@@ -48,5 +48,11 @@ export interface ViewBuilderState {
          * The Filter for the View.
          */
         filter?: DataHubViewFilter;
+
+        /**
+         * The search template URN that searches through the View use. This builder has no field for
+         * it; it is kept so that an edit does not drop it.
+         */
+        searchTemplate?: string | null;
     };
 }

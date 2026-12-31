@@ -13,6 +13,7 @@ import com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2LegacySettin
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -29,6 +30,7 @@ public class MultiEntitySettingsBuilder implements SettingsBuilder {
   public final Map<String, Object> settings;
   private final Map<String, Object> analyzerConfiguration;
   private final Integer maxFieldsLimit;
+  private final int minTokenLength;
   @Nonnull private final SearchGroupIndexSettingsConfiguration defaultSearchGroupSettings;
   @Nonnull private final Map<String, SearchGroupIndexSettingsConfiguration> searchGroupSettings;
   @Nonnull private final IndexConvention indexConvention;
@@ -74,6 +76,7 @@ public class MultiEntitySettingsBuilder implements SettingsBuilder {
     this.searchClientShim = searchClientShim;
     this.semanticSearchConfiguration = semanticSearchConfiguration;
     this.maxFieldsLimit = entityIndexConfiguration.getV3().getMaxFieldsLimit();
+    this.minTokenLength = entityIndexConfiguration.getV3().getMinTokenLength();
     this.defaultSearchGroupSettings =
         Optional.ofNullable(entityIndexConfiguration.getV3().getDefaultSettings())
             .orElseGet(SearchGroupIndexSettingsConfiguration::new);
@@ -129,6 +132,27 @@ public class MultiEntitySettingsBuilder implements SettingsBuilder {
   }
 
   /**
+   * The longest word the V3 analyzers keep: the {@code max} of the {@code v3_max_token_length}
+   * filter in the analyzer configuration this builder loads, which drops a longer word whole. With
+   * no analyzer configuration, or no such filter in it, the analyzers drop no word for its length.
+   *
+   * @param analyzerConfig the {@code entityIndex.v3.analyzerConfig} resource the constructor loads
+   */
+  public static int maxTokenLength(@Nullable String analyzerConfig) {
+    if (analyzerConfig == null || analyzerConfig.trim().isEmpty()) {
+      return Integer.MAX_VALUE;
+    }
+    try {
+      Object filters = loadAnalyzerConfigurationFromResource(analyzerConfig).get("filter");
+      Object filter = filters instanceof Map<?, ?> named ? named.get("v3_max_token_length") : null;
+      Object max = filter instanceof Map<?, ?> settings ? settings.get("max") : null;
+      return max instanceof Number length ? length.intValue() : Integer.MAX_VALUE;
+    } catch (IOException e) {
+      throw new UncheckedIOException(e);
+    }
+  }
+
+  /**
    * Builds base settings from explicit V3 analyzer configuration. The V3 analyzers reuse V2 filters
    * (synonyms, stop words, stem overrides), and legacy browse paths use V2's path analyzers; the V2
    * analysis is merged in getSettings where IndexConfiguration is available.
@@ -168,6 +192,14 @@ public class MultiEntitySettingsBuilder implements SettingsBuilder {
     Map<String, Object> legacyAnalysis =
         new V2LegacySettingsBuilder(indexConfiguration, indexConvention, false)
             .buildAnalysisSettings(indexConfiguration, false);
+    legacyAnalysis =
+        mergeAnalysisSections(
+            legacyAnalysis,
+            Map.of(
+                V2LegacySettingsBuilder.FILTER,
+                Map.of(
+                    V2LegacySettingsBuilder.MIN_LENGTH,
+                    Map.of("type", "length", "min", minTokenLength))));
     if (analyzerConfiguration == null || analyzerConfiguration.isEmpty()) {
       return withRichTextAnalyzers(new HashMap<>(legacyAnalysis));
     }

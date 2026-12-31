@@ -15,6 +15,8 @@ import pytest
 import requests
 
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.source.common.m_query import parser as mquery_parser
+from datahub.ingestion.source.common.m_query.data_classes import Lineage
 from datahub.ingestion.source.powerbi.config import (
     PowerBiDashboardSourceConfig,
     PowerBiDashboardSourceReport,
@@ -22,8 +24,6 @@ from datahub.ingestion.source.powerbi.config import (
 from datahub.ingestion.source.powerbi.dataplatform_instance_resolver import (
     create_dataplatform_instance_resolver,
 )
-from datahub.ingestion.source.powerbi.m_query import parser as mquery_parser
-from datahub.ingestion.source.powerbi.m_query.data_classes import Lineage
 from datahub.ingestion.source.powerbi.powerbi import Mapper
 from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     Column,
@@ -271,17 +271,13 @@ def make_user(
 # --- mapper and M-Query -----------------------------------------------------
 
 
-def make_mapper(config: PowerBiDashboardSourceConfig, workspace: Workspace) -> Mapper:
-    mapper = Mapper(
+def make_mapper(config: PowerBiDashboardSourceConfig) -> Mapper:
+    return Mapper(
         ctx=PipelineContext(run_id="test"),
         config=config,
         reporter=PowerBiDashboardSourceReport(),
         dataplatform_instance_resolver=create_dataplatform_instance_resolver(config),
     )
-    # The source emits the workspace container first; that call also fixes
-    # the parent container key every later entity is attached to.
-    list(mapper.generate_container_for_workspace(workspace))
-    return mapper
 
 
 def m_query_lineages(

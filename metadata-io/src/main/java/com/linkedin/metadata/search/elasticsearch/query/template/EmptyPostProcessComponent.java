@@ -12,7 +12,9 @@ import javax.annotation.Nullable;
 
 /**
  * Registered {@code postProcess} v1 when no other implementation occupies that name and version. It
- * accepts the stored config and does not reorder hits.
+ * accepts the stored config and does not reorder hits, so it does not score the window stage (the
+ * top-level {@code ranking} signals). The engine stage ({@code ranking.rescore}) runs inside the
+ * search engine whether or not a component is registered.
  */
 public final class EmptyPostProcessComponent implements PostProcessComponent {
   public static final String NAME = "postProcess";

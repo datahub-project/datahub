@@ -12,7 +12,11 @@ from pydantic import Field, PositiveInt, model_validator
 from sqlglot.tokens import Token, TokenType
 from typing_extensions import NotRequired, TypedDict
 
-from datahub.configuration.common import AllowDenyPattern, HiddenFromDocs
+from datahub.configuration.common import (
+    AllowDenyPattern,
+    ConfigurationError,
+    HiddenFromDocs,
+)
 from datahub.configuration.time_window_config import (
     BaseTimeWindowConfig,
     get_time_bucket,
@@ -61,6 +65,7 @@ from datahub.sql_parsing.sql_parsing_aggregator import (
 from datahub.sql_parsing.sqlglot_utils import get_dialect, get_query_fingerprint
 from datahub.utilities.file_backed_collections import (
     ConnectionWrapper,
+    DeserializationError,
     FileBackedDict,
     FileBackedList,
 )
@@ -215,8 +220,11 @@ class BigQueryQueriesExtractor(Closeable):
         schema_resolver: Optional[SchemaResolver] = None,
         discovered_tables: Optional[Collection[str]] = None,
         discovered_locations: Optional[Collection[str]] = None,
+        skip_project_ids: Optional[Collection[str]] = None,
     ):
         self.connection = connection
+        # Projects schema extraction already reported as having no BigQuery API.
+        self.skip_project_ids = frozenset(skip_project_ids or ())
 
         self.config = config
         self.filters = filters
@@ -367,7 +375,8 @@ class BigQueryQueriesExtractor(Closeable):
     def get_workunits_internal(
         self,
     ) -> Iterable[MetadataWorkUnit]:
-        # TODO: Add some logic to check if the cached audit log is stale or not.
+        # TODO: A cached audit log is reused without checking that it covers the
+        # configured time window or is complete. Unreadable rows are reported.
         # The cache key should then also cover capture_job_labels_as_query_properties,
         # since a cache written with the flag off has no labels to replay.
         audit_log_file = self.local_temp_path / "audit_log.sqlite"
@@ -389,6 +398,8 @@ class BigQueryQueriesExtractor(Closeable):
                 for project in get_projects(
                     self.schema_api, self.structured_report, self.filters
                 ):
+                    if project.id in self.skip_project_ids:
+                        continue
                     for entry in self.fetch_query_log(project):
                         self.report.num_queries_by_project[project.id] += 1
                         queries.append(entry)
@@ -399,9 +410,20 @@ class BigQueryQueriesExtractor(Closeable):
             # Preprocessing stage that deduplicates the queries using query hash per usage bucket
             # Note: FileBackedDict is an ordered dictionary, so the order of execution of
             # queries is inherently maintained
-            queries_deduped: FileBackedDict[Dict[int, ObservedQuery]] = (
-                self.deduplicate_queries(queries)
-            )
+            try:
+                queries_deduped: FileBackedDict[Dict[int, ObservedQuery]] = (
+                    self.deduplicate_queries(queries)
+                )
+            except DeserializationError as e:
+                # A file written in this run can't be from another DataHub version.
+                if not use_cached_audit_log:
+                    raise
+                raise ConfigurationError(
+                    f"Failed to load the cached BigQuery audit log at {audit_log_file}. "
+                    "It was probably written by a different version of DataHub, or is corrupted. "
+                    "Delete this file, or set local_temp_path to an empty directory, "
+                    "and re-run ingestion."
+                ) from e
             self.report.num_unique_queries = len(queries_deduped)
             logger.info(f"Found {self.report.num_unique_queries} unique queries")
 
@@ -468,7 +490,8 @@ class BigQueryQueriesExtractor(Closeable):
                 observed_query.usage_multiplier += 1
                 # Entries are time-ordered only within one project and region, so keep
                 # the newest job's timestamp, labels and extra_info (job_id etc.) rather
-                # than the last one read. user and session_id stay first-seen.
+                # than the last one read. user, session_id and source_query_id stay
+                # first-seen; source_query_id names the job whose text is parsed.
                 if observed_query.timestamp is None or (
                     query.timestamp is not None
                     and query.timestamp >= observed_query.timestamp
@@ -492,6 +515,20 @@ class BigQueryQueriesExtractor(Closeable):
                     yield entry
             except Exception as exc:
                 errored_regions.add(region)
+                if (
+                    f"The project {project.id} has not enabled BigQuery." in str(exc)
+                    and not self.filters.filter_config.project_ids
+                ):
+                    self.structured_report.warning(
+                        title="BigQuery API not enabled for project",
+                        message="Skipped query history: the BigQuery API is not enabled in this project.",
+                        context=project.id,
+                        exc=exc,
+                    )
+                    # BigQuery is off for the whole project: skip its other regions
+                    # and the empty-regions warning.
+                    errored_regions.update(regions)
+                    break
                 self.structured_report.failure(
                     title="BigQuery query log fetch failed",
                     message="Error fetching query log from BQ project for region",
@@ -550,10 +587,14 @@ class BigQueryQueriesExtractor(Closeable):
             try:
                 entry = self._parse_audit_log_row(row)
             except Exception as e:
+                # The exception text can quote row values, so only DEBUG gets it.
+                logger.debug("Error parsing query log row", exc_info=True)
                 self.structured_report.warning(
                     "Error parsing query log row",
-                    context=f"{row}",
-                    exc=e,
+                    context=(
+                        f"job {row.get('job_id')} in project {row.get('project_id')}: "
+                        f"{type(e).__name__}"
+                    ),
                 )
             else:
                 yield entry
@@ -585,6 +626,7 @@ class BigQueryQueriesExtractor(Closeable):
             default_db=row["project_id"],
             default_schema=TEMP_TABLE_QUALIFIER,
             query_hash=row["query_hash"],
+            source_query_id=row["job_id"],
             extra_info={
                 "job_id": row["job_id"],
                 "statement_type": row["statement_type"],

@@ -43,17 +43,18 @@ public class CreateViewResolver implements DataFetcher<CompletableFuture<DataHub
           if (ViewUtils.canCreateView(
               DataHubViewType.valueOf(input.getViewType().toString()), context)) {
             try {
+              final com.linkedin.view.DataHubViewDefinition definition =
+                  ViewUtils.mapDefinition(
+                      input.getDefinition(), context.getOperationContext().getAspectRetriever());
               final Urn urn =
                   _viewService.createView(
                       context.getOperationContext(),
                       DataHubViewType.valueOf(input.getViewType().toString()),
                       input.getName(),
                       input.getDescription(),
-                      ViewUtils.mapDefinition(
-                          input.getDefinition(),
-                          context.getOperationContext().getAspectRetriever()),
+                      definition,
                       System.currentTimeMillis());
-              return createView(urn, input);
+              return createView(urn, input, definition);
             } catch (Exception e) {
               throw new RuntimeException(
                   String.format("Failed to create View with input: %s", input), e);
@@ -66,7 +67,10 @@ public class CreateViewResolver implements DataFetcher<CompletableFuture<DataHub
         "get");
   }
 
-  private DataHubView createView(@Nonnull final Urn urn, @Nonnull final CreateViewInput input) {
+  private DataHubView createView(
+      @Nonnull final Urn urn,
+      @Nonnull final CreateViewInput input,
+      @Nonnull final com.linkedin.view.DataHubViewDefinition definition) {
     final DataHubViewFilter.Builder filterBuilder = new DataHubViewFilter.Builder();
 
     if (input.getDefinition().getFilter().getJson() != null) {
@@ -99,7 +103,9 @@ public class CreateViewResolver implements DataFetcher<CompletableFuture<DataHub
         .setDescription(input.getDescription())
         .setDefinition(
             new DataHubViewDefinition(
-                input.getDefinition().getEntityTypes(), filterBuilder.build()))
+                input.getDefinition().getEntityTypes(),
+                filterBuilder.build(),
+                definition.hasSearchTemplate() ? definition.getSearchTemplate().toString() : null))
         .build();
   }
 }

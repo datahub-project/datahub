@@ -258,10 +258,9 @@ class QuickstartVersionMappingConfig(BaseModel):
             return QuickstartVersionMappingConfig(
                 quickstart_version_map={
                     "default": QuickstartExecutionPlan(
-                        # Same as the committed default: v1.9.0 compose on OpenSearch 2.19.3.
-                        # master here would download the OpenSearch 3 compose with no 2.x pin.
-                        composefile_git_ref="v1.9.0",
-                        docker_tag="v1.9.0",
+                        # Same as the committed default.
+                        composefile_git_ref="master",
+                        docker_tag="v1.10.0",
                         mysql_tag="8.2",
                     ),
                 }
@@ -273,8 +272,13 @@ class QuickstartVersionMappingConfig(BaseModel):
         if config.quickstart_version_map.get("stable") is None:
             try:
                 release = cls._fetch_latest_version()
-                config.quickstart_version_map["stable"] = QuickstartExecutionPlan(
-                    composefile_git_ref=release, docker_tag=release, mysql_tag="8.2"
+                # A release with its own mapping entry keeps it, so stable gets the same compose and
+                # images as that entry instead of the release tag's compose.
+                config.quickstart_version_map["stable"] = (
+                    config.quickstart_version_map.get(release)
+                    or QuickstartExecutionPlan(
+                        composefile_git_ref=release, docker_tag=release, mysql_tag="8.2"
+                    )
                 )
             except Exception:
                 click.echo(

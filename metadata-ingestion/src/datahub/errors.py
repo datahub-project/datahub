@@ -1,4 +1,5 @@
 from datahub.configuration.common import MetaError
+from datahub.utilities.urns.error import InvalidUrnError
 
 # TODO: Move all other error types to this file.
 
@@ -21,6 +22,14 @@ class MultipleItemsFoundError(SdkUsageError):
 
 class SchemaFieldKeyError(SdkUsageError, KeyError):
     pass
+
+
+class InvalidUpstreamUrnError(SdkUsageError, InvalidUrnError):
+    """A lineage input is not a URN of the entity type the setter expects.
+
+    Subclasses ``InvalidUrnError`` so callers that already catch URN parse
+    errors from these setters keep working.
+    """
 
 
 class IngestionAttributionWarning(Warning):

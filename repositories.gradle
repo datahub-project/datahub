@@ -1,11 +1,35 @@
-// Used for buildscript dependency resolution (applied in buildSrc and root build.gradle buildscript blocks).
-// Project dependency resolution is centralized via dependencyResolutionManagement in settings.gradle.
-// URLs are resolved (with legacy-property fallback) in settings.gradle / buildSrc/settings.gradle and
-// stored in gradle.ext before this script is ever evaluated.
-repositories {
-    gradlePluginPortal()
-    mavenLocal()
-    maven { url = gradle.ext['datahub.dependencies.maven.central'] }
-    maven { url = gradle.ext['datahub.dependencies.maven.confluent'] }
-    maven { url = gradle.ext['datahub.dependencies.maven.linkedinOpenSource'] } // GMA, pegasus
+// Shared by settings, the root buildscript and buildSrc. The Plugin Portal redirects missing
+// modules to Central, so excluding vendor modules from the Central URL alone still risks 429s.
+gradle.ext.configureDataHubRepositories = { RepositoryHandler repos ->
+    repos.gradlePluginPortal()
+    repos.mavenLocal()
+    repos.maven { url = gradle.ext['datahub.dependencies.maven.central'] }
+    def confluent = repos.maven { url = gradle.ext['datahub.dependencies.maven.confluent'] }
+    def linkedin = repos.maven { url = gradle.ext['datahub.dependencies.maven.linkedinOpenSource'] }
+
+    repos.exclusiveContent {
+        forRepositories(confluent)
+        filter {
+            // Only the Confluent build of kafka-clients lives here.
+            includeVersionByRegex(/org\.apache\.kafka/, 'kafka-clients', '.*-ccs')
+            // logredactor and logredactor-metrics share this group but live on Central.
+            includeModule('io.confluent', 'kafka-avro-serializer')
+            includeModule('io.confluent', 'kafka-streams-avro-serde')
+            includeModule('io.confluent', 'kafka-schema-registry-client')
+            includeModule('io.confluent', 'kafka-schema-serializer')
+            includeModule('io.confluent', 'common-utils')
+            // Parent POMs are resolved separately and do not appear in dependency locks.
+            includeModule('io.confluent', 'kafka-schema-registry-parent')
+            includeModule('io.confluent', 'rest-utils-parent')
+            includeModule('io.confluent', 'common')
+            includeModule('io.confluent', 'common-parent')
+        }
+    }
+    repos.exclusiveContent {
+        forRepositories(linkedin)
+        filter {
+            includeGroup('com.linkedin.pegasus')
+            includeGroup('com.linkedin.parseq')
+        }
+    }
 }

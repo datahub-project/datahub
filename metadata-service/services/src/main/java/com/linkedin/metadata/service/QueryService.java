@@ -9,6 +9,7 @@ import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.SystemEntityClient;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.entity.AspectUtils;
+import com.linkedin.metadata.entity.WrittenEntity;
 import com.linkedin.metadata.key.QueryKey;
 import com.linkedin.metadata.utils.EntityKeyUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
@@ -54,9 +55,9 @@ public class QueryService extends BaseService {
    * @param subjects the query subjects
    * @param authentication the current authentication
    * @param currentTimeMs the current time in millis
-   * @return the urn of the newly created View
+   * @return the urn of the newly created Query with the aspects the write persisted
    */
-  public Urn createQuery(
+  public WrittenEntity createQuery(
       @Nonnull OperationContext opContext,
       @Nullable String name,
       @Nullable String description,
@@ -93,17 +94,15 @@ public class QueryService extends BaseService {
     // 3. Write the new query to GMS, return the new URN.
     try {
       final Urn entityUrn = EntityKeyUtils.convertEntityKeyToUrn(key, Constants.QUERY_ENTITY_NAME);
-      this.entityClient.ingestProposal(
-          opContext,
-          AspectUtils.buildMetadataChangeProposal(
-              entityUrn, Constants.QUERY_PROPERTIES_ASPECT_NAME, queryProperties),
-          false);
-      return UrnUtils.getUrn(
-          this.entityClient.ingestProposal(
+      return WrittenEntity.of(
+          entityUrn,
+          this.entityClient.batchIngestProposalsReturningWritten(
               opContext,
-              AspectUtils.buildMetadataChangeProposal(
-                  entityUrn, Constants.QUERY_SUBJECTS_ASPECT_NAME, querySubjects),
-              false));
+              List.of(
+                  AspectUtils.buildMetadataChangeProposal(
+                      entityUrn, Constants.QUERY_PROPERTIES_ASPECT_NAME, queryProperties),
+                  AspectUtils.buildMetadataChangeProposal(
+                      entityUrn, Constants.QUERY_SUBJECTS_ASPECT_NAME, querySubjects))));
     } catch (Exception e) {
       throw new RuntimeException("Failed to create Query", e);
     }
@@ -122,8 +121,9 @@ public class QueryService extends BaseService {
    * @param subjects the query subjects
    * @param authentication the current authentication
    * @param currentTimeMs the current time in millis
+   * @return the urn of the Query with the aspects the write persisted
    */
-  public void updateQuery(
+  public WrittenEntity updateQuery(
       @Nonnull OperationContext opContext,
       @Nonnull Urn urn,
       @Nullable String name,
@@ -171,7 +171,8 @@ public class QueryService extends BaseService {
                 Constants.QUERY_SUBJECTS_ASPECT_NAME,
                 new QuerySubjects().setSubjects(new QuerySubjectArray(subjects))));
       }
-      this.entityClient.batchIngestProposals(opContext, aspectsToIngest, false);
+      return WrittenEntity.of(
+          urn, this.entityClient.batchIngestProposalsReturningWritten(opContext, aspectsToIngest));
     } catch (Exception e) {
       throw new RuntimeException(String.format("Failed to update View with urn %s", urn), e);
     }

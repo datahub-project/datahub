@@ -34,6 +34,25 @@ const CategoryType = styled.div`
     font-size: 14px;
 `;
 
+const CategoryWithCustomType = styled.div`
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    min-width: 0;
+`;
+
+const CustomType = styled.div`
+    font-family: Mulish;
+    color: ${(props) => props.theme.colors.textSecondary};
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    /* Fill the cell without widening the column, so long values truncate at the cell's width. */
+    width: 0;
+    min-width: 100%;
+    font-size: 12px;
+`;
+
 const LastRun = styled(Typography.Text)`
     font-family: Mulish;
     color: ${(props) => props.theme.colors.text};
@@ -73,14 +92,18 @@ export const useAssertionsTableColumns = ({
         if (record.groupName || !record?.type) {
             return null;
         }
-        const category = <CategoryType key={record.urn}>{getAssertionGroupName(record.type)}</CategoryType>;
+        const categoryName = getAssertionGroupName(record.type);
         const customType = getCustomAssertionType(record.assertion);
-        return customType ? (
+        if (!customType) {
+            return <CategoryType key={record.urn}>{categoryName}</CategoryType>;
+        }
+        return (
             <Tooltip key={record.urn} placement="topLeft" title={customType}>
-                {category}
+                <CategoryWithCustomType>
+                    <CategoryType>{categoryName}</CategoryType>
+                    <CustomType>{customType}</CustomType>
+                </CategoryWithCustomType>
             </Tooltip>
-        ) : (
-            category
         );
     }, []);
 
@@ -184,15 +207,21 @@ export const useSetFilterFromURLParams = (
     const history = useHistory();
     const assertionType = getQueryParams('assertion_type', location);
     const assertionStatus = getQueryParams('assertion_status', location);
+    const customType = getQueryParams('assertion_custom_type', location);
 
     useEffect(() => {
-        if (assertionType || assertionStatus) {
-            const decodedAssertionType = decodeURIComponent(assertionType || '');
-            const decodedAssertionStatus = decodeURIComponent(assertionStatus || '');
+        if (assertionType || assertionStatus || customType) {
+            const decodedAssertionType = assertionType || '';
+            const decodedAssertionStatus = assertionStatus || '';
 
             const updatedFilterCriteria = { ...filter.filterCriteria };
             if (decodedAssertionType) {
                 updatedFilterCriteria.type = [decodedAssertionType as AssertionType];
+            }
+            if (customType) {
+                updatedFilterCriteria.category = [customType];
+            } else if (decodedAssertionType) {
+                updatedFilterCriteria.category = [];
             }
             if (decodedAssertionStatus) {
                 updatedFilterCriteria.status = [decodedAssertionStatus as AssertionResultType];
@@ -201,16 +230,17 @@ export const useSetFilterFromURLParams = (
             const newUrlParams = new URLSearchParams(location.search);
             newUrlParams.delete('assertion_type');
             newUrlParams.delete('assertion_status');
+            newUrlParams.delete('assertion_custom_type');
             const newUrl = `${location.pathname}?${newUrlParams.toString()}`;
 
-            if (assertionType || assertionStatus) {
+            if (assertionType || assertionStatus || customType) {
                 setFilters({ ...filter, filterCriteria: updatedFilterCriteria });
             }
 
             history.replace(newUrl);
         }
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, [assertionType, assertionStatus, location, history]);
+    }, [assertionType, assertionStatus, customType, location, history]);
 
     return { filter };
 };

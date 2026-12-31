@@ -326,6 +326,7 @@ public class SystemOperationContextFactory {
         .viewAuthorizationConfiguration(
             resolveViewAuthorizationConfiguration(
                 configurationProvider.getAuthorization().getView(), entityRegistry))
+        .entitySnapshotting(configurationProvider.getFeatureFlags().isEntitySnapshotting())
         .sessionContextEnricher(sessionContextEnricher)
         .build();
   }

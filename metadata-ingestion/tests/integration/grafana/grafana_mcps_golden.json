@@ -76,22 +76,6 @@
     "entityType": "container",
     "entityUrn": "urn:li:container:a43000865444793eb86e9a7c2f1978cf",
     "changeType": "UPSERT",
-    "aspectName": "container",
-    "aspect": {
-        "json": {
-            "container": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7"
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1720785600000,
-        "runId": "grafana-test",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "container",
-    "entityUrn": "urn:li:container:a43000865444793eb86e9a7c2f1978cf",
-    "changeType": "UPSERT",
     "aspectName": "browsePathsV2",
     "aspect": {
         "json": {
@@ -99,10 +83,6 @@
                 {
                     "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:grafana,local-grafana)",
                     "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:grafana,local-grafana)"
-                },
-                {
-                    "id": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7",
-                    "urn": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7"
                 }
             ]
         }
@@ -146,6 +126,7 @@
                 "dashboard_title": "Test Integration Dashboard"
             },
             "name": "Response Times by Dimension",
+            "qualifiedName": "Test Integration Dashboard/Response Times by Dimension (2)",
             "description": "Grafana panel 'Response Times by Dimension' in dashboard 'Test Integration Dashboard' using datasource test-postgres",
             "tags": []
         }
@@ -411,6 +392,7 @@
                 "dashboard_title": "Test Integration Dashboard"
             },
             "name": "Recent Metrics",
+            "qualifiedName": "Test Integration Dashboard/Recent Metrics (4)",
             "description": "Grafana panel 'Recent Metrics' in dashboard 'Test Integration Dashboard' using datasource test-postgres",
             "tags": []
         }
@@ -666,6 +648,7 @@
                 "dashboard_title": "Test Integration Dashboard"
             },
             "name": "Total Metrics Count",
+            "qualifiedName": "Test Integration Dashboard/Total Metrics Count (5)",
             "description": "Grafana panel 'Total Metrics Count' in dashboard 'Test Integration Dashboard' using datasource test-postgres",
             "tags": []
         }
@@ -767,10 +750,6 @@
                 {
                     "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:grafana,local-grafana)",
                     "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:grafana,local-grafana)"
-                },
-                {
-                    "id": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7",
-                    "urn": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7"
                 },
                 {
                     "id": "urn:li:container:a43000865444793eb86e9a7c2f1978cf",
@@ -1013,10 +992,6 @@
                     "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:grafana,local-grafana)"
                 },
                 {
-                    "id": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7",
-                    "urn": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7"
-                },
-                {
                     "id": "urn:li:container:a43000865444793eb86e9a7c2f1978cf",
                     "urn": "urn:li:container:a43000865444793eb86e9a7c2f1978cf"
                 }
@@ -1042,10 +1017,6 @@
                     "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:grafana,local-grafana)"
                 },
                 {
-                    "id": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7",
-                    "urn": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7"
-                },
-                {
                     "id": "urn:li:container:a43000865444793eb86e9a7c2f1978cf",
                     "urn": "urn:li:container:a43000865444793eb86e9a7c2f1978cf"
                 }
@@ -1069,10 +1040,6 @@
                 {
                     "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:grafana,local-grafana)",
                     "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:grafana,local-grafana)"
-                },
-                {
-                    "id": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7",
-                    "urn": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7"
                 },
                 {
                     "id": "urn:li:container:a43000865444793eb86e9a7c2f1978cf",
@@ -1301,10 +1268,6 @@
                 {
                     "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:grafana,local-grafana)",
                     "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:grafana,local-grafana)"
-                },
-                {
-                    "id": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7",
-                    "urn": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7"
                 },
                 {
                     "id": "urn:li:container:a43000865444793eb86e9a7c2f1978cf",
@@ -1597,10 +1560,6 @@
                     "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:grafana,local-grafana)"
                 },
                 {
-                    "id": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7",
-                    "urn": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7"
-                },
-                {
                     "id": "urn:li:container:a43000865444793eb86e9a7c2f1978cf",
                     "urn": "urn:li:container:a43000865444793eb86e9a7c2f1978cf"
                 }
@@ -1742,6 +1701,7 @@
                 "dashboard_title": "Test Integration Dashboard"
             },
             "name": "System Metrics",
+            "qualifiedName": "Test Integration Dashboard/System Metrics (6)",
             "description": "Grafana panel 'System Metrics' in dashboard 'Test Integration Dashboard' using datasource test-prometheus",
             "tags": []
         }
@@ -1880,10 +1840,6 @@
                 {
                     "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:grafana,local-grafana)",
                     "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:grafana,local-grafana)"
-                },
-                {
-                    "id": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7",
-                    "urn": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7"
                 },
                 {
                     "id": "urn:li:container:a43000865444793eb86e9a7c2f1978cf",
@@ -2107,10 +2063,6 @@
                     "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:grafana,local-grafana)"
                 },
                 {
-                    "id": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7",
-                    "urn": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7"
-                },
-                {
                     "id": "urn:li:container:a43000865444793eb86e9a7c2f1978cf",
                     "urn": "urn:li:container:a43000865444793eb86e9a7c2f1978cf"
                 }
@@ -2197,10 +2149,6 @@
                 {
                     "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:grafana,local-grafana)",
                     "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:grafana,local-grafana)"
-                },
-                {
-                    "id": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7",
-                    "urn": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7"
                 },
                 {
                     "id": "urn:li:container:a43000865444793eb86e9a7c2f1978cf",
@@ -2341,10 +2289,6 @@
                 {
                     "id": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:grafana,local-grafana)",
                     "urn": "urn:li:dataPlatformInstance:(urn:li:dataPlatform:grafana,local-grafana)"
-                },
-                {
-                    "id": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7",
-                    "urn": "urn:li:container:3f7f0ee1c1c6a62d266aa117b9a9bbc7"
                 },
                 {
                     "id": "urn:li:container:a43000865444793eb86e9a7c2f1978cf",

@@ -75,8 +75,15 @@ services:
       - NIFI_CLUSTER_IS_NODE=true
       - NIFI_CLUSTER_NODE_PROTOCOL_PORT=7080
       - NIFI_ZK_CONNECT_STRING=nifi_zookeeper:52181
-      - NIFI_ELECTION_MAX_WAIT=1 min
+      - NIFI_ELECTION_MAX_WAIT=10 secs
+      - NIFI_ELECTION_MAX_CANDIDATES=1
       - NIFI_SENSITIVE_PROPS_KEY=admin@datahub
+    healthcheck:
+      test: ["CMD", "curl", "-sf", "http://nifi01:9080/nifi-api/controller/cluster"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+      start_period: 15s
 
 
   nifi02:
@@ -84,7 +91,10 @@ services:
     container_name: nifi02 
     hostname: nifi02 
     depends_on:
-      - nifi_zookeeper
+      nifi_zookeeper:
+        condition: service_started
+      nifi01:
+        condition: service_healthy
     ports:
       - 9081:9081
     volumes:
@@ -94,7 +104,8 @@ services:
       - NIFI_CLUSTER_IS_NODE=true
       - NIFI_CLUSTER_NODE_PROTOCOL_PORT=7080
       - NIFI_ZK_CONNECT_STRING=nifi_zookeeper:52181
-      - NIFI_ELECTION_MAX_WAIT=1 min
+      - NIFI_ELECTION_MAX_WAIT=10 secs
+      - NIFI_ELECTION_MAX_CANDIDATES=1
       - NIFI_SENSITIVE_PROPS_KEY=admin@datahub
 
   nifi03:
@@ -102,7 +113,10 @@ services:
       container_name: nifi03
       hostname: nifi03    
       depends_on:
-        - nifi_zookeeper
+        nifi_zookeeper:
+          condition: service_started
+        nifi01:
+          condition: service_healthy
       ports:
         - 9082:9082
       volumes:
@@ -112,7 +126,8 @@ services:
         - NIFI_CLUSTER_IS_NODE=true
         - NIFI_CLUSTER_NODE_PROTOCOL_PORT=7080
         - NIFI_ZK_CONNECT_STRING=nifi_zookeeper:52181
-        - NIFI_ELECTION_MAX_WAIT=1 min
+        - NIFI_ELECTION_MAX_WAIT=10 secs
+        - NIFI_ELECTION_MAX_CANDIDATES=1
         - NIFI_SENSITIVE_PROPS_KEY=admin@datahub
 
   sftp_public_host:

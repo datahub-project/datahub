@@ -102,7 +102,7 @@ repos:
         name: Check quickstart docker-compose config is up-to-date
         entry: bash .github/scripts/check_quickstart_compose.sh
         language: system
-        files: ^docker/.*$
+        files: ^(docker|env)/.*$
         pass_filenames: false
         stages:
           - pre-commit
@@ -185,6 +185,18 @@ repos:
         entry: python3 .github/scripts/check_p0_dependencies.py
         language: system
         files: ^smoke-test/.*\.py$
+        pass_filenames: false
+        stages:
+          - pre-commit
+
+      - id: smoke-test-backend-markers
+        name: Smoke tests declare the backend capabilities they use
+        description: A smoke test that uses Kafka, the SQL database or the docker
+          CLI without a requires(...) marker runs on the Docker-free local lane and
+          fails there
+        entry: python3 .github/scripts/check_backend_markers.py
+        language: system
+        files: ^(smoke-test/.*\.py|\.github/scripts/check_backend_markers\.py)$
         pass_filenames: false
         stages:
           - pre-commit

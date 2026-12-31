@@ -322,10 +322,8 @@ def test_invalid_trace_id_timestamp_extraction():
     with pytest.raises(ValueError, match="trace_id cannot be empty"):
         TraceData(trace_id="", data={})
 
-    # Test with trace ID too short
-    trace_data = TraceData(trace_id="short", data={})
-    with pytest.raises(ValueError, match="Invalid trace ID format"):
-        trace_data.extract_timestamp()
+    # A trace ID without a DataHub timestamp has no timestamp to extract
+    assert TraceData(trace_id="short", data={}).extract_timestamp() is None
 
 
 def test_multiple_trace_id_timestamp_extractions():

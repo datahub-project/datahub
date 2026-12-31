@@ -390,6 +390,8 @@ It takes the following parameters:
 
   8. _MAP_ARRAY_ - Array fields that are stored as maps in Elasticsearch. **Default limits**: Maximum 1000 array elements, maximum 4096 characters per value.
 
+  9. _URN_ - Urn fields. Search V3 needs a URN mapping so the full URN stays in `<field>_urn` for filters and parsed names do not mix with raw URNs. Use `"fieldType": "URN"` on a new URN field, or keep an existing field's top-level `fieldType` and add `"v3": { "mappings": [{ "type": "URN" }] }`. If one field uses the `v3.mappings` form, every field with that same `fieldName` must use it too, or `SearchFieldResolver` rejects the mismatch.
+
   **⚠️ Deprecated field types (avoid using in new code):**
 
   10. ~~_TEXT_PARTIAL_~~ - **DEPRECATED**: Text fields with partial matching support. This field type is expensive and should not be applied to fields with long values. Use TEXT instead.
@@ -398,9 +400,7 @@ It takes the following parameters:
 
   12. ~~_BROWSE_PATH_~~ - **DEPRECATED**: Field type for browse paths. Browse paths are handled by name, use `browsePathV2` field name. There can only be one for a given entity.
 
-  13. ~~_URN_~~ - **DEPRECATED**: Urn fields where each sub-component is indexed. Use KEYWORD instead.
-
-  14. ~~_URN_PARTIAL_~~ - **DEPRECATED**: Urn fields with partial matching support. Use KEYWORD instead.
+  13. ~~_URN_PARTIAL_~~ - **DEPRECATED**: Urn fields with partial matching support. Use `URN` instead.
 
 **⚠️ Important Length Limitations:**
 
@@ -414,6 +414,7 @@ It takes the following parameters:
 - **Environment Variables**: Some limits can be configured via environment variables:
   - `SEARCH_DOCUMENT_MAX_VALUE_LENGTH`: Override default 4096 character limit for object/array values
   - `SEARCH_DOCUMENT_MAX_ARRAY_LENGTH`: Override default 1000 element limit for arrays
+  - `SEARCH_DOCUMENT_MAX_COLUMNS`: Override default distinct column/field limit (defaults to `SEARCH_DOCUMENT_MAX_ARRAY_LENGTH`, 1000) for Search V3 aspects with `SchemaFieldPath` fields (`schemaMetadata`, `apiSignature`, `inputFields`). The cap counts distinct clean full paths in `fieldPaths`; for fields that set `v3.leafSearchLabel`, deduplicated leaf names are projected separately to `_aspects.<aspect>.<field>__leaf_name` (copied to `name_1`).
   - `SEARCH_DOCUMENT_MAX_OBJECT_KEYS`: Override default 1000 key limit for objects
 - **Special Fields**: Some system fields have different limits:
   - **The `urn` field**: Automatically set to **512 characters** (`ignore_above: 512`)
@@ -473,7 +474,7 @@ It takes the following parameters:
 
 - **includeQueryEmptyAggregation**: boolean (optional) - Whether to create a missing field aggregation when querying the corresponding field. Only affects query time, not mapping. Useful for analytics and reporting.
 
-- **v3**: object (optional) - Read only by Search V3. V2 and V2.5 ignore it. `searchLabel`, set only on this object, is the shared root field the value is copied into (see [Shared search fields on Search V3](#shared-search-fields-on-search-v3)). `degree` is how far that value sits from the entity: `0` keeps the label, and `1` indexes `<searchLabel>_1`. A URN at degree 1 keeps the parsed name on `<label>_1` and the complete URN on `<label>_1_urn`. `boostScore` inside `v3` is the Search V3 weight of that indexed field; the top-level `boostScore` stays the V2 weight. `mappings` is the V3 root and its label subfields; when it is omitted, V3 derives them from `fieldType`. A field of type `URN` or `URN_PARTIAL`, or a root mapping of type `URN`, stores the full URN on its keyword. Filters, facets, sorts, and ranges read that keyword. The parsed name is projected to `_aspects.<aspect>.<field>__urn_name`. Every URN root is two sibling keywords: `<field>` is the parsed name, and `<field>_urn` is the complete URN. Degree qualifies the label first, so a column tag is `tags_1` and `tags_1_urn`, not `tags_urn_1`. `<field>_urn.lowercase` folds that complete URN with `keyword_normalizer`. `text` and `stemmed` are added to `<field>` only when that field is included in full text. `owners` keeps the parsed keyword and has neither analyzer. `lowercase: true` adds `<field>.lowercase`, folded with `keyword_normalizer`, on an indexed keyword root. A `WORD_GRAM` or `TEXT` field qualifies when its V3 root mapping is that keyword. Contains, prefix, suffix, and an unquoted `/q` value read that subfield when it is mapped. Otherwise a term stays case-insensitive and a wildcard is also queried in lowercase. The default is false, so the subfield is not mapped. Shipped `name`, every `name_<degree>`, and `qualifiedName` set it. A URN that names a shared label copies both values onto that label. A schema field's parent has no label, so the parsed dataset name is `parent`. A schema field's parent has no label, so its parsed dataset name is copied into `other`. The document URN stays an exact keyword, with `urn.lowercase` for a case-insensitive match. The parsed identity is the root field `urn_name`, stored in its original case, with `urn_name.lowercase` for a case-insensitive match. `urn_name` is not a full-text field. `queryByDefault` on this object overrides the top-level flag for V3 only. `includeSystemModifiedAt: false` turns off the V2 system-modified sidecar. `enabled: false` drops the field from V3 search (its mapping, its copy into a shared root field, and full text) and leaves V2 unchanged. Names use a keyword root, which supplies `.keyword` automatically, plus declared `text` and `stemmed` subfields on the `name` label.
+- **v3**: object (optional) - Read only by Search V3. V2 and V2.5 ignore it. `searchLabel`, set only on this object, is the shared root field the value is copied into (see [Shared search fields on Search V3](#shared-search-fields-on-search-v3)). `degree` is how far that value sits from the entity: `0` keeps the label, and `1` indexes `<searchLabel>_1`. A URN at degree 1 keeps the parsed name on `<label>_1` and the complete URN on `<label>_1_urn`. `boostScore` inside `v3` is the Search V3 weight of that indexed field; the top-level `boostScore` stays the V2 weight. `mappings` is the V3 root and its label subfields; when it is omitted, V3 derives them from `fieldType`. A field of type `URN` or `URN_PARTIAL`, or a root mapping of type `URN`, stores the full URN on its keyword. Filters, facets, sorts, and ranges read that keyword. The parsed name is projected to `_aspects.<aspect>.<field>__urn_name`. Every URN root is two sibling keywords: `<field>` is the parsed name, and `<field>_urn` is the complete URN. Degree qualifies the label first, so a column tag is `tags_1` and `tags_1_urn`, not `tags_urn_1`. `<field>_urn.lowercase` folds that complete URN with `keyword_normalizer`. `text` and `stemmed` are added to `<field>` only when that field is included in full text. `owners` keeps the parsed keyword and has neither analyzer. `lowercase: true` adds `<field>.lowercase`, folded with `keyword_normalizer`, on an indexed keyword root. A `WORD_GRAM` or `TEXT` field qualifies when its V3 root mapping is that keyword. Contains, prefix, suffix, and an unquoted `/q` value read that subfield when it is mapped. Otherwise a term stays case-insensitive and a wildcard is also queried in lowercase. The default is false, so the subfield is not mapped. Shipped `name`, every `name_<degree>`, and `qualifiedName` set it. A URN that names a shared label copies both values onto that label. A schema field's parent has no label, so the parsed dataset name is `parent`. A schema field's parent has no label, so its parsed dataset name is copied into `other`. The document URN stays an exact keyword, with `urn.lowercase` for a case-insensitive match. The parsed identity is the root field `urn_name`, stored in its original case, with `urn_name.lowercase` for a case-insensitive match. `urn_name` is not a full-text field. `queryByDefault` on this object overrides the top-level flag for V3 only. `includeSystemModifiedAt: false` turns off the V2 system-modified sidecar. `enabled: false` drops the field from V3 search (its mapping, its copy into a shared root field, and full text) and leaves V2 unchanged. Search V3 normalizes a field typed `SchemaFieldPath`: v2 schema field path annotations (`[version=...]`, `[type=...]`, `[key=...]`) become clean dot-separated full paths in `_aspects.<aspect>.<field>` (copied to `<searchLabel>_<degree>`, e.g. `qualifiedName_1`), capped at `SEARCH_DOCUMENT_MAX_COLUMNS` distinct clean paths per aspect. It does not extract leaf names. `leafSearchLabel` opts in to that and names the shared label that receives them: `leafSearchLabel: "name"` projects deduplicated leaf column names into the sibling field `_aspects.<aspect>.<field>__leaf_name`, copied to `name_<degree>` (e.g. `name_1`). It requires a `SchemaFieldPath`-typed field, and omitting it indexes full paths only. V3 equality filters (`EQUAL`, `IEQUAL`, `IN`) on that field resolve to `<searchLabel>_<degree>` and expand raw v2 filter values to match both raw and clean paths. Names use a keyword root, which supplies `.keyword` automatically, plus declared `text` and `stemmed` subfields on the `name` label.
 
 - **searchIndexed**: boolean (optional) - **⚠️ DEPRECATED, no-op**: Still accepted on `KEYWORD` or `TEXT` fields, but every searchable field is indexed under its own name regardless.
 
@@ -535,7 +536,7 @@ record DashboardInfo {
     "fieldType": "URN",
     "addToFilters": true,
     "eagerGlobalOrdinals": true,
-    "v3": { "searchLabel": "owner" }
+    "v3": { "searchLabel": "owners" }
   }
   owner: string
 }
@@ -545,7 +546,7 @@ This example demonstrates several new features:
 
 - **Priority field**: `fieldType: "COUNT"` with `v3.searchLabel: "priority"` creates a numeric field that copies to the root field `priority` for numeric sorting, and `addToFilters: true` makes it available as a filter
 - **Status field**: `addToFilters: true` makes it available as a filter, `filterNameOverride` provides a custom display name "Dashboard Status", and `eagerGlobalOrdinals: true` optimizes aggregation performance for this frequently filtered field
-- **Owner field**: `fieldType: "URN"` with `eagerGlobalOrdinals: true` optimizes aggregation performance for owner-based filtering, and `v3.searchLabel: "owner"` copies the field to the root field `owner`
+- **Owner field**: `fieldType: "URN"` with `eagerGlobalOrdinals: true` optimizes aggregation performance for owner-based filtering, and `v3.searchLabel: "owners"` copies the field to the root field `owners`
 
 Now, when DataHub ingests Dashboards, it will index the priority and status fields in Elasticsearch. The priority field will be available for sorting operations, and both fields will be available as filters in the UI.
 
@@ -573,14 +574,15 @@ The search label system provides a powerful way to organize search fields and cr
 - On Search V3, `v3.searchLabel` names the root field the value is copied into.
 - Replaces the previous `sortLabel` and `boostLabel` annotations for a unified approach
 - Useful for creating specialized search, sorting, and ranking operations across multiple aspects
+- **Do not share a label between fields users filter separately:** a filter on any contributor to a label reads the shared label and matches all of them. For example, glossary relationship fields (`isRelatedTerms`, `hasRelatedTerms`, `values`, and `relatedTerms` in `GlossaryRelatedTerms.pdl`) keep their own fields instead of sharing `glossaryTerms`, so filtering by one relationship type does not match the others.
 
 **Degree of separation (`v3.degree`):**
 
-A label can appear on the entity and again on a child or related record. Each distance is its own indexed field. `v3.degree` is a non-negative integer and defaults to `0`. Degree `0` keeps the label (`name`, `tags`, `glossaryTerms`, `owners`). Degree `n` is `<searchLabel>_<n>` (`name_1`, `description_1`, `tags_1`, `glossaryTerms_1`, `owners_2`). Nesting does not assign a degree; only an explicit `v3.degree` does. A schema field path or label is `name` at degree 1.
+A label can appear on the entity and again on a child or related record. Each distance is its own indexed field. `v3.degree` is a non-negative integer and defaults to `0`. Degree `0` keeps the label (`name`, `qualifiedName`, `tags`, `glossaryTerms`, `owners`). Degree `n` is `<searchLabel>_<n>` (`name_1`, `qualifiedName_1`, `description_1`, `tags_1`, `glossaryTerms_1`, `owners_2`). Nesting does not assign a degree; only an explicit `v3.degree` does. A schema field's full clean path is `qualifiedName` at degree 1 (`qualifiedName_1`), while its derived leaf name (`_aspects.<aspect>.fieldPaths__leaf_name`) and `fieldLabels` are `name` at degree 1 (`name_1`).
 
 The degree belongs to the place the shared aspect is used. The same record can be the entity's own metadata in one embedding and a child field in another. A path override that sets only `v3.degree`, `v3.boostScore`, `v3.queryByDefault`, or a combination is merged onto the annotation already in effect. An override that sets `fieldType` still replaces that annotation, and the replacement carries the degree and the V3 score.
 
-`v3.boostScore` is the Search V3 weight of that indexed field. Sources of one indexed field must agree on it, and a farther degree must score lower than a nearer one. `v3.queryByDefault` must agree for that same indexed field, and it may differ across degrees of one label. When it is unset, Search V3 leaves the field out of an unqualified query. A custom model sets `v3.queryByDefault` true to opt in. V2 keeps reading the top-level `boostScore` and `queryByDefault`. A dataset's own description, tags, and glossary terms stay on `description`, `tags`, and `glossaryTerms` and stay in an unqualified search. The same values on a schema field index as `description_1`, `tags_1`, and `glossaryTerms_1`, and a schema field path or label indexes as `name_1`. A schema field leaves `v3.queryByDefault` unset, so an unqualified Search V3 query does not read it. An edited column sets `v3.queryByDefault` false on its path override, because the field annotation itself opts in for a business attribute. Search V2 still reads them through the top-level flag. A business attribute's own edited description, tags, and glossary terms stay queried. An explicit filter on the column field still matches.
+`v3.boostScore` is the Search V3 weight of that indexed field. Sources of one indexed field must agree on it, and a farther degree must score lower than a nearer one. `v3.queryByDefault` must agree for that same indexed field, and it may differ across degrees of one label. When it is unset, Search V3 leaves the field out of an unqualified query. A custom model sets `v3.queryByDefault` true to opt in. V2 keeps reading the top-level `boostScore` and `queryByDefault`. A dataset's own description, tags, and glossary terms stay on `description`, `tags`, and `glossaryTerms` and stay in an unqualified search. The same values on a schema field index as `description_1`, `tags_1`, and `glossaryTerms_1`, a schema field's full clean path indexes as `qualifiedName_1`, and its derived leaf name and label index as `name_1`. A schema field leaves `v3.queryByDefault` unset, so an unqualified Search V3 query does not read it. An edited column sets `v3.queryByDefault` false on its path override, because the field annotation itself opts in for a business attribute. Search V2 still reads them through the top-level flag. A business attribute's own edited description, tags, and glossary terms stay queried. An explicit filter on the column field still matches.
 
 The existence boolean follows the same degree. Degree 0 keeps `hasDescription`, `hasTags`, and `hasGlossaryTerms`. Degree 1 indexes `hasDescription_1`, `hasTags_1`, and `hasGlossaryTerms_1`. The aspect document still writes the declared name, and V2 filters keep reading it.
 
@@ -593,7 +595,7 @@ The existence boolean follows the same degree. Degree 0 keeps `hasDescription`, 
 <a name="shared-search-fields-on-search-v3"></a>
 **Shared search fields on Search V3:**
 
-Search V3 keeps three field surfaces. A searchable non-object field with no `v3.searchLabel`, or whose label is its own name, is projected to the document root. A field whose label is a different name is not: chart `title` labeled `name` has a root `name` and no root `title`, and `_aspects.chartInfo.title` copies into `name`. Either way the `_aspects.<aspect>.<field>` copy of a root-projected field is stored with `"index": false` and `"doc_values": false` so the value is not indexed twice. Per-aspect system metadata is the exception: `_aspects.<aspect>._systemMetadata.lastObserved`, `aspectCreated.time`, `aspectModified.time`, `aspectCreated.actor`, `aspectModified.actor`, and both `impersonator` fields stay indexed and, except `impersonator`, still copy into the root `_system` object. `v3.source.index` and `v3.source.docValues` turn either capability back on for that copy only. Object fields are not projected to the root, so their `_aspects` copy follows the V3 root: indexed strings are keywords with a byte-safe `ignore_above`, and dates, numbers and booleans use their native type. `copy_to` on the aspect field, including a URN copied to `<field>_urn`, stays, and a parsed-name sibling such as `<field>__urn_name` stays indexed. The document-root field uses the V3 root, and `copy_to` feeds the shared label. The shared label is one root plus the union of its contributors' analyzer subfields. Full-text search reads `text` and `stemmed` only when the label declares them. A search-only label sets `"index": false` and `"docValues": false` on the label root and on the document-root field. That does not change the aspect-source default, and `v3.source` does not change the label root.
+Search V3 keeps three field surfaces. A searchable non-object field with no `v3.searchLabel`, or whose label is its own name, is projected to the document root. A field whose label is a different name is not: chart `title` labeled `name` has a root `name` and no root `title`, and `_aspects.chartInfo.title` copies into `name`. Either way the `_aspects.<aspect>.<field>` copy of a root-projected field is stored with `"index": false` and `"doc_values": false` so the value is not indexed twice. Per-aspect system metadata is the exception: `_aspects.<aspect>._systemMetadata.lastObserved`, `aspectCreated.time`, `aspectModified.time`, `aspectCreated.actor`, `aspectModified.actor`, and both `impersonator` fields stay indexed and, except `impersonator`, still copy into the root `_system` object. `v3.source.index` and `v3.source.docValues` turn either capability back on for that copy only. Object fields are not projected to the root, so their `_aspects` copy follows the V3 root: indexed strings are keywords with a byte-safe `ignore_above`, and dates, numbers and booleans use their native type. Every `copy_to` into a shared search field (`searchLabel`, `other`, `_entityName` fallback to `name`, or a URN copied to `<field>_urn`) lives on `_aspects.<aspect>.<field>` (or `_aspects.<aspect>.<field>__urn_name` for parsed URN names), not on the shared document root. That keeps one entity's opt-in (`v3.queryByDefault: true`, `v3.copyToOther: true`, or a `searchLabel`) from copying values of another entity that shares the same root field name without opting in. Unqualified `/q` and non-full-text searches read the shared destination fields rather than unlabelled shared roots; explicit fielded queries (such as `type:BAR`) and filters still read the root. The shared label is one root plus the union of its contributors' analyzer subfields. Full-text search reads `text` and `stemmed` only when the label declares them. A search-only label sets `"index": false` and `"docValues": false` on the label root and on the document-root field. That does not change the aspect-source default, and `v3.source` does not change the label root.
 
 `mappings` replaces the fallback for that field. A root entry has `type` and no `subfield`. A subfield entry has both. Omitted `index` and `docValues` mean true. Exactly one root is required, and a subfield requires a `searchLabel`.
 
@@ -619,17 +621,17 @@ That leaves `_aspects.<aspect>.name` stored and not indexed, the same default as
 
 An indexed keyword root automatically provides the case-preserving `.keyword` representation used by exact queries, so annotations do not declare that subfield again. A description is a text blob: its common label uses a keyword root with `index` and `docValues` both false, plus `text` and `stemmed`. V3 rejects filters with values, facets, sorts, ranges and exact-match boosts on that label or its contributors. An `EXISTS` query on an unindexed text blob cannot work either; use the indexed `hasDescription` boolean to filter for presence.
 
-When `mappings` is omitted, `KEYWORD` is an indexed keyword root. `TEXT`, `TEXT_PARTIAL`, `WORD_GRAM`, `URN` and `URN_PARTIAL` use that root plus `text` and `stemmed` on the label. `DATETIME`, `BOOLEAN`, `COUNT` and `DOUBLE` are one native root. Browse path v2 keeps its path analyzer on the source field. Browse path v1 is not a Search V3 type: those fields stay on V2 and are dropped from the V3 index. Bundled shared labels use explicit mappings so their contract does not depend on fallback. The top-level `fieldType` is still the V2 mapping.
+When `mappings` is omitted, `KEYWORD` is an indexed keyword root. On Search V3, an unlabelled `TEXT` or `TEXT_PARTIAL` field also gets a keyword root; its word matching comes from `other`, and only if the field opts in (`"v3": { "queryByDefault": true }` or `"v3": { "copyToOther": true }`). When a `searchLabel` is declared without explicit `mappings`, `TEXT`, `TEXT_PARTIAL`, `WORD_GRAM`, `URN` and `URN_PARTIAL` use that root plus `text` and `stemmed` on the label. `DATETIME`, `BOOLEAN`, `COUNT` and `DOUBLE` are one native root. Browse path v2 keeps its path analyzer on the source field. Browse path v1 is not a Search V3 type: those fields stay on V2 and are dropped from the V3 index. Bundled shared labels use explicit mappings so their contract does not depend on fallback. The top-level `fieldType` is still the V2 mapping.
 
-Full-text search reads shared root fields instead of every searchable field. Search V3 autocomplete prefixes the shared `name` field.
+Full-text search reads shared root fields instead of every searchable field. Search V3 autocomplete prefixes the shared `name` field and, below it, the `id` field.
 The browse path v2 root keeps its path analyzer. Cross-aspect system metadata is the root `_system` object: `created.time`, `created.actor`, `modified.time`, `modified.actor`, `lastObserved`, `runId`, and `lastRunId`. It is not the same as the root `runId`, `systemCreated`, or `systemIndexModified` fields. Each searchable string field copies into:
 
 - the root field its `v3.searchLabel` or `entityFieldName` names. The label is the semantic bucket, so an ingested
   value and an edited value of the same concept share it: names (the root field `name`),
   `description` for the entity's own description, edited description, glossary definition and assertion description, and `description_1` for a schema field description,
-  `name_1` for schema field paths and labels, `tags` for tags on the entity and `tags_1` for tags
+  `qualifiedName_1` for clean full schema field paths and `name_1` for derived leaf column names and schema field labels, `tags` for tags on the entity and `tags_1` for tags
   on a schema field, `glossaryTerms` and `glossaryTerms_1` on the same split, and `owners` for owner urns. `sourceCreatedAt` and `sourceLastModifiedAt` are times
-  reported by the source platform. An incident's start time is `sourceCreatedAt`. A time or actor
+  reported by the source platform. A time or actor
   recorded when DataHub itself wrote the aspect stays indexed on
   `_aspects.<aspect>._systemMetadata` (`aspectCreated` and `aspectModified`, including `actor` and
   `impersonator`) and copies to `_system.created.time`,
@@ -665,12 +667,12 @@ keeps its keyword, number or date field for filters and facets only.
 
 A shared field fed by several fields holds all of their values, so an ingested description and an edited
 description are both searchable, and an edited display name is searched as `name` with the ingested
-name. A label that declares `text` and `stemmed` is analyzed on those subfields (an identifier such as `customer_id` is indexed whole and by its parts, a camelCase name such as `SampleKafkaDataset` is indexed whole and by its words, and short parts such as `id` are dropped like any short word). `other` is a search-only keyword plus `text` and `stemmed`, because no PDL field owns it. A label whose root is an indexed keyword stays exact for sorts and filters; analyzer subfields do not replace that root. Matches in `name` and
+name. A label that declares `text` and `stemmed` is analyzed on those subfields (an identifier such as `customer_id` is indexed whole and by its parts, a camelCase name such as `SampleKafkaDataset` is indexed whole and by its words, and single characters and stop words are dropped). `other` is a search-only keyword plus `text` and `stemmed`, because no PDL field owns it. A label whose root is an indexed keyword stays exact for sorts and filters; analyzer subfields do not replace that root. Matches in `name` and
 `qualifiedName` weigh 10, in `other` 0.5, and in every other
 shared field 1. A structured property's `.text` subfield weighs its `boostScore`, or 0.8 when that is unset. A field configuration names every opted-in property with `structuredProperties`, or one property with its full field path. A search field
 configuration (`fieldConfigurations` in the search configuration) names a shared field either directly or by any field
 that feeds it, except `other`, which only its own name selects. Matched fields ("Matched on") come from the urn,
-the fields that feed each searched shared field, except `name_1`, and of `other` only the fields that
+the fields that feed each searched shared field, except `name_1` and `qualifiedName_1`, and of `other` only the fields that
 name or tag an entity (`name`, `editedName`, `displayName`, `fullName`, `title`, `tags` and `glossaryTerms`): a match
 in a column or in another field still counts, but is not reported, since its values can be too large to fetch with
 every hit.
@@ -687,13 +689,12 @@ If you're currently using deprecated field types or parameters, here's how to mi
 
 **Field Type Migrations:**
 
-| Deprecated     | Recommended Replacement | Notes                                                        |
-| -------------- | ----------------------- | ------------------------------------------------------------ |
-| `TEXT_PARTIAL` | `TEXT`                  | Use TEXT with appropriate analyzers for partial matching     |
-| `WORD_GRAM`    | `TEXT`                  | Use TEXT with word delimited analyzers for word-based search |
-| `BROWSE_PATH`  | `BROWSE_PATH_V2`        | Use BROWSE_PATH_V2 for improved path hierarchy support       |
-| `URN`          | `TEXT`                  | Use TEXT with URN analyzers for component-based search       |
-| `URN_PARTIAL`  | `TEXT`                  | Use TEXT with URN analyzers and partial matching             |
+| Deprecated     | Recommended Replacement | Notes                                                                                     |
+| -------------- | ----------------------- | ----------------------------------------------------------------------------------------- |
+| `TEXT_PARTIAL` | `TEXT`                  | Use `TEXT` with `v3.searchLabel` for analyzed search on V3; unlabelled `TEXT` is keyword  |
+| `WORD_GRAM`    | `TEXT`                  | Use `TEXT` with `v3.searchLabel` for word-based search on V3                              |
+| `BROWSE_PATH`  | `BROWSE_PATH_V2`        | Use `BROWSE_PATH_V2` for improved path hierarchy support                                  |
+| `URN_PARTIAL`  | `URN`                   | Use `URN` (or `v3.mappings: [{ "type": "URN" }]` on existing fields with another V2 type) |
 
 **Parameter Migrations:**
 
@@ -718,7 +719,17 @@ title: string
 @Searchable = {
   "fieldType": "TEXT",
   "enableAutocomplete": true,
-  "entityFieldName": "name"
+  "boostScore": 10.0,
+  "v3": {
+    "queryByDefault": true,
+    "searchLabel": "name",
+    "lowercase": true,
+    "mappings": [
+      { "type": "KEYWORD" },
+      { "subfield": "text", "type": "TEXT" },
+      { "subfield": "stemmed", "type": "STEMMED" }
+    ]
+  }
 }
 title: string
 ```
@@ -729,6 +740,344 @@ title: string
 - More organized search field structure
 - Future-proof annotations that won't be deprecated
 - Improved Elasticsearch mapping efficiency
+
+#### Search V3 annotation best practices
+
+Follow these rules whenever you add or change a `@Searchable` annotation for Search V3. Search V2 ignores the `v3` block, so existing fields can fix V3 behavior without changing V2.
+
+##### 1. Map URNs as URN
+
+- **Rule:** Declare `"fieldType": "URN"` on a new URN field. On an existing URN field that has another top-level `fieldType`, keep the top-level setting for V2 and add `"v3": { "mappings": [{ "type": "URN" }] }`.
+- **Why:** Search V3 stores the exact URN in `<field>_urn` for filters and extracts the parsed entity name to `_aspects.<aspect>.<field>__urn_name`. Without a URN mapping, the raw URN is treated as an ordinary string, and free text matches raw URN segments.
+- **Shared names:** If one field uses the `v3.mappings` form, every field with the same `fieldName` across the registry must use it too in the same commit; mixing `fieldType: "URN"` alone with `v3.mappings: [{ "type": "URN" }]` produces different V3 roots and fails `SearchFieldResolver`.
+
+```aidl
+/**
+ * The latest versioned entity linked to in this version set
+ */
+@Searchable = {
+  "v3": {
+    "mappings": [
+      { "type": "URN" }
+    ]
+  },
+  "queryByDefault": "false"
+}
+latest: Urn
+
+/**
+ * The parent entity that owns this asset
+ */
+@Searchable = {
+  "fieldType": "URN"
+}
+parentEntity: optional Urn
+```
+
+##### 2. To match a URN by name, use `copyToOther`
+
+- **Rule:** Pick one of three patterns for a URN field on Search V3:
+  1. **Filter only:** leave V3 default search unset (`"fieldType": "URN"` or `"v3": { "mappings": [{ "type": "URN" }] }`).
+  2. **Match by referenced entity name in free text:** set `"v3": { "copyToOther": true }`.
+  3. **Join an existing shared URN label:** set `"v3": { "searchLabel": "<label>", ... }` (such as `tags`, `glossaryTerms`, or `owners`).
+- **Why:** On an unlabelled URN field, `"v3": { "queryByDefault": true }` does nothing because the full URN lives on `<field>_urn`, which free text does not read. `copyToOther` copies the parsed entity name from `_aspects.<aspect>.<field>__urn_name` into `other`.
+
+```aidl
+/**
+ * Filter only: exact URN filter without matching in free text.
+ */
+@Searchable = {
+  "/*": {
+    "fieldType": "URN"
+  }
+}
+entities: array[Urn]
+
+/**
+ * Match by name: searchable in free text by the referenced semantic model's name.
+ */
+@Searchable = {
+  "fieldType": "URN",
+  "v3": {
+    "copyToOther": true
+  }
+}
+semanticModel: optional Urn
+
+/**
+ * Shared label: joins the unified owners root field.
+ */
+@Searchable = {
+  "fieldType": "URN",
+  "v3": {
+    "searchLabel": "owners"
+  }
+}
+owner: Urn
+```
+
+##### 3. One field name has one type and meaning across all entities
+
+- **Rule:** Before choosing a `fieldName`, search the registry for other aspects using that name. If the type or meaning differs, choose a distinct `fieldName`.
+- **Why:** Search V3 builds unified index mappings across entity specs. If one entity declares `skills` as free text (as `CorpUserEditableInfo.skills` does) and another declares `skills` as a URN array (as `AIAgentDependencies.skills` does), the non-URN use prevents `<field>_urn` from existing for the URN field, and filters on `skills` mix both meanings.
+
+```aidl
+/**
+ * Distinct name avoids colliding with an unrelated text field named "skills" on another entity.
+ */
+@Searchable = {
+  "/*": {
+    "fieldName": "agentSkills",
+    "fieldType": "URN"
+  }
+}
+skills: optional array[Urn]
+```
+
+##### 4. Keep enum, type, and status values out of free text
+
+- **Rule:** Do not set `v3.queryByDefault` or `v3.copyToOther` on enum, type, state, or status fields; leave them as filterable keywords. Only user-entered type strings (such as `MLModelProperties.type` or `IncidentInfo.customType`) should opt into free text. For new unlabelled text fields that should be searchable in free text, prefer `"v3": { "copyToOther": true }` so the destination is explicit.
+- **Why:** Enum constants like `ACTIVE`, `MANUAL`, or `SUCCESS` pollute unqualified search results with unrelated assets. Because `copy_to` lives on `_aspects.<aspect>.<field>`, opting a user-entered `type` field into `other` no longer exposes enum `type` fields on other entities.
+
+```aidl
+/**
+ * Enum filter only: not matched by unqualified free-text search.
+ */
+@Searchable = {
+  "addToFilters": true,
+  "filterNameOverride": "Status"
+}
+state: enum IncidentState {
+  ACTIVE
+  RESOLVED
+}
+
+/**
+ * User-entered type string: explicitly copied to other for free-text search.
+ */
+@Searchable = {
+  "fieldType": "TEXT_PARTIAL",
+  "v3": {
+    "copyToOther": true
+  }
+}
+type: optional string
+```
+
+##### 5. Use the standard annotation for standard fields
+
+- **Rule:** A name, description, ID, or long-text field that is searchable on Search V3 should use the shared label `name`, `description`, `id`, or `text`. Every contributor to one shared label must agree on `v3.boostScore`, `v3.queryByDefault`, and compatible mappings (`name` = `10.0`, `id` = `2.0`, `description` = `1.0`, `text` = `1.0`). Set `v3.boostScore` whenever the top-level V2 `boostScore` differs.
+- **Why:** Ranking reads the shared labels. A name stored under another field name without `searchLabel: "name"` copies to `other` at weight `0.5` instead of `name` at weight `10.0`.
+
+```aidl
+/**
+ * Standard name (boostScore 10.0)
+ */
+@Searchable = {
+  "fieldType": "TEXT_PARTIAL",
+  "enableAutocomplete": true,
+  "boostScore": 10.0,
+  "v3": {
+    "queryByDefault": true,
+    "searchLabel": "name",
+    "lowercase": true,
+    "mappings": [
+      { "type": "KEYWORD" },
+      { "subfield": "text", "type": "TEXT" },
+      { "subfield": "stemmed", "type": "STEMMED" }
+    ]
+  }
+}
+name: string
+
+/**
+ * Standard description (boostScore 1.0, unindexed keyword root)
+ */
+@Searchable = {
+  "fieldType": "TEXT",
+  "hasValuesFieldName": "hasDescription",
+  "v3": {
+    "queryByDefault": true,
+    "searchLabel": "description",
+    "mappings": [
+      { "type": "KEYWORD", "index": false, "docValues": false },
+      { "subfield": "text", "type": "TEXT" },
+      { "subfield": "stemmed", "type": "STEMMED" }
+    ]
+  }
+}
+description: optional string
+
+/**
+ * Standard ID (boostScore 2.0)
+ */
+@Searchable = {
+  "fieldType": "TEXT_PARTIAL",
+  "boostScore": 2.0,
+  "v3": {
+    "queryByDefault": true,
+    "searchLabel": "id",
+    "lowercase": true,
+    "mappings": [
+      { "type": "KEYWORD" },
+      { "subfield": "text", "type": "TEXT" },
+      { "subfield": "stemmed", "type": "STEMMED" }
+    ]
+  }
+}
+id: string
+
+/**
+ * Standard long text (boostScore 1.0, no hasDescription)
+ */
+@Searchable = {
+  "fieldType": "RICH_TEXT",
+  "v3": {
+    "queryByDefault": true,
+    "boostScore": 1.0,
+    "searchLabel": "text",
+    "mappings": [
+      { "type": "KEYWORD", "index": false, "docValues": false },
+      { "subfield": "text", "type": "TEXT" },
+      { "subfield": "stemmed", "type": "STEMMED" }
+    ]
+  }
+}
+text: string
+```
+
+##### 6. Do not share a label between fields users filter separately
+
+- **Rule:** Give each distinct relationship or role its own field instead of grouping them under one `searchLabel` whenever users filter on one without matching the others.
+- **Why:** A filter on any contributor to a `searchLabel` resolves to that shared label and matches every contributor. In `GlossaryRelatedTerms.pdl`, `isRelatedTerms`, `hasRelatedTerms`, `values`, and `relatedTerms` each keep their own V3 field rather than sharing `glossaryTerms`.
+
+```aidl
+/**
+ * The relationship Is A with glossary term
+ */
+@Searchable = {
+  "/*": {
+    "fieldName": "isRelatedTerms",
+    "fieldType": "URN",
+    "hasValuesFieldName": "hasGlossaryTerms",
+    "v3": {
+      "queryByDefault": false,
+      "hasValues": false
+    }
+  }
+}
+isRelatedTerms: optional array[GlossaryTermUrn]
+```
+
+##### 7. Treat each kind of timestamp differently
+
+- **Rule:** Choose the first case that applies:
+  1. **Creation or start time that callers filter or sort on:** `"fieldType": "DATETIME"` with `"v3": { "searchLabel": "sourceCreatedAt", "mappings": [{ "type": "DATETIME" }] }`.
+  2. **DataHub aspect write time that nobody filters or sorts on:** `"v3": { "enabled": false }`, because `systemMetadata` already records aspect creation and modification times under `_system.created.time` and `_system.modified.time`.
+  3. **Any other date:** `"fieldType": "DATETIME"` without a label (or `"v3": { "mappings": [{ "type": "DATETIME" }] }` without a label when an existing field has another top-level `fieldType`).
+- **Why:** Search V3 resolves `createdAt` to `sourceCreatedAt`, so an unlabelled `createdAt` field is never read. A timestamp without a `DATETIME` mapping is indexed as text, breaking date range filters and sorts.
+
+```aidl
+/**
+ * Case 1: Creation timestamp filtered or sorted via createdAt / sourceCreatedAt.
+ */
+@Searchable = {
+  "/time": {
+    "fieldName": "createdAt",
+    "fieldType": "DATETIME",
+    "v3": {
+      "searchLabel": "sourceCreatedAt",
+      "mappings": [
+        { "type": "DATETIME" }
+      ]
+    }
+  }
+}
+created: AuditStamp
+
+/**
+ * Case 2: DataHub write time already tracked by systemMetadata.
+ */
+@Searchable = {
+  "/time": {
+    "fieldName": "lastModifiedSettings",
+    "fieldType": "DATETIME",
+    "v3": { "enabled": false }
+  }
+}
+lastModified: optional AuditStamp
+
+/**
+ * Case 3: Domain timestamp on an existing field without a top-level DATETIME type.
+ */
+@Searchable = {
+  "v3": {
+    "mappings": [
+      { "type": "DATETIME" }
+    ]
+  }
+}
+startedAt: optional Time
+```
+
+##### 8. The annotation path must match the field's shape
+
+- **Rule:** Use `"/*"` only on arrays and maps, `"/time"` only on `AuditStamp` (or records with a `time` subfield), and any nested path only when that subfield exists on the record. Annotate scalar fields (including a single `Urn` or `Time` typeref) directly at the top level of `@Searchable`.
+- **Why:** Path entries that do not match the field's schema shape are silently ignored at schema parse time, causing the field to fall back to default text mapping.
+
+```aidl
+// Wrong: /* does not resolve on a single Urn; /time does not resolve on Time (a long typeref).
+@Searchable = {
+  "/*": { "fieldName": "parentTemplate", "fieldType": "URN" }
+}
+parentTemplate: optional Urn
+
+// Right: annotate a single Urn directly.
+/**
+ * The parent entity whose run instance it is.
+ */
+@Searchable = {
+  "v3": {
+    "mappings": [
+      { "type": "URN" }
+    ]
+  }
+}
+parentTemplate: optional Urn
+```
+
+##### 9. Related or inferred values do not set the entity's own `has...` flags
+
+- **Rule:** Set `"v3": { "hasValues": false }` when a field's `hasValuesFieldName` would otherwise set an entity-level presence flag from a related entity or non-authoritative source.
+- **Why:** Without `"hasValues": false`, a glossary term that only has `isRelatedTerms` would appear to have `hasGlossaryTerms: true` (or collide with the shared `hasGlossaryTerms` boolean owned by the `glossaryTerms` label).
+
+```aidl
+/**
+ * The relationship Has A with glossary term
+ */
+@Searchable = {
+  "/*": {
+    "fieldName": "hasRelatedTerms",
+    "fieldType": "URN",
+    "hasValuesFieldName": "hasGlossaryTerms",
+    "v3": {
+      "queryByDefault": false,
+      "hasValues": false
+    }
+  }
+}
+hasRelatedTerms: optional array[GlossaryTermUrn]
+```
+
+##### Checklist for Search V3 annotation changes
+
+Before opening a PR that adds or changes `@Searchable` annotations:
+
+1. **Rule check:** Verify the annotation against rules 1–9 above, and confirm both `MultiEntityMappingsBuilder` and `SearchFieldResolver` build cleanly for the full entity registry.
+2. **Schema version:** Run `python3 .github/scripts/bump_schema_versions.py` so modified aspects bump `schemaVersion`.
+3. **Reindex impact:** Determine whether Search V3 indices require a reindex (or `restore-indices` when new aspect fields such as `__urn_name` are introduced) and confirm Search V2 mappings and default search fields did not change unintentionally.
+4. **Golden manifest:** Run `UPDATE_SEARCH_TEMPLATE_GOLDEN=1 ./gradlew :metadata-io:test --tests "*SearchTemplateGoldenTest"` and review any changes to `field-manifest.json`.
+5. **Breaking changes:** Record any user-visible search/filter changes and any V3 field type changes (which can conflict with custom models using the same `fieldName`) in `docs/how/breaking-changes.md`.
 
 #### @Relationship
 
@@ -793,6 +1142,72 @@ it must follow stricter Urn encoding logic, and it can only be of entity type `d
     }
     valueType: Urn
 ```
+
+#### Referencing a plugin entity from existing URN fields
+
+`@Relationship` and `@UrnValidation` limit a URN field to the entity types they list. A model plugin can let fields of
+existing aspects hold its own entity type by listing them under `referenceableFrom` on that entity in its
+`entity-registry.yml`:
+
+```yaml
+entities:
+  - name: sampleAsset
+    keyAspect: sampleAssetKey
+    aspects:
+      - sampleAssetKey
+      - dataProducts
+    referenceableFrom:
+      - aspect: dataProductProperties
+        path: /assets/*/destinationUrn
+      - aspect: dataJobInputOutput
+        path: /outputDatasetEdges/*/destinationUrn
+```
+
+- `aspect` is the aspect that has the field, and `path` is the field's path inside it, as the annotations name it. An
+  array element is `*`.
+- `sampleAsset` is added to every `@Relationship` and `@UrnValidation` on that field, on every entity that carries the
+  aspect. Writes accept `urn:li:sampleAsset:...` there, graph edges are kept for it and removed when it is deleted, and
+  a lineage relationship (`isLineage: true`) gives `sampleAsset` lineage edges. An `@UrnValidation` with no
+  `entityTypes` already accepts every type and stays as it is.
+- Only an entity the plugin defines can declare `referenceableFrom`; a core entity type cannot.
+
+Whether a field can take the type is read from the model. The plugin fails to load when:
+
+- the aspect or the path does not exist;
+- the field's schema type names one entity type, such as `DatasetUrn` or `GlossaryTermUrn`, or is a union without a
+  `Urn` member. For example `upstreamLineage` `/upstreams/*/dataset` is typed `DatasetUrn` and cannot take another
+  type until the core model changes it to `Urn`;
+- the field has `@SearchableRef`, which indexes a single entity type;
+- the field has neither `@Relationship` nor `@UrnValidation`. It already accepts every entity type, and there is no
+  relationship to extend;
+- adding the type creates a second edge with the same name between the same two entity types;
+- an entry has no `aspect` or no `path`.
+
+A declaration also holds for plugins loaded after it. If a later plugin brings its own copy of the aspect and the field
+there cannot take the type, the later plugin fails to load, and the error names it.
+
+A plugin that fails to load is handled like any other plugin load error. When
+`IGNORE_FAILURE_WHEN_LOADING_ENTITY_REGISTRY_PLUGIN` is true (the default), the whole plugin version is skipped: its
+entities, aspects, `referenceableFrom` entries, and hooks and validators. The error is logged, and GMS and the other
+services start without it. When it is false, startup fails.
+
+Outside a plugin, these mistakes would fail the build. Because plugins are loaded at runtime, they surface when GMS
+starts, and can also appear after a DataHub upgrade or next to another plugin. If the plugin's entities are critical to
+your deployment, set `IGNORE_FAILURE_WHEN_LOADING_ENTITY_REGISTRY_PLUGIN` to false, or check after every start that
+the plugin loaded: GMS `/config` lists each plugin version under `models` with its load result.
+
+Some behaviour comes from convention, not from the annotations, and stays the plugin's responsibility:
+
+- Side effects that write back onto the referenced entity need that entity to carry the aspect they write. Data
+  product membership is mirrored into the asset's `dataProducts` aspect, so an entity referenced from
+  `dataProductProperties` should list `dataProducts`. Without it, the mirror is skipped.
+- GraphQL fields and UI views typed to a specific entity are unchanged.
+- Lineage edges are read from the registry when the graph service starts. A plugin loaded later, or reloaded, does not
+  change them until a restart.
+- Declarations only add types. Removing a `referenceableFrom` entry, or the plugin entity itself, is not undone by
+  a plugin reload: it takes effect once every plugin version that declares it is removed and GMS restarts. Stored
+  aspects that still hold the plugin entity's URNs are not cleaned up, and the next write of such an aspect fails until
+  those URNs are removed. Plan the removal: remove the URNs first, then the declaration.
 
 #### Annotating Collections & Annotation Overrides
 

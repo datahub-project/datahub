@@ -15,6 +15,7 @@ import com.linkedin.datahub.graphql.generated.Entity;
 import com.linkedin.datahub.graphql.generated.EntityPrivileges;
 import com.linkedin.datahub.graphql.resolvers.assertion.AssertionUtils;
 import com.linkedin.datahub.graphql.resolvers.businessattribute.BusinessAttributeAuthorizationUtils;
+import com.linkedin.datahub.graphql.resolvers.datacontract.DataContractUtils;
 import com.linkedin.datahub.graphql.resolvers.dataproduct.DataProductAuthorizationUtils;
 import com.linkedin.datahub.graphql.resolvers.incident.IncidentUtils;
 import com.linkedin.datahub.graphql.resolvers.lifecycle.LifecycleStageAssignmentUtils;
@@ -31,6 +32,7 @@ import com.linkedin.entity.Aspect;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.authorization.EntityAspectAuthorizationUtils;
+import com.linkedin.metadata.utils.SchemaFieldUtils;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
 import java.util.Collections;
@@ -169,11 +171,19 @@ public class EntityPrivilegesResolver implements DataFetcher<CompletableFuture<E
         LabelUtils.isAuthorizedToUpdateTerms(context, urn, "ignored"));
     result.setCanEditSchemaFieldDescription(
         DescriptionUtils.isAuthorizedToUpdateFieldDescription(context, urn));
+    // Coarse flag. The parent dataset is checked, then this stand-in schema field, so a policy on
+    // either can grant. A policy on one real column does not match the stand-in field path.
+    result.setCanEditSchemaFieldProperties(
+        AuthorizationUtils.canEditStructuredProperties(
+            SchemaFieldUtils.generateSchemaFieldUrn(urn, "ignored"),
+            context,
+            List.of(WILDCARD_URN)));
     result.setCanViewDatasetUsage(AuthorizationUtils.isViewDatasetUsageAuthorized(context, urn));
     result.setCanViewDatasetProfile(
         AuthorizationUtils.isViewDatasetProfileAuthorized(context, urn));
     result.setCanViewDatasetOperations(
         AuthorizationUtils.isViewDatasetOperationsAuthorized(context, urn));
+    result.setCanEditDataContract(DataContractUtils.canEditDataContract(context, urn));
     addCommonPrivileges(result, urn, context);
     return result;
   }
@@ -204,6 +214,8 @@ public class EntityPrivilegesResolver implements DataFetcher<CompletableFuture<E
     final EntityPrivileges result = new EntityPrivileges();
     addCommonPrivileges(result, urn, context);
     result.setCanViewQueries(isQueryEntityViewable(urn, context));
+    result.setCanEditDescription(
+        DescriptionUtils.isAuthorizedToUpdateQueryDescription(context, urn));
     return result;
   }
 
@@ -286,7 +298,7 @@ public class EntityPrivilegesResolver implements DataFetcher<CompletableFuture<E
             : AuthorizationUtils.canDeleteEntity(urn, context));
     result.setCanEditLineage(canEditEntityLineage(urn, context));
     result.setCanEditProperties(
-        AuthorizationUtils.canEditProperties(urn, context, Collections.emptyList()));
+        AuthorizationUtils.canEditStructuredProperties(urn, context, List.of(WILDCARD_URN)));
     result.setCanEditAssertions(
         AssertionUtils.isAuthorizedToEditAssertionFromAssertee(context, urn));
     result.setCanEditAssertionOwners(

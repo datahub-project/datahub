@@ -1,6 +1,9 @@
+import copy
 import logging
 from abc import ABCMeta, abstractmethod
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple, Union
+
+from typing_extensions import deprecated
 
 import datahub.emitter.mce_builder as builder
 from datahub.emitter.aspect import ASPECT_MAP
@@ -9,9 +12,11 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import ControlRecord, EndOfStream, RecordEnvelope
 from datahub.ingestion.api.transform import Transformer
 from datahub.metadata.schema_classes import (
+    ChangeTypeClass,
     MetadataChangeEventClass,
     MetadataChangeProposalClass,
 )
+from datahub.utilities.deprecation import deprecation_message, warn_deprecated_once
 from datahub.utilities.urns.urn import Urn, guess_entity_type
 
 log = logging.getLogger(__name__)
@@ -34,9 +39,22 @@ class HandleEndOfStreamTransformer:
         return []
 
 
+# category=None: typing_extensions<4.9 breaks instantiating subclasses of a decorated mixin,
+# so the runtime warning is raised by __init_subclass__ instead.
+@deprecated(
+    (
+        "LegacyMCETransformer is deprecated and will be removed no earlier than June 2027. "
+        "Use SingleAspectTransformer or MultipleAspectTransformer instead."
+    ),
+    category=None,
+)
 class LegacyMCETransformer(
     Transformer, HandleEndOfStreamTransformer, metaclass=ABCMeta
 ):
+    def __init_subclass__(cls, **kwargs: Any) -> None:
+        super().__init_subclass__(**kwargs)
+        warn_deprecated_once(deprecation_message(LegacyMCETransformer))
+
     @abstractmethod
     def transform_one(self, mce: MetadataChangeEventClass) -> MetadataChangeEventClass:
         pass
@@ -58,6 +76,29 @@ class SingleAspectTransformer(HandleEndOfStreamTransformer, metaclass=ABCMeta):
         param: aspect: an optional aspect corresponding to the aspect name that the transformer is interested in. Empty if no aspect with this name was produced by the underlying connector
         """
         pass
+
+
+class SourcePatchAwareTransformer(SingleAspectTransformer, metaclass=ABCMeta):
+    """A SingleAspectTransformer whose aspect a source may emit as a PATCH.
+
+    A raw PATCH passes through transformers unchanged. For an entity with no full
+    aspect, a SingleAspectTransformer otherwise writes the full aspect at the end of
+    the run, which replaces what the source patched in. For an entity the source
+    patched, this transformer adds its values by PATCH instead.
+    """
+
+    @abstractmethod
+    def patch_for_patched_entity(
+        self,
+        entity_urn: str,
+        source_patches: Sequence[MetadataChangeProposalClass],
+    ) -> Optional[MetadataChangeProposalClass]:
+        """Return a PATCH that adds this transformer's values to the entity, or
+        None to add nothing.
+
+        source_patches are the source's PATCHes of this aspect for the entity, in
+        the order they arrived.
+        """
 
 
 class MultipleAspectTransformer(HandleEndOfStreamTransformer, metaclass=ABCMeta):
@@ -112,7 +153,7 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
     Architecture:
         BaseTransformer uses a mixin pattern where concrete transformers must inherit from
         both BaseTransformer and one of the allowed mixins:
-        - LegacyMCETransformer: For full MCE transformation
+        - LegacyMCETransformer: For full MCE transformation (deprecated)
         - SingleAspectTransformer: For transforming a single aspect type
         - MultipleAspectTransformer: For transforming one aspect into multiple aspects
 
@@ -197,6 +238,15 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
             record_entry["seen"]["mcp"] = mcp
         self.entity_map[mcp.entityUrn] = record_entry
 
+    def _record_source_patch(self, mcp: MetadataChangeProposalClass) -> None:
+        assert mcp.entityUrn
+        record_entry = self.entity_map.get(mcp.entityUrn, {"seen": {}})
+        # A processed entity already got this transformer's values in its full
+        # aspect, and the source's later PATCH only changes the source's own values.
+        if "seen" in record_entry:
+            record_entry["seen"].setdefault("source_patches", []).append(mcp)
+            self.entity_map[mcp.entityUrn] = record_entry
+
     def _mark_processed(self, entity_urn: str) -> None:
         self.entity_map[entity_urn] = {"processed": True}
 
@@ -213,9 +263,9 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
             # If we find a type corresponding to the aspect name we look for it in the mce
             # It's possible that the aspect is supported by the entity but not in the MCE
             # snapshot union. In those cases, we just want to record the urn as seen.
-            supports_aspect = builder.can_add_aspect(mce, aspect_type)
+            supports_aspect = builder._can_add_aspect(mce, aspect_type)
             if supports_aspect:
-                old_aspect = builder.get_aspect_if_available(
+                old_aspect = builder._get_aspect_if_available(
                     mce,
                     aspect_type,
                 )
@@ -231,7 +281,7 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
                     )
 
                     # If transformed_aspect is None, this will remove the aspect.
-                    builder.set_aspect(
+                    builder._set_aspect(
                         mce,
                         aspect_type=aspect_type,
                         aspect=transformed_aspect,
@@ -241,8 +291,8 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
                     self._mark_processed(mce.proposedSnapshot.urn)
         elif isinstance(self, MultipleAspectTransformer):
             input_aspect_type = ASPECT_MAP.get(self.aspect_name())
-            if input_aspect_type and builder.can_add_aspect(mce, input_aspect_type):
-                old_aspect = builder.get_aspect_if_available(mce, input_aspect_type)
+            if input_aspect_type and builder._can_add_aspect(mce, input_aspect_type):
+                old_aspect = builder._get_aspect_if_available(mce, input_aspect_type)
                 if old_aspect is not None:
                     for output_aspect_name, output_aspect in self.transform_aspects(
                         entity_urn=mce.proposedSnapshot.urn,
@@ -250,10 +300,10 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
                         aspect=old_aspect,
                     ):
                         output_aspect_type = ASPECT_MAP.get(output_aspect_name)
-                        if output_aspect_type and builder.can_add_aspect(
+                        if output_aspect_type and builder._can_add_aspect(
                             mce, output_aspect_type
                         ):
-                            builder.set_aspect(
+                            builder._set_aspect(
                                 mce,
                                 aspect_type=output_aspect_type,
                                 aspect=output_aspect,
@@ -407,7 +457,28 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
         assert isinstance(self, SingleAspectTransformer)
 
         for urn, state in self.entity_map.items():
-            if "seen" in state:
+            if (
+                "seen" in state
+                and state["seen"].get("source_patches")
+                and isinstance(self, SourcePatchAwareTransformer)
+            ):
+                source_patches = state["seen"]["source_patches"]
+                patch_mcp = self.patch_for_patched_entity(urn, source_patches)
+                if patch_mcp is not None:
+                    # Keep the run's systemMetadata (runId and so on), as the full
+                    # aspect branch below does, so rollback covers these values.
+                    patch_mcp.systemMetadata = copy.deepcopy(
+                        source_patches[0].systemMetadata
+                    )
+                    yield RecordEnvelope(
+                        record=patch_mcp,
+                        metadata=_update_work_unit_id(
+                            envelope=envelope,
+                            aspect_name=self.aspect_name(),
+                            urn=urn,
+                        ),
+                    )
+            elif "seen" in state:
                 last_seen_mcp = state["seen"].get("mcp")
                 last_seen_mce_system_metadata = state["seen"].get("mce")
 
@@ -591,6 +662,13 @@ class BaseTransformer(Transformer, metaclass=ABCMeta):
                 # Use helper method for MultipleAspectTransformer MCPW processing
                 yield from self._transform_multiple_aspect_mcpw(envelope)
                 continue
+            elif (
+                isinstance(envelope.record, MetadataChangeProposalClass)
+                and isinstance(self, SourcePatchAwareTransformer)
+                and envelope.record.changeType == ChangeTypeClass.PATCH
+                and envelope.record.aspectName == self.aspect_name()
+            ):
+                self._record_source_patch(envelope.record)
             elif isinstance(envelope.record, EndOfStream) and isinstance(
                 self, SingleAspectTransformer
             ):

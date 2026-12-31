@@ -106,7 +106,6 @@ def glossary_tree(auth_session):
         delete_entity(auth_session, urn, no_sync_wait=True)
 
 
-@with_test_retry()
 def _fetch_counts(auth_session, parent_urn: str) -> Dict[str, Dict[str, int]]:
     """Returns {urn: {termsCount, nodesCount}} for the parent and each of its child nodes."""
     res = execute_graphql(
@@ -117,16 +116,18 @@ def _fetch_counts(auth_session, parent_urn: str) -> Dict[str, Dict[str, int]]:
     for result in node["glossaryChildrenSearch"]["searchResults"]:
         entity = result["entity"]
         counts[entity["urn"]] = entity["childrenCount"]
-    # The three child nodes must all be indexed before the counts mean anything.
-    assert len(counts) == 4, f"expected parent + 3 children, got {sorted(counts)}"
     return counts
 
 
-def test_children_count_is_correct_for_a_batch_of_sibling_nodes(
-    auth_session, glossary_tree
-):
+# The counts are search-backed, so a read can land after the nodes are indexed but
+# before the terms are. Keep the assertions inside the retry so a stale read is retried
+# rather than failing the test.
+@with_test_retry()
+def _assert_children_counts(auth_session, glossary_tree: Dict[str, str]) -> None:
     counts = _fetch_counts(auth_session, glossary_tree["parent"])
 
+    # The three child nodes must all be indexed before the counts mean anything.
+    assert len(counts) == 4, f"expected parent + 3 children, got {sorted(counts)}"
     assert counts[glossary_tree["parent"]] == {"termsCount": 2, "nodesCount": 3}
     assert counts[glossary_tree["branch"]] == {"termsCount": 3, "nodesCount": 1}
     # Leaves must report zero rather than inherit a sibling's counts -- a batched
@@ -134,3 +135,9 @@ def test_children_count_is_correct_for_a_batch_of_sibling_nodes(
     # distinguished from parents whose buckets were simply not read.
     assert counts[glossary_tree["leaf_a"]] == {"termsCount": 0, "nodesCount": 0}
     assert counts[glossary_tree["leaf_b"]] == {"termsCount": 0, "nodesCount": 0}
+
+
+def test_children_count_is_correct_for_a_batch_of_sibling_nodes(
+    auth_session, glossary_tree
+):
+    _assert_children_counts(auth_session, glossary_tree)

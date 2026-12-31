@@ -1,6 +1,6 @@
 """Tests for Kafka Connect pattern matching utilities."""
 
-import sys
+from typing import Any
 from unittest.mock import Mock, patch
 
 from datahub.ingestion.source.kafka_connect.common import (
@@ -8,6 +8,7 @@ from datahub.ingestion.source.kafka_connect.common import (
     KafkaConnectSourceConfig,
     KafkaConnectSourceReport,
 )
+from datahub.ingestion.source.kafka_connect.java_regex import JavaRegexUnavailableError
 from datahub.ingestion.source.kafka_connect.pattern_matchers import (
     JavaRegexMatcher,
     WildcardMatcher,
@@ -251,16 +252,24 @@ class TestDebeziumSourceConnectorPatternMatching:
         assert "private.data" not in result
 
 
+def _no_jvm() -> Any:
+    # What java_pattern_class does when no JVM can be started.
+    return patch(
+        "datahub.ingestion.source.kafka_connect.pattern_matchers.java_pattern_class",
+        side_effect=JavaRegexUnavailableError("no JVM"),
+    )
+
+
 class TestJavaRegexUnavailable:
     """Without a JVM, Debezium patterns cannot be evaluated faithfully; the
     matcher must say so and match nothing rather than guess with Python re."""
 
     def test_matches_is_false(self) -> None:
-        with patch.dict(sys.modules, {"java.util.regex": None}):
+        with _no_jvm():
             assert not JavaRegexMatcher().matches("public\\..*", "public.users")
 
     def test_filter_matches_is_empty(self) -> None:
-        with patch.dict(sys.modules, {"java.util.regex": None}):
+        with _no_jvm():
             assert (
                 JavaRegexMatcher().filter_matches(["public\\..*"], ["public.users"])
                 == []

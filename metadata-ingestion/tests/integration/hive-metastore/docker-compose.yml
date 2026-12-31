@@ -36,7 +36,7 @@ services:
     environment:
       SERVICE_PRECONDITION: "namenode:50070"
     ports:
-      - "50075:50075"
+      - "30075:50075"
   hive-server:
     image: bde2020/hive:2.3.2-postgresql-metastore
     container_name: "hiveserver2"

@@ -4,7 +4,6 @@ from unittest import mock
 import pytest
 from databricks.sdk.service.catalog import (
     CatalogInfo,
-    GetMetastoreSummaryResponse,
     SchemaInfo,
     TableType,
 )
@@ -91,9 +90,6 @@ def _table(
 
 def _workspace_client() -> mock.MagicMock:
     ws = mock.MagicMock()
-    ws.metastores.summary.return_value = GetMetastoreSummaryResponse(
-        name="my_metastore", metastore_id="m-1"
-    )
     ws.catalogs.list.side_effect = lambda **kwargs: [
         CatalogInfo(name=name) for name in _SCHEMAS
     ]

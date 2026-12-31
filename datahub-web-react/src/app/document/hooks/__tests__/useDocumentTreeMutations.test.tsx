@@ -636,6 +636,86 @@ describe('useDocumentTreeMutations', () => {
             });
         });
 
+        it('puts a top-level document back in its original spot when the move fails', async () => {
+            const folderUrn = 'urn:li:document:folder';
+            const movedUrn = 'urn:li:document:b';
+            const mocks = [
+                {
+                    request: {
+                        query: MoveDocumentDocument,
+                        variables: { input: { urn: movedUrn, parentDocument: folderUrn } },
+                    },
+                    error: new Error('Move failed'),
+                },
+            ];
+
+            const { result } = renderHook(
+                () => ({
+                    moveMutation: useMoveDocumentTreeMutation(),
+                    tree: useDocumentTree(),
+                }),
+                { wrapper: createWrapper(mocks) },
+            );
+
+            const root = (urn: string, hasChildren = false): DocumentTreeNode => ({
+                urn,
+                title: urn,
+                parentUrn: null,
+                hasChildren,
+            });
+            act(() =>
+                result.current.tree.initializeTree([root('urn:li:document:a'), root(movedUrn), root(folderUrn, true)]),
+            );
+
+            let success: boolean | undefined;
+            await act(async () => {
+                success = await result.current.moveMutation.moveDocument(movedUrn, folderUrn);
+            });
+
+            expect(success).toBe(false);
+            expect(result.current.tree.getRootNodes().map((node) => node.urn)).toEqual([
+                'urn:li:document:a',
+                movedUrn,
+                folderUrn,
+            ]);
+        });
+
+        it('does not leave an expander on a childless target when the move fails', async () => {
+            const leafUrn = 'urn:li:document:leaf';
+            const movedUrn = 'urn:li:document:moved';
+            const mocks = [
+                {
+                    request: {
+                        query: MoveDocumentDocument,
+                        variables: { input: { urn: movedUrn, parentDocument: leafUrn } },
+                    },
+                    error: new Error('Move failed'),
+                },
+            ];
+
+            const { result } = renderHook(
+                () => ({
+                    moveMutation: useMoveDocumentTreeMutation(),
+                    tree: useDocumentTree(),
+                }),
+                { wrapper: createWrapper(mocks) },
+            );
+
+            act(() =>
+                result.current.tree.initializeTree([
+                    { urn: leafUrn, title: 'Leaf', parentUrn: null, hasChildren: false },
+                    { urn: movedUrn, title: 'Moved', parentUrn: null, hasChildren: false },
+                ]),
+            );
+
+            await act(async () => {
+                await result.current.moveMutation.moveDocument(movedUrn, leafUrn);
+            });
+
+            expect(result.current.tree.getNode(leafUrn)?.hasChildren).toBe(false);
+            expect(result.current.tree.getNode(movedUrn)?.parentUrn).toBeNull();
+        });
+
         it('shows the server message when move is rejected as a bad request', async () => {
             const mockUrn = 'urn:li:document:child';
             const oldParentUrn = 'urn:li:document:oldParent';

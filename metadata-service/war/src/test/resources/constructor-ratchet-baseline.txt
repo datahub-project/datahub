@@ -33,7 +33,6 @@ com.linkedin.metadata.aspect.validation.SearchTemplateValidator
 com.linkedin.metadata.client.JavaEntityClient
 com.linkedin.metadata.client.SystemJavaEntityClient
 com.linkedin.metadata.dao.BaseReadDAO
-com.linkedin.metadata.entity.DeleteEntityService
 com.linkedin.metadata.entity.ebean.EbeanAspectDao
 com.linkedin.metadata.entity.ebean.TransactionRetryPolicy
 com.linkedin.metadata.entity.storage.PrimaryStorageResolver

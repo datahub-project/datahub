@@ -1,7 +1,16 @@
 import dataclasses
 import json
 import warnings
-from typing import TYPE_CHECKING, Dict, List, Optional, Sequence, Tuple, Union
+from typing import (
+    TYPE_CHECKING,
+    Dict,
+    Iterable,
+    List,
+    Optional,
+    Sequence,
+    Tuple,
+    Union,
+)
 
 from datahub.emitter.aspect import ASPECT_MAP, JSON_CONTENT_TYPE
 from datahub.emitter.serialization_helper import post_json_transform, pre_json_transform
@@ -12,17 +21,82 @@ from datahub.metadata.schema_classes import (
     DictWrapper,
     GenericAspectClass,
     KafkaAuditHeaderClass,
+    MetadataChangeEventClass,
     MetadataChangeLogClass,
     MetadataChangeProposalClass,
+    StatusClass,
     SystemMetadataClass,
     _Aspect,
 )
-from datahub.utilities.urns.urn import guess_entity_type
+from datahub.utilities.urns.error import InvalidUrnError
+from datahub.utilities.urns.urn import Urn, guess_entity_type
 
 if TYPE_CHECKING:
     from datahub.ingestion.api.workunit import MetadataWorkUnit
 
 _ENTITY_TYPE_UNSET = "ENTITY_TYPE_UNSET"
+
+
+def validate_emitted_urn(urn: Optional[str]) -> None:
+    """Reject an urn that DataHub would store but could never read back.
+
+    GMS only rejects reserved characters inside urn components when
+    STRICT_URN_VALIDATION_ENABLED is set, and that defaults to false. Without
+    this guard such an urn is accepted, persisted, and then fails every typed-urn
+    read of that entity forever, with nothing surfaced at write time.
+    See https://github.com/datahub-project/datahub/issues/19086.
+
+    Parsing with Urn.from_string keeps the guard exactly as permissive as a
+    reader, so it can only reject urns that were already unreadable.
+    """
+    if urn is None:
+        return
+    try:
+        Urn.from_string(urn)
+    except InvalidUrnError as e:
+        # The generated urn classes name the offending field but not its value,
+        # which is undiagnosable when emitting in bulk.
+        raise InvalidUrnError(f"Cannot emit {urn}: {e}") from e
+
+
+def _is_soft_delete(
+    mcp: Union[MetadataChangeProposalClass, "MetadataChangeProposalWrapper"],
+) -> bool:
+    if mcp.aspectName != "status":
+        return False
+    if isinstance(mcp.aspect, StatusClass):
+        return mcp.aspect.removed
+    if isinstance(mcp.aspect, GenericAspectClass):
+        try:
+            return json.loads(mcp.aspect.value).get("removed") is True
+        except (ValueError, AttributeError):
+            return False
+    return False
+
+
+def validate_emitted_mcp(
+    mcp: Union[MetadataChangeProposalClass, "MetadataChangeProposalWrapper"],
+) -> None:
+    """validate_emitted_urn, except that a soft delete is always let through.
+
+    `datahub delete` and stateful ingestion's stale-entity removal write
+    Status(removed=True). Rejecting it would leave an urn stored before this
+    guard existed with no way out but a hard delete.
+    """
+    if not _is_soft_delete(mcp):
+        validate_emitted_urn(mcp.entityUrn)
+
+
+def validate_emitted_mce(mce: MetadataChangeEventClass) -> None:
+    """validate_emitted_mcp for a whole snapshot, run before any aspect is sent.
+
+    A snapshot of only soft deletes is let through. Otherwise the urn is checked
+    once, so a soft-delete aspect is never sent ahead of a sibling that fails.
+    """
+    aspects = mce.proposedSnapshot.aspects
+    if aspects and all(isinstance(a, StatusClass) and a.removed for a in aspects):
+        return
+    validate_emitted_urn(mce.proposedSnapshot.urn)
 
 
 def _make_generic_aspect(codegen_obj: DictWrapper) -> GenericAspectClass:
@@ -273,4 +347,16 @@ class MetadataChangeProposalWrapper:
             mcp=self,
             treat_errors_as_warnings=treat_errors_as_warnings,
             is_primary_source=is_primary_source,
+        )
+
+
+def mcps_from_mce(
+    mce: MetadataChangeEventClass,
+) -> Iterable[MetadataChangeProposalWrapper]:
+    for aspect in mce.proposedSnapshot.aspects:
+        yield MetadataChangeProposalWrapper(
+            entityUrn=mce.proposedSnapshot.urn,
+            auditHeader=mce.auditHeader,
+            aspect=aspect,
+            systemMetadata=mce.systemMetadata,
         )

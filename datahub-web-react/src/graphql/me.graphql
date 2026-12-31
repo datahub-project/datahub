@@ -55,6 +55,7 @@ query getMe {
             manageSecrets
             manageTokens
             manageDomains
+            manageAllDataProducts
             viewTests
             manageTests
             manageGlossaries
@@ -78,6 +79,7 @@ query getMe {
             manageDocuments
             createDocuments
             manageServiceAccounts
+            manageCustomFabricTypes
         }
     }
 }

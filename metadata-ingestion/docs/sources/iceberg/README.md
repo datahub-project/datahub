@@ -6,12 +6,13 @@ The DataHub integration for Apache Iceberg covers core metadata entities such as
 
 ## Concept Mapping
 
-While the specific concept mapping is still pending, this shows the generic concept mapping in DataHub.
-
-| Source Concept                                           | DataHub Concept              | Notes                                                            |
-| -------------------------------------------------------- | ---------------------------- | ---------------------------------------------------------------- |
-| Platform/account/project scope                           | Platform Instance, Container | Organizes assets within the platform context.                    |
-| Core technical asset (for example table/view/topic/file) | Dataset                      | Primary ingested technical asset.                                |
-| Schema fields / columns                                  | SchemaField                  | Included when schema extraction is supported.                    |
-| Ownership and collaboration principals                   | CorpUser, CorpGroup          | Emitted by modules that support ownership and identity metadata. |
-| Dependencies and processing relationships                | Lineage edges                | Available when lineage extraction is supported and enabled.      |
+| Source Concept               | DataHub Concept                                                                         | Notes                                                                                                                                                                                             |
+| ---------------------------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Catalog                      | [Data Platform Instance](../../metamodel/entities/dataPlatformInstance.md) (subtype: —) | The catalog is not emitted as its own entity; set `platform_instance` (default: none) to the catalog name to keep catalogs apart.                                                                 |
+| Namespace                    | [Container](../../metamodel/entities/container.md) (subtype: `Namespace`)               | Only top-level namespaces are listed. Namespace properties become custom properties. Filter with `namespace_pattern`.                                                                             |
+| Table                        | [Dataset](../../metamodel/entities/dataset.md) (subtype: `Table`)                       | Named `<namespace>.<table>`. The `comment` property becomes the description; table properties, partition spec, snapshot and format details become custom properties. Filter with `table_pattern`. |
+| Table schema fields          | SchemaField                                                                             | The Iceberg schema is converted through Avro, so nested struct, list and map fields are included.                                                                                                 |
+| Table owner property         | [Corp User](../../metamodel/entities/corpuser.md) (subtype: —)                          | `TECHNICAL_OWNER` read from the table property named by `user_ownership_property` (default `owner`).                                                                                              |
+| Table group owner property   | [Corp Group](../../metamodel/entities/corpGroup.md) (subtype: —)                        | `TECHNICAL_OWNER` read from the table property named by `group_ownership_property` (default: none, so off).                                                                                       |
+| Domain mapping               | [Domain](../../metamodel/entities/domain.md) (subtype: —)                               | Assigned to namespaces and tables whose names match the `domain` config patterns (default: empty).                                                                                                |
+| Snapshot manifest statistics | `datasetProfile` aspect                                                                 | Row count, column count, size, and per-column null counts and min/max from manifest metadata (no data scan). Requires `profiling.enabled` (default `false`).                                      |

@@ -60,6 +60,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "customer_details",
+            "qualifiedName": "pagila.dbt_postgres.customer_details",
             "description": "",
             "tags": [
                 "dbt:test_tag"
@@ -454,6 +455,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "an-aliased-view-for-monthly-billing",
+            "qualifiedName": "pagila.dbt_postgres.an-aliased-view-for-monthly-billing",
             "description": "",
             "tags": []
         }
@@ -706,6 +708,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "an-aliased-view-for-payments",
+            "qualifiedName": "pagila.dbt_postgres.an-aliased-view-for-payments",
             "description": "",
             "tags": []
         }
@@ -1084,6 +1087,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "payments_by_customer_by_month",
+            "qualifiedName": "pagila.dbt_postgres.payments_by_customer_by_month",
             "description": "",
             "tags": []
         }
@@ -1317,6 +1321,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "actor",
+            "qualifiedName": "pagila.public.actor",
             "description": "description for actor table from dbt",
             "tags": []
         }
@@ -1587,6 +1592,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "address",
+            "qualifiedName": "pagila.public.address",
             "description": "a user's address",
             "tags": []
         }
@@ -1913,6 +1919,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "category",
+            "qualifiedName": "pagila.public.category",
             "description": "a user's category",
             "tags": []
         }
@@ -2124,6 +2131,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "city",
+            "qualifiedName": "pagila.public.city",
             "description": "",
             "tags": []
         }
@@ -2361,6 +2369,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "country",
+            "qualifiedName": "pagila.public.country",
             "description": "",
             "tags": []
         }
@@ -2598,6 +2607,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "customer",
+            "qualifiedName": "pagila.public.customer",
             "description": "description for customer table from dbt",
             "tags": []
         }
@@ -2970,6 +2980,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "payment_p2020_01",
+            "qualifiedName": "pagila.public.payment_p2020_01",
             "description": "",
             "tags": []
         }
@@ -3254,6 +3265,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "payment_p2020_02",
+            "qualifiedName": "pagila.public.payment_p2020_02",
             "description": "",
             "tags": []
         }
@@ -3560,6 +3572,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "payment_p2020_03",
+            "qualifiedName": "pagila.public.payment_p2020_03",
             "description": "",
             "tags": []
         }
@@ -3840,6 +3853,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "payment_p2020_04",
+            "qualifiedName": "pagila.public.payment_p2020_04",
             "description": "",
             "tags": []
         }
@@ -4120,6 +4134,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "payment_p2020_05",
+            "qualifiedName": "pagila.public.payment_p2020_05",
             "description": "a payment",
             "tags": []
         }
@@ -4400,6 +4415,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "payment_p2020_06",
+            "qualifiedName": "pagila.public.payment_p2020_06",
             "description": "",
             "tags": []
         }

@@ -53,6 +53,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "dim_pairs",
+            "qualifiedName": "fixture.main.dim_pairs",
             "description": "",
             "tags": []
         }
@@ -210,6 +211,7 @@
                 "catalog_version": "0.19.1"
             },
             "name": "orders",
+            "qualifiedName": "fixture.main.orders",
             "description": "",
             "tags": []
         }
@@ -351,7 +353,7 @@
                         "time": 0,
                         "actor": "urn:li:corpuser:unknown"
                     },
-                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers,PROD)",
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers_tbl,PROD)",
                     "type": "TRANSFORMED"
                 }
             ]
@@ -433,7 +435,7 @@
         "json": {
             "inputs": [
                 "urn:li:dataset:(urn:li:dataPlatform:postgres,fixture.main.dim_pairs,PROD)",
-                "urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers,PROD)"
+                "urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers_tbl,PROD)"
             ]
         }
     },
@@ -510,7 +512,7 @@
 },
 {
     "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers,PROD)",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers_tbl,PROD)",
     "changeType": "UPSERT",
     "aspectName": "subTypes",
     "aspect": {
@@ -528,7 +530,7 @@
 },
 {
     "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers,PROD)",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers_tbl,PROD)",
     "changeType": "UPSERT",
     "aspectName": "dataPlatformInstance",
     "aspect": {
@@ -544,7 +546,7 @@
 },
 {
     "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers,PROD)",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers_tbl,PROD)",
     "changeType": "UPSERT",
     "aspectName": "datasetProperties",
     "aspect": {
@@ -560,7 +562,8 @@
                 "catalog_schema": "https://schemas.getdbt.com/dbt/catalog/v1.json",
                 "catalog_version": "0.19.1"
             },
-            "name": "customers",
+            "name": "customers_tbl",
+            "qualifiedName": "fixture.main.customers_tbl",
             "description": "",
             "tags": []
         }
@@ -573,7 +576,7 @@
 },
 {
     "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers,PROD)",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers_tbl,PROD)",
     "changeType": "UPSERT",
     "aspectName": "status",
     "aspect": {
@@ -589,7 +592,7 @@
 },
 {
     "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers,PROD)",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers_tbl,PROD)",
     "changeType": "UPSERT",
     "aspectName": "schemaMetadata",
     "aspect": {
@@ -622,7 +625,7 @@
 },
 {
     "entityType": "dataset",
-    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers,PROD)",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers_tbl,PROD)",
     "changeType": "UPSERT",
     "aspectName": "upstreamLineage",
     "aspect": {
@@ -633,7 +636,7 @@
                         "time": 0,
                         "actor": "urn:li:corpuser:unknown"
                     },
-                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:postgres,fixture.main.customers,PROD)",
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:postgres,fixture.main.customers_tbl,PROD)",
                     "type": "COPY"
                 }
             ]
@@ -869,10 +872,10 @@
             "type": "CUSTOM",
             "customAssertion": {
                 "type": "dbt",
-                "entity": "urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers,PROD)",
-                "field": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers,PROD),customer_id)",
+                "entity": "urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers_tbl,PROD)",
+                "field": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers_tbl,PROD),customer_id)",
                 "fields": [
-                    "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers,PROD),customer_id)"
+                    "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:dbt,fixture.main.customers_tbl,PROD),customer_id)"
                 ],
                 "scope": "DATASET_COLUMN",
                 "aggregation": "IDENTITY",

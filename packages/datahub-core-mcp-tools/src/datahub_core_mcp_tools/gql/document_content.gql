@@ -1,0 +1,38 @@
+# Document bodies by URN, for grep_documents.
+
+query documentContent($urns: [String!]!) {
+  entities(urns: $urns) {
+    urn
+    ... on Document {
+      subType
+      # Shown and matched as a card (document_card.py).
+      okfProperties { #[since oss=1.10.0]
+        type
+        description
+        status
+        staleAfter
+        conceptId
+        declaredId
+        bundle {
+          location
+          rootPath
+        }
+        frontmatter
+        verified {
+          by
+          at
+        }
+        generated {
+          by
+          at
+        }
+      }
+      info {
+        title
+        contents {
+          text
+        }
+      }
+    }
+  }
+}

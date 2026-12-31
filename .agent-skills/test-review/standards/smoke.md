@@ -6,8 +6,7 @@ the symbols below; do not invent rules.
 
 **In scope:** `smoke-test/**/*.py` (API tests against a running DataHub).
 
-**Out of scope:** Cypress (`smoke-test/tests/cypress/`), Playwright
-(`e2e-test/ui/playwright/`), connector tests (`metadata-ingestion/tests/`).
+**Out of scope:** Playwright (`e2e-test/ui/playwright/`), connector tests (`metadata-ingestion/tests/`).
 
 ---
 
@@ -45,7 +44,7 @@ Prefer the shared helpers over a local `uuid` or string replace.
 ingested_dataset_run_id = ""
 ```
 
-**Source:** `smoke-test/tests/cli/datahub_cli.py` (observed).
+**Source:** `smoke-test/tests/e2e/cli/datahub_cli.py` (observed).
 
 ---
 
@@ -68,14 +67,14 @@ def dataset_urn(auth_session, graph_client, tmp_path_factory):
     yield from _ingest_cleanup_unique_dataset_impl(
         auth_session,
         graph_client,
-        "tests/tags_and_terms/data.json",
+        "tests/e2e/tags_and_terms/data.json",
         "tags_and_terms",
         "test-tags-terms-sample-kafka",
         tmp_path_factory.mktemp("tags_and_terms"),
     )
 ```
 
-**Source:** `smoke-test/tests/tags_and_terms/tags_and_terms_test.py`.
+**Source:** `smoke-test/tests/e2e/tags_and_terms/tags_and_terms_test.py`.
 
 Fallback when fixture keys are **already unique** to the module:
 `_ingest_cleanup_data_impl` (pre-delete → ingest → yield → cleanup).
@@ -87,7 +86,7 @@ Fallback when fixture keys are **already unique** to the module:
 - WARNING: `_ingest_cleanup_data_impl` only when URNs are already unique to
   this module. Do not require pre-delete on `_ingest_cleanup_unique_dataset_impl`.
 - SUGGESTION: Multi-entity fixtures rewrite each key with
-  `materialize_with_unique_name` (see `tests/containers/containers_test.py`).
+  `materialize_with_unique_name` (see `tests/e2e/containers/containers_test.py`).
 
 ---
 
@@ -116,7 +115,7 @@ POST/PUT, and revokes the token on destroy.
 
 **Source:** `smoke-test/AGENTS.md` (Rules), `with_test_retry` in
 `smoke-test/tests/e2e/utils.py`, `wait_for_writes_to_sync` in
-`smoke-test/tests/consistency_utils.py`.
+`smoke-test/utilities/consistency_utils.py`.
 
 Never use `time.sleep()` to wait for GMS, search, or Kafka.
 
@@ -142,7 +141,7 @@ Never use `time.sleep()` to wait for GMS, search, or Kafka.
 
 **Source:** `execute_graphql` / `ingest_file_via_rest` in
 `smoke-test/tests/e2e/utils.py`; per-module `restli_default_headers` (e.g.
-`smoke-test/test_e2e.py`); `smoke-test/AGENTS.md` (Rules).
+`smoke-test/tests/e2e/test_e2e.py`); `smoke-test/AGENTS.md` (Rules).
 
 `execute_graphql()` already asserts a non-empty body, `data` is not `None`,
 and no `errors` key.
@@ -225,7 +224,7 @@ and no `errors` key.
 ## 9. Multi-environment configuration
 
 **Source:** `smoke-test/utilities/env_vars.py`,
-`smoke-test/tests/consistency_utils.py` (`USE_STATIC_SLEEP`).
+`smoke-test/utilities/consistency_utils.py` (`USE_STATIC_SLEEP`).
 
 **Rules:**
 
@@ -254,7 +253,7 @@ root `AGENTS.md` (Testing Principles, Confidentiality).
 
 **Rules:**
 
-- WARNING: New tests go in `tests/<feature>/`, not `test_e2e.py`.
+- WARNING: New tests go in `tests/e2e/<feature>/`, not `test_e2e.py`.
 - WARNING: Use `logger.info()`, not `print()`.
 - BLOCKER: No customer identifiers, ticket IDs, or real hostnames in fixtures,
   names, or comments. Use placeholders (`my_db.my_schema.events`, `col_a`).

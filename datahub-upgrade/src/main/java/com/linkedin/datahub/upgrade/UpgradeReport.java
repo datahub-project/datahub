@@ -11,6 +11,6 @@ public interface UpgradeReport {
   /** Adds a new line to the upgrade report with exception */
   void addLine(String line, Exception e);
 
-  /** Retrieves the lines in the report. */
+  /** Retrieves a copy of the lines in the report so far. */
   List<String> lines();
 }

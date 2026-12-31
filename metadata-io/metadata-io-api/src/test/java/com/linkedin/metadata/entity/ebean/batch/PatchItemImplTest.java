@@ -1,10 +1,15 @@
 package com.linkedin.metadata.entity.ebean.batch;
 
+import static com.linkedin.metadata.Constants.CONTAINER_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DATASET_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.FORMS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.GLOBAL_TAGS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.GLOSSARY_TERMS_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.IF_ENTITY_EXISTS_HEADER_NAME;
+import static com.linkedin.metadata.Constants.SCHEMA_METADATA_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.STATUS_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.SUB_TYPES_ASPECT_NAME;
 import static com.linkedin.metadata.aspect.validation.ConditionalWriteValidator.HTTP_HEADER_IF_VERSION_MATCH;
 import static org.mockito.Mockito.*;
 import static org.testng.Assert.*;
@@ -13,7 +18,13 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableList;
 import com.linkedin.common.AuditStamp;
+import com.linkedin.common.FormAssociation;
+import com.linkedin.common.FormAssociationArray;
+import com.linkedin.common.FormPromptAssociation;
+import com.linkedin.common.FormPromptAssociationArray;
+import com.linkedin.common.Forms;
 import com.linkedin.common.GlossaryTerms;
+import com.linkedin.common.SubTypes;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.DataTemplateUtil;
@@ -23,7 +34,9 @@ import com.linkedin.dataset.DatasetProperties;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
+import com.linkedin.metadata.aspect.patch.builder.FormsPatchBuilder;
 import com.linkedin.metadata.aspect.patch.template.AspectTemplateEngine;
+import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
@@ -153,6 +166,87 @@ public class PatchItemImplTest {
     assertNotNull(patchItem.getPatch(), "JsonPatch should be extracted from GenericJsonPatch");
     assertNotNull(patchItem.getGenericJsonPatch(), "GenericJsonPatch should be extracted from MCP");
     assertEquals(patchItem.getMetadataChangeProposal(), mcp);
+  }
+
+  @Test
+  public void testGenericJsonPatchSurvivesMcpRoundTrip() {
+    GenericJsonPatch.PatchOp patchOp = new GenericJsonPatch.PatchOp();
+    patchOp.setOp("remove");
+    patchOp.setPath("/tags/urn:li:tag:tag1");
+    GenericJsonPatch genericJsonPatch =
+        GenericJsonPatch.builder()
+            .patch(List.of(patchOp))
+            .arrayPrimaryKeys(Map.of("tags", List.of("tag")))
+            .build();
+
+    PatchItemImpl built =
+        PatchItemImpl.builder()
+            .urn(urn)
+            .aspectName(GLOBAL_TAGS_ASPECT_NAME)
+            .auditStamp(auditStamp)
+            .patch(genericJsonPatch)
+            .build(entityRegistry);
+
+    PatchItemImpl roundTripped =
+        PatchItemImpl.builder()
+            .build(built.getMetadataChangeProposal(), auditStamp, entityRegistry);
+
+    assertNotNull(roundTripped.getGenericJsonPatch());
+    assertEquals(
+        roundTripped.getGenericJsonPatch().getArrayPrimaryKeys(), Map.of("tags", List.of("tag")));
+  }
+
+  @Test
+  public void testWithIfEntityExistsKeepsHeadersAndReplacesOtherCasing() {
+    GenericJsonPatch.PatchOp patchOp = new GenericJsonPatch.PatchOp();
+    patchOp.setOp("remove");
+    patchOp.setPath("/tags/urn:li:tag:tag1");
+    MetadataChangeProposal mcp =
+        PatchItemImpl.builder()
+            .urn(urn)
+            .aspectName(GLOBAL_TAGS_ASPECT_NAME)
+            .auditStamp(auditStamp)
+            .patch(
+                GenericJsonPatch.builder()
+                    .patch(List.of(patchOp))
+                    .arrayPrimaryKeys(Map.of("tags", List.of("tag")))
+                    .build())
+            .build(entityRegistry)
+            .getMetadataChangeProposal();
+    mcp.setHeaders(new StringMap(Map.of("X-Other-Header", "kept", "if-entity-exists", "false")));
+    PatchItemImpl item = PatchItemImpl.builder().build(mcp, auditStamp, entityRegistry);
+
+    PatchItemImpl guarded = PatchItemImpl.withIfEntityExists(item, entityRegistry);
+
+    assertEquals(
+        guarded.getHeaders(),
+        Map.of("X-Other-Header", "kept", IF_ENTITY_EXISTS_HEADER_NAME, "true"));
+    assertEquals(guarded.getHeader(IF_ENTITY_EXISTS_HEADER_NAME), Optional.of("true"));
+    assertEquals(guarded.getPatch(), item.getPatch());
+    assertEquals(
+        guarded.getGenericJsonPatch().getArrayPrimaryKeys(), Map.of("tags", List.of("tag")));
+  }
+
+  @Test
+  public void testWithIfEntityExistsSharesSystemMetadata() {
+    PatchItemImpl item =
+        PatchItemImpl.builder()
+            .urn(urn)
+            .aspectName(GLOBAL_TAGS_ASPECT_NAME)
+            .auditStamp(auditStamp)
+            .patch(Json.createPatchBuilder().remove("/tags/urn:li:tag:tag1").build())
+            .build(entityRegistry);
+
+    PatchItemImpl guarded = PatchItemImpl.withIfEntityExists(item, entityRegistry);
+
+    assertEquals(guarded.getPatch(), item.getPatch());
+    assertSame(guarded.getSystemMetadata(), item.getSystemMetadata());
+    // Callers tag the system metadata after guarding (e.g. with a cascade id); the tag must reach
+    // the proposal that is written.
+    guarded.getSystemMetadata().setProperties(new StringMap(Map.of("tag", "value")));
+    assertEquals(
+        guarded.getMetadataChangeProposal().getSystemMetadata().getProperties().get("tag"),
+        "value");
   }
 
   @Test
@@ -685,6 +779,215 @@ public class PatchItemImplTest {
         ((DatasetProperties) result.getRecordTemplate()).getDescription(), "Test description");
     assertEquals(result.getHeader(HTTP_HEADER_IF_VERSION_MATCH), Optional.of("999"));
     assertEquals(result.getSystemMetadata().getRunId(), "conditional-patch-run");
+  }
+
+  /**
+   * An aspect without a registered template (a stock one here; every plugin-defined aspect is
+   * another) applies plain RFC 6902 ops through the generic path.
+   */
+  @Test
+  public void testPatchAspectWithoutTemplate() {
+    assertFalse(entityRegistry.getAspectTemplateEngine().hasTemplate(SUB_TYPES_ASPECT_NAME));
+
+    ChangeItemImpl created =
+        patchFor(
+                SUB_TYPES_ASPECT_NAME,
+                "[{\"op\":\"add\",\"path\":\"/typeNames\",\"value\":[\"View\"]}]")
+            .applyPatch(null, aspectRetriever);
+    assertEquals(created.getRecordTemplate(), new SubTypes().setTypeNames(new StringArray("View")));
+
+    // The first append to an array the aspect does not have yet creates it.
+    ChangeItemImpl firstAppend =
+        patchFor(
+                SUB_TYPES_ASPECT_NAME,
+                "[{\"op\":\"add\",\"path\":\"/typeNames/-\",\"value\":\"View\"}]")
+            .applyPatch(null, aspectRetriever);
+    assertEquals(firstAppend.getRecordTemplate(), created.getRecordTemplate());
+
+    ChangeItemImpl appended =
+        patchFor(
+                SUB_TYPES_ASPECT_NAME,
+                "[{\"op\":\"add\",\"path\":\"/typeNames/-\",\"value\":\"Table\"}]")
+            .applyPatch(created.getRecordTemplate(), aspectRetriever);
+    assertEquals(
+        appended.getRecordTemplate(),
+        new SubTypes().setTypeNames(new StringArray("View", "Table")));
+
+    ChangeItemImpl removed =
+        patchFor(SUB_TYPES_ASPECT_NAME, "[{\"op\":\"remove\",\"path\":\"/typeNames/0\"}]")
+            .applyPatch(appended.getRecordTemplate(), aspectRetriever);
+    assertEquals(
+        removed.getRecordTemplate(), new SubTypes().setTypeNames(new StringArray("Table")));
+  }
+
+  @Test
+  public void testMoveAndCopyOnAspectWithoutTemplate() {
+    SubTypes stored = new SubTypes().setTypeNames(new StringArray("View", "Table"));
+    assertEquals(
+        patchFor(
+                SUB_TYPES_ASPECT_NAME,
+                "[{\"op\":\"move\",\"from\":\"/typeNames/0\",\"path\":\"/typeNames/-\"}]")
+            .applyPatch(stored, aspectRetriever)
+            .getRecordTemplate(),
+        new SubTypes().setTypeNames(new StringArray("Table", "View")));
+    assertEquals(
+        patchFor(
+                SUB_TYPES_ASPECT_NAME,
+                "[{\"op\":\"copy\",\"from\":\"/typeNames/1\",\"path\":\"/typeNames/0\"}]")
+            .applyPatch(stored, aspectRetriever)
+            .getRecordTemplate(),
+        new SubTypes().setTypeNames(new StringArray("Table", "View", "Table")));
+    // A source path the aspect does not have is rejected like an unknown target path.
+    assertThrows(
+        ValidationException.class,
+        () ->
+            patchFor(
+                    SUB_TYPES_ASPECT_NAME,
+                    "[{\"op\":\"copy\",\"from\":\"/noSuchField\",\"path\":\"/typeNames/0\"}]")
+                .applyPatch(stored, aspectRetriever));
+  }
+
+  /**
+   * A patch to a path the aspect does not have is rejected rather than trimmed away. This is the
+   * path a field-level tag on the non-editable schema produces ({@code schemaFieldInfo} only exists
+   * in the editable schema); before, the write succeeded and the tag was dropped.
+   */
+  @Test
+  public void testPatchToUnknownPathOnAspectWithoutTemplateIsRejected() {
+    PatchItemImpl patchItem =
+        patchFor(
+            SCHEMA_METADATA_ASPECT_NAME,
+            "[{\"op\":\"add\",\"path\":\"/schemaFieldInfo/col_a/globalTags/tags/urn:li:tag:my_tag\","
+                + "\"value\":{\"tag\":\"urn:li:tag:my_tag\"}}]");
+    ValidationException e =
+        expectThrows(ValidationException.class, () -> patchItem.applyPatch(null, aspectRetriever));
+    assertTrue(e.getMessage().contains("/schemaFieldInfo/col_a"), e.getMessage());
+  }
+
+  /**
+   * Invalid patches on aspects without a template must surface as client errors (the API layers map
+   * ValidationException and IllegalArgumentException to 4xx), not as wrapped server errors.
+   */
+  @Test
+  public void testInvalidPatchOnAspectWithoutTemplateIsClientError() {
+    assertThrows(
+        ValidationException.class,
+        () ->
+            patchFor(
+                    CONTAINER_ASPECT_NAME,
+                    "[{\"op\":\"add\",\"path\":\"/container\",\"value\":\"urn:li:corpuser:not_a_container\"}]")
+                .applyPatch(null, aspectRetriever));
+    // A missing array is created empty, so removing an element of it is out of range.
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            patchFor(SUB_TYPES_ASPECT_NAME, "[{\"op\":\"remove\",\"path\":\"/typeNames/0\"}]")
+                .applyPatch(null, aspectRetriever));
+    // An op the JSON patch library rejects (index out of range). The message must not quote the
+    // stored aspect.
+    IllegalArgumentException e =
+        expectThrows(
+            IllegalArgumentException.class,
+            () ->
+                patchFor(SUB_TYPES_ASPECT_NAME, "[{\"op\":\"remove\",\"path\":\"/typeNames/5\"}]")
+                    .applyPatch(
+                        new SubTypes().setTypeNames(new StringArray("storedValue")),
+                        aspectRetriever));
+    assertFalse(e.getMessage().contains("storedValue"), e.getMessage());
+  }
+
+  /**
+   * A prompt patched under a form the asset does not have leaves that form without its urn. Record
+   * validation rejects that patch.
+   */
+  @Test
+  public void testCompletePromptUnderFormNotOnAssetIsRejected() {
+    Urn formOnAsset = UrnUtils.getUrn("urn:li:form:onAsset");
+    Urn formNotOnAsset = UrnUtils.getUrn("urn:li:form:notOnAsset");
+    Forms stored =
+        new Forms()
+            .setIncompleteForms(
+                new FormAssociationArray(
+                    new FormAssociation()
+                        .setUrn(formOnAsset)
+                        .setIncompletePrompts(new FormPromptAssociationArray())
+                        .setCompletedPrompts(new FormPromptAssociationArray())))
+            .setCompletedForms(new FormAssociationArray());
+    FormPromptAssociation prompt =
+        new FormPromptAssociation().setId("prompt-1").setLastModified(auditStamp);
+
+    PatchItemImpl underAbsentForm = completePromptPatch(formNotOnAsset, prompt);
+    assertThrows(
+        ValidationException.class, () -> underAbsentForm.applyPatch(stored, aspectRetriever));
+
+    // The same prompt under the form the asset has is written.
+    Forms written =
+        completePromptPatch(formOnAsset, prompt)
+            .applyPatch(stored, aspectRetriever)
+            .getAspect(Forms.class);
+    assertEquals(written.getIncompleteForms().size(), 1);
+    FormAssociation form = written.getIncompleteForms().get(0);
+    assertEquals(form.getUrn(), formOnAsset);
+    assertEquals(form.getCompletedPrompts().size(), 1);
+    assertEquals(form.getCompletedPrompts().get(0).getId(), "prompt-1");
+  }
+
+  /** forceGenericPatch skips the forms template, so an index path into the arrays still applies. */
+  @Test
+  public void testForcedGenericFormsPatchAppliesIndexPath() {
+    Urn storedForm = UrnUtils.getUrn("urn:li:form:stored");
+    Urn addedForm = UrnUtils.getUrn("urn:li:form:added");
+    Forms stored =
+        new Forms()
+            .setIncompleteForms(new FormAssociationArray(new FormAssociation().setUrn(storedForm)))
+            .setCompletedForms(new FormAssociationArray());
+
+    GenericJsonPatch.PatchOp patchOp = new GenericJsonPatch.PatchOp();
+    patchOp.setOp("add");
+    patchOp.setPath("/incompleteForms/0");
+    patchOp.setValue(
+        objectMapper.convertValue(Map.of("urn", addedForm.toString()), JsonNode.class));
+    GenericJsonPatch genericJsonPatch =
+        GenericJsonPatch.builder().patch(List.of(patchOp)).forceGenericPatch(true).build();
+
+    MetadataChangeProposal mcp = new MetadataChangeProposal();
+    mcp.setEntityUrn(urn);
+    mcp.setEntityType(DATASET_ENTITY_NAME);
+    mcp.setAspectName(FORMS_ASPECT_NAME);
+    mcp.setChangeType(ChangeType.PATCH);
+    mcp.setAspect(GenericRecordUtils.serializePatch(genericJsonPatch, objectMapper));
+
+    Forms written =
+        PatchItemImpl.builder()
+            .build(mcp, auditStamp, entityRegistry)
+            .applyPatch(stored, aspectRetriever)
+            .getAspect(Forms.class);
+
+    assertEquals(written.getIncompleteForms().size(), 2);
+    assertEquals(written.getIncompleteForms().get(0).getUrn(), addedForm);
+    assertEquals(written.getIncompleteForms().get(1).getUrn(), storedForm);
+  }
+
+  private PatchItemImpl completePromptPatch(Urn formUrn, FormPromptAssociation prompt) {
+    return PatchItemImpl.builder()
+        .build(
+            new FormsPatchBuilder().urn(urn).completePrompt(formUrn, prompt).build(),
+            auditStamp,
+            entityRegistry);
+  }
+
+  private PatchItemImpl patchFor(String aspectName, String ops) {
+    return PatchItemImpl.builder().build(patchMcp(aspectName, ops), auditStamp, entityRegistry);
+  }
+
+  private MetadataChangeProposal patchMcp(String aspectName, String ops) {
+    MetadataChangeProposal mcp = new MetadataChangeProposal();
+    mcp.setEntityUrn(urn);
+    mcp.setEntityType(DATASET_ENTITY_NAME);
+    mcp.setAspectName(aspectName);
+    mcp.setChangeType(ChangeType.PATCH);
+    mcp.setAspect(GenericRecordUtils.serializePatch(patchOf(ops)));
+    return mcp;
   }
 
   private MetadataChangeProposal conditionalPatchMcp(GenericAspect patchAspect) {

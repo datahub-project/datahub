@@ -3,7 +3,7 @@ from dataclasses import dataclass
 from typing import Iterable, Optional, Type, TypeVar, Union, overload
 
 from datahub.emitter.aspect import JSON_PATCH_CONTENT_TYPE, TIMESERIES_ASPECT_MAP
-from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.emitter.mcp import MetadataChangeProposalWrapper, mcps_from_mce
 from datahub.ingestion.api.common import WorkUnit
 from datahub.metadata.com.linkedin.pegasus2avro.mxe import (
     MetadataChangeEvent,
@@ -14,8 +14,15 @@ from datahub.metadata.schema_classes import (
     GenericAspectClass,
     _Aspect,
 )
+from datahub.utilities.deprecation import warn_deprecated_once
 
 logger = logging.getLogger(__name__)
+
+_MCE_WORKUNIT_DEPRECATION_MESSAGE = (
+    "Building a MetadataWorkUnit from a MetadataChangeEvent (MetadataWorkUnit(mce=...), "
+    "MetadataWorkUnit.from_metadata or auto_workunit) is deprecated and will be removed "
+    "no earlier than June 2027. Use MetadataChangeProposalWrapper(...).as_workunit() instead."
+)
 
 T_Aspect = TypeVar("T_Aspect", bound=_Aspect)
 
@@ -49,6 +56,7 @@ class MetadataWorkUnit(WorkUnit):
         id: str,
         *,
         mcp_raw: MetadataChangeProposal,
+        treat_errors_as_warnings: bool = False,
         is_primary_source: bool = True,
     ):
         # We force `mcp_raw` to be a keyword-only argument.
@@ -86,9 +94,25 @@ class MetadataWorkUnit(WorkUnit):
             assert not (mce or mcp)
             self.metadata = mcp_raw
         elif mce and not mcp:
+            warn_deprecated_once(_MCE_WORKUNIT_DEPRECATION_MESSAGE)
             self.metadata = mce
         elif mcp and not mce:
             self.metadata = mcp
+
+    def as_workunit(self, mcp: MetadataChangeProposal) -> "MetadataWorkUnit":
+        """A new workunit for ``mcp`` carrying this workunit's flags.
+
+        Rebuilding a workunit by hand (e.g. when a processor converts an
+        aspect to a patch) drops ``is_primary_source`` and
+        ``treat_errors_as_warnings`` unless every call site remembers to
+        copy them; building from the original keeps them by construction.
+        """
+        return MetadataWorkUnit(
+            id=self.generate_workunit_id(mcp),
+            mcp_raw=mcp,
+            treat_errors_as_warnings=self.treat_errors_as_warnings,
+            is_primary_source=self.is_primary_source,
+        )
 
     def get_metadata(self) -> dict:
         return {"metadata": self.metadata}
@@ -162,8 +186,6 @@ class MetadataWorkUnit(WorkUnit):
         return None
 
     def decompose_mce_into_mcps(self) -> Iterable["MetadataWorkUnit"]:
-        from datahub.emitter.mcp_builder import mcps_from_mce
-
         assert isinstance(self.metadata, MetadataChangeEvent)
 
         yield from [
@@ -171,6 +193,7 @@ class MetadataWorkUnit(WorkUnit):
                 id=self.id,
                 mcp=mcpw,
                 treat_errors_as_warnings=self.treat_errors_as_warnings,
+                is_primary_source=self.is_primary_source,
             )
             for mcpw in mcps_from_mce(self.metadata)
         ]

@@ -2,6 +2,8 @@
 description: "Reference for DataHub Entity Change Events emitted whenever metadata aspects on entities are added, modified, or removed."
 ---
 
+import FeatureAvailability from '@site/src/components/FeatureAvailability';
+
 # Entity Change Event V1
 
 ## Event Type
@@ -424,7 +426,9 @@ This event is emitted when a new entity has been hard-deleted on DataHub.
 
 ## Action Request Events (Proposals)
 
-Action Request events represent proposals for changes to entities that may require approval before being applied. These events have entityType "actionRequest" and use the `LIFECYCLE` category with `CREATE` operation.
+<FeatureAvailability saasOnly />
+
+Action Request events represent [Change Proposals](../../managed-datahub/change-proposals.md): proposed changes to entities that may require approval before being applied. These events have entityType "actionRequest" and use the `LIFECYCLE` category with `CREATE` operation.
 
 ### Domain Association Request Event
 
@@ -526,6 +530,55 @@ This event is emitted when a new glossary term creation is proposed on DataHub.
     "glossaryEntityName": "ExampleTerm",
     "actionRequestType": "CREATE_GLOSSARY_TERM",
     "resourceType": "glossaryTerm"
+  }
+}
+```
+
+### Create Domain Request Event
+
+This event is emitted when a new Domain creation is proposed on DataHub.
+
+#### Sample Event
+
+```json
+{
+  "entityType": "actionRequest",
+  "entityUrn": "urn:li:actionRequest:create-domain-101",
+  "category": "LIFECYCLE",
+  "operation": "CREATE",
+  "auditStamp": {
+    "actor": "urn:li:corpuser:jdoe",
+    "time": 1234567890
+  },
+  "version": 0,
+  "parameters": {
+    "actionRequestType": "CREATE_DOMAIN",
+    "resourceType": "domain"
+  }
+}
+```
+
+### Create Data Product Request Event
+
+This event is emitted when a new Data Product creation is proposed on DataHub.
+
+#### Sample Event
+
+```json
+{
+  "entityType": "actionRequest",
+  "entityUrn": "urn:li:actionRequest:create-data-product-101",
+  "category": "LIFECYCLE",
+  "operation": "CREATE",
+  "auditStamp": {
+    "actor": "urn:li:corpuser:jdoe",
+    "time": 1234567890
+  },
+  "version": 0,
+  "parameters": {
+    "actionRequestType": "CREATE_DATA_PRODUCT",
+    "resourceType": "domain",
+    "resourceUrn": "urn:li:domain:marketing"
   }
 }
 ```

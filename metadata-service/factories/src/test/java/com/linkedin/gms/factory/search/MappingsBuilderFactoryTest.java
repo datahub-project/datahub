@@ -9,6 +9,7 @@ import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
+import static org.testng.Assert.assertTrue;
 
 import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
@@ -20,12 +21,15 @@ import com.linkedin.metadata.config.search.ElasticSearchConfiguration;
 import com.linkedin.metadata.config.search.EntityIndexConfiguration;
 import com.linkedin.metadata.config.search.EntityIndexVersionConfiguration;
 import com.linkedin.metadata.config.search.SearchComponent;
+import com.linkedin.metadata.config.search.SearchConfiguration;
+import com.linkedin.metadata.config.search.SearchV3Configuration;
 import com.linkedin.metadata.config.search.SemanticSearchConfiguration;
 import com.linkedin.metadata.search.elasticsearch.client.shim.impl.Es8SearchClientShim;
 import com.linkedin.metadata.search.elasticsearch.client.shim.impl.OpenSearchSearchClientShim;
 import com.linkedin.metadata.search.elasticsearch.index.MappingsBuilder;
 import com.linkedin.metadata.search.elasticsearch.index.MappingsBuilder.IndexMapping;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.Sha256UrnEntityDocumentIdHasher;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3IndexKeys;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ESIndexBuilder;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.V3DocumentIdScheme;
 import com.linkedin.metadata.search.elasticsearch.update.ESBulkProcessor;
@@ -272,6 +276,78 @@ public class MappingsBuilderFactoryTest {
     IndexMapping mapping = IndexMapping.builder().indexName(indexName).mappings(Map.of()).build();
     doReturn(List.of(mapping)).when(builder).getIndexMappings(any(OperationContext.class), any());
     return builder;
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testCreateMultiEntityMappingsBuilderWiresBusinessAttributeExpansionFlag() {
+    OperationContext opContext = TestOperationContexts.systemContextNoSearchAuthorization();
+    SearchClientShim<?> v3Client =
+        v3ClientWithNgramConfig(OpenSearchSearchClientShim.PARTIAL_NGRAM_CONFIG);
+    String schemaFieldIndexName =
+        opContext
+            .getSearchContext()
+            .getIndexConvention()
+            .getEntityIndexNameV3(
+                opContext,
+                V3IndexKeys.resolve(opContext.getEntityRegistry().getEntitySpec("schemaField")));
+
+    Map<String, Object> defaultProps =
+        schemaFieldV3Properties(v3Client, opContext, schemaFieldIndexName, false);
+    assertEquals(defaultProps.get("businessAttributeRef"), Map.of("type", "keyword"));
+
+    Map<String, Object> expandedProps =
+        schemaFieldV3Properties(v3Client, opContext, schemaFieldIndexName, true);
+    Map<String, Object> expandedRef =
+        (Map<String, Object>) expandedProps.get("businessAttributeRef");
+    assertTrue(
+        ((Map<String, Object>) expandedRef.get("properties")).containsKey("urn"),
+        expandedRef.toString());
+  }
+
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> schemaFieldV3Properties(
+      SearchClientShim<?> v3Client,
+      OperationContext opContext,
+      String schemaFieldIndexName,
+      boolean expansionEnabled) {
+    SearchClusterRegistry searchClusterRegistry = mock(SearchClusterRegistry.class);
+    doReturn(v3Client).when(searchClusterRegistry).clientFor(SearchComponent.SEARCH_V3);
+    EntityIndexConfiguration entityIndex =
+        EntityIndexConfiguration.builder()
+            .v3(EntityIndexVersionConfiguration.builder().enabled(true).build())
+            .build();
+    when(searchClusterRegistry.configFor(SearchComponent.SEARCH_V3))
+        .thenReturn(ElasticSearchConfiguration.builder().entityIndex(entityIndex).build());
+
+    ConfigurationProvider configProvider = new ConfigurationProvider();
+    configProvider.setStructuredProperties(
+        StructuredPropertiesConfiguration.builder().keywordMaxLength(512).build());
+    configProvider.setElasticSearch(
+        ElasticSearchConfiguration.builder()
+            .entityIndex(entityIndex)
+            .search(
+                SearchConfiguration.builder()
+                    .v3(
+                        new SearchV3Configuration()
+                            .setBusinessAttributeExpansionEnabled(expansionEnabled))
+                    .build())
+            .build());
+
+    MappingsBuilder mappingsBuilder =
+        new MappingsBuilderFactory()
+            .createMultiEntityMappingsBuilder(
+                configProvider,
+                searchClusterRegistry,
+                null,
+                new V3DocumentIdScheme(new Sha256UrnEntityDocumentIdHasher()));
+    return (Map<String, Object>)
+        mappingsBuilder.getIndexMappings(opContext).stream()
+            .filter(mapping -> mapping.getIndexName().equals(schemaFieldIndexName))
+            .findFirst()
+            .orElseThrow()
+            .getMappings()
+            .get("properties");
   }
 
   private static Set<String> indexNames(MappingsBuilder builder) {

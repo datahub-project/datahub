@@ -1,0 +1,271 @@
+{
+  "browse_only": false,
+  "cache_version_info": {
+    "metastore_version": 4
+  },
+  "catalog_id": "00000000-0000-0000-0000-000000000000",
+  "catalog_name": "main",
+  "columns": [
+    {
+      "column_masks": {},
+      "comment": "Sales region of the customer.",
+      "metadata": {
+        "display_name": "Customer region",
+        "synonyms": [
+          "area",
+          "territory"
+        ]
+      },
+      "name": "region",
+      "nullable": true,
+      "position": 0,
+      "type_json": "{\"name\":\"region\",\"type\":\"string\",\"nullable\":true,\"metadata\":{\"metric_view.expr\":\"customer.region_cd\",\"comment\":\"Sales region of the customer.\",\"metric_view.type\":\"dimension\",\"semantic_metadata\":\"{\\\"display_name\\\":\\\"Customer region\\\",\\\"synonyms\\\":[\\\"area\\\",\\\"territory\\\"]}\"}}",
+      "type_name": "STRING",
+      "type_precision": 0,
+      "type_scale": 0,
+      "type_text": "string"
+    },
+    {
+      "column_masks": {},
+      "metadata": {
+        "display_name": "Customer"
+      },
+      "name": "customer_name",
+      "nullable": true,
+      "position": 1,
+      "type_json": "{\"name\":\"customer_name\",\"type\":\"string\",\"nullable\":true,\"metadata\":{\"metric_view.expr\":\"customer.name_txt\",\"metric_view.type\":\"dimension\",\"semantic_metadata\":\"{\\\"display_name\\\":\\\"Customer\\\"}\"}}",
+      "type_name": "STRING",
+      "type_precision": 0,
+      "type_scale": 0,
+      "type_text": "string"
+    },
+    {
+      "column_masks": {},
+      "metadata": {
+        "display_name": "Product category",
+        "synonyms": [
+          "product type"
+        ]
+      },
+      "name": "category",
+      "nullable": true,
+      "position": 2,
+      "type_json": "{\"name\":\"category\",\"type\":\"string\",\"nullable\":true,\"metadata\":{\"metric_view.expr\":\"product.category_cd\",\"metric_view.type\":\"dimension\",\"semantic_metadata\":\"{\\\"display_name\\\":\\\"Product category\\\",\\\"synonyms\\\":[\\\"product type\\\"]}\"}}",
+      "type_name": "STRING",
+      "type_precision": 0,
+      "type_scale": 0,
+      "type_text": "string"
+    },
+    {
+      "column_masks": {},
+      "comment": "Region of the product's supplier (through the nested join).",
+      "name": "supplier_region",
+      "nullable": true,
+      "position": 3,
+      "type_json": "{\"name\":\"supplier_region\",\"type\":\"string\",\"nullable\":true,\"metadata\":{\"metric_view.expr\":\"product.supplier.region_cd\",\"comment\":\"Region of the product's supplier (through the nested join).\",\"metric_view.type\":\"dimension\"}}",
+      "type_name": "STRING",
+      "type_precision": 0,
+      "type_scale": 0,
+      "type_text": "string"
+    },
+    {
+      "column_masks": {},
+      "metadata": {
+        "display_name": "Sales channel"
+      },
+      "name": "channel",
+      "nullable": true,
+      "position": 4,
+      "type_json": "{\"name\":\"channel\",\"type\":\"string\",\"nullable\":true,\"metadata\":{\"metric_view.expr\":\"source.channel_cd\",\"metric_view.type\":\"dimension\",\"semantic_metadata\":\"{\\\"display_name\\\":\\\"Sales channel\\\"}\"}}",
+      "type_name": "STRING",
+      "type_precision": 0,
+      "type_scale": 0,
+      "type_text": "string"
+    },
+    {
+      "column_masks": {},
+      "metadata": {
+        "display_name": "Order date"
+      },
+      "name": "order_date",
+      "nullable": true,
+      "position": 5,
+      "type_json": "{\"name\":\"order_date\",\"type\":\"date\",\"nullable\":true,\"metadata\":{\"metric_view.expr\":\"source.order_dt\",\"metric_view.type\":\"dimension\",\"semantic_metadata\":\"{\\\"display_name\\\":\\\"Order date\\\"}\"}}",
+      "type_name": "DATE",
+      "type_precision": 0,
+      "type_scale": 0,
+      "type_text": "date"
+    },
+    {
+      "column_masks": {},
+      "comment": "Order revenue in USD.",
+      "metadata": {
+        "display_name": "Revenue (USD)",
+        "synonyms": [
+          "sales",
+          "turnover"
+        ],
+        "format": {
+          "number_currency": {
+            "currency_code": "USD"
+          }
+        }
+      },
+      "name": "revenue",
+      "nullable": true,
+      "position": 6,
+      "type_json": "{\"name\":\"revenue\",\"type\":\"decimal(28,2)\",\"nullable\":true,\"metadata\":{\"metric_view.expr\":\"SUM(source.amount_usd)\",\"comment\":\"Order revenue in USD.\",\"metric_view.type\":\"measure\",\"semantic_metadata\":\"{\\\"display_name\\\":\\\"Revenue (USD)\\\",\\\"synonyms\\\":[\\\"sales\\\",\\\"turnover\\\"],\\\"format\\\":{\\\"currency\\\":{\\\"currency_code\\\":\\\"USD\\\"}}}\"}}",
+      "type_name": "DECIMAL",
+      "type_precision": 0,
+      "type_scale": 0,
+      "type_text": "decimal(28,2)"
+    },
+    {
+      "column_masks": {},
+      "metadata": {
+        "display_name": "Discount"
+      },
+      "name": "discount",
+      "nullable": true,
+      "position": 7,
+      "type_json": "{\"name\":\"discount\",\"type\":\"decimal(28,2)\",\"nullable\":true,\"metadata\":{\"metric_view.expr\":\"SUM(source.discount_amt)\",\"metric_view.type\":\"measure\",\"semantic_metadata\":\"{\\\"display_name\\\":\\\"Discount\\\"}\"}}",
+      "type_name": "DECIMAL",
+      "type_precision": 0,
+      "type_scale": 0,
+      "type_text": "decimal(28,2)"
+    },
+    {
+      "column_masks": {},
+      "metadata": {
+        "display_name": "Orders"
+      },
+      "name": "order_count",
+      "nullable": false,
+      "position": 8,
+      "type_json": "{\"name\":\"order_count\",\"type\":\"long\",\"nullable\":false,\"metadata\":{\"metric_view.expr\":\"COUNT(1)\",\"metric_view.type\":\"measure\",\"semantic_metadata\":\"{\\\"display_name\\\":\\\"Orders\\\"}\"}}",
+      "type_name": "LONG",
+      "type_precision": 0,
+      "type_scale": 0,
+      "type_text": "bigint"
+    },
+    {
+      "column_masks": {},
+      "comment": "Composable: built from two other measures, so it should get derivedFrom edges to both.",
+      "metadata": {
+        "display_name": "Average order value"
+      },
+      "name": "avg_order_value",
+      "nullable": true,
+      "position": 9,
+      "type_json": "{\"name\":\"avg_order_value\",\"type\":\"decimal(38,12)\",\"nullable\":true,\"metadata\":{\"metric_view.expr\":\"MEASURE(revenue) / MEASURE(order_count)\",\"comment\":\"Composable: built from two other measures, so it should get derivedFrom edges to both.\",\"metric_view.type\":\"measure\",\"semantic_metadata\":\"{\\\"display_name\\\":\\\"Average order value\\\"}\"}}",
+      "type_name": "DECIMAL",
+      "type_precision": 0,
+      "type_scale": 0,
+      "type_text": "decimal(38,12)"
+    },
+    {
+      "column_masks": {},
+      "comment": "Window measure over the last five order dates.",
+      "name": "revenue_trailing_5d",
+      "nullable": true,
+      "position": 10,
+      "type_json": "{\"name\":\"revenue_trailing_5d\",\"type\":\"decimal(28,2)\",\"nullable\":true,\"metadata\":{\"metric_view.window\":[{\"offset\":\"\",\"semiadditive\":\"last\",\"range\":\"trailing 5 day\",\"order\":\"order_date\"}],\"metric_view.expr\":\"SUM(source.amount_usd)\",\"comment\":\"Window measure over the last five order dates.\",\"metric_view.type\":\"measure\"}}",
+      "type_name": "DECIMAL",
+      "type_precision": 0,
+      "type_scale": 0,
+      "type_text": "decimal(28,2)"
+    }
+  ],
+  "comment": "Sales by customer, product and channel. Synthetic demo data.",
+  "created_at": 1795050161254,
+  "created_by": "test-user@example.com",
+  "data_access_configuration_id": "00000000-0000-0000-0000-000000000000",
+  "etag": "CAESCAAAAAAAAAAA",
+  "full_name": "main.metric_view_test.sales_metrics",
+  "generation": 2,
+  "metastore_id": "00000000-0000-0000-0000-000000000000",
+  "metastore_version": 4,
+  "name": "sales_metrics",
+  "owner": "test-user@example.com",
+  "properties": {
+    "metric_view.from.name": "main.metric_view_test.orders",
+    "metric_view.from.type": "ASSET",
+    "metric_view.joins": "[{\"name\":\"customer\"},{\"name\":\"product\",\"joins\":[{\"name\":\"supplier\"}]}]",
+    "metric_view.materialization.enabled": "true",
+    "metric_view.materialization.mode": "relaxed",
+    "metric_view.materialization.schedule": "{\"type\":\"periodic\",\"interval\":6,\"unit\":\"HOURS\"}",
+    "metric_view.materialization.sqlConfig.spark.databricks.sqlgateway.thriftServer.queryTimeout.enabled": "true",
+    "metric_view.materialization.sqlConfig.spark.databricks.sqlgateway.thriftServer.queryTimeout.maxTimeout": "172800",
+    "metric_view.materialization.sqlConfig.spark.sql.thriftServer.queryTimeout": "0",
+    "metric_view.where": "amount_usd IS NOT NULL",
+    "spark.internal.materialized_view.last_update.end_time": "2026-11-19T01:03:15Z",
+    "view.catalogAndNamespace.numParts": "2",
+    "view.catalogAndNamespace.part.0": "spark_catalog",
+    "view.catalogAndNamespace.part.1": "default",
+    "view.query.out.col.0": "region",
+    "view.query.out.col.1": "customer_name",
+    "view.query.out.col.10": "revenue_trailing_5d",
+    "view.query.out.col.2": "category",
+    "view.query.out.col.3": "supplier_region",
+    "view.query.out.col.4": "channel",
+    "view.query.out.col.5": "order_date",
+    "view.query.out.col.6": "revenue",
+    "view.query.out.col.7": "discount",
+    "view.query.out.col.8": "order_count",
+    "view.query.out.col.9": "avg_order_value",
+    "view.query.out.numCols": "11",
+    "view.referredTempFunctionsNames": "[]",
+    "view.referredTempTableNames": "[]",
+    "view.referredTempVariablesNames": "[]",
+    "view.referredTempViewNames": "[]",
+    "view.resolutionPath": "[[\"system\",\"builtin\"],[\"system\",\"ai\"],[\"hive_metastore\",\"default\"]]",
+    "view.sqlConfig.runtime.databricks.sql.functions.counter_diff.enabled": "true"
+  },
+  "related_entity_hints": {
+    "policy": {
+      "exists": false
+    },
+    "tag": {
+      "exists": false
+    }
+  },
+  "row_filters": {},
+  "schema_id": "00000000-0000-0000-0000-000000000000",
+  "schema_name": "metric_view_test",
+  "securable_kind": "TABLE_METRIC_VIEW",
+  "securable_type": "TABLE",
+  "storage_mode": "CUSTOMER_HOSTED",
+  "table_id": "00000000-0000-0000-0000-000000000000",
+  "table_type": "METRIC_VIEW",
+  "updated_at": 1795050195407,
+  "updated_by": "test-user@example.com",
+  "view_definition": "version: 1.1\n\nsource: main.metric_view_test.orders\n\njoins:\n  - name: customer\n    source: main.metric_view_test.companies\n    \"on\": source.customer_id = customer.company_id\n  - name: product\n    source: main.metric_view_test.products\n    \"on\": source.product_id = product.product_id\n    joins:\n      - name: supplier\n        source: main.metric_view_test.companies\n        \"on\": product.supplier_id = supplier.company_id\n\nfilter: amount_usd IS NOT NULL\n\ndimensions:\n  - name: region\n    expr: customer.region_cd\n\n  - name: customer_name\n    expr: customer.name_txt\n\n  - name: category\n    expr: product.category_cd\n\n  - name: supplier_region\n    expr: product.supplier.region_cd\n\n  - name: channel\n    expr: source.channel_cd\n\n  - name: order_date\n    expr: source.order_dt\n\nmeasures:\n  - name: revenue\n    expr: SUM(source.amount_usd)\n\n  - name: discount\n    expr: SUM(source.discount_amt)\n\n  - name: order_count\n    expr: COUNT(1)\n\n  - name: avg_order_value\n    expr: MEASURE(revenue) / MEASURE(order_count)\n\n  - name: revenue_trailing_5d\n    expr: SUM(source.amount_usd)\n    window:\n      - order: order_date\n        semiadditive: last\n        range: trailing 5 day\n\nmaterialization:\n  schedule: EVERY 6 HOURS\n  mode: relaxed\n  materialized_views:\n    - name: by_region\n      type: aggregated\n      dimensions:\n        - region\n        - order_date\n      measures:\n        - revenue\n        - order_count",
+  "view_dependencies": {
+    "dependencies": [
+      {
+        "metastore_name": "00000000-0000-0000-0000-000000000000",
+        "table": {
+          "table_full_name": "main.metric_view_test.__00000000_0000_0000_0000_000000000000___metric_view_mat_00000000-0000-0000-0000-000000000000_by_region"
+        }
+      },
+      {
+        "metastore_name": "00000000-0000-0000-0000-000000000000",
+        "table": {
+          "table_full_name": "main.metric_view_test.companies"
+        }
+      },
+      {
+        "metastore_name": "00000000-0000-0000-0000-000000000000",
+        "table": {
+          "table_full_name": "main.metric_view_test.orders"
+        }
+      },
+      {
+        "metastore_name": "00000000-0000-0000-0000-000000000000",
+        "table": {
+          "table_full_name": "main.metric_view_test.products"
+        }
+      }
+    ]
+  }
+}

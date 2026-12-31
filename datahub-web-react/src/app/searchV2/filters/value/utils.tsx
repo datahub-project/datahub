@@ -9,6 +9,7 @@ import {
     FilterValueOption,
 } from '@app/searchV2/filters/types';
 import { filterOptionsWithSearch, getStructuredPropFilterDisplayName } from '@app/searchV2/filters/utils';
+import useSearchTemplateOverride from '@app/searchV2/useSearchTemplateOverride';
 import {
     CONTAINER_FILTER_NAME,
     DOMAINS_FILTER_NAME,
@@ -90,6 +91,7 @@ export const useLoadAggregationOptions = ({
     aggregationsEntityTypes,
     extraOrFilters,
     removeOptionsWithNoCount = false,
+    maxAggValues = MAX_AGGREGATION_COUNT,
 }: {
     field: FilterField;
     visible: boolean;
@@ -97,18 +99,22 @@ export const useLoadAggregationOptions = ({
     aggregationsEntityTypes?: Array<EntityType>;
     extraOrFilters?: AndFilterInput[];
     removeOptionsWithNoCount?: boolean;
+    maxAggValues?: number;
 }) => {
     const { entityFilters, query, orFilters, viewUrn } = useGetSearchQueryInputs(
         useMemo(() => [field.field], [field.field]),
     );
-    const { data, loading } = useAggregateAcrossEntitiesQuery({
-        skip: !visible,
+    const { searchTemplate, searchTemplateReady } = useSearchTemplateOverride();
+    const { data, loading: queryLoading } = useAggregateAcrossEntitiesQuery({
+        skip: !visible || !searchTemplateReady,
         variables: {
             input: {
                 query,
                 facets: [field.field],
                 searchFlags: {
-                    maxAggValues: MAX_AGGREGATION_COUNT,
+                    maxAggValues,
+                    // These counts describe the results shown, so they use the same template
+                    ...(searchTemplate ? { searchTemplate } : {}),
                 },
                 types: aggregationsEntityTypes || (field.field === ENTITY_FILTER_NAME ? null : entityFilters),
                 orFilters: extraOrFilters ? combineOrFilters(orFilters, extraOrFilters) : orFilters,
@@ -121,6 +127,7 @@ export const useLoadAggregationOptions = ({
     if (!visible) {
         return { loading: false, options: [] };
     }
+    const loading = queryLoading || !searchTemplateReady;
 
     const requestedAgg = data?.aggregateAcrossEntities?.facets?.find((facet: any) => facet.field === field.field);
 

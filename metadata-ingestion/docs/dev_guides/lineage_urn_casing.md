@@ -230,10 +230,8 @@ ingest-time only: existing metadata is updated only when its source is re-ingest
   regardless, but that is not what the filter reads, so a connector that emits the URN without the
   aspect matches nothing and the read returns 0 datasets. That is harmless — the preload simply holds
   nothing and every reference is asked instead — but it costs a query per reference a working filter
-  would have answered locally. Unity Catalog does not emit the aspect by default
-  (`ingest_data_platform_instance_aspect`), and the instance name must also match the casing that was
-  emitted. If the log shows `Loaded 0 URNs`, drop `platform_instance` and read the whole platform / env
-  instead.
+  would have answered locally. The instance name must also match the casing that was emitted. If the
+  log shows `Loaded 0 URNs`, drop `platform_instance` and read the whole platform / env instead.
 - **Only reconciles full-aspect (UPSERT) lineage, not PATCH.** A lineage aspect emitted as a patch
   (e.g. `dataJobInputOutput` via `DatasetPatchBuilder.add_upstream_lineage` / `DataJobPatchBuilder`,
   used by some dbt / Airflow / Spark paths) is emitted unchanged and counted under

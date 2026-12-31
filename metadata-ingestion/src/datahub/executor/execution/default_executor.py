@@ -31,7 +31,6 @@ from datahub.executor.secret.secret_store_registry import SecretStoreRegistry
 from datahub.secret.secret_store import SecretStore, SecretStoreConfig
 
 logger = logging.getLogger(__name__)
-logger.setLevel(logging.DEBUG)
 
 """
 Sets up the Task Executor
@@ -62,6 +61,9 @@ class DefaultExecutor(Executor):
     # Execution event loops + futures.
     task_event_loops: dict[str, asyncio.AbstractEventLoop] = {}
     task_futures: dict[str, asyncio.Task] = {}
+    # Contexts of the runs in progress, so a caller can read what a run has
+    # published (such as its subprocess pid) while it runs.
+    task_contexts: dict[str, ExecutionContext] = {}
 
     # Secret Stores
     secret_stores: list[SecretStore] = []
@@ -152,6 +154,7 @@ class DefaultExecutor(Executor):
             task_future.set_name(f"dispatch-{execution_id}")
             logger.debug(f"Task for {execution_id} created")
             self.task_futures[execution_id] = task_future
+            self.task_contexts[execution_id] = execution_context
             task_event_loop.run_until_complete(task_future)
             logger.debug(f"Task for {execution_id} completed")
         except Exception:
@@ -172,6 +175,7 @@ class DefaultExecutor(Executor):
                 del self.task_futures[execution_id]
             if execution_id in self.task_event_loops:
                 del self.task_event_loops[execution_id]
+            self.task_contexts.pop(execution_id, None)
 
             logger.debug(f"Cleaned up task for {execution_id}")
 

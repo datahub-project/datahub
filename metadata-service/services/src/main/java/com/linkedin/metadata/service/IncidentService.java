@@ -7,6 +7,7 @@ import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.SetMode;
 import com.linkedin.entity.EntityResponse;
+import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.client.SystemEntityClient;
 import com.linkedin.incident.IncidentAssigneeArray;
 import com.linkedin.incident.IncidentInfo;
@@ -19,9 +20,14 @@ import com.linkedin.metadata.aspect.patch.builder.IncidentInfoPatchBuilder;
 import com.linkedin.metadata.entity.AspectUtils;
 import com.linkedin.metadata.key.IncidentKey;
 import com.linkedin.metadata.utils.EntityKeyUtils;
+import com.linkedin.metadata.utils.SystemMetadataUtils;
+import com.linkedin.mxe.MetadataChangeProposal;
 import io.datahubproject.metadata.context.OperationContext;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -65,15 +71,8 @@ public class IncidentService extends BaseService {
   @Nullable
   public IncidentsSummary getIncidentsSummary(
       @Nonnull OperationContext opContext, @Nonnull final Urn entityUrn) {
-    Objects.requireNonNull(entityUrn, "entityUrn must not be null");
-    final EntityResponse response = getIncidentsSummaryResponse(opContext, entityUrn);
-    if (response != null
-        && response.getAspects().containsKey(Constants.INCIDENTS_SUMMARY_ASPECT_NAME)) {
-      return new IncidentsSummary(
-          response.getAspects().get(Constants.INCIDENTS_SUMMARY_ASPECT_NAME).getValue().data());
-    }
-    // No aspect found
-    return null;
+    final IncidentsSummaryWithRun summary = getIncidentsSummaryWithRun(opContext, entityUrn);
+    return summary == null ? null : summary.summary();
   }
 
   /**
@@ -84,13 +83,89 @@ public class IncidentService extends BaseService {
       @Nonnull final Urn entityUrn,
       @Nonnull final IncidentsSummary newSummary)
       throws Exception {
+    updateIncidentsSummary(opContext, entityUrn, newSummary, null);
+  }
+
+  /**
+   * As {@link #updateIncidentsSummary(OperationContext, Urn, IncidentsSummary)}, written under
+   * {@code runId} when it is not null. The summary is derived from incidents, so a write caused by
+   * an ingestion run belongs to that run: rolling the run back reverts it, and a hard rollback can
+   * delete the entity instead of keeping it as written by someone else.
+   */
+  public void updateIncidentsSummary(
+      @Nonnull OperationContext opContext,
+      @Nonnull final Urn entityUrn,
+      @Nonnull final IncidentsSummary newSummary,
+      @Nullable final String runId)
+      throws Exception {
     Objects.requireNonNull(entityUrn, "entityUrn must not be null");
     Objects.requireNonNull(newSummary, "newSummary must not be null");
-    this.entityClient.ingestProposal(
-        opContext,
+    final MetadataChangeProposal proposal =
         AspectUtils.buildMetadataChangeProposal(
-            entityUrn, Constants.INCIDENTS_SUMMARY_ASPECT_NAME, newSummary),
-        false);
+            entityUrn, Constants.INCIDENTS_SUMMARY_ASPECT_NAME, newSummary);
+    if (runId != null) {
+      proposal.setSystemMetadata(SystemMetadataUtils.createDefaultSystemMetadata(runId));
+    }
+    this.entityClient.ingestProposal(opContext, proposal, false);
+  }
+
+  /**
+   * An entity's incidents summary and the ingestion run that last wrote it, null when the summary
+   * was not written by a run.
+   */
+  public record IncidentsSummaryWithRun(
+      @Nonnull IncidentsSummary summary, @Nullable String runId) {}
+
+  /**
+   * The entity's incidents summary with the run that last wrote it, read together so both come from
+   * the same version; null if the entity has no summary.
+   */
+  @Nullable
+  public IncidentsSummaryWithRun getIncidentsSummaryWithRun(
+      @Nonnull OperationContext opContext, @Nonnull final Urn entityUrn) {
+    Objects.requireNonNull(entityUrn, "entityUrn must not be null");
+    final EntityResponse response = getIncidentsSummaryResponse(opContext, entityUrn);
+    if (response == null
+        || !response.getAspects().containsKey(Constants.INCIDENTS_SUMMARY_ASPECT_NAME)) {
+      return null;
+    }
+    final EnvelopedAspect aspect =
+        response.getAspects().get(Constants.INCIDENTS_SUMMARY_ASPECT_NAME);
+    return new IncidentsSummaryWithRun(
+        new IncidentsSummary(aspect.getValue().data()),
+        SystemMetadataUtils.runIdOf(aspect.getSystemMetadata()));
+  }
+
+  /**
+   * The run that last wrote each incident's info, read in one batch. Incidents with no info, or
+   * whose info was not written by a run, are absent from the result.
+   *
+   * @throws Exception when the read fails, so callers can tell a failure from "no run"
+   */
+  @Nonnull
+  public Map<Urn, String> getIncidentInfoRunIds(
+      @Nonnull OperationContext opContext, @Nonnull final Set<Urn> incidentUrns) throws Exception {
+    if (incidentUrns.isEmpty()) {
+      return Map.of();
+    }
+    final Map<Urn, EntityResponse> responses =
+        this.entityClient.batchGetV2(
+            opContext,
+            Constants.INCIDENT_ENTITY_NAME,
+            incidentUrns,
+            ImmutableSet.of(Constants.INCIDENT_INFO_ASPECT_NAME));
+    final Map<Urn, String> runIds = new HashMap<>();
+    responses.forEach(
+        (urn, response) -> {
+          final EnvelopedAspect info =
+              response.getAspects().get(Constants.INCIDENT_INFO_ASPECT_NAME);
+          final String runId =
+              info == null ? null : SystemMetadataUtils.runIdOf(info.getSystemMetadata());
+          if (runId != null) {
+            runIds.put(urn, runId);
+          }
+        });
+    return runIds;
   }
 
   /**
@@ -196,7 +271,7 @@ public class IncidentService extends BaseService {
   public void deleteIncident(@Nonnull OperationContext opContext, @Nonnull final Urn incidentUrn)
       throws Exception {
     Objects.requireNonNull(incidentUrn, "incidentUrn must not be null");
-    final var references = this.entityClient.deleteEntityThenReferences(opContext, incidentUrn);
+    final var references = this.entityClient.deleteReferencesThenEntity(opContext, incidentUrn);
     references.run();
   }
 

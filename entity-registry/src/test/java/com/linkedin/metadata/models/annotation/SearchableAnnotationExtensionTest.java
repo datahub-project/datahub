@@ -9,7 +9,9 @@ import com.linkedin.data.DataList;
 import com.linkedin.data.DataMap;
 import com.linkedin.data.schema.DataSchema;
 import com.linkedin.metadata.models.ModelValidationException;
+import com.linkedin.metadata.models.annotation.v3.FieldMapping;
 import java.util.Map;
+import java.util.Optional;
 import org.testng.annotations.Test;
 
 /** Tests the new extensions to {@link SearchableAnnotation} */
@@ -946,6 +948,59 @@ public class SearchableAnnotationExtensionTest {
   }
 
   @Test
+  public void testCopyToOtherAcceptsRichTextWithAnUnindexedRoot() {
+    DataMap v3 = new DataMap();
+    v3.put("copyToOther", true);
+    v3.put("queryByDefault", false);
+    DataMap annotationMap = new DataMap();
+    annotationMap.put("fieldType", "RICH_TEXT");
+    annotationMap.put("v3", v3);
+
+    SearchableAnnotation annotation =
+        SearchableAnnotation.fromPegasusAnnotationObject(
+            annotationMap, "body", DataSchema.Type.STRING, "test context");
+
+    assertTrue(annotation.isCopyToOther());
+    FieldMapping root = FieldMapping.rootOf(annotation.getV3Mappings());
+    assertFalse(root.isIndex());
+    assertFalse(root.isDocValues());
+    assertFalse(annotation.aspectIndexed());
+  }
+
+  @Test
+  public void testTextRootStaysIndexedWhenMappingsAreOmitted() {
+    DataMap v3 = new DataMap();
+    v3.put("copyToOther", true);
+    v3.put("queryByDefault", false);
+    DataMap annotationMap = new DataMap();
+    annotationMap.put("fieldType", "TEXT");
+    annotationMap.put("v3", v3);
+
+    SearchableAnnotation annotation =
+        SearchableAnnotation.fromPegasusAnnotationObject(
+            annotationMap, "body", DataSchema.Type.STRING, "test context");
+
+    FieldMapping root = FieldMapping.rootOf(annotation.getV3Mappings());
+    assertTrue(root.isIndex());
+    assertTrue(root.isDocValues());
+  }
+
+  @Test
+  public void testCopyToOtherRejectsANonStringFieldType() {
+    DataMap v3 = new DataMap();
+    v3.put("copyToOther", true);
+    DataMap annotationMap = new DataMap();
+    annotationMap.put("fieldType", "BOOLEAN");
+    annotationMap.put("v3", v3);
+
+    assertThrows(
+        ModelValidationException.class,
+        () ->
+            SearchableAnnotation.fromPegasusAnnotationObject(
+                annotationMap, "flag", DataSchema.Type.BOOLEAN, "test context"));
+  }
+
+  @Test
   public void testV3HasValuesFieldNameKeepsTheTopLevelName() {
     DataMap v3 = new DataMap();
     v3.put("searchLabel", "parent");
@@ -1065,6 +1120,48 @@ public class SearchableAnnotationExtensionTest {
         () ->
             SearchableAnnotation.fromPegasusAnnotationObject(
                 annotationMap, "activeIncidents", DataSchema.Type.STRING, "test context"));
+  }
+
+  @Test
+  public void testV3FieldPathDoesNotImplyLeafSearchLabel() {
+    SearchableAnnotation annotation = fieldPathAnnotation(true, null);
+
+    assertTrue(annotation.isV3FieldPath());
+    assertTrue(annotation.getV3LeafSearchLabel().isEmpty());
+    assertTrue(annotation.resolvedForV3().getV3LeafSearchLabel().isEmpty());
+    assertFalse(fieldPathAnnotation(false, null).isV3FieldPath());
+  }
+
+  @Test
+  public void testV3LeafSearchLabelIsKeptWhenResolvedForV3() {
+    SearchableAnnotation annotation = fieldPathAnnotation(true, "columnName");
+
+    assertEquals(annotation.getV3LeafSearchLabel(), Optional.of("columnName"));
+    assertEquals(annotation.resolvedForV3().getV3LeafSearchLabel(), Optional.of("columnName"));
+  }
+
+  @Test
+  public void testV3LeafSearchLabelRequiresSchemaFieldPath() {
+    assertThrows(ModelValidationException.class, () -> fieldPathAnnotation(false, "name"));
+  }
+
+  @Test
+  public void testV3LeafSearchLabelRejectsInvalidFieldName() {
+    assertThrows(ModelValidationException.class, () -> fieldPathAnnotation(true, "column name"));
+  }
+
+  private static SearchableAnnotation fieldPathAnnotation(
+      boolean schemaFieldPath, String leafSearchLabel) {
+    DataMap v3 = new DataMap();
+    v3.put("searchLabel", "qualifiedName");
+    if (leafSearchLabel != null) {
+      v3.put("leafSearchLabel", leafSearchLabel);
+    }
+    DataMap annotationMap = new DataMap();
+    annotationMap.put("fieldType", "TEXT");
+    annotationMap.put("v3", v3);
+    return SearchableAnnotation.fromPegasusAnnotationObject(
+        annotationMap, "fieldPath", DataSchema.Type.STRING, "test context", schemaFieldPath);
   }
 
   private static DataMap labeled(String fieldType, String searchLabel) {

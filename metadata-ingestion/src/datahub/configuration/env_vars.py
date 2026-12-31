@@ -1,9 +1,10 @@
 # ABOUTME: Central registry for all environment variables used in metadata-ingestion.
 # ABOUTME: All environment variable reads should go through this module for discoverability and maintainability.
 
+import functools
 import logging
 import os
-from typing import Optional
+from typing import Literal, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -270,6 +271,14 @@ def get_rest_emitter_batch_max_payload_length() -> int:
     return int(os.getenv("DATAHUB_REST_EMITTER_BATCH_MAX_PAYLOAD_LENGTH", "200"))
 
 
+def get_rest_emitter_fail_on_rejected_proposals() -> bool:
+    """Raise, rather than warn, when GMS writes a Rest.li batch without some of its proposals."""
+    return (
+        os.getenv("DATAHUB_REST_EMITTER_FAIL_ON_REJECTED_PROPOSALS", "").lower()
+        == "true"
+    )
+
+
 def get_emit_mode() -> Optional[str]:
     """Emission mode (SYNC_PRIMARY, SYNC_WAIT, ASYNC, ASYNC_WAIT)."""
     return os.getenv("DATAHUB_EMIT_MODE")
@@ -382,7 +391,7 @@ def get_test_mode() -> Optional[str]:
 
 def get_debug() -> bool:
     """Enable debug mode."""
-    return os.getenv("DATAHUB_DEBUG", "").lower() == "true"
+    return os.getenv("DATAHUB_DEBUG", "").lower() in ("true", "1")
 
 
 def get_disable_secret_masking() -> bool:
@@ -478,9 +487,50 @@ def get_probe_verbose_logs() -> bool:
 # ============================================================================
 
 
+def get_disable_executor_task_secret_scope() -> bool:
+    """Turn off per-task secret scopes in the executor (on by default).
+
+    An operational rollback, not a tuning knob. With scopes off, every task's
+    secrets go to the one process-global registry, as they did before scopes
+    existed: masking then over-masks across tasks -- a later task's output
+    redacted against an earlier task's secret, with that task's variable
+    name in the marker -- but never under-masks. Read per task, so a
+    restart with the variable set is enough to switch.
+    """
+    return os.getenv("DATAHUB_DISABLE_EXECUTOR_TASK_SECRET_SCOPE", "").lower() in (
+        "true",
+        "1",
+    )
+
+
 def get_sql_agg_query_log() -> str:
     """SQL aggregator query logging level."""
     return os.getenv("DATAHUB_SQL_AGG_QUERY_LOG", "DISABLED")
+
+
+# "shadow": v2 runs alongside v1, and v1 answers.
+LookupVersion = Literal["v1", "v2", "shadow"]
+
+
+def get_configured_lookup_version() -> LookupVersion:
+    """SchemaResolver lookup version set by DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2; v1 by default."""
+    value = os.getenv("DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2", "").strip().lower()
+    if value == "true":
+        return "v2"
+    if value == "shadow":
+        return "shadow"
+    if value not in ("", "false"):
+        _warn_unrecognized_lookup_version(value)
+    return "v1"
+
+
+@functools.lru_cache(maxsize=None)
+def _warn_unrecognized_lookup_version(value: str) -> None:
+    logger.warning(
+        "Unrecognized DATAHUB_SCHEMA_RESOLVER_LOOKUP_V2=%r; running SchemaResolver "
+        "lookup v1. Accepted values: true, false, shadow.",
+        value,
+    )
 
 
 def get_sql_agg_skip_joins() -> bool:
@@ -510,6 +560,22 @@ def get_sql_parse_cache_size() -> int:
     return int(os.getenv("DATAHUB_SQL_PARSE_CACHE_SIZE", "1000"))
 
 
+def get_sql_parse_max_nesting_depth() -> int:
+    """Deepest nesting (brackets, CASE, chained NOTs, ...) we hand to the SQL parser.
+
+    Queries nested deeper fail to parse with a normal, handled error. Compiled sqlglot
+    has no recursion limit of its own, so without this they can overflow the C stack
+    and kill the process. 0 turns the check off.
+    """
+    var = "DATAHUB_SQL_PARSE_MAX_NESTING_DEPTH"
+    limit = _get_int_env(var, 200)
+    if limit < 0:
+        raise ValueError(
+            f"Environment variable {var}={limit} must be 0 (no limit) or more."
+        )
+    return limit
+
+
 def get_sql_lineage_timeout_seconds() -> int:
     """Budget for generating column-level lineage for one query, in seconds.
 
@@ -529,6 +595,24 @@ def get_max_transform_operation_length() -> Optional[int]:
     if length < 1:
         raise ValueError(f"Environment variable {var}={length} must be at least 1.")
     return length
+
+
+def get_ingestion_gc_threshold() -> int:
+    """Gen0 garbage collection threshold for `datahub ingest run`; 0 keeps Python's own.
+
+    Python's default (700 up to 3.12, 2,000 from 3.13) makes collections a large share
+    of the runtime when a source parses a lot of SQL, because syntax trees are made of
+    very many small objects. A higher value trades a little peak memory for fewer
+    collections.
+    """
+    var = "DATAHUB_INGESTION_GC_THRESHOLD"
+    threshold = _get_int_env(var, 50_000)
+    # gc.set_threshold takes a C int.
+    if not 0 <= threshold < 2**31:
+        raise ValueError(
+            f"Environment variable {var}={threshold} must be between 0 (off) and {2**31 - 1}."
+        )
+    return threshold
 
 
 def get_dataset_urn_to_lower() -> str:

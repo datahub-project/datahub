@@ -6,12 +6,10 @@ The DataHub integration for Metadata File covers file/lakehouse metadata entitie
 
 ## Concept Mapping
 
-While the specific concept mapping is still pending, this shows the generic concept mapping in DataHub.
-
-| Source Concept                                           | DataHub Concept              | Notes                                                            |
-| -------------------------------------------------------- | ---------------------------- | ---------------------------------------------------------------- |
-| Platform/account/project scope                           | Platform Instance, Container | Organizes assets within the platform context.                    |
-| Core technical asset (for example table/view/topic/file) | Dataset                      | Primary ingested technical asset.                                |
-| Schema fields / columns                                  | SchemaField                  | Included when schema extraction is supported.                    |
-| Ownership and collaboration principals                   | CorpUser, CorpGroup          | Emitted by modules that support ownership and identity metadata. |
-| Dependencies and processing relationships                | Lineage edges                | Available when lineage extraction is supported and enabled.      |
+| Source Concept                                          | DataHub Concept                                                          | Notes                                                                                                                                                                                      |
+| ------------------------------------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| JSON file, or folder of files matching `file_extension` | Ingestion input                                                          | `path` can be a local file or folder, or a remote URL; the file is a JSON array of records (a single object is also accepted).                                                             |
+| MetadataChangeProposal record (`aspect` key)            | The aspect on the entity named in `entityUrn` (subtype: as in the input) | Replayed as-is, any entity type and aspect, so entity types are whatever the file contains; `aspect` config limits ingestion to one aspect name.                                           |
+| MetadataChangeEvent record (`proposedSnapshot` key)     | One aspect per snapshot aspect                                           | Deprecated; converted to MCPs with a warning.                                                                                                                                              |
+| Usage aggregation record (`bucket` key)                 | Not ingested                                                             | Deprecated format; dropped with a warning.                                                                                                                                                 |
+| Entities in the file                                    | Status aspect                                                            | Only when `stateful_ingestion` is set: entities without a Status aspect get `removed: false`; with `stateful_ingestion.enabled`, entities missing since the previous run are soft-deleted. |

@@ -73,31 +73,10 @@
     "entityType": "container",
     "entityUrn": "urn:li:container:839d480ae59afad9450be04d22794390",
     "changeType": "UPSERT",
-    "aspectName": "container",
-    "aspect": {
-        "json": {
-            "container": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08"
-        }
-    },
-    "systemMetadata": {
-        "lastObserved": 1720785600000,
-        "runId": "grafana-test",
-        "lastRunId": "no-run-id-provided"
-    }
-},
-{
-    "entityType": "container",
-    "entityUrn": "urn:li:container:839d480ae59afad9450be04d22794390",
-    "changeType": "UPSERT",
     "aspectName": "browsePathsV2",
     "aspect": {
         "json": {
-            "path": [
-                {
-                    "id": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08",
-                    "urn": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08"
-                }
-            ]
+            "path": []
         }
     },
     "systemMetadata": {
@@ -139,6 +118,7 @@
                 "dashboard_title": "Test Integration Dashboard"
             },
             "name": "Response Times by Dimension",
+            "qualifiedName": "Test Integration Dashboard/Response Times by Dimension (2)",
             "description": "Grafana panel 'Response Times by Dimension' in dashboard 'Test Integration Dashboard' using datasource test-postgres",
             "tags": []
         }
@@ -297,6 +277,7 @@
                 "dashboard_title": "Test Integration Dashboard"
             },
             "name": "Recent Metrics",
+            "qualifiedName": "Test Integration Dashboard/Recent Metrics (4)",
             "description": "Grafana panel 'Recent Metrics' in dashboard 'Test Integration Dashboard' using datasource test-postgres",
             "tags": []
         }
@@ -505,6 +486,7 @@
                 "dashboard_title": "Test Integration Dashboard"
             },
             "name": "Total Metrics Count",
+            "qualifiedName": "Test Integration Dashboard/Total Metrics Count (5)",
             "description": "Grafana panel 'Total Metrics Count' in dashboard 'Test Integration Dashboard' using datasource test-postgres",
             "tags": []
         }
@@ -675,10 +657,6 @@
         "json": {
             "path": [
                 {
-                    "id": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08",
-                    "urn": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08"
-                },
-                {
                     "id": "urn:li:container:839d480ae59afad9450be04d22794390",
                     "urn": "urn:li:container:839d480ae59afad9450be04d22794390"
                 }
@@ -774,10 +752,6 @@
         "json": {
             "path": [
                 {
-                    "id": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08",
-                    "urn": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08"
-                },
-                {
                     "id": "urn:li:container:839d480ae59afad9450be04d22794390",
                     "urn": "urn:li:container:839d480ae59afad9450be04d22794390"
                 }
@@ -836,10 +810,6 @@
         "json": {
             "path": [
                 {
-                    "id": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08",
-                    "urn": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08"
-                },
-                {
                     "id": "urn:li:container:839d480ae59afad9450be04d22794390",
                     "urn": "urn:li:container:839d480ae59afad9450be04d22794390"
                 }
@@ -860,10 +830,6 @@
     "aspect": {
         "json": {
             "path": [
-                {
-                    "id": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08",
-                    "urn": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08"
-                },
                 {
                     "id": "urn:li:container:839d480ae59afad9450be04d22794390",
                     "urn": "urn:li:container:839d480ae59afad9450be04d22794390"
@@ -1081,10 +1047,6 @@
     "aspect": {
         "json": {
             "path": [
-                {
-                    "id": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08",
-                    "urn": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08"
-                },
                 {
                     "id": "urn:li:container:839d480ae59afad9450be04d22794390",
                     "urn": "urn:li:container:839d480ae59afad9450be04d22794390"
@@ -1348,10 +1310,6 @@
         "json": {
             "path": [
                 {
-                    "id": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08",
-                    "urn": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08"
-                },
-                {
                     "id": "urn:li:container:839d480ae59afad9450be04d22794390",
                     "urn": "urn:li:container:839d480ae59afad9450be04d22794390"
                 }
@@ -1411,6 +1369,7 @@
                 "dashboard_title": "Test Integration Dashboard"
             },
             "name": "System Metrics",
+            "qualifiedName": "Test Integration Dashboard/System Metrics (6)",
             "description": "Grafana panel 'System Metrics' in dashboard 'Test Integration Dashboard' using datasource test-prometheus",
             "tags": []
         }
@@ -1655,10 +1614,6 @@
         "json": {
             "path": [
                 {
-                    "id": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08",
-                    "urn": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08"
-                },
-                {
                     "id": "urn:li:container:839d480ae59afad9450be04d22794390",
                     "urn": "urn:li:container:839d480ae59afad9450be04d22794390"
                 }
@@ -1679,10 +1634,6 @@
     "aspect": {
         "json": {
             "path": [
-                {
-                    "id": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08",
-                    "urn": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08"
-                },
                 {
                     "id": "urn:li:container:839d480ae59afad9450be04d22794390",
                     "urn": "urn:li:container:839d480ae59afad9450be04d22794390"
@@ -1841,10 +1792,6 @@
         "json": {
             "path": [
                 {
-                    "id": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08",
-                    "urn": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08"
-                },
-                {
                     "id": "urn:li:container:839d480ae59afad9450be04d22794390",
                     "urn": "urn:li:container:839d480ae59afad9450be04d22794390"
                 }
@@ -1956,10 +1903,6 @@
     "aspect": {
         "json": {
             "path": [
-                {
-                    "id": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08",
-                    "urn": "urn:li:container:b56143fc7b8d27b753f35d6ebff39d08"
-                },
                 {
                     "id": "urn:li:container:839d480ae59afad9450be04d22794390",
                     "urn": "urn:li:container:839d480ae59afad9450be04d22794390"

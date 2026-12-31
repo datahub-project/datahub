@@ -340,6 +340,12 @@
     "description": "OpenAPI is a specification for building and documenting RESTful APIs. Ingest endpoints and schemas as DataHub datasets and lineage.",
     "img_path": "img/logos/platforms/openapi.png"
   },
+  "opensearch": {
+    "platform_type": "Database",
+    "connection_type": "Pull",
+    "description": "OpenSearch is an open-source search and analytics suite, forked from Elasticsearch, that also powers Amazon OpenSearch Service.",
+    "img_path": "img/logos/platforms/opensearch.svg"
+  },
   "oracle": {
     "platform_type": "Database",
     "connection_type": "Pull",
@@ -363,6 +369,15 @@
     "img_path": "img/logos/platforms/powerbi.png",
     "extra_features": [
       "Lower Casing",
+      "Status Aspect"
+    ]
+  },
+  "azure-analysis-services": {
+    "platform_type": "BI Tool",
+    "connection_type": "Pull",
+    "description": "Azure Analysis Services is a fully managed platform-as-a-service that hosts SQL Server Analysis Services tabular models in Azure.",
+    "img_path": "img/logos/platforms/azure-analysis-services.svg",
+    "extra_features": [
       "Status Aspect"
     ]
   },
@@ -1088,6 +1103,12 @@
     "connection_type": "Pull",
     "description": "Import files and documentation from GitHub repositories into DataHub as Documents, keeping them discoverable and governed alongside the rest of your metadata. Ingested on a schedule through UI or CLI ingestion.",
     "img_path": "img/logos/platforms/github.png"
+  },
+  "gitlab": {
+    "platform_type": "Collaboration",
+    "connection_type": "Pull",
+    "description": "Import files and documentation from GitLab projects, on GitLab.com or a self-managed instance, into DataHub as Documents. Ingested on a schedule through UI or CLI ingestion.",
+    "img_path": "img/logos/platforms/gitlab.png"
   },
   "excel": {
     "platform_type": "Metadata Systems",

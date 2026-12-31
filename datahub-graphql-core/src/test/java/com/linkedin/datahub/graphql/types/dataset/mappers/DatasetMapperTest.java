@@ -67,6 +67,41 @@ public class DatasetMapperTest {
   }
 
   @Test
+  public void testDocumentationMapped() {
+    final com.linkedin.common.Documentation input =
+        new com.linkedin.common.Documentation()
+            .setDocumentations(
+                new com.linkedin.common.DocumentationAssociationArray(
+                    new com.linkedin.common.DocumentationAssociation()
+                        .setDocumentation("Written by a lineage producer")
+                        .setAttribution(
+                            new com.linkedin.common.MetadataAttribution()
+                                .setTime(5L)
+                                .setActor(TEST_CREATED_ACTOR_URN)
+                                .setSource(UrnUtils.getUrn("urn:li:dataPlatform:openlineage")))));
+    final EntityResponse response =
+        new EntityResponse()
+            .setEntityName(Constants.DATASET_ENTITY_NAME)
+            .setUrn(TEST_DATASET_URN)
+            .setAspects(
+                new EnvelopedAspectMap(
+                    Map.of(
+                        Constants.DOCUMENTATION_ASPECT_NAME,
+                        new com.linkedin.entity.EnvelopedAspect()
+                            .setValue(new Aspect(input.data())))));
+
+    final Dataset actual = DatasetMapper.map(null, response);
+
+    Assert.assertEquals(actual.getDocumentation().getDocumentations().size(), 1);
+    Assert.assertEquals(
+        actual.getDocumentation().getDocumentations().get(0).getDocumentation(),
+        "Written by a lineage producer");
+    Assert.assertEquals(
+        actual.getDocumentation().getDocumentations().get(0).getAttribution().getTime(),
+        Long.valueOf(5L));
+  }
+
+  @Test
   public void testDatasetPropertiesMapperWithCreatedAndLastModified() {
     final com.linkedin.dataset.DatasetProperties input =
         new com.linkedin.dataset.DatasetProperties();
@@ -320,6 +355,38 @@ public class DatasetMapperTest {
     Assert.assertEquals(
         actual.getSemanticModelProperties().getSemanticModel().getUrn(),
         semanticModelUrn.toString());
+  }
+
+  @Test
+  public void testDatasetMapperWithAiContext() {
+    final com.linkedin.common.AiContext input =
+        new com.linkedin.common.AiContext()
+            .setInstructions("Filter to active accounts unless asked otherwise.")
+            .setExamples(new StringArray(List.of("Q: How many accounts? A: Count distinct id.")))
+            .setCustomInstructions("- Never join on email.");
+
+    final Map<String, com.linkedin.entity.EnvelopedAspect> aspects = new HashMap<>();
+    aspects.put(
+        Constants.AI_CONTEXT_ASPECT_NAME,
+        new com.linkedin.entity.EnvelopedAspect().setValue(new Aspect(input.data())));
+
+    final EntityResponse response =
+        new EntityResponse()
+            .setEntityName(Constants.DATASET_ENTITY_NAME)
+            .setUrn(TEST_DATASET_URN)
+            .setAspects(new EnvelopedAspectMap(aspects));
+
+    final Dataset actual = DatasetMapper.map(null, response);
+
+    Assert.assertNotNull(actual.getAiContext());
+    Assert.assertEquals(
+        actual.getAiContext().getInstructions(),
+        "Filter to active accounts unless asked otherwise.");
+    Assert.assertEquals(
+        actual.getAiContext().getExamples(),
+        List.of("Q: How many accounts? A: Count distinct id."));
+    Assert.assertEquals(actual.getAiContext().getCustomInstructions(), "- Never join on email.");
+    Assert.assertNull(actual.getAiContext().getSynonyms());
   }
 
   @Test

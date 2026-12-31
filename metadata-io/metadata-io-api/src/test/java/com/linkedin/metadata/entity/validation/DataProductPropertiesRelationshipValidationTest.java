@@ -59,7 +59,13 @@ public class DataProductPropertiesRelationshipValidationTest {
       {"application", UrnUtils.getUrn("urn:li:application:example-app")},
       {"repository", UrnUtils.getUrn("urn:li:repository:github.example/example-repo")},
       {"aiAgent", UrnUtils.getUrn("urn:li:aiAgent:example-agent")},
-      {"agentSkill", UrnUtils.getUrn("urn:li:agentSkill:example-skill")}
+      {"agentSkill", UrnUtils.getUrn("urn:li:agentSkill:example-skill")},
+      {
+        "semanticModel",
+        UrnUtils.getUrn(
+            "urn:li:semanticModel:(urn:li:dataPlatform:dbt,analytics.orders_model,my_model)")
+      },
+      {"metric", UrnUtils.getUrn("urn:li:metric:(urn:li:dataPlatform:dbt,analytics.model,revenue)")}
     };
   }
 

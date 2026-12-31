@@ -69,7 +69,7 @@
     "page.title": "结构化属性",
     "permissionTooltip": "必须具备管理结构化属性的权限。请咨询你的 DataHub 管理员。",
     "table.allowedPlatformsColumn": "平台",
-    "table.confirmDeleteText": "确定要删除吗？系统将先对该属性执行软删除，然后永久删除，并将其从当前所有关联数据资产中移除。该属性的限定名称可能仍会在搜索索引中被保留，在受影响的索引完成重建之前无法用于新属性。",
+    "table.confirmDeleteText": "确定要删除吗？删除后，此结构化属性将从当前所有关联数据资产中移除。",
     "table.confirmDeleteTitle": "确认删除",
     "table.copyUrn": "复制 URN",
     "table.createdByColumn": "创建者",

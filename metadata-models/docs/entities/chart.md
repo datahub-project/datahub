@@ -291,6 +291,8 @@ While most charts consume data from datasets, some platforms support charts that
 
 The `chartInfo.inputs` field is deprecated in favor of `chartInfo.inputEdges`. The `inputEdges` field provides richer relationship metadata including timestamps and actors for when relationships were created or modified.
 
+The Python SDK's `Chart` reads both `inputs` and `inputEdges` for its input datasets. The first time you change a chart's input datasets, it moves the entries in `inputs` into `inputEdges` and empties `inputs`.
+
 ## Related Entities
 
 Charts frequently interact with these other DataHub entities:

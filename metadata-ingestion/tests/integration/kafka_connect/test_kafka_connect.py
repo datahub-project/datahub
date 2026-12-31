@@ -4,10 +4,6 @@ import subprocess
 from typing import Any, Dict, List, Optional, Set, cast
 from unittest import mock
 
-# jpype.imports must precede the kafka_connect modules: transform_plugins
-# imports java.util.regex at import time, which only resolves once it is loaded.
-import jpype
-import jpype.imports
 import pytest
 import requests
 import time_machine
@@ -22,6 +18,7 @@ from datahub.ingestion.source.kafka_connect.common import KafkaConnectSourceConf
 from datahub.ingestion.source.kafka_connect.kafka_connect import (
     KafkaConnectSource,
     SinkTopicFilter,
+    start_jvm_for_java_regex,
 )
 from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
 from datahub.metadata.schema_classes import DataFlowInfoClass
@@ -1394,8 +1391,7 @@ def test_filter_stale_topics_regex_filtering():
     """
     Test filter_stale_topics when using topics.regex for filtering.
     """
-    if not jpype.isJVMStarted():
-        jpype.startJVM()
+    start_jvm_for_java_regex()
 
     # Create an instance of SinkTopicFilter
     sink_filter = SinkTopicFilter()

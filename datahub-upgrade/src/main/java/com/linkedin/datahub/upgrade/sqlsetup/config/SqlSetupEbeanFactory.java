@@ -1,12 +1,14 @@
 package com.linkedin.datahub.upgrade.sqlsetup.config;
 
 import com.linkedin.datahub.upgrade.sqlsetup.DatabaseOperations;
+import com.linkedin.gms.factory.common.EbeanPoolDefaults;
 import com.linkedin.metadata.config.postgres.DatabaseType;
 import com.linkedin.metadata.config.postgres.JdbcUrlParser;
 import com.linkedin.metadata.utils.EnvironmentUtils;
 import io.ebean.Database;
 import io.ebean.DatabaseFactory;
 import io.ebean.config.DatabaseConfig;
+import java.util.Map;
 import javax.annotation.Nonnull;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -43,6 +45,13 @@ public class SqlSetupEbeanFactory {
     modifiedUrl = dbOps.modifyJdbcUrl(originalUrl, createDb);
 
     serverConfig.getDataSourceConfig().url(modifiedUrl);
+
+    // Index builds and table rebuilds can be silent for longer than any default socket timeout. A
+    // timeout set in the JDBC URL still applies.
+    Map<String, String> driverProperties = serverConfig.getDataSourceConfig().getCustomProperties();
+    if (driverProperties != null) {
+      driverProperties.remove(EbeanPoolDefaults.SOCKET_TIMEOUT_PROPERTY);
+    }
 
     try {
       return DatabaseFactory.create(serverConfig);

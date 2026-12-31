@@ -1,4 +1,4 @@
-import { format } from 'date-fns';
+import 'dayjs/locale/ja';
 
 import { IncidentListFilter } from '@app/entityV2/shared/tabs/Incident/types';
 import {
@@ -13,6 +13,8 @@ import {
     validateForm,
 } from '@app/entityV2/shared/tabs/Incident/utils';
 import { EntityType } from '@src/types.generated';
+import dayjs from '@utils/dayjs';
+import { getTestEntityRegistry } from '@utils/test-utils/TestPageContainer';
 
 describe('Utility Functions', () => {
     test('getFilteredTransformedIncidentData should filter and transform incident data', () => {
@@ -85,8 +87,34 @@ describe('Utility Functions', () => {
     });
 
     test('getAssigneeNamesWithAvatarUrl should return names with default image URLs', () => {
-        const assignees = [{ properties: { displayName: 'John Doe' } }];
-        expect(getAssigneeNamesWithAvatarUrl(assignees)).toEqual([{ name: 'John Doe', imageUrl: '' }]);
+        const assignees = [
+            { urn: 'urn:li:corpuser:jdoe', type: EntityType.CorpUser, properties: { displayName: 'John Doe' } },
+        ];
+        expect(getAssigneeNamesWithAvatarUrl(assignees, getTestEntityRegistry())).toEqual([
+            { urn: 'urn:li:corpuser:jdoe', type: EntityType.CorpUser, name: 'John Doe', imageUrl: '' },
+        ]);
+    });
+
+    test('getAssigneeNamesWithAvatarUrl should name group assignees and keep their type', () => {
+        const assignees = [
+            {
+                urn: 'urn:li:corpGroup:owners',
+                type: EntityType.CorpGroup,
+                name: 'owners',
+                properties: null,
+                info: { displayName: 'Owners' },
+            },
+            { urn: 'urn:li:corpGroup:no-display-name', type: EntityType.CorpGroup, name: 'no-display-name' },
+        ];
+        expect(getAssigneeNamesWithAvatarUrl(assignees, getTestEntityRegistry())).toEqual([
+            { urn: 'urn:li:corpGroup:owners', type: EntityType.CorpGroup, name: 'Owners', imageUrl: '' },
+            {
+                urn: 'urn:li:corpGroup:no-display-name',
+                type: EntityType.CorpGroup,
+                name: 'no-display-name',
+                imageUrl: '',
+            },
+        ]);
     });
 
     test('getLinkedAssetsData should return linked asset URNs', () => {
@@ -95,8 +123,22 @@ describe('Utility Functions', () => {
     });
 
     test('getFormattedDateForResolver should return formatted date', () => {
-        const timestamp = new Date('2023-10-10T12:00:00Z').getTime();
-        expect(getFormattedDateForResolver(timestamp)).toBe(format(new Date(timestamp), "M/d/yyyy 'at' h:mm a"));
+        // Built in local time so the expected string doesn't depend on the machine's timezone
+        const timestamp = new Date(2023, 9, 10, 15, 5).getTime();
+        expect(getFormattedDateForResolver(timestamp)).toBe('10/10/2023 at 3:05 PM');
+    });
+
+    test('getFormattedDateForResolver stays English when another locale is active', () => {
+        dayjs.locale('ja');
+        try {
+            expect(getFormattedDateForResolver(new Date(2023, 9, 10, 15, 5).getTime())).toBe('10/10/2023 at 3:05 PM');
+        } finally {
+            dayjs.locale('en');
+        }
+    });
+
+    test('getFormattedDateForResolver shows a placeholder when the time is missing', () => {
+        expect(getFormattedDateForResolver(undefined)).toBe('-');
     });
 
     test('validateForm should return true if no errors exist', () => {

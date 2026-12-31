@@ -62,6 +62,7 @@ public class ConfigEntityRegistry implements EntityRegistry {
   private final List<EntitySpec> entitySpecs;
   private final String identifier;
   private final Map<String, AspectSpec> _aspectNameToSpec;
+  private final List<DeclaredUrnFieldReference> urnFieldReferences;
 
   private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper(new YAMLFactory());
 
@@ -106,11 +107,14 @@ public class ConfigEntityRegistry implements EntityRegistry {
     Path entityRegistryRootLoc = Paths.get(entityRegistryRoot);
     if (Files.isDirectory(entityRegistryRootLoc)) {
       // Look for entity_registry.yml or entity_registry.yaml in the root folder
-      List<Path> yamlFiles =
-          Files.walk(entityRegistryRootLoc, 1)
-              .filter(Files::isRegularFile)
-              .filter(f -> f.endsWith("entity-registry.yml") || f.endsWith("entity-registry.yaml"))
-              .collect(Collectors.toList());
+      List<Path> yamlFiles;
+      try (Stream<Path> walk = Files.walk(entityRegistryRootLoc, 1)) {
+        yamlFiles =
+            walk.filter(Files::isRegularFile)
+                .filter(
+                    f -> f.endsWith("entity-registry.yml") || f.endsWith("entity-registry.yaml"))
+                .collect(Collectors.toList());
+      }
       if (yamlFiles.isEmpty()) {
         throw new EntityRegistryException(
             String.format(
@@ -207,6 +211,11 @@ public class ConfigEntityRegistry implements EntityRegistry {
     } else {
       identifier = "Unknown";
     }
+    try {
+      this.urnFieldReferences = DeclaredUrnFieldReference.read(entities.getEntities());
+    } catch (UrnFieldReferenceException e) {
+      throw new IllegalArgumentException(e.getMessage(), e);
+    }
 
     // Build Entity Specs
     entityNameToSpec = new HashMap<>();
@@ -259,6 +268,12 @@ public class ConfigEntityRegistry implements EntityRegistry {
   @Override
   public String getIdentifier() {
     return this.identifier;
+  }
+
+  @Nonnull
+  @Override
+  public List<DeclaredUrnFieldReference> getUrnFieldReferences() {
+    return urnFieldReferences;
   }
 
   private AspectSpec buildAspectSpec(String aspectName, EntitySpecBuilder entitySpecBuilder) {

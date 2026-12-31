@@ -6,6 +6,7 @@ from unittest.mock import MagicMock, Mock, patch
 import pytest
 
 from datahub_agent_context.mcp_tools.ask_datahub import (
+    _consume_chat_stream,
     _determine_completion_status,
     _extract_text_messages,
     ask_datahub_chat,
@@ -283,6 +284,29 @@ def test_ask_chat_no_response_found(
 
     with pytest.raises(RuntimeError, match="no response was found"):
         ask_datahub_chat(message="Hello?")
+
+
+@patch("datahub_agent_context.mcp_tools.ask_datahub.get_graph")
+def test_chat_stream_pins_the_agent(
+    mock_get_graph: MagicMock, cloud_graph: MagicMock
+) -> None:
+    # Unpinned, Ask DataHub can route the question to a specialist whose
+    # hand-back would be returned as the answer.
+    mock_get_graph.return_value = cloud_graph
+    cloud_graph._session.post.return_value.iter_lines.return_value = [
+        b"event: complete"
+    ]
+
+    _consume_chat_stream("urn:li:dataHubAiConversation:pin1", "What feeds X?")
+
+    cloud_graph._session.post.assert_called_once()
+    call = cloud_graph._session.post.call_args
+    assert call.args[0] == "https://mycompany.acryl.io/gms/openapi/v1/ai-chat/message"
+    assert call.kwargs["json"] == {
+        "conversationUrn": "urn:li:dataHubAiConversation:pin1",
+        "text": "What feeds X?",
+        "agentPinned": True,
+    }
 
 
 # ---------------------------------------------------------------------------

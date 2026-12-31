@@ -6,6 +6,7 @@ query getQuery($urn: String!, $skipSiblingsSearch: Boolean = false) {
             ...query
             privileges {
                 canViewQueries
+                canEditDescription
             }
         }
     }

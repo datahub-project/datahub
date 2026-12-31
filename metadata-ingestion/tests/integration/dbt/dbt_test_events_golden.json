@@ -55,6 +55,7 @@
                 "catalog_version": "1.1.0"
             },
             "name": "customers",
+            "qualifiedName": "calm-pagoda-323403.jaffle_shop.customers",
             "description": "This table has basic information about a customer, as well as some derived facts based on a customer's orders",
             "tags": []
         }
@@ -423,6 +424,7 @@
                 "catalog_version": "1.1.0"
             },
             "name": "orders",
+            "qualifiedName": "calm-pagoda-323403.jaffle_shop.orders",
             "description": "This table has basic information about orders, as well as some derived facts based on payments",
             "tags": []
         }
@@ -836,6 +838,7 @@
                 "catalog_version": "1.1.0"
             },
             "name": "stg_customers",
+            "qualifiedName": "calm-pagoda-323403.jaffle_shop.stg_customers",
             "description": "",
             "tags": []
         }
@@ -1067,6 +1070,7 @@
                 "catalog_version": "1.1.0"
             },
             "name": "stg_orders",
+            "qualifiedName": "calm-pagoda-323403.jaffle_shop.stg_orders",
             "description": "",
             "tags": []
         }
@@ -1321,6 +1325,7 @@
                 "catalog_version": "1.1.0"
             },
             "name": "stg_payments",
+            "qualifiedName": "calm-pagoda-323403.jaffle_shop.stg_payments",
             "description": "",
             "tags": []
         }
@@ -1575,6 +1580,7 @@
                 "catalog_version": "1.1.0"
             },
             "name": "raw_customers",
+            "qualifiedName": "calm-pagoda-323403.jaffle_shop.raw_customers",
             "description": "",
             "tags": []
         }
@@ -1750,6 +1756,7 @@
                 "catalog_version": "1.1.0"
             },
             "name": "raw_orders",
+            "qualifiedName": "calm-pagoda-323403.jaffle_shop.raw_orders",
             "description": "",
             "tags": []
         }
@@ -1937,6 +1944,7 @@
                 "catalog_version": "1.1.0"
             },
             "name": "raw_payments",
+            "qualifiedName": "calm-pagoda-323403.jaffle_shop.raw_payments",
             "description": "",
             "tags": []
         }

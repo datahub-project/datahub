@@ -59,7 +59,8 @@ public class EntityRegistryFactory {
         (config, loaders) -> new SpringPluginFactory(applicationContext, config, loaders);
     MergedEntityRegistry baseEntityRegistry =
         new MergedEntityRegistry(new SnapshotEntityRegistry(pluginFactoryProvider))
-            .apply(configEntityRegistry);
+            .apply(configEntityRegistry)
+            .sealCoreEntities();
     pluginEntityRegistryLoader.withBaseRegistry(baseEntityRegistry).start(true);
     return baseEntityRegistry;
   }

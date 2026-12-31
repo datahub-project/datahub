@@ -1,9 +1,11 @@
 package com.linkedin.metadata.search.elasticsearch.query.template;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.linkedin.metadata.search.elasticsearch.query.v3.ranking.SignalRescoreCompiler;
 import com.linkedin.search.template.SearchTemplateComponentMode;
 import com.linkedin.search.template.SearchTemplateProperties;
 import com.linkedin.search.template.SearchTemplateRanking;
+import com.linkedin.search.template.SearchTemplateRankingRescore;
 import com.linkedin.search.template.SearchTemplateRetrieval;
 import com.linkedin.search.template.SearchTemplateRetrievalBridge;
 import java.util.Collection;
@@ -37,6 +39,14 @@ public final class SearchTemplateCapabilities {
   public static final Set<Integer> API_VERSIONS = Set.of(API_VERSION, SEMANTIC_API_VERSION);
 
   /**
+   * Required by a template that sets any engine-stage ({@code ranking.rescore}) value, so a build
+   * that does not run the engine stage rejects the template instead of serving it without one. It
+   * differs from the {@link SignalRescoreCompiler#REJECTION_CODE} rejection code, since both are
+   * read by {@code rejectionDetail}.
+   */
+  public static final String RANKING_RESCORE = "rankingRescore";
+
+  /**
    * Capability names a template may declare. A name outside this set is rejected at write and at
    * load. Declaring a name does not turn on a section the template did not store.
    */
@@ -62,7 +72,8 @@ public final class SearchTemplateCapabilities {
               "queryFragments",
               "component",
               "rankingSignals",
-              "rankingFormula"));
+              "rankingFormula",
+              RANKING_RESCORE));
 
   /** Stored ranking preset. The wire value is what a template writes. */
   public enum Preset {
@@ -146,6 +157,14 @@ public final class SearchTemplateCapabilities {
   public static final String PROFILE_SCORE_WEIGHTED_SUM = "weightedSum";
   public static final Set<String> PROFILE_SCORES = Set.of("best", PROFILE_SCORE_WEIGHTED_SUM);
   public static final Set<String> ANCHOR_URN_PARAMETERS = Set.of("raw");
+
+  // Closed retrieval total, facets, page, and authorization values: the ones the design doc
+  // defines, for combine: vector. No release reads them yet. Page and authorization have no value
+  // yet, so any value is rejected.
+  public static final Set<String> RETRIEVAL_TOTALS = Set.of("candidates");
+  public static final Set<String> RETRIEVAL_FACETS = Set.of("candidateUrns");
+  public static final Set<String> RETRIEVAL_PAGES = Set.of();
+  public static final Set<String> RETRIEVAL_AUTHORIZATIONS = Set.of();
 
   /**
    * {@code embeddingClausesJson} and {@code embeddingField} under any Mustache tag: variable,
@@ -273,9 +292,11 @@ public final class SearchTemplateCapabilities {
 
   /**
    * Bounded reason a merged template cannot run, or null when its sections are runnable. {@code
-   * rankingPreset}, {@code rankingWindow}, {@code knn}, {@code vectorScroll}, {@code mergeJoin},
-   * {@code retrievalMode}, {@code retrievalBridge}, {@code retrievalCandidateCap}, or a code from
-   * {@link SearchTemplateGates#rejectionCode}.
+   * rankingPreset} and {@code rankingWindow} for the window stage (the top-level ranking fields),
+   * {@code rescoreSignals} for an engine stage ({@code ranking.rescore}) this build cannot compile,
+   * {@code knn}, {@code vectorScroll}, {@code mergeJoin}, {@code retrievalMode}, {@code
+   * retrievalBridge}, {@code retrievalCandidateCap}, or a code from {@link
+   * SearchTemplateGates#rejectionCode}.
    */
   @Nullable
   public static String rejectionCode(
@@ -316,6 +337,12 @@ public final class SearchTemplateCapabilities {
       String sizer = ranking.hasWindowSizer() ? ranking.getWindowSizer() : null;
       if (!signals && StringUtils.isNotBlank(sizer) && !WindowSizer.FIXED.is(sizer)) {
         return "rankingWindow";
+      }
+      // Scroll and vector rungs never attach the engine stage, so it cannot fail them.
+      if (!scroll
+          && !admitsVectorHits(template)
+          && SignalRescoreCompiler.unsupported(engineStage(ranking)) != null) {
+        return SignalRescoreCompiler.REJECTION_CODE;
       }
     }
     // keywordRerank serves keyword order when the rerank cannot run, so it is not a capability
@@ -376,6 +403,10 @@ public final class SearchTemplateCapabilities {
       case "componentScope" -> "own-rung component on a scoped rung";
       case "rankingPreset" -> "ranking preset " + ranking.getPreset();
       case "rankingWindow" -> "ranking windowSizer " + ranking.getWindowSizer();
+      case SignalRescoreCompiler.REJECTION_CODE -> {
+        String reason = SignalRescoreCompiler.unsupported(engineStage(ranking));
+        yield reason == null ? code : reason;
+      }
       case "knn" -> "knn";
       case "mergeJoin" -> "merge join";
       case "retrievalMode" -> "retrieval mode " + retrieval.getMode();
@@ -392,6 +423,11 @@ public final class SearchTemplateCapabilities {
               ? "capability " + code + ", which this build does not run"
               : code;
     };
+  }
+
+  @Nullable
+  private static SearchTemplateRankingRescore engineStage(@Nullable SearchTemplateRanking ranking) {
+    return ranking != null && ranking.hasRescore() ? ranking.getRescore() : null;
   }
 
   /**

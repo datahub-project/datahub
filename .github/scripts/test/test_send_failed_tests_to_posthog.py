@@ -14,18 +14,25 @@ from unittest.mock import MagicMock, patch
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import send_failed_tests_to_posthog as sender  # noqa: E402
 
-PYTEST_FAILURE_WITH_DOMAINS_XML = """<?xml version="1.0" encoding="utf-8"?>
+
+def _failure_with_property(prop: str) -> str:
+    return f"""<?xml version="1.0" encoding="utf-8"?>
 <testsuites>
   <testsuite name="pytest" errors="0" failures="1" skipped="0" tests="1" time="0.2">
     <testcase classname="tests.e2e.foo.test_bar" name="test_it" time="0.1">
       <properties>
-        <property name="domains" value='["catalog", "ingestion"]'/>
+        {prop}
       </properties>
       <failure message="assert False">assert False</failure>
     </testcase>
   </testsuite>
 </testsuites>
 """
+
+
+PYTEST_FAILURE_WITH_DOMAINS_XML = _failure_with_property(
+    '<property name="domains" value=\'["catalog", "ingestion"]\'/>'
+)
 
 PYTEST_FAILURE_WITHOUT_PROPERTIES_XML = """<?xml version="1.0" encoding="utf-8"?>
 <testsuites>
@@ -49,18 +56,9 @@ PYTEST_PASS_WITH_DOMAINS_XML = """<?xml version="1.0" encoding="utf-8"?>
 </testsuites>
 """
 
-PYTEST_FAILURE_STRING_PROPERTY_XML = """<?xml version="1.0" encoding="utf-8"?>
-<testsuites>
-  <testsuite name="pytest" errors="0" failures="1" skipped="0" tests="1" time="0.2">
-    <testcase classname="tests.e2e.foo.test_bar" name="test_it" time="0.1">
-      <properties>
-        <property name="owner" value="catalog-team"/>
-      </properties>
-      <failure message="assert False">assert False</failure>
-    </testcase>
-  </testsuite>
-</testsuites>
-"""
+PYTEST_FAILURE_STRING_PROPERTY_XML = _failure_with_property(
+    '<property name="owner" value="catalog-team"/>'
+)
 
 
 @contextmanager
@@ -201,6 +199,10 @@ class BuildWorkflowMetadataTests(unittest.TestCase):
         self.assertEqual(metadata["smart_mode"], "shadow")
         self.assertEqual(metadata["smart_selection"], "canary")
         self.assertEqual(metadata["smart_confidence"], "MEDIUM")
+
+    def test_lane_lands_in_metadata_and_defaults_to_empty(self) -> None:
+        self.assertEqual(self._args("--lane", "docker-free")["lane"], "docker-free")
+        self.assertEqual(self._args()["lane"], "")
 
     def test_empty_smart_args_are_omitted(self) -> None:
         metadata = self._args("--smart-mode", "", "--smart-selection", "")

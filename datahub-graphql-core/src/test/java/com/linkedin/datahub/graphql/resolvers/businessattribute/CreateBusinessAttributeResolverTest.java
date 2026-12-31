@@ -6,6 +6,7 @@ import static com.linkedin.datahub.graphql.TestUtils.getMockEntityService;
 import static com.linkedin.metadata.Constants.BUSINESS_ATTRIBUTE_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.BUSINESS_ATTRIBUTE_INFO_ASPECT_NAME;
 import static org.mockito.ArgumentMatchers.any;
+import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
@@ -16,8 +17,10 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.SetMode;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.exception.AuthorizationException;
+import com.linkedin.datahub.graphql.generated.BusinessAttribute;
 import com.linkedin.datahub.graphql.generated.CreateBusinessAttributeInput;
 import com.linkedin.datahub.graphql.generated.SchemaFieldDataType;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteTestUtils;
 import com.linkedin.datahub.graphql.resolvers.mutate.MutationUtils;
 import com.linkedin.datahub.graphql.resolvers.mutate.util.BusinessAttributeUtils;
 import com.linkedin.entity.Aspect;
@@ -33,6 +36,8 @@ import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.schema.BooleanType;
 import graphql.schema.DataFetchingEnvironment;
 import io.datahubproject.metadata.context.OperationContext;
+import java.util.Collection;
+import java.util.Map;
 import java.util.concurrent.ExecutionException;
 import org.mockito.Mockito;
 import org.testng.annotations.Test;
@@ -91,10 +96,6 @@ public class CreateBusinessAttributeResolverTest {
         .thenReturn(searchResult);
     Mockito.when(searchResult.getNumEntities()).thenReturn(0);
     Mockito.when(
-            mockClient.ingestProposal(
-                any(OperationContext.class), Mockito.any(MetadataChangeProposal.class)))
-        .thenReturn(BUSINESS_ATTRIBUTE_URN);
-    Mockito.when(
             businessAttributeService.getBusinessAttributeEntityResponse(
                 any(OperationContext.class), Mockito.any(Urn.class)))
         .thenReturn(getBusinessAttributeEntityResponse());
@@ -105,10 +106,89 @@ public class CreateBusinessAttributeResolverTest {
     resolver.get(mockEnv).get();
 
     // verify
+    CreateBusinessAttributeProposalMatcher proposalMatcher =
+        new CreateBusinessAttributeProposalMatcher(metadataChangeProposal());
     Mockito.verify(mockClient, Mockito.times(1))
-        .ingestProposal(
+        .batchIngestProposalsReturningWritten(
             any(OperationContext.class),
-            Mockito.argThat(new CreateBusinessAttributeProposalMatcher(metadataChangeProposal())));
+            Mockito.argThat(
+                proposals ->
+                    proposals.size() == 1 && proposalMatcher.matches(proposals.iterator().next())));
+  }
+
+  @Test
+  public void testResponseUsesTheWrittenAspectsWithoutReadingBack() throws Exception {
+    init();
+    setupAllowContext();
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_INPUT);
+    Mockito.when(mockClient.exists(any(OperationContext.class), Mockito.any(Urn.class)))
+        .thenReturn(false);
+    Mockito.when(
+            mockClient.filter(
+                Mockito.any(OperationContext.class),
+                Mockito.any(String.class),
+                Mockito.any(Filter.class),
+                Mockito.isNull(),
+                Mockito.eq(0),
+                Mockito.eq(1000)))
+        .thenReturn(searchResult);
+    Mockito.when(searchResult.getNumEntities()).thenReturn(0);
+    final BusinessAttributeInfo writtenInfo = businessAttributeInfo();
+    // The response takes its name from the field path.
+    writtenInfo.setFieldPath("written-name");
+    Mockito.when(
+            mockClient.batchIngestProposalsReturningWritten(
+                any(OperationContext.class), Mockito.anyCollection()))
+        .thenAnswer(
+            invocation -> {
+              final Urn written =
+                  invocation
+                      .<Collection<MetadataChangeProposal>>getArgument(1)
+                      .iterator()
+                      .next()
+                      .getEntityUrn();
+              return Map.of(
+                  written,
+                  ReadAfterWriteTestUtils.response(
+                      written, Map.of(BUSINESS_ATTRIBUTE_INFO_ASPECT_NAME, writtenInfo)));
+            });
+    CreateBusinessAttributeResolver resolver =
+        new CreateBusinessAttributeResolver(mockClient, mockService, businessAttributeService);
+
+    BusinessAttribute result = resolver.get(mockEnv).get();
+
+    assertEquals(result.getProperties().getName(), "written-name");
+    Mockito.verify(businessAttributeService, Mockito.never())
+        .getBusinessAttributeEntityResponse(any(OperationContext.class), Mockito.any(Urn.class));
+  }
+
+  @Test
+  public void testCommittedCreateWithEmptyReadBackFailsAsSavedButUnreadable() throws Exception {
+    init();
+    setupAllowContext();
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_INPUT);
+    Mockito.when(mockClient.exists(any(OperationContext.class), Mockito.any(Urn.class)))
+        .thenReturn(false);
+    Mockito.when(
+            mockClient.filter(
+                Mockito.any(OperationContext.class),
+                Mockito.any(String.class),
+                Mockito.any(Filter.class),
+                Mockito.isNull(),
+                Mockito.eq(0),
+                Mockito.eq(1000)))
+        .thenReturn(searchResult);
+    Mockito.when(searchResult.getNumEntities()).thenReturn(0);
+    Mockito.when(
+            businessAttributeService.getBusinessAttributeEntityResponse(
+                any(OperationContext.class), Mockito.any(Urn.class)))
+        .thenReturn(null);
+    CreateBusinessAttributeResolver resolver =
+        new CreateBusinessAttributeResolver(mockClient, mockService, businessAttributeService);
+
+    ReadAfterWriteTestUtils.assertSavedButUnreadable(
+        org.testng.Assert.expectThrows(
+            java.util.concurrent.CompletionException.class, () -> resolver.get(mockEnv).join()));
   }
 
   @Test
@@ -134,7 +214,7 @@ public class CreateBusinessAttributeResolverTest {
             .equals("Failed to create Business Attribute with name: null"));
 
     Mockito.verify(mockClient, Mockito.times(0))
-        .ingestProposal(any(OperationContext.class), Mockito.any(MetadataChangeProposal.class));
+        .batchIngestProposalsReturningWritten(any(OperationContext.class), Mockito.anyCollection());
   }
 
   @Test
@@ -170,7 +250,7 @@ public class CreateBusinessAttributeResolverTest {
             .equals(
                 "\"test-business-attribute\" already exists as Business Attribute. Please pick a unique name."));
     Mockito.verify(mockClient, Mockito.times(0))
-        .ingestProposal(any(OperationContext.class), Mockito.any(MetadataChangeProposal.class));
+        .batchIngestProposalsReturningWritten(any(OperationContext.class), Mockito.anyCollection());
   }
 
   @Test
@@ -190,7 +270,7 @@ public class CreateBusinessAttributeResolverTest {
             .equals(
                 "Unauthorized to perform this action. Please contact your DataHub administrator."));
     Mockito.verify(mockClient, Mockito.times(0))
-        .ingestProposal(any(OperationContext.class), Mockito.any(MetadataChangeProposal.class));
+        .batchIngestProposalsReturningWritten(any(OperationContext.class), Mockito.anyCollection());
   }
 
   private EntityResponse getBusinessAttributeEntityResponse() throws Exception {

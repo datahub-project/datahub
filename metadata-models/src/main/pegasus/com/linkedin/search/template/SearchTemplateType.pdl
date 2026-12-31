@@ -1,0 +1,18 @@
+namespace com.linkedin.search.template
+
+/**
+ * Who a search template belongs to, as for a View. A template with no type is GLOBAL.
+ */
+enum SearchTemplateType {
+  /**
+   * Owned by its owners. Only an owner can change it, and only its owners' own personal Views can
+   * name it. No template can reference it.
+   */
+  PERSONAL
+
+  /**
+   * Shared. A holder of the Manage Search Templates privilege or an owner can change it, and any
+   * template or View can reference it.
+   */
+  GLOBAL
+}

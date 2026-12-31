@@ -27,6 +27,7 @@ import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateC
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateDocumentSource;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateGates;
 import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateLoader;
+import com.linkedin.metadata.search.elasticsearch.query.template.SearchTemplateSeeds;
 import com.linkedin.metadata.search.elasticsearch.update.ESWriteDAO;
 import com.linkedin.metadata.search.embedding.EmbeddingProfileRegistry;
 import com.linkedin.metadata.search.embedding.EmbeddingProvider;
@@ -137,9 +138,15 @@ public class ElasticSearchServiceFactory {
     final HybridQueryEmbeddingService queryEmbedding =
         vectorQueryEmbedding(
             elasticSearchConfiguration.getEntityIndex(), embeddingProviderProvider::getIfAvailable);
+    // Autocomplete reads its template from configuration even with templates off, so a blank
+    // setting fails here rather than on the first typeahead request.
+    SearchTemplateSeeds.requireDefault(
+        SearchTemplateSeeds.templates(elasticSearchConfiguration),
+        SearchTemplateSeeds.AUTOCOMPLETE);
     return new ESSearchDAO(
         elasticSearchConfiguration.getSearch().isPointInTimeCreationEnabled(),
-        elasticSearchConfiguration,
+        searchV3ReadConfiguration(
+            elasticSearchConfiguration, searchClusterRegistry.configFor(SearchComponent.SEARCH_V3)),
         customSearchConfiguration,
         queryFilterRewriteChain,
         false,
@@ -151,6 +158,29 @@ public class ElasticSearchServiceFactory {
             () -> searchClusterRegistry.clientFor(SearchComponent.SEARCH_V3),
             queryEmbedding),
         queryEmbedding);
+  }
+
+  /**
+   * The configuration the search and browse DAOs read with: the shared one, with the V3 block of
+   * the cluster that serves Search V3. That cluster can name its own analyzer file ({@code
+   * elasticsearch.clusters.<name>.index.analyzerConfig}) and builds its V3 indices with it, so the
+   * matched-field scan has to drop the words those analyzers drop. The read hold sets the flags on
+   * that block as well, so only the files differ from the shared block.
+   */
+  @Nonnull
+  static ElasticSearchConfiguration searchV3ReadConfiguration(
+      @Nonnull final ElasticSearchConfiguration shared,
+      @Nonnull final ElasticSearchConfiguration searchV3Cluster) {
+    final EntityIndexConfiguration entityIndex = shared.getEntityIndex();
+    final EntityIndexConfiguration clusterEntityIndex = searchV3Cluster.getEntityIndex();
+    if (entityIndex == null
+        || clusterEntityIndex == null
+        || clusterEntityIndex.getV3() == entityIndex.getV3()) {
+      return shared;
+    }
+    return shared.toBuilder()
+        .entityIndex(entityIndex.toBuilder().v3(clusterEntityIndex.getV3()).build())
+        .build();
   }
 
   /**
@@ -413,7 +443,9 @@ public class ElasticSearchServiceFactory {
         searchClusterRegistry.entityIndexBuilderResolver(components.getIndexConvention()),
         esSearchDAO,
         new ESBrowseDAO(
-            elasticSearchConfiguration,
+            searchV3ReadConfiguration(
+                elasticSearchConfiguration,
+                searchClusterRegistry.configFor(SearchComponent.SEARCH_V3)),
             customSearchConfiguration,
             queryFilterRewriteChain,
             configurationProvider.getSearchService()),

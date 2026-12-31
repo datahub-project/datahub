@@ -9,6 +9,8 @@ import styled, { keyframes } from 'styled-components';
 
 import { IconStyleType } from '@app/entityV2/Entity';
 import { DeprecationIcon } from '@app/entityV2/shared/components/styled/DeprecationIcon';
+import { ContractLineageControl } from '@app/lineageV3/LineageEntityNode/ContractLineageControl';
+import { ExpandLineageButton } from '@app/lineageV3/LineageEntityNode/ExpandLineageButton';
 import HomePill from '@app/lineageV3/LineageEntityNode/HomePill';
 import ManageLineageMenu from '@app/lineageV3/LineageEntityNode/ManageLineageMenu';
 import { LoadingWrapper, StyledVersioningBadge } from '@app/lineageV3/LineageEntityNode/NodeContents';
@@ -63,6 +65,13 @@ const TransformationalNodeWrapper = styled(NodeWrapper)<{
     width: ${TRANSFORMATION_NODE_SIZE}px;
 `;
 
+const SideControlsWrapper = styled.div`
+    position: absolute;
+    top: 50%;
+    left: 0;
+    width: 100%;
+`;
+
 const IconWrapper = styled.div`
     display: flex;
     font-size: 18px;
@@ -92,7 +101,7 @@ const PopoverWrapper = styled(NodeWrapper)`
 
 export default function LineageTransformationNode(props: NodeProps<LineageEntity>) {
     const { data, selected, dragging } = props;
-    const { urn, type, entity, fetchStatus } = data;
+    const { urn, type, entity, fetchStatus, isExpanded } = data;
 
     const history = useHistory();
     const location = useLocation();
@@ -104,7 +113,7 @@ export default function LineageTransformationNode(props: NodeProps<LineageEntity
 
     const isQuery = type === EntityType.Query;
 
-    const { rootUrn } = useContext(LineageNodesContext);
+    const { rootUrn, adjacencyList } = useContext(LineageNodesContext);
     const { cllHighlightedNodes, setHoveredNode, displayedMenuNode, setDisplayedMenuNode } =
         useContext(LineageDisplayContext);
     const { searchedEntity } = useContext(LineageVisualizationContext);
@@ -119,6 +128,13 @@ export default function LineageTransformationNode(props: NodeProps<LineageEntity
 
     const { selectedColumn } = useContext(LineageDisplayContext);
     const opacity = selectedColumn && !cllHighlightedNodes.has(urn) ? 0.3 : 1;
+
+    const sideControlDirections =
+        urn === rootUrn
+            ? [LineageDirection.Upstream, LineageDirection.Downstream].filter(
+                  (direction) => !!adjacencyList[direction].get(urn)?.size,
+              )
+            : [];
 
     // TODO: Combine home node code with LineageEntityNode
     const contents = (
@@ -229,6 +245,25 @@ export default function LineageTransformationNode(props: NodeProps<LineageEntity
             >
                 {contents}
             </Popover>
+            {!!sideControlDirections.length && (
+                <SideControlsWrapper>
+                    {sideControlDirections.map((direction) =>
+                        isExpanded[direction] && fetchStatus[direction] === FetchStatus.COMPLETE ? (
+                            <ContractLineageControl key={direction} urn={urn} direction={direction} />
+                        ) : (
+                            <ExpandLineageButton
+                                key={direction}
+                                urn={urn}
+                                type={type}
+                                direction={direction}
+                                display={!isExpanded[direction]}
+                                fetchStatus={fetchStatus}
+                                ignoreSchemaFieldStatus={ignoreSchemaFieldStatus}
+                            />
+                        ),
+                    )}
+                </SideControlsWrapper>
+            )}
             {manageLineageDirection && (
                 <ManageLineageModal
                     node={data}

@@ -1,0 +1,30 @@
+namespace com.linkedin.search.template
+
+/**
+ * One named word list on a template, merged with the inherited list of the same name. Mirrors
+ * {@code fields}: {@code values} replaces the inherited list and cannot be combined with
+ * {@code add} or {@code remove}, which patch it. An explicitly present empty record drops the
+ * inherited list. Order is kept, and a word already in the list is not added again. A patch on a
+ * name no ancestor has a list for is rejected unless {@code add} holds a word.
+ *
+ * Each word is trimmed, non-empty, at most 256 characters, and has no control characters. A
+ * merged template has at most 64 lists and 5,000 words, and a list at most 1,000 words. A list is
+ * read by name: by {@code normalization.synonymLists}, by a ranking signal's {@code keywordMatch},
+ * and by a template body through {@code lists} and {@code listsJson}.
+ */
+record SearchTemplateWordList {
+  /**
+   * Sets the list, replacing the inherited one.
+   */
+  values: optional array[string]
+
+  /**
+   * Words appended to the inherited list.
+   */
+  add: optional array[string]
+
+  /**
+   * Words dropped from the inherited list.
+   */
+  remove: optional array[string]
+}

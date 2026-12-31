@@ -4,7 +4,8 @@ Configure logging and stdout for the CLI. Our goal is to have the following beha
 1. By default, show INFO level logs from datahub and WARNINGs from everything else.
 2. If the user passes --debug, show DEBUG level logs from datahub and INFOs from everything else.
 3. If the user passes --log-file, write all logs and stdout to the specified file.
-   This should contain debug logs regardless of the user's CLI args.
+   This should contain debug logs regardless of the user's CLI args. Without --debug,
+   sqlglot's message text is hidden there too, because it can quote the query.
 4. Maintain an in-memory buffer of the latest logs for reporting purposes.
 5. When outputting to a TTY, colorize the logs.
 
@@ -19,7 +20,7 @@ import logging.config
 import os
 import pathlib
 import sys
-from typing import Deque, Iterator, Optional
+from typing import Deque, Iterable, Iterator, Optional
 
 import click
 
@@ -136,6 +137,22 @@ class _ColorLogFormatter(logging.Formatter):
             f"{click.style(f'{{{record.name}:{record.lineno}}}', fg='blue', dim=True)} - "
             f"{click.style(record.getMessage(), fg=message_fg)}"
         )
+
+
+class _HideSqlglotMessages(logging.Filter):
+    # sqlglot messages can quote the query, and this log is uploaded with the run's report.
+    def filter(self, record: logging.LogRecord) -> bool:
+        if record.name.split(".")[0] == "sqlglot" and record.levelno >= logging.WARNING:
+            record.msg = (
+                "sqlglot message hidden: it can quote the query (shown with --debug)"
+            )
+            record.args = ()
+        return True
+
+
+def _hide_sqlglot_messages(handlers: Iterable[logging.Handler]) -> None:
+    for handler in handlers:
+        handler.addFilter(_HideSqlglotMessages())
 
 
 class _DatahubLogFilter(logging.Filter):
@@ -275,6 +292,11 @@ def configure_logging(debug: bool, log_file: Optional[str] = None) -> Iterator[N
     if external_config:
         _reset_logging()
         logging.config.fileConfig(external_config, disable_existing_loggers=False)
+        if not debug:
+            # The executor uploads everything the run prints, whatever the log config.
+            _hide_sqlglot_messages(
+                [*logging.getLogger().handlers, *logging.getLogger("sqlglot").handlers]
+            )
         yield
         return
 
@@ -307,6 +329,8 @@ def configure_logging(debug: bool, log_file: Optional[str] = None) -> Iterator[N
             file_handler,
             buffer_handler,
         ]
+        if not debug:
+            _hide_sqlglot_messages(handlers)
 
         # Configure the loggers.
         root_logger = logging.getLogger()

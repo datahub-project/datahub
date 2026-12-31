@@ -31,7 +31,8 @@ record FieldAssertionInfo {
     */
     @Relationship = {
       "name": "Asserts",
-      "entityTypes": [ "dataset" ]
+      "entityTypes": [ "dataset" ],
+      "deleteWithDestination": true
     }
     @UrnValidation = {
       "exist": false,

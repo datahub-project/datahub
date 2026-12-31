@@ -99,7 +99,6 @@ public class EntityRegistryParityTest {
           // Known gaps: policies can only target these through the "all" resource type.
           "api",
           "metric",
-          "mlModelGroup",
           "mlPrimaryKey",
           "role",
           "semanticModel");

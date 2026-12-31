@@ -2,7 +2,8 @@ namespace com.linkedin.okf
 
 /** An okfProperties without `raw` means the document is not (or no longer) an OKF concept; readers treat it like an absent aspect. When `raw` is present, `bundle`, `conceptId` and `type` are always set. */
 @Aspect = {
-  "name": "okfProperties"
+  "name": "okfProperties",
+  "schemaVersion": 2
 }
 record OkfProperties {
   /** Bundle identity and format version. Concept identifiers are scoped to this bundle. */
@@ -57,6 +58,19 @@ record OkfProperties {
   type: optional string
 
   /** Description declared in frontmatter. */
+  @Searchable = {
+    "fieldType": "TEXT",
+    "hasValuesFieldName": "hasDescription",
+    "v3": {
+      "queryByDefault": true,
+      "searchLabel": "description",
+      "mappings": [
+        { "type": "KEYWORD", "index": false, "docValues": false },
+        { "subfield": "text", "type": "TEXT" },
+        { "subfield": "stemmed", "type": "STEMMED" }
+      ]
+    }
+  }
   description: optional string
 
   /** Lifecycle status as written, conventionally draft, stable, or deprecated. */

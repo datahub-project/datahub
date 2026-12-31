@@ -2,6 +2,7 @@ package com.linkedin.metadata.event;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -15,6 +16,7 @@ import static org.testng.Assert.assertTrue;
 import com.datahub.util.exception.ModelConversionException;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.data.ByteString;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.EventUtils;
 import com.linkedin.metadata.models.AspectSpec;
@@ -23,6 +25,7 @@ import com.linkedin.metadata.queue.PgQueuePayloadCompression;
 import com.linkedin.metadata.queue.QueueMessageHandle;
 import com.linkedin.metadata.queue.QueueTopicDefaults;
 import com.linkedin.metadata.registry.SchemaRegistryService;
+import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.GenericPayload;
 import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.mxe.MetadataChangeProposal;
@@ -33,6 +36,7 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
@@ -244,6 +248,50 @@ public class PgQueueEventProducerTest {
   }
 
   @Test
+  public void testProduceFailedMetadataChangeProposalWithoutEntityUrnIsKeyedByEntityType() {
+    // Only an entityKeyAspect, for an entity type this version doesn't know: validation failed
+    // before it could fill in the urn, so the message is keyed by the entity type instead.
+    when(topicConvention.getFailedMetadataChangeProposalTopicName()).thenReturn(FMCP_TOPIC);
+    when(schemaRegistryService.getSchemaIdForTopic(FMCP_TOPIC))
+        .thenReturn(Optional.of(FMCP_SCHEMA_ID));
+    when(queueStore.enqueue(
+            eq(FMCP_TOPIC),
+            any(),
+            any(QueueTopicDefaults.class),
+            anyInt(),
+            any(byte[].class),
+            any(),
+            any(),
+            eq(PgQueuePayloadCompression.NONE)))
+        .thenReturn(mock(QueueMessageHandle.class));
+    OperationContext opContext = mock(OperationContext.class);
+    when(opContext.traceException(any())).thenReturn("traced error");
+    MetadataChangeProposal mcp =
+        new MetadataChangeProposal()
+            .setEntityType("entityFromNewerBuild")
+            .setEntityKeyAspect(
+                new GenericAspect()
+                    .setContentType("application/json")
+                    .setValue(ByteString.copyString("{\"id\":\"x\"}", StandardCharsets.UTF_8)))
+            .setAspectName("someAspect")
+            .setChangeType(ChangeType.UPSERT);
+
+    producer.produceFailedMetadataChangeProposalAsync(
+        opContext, mcp, Set.of(new RuntimeException("Unknown entity type")));
+
+    verify(queueStore, times(1))
+        .enqueue(
+            eq(FMCP_TOPIC),
+            eq("entityFromNewerBuild"),
+            any(),
+            anyInt(),
+            any(byte[].class),
+            any(),
+            any(),
+            eq(PgQueuePayloadCompression.NONE));
+  }
+
+  @Test
   public void testProducePlatformEventEnqueuesWithKeyAsRoutingKey() throws Exception {
     when(topicConvention.getPlatformEventTopicName()).thenReturn(PE_TOPIC);
     when(schemaRegistryService.getSchemaIdForTopic(PE_TOPIC)).thenReturn(Optional.of(PE_SCHEMA_ID));
@@ -378,8 +426,9 @@ public class PgQueueEventProducerTest {
             eq(PgQueuePayloadCompression.NONE));
   }
 
+  /** Regression: an MCP dropped for an unknown schema id must fail, not report success. */
   @Test
-  public void testProduceMetadataChangeProposalSkipsWhenSchemaIdUnknown() {
+  public void testProduceMetadataChangeProposalFailsWhenSchemaIdUnknown() throws Exception {
     Urn urn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleHdfsDataset,PROD)");
     when(topicConvention.getMetadataChangeProposalTopicName()).thenReturn(MCP_TOPIC);
     when(schemaRegistryService.getSchemaIdForTopic(MCP_TOPIC)).thenReturn(Optional.empty());
@@ -391,8 +440,15 @@ public class PgQueueEventProducerTest {
             .setAspectName("datasetProperties")
             .setChangeType(ChangeType.UPSERT);
 
-    producer.produceMetadataChangeProposal(opContext, urn, mcp);
+    Future<?> result = producer.produceMetadataChangeProposal(opContext, urn, mcp);
 
+    assertTrue(result.isDone());
+    try {
+      result.get();
+      org.testng.Assert.fail("Expected ExecutionException");
+    } catch (ExecutionException e) {
+      assertTrue(e.getCause() instanceof IllegalStateException);
+    }
     verify(queueStore, never())
         .enqueue(any(), any(), any(), anyInt(), any(byte[].class), any(), any(), any());
   }
@@ -475,8 +531,9 @@ public class PgQueueEventProducerTest {
     }
   }
 
+  /** Regression: an MCP whose enqueue throws must fail its future, not report success. */
   @Test
-  public void testProduceMetadataChangeProposalCompletesWhenEnqueueThrows() throws Exception {
+  public void testProduceMetadataChangeProposalFailsWhenEnqueueThrows() throws Exception {
     Urn urn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleHdfsDataset,PROD)");
     when(topicConvention.getMetadataChangeProposalTopicName()).thenReturn(MCP_TOPIC);
     when(schemaRegistryService.getSchemaIdForTopic(MCP_TOPIC))
@@ -494,6 +551,78 @@ public class PgQueueEventProducerTest {
     Future<?> result = producer.produceMetadataChangeProposal(opContext, urn, mcp);
 
     assertTrue(result.isDone());
-    org.testng.Assert.assertNull(result.get());
+    try {
+      result.get();
+      org.testng.Assert.fail("Expected ExecutionException");
+    } catch (ExecutionException e) {
+      assertTrue(e.getCause() instanceof IllegalStateException);
+    }
+  }
+
+  /**
+   * Regression: only MCP surfaces a dropped enqueue as a failed future. MCL, FMCP, platform event
+   * and raw still complete with null, so their existing callers see no change.
+   */
+  @Test
+  public void onlyMcpProduceFailsOnDroppedEnqueue() throws Exception {
+    Urn urn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleHdfsDataset,PROD)");
+    when(topicConvention.getMetadataChangeLogVersionedTopicName()).thenReturn(MCL_VERSIONED_TOPIC);
+    when(topicConvention.getFailedMetadataChangeProposalTopicName()).thenReturn(FMCP_TOPIC);
+    when(topicConvention.getPlatformEventTopicName()).thenReturn(PE_TOPIC);
+    when(topicConvention.getMetadataChangeProposalTopicName()).thenReturn(MCP_TOPIC);
+    when(schemaRegistryService.getSchemaIdForTopic(anyString()))
+        .thenReturn(Optional.of(MCP_SCHEMA_ID));
+    when(queueStore.enqueue(any(), any(), any(), anyInt(), any(byte[].class), any(), any(), any()))
+        .thenThrow(new IllegalStateException("db down"));
+
+    AspectSpec aspectSpec = mock(AspectSpec.class);
+    when(aspectSpec.isTimeseries()).thenReturn(false);
+    MetadataChangeLog mcl =
+        new MetadataChangeLog()
+            .setAspectName("datasetProperties")
+            .setEntityType("dataset")
+            .setChangeType(ChangeType.UPSERT)
+            .setEntityUrn(urn);
+    MetadataChangeProposal mcp =
+        new MetadataChangeProposal()
+            .setEntityUrn(urn)
+            .setEntityType("dataset")
+            .setAspectName("datasetProperties")
+            .setChangeType(ChangeType.UPSERT);
+    OperationContext fmcpContext = mock(OperationContext.class);
+    when(fmcpContext.traceException(any())).thenReturn("traced error");
+    PlatformEvent event = new PlatformEvent();
+    event.setName("EntityChangeEvent_v1");
+    event.setHeader(new PlatformEventHeader().setTimestampMillis(0L));
+    event.setPayload(
+        new GenericPayload()
+            .setValue(ByteString.copy("{}".getBytes()))
+            .setContentType("application/json"));
+    List<Schema.Field> fields =
+        List.of(new Schema.Field("payload", Schema.create(Schema.Type.STRING), null, (Object) ""));
+    Schema schema = Schema.createRecord("RawRecord", null, null, false, fields);
+    GenericRecord raw = new GenericData.Record(schema);
+    raw.put("payload", "x");
+
+    Future<?> mclResult = producer.produceMCL(opContext, urn, aspectSpec, mcl);
+    Future<?> fmcpResult =
+        producer.produceFailedMetadataChangeProposalAsync(
+            fmcpContext, mcp, Set.of(new RuntimeException("err")));
+    Future<?> peResult =
+        producer.producePlatformEvent(opContext, "EntityChangeEvent_v1", "key", event);
+    Future<?> rawResult =
+        producer.publishRawTopicConfluentAvro(MCP_TOPIC, "routing-key", raw, "raw");
+    Future<?> mcpResult = producer.produceMetadataChangeProposal(opContext, urn, mcp);
+
+    org.testng.Assert.assertNull(mclResult.get());
+    org.testng.Assert.assertNull(fmcpResult.get());
+    org.testng.Assert.assertNull(peResult.get());
+    org.testng.Assert.assertNull(rawResult.get());
+    try {
+      mcpResult.get();
+      org.testng.Assert.fail("Expected ExecutionException");
+    } catch (ExecutionException e) {
+      assertTrue(e.getCause() instanceof IllegalStateException);
+    }
   }
 }

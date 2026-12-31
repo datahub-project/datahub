@@ -181,6 +181,7 @@
                 "Partition Key": "partitionKey"
             },
             "name": "Location",
+            "qualifiedName": "us-west-2.Location",
             "tags": []
         }
     },

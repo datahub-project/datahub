@@ -1,0 +1,51 @@
+[
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.revenue_report,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "dataPlatformInstance",
+    "aspect": {
+        "json": {
+            "platform": "urn:li:dataPlatform:snowflake"
+        }
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.revenue_report,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamLineage",
+    "aspect": {
+        "json": {
+            "upstreams": [
+                {
+                    "auditStamp": {
+                        "time": 0,
+                        "actor": "urn:li:corpuser:unknown"
+                    },
+                    "dataset": "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.orders,PROD)",
+                    "type": "TRANSFORMED"
+                }
+            ]
+        }
+    }
+},
+{
+    "entityType": "dataset",
+    "entityUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,analytics.revenue_report,PROD)",
+    "changeType": "UPSERT",
+    "aspectName": "upstreamMetrics",
+    "aspect": {
+        "json": {
+            "metrics": [
+                {
+                    "destinationUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,total_revenue)"
+                },
+                {
+                    "destinationUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,analytics,order_count)"
+                }
+            ]
+        }
+    }
+}
+]

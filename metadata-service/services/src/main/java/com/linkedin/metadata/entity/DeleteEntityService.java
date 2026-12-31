@@ -7,8 +7,8 @@ import com.datahub.util.RecordUtils;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
 import com.google.common.collect.ImmutableSet;
+import com.linkedin.assertion.AssertionInfo;
 import com.linkedin.common.AuditStamp;
-import com.linkedin.common.Forms;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.schema.PathSpec;
@@ -23,6 +23,7 @@ import com.linkedin.file.DataHubFileInfo;
 import com.linkedin.form.FormInfo;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.aspect.models.graph.Edge;
+import com.linkedin.metadata.aspect.models.graph.RelatedEntities;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntitiesScrollResult;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntity;
 import com.linkedin.metadata.aspect.plugins.validation.WriteRejectedException;
@@ -40,6 +41,7 @@ import com.linkedin.metadata.run.RelatedAspectArray;
 import com.linkedin.metadata.search.EntitySearchService;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
+import com.linkedin.metadata.service.AssertionService;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.metrics.CascadeOperationContext;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
@@ -52,10 +54,14 @@ import io.datahubproject.metadata.context.ReadPreference;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -63,11 +69,15 @@ import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.AllArgsConstructor;
+import lombok.Builder;
 import lombok.Data;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
 public class DeleteEntityService {
+
+  /** Cascade outcome for a reference that stays because its referrer's entity type is unknown. */
+  static final String UNKNOWN_REFERENCE_LEFT_OUTCOME = "unknown_reference_left";
 
   private final EntityService<?> _entityService;
   private final GraphService _graphService;
@@ -76,27 +86,28 @@ public class DeleteEntityService {
   @Nullable private final MetricUtils _metricUtils;
   private final boolean _conditionalReferenceWrites;
   private final int _conditionalWriteLimit;
+  private final int _dependentDeleteLimit;
+  private final boolean _deleteDependentsEnabled;
+  @Nullable private final FormReferenceWriter _formReferenceWriter;
+
+  /** Per target entity type, the relationships whose source is deleted with the target. */
+  private final Map<String, Set<String>> _dependentRelationships = new ConcurrentHashMap<>();
 
   private static final Integer BATCH_SIZE = 1000;
   private static final String SCROLL_KEEP_ALIVE = "5m";
 
-  /** Used when conditional reference writes are off, where the limit does not apply. */
-  private static final int DEFAULT_CONDITIONAL_WRITE_LIMIT = 3;
+  /** The assertion index field holding {@code assertionInfo.entityUrn}, the entity it asserts. */
+  private static final String ASSERTED_ENTITY_FIELD = "entity";
 
-  public DeleteEntityService(
-      EntityService<?> entityService,
-      GraphService graphService,
-      EntitySearchService searchService,
-      @Nullable ObjectStorageClient objectStorageClient,
-      @Nullable MetricUtils metricUtils) {
-    this(
-        entityService,
-        graphService,
-        searchService,
-        objectStorageClient,
-        metricUtils,
-        false,
-        DEFAULT_CONDITIONAL_WRITE_LIMIT);
+  /**
+   * Builds the service. Unset, {@code conditionalReferenceWrites} is off, {@code
+   * conditionalWriteLimit} is 3, {@code dependentDeleteLimit} is 100 and {@code
+   * deleteDependentsEnabled} is on: the defaults of the configuration keys.
+   */
+  public static class DeleteEntityServiceBuilder {
+    private int conditionalWriteLimit = 3;
+    private int dependentDeleteLimit = 100;
+    private boolean deleteDependentsEnabled = true;
   }
 
   /**
@@ -105,7 +116,14 @@ public class DeleteEntityService {
    *     kept rather than overwritten
    * @param conditionalWriteLimit writes of one reference removal, the first included, before its
    *     failure is reported; at least 1
+   * @param dependentDeleteLimit most entities a hard delete inside a request deletes because they
+   *     depend on the deleted entity ({@code hardDelete.dependents-in-request-limit}); at least 0
+   * @param deleteDependentsEnabled {@code hardDelete.delete-dependents-enabled}; when false, an
+   *     entity is never deleted because the entity it depends on was deleted
+   * @param formReferenceWriter writes the patches removing a deleted form from assets; required
+   *     with {@code conditionalReferenceWrites}
    */
+  @Builder
   public DeleteEntityService(
       EntityService<?> entityService,
       GraphService graphService,
@@ -113,10 +131,21 @@ public class DeleteEntityService {
       @Nullable ObjectStorageClient objectStorageClient,
       @Nullable MetricUtils metricUtils,
       final boolean conditionalReferenceWrites,
-      final int conditionalWriteLimit) {
+      final int conditionalWriteLimit,
+      final int dependentDeleteLimit,
+      final boolean deleteDependentsEnabled,
+      @Nullable final FormReferenceWriter formReferenceWriter) {
     if (conditionalWriteLimit < 1) {
       throw new IllegalArgumentException(
           "conditionalWriteLimit must be at least 1, got " + conditionalWriteLimit);
+    }
+    if (dependentDeleteLimit < 0) {
+      throw new IllegalArgumentException(
+          "dependentDeleteLimit must be at least 0, got " + dependentDeleteLimit);
+    }
+    if (conditionalReferenceWrites && formReferenceWriter == null) {
+      throw new IllegalArgumentException(
+          "formReferenceWriter is required with conditionalReferenceWrites");
     }
     _entityService = entityService;
     _graphService = graphService;
@@ -125,6 +154,10 @@ public class DeleteEntityService {
     _metricUtils = metricUtils;
     _conditionalReferenceWrites = conditionalReferenceWrites;
     _conditionalWriteLimit = conditionalWriteLimit;
+    _dependentDeleteLimit = dependentDeleteLimit;
+    _deleteDependentsEnabled = deleteDependentsEnabled;
+    _formReferenceWriter = formReferenceWriter;
+    log.info("Hard delete dependents enabled={}", deleteDependentsEnabled);
   }
 
   /**
@@ -139,13 +172,346 @@ public class DeleteEntityService {
    */
   public DeleteReferencesResponse deleteReferencesTo(
       @Nonnull OperationContext opContext, final Urn urn, final boolean dryRun) {
+    return deleteReferencesTo(opContext, urn, dryRun, null);
+  }
+
+  /**
+   * Removes the graph references other entities hold to {@code urn}, one page at a time. The page
+   * is discarded once its references are removed, so the referrers are not held as one list. A
+   * referrer that depends on {@code urn} is left untouched: the hard delete deletes it with {@code
+   * urn} ({@link HardDeleteService}). The entity itself is left in place; a caller deletes it after
+   * this returns, while the edges are still the ones this read.
+   */
+  public void deleteGraphReferences(@Nonnull OperationContext opContext, @Nonnull final Urn urn) {
+    try (CascadeOperationContext cascade =
+        CascadeOperationContext.begin(_metricUtils, "deleteGraphReferences", urn, -1)) {
+      RelatedEntitiesScrollResult scrollResult =
+          scrollGraphReferrers(opContext, urn, ImmutableSet.of(), null, BATCH_SIZE);
+      int totalProcessed = 0;
+      final Map<String, Integer> unknownReferencesLeft = new TreeMap<>();
+      while (true) {
+        if (!scrollResult.getEntities().isEmpty()) {
+          log.info(
+              "Processing batch of {} graph references (total processed: {}, total: {})",
+              scrollResult.getEntities().size(),
+              totalProcessed,
+              scrollResult.getNumResults());
+          for (RelatedEntities entity : scrollResult.getEntities()) {
+            deleteReference(opContext, urn, entity, cascade, unknownReferencesLeft);
+            cascade.recordEntityProcessed();
+          }
+          totalProcessed += scrollResult.getEntities().size();
+        }
+        final String nextScrollId = scrollResult.getScrollId();
+        if (nextScrollId == null) {
+          break;
+        }
+        scrollResult =
+            scrollGraphReferrers(opContext, urn, ImmutableSet.of(), nextScrollId, BATCH_SIZE);
+      }
+      log.info(
+          "Graph reference cleanup complete for {}: {} references processed", urn, totalProcessed);
+      warnIfUnknownReferencesLeft(urn, unknownReferencesLeft);
+    }
+  }
+
+  /**
+   * The entities that may depend on {@code target}: those holding a graph edge to it through a
+   * relationship marked {@code deleteWithDestination}, read now. When {@code target} is gone (a
+   * retry after its key delete, which drops those edges, or the references of a gone entity), the
+   * assertions whose index names it as the entity they assert are read as well. Pages, of at most
+   * {@code atLeast}, are read until {@code atLeast} are found or there are no more, so a caller
+   * that only needs to know whether there are more than a limit passes the limit plus one, and
+   * {@link Integer#MAX_VALUE} reads every page. A caller checks each one with {@link #isDependent}
+   * before deleting it. With the switch off, or for a target type that no such relationship points
+   * at, it is empty and nothing is read.
+   */
+  @Nonnull
+  public List<Urn> findDependents(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn target, final int atLeast) {
+    final Set<String> relationships = dependentRelationshipNames(opContext, target.getEntityType());
+    if (relationships.isEmpty()) {
+      return List.of();
+    }
+    final int pageSize = Math.max(1, Math.min(BATCH_SIZE, atLeast));
+    final Set<Urn> found = new LinkedHashSet<>();
+    String scrollId = null;
+    do {
+      final RelatedEntitiesScrollResult page =
+          scrollGraphReferrers(opContext, target, relationships, scrollId, pageSize);
+      page.getEntities().forEach(referrer -> found.add(UrnUtils.getUrn(referrer.getUrn())));
+      scrollId = page.getScrollId();
+    } while (scrollId != null && found.size() < atLeast);
+    if (scrollId != null) {
+      // Stopped early: the scroll, and a point-in-time it opened, are not continued.
+      _graphService.closeRelatedEntitiesScroll(opContext, scrollId);
+    }
+    if (found.size() < atLeast && !_entityService.exists(opContext, target, true)) {
+      // shortcut: only assertions are found from their own side, the one dependent type today; a
+      // new deleteWithDestination source needs its target in its index to be found here too.
+      final OperationContext searchContext =
+          opContext.withSearchFlags(flags -> flags.setSkipCache(true).setIncludeSoftDeleted(true));
+      final Filter asserting = newFilter(ASSERTED_ENTITY_FIELD, target.toString());
+      if (atLeast <= BATCH_SIZE) {
+        // One page of distinct hits is enough, read without a scroll so none is left open (the
+        // graph read above closes its own).
+        _searchService
+            .filter(searchContext, Constants.ASSERTION_ENTITY_NAME, asserting, null, 0, atLeast)
+            .getEntities()
+            .forEach(hit -> found.add(hit.getEntity()));
+      } else {
+        // shortcut: a bounded read above BATCH_SIZE that stops early leaves its scroll open until
+        // SCROLL_KEEP_ALIVE; close it once the search service can close a scroll.
+        String searchScrollId = null;
+        do {
+          final ScrollResult page =
+              _searchService.structuredScroll(
+                  searchContext,
+                  List.of(Constants.ASSERTION_ENTITY_NAME),
+                  "*",
+                  asserting,
+                  null,
+                  searchScrollId,
+                  SCROLL_KEEP_ALIVE,
+                  pageSize);
+          page.getEntities().forEach(hit -> found.add(hit.getEntity()));
+          searchScrollId = page.getScrollId();
+        } while (searchScrollId != null && found.size() < atLeast);
+      }
+    }
+    return List.copyOf(found);
+  }
+
+  /**
+   * The relationships marked {@code deleteWithDestination} that point at {@code targetType}: an
+   * entity holding one of them to a deleted entity of that type is deleted with it. Empty when none
+   * does, or when the switch is off. Read from the entity registry once per type.
+   */
+  @Nonnull
+  public Set<String> dependentRelationshipNames(
+      @Nonnull final OperationContext opContext, @Nonnull final String targetType) {
+    if (!_deleteDependentsEnabled) {
+      return Set.of();
+    }
+    return _dependentRelationships.computeIfAbsent(
+        targetType, type -> dependentRelationships(opContext, type));
+  }
+
+  private static Set<String> dependentRelationships(
+      @Nonnull final OperationContext opContext, @Nonnull final String targetType) {
+    return opContext.getEntityRegistry().getEntitySpecs().values().stream()
+        .flatMap(entitySpec -> entitySpec.getAspectSpecMap().values().stream())
+        .flatMap(aspectSpec -> aspectSpec.getRelationshipFieldSpecs().stream())
+        .filter(
+            field ->
+                field.getRelationshipAnnotation().isDeleteWithDestination()
+                    && field.getValidDestinationTypes().contains(targetType))
+        .map(RelationshipFieldSpec::getRelationshipName)
+        .collect(Collectors.toUnmodifiableSet());
+  }
+
+  /** {@code hardDelete.delete-dependents-enabled}. */
+  public boolean isDeleteDependentsEnabled() {
+    return _deleteDependentsEnabled;
+  }
+
+  /** {@code hardDelete.dependents-in-request-limit}. */
+  public int getDependentDeleteLimit() {
+    return _dependentDeleteLimit;
+  }
+
+  /**
+   * Whether {@code candidate}, as stored now, depends on {@code target}: one of its aspects names
+   * {@code target} in a field marked {@code deleteWithDestination}. False when it no longer exists,
+   * or the switch is off.
+   */
+  public boolean isDependent(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final Urn target,
+      @Nonnull final Urn candidate) {
+    if (!_deleteDependentsEnabled) {
+      return false;
+    }
+    final Optional<EntitySpec> entitySpec =
+        handling().entitySpecForData(opContext.getEntityRegistry(), candidate.getEntityType());
+    if (entitySpec.isEmpty()) {
+      return false;
+    }
+    final Map<String, AspectSpec> aspectSpecs =
+        entitySpec.get().getAspectSpecMap().entrySet().stream()
+            .filter(entry -> !deleteWithDestinationNames(entry.getValue()).isEmpty())
+            .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+    if (aspectSpecs.isEmpty()) {
+      return false;
+    }
+    return getAspectsReferringTo(
+            opContext.withReadPreference(ReadPreference.PRIMARY), candidate, aspectSpecs)
+        .anyMatch(
+            aspect -> {
+              final AspectSpec spec = aspectSpecs.get(aspect.getName());
+              return deleteWithDestinationNames(spec).stream()
+                  .anyMatch(name -> namesAsDependent(target, name, spec, aspect.getValue()));
+            });
+  }
+
+  private static Set<String> deleteWithDestinationNames(@Nonnull final AspectSpec spec) {
+    return spec.getRelationshipFieldSpecs().stream()
+        .filter(field -> field.getRelationshipAnnotation().isDeleteWithDestination())
+        .map(RelationshipFieldSpec::getRelationshipName)
+        .collect(Collectors.toSet());
+  }
+
+  /**
+   * Whether {@code aspectAsRead} names {@code target} in a field of {@code relationshipType} marked
+   * {@code deleteWithDestination}. Decided on the aspect as read: the copy with the reference
+   * removed no longer names it. An assertion must also assert {@code target}.
+   */
+  private boolean namesAsDependent(
+      @Nonnull final Urn target,
+      @Nonnull final String relationshipType,
+      @Nonnull final AspectSpec spec,
+      @Nonnull final Aspect aspectAsRead) {
+    if (!_deleteDependentsEnabled) {
+      return false;
+    }
+    final List<RelationshipFieldSpec> fields =
+        spec.getRelationshipFieldSpecs().stream()
+            .filter(
+                field ->
+                    field.getRelationshipAnnotation().getName().equals(relationshipType)
+                        && field.getRelationshipAnnotation().isDeleteWithDestination())
+            .collect(Collectors.toList());
+    if (fields.isEmpty()) {
+      return false;
+    }
+    // FieldExtractor reads a typed record; a raw Aspect fails.
+    final RecordTemplate record =
+        RecordUtils.toRecordTemplate(spec.getDataTemplateClass(), aspectAsRead.data());
+    final String targetUrn = target.toString();
+    final boolean named =
+        FieldExtractor.extractFields(record, fields).values().stream()
+            .flatMap(List::stream)
+            .anyMatch(value -> targetUrn.equals(value.toString()));
+    // An assertion whose entityUrn names another entity belongs to that entity: deleting this
+    // target must not delete it, whatever else it references.
+    return named
+        && (!(record instanceof AssertionInfo assertionInfo)
+            || target.equals(AssertionService.getAsserteeUrn(assertionInfo)));
+  }
+
+  /**
+   * How many entities hold a graph reference to {@code urn}: the total on the first scroll page,
+   * which both stores report. One hit is requested, and that scroll is closed, including a
+   * point-in-time it opened, because the caller does not continue it.
+   */
+  public int countGraphReferrers(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn urn) {
+    final RelatedEntitiesScrollResult page =
+        scrollGraphReferrers(opContext, urn, ImmutableSet.of(), null, 1);
+    _graphService.closeRelatedEntitiesScroll(opContext, page.getScrollId());
+    return page.getNumResults();
+  }
+
+  /**
+   * Up to {@code max} of the entities that hold a graph reference to {@code urn}, in the order the
+   * graph returns them, for a caller that leaves the rest behind and wants to say where to look.
+   * One page is read and its scroll is closed, as in {@link #countGraphReferrers}. It reads the
+   * edges as they are now, so a caller reads it before the key delete drops them.
+   */
+  @Nonnull
+  public List<RelatedEntity> sampleGraphReferrers(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn urn, final int max) {
+    final RelatedEntitiesScrollResult page =
+        scrollGraphReferrers(opContext, urn, ImmutableSet.of(), null, max);
+    _graphService.closeRelatedEntitiesScroll(opContext, page.getScrollId());
+    return List.<RelatedEntity>copyOf(page.getEntities());
+  }
+
+  /**
+   * A page of at most {@code count} entities holding a graph reference to {@code urn}, through any
+   * of {@code relationshipTypes}; empty is every relationship.
+   */
+  private RelatedEntitiesScrollResult scrollGraphReferrers(
+      @Nonnull OperationContext opContext,
+      final Urn urn,
+      @Nonnull final Set<String> relationshipTypes,
+      @Nullable final String scrollId,
+      final int count) {
+    return _graphService.scrollRelatedEntities(
+        opContext,
+        null,
+        newFilter("urn", urn.toString()),
+        null,
+        EMPTY_FILTER,
+        relationshipTypes,
+        newRelationshipFilter(EMPTY_FILTER, RelationshipDirection.INCOMING),
+        Edge.EDGE_SORT_CRITERION,
+        scrollId,
+        SCROLL_KEEP_ALIVE,
+        count,
+        null,
+        null);
+  }
+
+  /**
+   * {@link #deleteReferencesTo(OperationContext, Urn, boolean)} with the graph references taken
+   * from {@code graphReferrers} instead of the graph as it is now. An empty list removes no graph
+   * references: the caller already removed them, and the key delete has dropped the edges, so
+   * scrolling again would find none. Referrers that depend on {@code urn} keep their reference: the
+   * hard delete deletes them ({@link HardDeleteService}), never this pass.
+   *
+   * <p>The caller does not say whether the key was deleted first. With conditional reference writes
+   * on and a form as {@code urn}, its absence is read once on entry, from primary storage so a
+   * lagging replica cannot hide the key delete; otherwise the pass runs as before the key delete.
+   *
+   * @param graphReferrers the graph references to remove; null reads them from the graph
+   */
+  public DeleteReferencesResponse deleteReferencesTo(
+      @Nonnull OperationContext opContext,
+      final Urn urn,
+      final boolean dryRun,
+      @Nullable final List<RelatedEntities> graphReferrers) {
+    if (dryRun) {
+      return deleteReferencesToDryRun(opContext, urn, new DeleteReferencesResponse());
+    }
+    final boolean afterKeyDelete =
+        _conditionalReferenceWrites
+            && "form".equals(urn.getEntityType())
+            && !_entityService.exists(
+                opContext.withReadPreference(ReadPreference.PRIMARY), urn, true);
+    return deleteReferencesTo(opContext, urn, graphReferrers, afterKeyDelete);
+  }
+
+  /**
+   * Deletes references to a given urn across DataHub's metadata graph. This is the entrypoint for
+   * addressing dangling pointers whenever a user deletes some entity. Referrers that depend on
+   * {@code urn} keep their reference: the hard delete deletes them ({@link HardDeleteService}),
+   * never this pass.
+   *
+   * <p>With conditional reference writes on, an asset that rejects the patch removing a deleted
+   * form keeps it, and the pass goes on with the next asset. The rejections fail the call with one
+   * exception once every phase ran ({@link FormReferenceWriter#rejected}). Any other failure of
+   * that write ends the pass at once.
+   *
+   * @param urn The urn for which to delete references in DataHub's metadata graph.
+   * @param graphReferrers the graph references to remove; null reads them from the graph. An empty
+   *     list removes no graph references: the caller already removed them, and the key delete has
+   *     dropped the edges, so scrolling again would find none.
+   * @param afterKeyDelete this pass runs after the key of {@code urn} was deleted. For a form, each
+   *     asset is then left alone when the form exists again: it was recreated. Once that happens,
+   *     every remaining asset is left alone, including ones that still carry the old assignment.
+   *     The check runs right before the asset's write.
+   * @return A {@link DeleteReferencesResponse} instance detailing the response of deleting
+   *     references to the provided urn.
+   */
+  public DeleteReferencesResponse deleteReferencesTo(
+      @Nonnull OperationContext opContext,
+      @Nonnull final Urn urn,
+      @Nullable final List<RelatedEntities> graphReferrers,
+      final boolean afterKeyDelete) {
     // TODO: update DeleteReferencesResponse to have searchAspects and provide more helpful comment
     // in CLI
     final DeleteReferencesResponse result = new DeleteReferencesResponse();
-
-    if (dryRun) {
-      return deleteReferencesToDryRun(opContext, urn, result);
-    }
 
     try (CascadeOperationContext cascade =
         CascadeOperationContext.begin(_metricUtils, "deleteReferencesTo", urn, -1)) {
@@ -154,24 +520,20 @@ public class DeleteEntityService {
       int totalFileCount = deleteFileReferences(opContext, urn, false, cascade);
 
       // Phase 2: Delete search-based references (forms, structured properties)
-      int totalSearchAssetCount = deleteSearchReferences(opContext, urn, false, cascade);
+      final FormsPass formsPass =
+          _conditionalReferenceWrites ? new FormsPass(afterKeyDelete) : null;
+      int totalSearchAssetCount = deleteSearchReferences(opContext, urn, false, cascade, formsPass);
 
       // Phase 3: Delete graph-based references (scroll all incoming relationships)
       RelatedEntitiesScrollResult scrollResult =
-          _graphService.scrollRelatedEntities(
-              opContext,
-              null,
-              newFilter("urn", urn.toString()),
-              null,
-              EMPTY_FILTER,
-              ImmutableSet.of(),
-              newRelationshipFilter(EMPTY_FILTER, RelationshipDirection.INCOMING),
-              Edge.EDGE_SORT_CRITERION,
-              null,
-              SCROLL_KEEP_ALIVE,
-              BATCH_SIZE,
-              null,
-              null);
+          graphReferrers != null
+              ? RelatedEntitiesScrollResult.builder()
+                  .numResults(graphReferrers.size())
+                  .pageSize(graphReferrers.size())
+                  .scrollId(null)
+                  .entities(graphReferrers)
+                  .build()
+              : scrollGraphReferrers(opContext, urn, ImmutableSet.of(), null, BATCH_SIZE);
 
       final List<RelatedAspect> relatedAspects =
           scrollResult.getEntities().stream()
@@ -189,6 +551,7 @@ public class DeleteEntityService {
       result.setTotal(scrollResult.getNumResults() + totalSearchAssetCount + totalFileCount);
 
       int totalProcessed = 0;
+      final Map<String, Integer> unknownReferencesLeft = new TreeMap<>();
       do {
         if (!scrollResult.getEntities().isEmpty()) {
           log.info(
@@ -200,7 +563,7 @@ public class DeleteEntityService {
               .getEntities()
               .forEach(
                   entity -> {
-                    deleteReference(opContext, urn, entity, cascade);
+                    deleteReference(opContext, urn, entity, cascade, unknownReferencesLeft);
                     cascade.recordEntityProcessed();
                   });
           totalProcessed += scrollResult.getEntities().size();
@@ -212,25 +575,34 @@ public class DeleteEntityService {
         }
 
         scrollResult =
-            _graphService.scrollRelatedEntities(
-                opContext,
-                null,
-                newFilter("urn", urn.toString()),
-                null,
-                EMPTY_FILTER,
-                ImmutableSet.of(),
-                newRelationshipFilter(EMPTY_FILTER, RelationshipDirection.INCOMING),
-                Edge.EDGE_SORT_CRITERION,
-                nextScrollId,
-                SCROLL_KEEP_ALIVE,
-                BATCH_SIZE,
-                null,
-                null);
+            scrollGraphReferrers(opContext, urn, ImmutableSet.of(), nextScrollId, BATCH_SIZE);
       } while (true);
       log.info("Reference cleanup complete for {}: {} references processed", urn, totalProcessed);
+      warnIfUnknownReferencesLeft(urn, unknownReferencesLeft);
+      if (formsPass != null && formsPass.rejectedCount > 0) {
+        throw _formReferenceWriter.rejected(
+            opContext, urn, formsPass.rejectedCount, formsPass.rejectedSample);
+      }
     }
 
     return result;
+  }
+
+  /**
+   * One line per cleanup, naming the deleted urn so the references can be removed later; the
+   * referrers' own urns stay out of the logs.
+   */
+  private static void warnIfUnknownReferencesLeft(
+      @Nonnull final Urn urn, @Nonnull final Map<String, Integer> unknownReferencesLeft) {
+    if (!unknownReferencesLeft.isEmpty()) {
+      log.warn(
+          "Reference cleanup of {} left the references held by entities of types this version"
+              + " doesn't know, written by a newer version before a rollback: {}. After rolling"
+              + " forward, restore the indices of those entity types, then remove the"
+              + " references to this urn (datahub delete references --urn ...).",
+          urn,
+          unknownReferencesLeft);
+    }
   }
 
   /**
@@ -240,7 +612,7 @@ public class DeleteEntityService {
   private DeleteReferencesResponse deleteReferencesToDryRun(
       @Nonnull OperationContext opContext, final Urn urn, final DeleteReferencesResponse result) {
     int totalFileCount = deleteFileReferences(opContext, urn, true, null);
-    int totalSearchAssetCount = deleteSearchReferences(opContext, urn, true, null);
+    int totalSearchAssetCount = deleteSearchReferences(opContext, urn, true, null, null);
 
     RelatedEntitiesScrollResult scrollResult =
         _graphService.scrollRelatedEntities(
@@ -311,7 +683,7 @@ public class DeleteEntityService {
    */
   private Stream<EnrichedAspect> getAspects(
       @Nonnull OperationContext opContext, Urn urn, Urn relatedUrn, String relationshipType) {
-    return getAspects(opContext, urn, relatedUrn, relationshipType, null);
+    return getAspects(opContext, urn, relatedUrn, relationshipType, null, null);
   }
 
   private Stream<EnrichedAspect> getAspects(
@@ -319,7 +691,8 @@ public class DeleteEntityService {
       Urn urn,
       Urn relatedUrn,
       String relationshipType,
-      @Nullable CascadeOperationContext cascade) {
+      @Nullable CascadeOperationContext cascade,
+      @Nullable Map<String, Integer> unknownReferencesLeft) {
     final String relatedEntityName = relatedUrn.getEntityType();
     final Optional<EntitySpec> maybeRelatedEntitySpec =
         handling().entitySpecForData(opContext.getEntityRegistry(), relatedEntityName);
@@ -327,13 +700,25 @@ public class DeleteEntityService {
     // written by a newer build before a version rollback) cannot have its aspects edited here: skip
     // it instead of failing the whole reference cleanup. Otherwise the lookup fails as before.
     if (maybeRelatedEntitySpec.isEmpty()) {
-      handleError(
-          new DeleteEntityServiceError(
-              "Related entity type not found in entity registry",
-              DeleteEntityServiceErrorReason.ENTITY_REGISTRY_SPEC_NOT_FOUND,
-              ImmutableMap.of(
-                  "relatedEntityName", relatedEntityName, "relationshipType", relationshipType)),
-          cascade);
+      if (handling().toleratesUnknownEntityAspect()) {
+        // Its reference stays. It is counted per reference (one graph edge), by the referrer's
+        // entity type, for the cleanup's warning and in the cascade's unknown_reference_left
+        // outcome, so memory stays at one counter per type; the dry-run preview passes neither.
+        if (unknownReferencesLeft != null) {
+          unknownReferencesLeft.merge(relatedEntityName, 1, Integer::sum);
+        }
+        if (cascade != null) {
+          cascade.recordOutcome(UNKNOWN_REFERENCE_LEFT_OUTCOME);
+        }
+      } else {
+        handleError(
+            new DeleteEntityServiceError(
+                "Related entity type not found in entity registry",
+                DeleteEntityServiceErrorReason.ENTITY_REGISTRY_SPEC_NOT_FOUND,
+                ImmutableMap.of(
+                    "relatedEntityName", relatedEntityName, "relationshipType", relationshipType)),
+            cascade);
+      }
       return Stream.empty();
     }
     final EntitySpec relatedEntitySpec = maybeRelatedEntitySpec.get();
@@ -424,62 +809,69 @@ public class DeleteEntityService {
 
   /**
    * Processes an aspect of a given {@link RelatedEntity} instance that references a given {@link
-   * Urn}, removes said urn from the aspects and submits an MCP with the updated aspects.
+   * Urn}, removes said urn from the aspects and submits an MCP with the updated aspects. A referrer
+   * that depends on {@code urn} is left untouched instead: the hard delete deletes it with {@code
+   * urn}, and stripping the reference would leave it without its target.
    *
    * @param urn The urn to be found.
    * @param relatedEntity The entity to be modified.
+   * @param unknownReferencesLeft the references this cleanup leaves because this version doesn't
+   *     know their referrer's entity type, counted by that type
    */
   private void deleteReference(
       @Nonnull OperationContext opContext,
       final Urn urn,
       final RelatedEntity relatedEntity,
-      final CascadeOperationContext cascade) {
+      final CascadeOperationContext cascade,
+      @Nonnull final Map<String, Integer> unknownReferencesLeft) {
     final Urn relatedUrn = UrnUtils.getUrn(relatedEntity.getUrn());
     final String relationshipType = relatedEntity.getRelationshipType();
-    getAspects(opContext, urn, relatedUrn, relationshipType, cascade)
-        .forEach(
-            enrichedAspect -> {
-              final String aspectName = enrichedAspect.getName();
-              final Aspect aspect = enrichedAspect.getAspect();
-              final AspectSpec aspectSpec = enrichedAspect.getSpec();
+    final List<EnrichedAspect> aspects =
+        getAspects(opContext, urn, relatedUrn, relationshipType, cascade, unknownReferencesLeft)
+            .collect(Collectors.toList());
+    if (aspects.stream()
+        .anyMatch(
+            aspect ->
+                namesAsDependent(urn, relationshipType, aspect.getSpec(), aspect.getAspect()))) {
+      return;
+    }
+    aspects.forEach(
+        enrichedAspect -> {
+          final String aspectName = enrichedAspect.getName();
+          final Aspect aspect = enrichedAspect.getAspect();
+          final AspectSpec aspectSpec = enrichedAspect.getSpec();
 
-              final AtomicReference<Aspect> updatedAspect =
-                  withReferenceRemoved(urn, aspect, aspectSpec, relationshipType, cascade);
-              if (updatedAspect == null) {
-                return;
-              }
+          final AtomicReference<Aspect> updatedAspect =
+              withReferenceRemoved(urn, aspect, aspectSpec, relationshipType, cascade);
+          if (updatedAspect == null) {
+            return;
+          }
 
-              // If there has been an update, then we produce an MCE.
-              if (!aspect.equals(updatedAspect.get())) {
-                if (enrichedAspect.getVersion() != null) {
-                  writeIfUnchanged(
-                      opContext,
-                      relatedUrn,
-                      aspectName,
-                      aspectSpec,
-                      aspect,
-                      enrichedAspect.getVersion(),
-                      enrichedAspect.isVersionStored(),
-                      updatedAspect.get(),
-                      latest ->
-                          withReferenceRemoved(urn, latest, aspectSpec, relationshipType, cascade),
-                      cascade);
-                } else if (updatedAspect.get() == null) {
-                  // Then we should remove the aspect.
-                  deleteAspect(opContext, relatedUrn, aspectName, aspect, null, cascade);
-                } else {
-                  // Then we should update the aspect.
-                  updateAspect(
-                      opContext,
-                      relatedUrn,
-                      aspectName,
-                      aspect,
-                      updatedAspect.get(),
-                      null,
-                      cascade);
-                }
-              }
-            });
+          // If there has been an update, then we produce an MCE.
+          if (!aspect.equals(updatedAspect.get())) {
+            if (enrichedAspect.getVersion() != null) {
+              writeIfUnchanged(
+                  opContext,
+                  relatedUrn,
+                  aspectName,
+                  aspectSpec,
+                  aspect,
+                  enrichedAspect.getVersion(),
+                  enrichedAspect.isVersionStored(),
+                  updatedAspect.get(),
+                  latest ->
+                      withReferenceRemoved(urn, latest, aspectSpec, relationshipType, cascade),
+                  cascade);
+            } else if (updatedAspect.get() == null) {
+              // Then we should remove the aspect.
+              deleteAspect(opContext, relatedUrn, aspectName, aspect, null, cascade);
+            } else {
+              // Then we should update the aspect.
+              updateAspect(
+                  opContext, relatedUrn, aspectName, aspect, updatedAspect.get(), null, cascade);
+            }
+          }
+        });
   }
 
   /**
@@ -601,6 +993,7 @@ public class DeleteEntityService {
           reportUpdateRejected(relatedUrn, aspectName, rejection, cascade);
           return;
         }
+        // Not a rejection (an outage, a timeout): thrown as is so it stays retryable, not a 422.
         throw rejection;
       }
       if (!versionMoved || writes >= _conditionalWriteLimit) {
@@ -780,8 +1173,9 @@ public class DeleteEntityService {
       final RuntimeException rejection,
       @Nonnull final CascadeOperationContext cascade) {
     log.warn(
-        "Reference cleanup skipped updating aspect {} of {}; the aspect was left in place: {}",
+        "Reference cleanup skipped updating aspect {} of {} {}; the aspect was left in place: {}",
         aspectName,
+        urn.getEntityType(),
         urn,
         rejection.getMessage());
     handleError(
@@ -943,15 +1337,44 @@ public class DeleteEntityService {
     int totalAssetCount;
   }
 
+  /** The forms writes of one pass with conditional reference writes on. */
+  private static final class FormsPass {
+    /** Most rejected patches the failure after the pass carries. */
+    private static final int REJECTED_SAMPLE_SIZE = 10;
+
+    final boolean afterKeyDelete;
+
+    /** The deleted form was seen to exist again: every remaining asset keeps it. */
+    boolean formRecreated;
+
+    int rejectedCount;
+    final List<MetadataChangeProposal> rejectedSample = new ArrayList<>();
+
+    FormsPass(final boolean afterKeyDelete) {
+      this.afterKeyDelete = afterKeyDelete;
+    }
+
+    void recordRejected(@Nonnull final MetadataChangeProposal patch) {
+      rejectedCount++;
+      if (rejectedSample.size() < REJECTED_SAMPLE_SIZE) {
+        rejectedSample.add(patch);
+      }
+    }
+  }
+
   /**
    * Method that will find references through the search index and clean aspects up. Right now this
    * only works for deleting Forms entities. Later, we need to extend this for all searchables.
+   *
+   * @param formsPass with conditional reference writes on, what the forms patches left; null
+   *     otherwise and on a dry run
    */
   private int deleteSearchReferences(
       @Nonnull OperationContext opContext,
       @Nonnull final Urn deletedUrn,
       final boolean dryRun,
-      @Nullable final CascadeOperationContext cascade) {
+      @Nullable final CascadeOperationContext cascade,
+      @Nullable final FormsPass formsPass) {
     int totalAssetCount = 0;
     String scrollId = null;
     do {
@@ -963,6 +1386,17 @@ public class DeleteEntityService {
       if (!dryRun) {
         assetsReferencingUrn.forEach(
             assetUrn -> {
+              if (formsPass != null
+                  && (formsPass.formRecreated
+                      || formExistsAgain(opContext, deletedUrn, formsPass))) {
+                // The form was recreated after its key delete: from here on every asset is kept,
+                // including ones that still carry the old assignment, without another read.
+                if (cascade != null) {
+                  cascade.recordOutcome("referencing_asset_kept_form_exists");
+                  cascade.recordEntityProcessed();
+                }
+                return;
+              }
               List<MetadataChangeProposal> mcps =
                   deleteSearchReferencesForAsset(opContext, assetUrn, deletedUrn, cascade);
               mcps.forEach(
@@ -973,15 +1407,63 @@ public class DeleteEntityService {
                       }
                       cascade.attachToSystemMetadata(mcp.getSystemMetadata());
                     }
-                    _entityService.ingestProposal(opContext, mcp, createAuditStamp(), true);
+                    if (formsPass != null) {
+                      // With conditional reference writes on, the only patch built here is the
+                      // forms one; formInfo is rewritten in place.
+                      writeFormsPatch(opContext, deletedUrn, mcp, cascade, formsPass);
+                    } else {
+                      _entityService.ingestProposal(opContext, mcp, createAuditStamp(), true);
+                    }
                   });
               if (cascade != null) {
                 cascade.recordEntityProcessed();
               }
             });
       }
-    } while (scrollId != null);
+      // Once the form is recreated every further asset would be kept: stop the search.
+    } while (scrollId != null && (formsPass == null || !formsPass.formRecreated));
     return totalAssetCount;
+  }
+
+  /**
+   * Whether the deleted form exists again, read from the primary right before an asset's writes, on
+   * a pass that runs after the form's key delete. Never read for other deletes, such as a
+   * structured property's. Once it is found, {@link FormsPass#formRecreated} is set.
+   */
+  private boolean formExistsAgain(
+      @Nonnull OperationContext opContext,
+      @Nonnull final Urn deletedUrn,
+      @Nonnull final FormsPass formsPass) {
+    final boolean exists =
+        formsPass.afterKeyDelete
+            && "form".equals(deletedUrn.getEntityType())
+            && _entityService.exists(
+                opContext.withReadPreference(ReadPreference.PRIMARY), deletedUrn, true);
+    if (exists) {
+      formsPass.formRecreated = true;
+    }
+    return exists;
+  }
+
+  /**
+   * Writes one asset's forms patch. A rejection is recorded and the pass goes on; any other failure
+   * propagates and ends the pass.
+   */
+  private void writeFormsPatch(
+      @Nonnull OperationContext opContext,
+      @Nonnull final Urn deletedUrn,
+      @Nonnull final MetadataChangeProposal patch,
+      @Nullable final CascadeOperationContext cascade,
+      @Nonnull final FormsPass formsPass) {
+    final FormReferenceWriter.Outcome outcome =
+        _formReferenceWriter.write(opContext, deletedUrn, patch, createAuditStamp(), false);
+    if (outcome == FormReferenceWriter.Outcome.REJECTED) {
+      // The writer logged the asset and the reason.
+      if (cascade != null) {
+        cascade.recordError("search_ref_update_failed");
+      }
+      formsPass.recordRejected(patch);
+    }
   }
 
   /**
@@ -1058,20 +1540,16 @@ public class DeleteEntityService {
     }
 
     List<MetadataChangeProposal> mcps = new ArrayList<>();
-    List<String> aspectsToUpdate = getAspectsToUpdate(deletedUrn, assetUrn);
+    List<String> aspectsToUpdate = getAspectsToUpdate(opContext, deletedUrn, assetUrn);
     aspectsToUpdate.forEach(
         aspectName -> {
           try {
-            // formInfo and forms are rewritten only if still at the version read, as the graph
-            // phase does. Flag off stays the existing async whole-aspect path.
+            // Only formInfo is rewritten whole; the forms aspect is changed by a patch, applied to
+            // the aspect as stored when it is written, so it cannot overwrite a concurrent edit.
             if (_conditionalReferenceWrites
                 && aspectName.equals("formInfo")
                 && deletedUrn.getEntityType().equals("structuredProperty")) {
               removePromptsIfUnchanged(opContext, assetUrn, deletedUrn, aspectName, cascade);
-              return;
-            }
-            if (_conditionalReferenceWrites && aspectName.equals("forms")) {
-              removeFormIfUnchanged(opContext, assetUrn, deletedUrn, aspectName, cascade);
               return;
             }
             MetadataChangeProposal mcp =
@@ -1139,56 +1617,6 @@ public class DeleteEntityService {
   }
 
   /**
-   * Removes {@code deletedUrn} from an asset's {@code forms} only if it is still at the version
-   * read, as the graph phase does, so a form assignment edited meanwhile is kept. The write is
-   * synchronous: an asynchronous one could not report a version mismatch. Search can name an entity
-   * type that has no forms aspect; do not write in that case.
-   */
-  private void removeFormIfUnchanged(
-      @Nonnull OperationContext opContext,
-      @Nonnull final Urn assetUrn,
-      @Nonnull final Urn deletedUrn,
-      @Nonnull final String aspectName,
-      @Nonnull final CascadeOperationContext cascade) {
-    final AspectSpec aspectSpec =
-        opContext
-            .getEntityRegistry()
-            .getEntitySpec(assetUrn.getEntityType())
-            .getAspectSpec(aspectName);
-    if (aspectSpec == null) {
-      return;
-    }
-    final EnvelopedAspect read = readLatestAspect(opContext, assetUrn, aspectName, aspectSpec);
-    if (read == null) {
-      return;
-    }
-    final Function<Aspect, AtomicReference<Aspect>> removeForm =
-        current -> {
-          final Forms updated =
-              DeleteEntityUtils.removeFormFromForms(new Forms(current.data()), deletedUrn);
-          if (updated == null) {
-            return null;
-          }
-          return new AtomicReference<>(new Aspect(updated.data()));
-        };
-    final AtomicReference<Aspect> updated = removeForm.apply(read.getValue());
-    if (updated == null) {
-      return;
-    }
-    writeIfUnchanged(
-        opContext,
-        assetUrn,
-        aspectName,
-        aspectSpec,
-        read.getValue(),
-        ConditionalWriteValidator.resolveAspectVersion(read),
-        hasStoredVersion(read),
-        updated.get(),
-        removeForm,
-        cascade);
-  }
-
-  /**
    * Hard-deletes an entity that only exists for the deleted one. With conditional reference writes
    * on, the versions of its aspects are captured first and the key is deleted only if nothing was
    * written since. Otherwise the entity stays with its newer rows and only the captured aspects are
@@ -1229,14 +1657,26 @@ public class DeleteEntityService {
   }
 
   /**
-   * Get the names of all the aspects that need to be updated when the deleted urn is removed.
+   * Get the names of all the aspects that need to be updated when the deleted urn is removed. With
+   * conditional reference writes on, {@code forms} only for assets whose type has it: the form's
+   * tests are found too, and a forms patch on them is invalid.
    *
    * <p>TODO: extend this to support other types of deletes and be more dynamic depending on aspects
    * that the asset has
    */
   private List<String> getAspectsToUpdate(
-      @Nonnull final Urn deletedUrn, @Nonnull final Urn assetUrn) {
+      @Nonnull OperationContext opContext,
+      @Nonnull final Urn deletedUrn,
+      @Nonnull final Urn assetUrn) {
     if (deletedUrn.getEntityType().equals("form")) {
+      if (_conditionalReferenceWrites
+          && !opContext
+              .getEntityRegistry()
+              .findEntitySpec(assetUrn.getEntityType())
+              .map(spec -> spec.hasAspect("forms"))
+              .orElse(false)) {
+        return new ArrayList<>();
+      }
       return ImmutableList.of("forms");
     }
     if (deletedUrn.getEntityType().equals("structuredProperty")
@@ -1280,11 +1720,14 @@ public class DeleteEntityService {
       @Nonnull OperationContext opContext,
       @Nonnull final Urn assetUrn,
       @Nonnull final Urn deletedUrn) {
+    if (_conditionalReferenceWrites) {
+      // No read: the patch is skipped when the asset has no forms aspect (If-Match: *).
+      return DeleteEntityUtils.removeFormFromFormsAspect(assetUrn, deletedUrn);
+    }
     RecordTemplate record = _entityService.getLatestAspect(opContext, assetUrn, "forms");
     if (record == null) return null;
 
-    return DeleteEntityUtils.removeFormFromFormsAspect(
-        new Forms(record.data()), assetUrn, deletedUrn);
+    return DeleteEntityUtils.removeFormFromFormsAspect(assetUrn, deletedUrn);
   }
 
   @Nullable

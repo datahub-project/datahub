@@ -1,17 +1,18 @@
 # Entity Documentation — Authoring Guide
 
-This directory (`metadata-models/docs/entities/`) contains hand-authored descriptions of DataHub
-metadata entities. These files are **inputs** to the `modelDocGen` build step — they are not served
-directly.
+This directory (`metadata-models/docs/`) holds inputs to `modelDocGen`. Write entity pages in
+`entities/` and short page descriptions in `entity_descriptions.yaml`.
 
 ## How it works
 
 The Gradle task `:metadata-ingestion:modelDocGen` (runs `metadata-ingestion/scripts/modeldocgen.py`)
-combines three sources to produce auto-generated entity reference pages:
+combines these inputs to produce auto-generated entity reference pages:
 
 1. **Entity registry** — `metadata-models/src/main/resources/entity-registry.yml`
 2. **Avro schemas** — generated from PDL files during the build
-3. **Entity docs** — the markdown files in this directory
+3. **Entity docs** — Markdown files under `entities/`
+4. **Page descriptions** — `entity_descriptions.yaml` in the `--extra-docs` directory supplies the
+   optional front matter description for each entity
 
 Output lands in `docs/generated/metamodel/entities/` (gitignored).
 
@@ -29,5 +30,5 @@ Regenerate and preview:
 
 ```bash
 ./gradlew :metadata-ingestion:modelDocGen    # regenerate entity reference pages
-scripts/dev/datahub-dev.sh docs              # preview the docs site
+scripts/dev/datahub-dev.sh docs --build      # regenerate and preview the docs site
 ```

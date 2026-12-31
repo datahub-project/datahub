@@ -5,9 +5,12 @@ building images against a stack that can't actually receive writes:
 
 1. GMS reachable on ``config.gms_url`` (otherwise: "stack not running").
 2. ``config.gms_token`` non-empty (otherwise: "run datahub init").
-3. ``DATAHUB_LOCAL_COMMON_ENV`` points at a file containing the master HEAD
-   authz bypass (otherwise: seed phase will hit HTTP 403 against
-   ``PrivilegeConstraintsValidator`` on current master).
+3. ``DATAHUB_LOCAL_COMMON_ENV``, if set, names an existing file that does
+   not turn the authz bypass back on. The bypass itself comes from the ZDU job
+   layer (``ZDU_ENV_JOB_DIR``), which the runner always selects; the ad-hoc
+   file layers on top of it, so a stale value (e.g. the removed
+   ``zdu-test.env``) fails compose and a ``*=true`` re-enables auth (seed phase
+   then hits HTTP 403 against ``PrivilegeConstraintsValidator``).
 
 Each failure prints a one-line remediation that the developer can copy-paste.
 Skippable via ``ZDU_SKIP_PHASES=preflight`` for users who know better.
@@ -25,22 +28,20 @@ from pathlib import Path
 
 from .base import ConfiguredPhase, PhaseResult
 from ..config import ZDUTestConfig
+from ..constants import ZDU_ENV_JOB_DIR
 from ..context import TestContext
 
 log = logging.getLogger(__name__)
 
-# Both env vars must be set to bypass master HEAD's auth + privilege validators.
-_REQUIRED_BYPASS_KEYS: tuple[str, ...] = (
-    "AUTH_POLICIES_ENABLED=false",
-    "REST_API_AUTHORIZATION_ENABLED=false",
-    # METADATA_SERVICE_AUTH_ENABLED=false bypasses bearer-token auth — required
-    # because clean_build's MySQL wipe invalidates stateful PERSONAL tokens
-    # and master HEAD's createAccessToken regression prevents minting new ones.
-    "METADATA_SERVICE_AUTH_ENABLED=false",
-    # Note: ELASTICSEARCH_BUILD_INDICES_INCREMENTAL_REINDEX_ENABLED is NOT
-    # checked here. It's only passed via env_overrides to the explicit
-    # Phase 4 / Phase 8 system-update one-shot containers — see comment in
-    # docker/profiles/zdu-test.env for the full rationale.
+# The ZDU job layer sets these to false to bypass master HEAD's auth +
+# privilege validators; an ad-hoc file must not flip them back.
+_BYPASS_KEYS: tuple[str, ...] = (
+    "AUTH_POLICIES_ENABLED",
+    "REST_API_AUTHORIZATION_ENABLED",
+    # Bypasses bearer-token auth — required because clean_build's MySQL wipe
+    # invalidates stateful PERSONAL tokens and master HEAD's createAccessToken
+    # regression prevents minting new ones.
+    "METADATA_SERVICE_AUTH_ENABLED",
 )
 
 
@@ -123,26 +124,24 @@ class PreflightPhase(ConfiguredPhase):
     def _check_authz_bypass_env(self) -> str | None:
         env_file = os.environ.get("DATAHUB_LOCAL_COMMON_ENV")
         if not env_file or env_file == "empty.env":
-            return (
-                "DATAHUB_LOCAL_COMMON_ENV is not set. Master HEAD's "
-                "PrivilegeConstraintsValidator rejects seed-phase writes "
-                "unless GMS is started with AUTH_POLICIES_ENABLED=false + "
-                "REST_API_AUTHORIZATION_ENABLED=false. Re-run with "
-                "DATAHUB_LOCAL_COMMON_ENV=zdu-test.env "
-                "(see docker/profiles/zdu-test.env)."
-            )
+            return None
         file_path = Path(self._project_dir) / env_file
         if not file_path.is_file():
             return (
                 f"DATAHUB_LOCAL_COMMON_ENV={env_file} but no such file at "
-                f"{file_path}. Use the tracked override file "
-                f"docker/profiles/zdu-test.env."
+                f"{file_path}. The ZDU authz bypass is now applied "
+                f"automatically from {ZDU_ENV_JOB_DIR}/all.env; unset "
+                f"DATAHUB_LOCAL_COMMON_ENV."
             )
-        content = file_path.read_text()
-        missing = [k for k in _REQUIRED_BYPASS_KEYS if k not in content]
-        if missing:
+        overridden = []
+        for line in file_path.read_text().splitlines():
+            key, sep, value = line.strip().partition("=")
+            # A bare `KEY` line (no `=`) also overrides: compose unsets it.
+            if key in _BYPASS_KEYS and (not sep or value.strip() != "false"):
+                overridden.append(line.strip())
+        if overridden:
             return (
-                f"{file_path} is missing required bypass keys: {missing}. "
-                f"See docker/profiles/zdu-test.env for the canonical form."
+                f"{file_path} (DATAHUB_LOCAL_COMMON_ENV) overrides the ZDU "
+                f"authz bypass: {overridden}. Remove those keys."
             )
         return None

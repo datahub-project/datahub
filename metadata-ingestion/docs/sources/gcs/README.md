@@ -6,9 +6,9 @@ The DataHub integration for Google Cloud Storage covers file/lakehouse metadata 
 
 ## Concept Mapping
 
-| Source Concept                             | DataHub Concept                                                                           | Notes                |
-| ------------------------------------------ | ----------------------------------------------------------------------------------------- | -------------------- |
-| `"Google Cloud Storage"`                   | [Data Platform](https://docs.datahub.com/docs/generated/metamodel/entities/dataplatform/) |                      |
-| GCS object / Folder containing GCS objects | [Dataset](https://docs.datahub.com/docs/generated/metamodel/entities/dataset/)            |                      |
-| GCS bucket                                 | [Container](https://docs.datahub.com/docs/generated/metamodel/entities/container/)        | Subtype `GCS bucket` |
-| GCS folder                                 | [Container](https://docs.datahub.com/docs/generated/metamodel/entities/container/)        | Subtype `Folder`     |
+| Source Concept                             | DataHub Concept                                                            | Notes                                                                                                    |
+| ------------------------------------------ | -------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------- |
+| `"gcs"`                                    | [Data Platform](../../metamodel/entities/dataPlatform.md) (subtype: —)     | Displayed as Google Cloud Storage.                                                                       |
+| GCS object / folder containing GCS objects | [Dataset](../../metamodel/entities/dataset.md) (subtype: —)                | One dataset per table resolved by `path_specs`.                                                          |
+| GCS bucket                                 | [Container](../../metamodel/entities/container.md) (subtype: `GCS bucket`) |                                                                                                          |
+| GCS folder                                 | [Container](../../metamodel/entities/container.md) (subtype: `Folder`)     | One per folder level between the bucket and the dataset; `emit_folders_only` path specs emit only these. |

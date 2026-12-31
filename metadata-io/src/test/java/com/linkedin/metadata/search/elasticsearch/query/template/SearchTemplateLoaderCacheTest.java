@@ -55,6 +55,7 @@ public class SearchTemplateLoaderCacheTest {
   private final AtomicInteger documentReads = new AtomicInteger();
   private final AtomicInteger primaryReads = new AtomicInteger();
   private boolean failRead;
+  private boolean failPrimaryRead;
   private OperationContext opContext;
   private SearchTemplateLoader loader;
 
@@ -66,6 +67,7 @@ public class SearchTemplateLoaderCacheTest {
     documentReads.set(0);
     primaryReads.set(0);
     failRead = false;
+    failPrimaryRead = false;
     CachingAspectRetriever retriever = mock(CachingAspectRetriever.class);
     when(retriever.getEntityRegistry())
         .thenReturn(TestOperationContexts.systemContextNoSearchAuthorization().getEntityRegistry());
@@ -73,6 +75,9 @@ public class SearchTemplateLoaderCacheTest {
         .thenAnswer(
             invocation -> {
               primaryReads.incrementAndGet();
+              if (failPrimaryRead) {
+                throw new RuntimeException("primary storage unavailable");
+              }
               Urn urn = invocation.getArgument(1);
               String aspect = invocation.getArgument(2);
               if (!SEARCH_TEMPLATE_PROPERTIES_ASPECT_NAME.equals(aspect)) {
@@ -530,6 +535,34 @@ public class SearchTemplateLoaderCacheTest {
       logger.detachAppender(appender);
     }
     expectThrows(IllegalStateException.class, () -> loader.load(opContext, OTHER));
+  }
+
+  @Test
+  public void findServesFreshCacheWithoutStorageProbe() {
+    primary.put(PARENT, body(PARENT, "{ \"match_all\": {} }", 100L));
+    indexed.put(PARENT, body(PARENT, "{ \"match_all\": {} }", 100L));
+
+    MergedSearchTemplate first = loader.find(opContext, PARENT);
+    int readsAfterFirst = primaryReads.get();
+    int docReadsAfterFirst = documentReads.get();
+
+    MergedSearchTemplate second = loader.find(opContext, PARENT);
+    assertSame(second, first);
+    assertEquals(primaryReads.get(), readsAfterFirst);
+    assertEquals(documentReads.get(), docReadsAfterFirst);
+  }
+
+  @Test
+  public void findKeepsPreviousCacheWhenStorageProbeFails() {
+    primary.put(PARENT, body(PARENT, "{ \"match_all\": {} }", 100L));
+    indexed.put(PARENT, body(PARENT, "{ \"match_all\": {} }", 100L));
+
+    MergedSearchTemplate first = loader.find(opContext, PARENT);
+    clock.addAndGet(TTL_MILLIS + 1L);
+    failPrimaryRead = true;
+
+    MergedSearchTemplate kept = loader.find(opContext, PARENT);
+    assertSame(kept, first);
   }
 
   private static SearchTemplateDocuments.Document copyIndexed(

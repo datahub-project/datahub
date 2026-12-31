@@ -1,11 +1,15 @@
 from datetime import datetime
 from typing import Any, Dict
+from unittest.mock import MagicMock
+
+import pytest
 
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.dbt import dbt_common
 from datahub.ingestion.source.dbt.dbt_common import (
     DBT_PLATFORM,
     DBTColumn,
+    DBTContract,
     DBTExposure,
     DBTNode,
     DBTSourceReport,
@@ -20,6 +24,25 @@ from datahub.ingestion.source.dbt.dbt_tests import (
     DBTFreshnessInfo,
     DBTTest,
 )
+
+
+@pytest.fixture(params=[False, True], ids=["stateless", "stateful"])
+def isolation_source(
+    request: pytest.FixtureRequest, mock_datahub_graph: MagicMock
+) -> DBTCoreSource:
+    return DBTCoreSource(
+        DBTCoreConfig(
+            manifest_path="temp/",
+            catalog_path="temp/",
+            target_platform="postgres",
+            enable_meta_mapping=False,
+            ingest_contracts=True,
+            stateful_ingestion={"enabled": request.param},
+        ),
+        PipelineContext(
+            run_id="test-run-id", pipeline_name="dbt", graph=mock_datahub_graph
+        ),
+    )
 
 
 def _make_source(target_platform: str = "postgres") -> DBTCoreSource:
@@ -277,16 +300,20 @@ def test_extract_dbt_entities_isolates_malformed_node():
 
     assert [node.dbt_name for node in nodes] == ["model.test.good_model"]
     assert report.node_extraction_failures == 1
+    assert not report.failures
+    assert "Failed to parse dbt node" in {warning.title for warning in report.warnings}
 
     [failure_entry] = report.node_extraction_failures_list
     assert "model.test.bad_model" in failure_entry
     assert "models/bad_model.sql" in failure_entry
 
 
-def test_create_dbt_platform_mcps_isolates_node_emission_failure(monkeypatch):
+def test_create_dbt_platform_mcps_isolates_node_emission_failure(
+    monkeypatch: pytest.MonkeyPatch, isolation_source: DBTCoreSource
+) -> None:
     """One node's emission crashes; the other node's workunits are still
     produced and the failure is recorded with name + file path."""
-    source = _make_source()
+    source = isolation_source
     good = _make_sql_model_node("model.pkg.good_model", "models/good_model.sql")
     bad = _make_sql_model_node("model.pkg.bad_model", "models/bad_model.sql")
     all_nodes_map = {good.dbt_name: good, bad.dbt_name: bad}
@@ -320,6 +347,10 @@ def test_create_dbt_platform_mcps_isolates_node_emission_failure(monkeypatch):
     assert good_urn in emitted_urns
     assert bad_urn not in emitted_urns
     assert source.report.node_emission_failures == 1
+    assert not source.report.failures
+    assert "Failed to emit dbt-platform metadata" in {
+        warning.title for warning in source.report.warnings
+    }
 
     [failure_entry] = source.report.node_emission_failures_list
     assert bad.dbt_name in failure_entry
@@ -399,10 +430,12 @@ def test_create_target_platform_mcps_isolates_node_emission_failure(monkeypatch)
     assert "models/bad_model.sql" in failure_entry
 
 
-def test_create_test_entity_mcps_isolates_node_emission_failure(monkeypatch):
+def test_create_test_entity_mcps_isolates_node_emission_failure(
+    monkeypatch: pytest.MonkeyPatch, isolation_source: DBTCoreSource
+) -> None:
     """One test node's emission crashes; the other test node's assertion
     MCPs are still produced and the failure is recorded."""
-    source = _make_source()
+    source = isolation_source
     upstream = _make_sql_model_node("model.pkg.upstream", "models/upstream.sql")
     good = _make_test_node(
         "test.pkg.good_test", "tests/good_test.sql", upstream.dbt_name
@@ -441,16 +474,22 @@ def test_create_test_entity_mcps_isolates_node_emission_failure(monkeypatch):
 
     assert mcps, "good test's assertion MCPs should still be produced"
     assert source.report.node_emission_failures == 1
+    assert not source.report.failures
+    assert "Failed to emit test-assertion metadata" in {
+        warning.title for warning in source.report.warnings
+    }
 
     [failure_entry] = source.report.node_emission_failures_list
     assert bad.dbt_name in failure_entry
     assert "tests/bad_test.sql" in failure_entry
 
 
-def test_create_freshness_assertion_mcps_isolates_node_emission_failure(monkeypatch):
+def test_create_freshness_assertion_mcps_isolates_node_emission_failure(
+    monkeypatch: pytest.MonkeyPatch, isolation_source: DBTCoreSource
+) -> None:
     """One source node's freshness-assertion emission crashes; the other
     source node's MCPs are still produced and the failure is recorded."""
-    source = _make_source()
+    source = isolation_source
     good = _make_source_node_with_freshness(
         "source.pkg.good_source", "models/good_source.yml"
     )
@@ -479,16 +518,22 @@ def test_create_freshness_assertion_mcps_isolates_node_emission_failure(monkeypa
 
     assert mcps, "good source's freshness assertion MCPs should still be produced"
     assert source.report.node_emission_failures == 1
+    assert not source.report.failures
+    assert "Failed to emit freshness-assertion metadata" in {
+        warning.title for warning in source.report.warnings
+    }
 
     [failure_entry] = source.report.node_emission_failures_list
     assert bad.dbt_name in failure_entry
     assert "models/bad_source.yml" in failure_entry
 
 
-def test_create_exposure_mcps_isolates_node_emission_failure(monkeypatch):
+def test_create_exposure_mcps_isolates_node_emission_failure(
+    monkeypatch: pytest.MonkeyPatch, isolation_source: DBTCoreSource
+) -> None:
     """One exposure's emission crashes; the other exposure's MCPs are still
     produced and the failure is recorded with its unique_id and file path."""
-    source = _make_source()
+    source = isolation_source
     good = _make_exposure("exposure.pkg.good_exposure", "models/good_exposure.yml")
     bad = _make_exposure("exposure.pkg.bad_exposure", "models/bad_exposure.yml")
 
@@ -505,7 +550,38 @@ def test_create_exposure_mcps_isolates_node_emission_failure(monkeypatch):
 
     assert mcps, "good exposure's MCPs should still be produced"
     assert source.report.node_emission_failures == 1
+    assert not source.report.failures
+    assert "Failed to emit exposure metadata" in {
+        warning.title for warning in source.report.warnings
+    }
 
     [failure_entry] = source.report.node_emission_failures_list
     assert bad.unique_id in failure_entry
     assert "models/bad_exposure.yml" in failure_entry
+
+
+def test_contract_emission_failure_is_a_warning(
+    monkeypatch: pytest.MonkeyPatch, isolation_source: DBTCoreSource
+) -> None:
+    bad = _make_sql_model_node("model.pkg.bad_model", "models/bad_model.sql")
+    bad.contract = DBTContract(enforced=True)
+
+    def fail_contract_assertions(**kwargs: object) -> None:
+        raise RuntimeError("simulated contract emission crash")
+
+    monkeypatch.setattr(
+        isolation_source,
+        "_create_contract_assertions_for_node",
+        fail_contract_assertions,
+    )
+
+    assert not list(
+        isolation_source.create_contract_mcps(
+            non_test_nodes=[bad], test_nodes=[], all_nodes_map={bad.dbt_name: bad}
+        )
+    )
+    assert isolation_source.report.node_emission_failures == 1
+    assert not isolation_source.report.failures
+    assert "Failed to emit dbt contract assertions" in {
+        warning.title for warning in isolation_source.report.warnings
+    }

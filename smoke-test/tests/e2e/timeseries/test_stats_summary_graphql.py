@@ -24,17 +24,16 @@ Time-window correctness is verified with out-of-window records that must be filt
 import logging
 import time
 from typing import Any, Dict, List, Tuple
-from urllib.parse import quote
 
 import pytest
 import requests as _requests
 
+from tests.e2e.timeseries.batch_ingest import encode_urn, post_batch
 from tests.e2e.utils import (
     execute_graphql,
     get_timestampmillis_at_start_of_day,
     with_test_retry,
 )
-from utilities.consistency_utils import wait_for_writes_to_sync
 from utilities.domains import Domain
 
 logger = logging.getLogger(__name__)
@@ -102,40 +101,13 @@ _OUT_OF_WINDOW_DATASET_URN = (
 )
 
 
-def _encode(urn: str) -> str:
-    return quote(urn, safe="")
-
-
-# ---------------------------------------------------------------------------
-# Batch ingest helper
-# All requests are fired using raw HTTP (bypassing TestSessionWrapper's per-call
-# Kafka lag wait), then one wait_for_writes_to_sync() is called at the end.
-# ---------------------------------------------------------------------------
-
-
-def _batch_post(
-    gms_url: str,
-    token: str,
-    items: List[Tuple[str, Dict]],
-) -> None:
-    """Fire all POSTs in one burst, incurring a single Kafka lag wait for the batch."""
-    auth_header = {"Authorization": f"Bearer {token}"}
-    params = {"createIfNotExists": "false", "async": "false"}
-    for url, payload in items:
-        resp = _requests.post(url, params=params, json=payload, headers=auth_header)
-        assert resp.status_code in (200, 201, 202), (
-            f"Ingest failed {url}: {resp.status_code} {resp.text}"
-        )
-    wait_for_writes_to_sync()
-
-
 # ---------------------------------------------------------------------------
 # Payload builders
 # ---------------------------------------------------------------------------
 
 
 def _dashboard_absolute_payload(urn: str) -> Tuple[str, Dict]:
-    url = f"{{GMS_URL}}/openapi/v3/entity/dashboard/{_encode(urn)}/dashboardUsageStatistics"
+    url = f"{{GMS_URL}}/openapi/v3/entity/dashboard/{encode_urn(urn)}/dashboardUsageStatistics"
     payload = {
         "value": {
             "timestampMillis": get_timestampmillis_at_start_of_day(0),
@@ -149,7 +121,7 @@ def _dashboard_absolute_payload(urn: str) -> Tuple[str, Dict]:
 def _dashboard_bucket_payload(
     urn: str, day_offset: int, user_urn: str
 ) -> Tuple[str, Dict]:
-    url = f"{{GMS_URL}}/openapi/v3/entity/dashboard/{_encode(urn)}/dashboardUsageStatistics"
+    url = f"{{GMS_URL}}/openapi/v3/entity/dashboard/{encode_urn(urn)}/dashboardUsageStatistics"
     payload = {
         "value": {
             "timestampMillis": get_timestampmillis_at_start_of_day(day_offset),
@@ -166,7 +138,7 @@ def _dataset_day_payload(
     # One record per (dataset, day) carrying the whole day's userCounts array — keeping a single
     # record per day means the per-day LATEST totalSqlQueries is unambiguous and avoids same-day
     # timeseries records colliding on their document id.
-    url = f"{{GMS_URL}}/openapi/v3/entity/dataset/{_encode(urn)}/datasetUsageStatistics"
+    url = f"{{GMS_URL}}/openapi/v3/entity/dataset/{encode_urn(urn)}/datasetUsageStatistics"
     payload = {
         "value": {
             "timestampMillis": get_timestampmillis_at_start_of_day(day_offset),
@@ -246,7 +218,7 @@ def ingest_cleanup_data(auth_session: Any):
     logger.info(
         "Batch-ingesting %d timeseries records for statsSummary test", len(items)
     )
-    _batch_post(gms_url, token, items)
+    post_batch(gms_url, token, items)
     logger.info("Batch ingest complete, waiting for indexing to settle")
     time.sleep(3)
     yield
@@ -255,12 +227,12 @@ def ingest_cleanup_data(auth_session: Any):
     auth_header = {"Authorization": f"Bearer {token}"}
     for urn in _DASHBOARD_URNS:
         _requests.delete(
-            f"{gms_url}/openapi/v3/entity/dashboard/{_encode(urn)}",
+            f"{gms_url}/openapi/v3/entity/dashboard/{encode_urn(urn)}",
             headers=auth_header,
         )
     for urn in _DATASET_URNS + [_OUT_OF_WINDOW_DATASET_URN]:
         _requests.delete(
-            f"{gms_url}/openapi/v3/entity/dataset/{_encode(urn)}",
+            f"{gms_url}/openapi/v3/entity/dataset/{encode_urn(urn)}",
             headers=auth_header,
         )
 

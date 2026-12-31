@@ -9,7 +9,9 @@ from tests.test_helpers.click_helpers import run_datahub_cmd
 from tests.test_helpers.docker_helpers import wait_for_port
 
 FROZEN_TIME = "2024-01-15 10:00:00"
-TIMESCALEDB_PORT = 55432
+# Host side of the port mapping in docker-compose.yml. Kept below 32768, outside the
+# runner's ephemeral port range, so an outgoing connection can't already hold it.
+TIMESCALEDB_PORT = 25432
 
 
 @pytest.fixture(scope="module")
@@ -68,7 +70,7 @@ def timescaledb_runner(docker_compose_runner, pytestconfig, test_resources_dir):
         wait_for_port(
             docker_services,
             "test-timescaledb",
-            TIMESCALEDB_PORT,
+            5432,
             timeout=300,
             checker=lambda: is_timescaledb_up("test-timescaledb"),
         )

@@ -9,29 +9,36 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.testng.Assert.*;
 import static org.testng.Assert.assertFalse;
 
+import com.linkedin.common.UrnArray;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.CreateStructuredPropertyInput;
 import com.linkedin.datahub.graphql.generated.StructuredPropertyEntity;
 import com.linkedin.datahub.graphql.generated.StructuredPropertySettingsInput;
+import com.linkedin.datahub.graphql.resolvers.ReadAfterWriteTestUtils;
+import com.linkedin.entity.Aspect;
 import com.linkedin.entity.EntityResponse;
+import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.Constants;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.r2.RemoteInvocationException;
+import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.structured.StructuredPropertySettings;
 import graphql.schema.DataFetchingEnvironment;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CompletionException;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.testng.annotations.Test;
 
 public class CreateStructuredPropertyResolverTest {
-  private static final String TEST_STRUCTURED_PROPERTY_URN = "urn:li:structuredProperty:1";
+  private static final String TEST_STRUCTURED_PROPERTY_URN =
+      "urn:li:structuredProperty:io.acryl.test";
 
   private static final CreateStructuredPropertyInput TEST_INPUT =
       new CreateStructuredPropertyInput(
@@ -66,7 +73,7 @@ public class CreateStructuredPropertyResolverTest {
 
     // Validate that we called ingest
     Mockito.verify(mockEntityClient, Mockito.times(1))
-        .batchIngestProposals(any(), Mockito.anyList(), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
   }
 
   @Test
@@ -100,7 +107,7 @@ public class CreateStructuredPropertyResolverTest {
 
     // Validate ingest is not called
     Mockito.verify(mockEntityClient, Mockito.times(0))
-        .batchIngestProposals(any(), Mockito.anyList(), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
   }
 
   @Test
@@ -119,7 +126,7 @@ public class CreateStructuredPropertyResolverTest {
 
     // Validate that we did NOT call ingest
     Mockito.verify(mockEntityClient, Mockito.times(0))
-        .batchIngestProposals(any(), Mockito.anyList(), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
   }
 
   @Test
@@ -138,7 +145,7 @@ public class CreateStructuredPropertyResolverTest {
 
     // Validate that ingest was called, but that caused a failure
     Mockito.verify(mockEntityClient, Mockito.times(1))
-        .batchIngestProposals(any(), Mockito.anyList(), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
   }
 
   @Test
@@ -177,7 +184,7 @@ public class CreateStructuredPropertyResolverTest {
 
     // Validate ingest is not called
     Mockito.verify(mockEntityClient, Mockito.times(0))
-        .batchIngestProposals(any(), Mockito.anyList(), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
   }
 
   @Test
@@ -195,7 +202,7 @@ public class CreateStructuredPropertyResolverTest {
 
     ArgumentCaptor<List<MetadataChangeProposal>> mcpCaptor = ArgumentCaptor.forClass(List.class);
     Mockito.verify(mockEntityClient, Mockito.times(1))
-        .batchIngestProposals(any(), mcpCaptor.capture(), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), mcpCaptor.capture());
 
     MetadataChangeProposal definitionMcp = mcpCaptor.getValue().get(0);
     assertEquals(definitionMcp.getAspectName(), STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME);
@@ -238,7 +245,7 @@ public class CreateStructuredPropertyResolverTest {
 
     // Validate that we called ingest
     Mockito.verify(mockEntityClient, Mockito.times(1))
-        .batchIngestProposals(any(), Mockito.anyList(), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), Mockito.anyCollection());
   }
 
   @Test
@@ -279,7 +286,7 @@ public class CreateStructuredPropertyResolverTest {
     // Validate that we called ingest
     ArgumentCaptor<List<MetadataChangeProposal>> mcpCaptor = ArgumentCaptor.forClass(List.class);
     Mockito.verify(mockEntityClient, Mockito.times(1))
-        .batchIngestProposals(any(), mcpCaptor.capture(), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), mcpCaptor.capture());
 
     // Validate final values in mcp
     MetadataChangeProposal proposal = mcpCaptor.getValue().get(1);
@@ -331,7 +338,7 @@ public class CreateStructuredPropertyResolverTest {
     // Validate that we called ingest
     ArgumentCaptor<List<MetadataChangeProposal>> mcpCaptor = ArgumentCaptor.forClass(List.class);
     Mockito.verify(mockEntityClient, Mockito.times(1))
-        .batchIngestProposals(any(), mcpCaptor.capture(), Mockito.eq(false));
+        .batchIngestProposalsReturningWritten(any(), mcpCaptor.capture());
 
     // Validate final values in mcp
     MetadataChangeProposal proposal = mcpCaptor.getValue().get(1);
@@ -344,12 +351,62 @@ public class CreateStructuredPropertyResolverTest {
     assertFalse(settings.isHideInAssetSummaryWhenEmpty());
   }
 
+  private static StructuredPropertyDefinition createdDefinition() {
+    return new StructuredPropertyDefinition()
+        .setQualifiedName("test")
+        .setValueType(UrnUtils.getUrn("urn:li:dataType:datahub.string"))
+        .setEntityTypes(new UrnArray());
+  }
+
+  @Test
+  public void testResponseUsesTheCommittedDefinitionWhenTheReadBackIsEmpty() throws Exception {
+    EntityClient mockEntityClient = Mockito.mock(EntityClient.class);
+    Mockito.when(
+            mockEntityClient.batchIngestProposalsReturningWritten(any(), Mockito.anyCollection()))
+        .thenReturn(
+            Map.of(
+                UrnUtils.getUrn(TEST_STRUCTURED_PROPERTY_URN),
+                ReadAfterWriteTestUtils.response(
+                    UrnUtils.getUrn(TEST_STRUCTURED_PROPERTY_URN),
+                    Map.of(STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME, createdDefinition()))));
+    CreateStructuredPropertyResolver resolver =
+        new CreateStructuredPropertyResolver(mockEntityClient);
+    QueryContext mockContext = getMockAllowContext();
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_INPUT);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    StructuredPropertyEntity prop = resolver.get(mockEnv).get();
+
+    assertEquals(prop.getUrn(), TEST_STRUCTURED_PROPERTY_URN);
+    assertEquals(prop.getDefinition().getQualifiedName(), createdDefinition().getQualifiedName());
+  }
+
+  @Test
+  public void testCommittedCreateWithNothingReadableFailsAsSavedButUnreadable() throws Exception {
+    EntityClient mockEntityClient = Mockito.mock(EntityClient.class);
+    CreateStructuredPropertyResolver resolver =
+        new CreateStructuredPropertyResolver(mockEntityClient);
+    QueryContext mockContext = getMockAllowContext();
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_INPUT);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+
+    ReadAfterWriteTestUtils.assertSavedButUnreadable(
+        expectThrows(CompletionException.class, () -> resolver.get(mockEnv).join()));
+  }
+
   private EntityClient initMockEntityClient(boolean shouldSucceed) throws Exception {
     EntityClient client = Mockito.mock(EntityClient.class);
     EntityResponse response = new EntityResponse();
     response.setEntityName(Constants.STRUCTURED_PROPERTY_ENTITY_NAME);
     response.setUrn(UrnUtils.getUrn(TEST_STRUCTURED_PROPERTY_URN));
     response.setAspects(new EnvelopedAspectMap());
+    response
+        .getAspects()
+        .put(
+            STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
+            new EnvelopedAspect().setValue(new Aspect(createdDefinition().data())));
     if (shouldSucceed) {
       Mockito.when(
               client.getV2(

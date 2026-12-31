@@ -1,5 +1,6 @@
 package com.linkedin.metadata.entity.restoreindices;
 
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.Collections;
 import java.util.List;
@@ -31,6 +32,19 @@ public class RestoreIndicesArgs implements Cloneable {
   public Boolean urnBasedPagination = false;
   public String lastUrn = "";
   public String lastAspect = "";
+  public boolean orderByCreatedOn = false;
+  @Nullable public Timestamp lastCreatedOn;
+
+  /** SQL query timeout for each streamed read, in seconds. 0 means no timeout. */
+  public int queryTimeoutSeconds = 0;
+
+  /**
+   * Hint MySQL to read latest versions through {@code idx_version_urn_aspect}. Without it, the
+   * URN-ordered scan can pick the primary key, which reads every version of every aspect between
+   * matches — most visible on tail batches after the cursor passes the last matching entities of an
+   * earlier type.
+   */
+  public boolean latestVersionIndexHint = false;
 
   @Override
   public RestoreIndicesArgs clone() {

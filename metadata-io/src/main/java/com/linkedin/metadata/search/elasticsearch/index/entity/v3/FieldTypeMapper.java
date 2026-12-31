@@ -651,21 +651,9 @@ public class FieldTypeMapper {
       @Nonnull FieldMapping subfield, @Nonnull Map<String, String> partialNgramConfig) {
     switch (subfield.getType()) {
       case TEXT:
-        return Map.of(
-            "type",
-            ESUtils.TEXT_FIELD_TYPE,
-            ANALYZER,
-            V3SearchFields.TEXT_ANALYZER,
-            SEARCH_ANALYZER,
-            V3SearchFields.TEXT_SEARCH_ANALYZER);
+        return textSubfield(V3SearchFields.TEXT);
       case STEMMED:
-        return Map.of(
-            "type",
-            ESUtils.TEXT_FIELD_TYPE,
-            ANALYZER,
-            V3SearchFields.STEMMED_ANALYZER,
-            SEARCH_ANALYZER,
-            V3SearchFields.STEMMED_SEARCH_ANALYZER);
+        return textSubfield(V3SearchFields.STEMMED);
       case TEXT_PARTIAL:
         Map<String, Object> partial = new HashMap<>(partialNgramConfig);
         partial.put(ANALYZER, PARTIAL_ANALYZER);
@@ -679,6 +667,12 @@ public class FieldTypeMapper {
       default:
         throw new IllegalArgumentException(subfield.getType() + " is not a subfield type");
     }
+  }
+
+  @Nonnull
+  @SuppressWarnings("unchecked")
+  private static Map<String, Object> textSubfield(@Nonnull String name) {
+    return (Map<String, Object>) V3SearchFields.analyzedSubfields().get(name);
   }
 
   @Nonnull

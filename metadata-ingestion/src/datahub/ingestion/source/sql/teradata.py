@@ -76,7 +76,7 @@ from datahub.ingestion.source.common.subtypes import (
     DatasetContainerSubTypes,
     SourceCapabilityModifier,
 )
-from datahub.ingestion.source.sql.sql_common import SqlWorkUnit, register_custom_type
+from datahub.ingestion.source.sql.sql_common import register_custom_type
 from datahub.ingestion.source.sql.sql_config import SQLCommonConfig
 from datahub.ingestion.source.sql.sql_report import SQLSourceReport
 from datahub.ingestion.source.sql.two_tier_sql_source import (
@@ -91,7 +91,10 @@ from datahub.metadata.com.linkedin.pegasus2avro.schema import (
 )
 from datahub.metadata.urns import CorpUserUrn
 from datahub.sql_parsing.schema_resolver import SchemaResolver
-from datahub.sql_parsing.schema_resolver_provider import provide_schema_resolver
+from datahub.sql_parsing.schema_resolver_provider import (
+    make_schema_resolver,
+    provide_schema_resolver,
+)
 from datahub.sql_parsing.sql_parsing_aggregator import (
     ObservedQuery,
     SqlParsingAggregator,
@@ -2145,7 +2148,7 @@ HAVING SUM(CurrentPerm) > :size_limit_bytes
                     "Failed to load schema info from DataHub as DataHubGraph is missing.",
                 )
         # Pass graph for lazy on-demand resolution of cross-recipe upstream tables.
-        return SchemaResolver(
+        return make_schema_resolver(
             platform=self.platform,
             platform_instance=self.config.platform_instance,
             env=self.config.env,
@@ -2364,7 +2367,7 @@ HAVING SUM(CurrentPerm) > :size_limit_bytes
         table: str,
         sql_config: SQLCommonConfig,
         data_reader: Optional[DataReader] = None,
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         """Override to add ownership metadata based on table creator."""
         yield from self._emit_ownership_if_available(dataset_name, schema, table)
         yield from super()._process_table(
@@ -2378,7 +2381,7 @@ HAVING SUM(CurrentPerm) > :size_limit_bytes
         schema: str,
         view: str,
         sql_config: SQLCommonConfig,
-    ) -> Iterable[Union[SqlWorkUnit, MetadataWorkUnit]]:
+    ) -> Iterable[MetadataWorkUnit]:
         """Override to add ownership metadata based on view creator."""
         yield from self._emit_ownership_if_available(dataset_name, schema, view)
         yield from super()._process_view(

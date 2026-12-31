@@ -5,6 +5,7 @@ could use without importing that connector. Connector-family builders live in
 small helper modules beside the tests (e.g. ``tests/unit/sql_test_helpers.py``).
 """
 
+import os
 import pathlib
 import re
 import sqlite3
@@ -30,8 +31,6 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.source import StructuredLogEntry
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.metadata.schema_classes import (
-    DatasetSnapshotClass,
-    MetadataChangeEventClass,
     MetadataChangeProposalClass,
     _Aspect,
 )
@@ -45,6 +44,25 @@ def isolated_masking_state():
     reset_masking_process_state()
     yield
     reset_masking_process_state()
+
+
+@pytest.fixture(autouse=True)
+def _no_ambient_credentials(monkeypatch):
+    # Unit tests must not depend on the developer's environment. The REST emitter
+    # (and thus DataHubGraph and any client built on it) resolves these from the
+    # process env, so a machine with any of them exported would change what auth
+    # tests assert. A test that wants one set uses monkeypatch.setenv, which runs
+    # after this fixture and wins.
+    for var in [v for v in os.environ if v.startswith("DATAHUB_AUTH_")] + [
+        "DATAHUB_GMS_URL",
+        "DATAHUB_GMS_HOST",
+        "DATAHUB_GMS_PORT",
+        "DATAHUB_GMS_PROTOCOL",
+        "DATAHUB_GMS_TOKEN",
+        "DATAHUB_SYSTEM_CLIENT_ID",
+        "DATAHUB_SYSTEM_CLIENT_SECRET",
+    ]:
+        monkeypatch.delenv(var, raising=False)
 
 
 # --- mocks ------------------------------------------------------------------
@@ -92,8 +110,7 @@ def single_aspect(
 
 
 def aspects_by_urn(workunits: Iterable[MetadataWorkUnit]) -> Dict[str, List[_Aspect]]:
-    """Every aspect emitted per entity urn, whether it came as an MCP (wrapped or
-    raw) or inside an MCE dataset snapshot.
+    """Every aspect emitted per entity urn, from wrapped or raw MCPs.
 
     Raw PATCH proposals carry a JSON patch rather than an aspect, so they have
     nothing to decode and are not included.
@@ -106,14 +123,10 @@ def aspects_by_urn(workunits: Iterable[MetadataWorkUnit]) -> Dict[str, List[_Asp
             if decoded is None:
                 continue
             metadata = decoded
-        if isinstance(metadata, MetadataChangeProposalWrapper):
-            assert metadata.entityUrn is not None
-            if metadata.aspect is not None:
-                aspects.setdefault(metadata.entityUrn, []).append(metadata.aspect)
-        elif isinstance(metadata, MetadataChangeEventClass):
-            snapshot = metadata.proposedSnapshot
-            assert isinstance(snapshot, DatasetSnapshotClass)
-            aspects.setdefault(snapshot.urn, []).extend(snapshot.aspects)
+        assert isinstance(metadata, MetadataChangeProposalWrapper), type(metadata)
+        assert metadata.entityUrn is not None
+        if metadata.aspect is not None:
+            aspects.setdefault(metadata.entityUrn, []).append(metadata.aspect)
     return aspects
 
 

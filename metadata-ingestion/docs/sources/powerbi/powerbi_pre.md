@@ -10,6 +10,10 @@ This plugin extracts the following:
 
 ### Prerequisites
 
+:::note Breaking Change
+`metastore` in a Databricks `server_to_platform_instance` entry was removed in [#22290](https://github.com/datahub-project/datahub/pull/22290). A recipe that sets it still runs, with a warning, but Databricks lineage now uses `catalog.schema.table`. Keep `platform_instance` in that entry equal to your Unity Catalog recipe's. See the [breaking-changes note](https://docs.datahub.com/docs/how/breaking-changes).
+:::
+
 In order to execute this source, you will need to have a Microsoft Entra Application service principal and grant permissions to it inside Power BI.
 
 [Power BI's APIs](https://learn.microsoft.com/en-us/rest/api/power-bi/) can be categorized into two sets of API methods, with different permission structures:
@@ -75,23 +79,31 @@ If you have granted your Entra application permissions to the Admin APIs, then t
 
 #### Workspace APIs ingestion (no admin API access)
 
-If granting tenant-level admin API access is not an option, set `metadata_api_mode: workspace_apis`. In this mode the connector never calls the Admin Scanner API; semantic-model schemas, M expressions and lineage come from the Fabric item-definition APIs (TMDL for semantic models, PBIR for reports) and ownership comes from workspace role assignments.
+If granting tenant-level admin API access is not an option, set `metadata_api_mode: workspace_apis`. The connector then never calls the Admin Scanner API: schemas, M expressions and lineage come from the Fabric item definitions (TMDL for semantic models, PBIR for reports), and owners come from workspace roles. See [Workspace APIs mode](#workspace-apis-mode) for what this mode ingests and the options it unlocks.
 
-Requirements, all scoped to the workspaces you ingest:
+Requirements, scoped to the workspaces you ingest:
 
 | Requirement                                                                                                    | Why                                                                                                                              |
 | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| Tenant setting `Allow service principals to use Power BI APIs` (Developer settings)                            | Every Power BI REST call (workspaces, datasets, reports, dashboards, refresh history, workspace users).                          |
+| Tenant setting `Allow service principals to use Power BI APIs` (Developer settings)                            | Every Power BI REST call (workspaces, datasets, reports, dashboards, refresh history and schedule, workspace users).             |
 | Tenant setting `Service principals can use Fabric APIs` (Developer settings)                                   | Fabric item listing and `getDefinition` for semantic models, reports and paginated reports.                                      |
 | **Contributor** role on each workspace (a security group containing the application is fine)                   | `getDefinition` and the full dataset listing need read _and_ write item permission; `Viewer` only returns dataset ids and names. |
 | The same role on workspaces that host shared semantic models used by your reports                              | Report-to-dataset lineage is resolved across workspaces only for datasets the principal can read.                                |
 | No encrypted (protected) sensitivity labels on the semantic models and reports, or usage rights to remove them | Fabric refuses `getDefinition` for items with an encrypted label.                                                                |
 | `environment: COMMERCIAL`                                                                                      | The connector only knows the commercial Fabric API endpoint.                                                                     |
 
-If the principal only has the `Viewer` role on a workspace, the dataset listing still returns each dataset's id and name, so the workspace, its reports and dashboards are ingested and linked to their datasets, but `getDefinition` is refused: those datasets have no tables, columns, measures or upstream lineage, and the run reports a failure for each refused semantic-model definition (a refused report definition only loses visual field usage and is a warning). Grant `Contributor` on every workspace you expect lineage from.
+No Microsoft Entra application permissions need to change. The application requests a second token audience (`https://api.fabric.microsoft.com/.default`) in addition to the Power BI one.
 
-No Microsoft Entra application permissions need to change: both API families are authorized through the tenant settings and workspace roles above. The application requests a second token audience (`https://api.fabric.microsoft.com/.default`) in addition to the Power BI one.
+:::caution Viewer is not enough
+With only the `Viewer` role, workspaces, reports and dashboards are still ingested, but semantic models get no tables, columns, measures or lineage, and the run reports a failure for each refused definition. Grant `Contributor` on every workspace you expect lineage from.
+:::
 
-What `workspace_apis` mode ingests: workspaces, dashboards, tiles, reports, report pages, datasets with tables, columns, measures and their descriptions, M expressions, table and column lineage (including DirectLake lineage to Fabric Lakehouses and Warehouses), paginated-report dataset bindings, and owners derived from workspace roles.
+These options need the admin APIs and are rejected together with `workspace_apis`: `extract_endorsements_to_tags`, `filter_dataset_endorsements`, `extract_app`, `modified_since` and `admin_apis_only`. Per-report and per-dashboard owners are also unavailable; owners are the workspace's members instead.
 
-What stays admin-only (the connector rejects these options together with `workspace_apis`): `extract_endorsements_to_tags`, `filter_dataset_endorsements`, `extract_app`, `modified_since`, `admin_apis_only`, and per-report or per-dashboard owners (owners are the workspace's members instead, filtered by `ownership.owner_criteria` against `Admin`, `Member`, `Contributor` and `Viewer`).
+#### Enriching the admin scan with item definitions
+
+To keep the default `metadata_api_mode: admin_scan` (for endorsements, apps, `modified_since` or per-item owners) and still get what only the item definitions carry, set `enrich_from_item_definitions: true`. After the scan, the connector reads each semantic model's TMDL definition (and, with `extract_report_field_usage`, each report's definition) and overlays column lineage, DAX references and missing descriptions onto the scanned tables. It also unlocks the definition-based options described in [Workspace APIs mode](#workspace-apis-mode) in `admin_scan` mode.
+
+- **Requirements:** the same as `workspace_apis` mode (the `Service principals can use Fabric APIs` tenant setting, **Contributor** on each workspace and `environment: COMMERCIAL`), on top of the admin API access the scan already needs. It cannot be combined with `admin_apis_only` or `metadata_api_mode: workspace_apis`.
+- **The scan stays the source of truth** for which tables and columns exist. Mismatches between the scan and the definition are reported as warnings.
+- **A definition that cannot be fetched or parsed is a warning, not a failure**, since the scan already provided the entities. The exception is a Power BI report with `extract_report_visuals` on, whose visual charts exist only in the definition.

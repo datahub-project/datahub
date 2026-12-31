@@ -17,6 +17,7 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.data_classes import (
     Column,
     Dashboard,
     DatasetRefresh,
+    DatasetRefreshSchedule,
     Measure,
     MeasureProfile,
     Page,
@@ -41,7 +42,9 @@ from datahub.ingestion.source.powerbi.rest_api_wrapper.query import DaxQuery
 # Logger instance
 logger = logging.getLogger(__name__)
 
-REFRESH_HISTORY_DEPTH = 5
+# The API's default upper bound; deep enough that a run of failures still leaves a
+# completed refresh in the window to anchor the last-updated time on.
+REFRESH_HISTORY_DEPTH = 60
 
 
 def is_permission_error(e: Exception) -> bool:
@@ -81,12 +84,22 @@ class DataResolverBase(ABC):
         "SCOPE": "https://analysis.windows.net/powerbi/api/.default",
         "MY_ORG_URL": "https://api.powerbi.com/v1.0/myorg",
         "AUTHORITY": "https://login.microsoftonline.com/",
+        "GRAPH_SCOPE": "https://graph.microsoft.com/.default",
+        "GRAPH_LABELS_URL": (
+            "https://graph.microsoft.com/v1.0/security/"
+            "dataSecurityAndGovernance/sensitivityLabels"
+        ),
     }
 
     GOVERNMENT_URLS = {
         "SCOPE": "https://analysis.usgovcloudapi.net/powerbi/api/.default",
         "MY_ORG_URL": "https://api.powerbigov.us/v1.0/myorg",
         "AUTHORITY": "https://login.microsoftonline.com/",
+        "GRAPH_SCOPE": "https://graph.microsoft.us/.default",
+        "GRAPH_LABELS_URL": (
+            "https://graph.microsoft.us/v1.0/security/"
+            "dataSecurityAndGovernance/sensitivityLabels"
+        ),
     }
 
     TOP: int = 1000
@@ -110,6 +123,11 @@ class DataResolverBase(ABC):
 
         self._access_token: Optional[str] = None
         self._access_token_expiry_time: Optional[datetime] = None
+        # Graph is a different resource from the Power BI API, so it keeps its
+        # own token. Acquired only when sensitivity labels are resolved.
+        self._graph_access_token: Optional[str] = None
+        self._graph_access_token_expiry_time: Optional[datetime] = None
+        self._graph_token_error: Optional[Exception] = None
 
         self._tenant_id = tenant_id
         # Test connection by generating access token
@@ -225,6 +243,59 @@ class DataResolverBase(ABC):
 
     def get_authorization_header(self):
         return {Constant.Authorization: self.get_access_token()}
+
+    @property
+    def graph_sensitivity_labels_url(self) -> str:
+        return self.urls_for(self._environment)["GRAPH_LABELS_URL"]
+
+    def get_graph_authorization_header(self) -> Dict[str, str]:
+        return {Constant.Authorization: self.get_graph_access_token()}
+
+    def get_graph_access_token(self) -> str:
+        """Token for Microsoft Graph, used to resolve sensitivity label names.
+
+        A failed acquisition is remembered so later labels do not each request
+        a new token. The Power BI token is left untouched.
+        """
+        if self._graph_token_error is not None:
+            raise self._graph_token_error
+        if (
+            self._graph_access_token is not None
+            and not self._is_graph_access_token_expired()
+        ):
+            return self._graph_access_token
+
+        scope = self.urls_for(self._environment)["GRAPH_SCOPE"]
+        logger.info("Generating Microsoft Graph access token for sensitivity labels")
+        try:
+            auth_response = self._msal_client.acquire_token_for_client(scopes=[scope])
+        except Exception as exc:
+            self._graph_token_error = exc
+            raise
+
+        if not auth_response.get(Constant.ACCESS_TOKEN):
+            token_error = ConfigurationError(
+                "Failed to retrieve a Microsoft Graph token for sensitivity labels. "
+                "The app registration needs permission to read sensitivity labels."
+            )
+            self._graph_token_error = token_error
+            raise token_error
+
+        self._graph_access_token = "Bearer {}".format(
+            auth_response.get(Constant.ACCESS_TOKEN)
+        )
+        safety_gap = 300
+        self._graph_access_token_expiry_time = datetime.now() + timedelta(
+            seconds=(
+                max(auth_response.get(Constant.ACCESS_TOKEN_EXPIRY, 0) - safety_gap, 0)
+            )
+        )
+        return self._graph_access_token
+
+    def _is_graph_access_token_expired(self) -> bool:
+        if not self._graph_access_token_expiry_time:
+            return True
+        return self._graph_access_token_expiry_time < datetime.now()
 
     def get_access_token(self) -> str:
         if self._access_token is not None and not self._is_access_token_expired():
@@ -413,6 +484,7 @@ class RegularAPIResolver(DataResolverBase):
         Constant.GET_WORKSPACE_APP: "{MY_ORG_URL}/apps/{APP_ID}",
         Constant.DATASET_LIST: "{POWERBI_BASE_URL}/{WORKSPACE_ID}/datasets",
         Constant.DATASET_REFRESHES: "{POWERBI_BASE_URL}/{WORKSPACE_ID}/datasets/{DATASET_ID}/refreshes",
+        Constant.DATASET_REFRESH_SCHEDULE: "{POWERBI_BASE_URL}/{WORKSPACE_ID}/datasets/{DATASET_ID}/refreshSchedule",
         Constant.WORKSPACE_USERS: "{POWERBI_BASE_URL}/{WORKSPACE_ID}/users",
     }
 
@@ -455,9 +527,10 @@ class RegularAPIResolver(DataResolverBase):
                 users.append(user)
         return users
 
-    def get_latest_dataset_refresh(
+    def get_dataset_refreshes(
         self, workspace_id: str, dataset_id: str
-    ) -> Optional[DatasetRefresh]:
+    ) -> List[DatasetRefresh]:
+        """The most recent refresh-history entries, newest first."""
         endpoint = self.API_ENDPOINTS[Constant.DATASET_REFRESHES].format(
             POWERBI_BASE_URL=self._base_url,
             WORKSPACE_ID=workspace_id,
@@ -465,7 +538,7 @@ class RegularAPIResolver(DataResolverBase):
         )
         logger.debug(f"Request to refresh history URL={endpoint}")
         # A handful of recent entries so a trailing Failed/Disabled refresh
-        # does not hide the last successful one; newest first.
+        # does not hide the last successful one, and vice versa.
         response = self._request_session.get(
             endpoint,
             headers=self.get_authorization_header(),
@@ -473,22 +546,42 @@ class RegularAPIResolver(DataResolverBase):
         )
         response.raise_for_status()
         rows: List[Dict[str, Any]] = response.json().get(Constant.VALUE, [])
-        if not rows:
-            return None
-        raw = next(
-            (
-                row
-                for row in rows
-                if row.get(Constant.STATUS) == Constant.REFRESH_STATUS_COMPLETED
-            ),
-            rows[0],
+        return [
+            DatasetRefresh(
+                request_id=row.get(Constant.REQUEST_ID),
+                refresh_type=row.get(Constant.REFRESH_TYPE),
+                status=row.get(Constant.STATUS),
+                start_time=row.get(Constant.START_TIME),
+                end_time=row.get(Constant.END_TIME),
+                service_exception_json=row.get(Constant.SERVICE_EXCEPTION_JSON),
+            )
+            for row in rows
+        ]
+
+    def get_dataset_refresh_schedule(
+        self, workspace_id: str, dataset_id: str
+    ) -> DatasetRefreshSchedule:
+        endpoint = self.API_ENDPOINTS[Constant.DATASET_REFRESH_SCHEDULE].format(
+            POWERBI_BASE_URL=self._base_url,
+            WORKSPACE_ID=workspace_id,
+            DATASET_ID=dataset_id,
         )
-        return DatasetRefresh(
-            request_id=raw.get(Constant.REQUEST_ID),
-            refresh_type=raw.get(Constant.REFRESH_TYPE),
-            status=raw.get(Constant.STATUS),
-            start_time=raw.get(Constant.START_TIME),
-            end_time=raw.get(Constant.END_TIME),
+        logger.debug(f"Request to refresh schedule URL={endpoint}")
+        response = self._request_session.get(
+            endpoint, headers=self.get_authorization_header()
+        )
+        response.raise_for_status()
+        raw = response.json()
+        if not isinstance(raw, dict):
+            raise ValueError(
+                f"Unexpected refresh schedule payload of type {type(raw).__name__}"
+            )
+        enabled = raw.get(Constant.ENABLED)
+        return DatasetRefreshSchedule(
+            days=[str(day) for day in raw.get(Constant.DAYS) or []],
+            times=[str(time) for time in raw.get(Constant.TIMES) or []],
+            local_time_zone_id=raw.get(Constant.LOCAL_TIME_ZONE_ID),
+            enabled=enabled if isinstance(enabled, bool) else None,
         )
 
     def get_dataset_parameters(

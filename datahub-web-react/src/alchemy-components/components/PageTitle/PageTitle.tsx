@@ -6,12 +6,19 @@ import { OverflowText } from '@components/components/OverflowText/OverflowText';
 import { Container, SubTitle, Title } from '@components/components/PageTitle/components';
 import { PageTitleProps } from '@components/components/PageTitle/types';
 import { Pill } from '@components/components/Pills';
+import { Tooltip } from '@components/components/Tooltip';
 
 const Wrapper = styled.div`
     display: flex;
     flex-direction: row;
     align-items: center;
     justify-content: space-between;
+    gap: 16px;
+`;
+
+// Keeps the action button on one line when a long subtitle competes for the row.
+const ActionContainer = styled.div`
+    flex-shrink: 0;
 `;
 
 export const PageTitle = ({
@@ -34,10 +41,28 @@ export const PageTitle = ({
                 {subTitle ? <SubTitle variant={variant}>{subTitle}</SubTitle> : null}
             </Container>
             {actionButton ? (
-                <Button size="md" {...actionButton}>
-                    {actionButton.label}
-                </Button>
+                <ActionContainer>
+                    <ActionButton {...actionButton} />
+                </ActionContainer>
             ) : null}
         </Wrapper>
     );
 };
+
+function ActionButton({ label, tooltip, ...buttonProps }: NonNullable<PageTitleProps['actionButton']>) {
+    const button = (
+        <Button size="md" {...buttonProps}>
+            {label}
+        </Button>
+    );
+
+    if (!tooltip) {
+        return button;
+    }
+
+    return (
+        <Tooltip title={tooltip} showArrow={false}>
+            <span>{button}</span>
+        </Tooltip>
+    );
+}

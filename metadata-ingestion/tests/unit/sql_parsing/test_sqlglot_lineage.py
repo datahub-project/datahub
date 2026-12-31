@@ -7,10 +7,14 @@ import pytest
 
 from datahub.metadata.urns import DatasetUrn
 from datahub.sql_parsing.schema_resolver import SchemaResolver
+from datahub.sql_parsing.sql_parsing_common import QueryType
 from datahub.sql_parsing.sqlglot_lineage import (
     _CLICKHOUSE_DICTIONARY_FUNCTIONS,
+    _column_name_from_node_name,
+    _sqlglot_lineage_nocache,
     sqlglot_lineage,
 )
+from datahub.sql_parsing.sqlglot_utils import _parse_statement, get_dialect
 from datahub.testing.check_sql_parser_result import assert_sql_result
 from datahub.utilities.cooperative_timeout import CooperativeTimeoutError
 
@@ -449,6 +453,115 @@ FROM source_db.dbo.source_table
 """,
         dialect="tsql",
         expected_file=RESOURCE_DIR / "test_mssql_insert_column_name_mapping.json",
+    )
+
+
+_INSERT_COLUMN_LIST_SCHEMAS = {
+    "urn:li:dataset:(urn:li:dataPlatform:snowflake,my_db.my_schema.src,PROD)": {
+        "x": "VARCHAR",
+        "y": "NUMBER",
+    },
+    "urn:li:dataset:(urn:li:dataPlatform:snowflake,my_db.my_schema.src2,PROD)": {
+        "p": "VARCHAR",
+        "q": "NUMBER",
+    },
+    "urn:li:dataset:(urn:li:dataPlatform:snowflake,my_db.my_schema.tgt,PROD)": {
+        "a": "VARCHAR",
+        "b": "NUMBER",
+    },
+}
+
+
+@pytest.mark.parametrize(
+    "shape, sql, schemas",
+    [
+        pytest.param(
+            "swapped_names",
+            "INSERT INTO my_db.my_schema.tgt (a, b) SELECT b, a FROM my_db.my_schema.tgt2",
+            None,
+            id="swapped_names",
+        ),
+        pytest.param(
+            "different_names",
+            "INSERT INTO my_db.my_schema.tgt (a, b) SELECT x, y FROM my_db.my_schema.src",
+            _INSERT_COLUMN_LIST_SCHEMAS,
+            id="different_names",
+        ),
+        pytest.param(
+            "insert_overwrite",
+            "INSERT OVERWRITE INTO my_db.my_schema.tgt (b, a) SELECT y, x FROM my_db.my_schema.src",
+            _INSERT_COLUMN_LIST_SCHEMAS,
+            id="insert_overwrite",
+        ),
+        pytest.param(
+            "duplicate_select_names",
+            "INSERT INTO my_db.my_schema.tgt (a, b) SELECT s.x, s2.x "
+            "FROM my_db.my_schema.src s JOIN my_db.my_schema.src s2 ON s.y = s2.y",
+            _INSERT_COLUMN_LIST_SCHEMAS,
+            id="duplicate_select_names",
+        ),
+        pytest.param(
+            "union",
+            "INSERT INTO my_db.my_schema.tgt (a, b) SELECT x, y FROM my_db.my_schema.src "
+            "UNION ALL SELECT p, q FROM my_db.my_schema.src2",
+            _INSERT_COLUMN_LIST_SCHEMAS,
+            id="union",
+        ),
+        pytest.param(
+            "select_star_with_schema",
+            "INSERT INTO my_db.my_schema.tgt (a, b) SELECT * FROM my_db.my_schema.src",
+            _INSERT_COLUMN_LIST_SCHEMAS,
+            id="select_star_with_schema",
+        ),
+        pytest.param(
+            "select_star_without_schema",
+            "INSERT INTO my_db.my_schema.tgt (a, b) SELECT * FROM my_db.my_schema.src",
+            None,
+            id="select_star_without_schema",
+        ),
+        pytest.param(
+            # The unknown table's star stays unexpanded, so positions can't be matched
+            # even though the projection count equals the column list's.
+            "qualified_star_without_schema",
+            "INSERT INTO my_db.my_schema.tgt (a, b) SELECT u.*, s.x "
+            "FROM my_db.my_schema.unknown u JOIN my_db.my_schema.src s ON u.y = s.y",
+            _INSERT_COLUMN_LIST_SCHEMAS,
+            id="qualified_star_without_schema",
+        ),
+        pytest.param(
+            "count_mismatch",
+            "INSERT INTO my_db.my_schema.tgt (a) SELECT x, y FROM my_db.my_schema.src",
+            _INSERT_COLUMN_LIST_SCHEMAS,
+            id="count_mismatch",
+        ),
+        pytest.param(
+            # Snowflake folds the quoted target name like the rest of the query, so it
+            # still resolves to the target schema's declared casing.
+            "quoted_mixed_case_target",
+            'INSERT INTO my_db.my_schema.tgt_mixed ("CamelCase", b) '
+            "SELECT x, y FROM my_db.my_schema.src",
+            {
+                **_INSERT_COLUMN_LIST_SCHEMAS,
+                "urn:li:dataset:(urn:li:dataPlatform:snowflake,my_db.my_schema.tgt_mixed,PROD)": {
+                    "CamelCase": "VARCHAR",
+                    "b": "NUMBER",
+                },
+            },
+            id="quoted_mixed_case_target",
+        ),
+    ],
+)
+def test_insert_column_list_maps_positionally(
+    shape: str,
+    sql: str,
+    schemas: Optional[Dict[str, Dict[str, str]]],
+) -> None:
+    # The i-th SELECT output feeds the i-th listed target column, whatever it is named.
+    assert_sql_result(
+        sql,
+        dialect="snowflake",
+        schemas=schemas,
+        expected_file=RESOURCE_DIR / f"test_insert_column_list_{shape}.json",
     )
 
 
@@ -1863,6 +1976,88 @@ DROP SCHEMA my_schema
         dialect="snowflake",
         expected_file=RESOURCE_DIR / "test_snowflake_drop_schema.json",
     )
+
+
+@pytest.mark.parametrize(
+    "dialect",
+    [
+        "mysql",
+        "postgres",
+        "mssql",
+        "trino",
+        "snowflake",
+        "bigquery",
+        "databricks",
+        # sqlglot normalizes DATABASE to SCHEMA for this one.
+        "clickhouse",
+    ],
+)
+@pytest.mark.parametrize(
+    "sql, expected_query_type",
+    [
+        ("CREATE SCHEMA my_schema", QueryType.CREATE_OTHER),
+        ("CREATE SCHEMA IF NOT EXISTS my_db.my_schema", QueryType.CREATE_OTHER),
+        ("CREATE DATABASE my_db", QueryType.CREATE_OTHER),
+        ("DROP SCHEMA my_schema", QueryType.UNKNOWN),
+        ("DROP DATABASE my_db", QueryType.UNKNOWN),
+    ],
+)
+def test_schema_and_database_ddl_has_no_lineage(
+    dialect: str, sql: str, expected_query_type: QueryType
+) -> None:
+    result = sqlglot_lineage(
+        sql,
+        schema_resolver=SchemaResolver(platform=dialect),
+        default_db="default_db",
+        default_schema="default_schema",
+    )
+
+    assert result.debug_info.table_error is None
+    assert result.debug_info.column_error is None
+    assert result.query_type == expected_query_type
+    assert result.in_tables == []
+    assert result.out_tables == []
+    assert not result.column_lineage
+
+
+@pytest.mark.parametrize(
+    "dialect, sql, expected_query_type",
+    [
+        (
+            "postgres",
+            "CREATE INDEX ON my_schema.my_table (col_a)",
+            QueryType.CREATE_OTHER,
+        ),
+        (
+            "postgres",
+            "CREATE UNIQUE INDEX my_index ON my_schema.my_table (col_a)",
+            QueryType.CREATE_OTHER,
+        ),
+        ("mysql", "CREATE INDEX my_index ON my_table (col_a)", QueryType.CREATE_OTHER),
+        (
+            "mssql",
+            "CREATE CLUSTERED INDEX my_index ON my_schema.my_table (col_a)",
+            QueryType.CREATE_OTHER,
+        ),
+        ("postgres", "DROP INDEX my_index", QueryType.UNKNOWN),
+        ("mssql", "DROP INDEX my_index ON my_schema.my_table", QueryType.UNKNOWN),
+    ],
+)
+def test_index_ddl_has_no_lineage(
+    dialect: str, sql: str, expected_query_type: QueryType
+) -> None:
+    result = sqlglot_lineage(
+        sql,
+        schema_resolver=SchemaResolver(platform=dialect),
+        default_db="my_db",
+    )
+
+    assert result.debug_info.table_error is None
+    assert result.debug_info.column_error is None
+    assert result.query_type == expected_query_type
+    assert result.in_tables == []
+    assert result.out_tables == []
+    assert not result.column_lineage
 
 
 def test_bigquery_subquery_column_inference() -> None:
@@ -3360,3 +3555,78 @@ GROUP BY date
         dialect="clickhouse",
         expected_file=RESOURCE_DIR / "test_clickhouse_materialized_view_to.json",
     )
+
+
+def test_column_names_are_parsed_once_per_distinct_name() -> None:
+    _column_name_from_node_name.cache_clear()
+
+    result = _sqlglot_lineage_nocache(
+        'SELECT "Odd.Name" AS x, "Odd.Name" || b AS y, b AS z FROM my_schema.events',
+        schema_resolver=SchemaResolver(platform="postgres"),
+    )
+
+    assert result.column_lineage is not None
+    assert [
+        [upstream.column for upstream in column.upstreams]
+        for column in result.column_lineage
+    ] == [["Odd.Name"], ["Odd.Name", "b"], ["b"]]
+    cache_info = _column_name_from_node_name.cache_info()
+    assert (cache_info.misses, cache_info.hits) == (2, 2)
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT a, b FROM my_schema.events WHERE c IN (1, 2)",
+        "INSERT INTO my_schema.target (x) SELECT a FROM my_schema.events",
+        "CREATE TABLE my_schema.target AS WITH s AS (SELECT * FROM my_schema.events) SELECT a FROM s",
+        "UPDATE my_schema.target SET x = e.a FROM my_schema.events e WHERE target.id = e.id",
+        "MERGE INTO my_schema.target t USING (SELECT a, id FROM my_schema.events) s ON t.id = s.id WHEN MATCHED THEN UPDATE SET x = s.a",
+    ],
+)
+def test_lineage_leaves_cached_tree_untouched(sql: str) -> None:
+    resolver = SchemaResolver(platform="snowflake")
+    cached = _parse_statement(sql, get_dialect("snowflake"))
+    before = repr(cached)
+
+    first = _sqlglot_lineage_nocache(sql, schema_resolver=resolver)
+    second = _sqlglot_lineage_nocache(sql, schema_resolver=resolver)
+
+    assert first.debug_info.error is None
+    assert _parse_statement(sql, get_dialect("snowflake")) is cached
+    assert repr(cached) == before
+    assert first == second
+
+
+def test_merge_source_is_resolved_apart_from_its_alias() -> None:
+    # `src` is the alias of the USING subquery, so it isn't a source inside of it.
+    # The optimizer must not see that alias, which sits on the select's parent.
+    result = sqlglot_lineage(
+        """
+        MERGE INTO my_schema.target AS t
+        USING (SELECT src.y AS k FROM my_schema.events) AS src
+        ON t.k = src.k
+        WHEN MATCHED THEN UPDATE SET k = src.k
+        """,
+        schema_resolver=SchemaResolver(platform="postgres"),
+    )
+
+    assert result.column_lineage is not None
+    assert [u.column for c in result.column_lineage for u in c.upstreams] == ["src.y"]
+
+
+def test_lateral_join_inside_cte_is_listed() -> None:
+    result = sqlglot_lineage(
+        """
+        WITH recent AS (
+            SELECT e.id, o.total
+            FROM my_schema.events e,
+            LATERAL (SELECT total FROM my_schema.orders WHERE orders.id = e.id) o
+        )
+        SELECT id, total FROM recent
+        """,
+        schema_resolver=SchemaResolver(platform="postgres"),
+    )
+
+    assert result.joins is not None
+    assert "LATERAL JOIN" in [join.join_type for join in result.joins]

@@ -31,6 +31,7 @@ public class MultiEntitySettingsBuilderTest {
     v3Config = mock(EntityIndexVersionConfiguration.class);
     when(entityIndexConfiguration.getV3()).thenReturn(v3Config);
     when(v3Config.getMaxFieldsLimit()).thenReturn(null);
+    when(v3Config.getMinTokenLength()).thenReturn(2);
   }
 
   @Test
@@ -203,6 +204,33 @@ public class MultiEntitySettingsBuilderTest {
         assertEquals(filters.get("v3_max_token_length"), Map.of("type", "length", "max", 10922));
       }
     }
+  }
+
+  /**
+   * The matched-field scan reads the longest word the analyzers keep from the file this builder
+   * loads, so it reads the max of the filter the built settings hold. With no file the analyzers
+   * keep every word.
+   */
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testMaxTokenLengthIsTheBuiltFilterMax() throws IOException {
+    when(v3Config.getAnalyzerConfig()).thenReturn("search_entity_analyzer_config.yaml");
+    IndexConvention indexConvention = mock(IndexConvention.class);
+    when(indexConvention.isV3EntityIndexType("test_index")).thenReturn(true);
+    Map<String, Object> filters =
+        (Map<String, Object>)
+            ((Map<String, Object>)
+                    new MultiEntitySettingsBuilder(entityIndexConfiguration, indexConvention)
+                        .getSettings(
+                            IndexConfiguration.builder().minSearchFilterLength(3).build(),
+                            "test_index")
+                        .get("analysis"))
+                .get("filter");
+    assertEquals(
+        MultiEntitySettingsBuilder.maxTokenLength("search_entity_analyzer_config.yaml"),
+        ((Map<String, Object>) filters.get("v3_max_token_length")).get("max"));
+    assertEquals(MultiEntitySettingsBuilder.maxTokenLength(" "), Integer.MAX_VALUE);
+    assertEquals(MultiEntitySettingsBuilder.maxTokenLength(null), Integer.MAX_VALUE);
   }
 
   @Test
@@ -536,8 +564,10 @@ public class MultiEntitySettingsBuilderTest {
         List.of(
             V3SearchFields.TEXT_ANALYZER,
             V3SearchFields.TEXT_SEARCH_ANALYZER,
+            V3SearchFields.TEXT_PHRASE_ANALYZER,
             V3SearchFields.STEMMED_ANALYZER,
-            V3SearchFields.STEMMED_SEARCH_ANALYZER)) {
+            V3SearchFields.STEMMED_SEARCH_ANALYZER,
+            V3SearchFields.STEMMED_PHRASE_ANALYZER)) {
       Map<String, Object> analyzer = (Map<String, Object>) analyzers.get(name);
       assertNotNull(analyzer, name);
       assertTrue(tokenizers.containsKey((String) analyzer.get("tokenizer")), name);
@@ -546,7 +576,30 @@ public class MultiEntitySettingsBuilderTest {
             builtInFilters.contains(filter) || filters.containsKey((String) filter),
             name + " uses undefined filter " + filter);
       }
+      assertTrue(((List<Object>) analyzer.get("filter")).contains("min_length"), name);
     }
+  }
+
+  @Test
+  @SuppressWarnings("unchecked")
+  public void testV3MinTokenLengthIsIndependentOfV2() throws IOException {
+    assertEquals(new EntityIndexVersionConfiguration().getMinTokenLength(), 2);
+    assertEquals(EntityIndexVersionConfiguration.builder().build().getMinTokenLength(), 2);
+    when(v3Config.getMinTokenLength()).thenReturn(4);
+    when(v3Config.getAnalyzerConfig()).thenReturn("search_entity_analyzer_config.yaml");
+    IndexConvention indexConvention = mock(IndexConvention.class);
+    when(indexConvention.isV3EntityIndexType("datasetindex_v3")).thenReturn(true);
+
+    Map<String, Object> analysis =
+        (Map<String, Object>)
+            new MultiEntitySettingsBuilder(entityIndexConfiguration, indexConvention)
+                .getSettings(
+                    IndexConfiguration.builder().minSearchFilterLength(3).build(),
+                    "datasetindex_v3")
+                .get("analysis");
+
+    Map<String, Object> filters = (Map<String, Object>) analysis.get("filter");
+    assertEquals(filters.get("min_length"), Map.of("type", "length", "min", 4));
   }
 
   @Test

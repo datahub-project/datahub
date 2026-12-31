@@ -6,7 +6,7 @@ import pytest
 from datahub.emitter.mce_builder import make_data_job_urn, make_dataset_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.incremental_lineage_helper import (
-    convert_datajob_input_output_to_patch,
+    convert_datajob_input_output_to_patch_mcps,
 )
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.metadata.schema_classes import (
@@ -55,7 +55,7 @@ def test_procedure_lineage_patch_preserves_manual_edges(
 ) -> None:
     """Re-stating parsed lineage the way the MSSQL source does must keep manual edges.
 
-    Drives `convert_datajob_input_output_to_patch` (what the source emits under
+    Drives `convert_datajob_input_output_to_patch_mcps` (what the mssql source emits under
     `incremental_lineage`) rather than a hand-built patch, so a regression to a full
     upsert fails this test. The upsert case is covered by a unit test; here we need
     GMS to do the actual merge.
@@ -101,12 +101,12 @@ def test_procedure_lineage_patch_preserves_manual_edges(
         outputDatasets=[],
         inputDatajobs=[],
     )
-    patch = convert_datajob_input_output_to_patch(
+    patch = convert_datajob_input_output_to_patch_mcps(
         procedure_job_urn, parsed_aspect, None
     )
     assert not patch.skipped
-    assert len(patch.workunits) == 1
-    patch_mcp = patch.workunits[0].metadata
+    assert len(patch.mcps) == 1
+    patch_mcp = patch.mcps[0]
     assert isinstance(patch_mcp, MetadataChangeProposalClass)
     graph_client.emit_mcp(patch_mcp)
     wait_for_writes_to_sync()

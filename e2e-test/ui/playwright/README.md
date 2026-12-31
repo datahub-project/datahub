@@ -189,12 +189,12 @@ test('reader cannot edit', async ({ page }) => {
 
 Tags live in [`utils/test-tags.ts`](utils/test-tags.ts):
 
-| Tag              | Meaning                                                            |
-| ---------------- | ------------------------------------------------------------------ |
-| `@p0`            | Critical path; the tests to run first, e.g. on every PR            |
-| `@domain:<name>` | Owning product domain (`DomainTag`), written into the JUnit report |
+| Tag              | Meaning                                                                                    |
+| ---------------- | ------------------------------------------------------------------------------------------ |
+| `@p0`            | Critical path; the tests to run first, e.g. on every PR                                    |
+| `@domain:<name>` | Owning product domain (`DomainTag`); required on every test, written into the JUnit report |
 
-Add tags as a plain array:
+Add tags as a plain array. Every test carries its owning domain:
 
 ```typescript
 import { DomainTag, TestTag } from '../../utils/test-tags';
@@ -202,11 +202,15 @@ import { DomainTag, TestTag } from '../../utils/test-tags';
 test('create a secret', { tag: [TestTag.P0, DomainTag.Ingestion] }, async () => {
   /* ... */
 });
+
+test('renders the lineage graph', { tag: [DomainTag.Catalog] }, async () => {
+  /* ... */
+});
 ```
 
 The domain fixture (`fixtures/domain.fixture.ts`) writes each test's `@domain:*` tags into the JUnit report as a `domains` property.
 
-In a `test.describe.configure({ mode: 'serial' })` block, tag the `test.describe`, not a single test, so `--grep @p0` never runs one step of a chain without the steps before it. `.github/scripts/check_playwright_p0.py` (lint and pre-commit) enforces this.
+In a `test.describe.configure({ mode: 'serial' })` block, tag the `test.describe`, not a single test, so `--grep @p0` never runs one step of a chain without the steps before it. `.github/scripts/check_playwright_p0.py` (lint and pre-commit) enforces this, and CI fails when a test has no domain tag.
 
 ```bash
 npx playwright test --grep @p0               # all P0 tests
@@ -299,8 +303,17 @@ test.describe('Search', () => {
 ### Data file convention
 
 ```
-tests/{featureName}/fixtures/data.json   ← MCP array (proposedSnapshot format)
+test-data/data.json                      ← global data, seeded before every suite's own data
+tests/{featureName}/fixtures/data.json   ← MCP array (entityUrn / aspectName / aspect.json)
 .seeded/{featureName}.json               ← auto-generated state file (gitignored)
+```
+
+Fixtures are MCP-only: legacy `proposedSnapshot` (MCE) entries are rejected. Seeding fails, listing the URN of
+every record GMS rejects, for the global data and for feature data alike. To convert an old MCE fixture, run from
+`e2e-test/ui/playwright` with a venv that has the `datahub` library:
+
+```bash
+../../../metadata-ingestion/venv/bin/python scripts/mce_to_mcp.py tests/{featureName}/fixtures/data.json
 ```
 
 ### Skip seeding (pre-seeded local stack)
@@ -391,3 +404,18 @@ deletion of all entities of a type.
 - JUnit report written to `test-results/junit.xml`.
 - Screenshots and traces captured on failure.
 - Single worker (`workers: 1`) in CI for stable ordering.
+- The `docker-free:playwright` label on a pull request also runs the suite on the Docker-free stack
+  (the Docker-free lane of `.github/workflows/e2e-tests.yml`, in `docker-free-e2e.yml`), in 8 shards. That stack starts with `--job playwright`,
+  which applies the `smoke-test/env` layer and then `env/` in this folder (see `env/README.md`).
+  To reproduce a shard locally: `scripts/dev/datahub-dev.sh start --local --job playwright --no-frontend`,
+  `scripts/dev/datahub-dev.sh frontend --local --preview --build --detach`,
+  `eval "$(scripts/dev/datahub-dev.sh shell-env --tests)"`, then
+  `BASE_URL=$DATAHUB_FRONTEND_URL GMS_URL=$DATAHUB_GMS_URL PLAYWRIGHT_REUSE_SERVER=1 PLAYWRIGHT_API_LOGIN=1 yarn playwright test <specs>`.
+  `PLAYWRIGHT_API_LOGIN=1` makes the login and seeding fixtures log in with `POST /logIn` instead of the
+  login page (`fixtures/api-login.ts`), because the Docker-free frontend never reaches `networkidle`
+  after a UI login. The lane also sets `DATAHUB_GMS_TOKEN` to the admin token from the stack's
+  `stack.json`, which the fixtures reuse instead of minting one.
+  The lane runs with `--grep-invert @requires:`. A test that cannot pass on the Docker-free stack
+  carries a `Requires` tag from `utils/test-tags.ts`, as pytest tests carry `requires(...)`, so it
+  is deselected there and still runs on the Docker lane. `Requires.DockerFreeInvestigation` marks a
+  failure whose cause is not known yet; remove it once the cause is fixed.

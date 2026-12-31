@@ -1,0 +1,52 @@
+[
+{
+    "entityType": "metric",
+    "entityUrn": "urn:li:metric:(urn:li:dataPlatform:snowflake,db.sch.model,revenue)",
+    "changeType": "PATCH",
+    "aspectName": "metricUpstreams",
+    "aspect": {
+        "json": {
+            "arrayPrimaryKeys": {
+                "datasetUpstreams": [
+                    "destinationUrn"
+                ],
+                "fieldUpstreams": [
+                    "destinationUrn"
+                ]
+            },
+            "patch": [
+                {
+                    "op": "add",
+                    "path": "/datasetUpstreams/urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sch.orders,PROD)",
+                    "value": {
+                        "destinationUrn": "urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sch.orders,PROD)",
+                        "created": {
+                            "time": 1767225600000,
+                            "actor": "urn:li:corpuser:__ingestion"
+                        },
+                        "lastModified": {
+                            "time": 1767225600000,
+                            "actor": "urn:li:corpuser:__ingestion"
+                        }
+                    }
+                },
+                {
+                    "op": "add",
+                    "path": "/fieldUpstreams/urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sch.orders,PROD),amount)",
+                    "value": {
+                        "destinationUrn": "urn:li:schemaField:(urn:li:dataset:(urn:li:dataPlatform:snowflake,db.sch.orders,PROD),amount)",
+                        "created": {
+                            "time": 1767225600000,
+                            "actor": "urn:li:corpuser:__ingestion"
+                        },
+                        "lastModified": {
+                            "time": 1767225600000,
+                            "actor": "urn:li:corpuser:__ingestion"
+                        }
+                    }
+                }
+            ]
+        }
+    }
+}
+]

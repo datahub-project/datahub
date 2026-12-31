@@ -1,8 +1,10 @@
 import yaml from 'js-yaml';
 import React, { useEffect, useState } from 'react';
-import { Route, Switch } from 'react-router';
+import { Route, Switch, matchPath } from 'react-router';
 
 import { DEFAULT_LOAD_TIMEOUT_MS, MFEBaseConfigurablePage } from '@app/mfeframework/MFEConfigurableContainer';
+import { parseTrustedEsmOrigins, resolveEsmRemoteEntry } from '@app/mfeframework/esmRemoteEntry';
+import { PATHS as settingsPaths } from '@app/settingsV2/settingsPaths';
 import { NoPageFound } from '@app/sharedV2/NoPageFound';
 import { resolveRuntimePath } from '@utils/runtimeBasePath';
 
@@ -16,7 +18,10 @@ export interface MFEConfig {
     id: string;
     label: string;
     path: string;
+    slot?: 'app' | 'settings';
     remoteEntry: string;
+    format?: 'var' | 'esm';
+    from?: 'webpack' | 'vite';
     // Must look like 'myRemoteModule/mount' which is exposed remote followed by exposed mount function inside it
     module: string;
     flags: MFEFlags;
@@ -28,6 +33,7 @@ export interface MFESchema {
     topLevelMenuTitle: string;
     subNavigationMode: boolean;
     microFrontends: MFEConfig[];
+    trustedEsmOrigins?: string[];
     // Optional remote-module load timeout, applied to every MFE. Falls back to DEFAULT_LOAD_TIMEOUT_MS.
     loadTimeoutMs?: number;
 }
@@ -61,9 +67,27 @@ function parseLoadTimeoutMs(value: unknown, context: string): number | undefined
  * - Collects all validation errors for the entry.
  * - Returns the valid MFEConfig if no errors, otherwise returns null and logs all errors.
  */
-function validateMFEConfig(config: any): MFEConfig | null {
+function validateMFEConfig(entry: any, trustedOrigins: Set<string>): MFEConfig | null {
+    let config = entry;
+    if (!config || typeof config !== 'object') return null;
     const errors: string[] = [];
 
+    const { placement } = entry;
+    if (placement !== undefined) {
+        if (!placement || typeof placement !== 'object' || Array.isArray(placement)) {
+            console.error('[MFE Loader] Invalid placement', entry.id);
+            return null;
+        }
+        if ((placement.slot ?? 'nav.page') !== 'nav.page') errors.push('Invalid page placement');
+        config = {
+            ...entry,
+            path: placement.path,
+            slot: placement.area ?? 'app',
+            navIcon: placement.navIcon,
+            flags: { ...entry.flags, showInNav: placement.showInNav },
+        };
+    }
+    if (config.slot !== undefined && !['app', 'settings'].includes(config.slot)) errors.push('Invalid page area');
     REQUIRED_FIELDS.forEach((field) => {
         if (config[field] === undefined || config[field] === null) {
             errors.push(`[MFE Loader] Missing required field: ${field}`);
@@ -73,6 +97,15 @@ function validateMFEConfig(config: any): MFEConfig | null {
     if (typeof config.label !== 'string') errors.push('[MFE Loader] label must be a string');
     if (typeof config.path !== 'string' || !config.path.startsWith('/'))
         errors.push('[MFE Loader] path must be a string starting with "/"');
+    if (config.slot === 'settings' && (typeof config.path !== 'string' || !/^\/settings\/[^/]/.test(config.path)))
+        errors.push('Settings placement requires a path under /settings/');
+    if (
+        config.slot === 'settings' &&
+        typeof config.path === 'string' &&
+        settingsPaths.some(({ path }) => matchPath(config.path, { path: `/settings/${path}` }))
+    ) {
+        errors.push('Settings placement overlaps a built-in route');
+    }
     if (typeof config.remoteEntry !== 'string') errors.push('[MFE Loader] remoteEntry must be a string');
     if (typeof config.module !== 'string' || !config.module.includes('/'))
         errors.push('[MFE Loader] module must be a string with pattern "moduleName/functionName"');
@@ -85,13 +118,26 @@ function validateMFEConfig(config: any): MFEConfig | null {
         errors.push('[MFE Loader] navIcon must be a non-empty string');
     }
 
+    if (config.format !== undefined && !['var', 'esm'].includes(config.format)) errors.push('Invalid remote format');
+    if (config.from !== undefined && !['webpack', 'vite'].includes(config.from)) errors.push('Invalid remote source');
+    if (config.from === 'vite' && config.format !== 'esm') errors.push('Vite remotes require ESM format');
+    let { remoteEntry } = config;
+    if (config.format === 'esm') {
+        try {
+            const deploymentBase = new URL(resolveRuntimePath('/'), window.location.origin);
+            remoteEntry = resolveEsmRemoteEntry(remoteEntry, deploymentBase, trustedOrigins);
+        } catch {
+            errors.push('Invalid ESM entry URL');
+        }
+    }
+
     // If any errors, log them and return null
     if (errors.length > 0) {
         console.error(`[MFE Loader] Invalid config for entry (id: ${config.id || 'unknown'}):`, errors);
         return null;
     }
     // Otherwise, return as valid MFEConfig
-    return config as MFEConfig;
+    return { ...config, remoteEntry };
 }
 
 /**
@@ -111,9 +157,21 @@ export function loadMFEConfigFromYAML(yamlString: string): MFESchema {
             throw new Error('[MFE Loader] Invalid YAML: missing microFrontends array');
         }
         // Validate each entry, filtering out invalid ones
-        parsed.microFrontends = parsed.microFrontends
-            .map(validateMFEConfig)
-            .filter((config): config is MFEConfig => config !== null);
+        const routes = new Set<string>();
+        const trustedOrigins = parseTrustedEsmOrigins(parsed.trustedEsmOrigins);
+        const entries = parsed.microFrontends.map((entry) => validateMFEConfig(entry, trustedOrigins));
+        parsed.microFrontends = entries
+            .filter((config): config is MFEConfig => config !== null)
+            .filter(({ path, slot }) => {
+                const basePath = slot === 'settings' ? path : `/mfe${path}`;
+                const route = basePath.replace(/\/$/, '').toLowerCase();
+                if (routes.has(route)) {
+                    console.error('[MFE Loader] Duplicate route:', path);
+                    return false;
+                }
+                routes.add(route);
+                return true;
+            });
         parsed.loadTimeoutMs = parseLoadTimeoutMs(parsed.loadTimeoutMs, 'the top-level config');
         return parsed;
     } catch (e) {
@@ -122,49 +180,70 @@ export function loadMFEConfigFromYAML(yamlString: string): MFESchema {
     }
 }
 
-export function useMFEConfigFromBackend(): MFESchema | null {
-    const [config, setConfig] = useState<MFESchema | null>(null);
+async function requestRegistry(): Promise<MFESchema> {
+    const response = await fetch(resolveRuntimePath('/mfe/config'));
+    if (!response.ok) throw new Error(`Failed to fetch YAML: ${response.statusText}`);
+    return loadMFEConfigFromYAML(await response.text());
+}
 
+// All placements and navigation consumers in this document share the same registry.
+let registryRequest: Promise<MFESchema> | undefined;
+
+function getRegistry(): Promise<MFESchema> {
+    registryRequest ??= requestRegistry().catch((error) => {
+        registryRequest = undefined;
+        throw error;
+    });
+    return registryRequest;
+}
+
+function useMFEConfigResult() {
+    const [config, setConfig] = useState<MFESchema | null>();
     useEffect(() => {
-        async function fetchConfig() {
-            try {
-                const response = await fetch(resolveRuntimePath('/mfe/config'));
-                if (!response.ok) throw new Error(`Failed to fetch YAML: ${response.statusText}`);
-                const yamlText = await response.text();
-
-                if (import.meta.env.DEV) {
-                    console.log('[MFE Loader] Fetched YAML: ', yamlText);
+        let mounted = true;
+        getRegistry()
+            .then((schema) => {
+                if (mounted) setConfig(schema);
+            })
+            .catch((error) => {
+                if (mounted) {
+                    console.error('[MFE Loader] Config error:', error);
+                    setConfig(null);
                 }
-                const parsedConfig = loadMFEConfigFromYAML(yamlText);
-                setConfig(parsedConfig);
-            } catch (e) {
-                console.error('[MFE Loader] Config error:', e);
-                setConfig(null);
-            }
-        }
-        fetchConfig();
+            });
+        return () => {
+            mounted = false;
+        };
     }, []);
-
     return config;
 }
 
-export function useDynamicRoutes(): JSX.Element[] {
-    const mfeConfig = useMFEConfigFromBackend();
+export function useMFEConfigFromBackend(): MFESchema | null {
+    return useMFEConfigResult() ?? null;
+}
+
+export function getPlacementRoutes(mfeConfig: MFESchema | null, area: 'app' | 'settings'): JSX.Element[] {
     if (!mfeConfig) return [];
     // TODO- Reintroduce useMemo() hook here. Make it work with getting yaml from api as a react hook.
-    return mfeConfig.microFrontends.map((mfe) => (
-        <Route
-            key={mfe.path}
-            path={`/mfe${mfe.path}`}
-            exact
-            render={() => (
-                <MFEBaseConfigurablePage
-                    config={mfe}
-                    loadTimeoutMs={mfeConfig.loadTimeoutMs ?? DEFAULT_LOAD_TIMEOUT_MS}
-                />
-            )}
-        />
-    ));
+    return mfeConfig.microFrontends
+        .filter((mfe) => (mfe.slot ?? 'app') === area)
+        .sort((a, b) => b.path.length - a.path.length)
+        .map((mfe) => (
+            <Route
+                key={mfe.path}
+                path={area === 'settings' ? mfe.path : `/mfe${mfe.path}`}
+                render={() => (
+                    <MFEBaseConfigurablePage
+                        config={mfe}
+                        loadTimeoutMs={mfeConfig.loadTimeoutMs ?? DEFAULT_LOAD_TIMEOUT_MS}
+                    />
+                )}
+            />
+        ));
+}
+
+export function useDynamicRoutes(): JSX.Element[] {
+    return getPlacementRoutes(useMFEConfigFromBackend(), 'app');
 }
 
 export const MFERoutes = () => {

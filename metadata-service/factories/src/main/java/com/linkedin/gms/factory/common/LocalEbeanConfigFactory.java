@@ -53,6 +53,12 @@ public class LocalEbeanConfigFactory {
   @Value("${ebean.waitTimeoutMillis:1000}")
   private Integer ebeanWaitTimeoutMillis;
 
+  @Value("${ebean.connectTimeoutSeconds:10}")
+  private int ebeanConnectTimeoutSeconds;
+
+  @Value("${ebean.socketTimeoutSeconds:0}")
+  private int ebeanSocketTimeoutSeconds;
+
   @Value("${ebean.autoCommit:true}")
   private Boolean ebeanAutoCommit;
 
@@ -157,6 +163,8 @@ public class LocalEbeanConfigFactory {
     if (crossCloudConfig.customProperties != null) {
       dataSourceConfig.setCustomProperties(crossCloudConfig.customProperties);
     }
+    EbeanPoolDefaults.applyDriverTimeouts(
+        dataSourceConfig, ebeanConnectTimeoutSeconds, ebeanSocketTimeoutSeconds);
 
     return dataSourceConfig;
   }

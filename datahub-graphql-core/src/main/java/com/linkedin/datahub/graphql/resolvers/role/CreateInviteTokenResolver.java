@@ -39,9 +39,13 @@ public class CreateInviteTokenResolver implements DataFetcher<CompletableFuture<
     return GraphQLConcurrencyUtils.supplyAsync(
         () -> {
           try {
-            return new InviteToken(
-                _inviteTokenService.getInviteToken(
-                    context.getOperationContext(), roleUrnStr, true));
+            final InviteTokenService.IssuedInviteToken issued =
+                _inviteTokenService.issueInviteToken(
+                    context.getOperationContext(), roleUrnStr, true);
+            final InviteToken inviteToken = new InviteToken();
+            inviteToken.setInviteToken(issued.token());
+            inviteToken.setExpiresAt(issued.expiresAt());
+            return inviteToken;
           } catch (InviteTokenAuthorizationException e) {
             throw new AuthorizationException(e.getMessage(), e);
           } catch (Exception e) {

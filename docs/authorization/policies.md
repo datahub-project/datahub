@@ -201,9 +201,12 @@ Entity and `domains` PATCH](#domain-scoped-edit-entity-and-domains-patch).
 
 ###### Domain-scoped Edit Entity and `domains` PATCH
 
-`ChangeType.PATCH` always requires **Edit Entity** (`EDIT_ENTITY`) — never **Create Entity**, even when
-the target entity is missing. Domain-scoped writers that PATCH the `domains` aspect are authorized
-as follows:
+`ChangeType.PATCH` is authorized like an UPSERT: on an existing entity it requires **Edit Entity**
+(`EDIT_ENTITY`); on an entity that does not exist yet it creates the entity, so **Create Entity** (or
+Edit Entity) is enough. Entity types with their own create privilege, such as ingestion sources and
+structured properties, need that privilege instead. A PATCH on a schema field always requires Edit
+Entity. Domain-scoped writers that PATCH the `domains` aspect are authorized as
+follows:
 
 | Before `domains` | After (resolved patch) | Policy match                                                                             |
 | ---------------- | ---------------------- | ---------------------------------------------------------------------------------------- |
@@ -292,6 +295,13 @@ When you target a policy by glossary terms or groups:
 This works similarly to domain and container-based policies, automatically covering assets as your glossary evolves.
 
 **Example**: A policy targeting the "Sensitive Data" term group will apply to all assets tagged with child terms like "PII", "PHI", or any terms in nested groups, without requiring policy updates when new terms are added to the hierarchy.
+
+##### Version Snapshots
+
+When entity snapshotting is on, a version snapshot, its column copies and its version set are
+authorized as the set's HEAD, the live entity. A policy matches them when it matches HEAD. So a
+policy that grants **Delete Entity** on HEAD also lets that actor delete the version set and all
+of its snapshots.
 
 #### Privileges
 
@@ -519,6 +529,7 @@ These privileges are for DataHub operators to access & manage the administrative
 | Manage Ownership Types          | Allow actor to create, update and delete Ownership Types.                                                                                                                                                                             |
 | Create Business Attribute       | Allow actor to create new Business Attribute.                                                                                                                                                                                         |
 | Manage Structured Properties    | Manage structured properties in your instance.                                                                                                                                                                                        |
+| Manage Environments             | Create, edit, deprecate and delete custom environments.                                                                                                                                                                               |
 | View Tests                      | View Asset Tests.                                                                                                                                                                                                                     |
 | Manage Tests[^1]                | Allow actor to create and remove Asset Tests.                                                                                                                                                                                         |
 | View Metadata Proposals[^1]     | Allow actor to view the requests tab for viewing metadata proposals.                                                                                                                                                                  |
@@ -530,11 +541,12 @@ These privileges are for DataHub operators to access & manage the administrative
 
 #### Entity Management
 
-| Platform Privileges | Description                                               |
-| ------------------- | --------------------------------------------------------- |
-| Manage Domains      | Allow actor to create and remove Asset Domains.           |
-| Manage Glossaries   | Allow actor to create, edit, and remove Glossary Entities |
-| Manage Tags         | Allow actor to create and remove Tags.                    |
+| Platform Privileges      | Description                                                          |
+| ------------------------ | -------------------------------------------------------------------- |
+| Manage Domains           | Allow actor to create and remove Asset Domains.                      |
+| Manage All Data Products | Allow actor to create, edit, and remove Data Products in any Domain. |
+| Manage Glossaries        | Allow actor to create, edit, and remove Glossary Entities            |
+| Manage Tags              | Allow actor to create and remove Tags.                               |
 
 #### System Management
 
@@ -608,6 +620,8 @@ These privileges are to view & modify any entity within DataHub.
 | Propose Dataset Column Structured Properties[^1]  | Allow actor to propose a structured property to a dataset schema column (field).                |
 | Propose Create Glossary Term[^1]                  | Allow actor to propose creation of a new glossary term.                                         |
 | Propose Create Glossary Node[^1]                  | Allow actor to propose creation of a new glossary node.                                         |
+| Propose Create Domain[^1]                         | Allow actor to propose creation of a new Domain.                                                |
+| Propose Create Data Product[^1]                   | Allow actor to propose creation of a new Data Product.                                          |
 | Manage Tag Proposals[^1]                          | Allow actor to manage a proposal to add a tag to an asset.                                      |
 | Manage Glossary Term Proposals[^1]                | Allow actor to manage a proposal to add a glossary term to an asset.                            |
 | Manage Domain Proposals[^1]                       | Allow actor to manage a proposal to add a domain to an asset.                                   |
@@ -637,18 +651,41 @@ can always delete their own documents.
 
 #### Data Products
 
-| Operation                                                                             | Privilege evaluated                                                                                | Resource                                        |
-| ------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
-| Create Data Product                                                                   | **Manage Data Products**                                                                           | Domain from create input                        |
-| Update / delete Data Product                                                          | **Manage Data Products**                                                                           | **At least one** Domain on the product          |
-| Change `dataProductProperties.assets` (MCP / ingestion)                               | **Manage Data Products** on any product Domain **or** **Edit Data Product** on every changed asset | Product Domain(s) and/or each changed **asset** |
-| Change `dataProductProperties.assets` (product page / `batchSetDataProduct` with urn) | **Manage Data Products**                                                                           | **At least one** Domain on the product          |
-| Add/remove Data Product from asset profile                                            | **Edit Data Product**                                                                              | Target **asset**                                |
-| Rename Data Product (`updateName`)                                                    | **Manage Data Products** on any Domain **or** **Edit Entity** on the Data Product                  | Domains and/or product URN                      |
+| Operation                                                                                           | Privilege evaluated                                                                                | Resource                                        |
+| --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------- | ----------------------------------------------- |
+| Create Data Product                                                                                 | **Manage Data Products** or **Manage All Data Products**                                           | Domain from create input                        |
+| Create Data Product with no Domain                                                                  | **Manage All Data Products**                                                                       | Platform                                        |
+| Update / delete Data Product                                                                        | **Manage Data Products**                                                                           | **At least one** Domain on the product          |
+| Change `dataProductProperties.assets` (MCP / ingestion)                                             | **Manage Data Products** on any product Domain **or** **Edit Data Product** on every changed asset | Product Domain(s) and/or each changed **asset** |
+| Change `dataProductProperties.assets` (product page / `batchSetDataProduct` with urn)               | **Manage Data Products**                                                                           | **At least one** Domain on the product          |
+| Add/remove Data Product from asset profile                                                          | **Edit Data Product**                                                                              | Target **asset**                                |
+| Rename Data Product (`updateName`)                                                                  | **Manage Data Products** on any Domain **or** **Edit Entity** on the Data Product                  | Domains and/or product URN                      |
+| Set, change or remove the Domain of a Data Product (`setDomain` / `batchSetDomain` / `unsetDomain`) | **Edit Domain** or **Edit Entity** on the product, or **Manage All Data Products**                 | Product URN / Platform                          |
+| Propose a new Data Product (`proposeCreateDataProduct`)[^1]                                         | **Propose Create Data Product**                                                                    | Platform                                        |
 
-Domain URNs are read from the product's `domains` aspect, preferring `domainAssociations` and falling back to the legacy `domains` array. Duplicate entries are deduplicated. Products with no Domain associations are denied for product-side manage operations. Product and asset Domains do not need to match — authorization succeeds when either product-side manage or asset-side edit checks pass.
+Domain URNs are read from the product's `domains` aspect, preferring `domainAssociations` and falling back to the legacy `domains` array. Duplicate entries are deduplicated. **Manage All Data Products** is a platform privilege that allows the product-side operations above (create, update, rename, delete, and changing a product's assets from the product page) on any Data Product, with or without a Domain. It does not affect the asset-profile row, which still requires **Edit Data Product** on the asset. Without it, products with no Domain associations are denied for product-side manage operations, except that **Edit Entity** on the product or **Manage Domains** also allows managing a product that has no Domain. Product and asset Domains do not need to match — authorization succeeds when either product-side manage or asset-side edit checks pass.
 
 **Known issue:** Domain alignment is not enforced after membership is written. Changing a product's or asset's `domains` aspect does not re-validate or prune existing `assets` links.
+
+The UI disables or hides the create, edit, move, delete and add-assets actions for users who fail these checks. The create buttons stay enabled for users with **Propose Create Data Product**, so they can propose.[^1] See [Data Products](../dataproducts.md#what-users-see-without-a-privilege).
+
+#### Glossary Terms and Term Groups
+
+| Operation                                                  | Privilege evaluated              | Resource |
+| ---------------------------------------------------------- | -------------------------------- | -------- |
+| Propose a new Term (`proposeCreateGlossaryTerm`)[^1]       | **Propose Create Glossary Term** | Platform |
+| Propose a new Term Group (`proposeCreateGlossaryNode`)[^1] | **Propose Create Glossary Node** | Platform |
+
+**Add Term** and **Add Term Group** are disabled, or hidden on an empty Glossary or Term Group, for users who cannot create there. Users who can propose there keep them enabled.[^1] See [Business Glossary](../glossary/business-glossary.md#privileges).
+
+#### Data Contracts[^1]
+
+| Operation                                       | Privilege evaluated                          | Resource    |
+| ----------------------------------------------- | -------------------------------------------- | ----------- |
+| Create or edit a data contract                  | **Edit Data Contract** or **Edit Entity**    | The dataset |
+| Propose a data contract (`proposeDataContract`) | **Propose Data Contract** or **Edit Entity** | The dataset |
+
+On a dataset's Contract tab, **Edit**, and **Create** on a dataset with no contract and no pending proposal, are disabled for users who can neither edit nor propose a contract. In the contract builder, **Save** needs edit access and **Propose** needs propose access; when either is disabled for lack of permission, its tooltip says which permission is missing. By default Admins, Editors and the asset's owners can edit contracts, and all default roles, Readers included, can propose them.
 
 #### Query entities
 
@@ -773,6 +810,24 @@ sub-resource targeted by the action rather than the primary entity. For example,
 user set/change/remove only that structured property on matching assets. `NOT_EQUALS` is supported to block
 specific properties. These policies apply by default in the UI and can be configured to apply
 to API operations as well through the `MCP_VALIDATION_PRIVILEGE_CONSTRAINTS` environment variable which should be applied globally (GMS, MCE Consumer, and DataHub Upgrade specifically), which is enabled by default.
+
+A policy grants a write when its resource filter matches the asset and its privilege covers the
+operation. Policies are combined with OR: one policy with no `privilegeConstraints` list still
+grants the whole privilege even when another policy lists sub-resources. A list scopes only the
+policy that contains it, and only when the action names sub-resources. An action that names none
+is not filtered by the list. A list of tag URNs allows only those tag edits. It does not match a
+structured-property URN, so it does not allow that property write. A list of structured-property
+URNs allows only those properties. A criterion of type `structuredProperty` with no property URNs
+matches every structured property. A tag or domain on the resource filter (`resources.filter`)
+selects which assets the policy applies to; it is not a sub-resource list.
+
+The privilege can be the entity's update privilege (**Edit Entity**, and **Manage Documents** on
+documents) or the aspect privilege (**Edit Entity Properties** for every property, **Edit Entity
+Tags** for tags, **Edit Dataset Column Properties** or **Edit Entity** on the parent dataset or
+the schema field for a column). Creating an asset that does not exist yet uses **Create Entity**.
+Deleting the aspect uses **Delete Entity**. Answering a form prompt first checks that the form is
+on the asset and that the answer sets the property the prompt asks for. An assigned user or group
+can answer that property without the property privilege. A user who is not assigned still needs it.
 
 Example JSON of a policy with constraints:
 

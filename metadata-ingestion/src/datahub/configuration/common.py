@@ -44,14 +44,29 @@ REDACT_KEYS = {
     # A connection string embeds credentials (e.g. an Azure ``AccountKey=...`` /
     # storage account master key) but matches none of the suffixes below.
     "connection_string",
+    # Kafka schema registry credentials, in "<api key>:<api secret>" form.
+    "basic.auth.user.info",
+    # librdkafka's inline PEM private keys, and the passphrase for the
+    # OAuth JWT-bearer assertion key.
+    "ssl.key.pem",
+    "sasl.oauthbearer.assertion.private.key.pem",
+    "sasl.oauthbearer.assertion.private.key.passphrase",
 }
 REDACT_SUFFIXES = {
     "_password",
     "-password",
+    # Dotted client properties, e.g. Kafka's "sasl.password" or
+    # "sasl.oauthbearer.client.secret" in consumer_config / producer_config.
+    ".password",
     "_secret",
     "-secret",
+    ".secret",
     "_token",
     "-token",
+    ".token",
+    # Prefixed schema registry credentials, e.g. Kafka Connect's
+    # "value.converter.basic.auth.user.info".
+    ".basic.auth.user.info",
     "_key",
     "-key",
     "_key_id",
@@ -63,7 +78,10 @@ REDACT_SUFFIXES = {
 
 def _should_redact_key(key: Union[str, int]) -> bool:
     return isinstance(key, str) and (
-        key in REDACT_KEYS or any(key.endswith(suffix) for suffix in REDACT_SUFFIXES)
+        key in REDACT_KEYS
+        or any(key.endswith(suffix) for suffix in REDACT_SUFFIXES)
+        # HTTP header names are case-insensitive.
+        or key.lower() == "authorization"
     )
 
 
@@ -89,10 +107,17 @@ def _redact_value(value: Any) -> Any:
 
 def redact_raw_config(obj: Any) -> Any:
     if isinstance(obj, dict):
-        return {
-            k: _redact_value(v) if _should_redact_key(k) else redact_raw_config(v)
-            for k, v in obj.items()
-        }
+        redacted = {}
+        for k, v in obj.items():
+            if _should_redact_key(k):
+                redacted[k] = _redact_value(v)
+            elif k == "extra_headers" and isinstance(v, dict):
+                # Any custom header (API key, cookie, ...) may carry a credential;
+                # keep header names visible but redact every value.
+                redacted[k] = {hk: _redact_value(hv) for hk, hv in v.items()}
+            else:
+                redacted[k] = redact_raw_config(v)
+        return redacted
     elif isinstance(obj, list):
         return [redact_raw_config(v) for v in obj]
     else:
@@ -407,6 +432,49 @@ class OperationalError(GraphError):
         self.info = info or {}
 
 
+@dataclasses.dataclass(frozen=True)
+class GraphQLErrorDetail:
+    """One error from the ``errors`` list of a GraphQL response."""
+
+    message: str
+    extensions: Dict[str, object] = dataclasses.field(default_factory=dict, hash=False)
+
+    @property
+    def code(self) -> Optional[int]:
+        """The error code in ``extensions.code``, such as 403 or 404.
+
+        None if the error has no code, for example when the query itself is invalid.
+        """
+        code = self.extensions.get("code")
+        if isinstance(code, int) and not isinstance(code, bool):
+            return code
+        return None
+
+
+class GraphQLQueryError(GraphError):
+    """The DataHub server answered a GraphQL request with errors.
+
+    ``errors`` lists the errors the server sent, in order. Each has a ``message``
+    and, if the server sent one, a ``code``. Entries that are not in the standard
+    GraphQL form are left out.
+
+    Other failures of the same request raise other errors:
+
+    - The server answers with an HTTP error status, such as 400, 429 or 503:
+      :class:`OperationalError`, with no ``errors``.
+    - The server cannot be reached, or the request times out: a ``requests``
+      exception.
+
+    ``GraphQLQueryError`` and ``OperationalError`` are both a ``GraphError``.
+    """
+
+    def __init__(
+        self, message: object, errors: Sequence[GraphQLErrorDetail] = ()
+    ) -> None:
+        super().__init__(message)
+        self.errors: Tuple[GraphQLErrorDetail, ...] = tuple(errors)
+
+
 class ConfigurationError(MetaError):
     """A configuration error."""
 
@@ -514,16 +582,22 @@ class AllowDenyPattern(ConfigModel):
 
     def with_deny(self, *rules: str) -> Self:
         """A new pattern with `rules` added to the deny list, each listed once:
-        duplicates already in the deny list are collapsed too. Rebuilt rather
-        than mutated or model_copy'd: the copy would carry this instance's
-        compiled-regex caches.
+        duplicates already in the deny list are collapsed too."""
+        return self.with_fields(deny=deduplicate_list([*self.deny, *rules]))
+
+    def with_fields(self, **overrides: Union[List[str], bool]) -> Self:
+        """A fresh pattern with this one's fields, `overrides` replacing some.
+
+        Use this to derive a pattern; never edit `allow`/`deny` in place,
+        and never `model_copy` (or `copy.deepcopy`). The compiled regexes are
+        cached on first `allowed()`/`denied()` call, and those keep `__dict__`,
+        so the result would go on matching the old lists.
 
         The rebuild round-trips through `model_dump()`, so a subclass is only
         preserved faithfully if its fields survive that: no excluded or
         aliased fields.
         """
-        deny = deduplicate_list([*self.deny, *rules])
-        return type(self).model_validate({**self.model_dump(), "deny": deny})
+        return type(self).model_validate({**self.model_dump(), **overrides})
 
     def allowed(self, string: str) -> bool:
         if self.denied(string):

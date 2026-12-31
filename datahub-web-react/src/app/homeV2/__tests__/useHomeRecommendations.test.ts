@@ -71,7 +71,7 @@ describe('useHomeRecommendations', () => {
         );
     });
 
-    it('requests only Domains for the default Home V3 template', () => {
+    it('requests Domains and Platforms for the default Home V3 template', () => {
         showV3Mock.mockReturnValue(true);
         templateMock.mockReturnValue({ template: DEFAULT_TEMPLATE });
 
@@ -83,7 +83,7 @@ describe('useHomeRecommendations', () => {
                     userUrn: 'urn:li:corpuser:alice',
                     requestContext: {
                         scenario: ScenarioType.Home,
-                        modules: [RecommendationModuleId.Domains],
+                        modules: [RecommendationModuleId.Domains, RecommendationModuleId.Platforms],
                     },
                     limit: HOME_RECOMMENDATION_MODULE_LIMIT,
                     viewUrn: 'urn:li:view:1',
@@ -104,7 +104,10 @@ describe('useHomeRecommendations', () => {
         // A GMS that does not honor `modules` applies `limit` to its own ranked order, which puts
         // Platforms ahead of Domains. Sizing `limit` to the requested modules would drop Domains.
         const { input } = queryMock.mock.calls[0][0].variables;
-        expect(input.requestContext.modules).toEqual([RecommendationModuleId.Domains]);
+        expect(input.requestContext.modules).toEqual([
+            RecommendationModuleId.Domains,
+            RecommendationModuleId.Platforms,
+        ]);
         expect(input.limit).toBeGreaterThan(input.requestContext.modules.length);
     });
 

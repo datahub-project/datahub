@@ -1,4 +1,5 @@
 import csv
+import gc
 import json
 import logging
 import os
@@ -28,6 +29,7 @@ from datahub.cli.config_utils import (
 )
 from datahub.configuration.common import GraphError
 from datahub.configuration.config_loader import load_config_file
+from datahub.configuration.env_vars import get_ingestion_gc_threshold
 from datahub.ingestion.graph.client import get_default_graph
 from datahub.ingestion.graph.config import ClientMode
 from datahub.ingestion.run.connection import ConnectionManager
@@ -42,6 +44,16 @@ logger = logging.getLogger(__name__)
 INGEST_SRC_TABLE_COLUMNS = ["runId", "source", "startTime", "status", "URN"]
 RUNS_TABLE_COLUMNS = ["runId", "rows", "created at"]
 RUN_TABLE_COLUMNS = ["urn", "aspect name", "created at"]
+
+
+def _raise_gc_threshold() -> None:
+    # Set here rather than in Pipeline because the setting is process-wide, and
+    # Pipeline also runs inside processes we don't own, e.g. an Airflow worker.
+    threshold = get_ingestion_gc_threshold()
+    gen0, gen1, gen2 = gc.get_threshold()
+    # A gen0 threshold of 0 means collection was turned off; leave that alone.
+    if 0 < gen0 < threshold:
+        gc.set_threshold(threshold, gen1, gen2)
 
 
 @click.group(cls=DefaultGroup, default="run")
@@ -234,6 +246,8 @@ def run(
         # The default is "datahub" reporting. The extra flag will disable it.
         report_to = None
 
+    _raise_gc_threshold()
+
     # Helper function to create and run the pipeline
     def create_and_run_pipeline() -> int:
         pipeline = Pipeline.create(
@@ -383,14 +397,12 @@ def deploy(
     )
 
     try:
-        response = datahub_graph.execute_graphql(
-            graphql_query, variables=variables, format_exception=False
-        )
+        response = datahub_graph.execute_graphql(graphql_query, variables=variables)
     except GraphError as graph_error:
-        try:
-            error = json.loads(str(graph_error).replace('"', '\\"').replace("'", '"'))
-            click.secho(error[0]["message"], fg="red", err=True)
-        except Exception:
+        message = cli_utils.graphql_error_message(graph_error)
+        if message is not None:
+            click.secho(message, fg="red", err=True)
+        else:
             click.secho(
                 f"Could not create ingestion source:\n{graph_error}", fg="red", err=True
             )

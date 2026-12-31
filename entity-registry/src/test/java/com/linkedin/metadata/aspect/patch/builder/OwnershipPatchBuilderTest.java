@@ -7,9 +7,15 @@ import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import com.linkedin.common.Owner;
+import com.linkedin.common.Ownership;
+import com.linkedin.common.OwnershipSource;
+import com.linkedin.common.OwnershipSourceType;
 import com.linkedin.common.OwnershipType;
 import com.linkedin.common.urn.CorpuserUrn;
 import com.linkedin.common.urn.Urn;
+import com.linkedin.metadata.aspect.patch.template.common.GenericPatchTemplate;
+import com.linkedin.metadata.aspect.patch.template.common.OwnershipTemplate;
 import java.net.URISyntaxException;
 import java.util.List;
 import org.apache.commons.lang3.tuple.ImmutableTriple;
@@ -173,5 +179,49 @@ public class OwnershipPatchBuilderTest {
       assertTrue(operation.getRight().isObject());
       assertEquals(operation.getRight().get("owner").asText(), ownerUrn.toString());
     }
+  }
+
+  private static Ownership applyToEmptyOwnership(OwnershipPatchBuilder patchBuilder)
+      throws Exception {
+    OwnershipTemplate template = new OwnershipTemplate();
+    return GenericPatchTemplate.<Ownership>builder()
+        .genericJsonPatch(patchBuilder.getJsonPatch())
+        .templateType(Ownership.class)
+        .templateDefault(template.getDefault())
+        .build()
+        .applyPatch(template.getDefault());
+  }
+
+  @Test
+  public void testAddOwnerWithSourceSurvivesPatchApplication() throws Exception {
+    Urn ownerUrn = CorpuserUrn.createFromString(TEST_OWNER_URN);
+    OwnershipSource source =
+        new OwnershipSource().setType(OwnershipSourceType.SERVICE).setUrl("https://example.com");
+
+    builder.addOwner(ownerUrn, OwnershipType.TECHNICAL_OWNER, null, source);
+    Ownership result = applyToEmptyOwnership(builder);
+
+    assertEquals(result.getOwners().size(), 1);
+    Owner owner = result.getOwners().get(0);
+    assertEquals(owner.getOwner(), ownerUrn);
+    assertEquals(owner.getType(), OwnershipType.TECHNICAL_OWNER);
+    assertEquals(owner.getSource(), source);
+  }
+
+  @Test
+  public void testAddOwnerWithSourceReplacesSameOwnerAndType() throws Exception {
+    Urn ownerUrn = CorpuserUrn.createFromString(TEST_OWNER_URN);
+
+    builder
+        .addOwner(ownerUrn, OwnershipType.TECHNICAL_OWNER)
+        .addOwner(
+            ownerUrn,
+            OwnershipType.TECHNICAL_OWNER,
+            null,
+            new OwnershipSource().setType(OwnershipSourceType.SERVICE));
+    Ownership result = applyToEmptyOwnership(builder);
+
+    assertEquals(result.getOwners().size(), 1);
+    assertEquals(result.getOwners().get(0).getSource().getType(), OwnershipSourceType.SERVICE);
   }
 }

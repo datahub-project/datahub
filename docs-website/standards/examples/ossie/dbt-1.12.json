@@ -1,0 +1,40 @@
+{
+  "version": "0.1.1",
+  "semantic_model": [
+    {
+      "name": "sales",
+      "datasets": [
+        {
+          "name": "orders",
+          "source": "analytics.public.fct_orders",
+          "fields": [
+            {
+              "name": "order_id",
+              "expression": {
+                "dialects": [
+                  {
+                    "dialect": "ANSI_SQL",
+                    "expression": "order_id"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ],
+      "metrics": [
+        {
+          "name": "order_count",
+          "expression": {
+            "dialects": [
+              {
+                "dialect": "ANSI_SQL",
+                "expression": "COUNT(orders.order_id)"
+              }
+            ]
+          }
+        }
+      ]
+    }
+  ]
+}

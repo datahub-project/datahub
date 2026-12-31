@@ -6,13 +6,13 @@ import pytest
 from confluent_kafka.schema_registry.error import SchemaRegistryError
 
 from datahub.configuration.common import ConfigurationError, ConfigurationWarning
+from datahub.emitter.generic_emitter import warn_mce_deprecated
 from datahub.emitter.kafka_emitter import (
     DEFAULT_MCP_KAFKA_TOPIC,
     MCE_KEY,
     MCP_KEY,
     DatahubKafkaEmitter,
     KafkaEmitterConfig,
-    _warn_mce_deprecated,
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.errors import DataHubDeprecationWarning
@@ -29,8 +29,8 @@ from datahub.metadata.schema_classes import (
 
 class KafkaEmitterTest(unittest.TestCase):
     def setUp(self):
-        _warn_mce_deprecated.cache_clear()
-        self.addCleanup(_warn_mce_deprecated.cache_clear)
+        warn_mce_deprecated.cache_clear()
+        self.addCleanup(warn_mce_deprecated.cache_clear)
 
     def test_kafka_emitter_config(self):
         with self.assertNoLogs("datahub.emitter.kafka_emitter", "WARNING"):
@@ -70,7 +70,8 @@ class KafkaEmitterTest(unittest.TestCase):
         ownership = OwnershipClass(owners=[])
         mce = MetadataChangeEvent(
             proposedSnapshot=DatasetSnapshotClass(
-                urn="urn:li:dataset:123", aspects=[status, ownership]
+                urn="urn:li:dataset:(urn:li:dataPlatform:test,123,PROD)",
+                aspects=[status, ownership],
             )
         )
 
@@ -84,7 +85,9 @@ class KafkaEmitterTest(unittest.TestCase):
         values = [c.kwargs["value"] for c in produce_calls]
         assert all(isinstance(v, MetadataChangeProposalWrapper) for v in values)
         assert [v.aspect for v in values] == [status, ownership]
-        assert {c.kwargs["key"] for c in produce_calls} == {"urn:li:dataset:123"}
+        assert {c.kwargs["key"] for c in produce_calls} == {
+            "urn:li:dataset:(urn:li:dataPlatform:test,123,PROD)"
+        }
 
         # One callback per MCE, fired once every aspect is delivered.
         for c in produce_calls:
@@ -101,7 +104,7 @@ class KafkaEmitterTest(unittest.TestCase):
         )
         mce = MetadataChangeEvent(
             proposedSnapshot=DatasetSnapshotClass(
-                urn="urn:li:dataset:123",
+                urn="urn:li:dataset:(urn:li:dataPlatform:test,123,PROD)",
                 aspects=[StatusClass(removed=False), OwnershipClass(owners=[])],
             )
         )
@@ -123,7 +126,7 @@ class KafkaEmitterTest(unittest.TestCase):
         )
         mce = MetadataChangeEvent(
             proposedSnapshot=DatasetSnapshotClass(
-                urn="urn:li:dataset:123",
+                urn="urn:li:dataset:(urn:li:dataPlatform:test,123,PROD)",
                 aspects=[StatusClass(removed=False), OwnershipClass(owners=[])],
             )
         )
@@ -147,7 +150,9 @@ class KafkaEmitterTest(unittest.TestCase):
             )
         )
         mce = MetadataChangeEvent(
-            proposedSnapshot=DatasetSnapshotClass(urn="urn:li:dataset:123", aspects=[])
+            proposedSnapshot=DatasetSnapshotClass(
+                urn="urn:li:dataset:(urn:li:dataPlatform:test,123,PROD)", aspects=[]
+            )
         )
         results = []
 
@@ -166,13 +171,14 @@ class KafkaEmitterTest(unittest.TestCase):
         )
         mce = MetadataChangeEvent(
             proposedSnapshot=DatasetSnapshotClass(
-                urn="urn:li:dataset:123", aspects=[StatusClass(removed=False)]
+                urn="urn:li:dataset:(urn:li:dataPlatform:test,123,PROD)",
+                aspects=[StatusClass(removed=False)],
             )
         )
 
         with (
             pytest.warns(DataHubDeprecationWarning) as warned,
-            self.assertLogs("datahub.emitter.kafka_emitter", "WARNING") as logs,
+            self.assertLogs("datahub.emitter.generic_emitter", "WARNING") as logs,
         ):
             emitter.emit(mce, callback=lambda err, msg: None)
             emitter.emit(mce, callback=lambda err, msg: None)

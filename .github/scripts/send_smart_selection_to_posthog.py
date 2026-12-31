@@ -18,7 +18,7 @@ import os
 from pathlib import Path
 from typing import Any, Callable, Dict, Mapping, Optional, TypeVar
 
-from send_failed_tests_to_posthog import PostHogConfig, capture_event
+from send_failed_tests_to_posthog import capture_event, send_selection_event
 
 EVENT = "ci_smart_selection"
 
@@ -79,6 +79,8 @@ def build_properties(
         "head_sha": get("HEAD_SHA"),
         "pr_number": _number(get("PR_NUMBER"), int),
         "framework": get("TEST_FRAMEWORK"),
+        # Which e2e lane planned it (docker, docker-free); empty when unset.
+        "lane": get("TEST_LANE"),
         "mode": get("SMART_MODE"),
         "confidence": get("SMART_CONFIDENCE"),
         "failsafe_reason": failsafe_reason,
@@ -110,18 +112,7 @@ def main() -> None:
     plan_file = os.environ.get("PLAN_FILE", "").strip()
     plan = load_plan(Path(plan_file)) if plan_file else None
     properties = build_properties(os.environ, plan)
-    config = PostHogConfig(
-        api_key=api_key,
-        host=os.environ.get("POSTHOG_HOST") or "https://app.posthog.com",
-    )
-    print(json.dumps(properties, indent=2, sort_keys=True))
-    if capture_event(
-        config,
-        EVENT,
-        properties,
-        f"github-actions-{properties['repository'] or 'unknown'}",
-    ):
-        print(f"✅ Sent {EVENT}")
+    send_selection_event(api_key, EVENT, properties, capture_event)
 
 
 if __name__ == "__main__":

@@ -2,6 +2,7 @@ package com.linkedin.datahub.upgrade.system.elasticsearch.steps;
 
 import static com.linkedin.datahub.upgrade.system.elasticsearch.util.IndexUtils.getAllReindexConfigs;
 import static com.linkedin.datahub.upgrade.system.elasticsearch.util.IndexUtils.requireIndexBuilder;
+import static com.linkedin.datahub.upgrade.system.elasticsearch.util.IndexUtils.withLiveHash;
 import static com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3SearchDocumentProjector.URN_FIELD;
 
 import com.linkedin.common.urn.Urn;
@@ -186,7 +187,9 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
           // row, or a fill the non-blocking phase resumes from its own checkpoint. A replaced
           // cluster (new OpenSearch volume, upgrade history kept in primary storage) has the row
           // and not the index, so the missing index is created again.
-          if (config.exists() && ownedByThisDeploy(upgradeState, config.name())) {
+          if (config.exists()
+              && ownedByThisDeploy(upgradeState, config.name())
+              && !mappingsChangedSinceCompleted(upgradeState, config)) {
             log.info(
                 "Index {} already {} in previous run, skipping",
                 config.name(),
@@ -221,6 +224,10 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
                     null,
                     false,
                     IncrementalReindexState.Status.COMPLETED);
+            upgradeState =
+                IncrementalReindexState.setTargetHash(
+                    upgradeState, config.name(), config.targetStateHash());
+            upgradeState = withLiveHash(opContext, upgradeState, config, indexBuilder);
             upgradeState =
                 IncrementalReindexState.setIndexVersion(
                     upgradeState, config.name(), indexVersionOf(config.name()));
@@ -305,6 +312,7 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
               // FAILED so the next run rebuilds it.
               upgradeState =
                   IncrementalReindexState.setPhase1Completed(upgradeState, config.name());
+              upgradeState = withLiveHash(opContext, upgradeState, config, indexBuilder);
               checkpoint(context, upgradeState, DataHubUpgradeState.IN_PROGRESS);
               continue;
             }
@@ -317,6 +325,22 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
           Set<String> oldBackingIndices = indexBuilder.getBackingIndices(opContext, config.name());
           String oldBackingIndexName =
               oldBackingIndices.size() == 1 ? oldBackingIndices.iterator().next() : null;
+
+          // Rebuilding a finished row opens a new reindex window. Its catch-up verdict belongs to
+          // the previous window, and a terminal one makes catch-up skip the writes that land on
+          // the source while this reindex runs. Dropped before the build so that a crash leaves an
+          // extra replay, never a skipped one.
+          if (existingStatus.isPresent()
+              && (existingStatus.get() == IncrementalReindexState.Status.COMPLETED
+                  || existingStatus.get() == IncrementalReindexState.Status.DUAL_WRITE_DISABLED)) {
+            // The fill start opens the catch-up window of a filled index. Once that window has
+            // been caught up, the rebuild copies a complete index and opens its own, so the fill
+            // start must not pull the rebuild's replay back to the original fill. Until then it
+            // stays: the rebuild copies an index that still lacks those writes.
+            if (clearCatchUpVerdict(context, config.name())) {
+              upgradeState = IncrementalReindexState.clearFillStart(upgradeState, config.name());
+            }
+          }
 
           IncrementalReindexResult result =
               indexBuilder.buildIndexIncremental(opContext, config, upgradeVersion);
@@ -332,6 +356,9 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
                   result.taskId(),
                   requiresDataBackfill,
                   IncrementalReindexState.Status.IN_PROGRESS);
+          upgradeState =
+              IncrementalReindexState.setTargetHash(
+                  upgradeState, config.name(), config.targetStateHash());
           upgradeState =
               IncrementalReindexState.setIndexVersion(
                   upgradeState, config.name(), indexVersionOf(config.name()));
@@ -358,6 +385,7 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
             log.info(
                 "Index {} had 0 docs, next index created as empty, alias swapped", config.name());
             upgradeState = IncrementalReindexState.setPhase1Completed(upgradeState, config.name());
+            upgradeState = withLiveHash(opContext, upgradeState, config, indexBuilder);
             checkpoint(context, upgradeState, DataHubUpgradeState.IN_PROGRESS);
             continue;
           }
@@ -404,6 +432,7 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
           // failed swap above returns before reaching here, having escalated the index to FAILED
           // so the next run rebuilds it.
           upgradeState = IncrementalReindexState.setPhase1Completed(upgradeState, config.name());
+          upgradeState = withLiveHash(opContext, upgradeState, config, indexBuilder);
           checkpoint(context, upgradeState, DataHubUpgradeState.IN_PROGRESS);
         }
 
@@ -625,6 +654,48 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
      * completes.
      */
     REBUILD_INTO_NEXT
+  }
+
+  /**
+   * A COMPLETED row records that an earlier run built the index, not the mappings this build wants.
+   * Config-driven mapping changes (such as a new embedding model) do not change the upgrade
+   * version, so a completed index whose live mapping still differs must be rebuilt. Catch-up moves
+   * a COMPLETED row to DUAL_WRITE_DISABLED when rollback dual-write is off, which is the default,
+   * so that status is finished in the same sense.
+   *
+   * <p>Unless nothing changed since: the row was started for this exact target and the index still
+   * reads back as it did when the row completed. A rebuild from the same inputs would leave the
+   * same difference, so rebuilding again would repeat on every run. A row without the hashes, from
+   * before they were recorded, counts as changed.
+   */
+  private static boolean mappingsChangedSinceCompleted(
+      Map<String, String> upgradeState, ReindexConfig config) {
+    if (!config.requiresReindex()
+        || IncrementalReindexState.getStatus(upgradeState, config.name())
+            .filter(
+                status ->
+                    status == IncrementalReindexState.Status.COMPLETED
+                        || status == IncrementalReindexState.Status.DUAL_WRITE_DISABLED)
+            .isEmpty()) {
+      return false;
+    }
+    Optional<String> targetHash =
+        IncrementalReindexState.get(
+            upgradeState, config.name(), IncrementalReindexState.TARGET_HASH);
+    Optional<String> liveHash =
+        IncrementalReindexState.get(upgradeState, config.name(), IncrementalReindexState.LIVE_HASH);
+    if (targetHash.isEmpty() || liveHash.isEmpty()) {
+      return true;
+    }
+    if (targetHash.get().equals(config.targetStateHash())
+        && liveHash.get().equals(config.currentStateHash())) {
+      log.warn(
+          "Index {} still differs from its target after the rebuild this row records, and neither"
+              + " the target nor the index changed since; not rebuilding it again",
+          config.name());
+      return false;
+    }
+    return true;
   }
 
   /**
@@ -919,6 +990,9 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
         IncrementalReindexState.setBackfillPending(
             upgradeState, config.name(), fillTarget, startTime);
     upgradeState =
+        IncrementalReindexState.setTargetHash(
+            upgradeState, config.name(), config.targetStateHash());
+    upgradeState =
         IncrementalReindexState.setIndexVersion(
             upgradeState, config.name(), indexVersionOf(config.name()));
     if (oldIdSchemeStale) {
@@ -945,25 +1019,33 @@ public class BuildIndicesIncrementalStep implements UpgradeStep {
   /**
    * Drops this index's catch-up verdict and resume cursor when a new fill replaces one that already
    * finished. No catch-up result is written when this index has neither.
+   *
+   * @return whether the dropped verdict was terminal, that is, catch-up of the previous window had
+   *     finished
    */
-  private void clearCatchUpVerdict(UpgradeContext context, String indexName) {
+  private boolean clearCatchUpVerdict(UpgradeContext context, String indexName) {
     Urn catchUpUrn =
         BootstrapStep.getUpgradeUrn(
             IncrementalReindexState.CATCH_UP_UPGRADE_ID_PREFIX + "_" + upgradeVersion);
     Optional<DataHubUpgradeResult> previous =
         context.upgrade().getUpgradeResult(opContext, catchUpUrn, entityService);
     if (previous.isEmpty() || previous.get().getResult() == null) {
-      return;
+      return false;
     }
     Map<String, String> existing = previous.get().getResult();
+    boolean caughtUp =
+        IncrementalReindexState.getCatchUpStatus(existing, indexName)
+            .map(IncrementalReindexState.CatchUpStatus::isTerminal)
+            .orElse(false);
     Map<String, String> cleared = IncrementalReindexState.clearCatchUpStatus(existing, indexName);
     if (cleared.equals(existing)) {
-      return;
+      return caughtUp;
     }
     context
         .upgrade()
         .setUpgradeResult(
             opContext, catchUpUrn, entityService, DataHubUpgradeState.IN_PROGRESS, cleared);
+    return caughtUp;
   }
 
   private EntityIndexVersion indexVersionOf(String indexName) {

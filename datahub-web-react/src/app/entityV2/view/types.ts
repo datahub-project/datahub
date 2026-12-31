@@ -43,6 +43,12 @@ export interface ViewBuilderState {
     description?: string | null;
 
     /**
+     * The search template URN that searches through the View use. Kept here rather than under
+     * definition, because the definition builder replaces the whole definition on every filter edit.
+     */
+    searchTemplate?: string | null;
+
+    /**
      * The definition of the View
      */
     definition?: {

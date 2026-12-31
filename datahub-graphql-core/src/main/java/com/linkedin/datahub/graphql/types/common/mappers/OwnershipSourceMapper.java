@@ -3,6 +3,7 @@ package com.linkedin.datahub.graphql.types.common.mappers;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.OwnershipSource;
 import com.linkedin.datahub.graphql.generated.OwnershipSourceType;
+import com.linkedin.datahub.graphql.types.common.mappers.util.UnknownEnumValues;
 import com.linkedin.datahub.graphql.types.mappers.ModelMapper;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -29,7 +30,10 @@ public class OwnershipSourceMapper
       @Nonnull final com.linkedin.common.OwnershipSource ownershipSource) {
     final OwnershipSource result = new OwnershipSource();
     result.setUrl(ownershipSource.getUrl());
-    result.setType(Enum.valueOf(OwnershipSourceType.class, ownershipSource.getType().toString()));
+    // A source type only a newer version knows falls back to OTHER.
+    result.setType(
+        UnknownEnumValues.map(
+            OwnershipSourceType.class, ownershipSource.getType(), OwnershipSourceType.OTHER));
     return result;
   }
 }

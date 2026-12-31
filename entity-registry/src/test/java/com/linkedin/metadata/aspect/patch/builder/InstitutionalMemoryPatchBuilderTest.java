@@ -4,9 +4,16 @@ import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertThrows;
+import static org.testng.Assert.assertTrue;
 
+import com.linkedin.common.AuditStamp;
+import com.linkedin.common.InstitutionalMemory;
+import com.linkedin.common.InstitutionalMemoryMetadata;
+import com.linkedin.common.InstitutionalMemoryMetadataArray;
+import com.linkedin.common.url.Url;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
+import com.linkedin.metadata.aspect.patch.template.common.GenericPatchTemplate;
 import jakarta.json.JsonObject;
 import jakarta.json.JsonValue;
 import java.util.List;
@@ -68,6 +75,56 @@ public class InstitutionalMemoryPatchBuilderTest {
     assertEquals(urlOp.getOp(), "remove");
     assertEquals(urlOp.getPath(), "/elements/" + ENCODED_URL);
     assertNull(urlOp.getValue());
+  }
+
+  @Test
+  public void testReplaceLinksKeepsOtherUrlsAndDropsOtherDescriptionsForTheUrl() throws Exception {
+    InstitutionalMemory existing =
+        new InstitutionalMemory()
+            .setElements(
+                new InstitutionalMemoryMetadataArray(
+                    link(URL, "old label"), link("https://example.org/b", "other")));
+    InstitutionalMemoryPatchBuilder builder =
+        new InstitutionalMemoryPatchBuilder()
+            .urn(UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,SampleTable,PROD)"))
+            .replaceLinks(URL, "new label", UrnUtils.getUrn("urn:li:corpuser:datahub"));
+
+    InstitutionalMemory result =
+        GenericPatchTemplate.<InstitutionalMemory>builder()
+            .genericJsonPatch(builder.getJsonPatch())
+            .templateType(InstitutionalMemory.class)
+            .templateDefault(
+                new InstitutionalMemory().setElements(new InstitutionalMemoryMetadataArray()))
+            .build()
+            .applyPatch(existing);
+
+    List<String> links =
+        result.getElements().stream()
+            .map(e -> e.getUrl().toString() + " " + e.getDescription())
+            .toList();
+    assertEquals(links.size(), 2, links.toString());
+    assertTrue(links.contains(URL + " new label"), links.toString());
+    assertTrue(links.contains("https://example.org/b other"), links.toString());
+  }
+
+  @Test
+  public void testReplaceLinksRejectsDisallowedSchemes() {
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            new InstitutionalMemoryPatchBuilder()
+                .replaceLinks(
+                    "git@github.com:my-org/my-repo.git",
+                    "x",
+                    UrnUtils.getUrn("urn:li:corpuser:datahub")));
+  }
+
+  private static InstitutionalMemoryMetadata link(String url, String description) {
+    return new InstitutionalMemoryMetadata()
+        .setUrl(new Url(url))
+        .setDescription(description)
+        .setCreateStamp(
+            new AuditStamp().setTime(0L).setActor(UrnUtils.getUrn("urn:li:corpuser:jdoe")));
   }
 
   @Test

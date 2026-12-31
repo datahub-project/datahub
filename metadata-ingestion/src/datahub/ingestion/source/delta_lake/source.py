@@ -103,6 +103,7 @@ OPERATION_STATEMENT_TYPES = {
         SourceCapabilityModifier.FOLDER,
     ],
 )
+@capability(SourceCapability.PLATFORM_INSTANCE, "Enabled by default")
 class DeltaLakeSource(StatefulIngestionSourceBase):
     """
     This plugin extracts:

@@ -121,6 +121,7 @@ USER_FACING_GLOBS = (
     "datahub-web-react/src/*",
     "docker/*.env",
     "docker/*/env/*",
+    "env/*.env",
     "docker/*compose*.yml",
     "metadata-models/src/main/pegasus/*",
 )
@@ -131,6 +132,7 @@ ENV_CONFIG_GLOBS = (
     "datahub-frontend/conf/application.conf",
     "docker/*.env",
     "docker/*/env/*",
+    "env/*.env",
 )
 ENV_REF = re.compile(r"\$\{\??([A-Z][A-Z0-9_]{3,})")
 ENV_ASSIGN = re.compile(r"^\s*([A-Z][A-Z0-9_]{3,})=")

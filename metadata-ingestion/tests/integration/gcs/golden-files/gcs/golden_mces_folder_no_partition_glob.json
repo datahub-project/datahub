@@ -11,6 +11,7 @@
             },
             "externalUrl": "https://console.cloud.google.com/storage/browser/my-test-bucket/folder_a/folder_aa/folder_aaa/food_parquet/",
             "name": "food_parquet",
+            "qualifiedName": "my-test-bucket/folder_a/folder_aa/folder_aaa/food_parquet",
             "description": "",
             "tags": []
         }

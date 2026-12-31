@@ -16,5 +16,12 @@ public class SearchV3Configuration {
   /** Project semanticContent embeddings into the V3 document. Off leaves embeddings unset. */
   private boolean vectorProjectionEnabled = false;
 
+  /**
+   * When a template search fetches a ranking window wider than the page, read the source fields
+   * that matched-field reporting scans only for the returned page, in one extra request after
+   * ranking, instead of for every hit in the window.
+   */
+  private boolean deferMatchedFieldSource;
+
   private SearchTemplateConfiguration templates = new SearchTemplateConfiguration();
 }

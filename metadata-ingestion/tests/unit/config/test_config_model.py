@@ -261,6 +261,37 @@ def test_config_redaction_connection_string():
     }
 
 
+def test_config_redaction_headers():
+    obj = {
+        "sink": {
+            "config": {
+                "server": "http://localhost:8080",
+                "extra_headers": {
+                    "Authorization": "Basic dXNlcjpwYXNz",
+                    "X-Custom": "opaque-value",
+                    "X-Ref": "${HEADER_VALUE}",
+                },
+            }
+        },
+        "headers": {"AUTHORIZATION": "Bearer abc"},
+    }
+
+    redacted = redact_raw_config(obj)
+    assert redacted == {
+        "sink": {
+            "config": {
+                "server": "http://localhost:8080",
+                "extra_headers": {
+                    "Authorization": "********",
+                    "X-Custom": "********",
+                    "X-Ref": "${HEADER_VALUE}",
+                },
+            }
+        },
+        "headers": {"AUTHORIZATION": "********"},
+    }
+
+
 def test_config_redaction_2():
     obj = {
         "config": {
@@ -282,6 +313,49 @@ def test_config_redaction_2():
                     "s3.secret-access-key": "********",
                 }
             }
+        },
+    }
+
+
+def test_config_redaction_kafka_client_properties():
+    obj = {
+        "connection": {
+            "consumer_config": {
+                "security.protocol": "SASL_SSL",
+                "sasl.username": "my-api-key",
+                "sasl.password": "my-api-secret",
+                "ssl.key.password": "my-key-password",
+                "sasl.oauthbearer.client.secret": "my-client-secret",
+                "ssl.key.pem": "-----BEGIN PRIVATE KEY-----",
+                "sasl.oauthbearer.assertion.private.key.pem": "-----BEGIN PRIVATE KEY-----",
+                "sasl.oauthbearer.assertion.private.key.passphrase": "my-passphrase",
+            },
+            "schema_registry_config": {
+                "bearer.auth.token": "my-bearer-token",
+                "basic.auth.user.info": "registry-key:registry-secret",
+                "value.converter.basic.auth.user.info": "registry-key:registry-secret",
+            },
+        },
+    }
+
+    redacted = redact_raw_config(obj)
+    assert redacted == {
+        "connection": {
+            "consumer_config": {
+                "security.protocol": "SASL_SSL",
+                "sasl.username": "my-api-key",
+                "sasl.password": "********",
+                "ssl.key.password": "********",
+                "sasl.oauthbearer.client.secret": "********",
+                "ssl.key.pem": "********",
+                "sasl.oauthbearer.assertion.private.key.pem": "********",
+                "sasl.oauthbearer.assertion.private.key.passphrase": "********",
+            },
+            "schema_registry_config": {
+                "bearer.auth.token": "********",
+                "basic.auth.user.info": "********",
+                "value.converter.basic.auth.user.info": "********",
+            },
         },
     }
 

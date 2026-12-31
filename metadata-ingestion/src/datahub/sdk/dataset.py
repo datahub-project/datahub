@@ -40,8 +40,10 @@ from datahub.sdk._shared import (
     TermInputType,
     TermsInputType,
     make_time_stamp,
+    parse_dataset_urn_input,
     parse_time_stamp,
 )
+from datahub.sdk._upstream_metrics import HasUpstreamMetrics, UpstreamMetricsInputType
 from datahub.sdk._utils import add_list_unique, remove_list_unique
 from datahub.sdk.entity import Entity, ExtraAspectsType
 from datahub.utilities.sentinels import Unset, unset
@@ -94,7 +96,9 @@ def _parse_upstream_input(
         return upstream_input
     elif isinstance(upstream_input, (str, DatasetUrn)):
         return models.UpstreamClass(
-            dataset=str(upstream_input),
+            dataset=str(
+                parse_dataset_urn_input(upstream_input, input_name="upstreams")
+            ),
             type=models.DatasetLineageTypeClass.TRANSFORMED,
         )
     else:
@@ -149,6 +153,7 @@ def _parse_upstream_lineage_input(
         tll = []
         cll = []
         for dataset_urn, column_lineage in upstream_input.items():
+            dataset_urn = parse_dataset_urn_input(dataset_urn, input_name="upstreams")
             tll.append(
                 models.UpstreamClass(
                     dataset=str(dataset_urn),
@@ -443,6 +448,7 @@ class Dataset(
     HasTerms,
     HasDomain,
     HasStructuredProperties,
+    HasUpstreamMetrics,
     Entity,
 ):
     """Represents a dataset in DataHub.
@@ -535,6 +541,7 @@ class Dataset(
         # Dataset-specific aspects.
         schema: Optional[SchemaFieldsInputType] = None,
         upstreams: Optional[UpstreamLineageInputType] = None,
+        upstream_metrics: Optional[UpstreamMetricsInputType] = None,
         structured_properties: Optional[StructuredPropertyInputType] = None,
         extra_aspects: ExtraAspectsType = None,
         # View lineage parsing option.
@@ -565,6 +572,8 @@ class Dataset(
             extra_aspects: Optional list of additional aspects.
             schema: Optional schema definition for the dataset.
             upstreams: Optional upstream lineage information.
+            upstream_metrics: Optional metrics this dataset reads. Omit to leave
+                the server's edges alone; pass ``[]`` to clear them.
             parse_view_lineage: Whether to auto-parse lineage from view_definition SQL.
                 None (default): auto-parse in SDK mode, skip in ingestion framework.
                 True: force parsing (even in ingestion framework).
@@ -585,6 +594,8 @@ class Dataset(
             self._set_schema(schema)
         if upstreams is not None:
             self.set_upstreams(upstreams)
+        if upstream_metrics is not None:
+            self.set_upstream_metrics(upstream_metrics)
 
         if description is not None:
             self.set_description(description)
@@ -618,8 +629,7 @@ class Dataset(
         if domain is not None:
             self.set_domain(domain)
         if structured_properties is not None:
-            for key, value in structured_properties.items():
-                self.set_structured_property(property_urn=key, values=value)
+            self._set_structured_properties_input(structured_properties)
 
     @classmethod
     def _new_from_graph(cls, urn: Urn, current_aspects: models.AspectBag) -> Self:

@@ -1,12 +1,15 @@
 """Comprehensive tests for transform_plugins module."""
 
-from typing import Dict
+import subprocess
+import sys
+from typing import Dict, List
 from unittest.mock import Mock, patch
 
 import jpype
 import pytest
 
 from datahub.ingestion.source.kafka_connect.transform_plugins import (
+    ByLogicalTableRouterPlugin,
     ComplexTransformPlugin,
     RegexRouterPlugin,
     ReplaceFieldPlugin,
@@ -171,8 +174,8 @@ class TestRegexRouterPlugin:
         assert result == ["customer_events"]
 
     @patch(
-        "datahub.ingestion.source.kafka_connect.transform_plugins.JAVA_REGEX_AVAILABLE",
-        False,
+        "datahub.ingestion.source.kafka_connect.transform_plugins.load_java_pattern_class",
+        lambda: None,
     )
     def test_apply_forward_jpype_not_available(self) -> None:
         """Test error when JPype is not available."""
@@ -185,6 +188,59 @@ class TestRegexRouterPlugin:
 
         with pytest.raises(ValueError, match="RegexRouter transform requires JPype"):
             plugin.apply_forward(["test-topic"], config)
+
+
+class TestByLogicalTableRouterPlugin:
+    TYPE = "io.debezium.transforms.ByLogicalTableRouter"
+
+    def _route(self, topics: List[str], regex: str, replacement: str) -> List[str]:
+        config = TransformConfig(
+            name="Reroute",
+            type=self.TYPE,
+            config={"topic.regex": regex, "topic.replacement": replacement},
+        )
+        return ByLogicalTableRouterPlugin().apply_forward(topics, config)
+
+    def test_registered_and_applied_automatically(self) -> None:
+        registry = TransformPluginRegistry()
+        assert isinstance(registry.get_plugin(self.TYPE), ByLogicalTableRouterPlugin)
+        assert registry.should_apply_automatically(self.TYPE)
+
+    def test_merges_shard_tables_into_logical_topic(self) -> None:
+        result = self._route(
+            ["shard1.inventory.orders", "shard2.inventory.orders"],
+            "(shard\\d)\\.(.*)\\.(.*)",
+            "cdc-$3",
+        )
+        assert result == ["cdc-orders", "cdc-orders"]
+
+    def test_requires_full_match(self) -> None:
+        # A partial match leaves the topic as is, unlike a substring replace.
+        assert self._route(["shard1.inventory.orders"], "inventory", "x") == [
+            "shard1.inventory.orders"
+        ]
+
+    def test_empty_result_keeps_original_topic(self) -> None:
+        assert self._route(["shard1.inventory.orders"], ".*", "") == [
+            "shard1.inventory.orders"
+        ]
+
+    def test_noop_reroute_then_regex_router(self) -> None:
+        # Used to keep per-table schema names while RegexRouter renames the topic.
+        config = {
+            "transforms": "Reroute,Rename",
+            "transforms.Reroute.type": self.TYPE,
+            "transforms.Reroute.topic.regex": "shard1\\.inventory\\.(.*)",
+            "transforms.Reroute.topic.replacement": "shard1.inventory.$1",
+            "transforms.Rename.type": "org.apache.kafka.connect.transforms.RegexRouter",
+            "transforms.Rename.regex": "shard1\\.inventory\\.(.*)",
+            "transforms.Rename.replacement": "shard1.changes",
+        }
+
+        result = TransformPipeline().apply_forward(["shard1.inventory.orders"], config)
+
+        assert result.topics == ["shard1.changes"]
+        assert result.warnings == []
 
 
 class TestComplexTransformPlugin:
@@ -634,3 +690,124 @@ class TestGetTransformPipeline:
 
         # Should be the same instance (cached)
         assert pipeline1 is pipeline2
+
+
+def test_import_does_not_start_jvm() -> None:
+    # A JVM left running by a bare import outlives the interpreter and can abort
+    # the process at exit from a JPype GC callback, so the JVM must only start
+    # when a Java regex is first needed. A fresh interpreter is required: the
+    # session fixture in conftest.py has already started a JVM in this one.
+    probe = (
+        "import jpype\n"
+        "import datahub.ingestion.source.kafka_connect.transform_plugins\n"
+        "print(jpype.isJVMStarted())\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip().splitlines()[-1] == "False"
+
+
+def test_import_leaves_protobuf_packages_importable() -> None:
+    # jpype.imports claims top-level packages such as `com` and `org` for Java.
+    # Without a running JVM it fails every such import, so registering it at
+    # import time broke protobuf schemas whose package starts with `com.`: the
+    # generated `com/..._pb2` modules could not be imported and their fields were
+    # dropped. A fresh interpreter is required: the session fixture in
+    # conftest.py has already started a JVM in this one.
+    probe = (
+        "import datahub.ingestion.source.kafka_connect.kafka_connect\n"
+        "from datahub.ingestion.extractor.protobuf_util import (\n"
+        "    ProtobufSchema, protobuf_schema_to_mce_fields)\n"
+        "main = ProtobufSchema('main.proto', 'syntax = \"proto3\";\\n'\n"
+        "    'import \"com/acme/dep.proto\";\\n'\n"
+        "    'message Main { com.acme.Dep dep = 1; }\\n')\n"
+        "dep = ProtobufSchema('com/acme/dep.proto', 'syntax = \"proto3\";\\n'\n"
+        "    'package com.acme;\\n'\n"
+        "    'message Dep { string id = 1; }\\n')\n"
+        "print(len(protobuf_schema_to_mce_fields(main, [dep])))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip().splitlines()[-1] == "2"
+
+
+def test_protobuf_packages_stay_importable_once_the_jvm_runs() -> None:
+    # The counterpart of the test above, and the state a running source leaves the
+    # process in: the JVM is up and Java regexes work, while protobuf modules under
+    # `com/` still import normally.
+    probe = (
+        "from datahub.ingestion.source.kafka_connect.kafka_connect import (\n"
+        "    start_jvm_for_java_regex)\n"
+        "from datahub.ingestion.source.kafka_connect.pattern_matchers import (\n"
+        "    JavaRegexMatcher)\n"
+        "from datahub.ingestion.extractor.protobuf_util import (\n"
+        "    ProtobufSchema, protobuf_schema_to_mce_fields)\n"
+        "start_jvm_for_java_regex()\n"
+        "print(JavaRegexMatcher().matches('user-(.*)', 'user-1'))\n"
+        "main = ProtobufSchema('main.proto', 'syntax = \"proto3\";\\n'\n"
+        "    'import \"com/acme/dep.proto\";\\n'\n"
+        "    'message Main { com.acme.Dep dep = 1; }\\n')\n"
+        "dep = ProtobufSchema('com/acme/dep.proto', 'syntax = \"proto3\";\\n'\n"
+        "    'package com.acme;\\n'\n"
+        "    'message Dep { string id = 1; }\\n')\n"
+        "print(len(protobuf_schema_to_mce_fields(main, [dep])))\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip().splitlines()[-2:] == ["True", "2"]
+
+
+def test_java_regex_paths_install_no_global_import_hook() -> None:
+    # jpype.imports claims top-level packages such as `com` and `org` for the whole
+    # process, which once broke protobuf schemas. The source only needs
+    # java.util.regex.Pattern, so none of its Java-regex paths may install it.
+    probe = (
+        "import sys\n"
+        "from datahub.ingestion.source.kafka_connect.kafka_connect import (\n"
+        "    start_jvm_for_java_regex)\n"
+        "from datahub.ingestion.source.kafka_connect.pattern_matchers import (\n"
+        "    JavaRegexMatcher)\n"
+        "from datahub.ingestion.source.kafka_connect.transform_plugins import (\n"
+        "    RegexRouterPlugin, TransformConfig)\n"
+        "start_jvm_for_java_regex()\n"
+        "matcher = JavaRegexMatcher()\n"
+        "print(matcher.matches('db\\\\.orders_.*', 'db.orders_2024'))\n"
+        "print(matcher.filter_matches(['a.*'], ['abc', 'xyz']))\n"
+        "config = TransformConfig(name='Router',\n"
+        "    type='org.apache.kafka.connect.transforms.RegexRouter',\n"
+        "    config={'regex': 'user-(.*)', 'replacement': 'customer_$1'})\n"
+        "print(RegexRouterPlugin().apply_forward(['user-events'], config))\n"
+        "print('jpype.imports' in sys.modules)\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip().splitlines()[-4:] == [
+        "True",
+        "['abc']",
+        "['customer_events']",
+        "False",
+    ]
+
+
+def test_first_regex_transform_starts_the_jvm() -> None:
+    # The counterpart of the test above: in a fresh interpreter, with no JVM yet,
+    # the first RegexRouter evaluation must start one and route correctly.
+    probe = (
+        "import jpype\n"
+        "from datahub.ingestion.source.kafka_connect.transform_plugins import (\n"
+        "    RegexRouterPlugin, TransformConfig)\n"
+        "assert not jpype.isJVMStarted()\n"
+        "config = TransformConfig(name='Router',\n"
+        "    type='org.apache.kafka.connect.transforms.RegexRouter',\n"
+        "    config={'regex': 'user-(.*)', 'replacement': 'customer_$1'})\n"
+        "print(RegexRouterPlugin().apply_forward(['user-events'], config))\n"
+        "print(jpype.isJVMStarted())\n"
+    )
+    result = subprocess.run(
+        [sys.executable, "-c", probe], capture_output=True, text=True, check=True
+    )
+    assert result.stdout.strip().splitlines()[-2:] == ["['customer_events']", "True"]

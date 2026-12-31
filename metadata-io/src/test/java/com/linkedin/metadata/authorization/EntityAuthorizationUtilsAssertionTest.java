@@ -44,6 +44,7 @@ import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.utils.AuditStampUtils;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
+import com.linkedin.structured.StructuredProperties;
 import com.linkedin.test.metadata.aspect.TestEntityRegistry;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
@@ -143,6 +144,30 @@ public class EntityAuthorizationUtilsAssertionTest {
 
     grantEditAssertionsOn(OTHER_DATASET_URN);
     assertEquals(ingest(proposal), List.of(Pair.of(proposal, 200)));
+  }
+
+  @Test
+  public void testStructuredPropertiesFallBackToEditAssertionsOnAssertedEntity() {
+    // The sub-resource gate is denied too (AuthUtil is mocked), so only the fallback can allow.
+    mockPersisted(freshnessOn(DATASET_URN));
+    MetadataChangeProposal proposal =
+        upsert(Constants.STRUCTURED_PROPERTIES_ASPECT_NAME, new StructuredProperties());
+    denyOnAssertion(true);
+
+    assertEquals(ingest(proposal), List.of(Pair.of(proposal, 403)));
+
+    grantEditAssertionsOn(DATASET_URN);
+    assertEquals(ingest(proposal), List.of(Pair.of(proposal, 200)));
+  }
+
+  @Test
+  public void testStructuredPropertiesWithoutAssertedEntityDenied() {
+    MetadataChangeProposal proposal =
+        upsert(Constants.STRUCTURED_PROPERTIES_ASPECT_NAME, new StructuredProperties());
+    denyOnAssertion(true);
+    grantEditAssertionsOn(DATASET_URN);
+
+    assertEquals(ingest(proposal), List.of(Pair.of(proposal, 403)));
   }
 
   @Test

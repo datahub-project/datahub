@@ -57,6 +57,25 @@ export type AddNodeOptions = {
     placement?: 'start' | 'end';
 };
 
+export type MoveNodeOptions = {
+    /**
+     * Position among the destination's siblings. Rollbacks pass the original index so a failed
+     * move puts the document back where it was. Omitted = insert at the top.
+     */
+    index?: number;
+    /**
+     * Rollbacks only: the `hasChildren` the node's current parent had before the failed move.
+     * Used when that parent's children were never loaded, so the move can't be undone by
+     * filtering its child list.
+     */
+    previousParentHasChildren?: boolean;
+};
+
+function insertAt<T>(list: T[], item: T, index: number | undefined): T[] {
+    const at = index === undefined ? 0 : Math.max(0, Math.min(index, list.length));
+    return [...list.slice(0, at), item, ...list.slice(at)];
+}
+
 export type AppendRootNodesOptions = {
     /**
      * Missing-platform prefetch can return a root the user just created or moved.
@@ -81,7 +100,7 @@ interface DocumentTreeContextType {
 
     // Tree mutations (immediate state updates)
     updateNodeTitle: (urn: string, newTitle: string) => void;
-    moveNode: (urn: string, newParentUrn: string | null) => void;
+    moveNode: (urn: string, newParentUrn: string | null, options?: MoveNodeOptions) => void;
     deleteNode: (urn: string) => void;
     addNode: (node: DocumentTreeNode, options?: AddNodeOptions) => void;
     setNodeChildren: (parentUrn: string | null, children: DocumentTreeNode[]) => void;
@@ -117,6 +136,8 @@ export const DocumentTreeProvider: React.FC<{ children: React.ReactNode }> = ({ 
     // Roots added in the client (create, move-to-root, reveal stub). Page-0 reloads
     // keep these and drop previously paged server roots from the prior sort.
     const localRootPlacementsRef = useRef<Map<string, LocalRootPlacement>>(new Map());
+    // Pins of roots that were optimistically moved away, kept so a failed move can restore them.
+    const suspendedRootPlacementsRef = useRef<Map<string, LocalRootPlacement>>(new Map());
 
     // Query: Get a single node
     const getNode = useCallback(
@@ -165,76 +186,76 @@ export const DocumentTreeProvider: React.FC<{ children: React.ReactNode }> = ({ 
     }, []);
 
     // Mutation: Move node to a new parent
-    const moveNode = useCallback(
-        (urn: string, newParentUrn: string | null) => {
-            setNodes((prev) => {
-                const updated = new Map(prev);
-                const node = updated.get(urn);
-                if (!node) return prev;
+    const moveNode = useCallback((urn: string, newParentUrn: string | null, options?: MoveNodeOptions) => {
+        const index = options?.index;
+        setNodes((prev) => {
+            const updated = new Map(prev);
+            const node = updated.get(urn);
+            if (!node) return prev;
 
-                const oldParentUrn = node.parentUrn;
+            const oldParentUrn = node.parentUrn;
 
-                // Update the node's parent
-                updated.set(urn, { ...node, parentUrn: newParentUrn });
+            // Update the node's parent
+            updated.set(urn, { ...node, parentUrn: newParentUrn });
 
-                // Update old parent's children (if loaded)
-                if (oldParentUrn !== null) {
-                    const oldParent = updated.get(oldParentUrn);
-                    if (oldParent?.children) {
-                        updated.set(oldParentUrn, {
-                            ...oldParent,
-                            children: oldParent.children.filter((c) => c.urn !== urn),
-                            hasChildren: oldParent.children.filter((c) => c.urn !== urn).length > 0,
-                        });
-                    }
+            // Update old parent's children (if loaded)
+            if (oldParentUrn !== null) {
+                const oldParent = updated.get(oldParentUrn);
+                if (oldParent?.children) {
+                    updated.set(oldParentUrn, {
+                        ...oldParent,
+                        children: oldParent.children.filter((c) => c.urn !== urn),
+                        hasChildren: oldParent.children.filter((c) => c.urn !== urn).length > 0,
+                    });
+                } else if (oldParent && options?.previousParentHasChildren !== undefined) {
+                    updated.set(oldParentUrn, { ...oldParent, hasChildren: options.previousParentHasChildren });
                 }
+            }
 
-                // Update new parent's children (if loaded)
-                if (newParentUrn !== null) {
-                    const newParent = updated.get(newParentUrn);
-                    if (newParent?.children) {
-                        updated.set(newParentUrn, {
-                            ...newParent,
-                            children: [{ ...node, parentUrn: newParentUrn }, ...newParent.children], // Add at top
-                            hasChildren: true,
-                        });
-                    } else if (newParent) {
-                        // Parent's children not loaded yet - initialize with this node
-                        updated.set(newParentUrn, {
-                            ...newParent,
-                            children: [{ ...node, parentUrn: newParentUrn }],
-                            hasChildren: true,
-                        });
-                    }
+            // Update new parent's children (if loaded)
+            if (newParentUrn !== null) {
+                const newParent = updated.get(newParentUrn);
+                if (newParent?.children) {
+                    updated.set(newParentUrn, {
+                        ...newParent,
+                        children: insertAt(newParent.children, { ...node, parentUrn: newParentUrn }, index),
+                        hasChildren: true,
+                    });
+                } else if (newParent) {
+                    // Children not loaded yet: leave them unloaded so expanding fetches the full list.
+                    // Seeding [node] here would hide the parent's existing children on expand.
+                    updated.set(newParentUrn, { ...newParent, hasChildren: true });
                 }
+            }
 
-                return updated;
-            });
+            return updated;
+        });
 
-            // Update rootUrns if moving to/from root
-            setRootUrns((prev) => {
-                const node = nodes.get(urn);
-                if (!node) return prev;
+        // Read root membership from rootUrns itself, not the render-time `nodes`: the move
+        // mutation rolls back with the moveNode it captured before the optimistic move, so
+        // `nodes` would still show the original parent and the rollback would be a no-op.
+        setRootUrns((prev) => {
+            const wasRoot = prev.includes(urn);
+            const isNowRoot = newParentUrn === null;
 
-                const oldParentUrn = node.parentUrn;
-                const wasRoot = oldParentUrn === null;
-                const isNowRoot = newParentUrn === null;
-
-                if (wasRoot && !isNowRoot) {
-                    localRootPlacementsRef.current.delete(urn);
-                    // Removed from root
-                    return prev.filter((u) => u !== urn);
-                }
-                if (!wasRoot && isNowRoot) {
-                    localRootPlacementsRef.current.set(urn, 'start');
-                    // Added to root (at top)
-                    return [urn, ...prev];
-                }
-                return prev;
-            });
-        },
-        [nodes],
-    );
+            if (wasRoot && !isNowRoot) {
+                const placement = localRootPlacementsRef.current.get(urn);
+                if (placement) suspendedRootPlacementsRef.current.set(urn, placement);
+                localRootPlacementsRef.current.delete(urn);
+                return prev.filter((u) => u !== urn);
+            }
+            if (!wasRoot && isNowRoot) {
+                // A real move to root is pinned to the top. A rollback (index given) restores the
+                // pin the document had before it left root, if any.
+                const suspended = suspendedRootPlacementsRef.current.get(urn);
+                suspendedRootPlacementsRef.current.delete(urn);
+                const placement = index === undefined ? 'start' : suspended;
+                if (placement) localRootPlacementsRef.current.set(urn, placement);
+                return insertAt(prev, urn, index);
+            }
+            return prev;
+        });
+    }, []);
 
     // Mutation: Delete node
     const deleteNode = useCallback((urn: string) => {
@@ -354,7 +375,14 @@ export const DocumentTreeProvider: React.FC<{ children: React.ReactNode }> = ({ 
                         }
                     });
 
-                    const mergedChildren = Array.from(mergedMap.values());
+                    // Documents moved here locally (into this parent while its children were
+                    // unloaded) may be missing from a page fetched before search caught up.
+                    const movedHere: DocumentTreeNode[] = [];
+                    updated.forEach((node) => {
+                        if (node.parentUrn === parentUrn && !mergedMap.has(node.urn)) movedHere.push(node);
+                    });
+
+                    const mergedChildren = [...movedHere, ...Array.from(mergedMap.values())];
 
                     updated.set(parentUrn, {
                         ...parent,
@@ -416,6 +444,7 @@ export const DocumentTreeProvider: React.FC<{ children: React.ReactNode }> = ({ 
             // View changes start from an empty window. A pinned create or move-to-root
             // must not survive into a View that filters it out, including an empty View.
             localRootPlacementsRef.current.clear();
+            suspendedRootPlacementsRef.current.clear();
             setRootUrns([]);
             setNodes(new Map());
         } else {

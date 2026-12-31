@@ -8,12 +8,10 @@ import pytest
 
 from datahub.emitter.mce_builder import make_dataset_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
-from datahub.ingestion.api.common import PipelineContext, RecordEnvelope
-from datahub.ingestion.api.sink import NoopWriteCallback
-from datahub.ingestion.sink.file import FileSink, FileSinkConfig
 from datahub.metadata.schema_classes import DatasetPropertiesClass, StatusClass
 from tests.e2e.conftest import _ingest_cleanup_data_impl
 from tests.e2e.utils import execute_graphql, wait_for_writes_to_sync, with_test_retry
+from utilities.file_emitter import emit_batch
 
 logger = logging.getLogger(__name__)
 
@@ -54,23 +52,6 @@ for _i in range(max(_PRESENT_COUNT, _ABSENT_COUNT)):
         _INTERLEAVED.append((_absent_urn(_i), False))
 
 
-class _FileEmitter:
-    def __init__(self, filename: str) -> None:
-        self.sink: FileSink = FileSink(
-            ctx=PipelineContext(run_id="entity_exists_batching"),
-            config=FileSinkConfig(filename=filename),
-        )
-
-    def emit(self, event) -> None:
-        self.sink.write_record_async(
-            record_envelope=RecordEnvelope(record=event, metadata={}),
-            write_callback=NoopWriteCallback(),
-        )
-
-    def close(self) -> None:
-        self.sink.close()
-
-
 def _build_test_data(filename: str) -> None:
     mcps: List[MetadataChangeProposalWrapper] = []
 
@@ -99,10 +80,7 @@ def _build_test_data(filename: str) -> None:
         )
     )
 
-    emitter = _FileEmitter(filename)
-    for mcp in mcps:
-        emitter.emit(mcp)
-    emitter.close()
+    emit_batch(filename, "entity_exists_batching", mcps)
 
 
 @pytest.fixture(scope="module", autouse=True)

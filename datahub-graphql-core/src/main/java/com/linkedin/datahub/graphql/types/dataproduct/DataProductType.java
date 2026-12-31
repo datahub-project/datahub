@@ -1,5 +1,6 @@
 package com.linkedin.datahub.graphql.types.dataproduct;
 
+import static com.linkedin.metadata.Constants.ACCESS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.APPLICATION_MEMBERSHIP_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.ASSET_SETTINGS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DATA_PRODUCT_ENTITY_NAME;
@@ -62,7 +63,8 @@ public class DataProductType
           FORMS_ASPECT_NAME,
           APPLICATION_MEMBERSHIP_ASPECT_NAME,
           DEPRECATION_ASPECT_NAME,
-          ASSET_SETTINGS_ASPECT_NAME);
+          ASSET_SETTINGS_ASPECT_NAME,
+          ACCESS_ASPECT_NAME);
   private final EntityClient _entityClient;
 
   @Override

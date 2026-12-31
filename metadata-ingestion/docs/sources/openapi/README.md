@@ -6,7 +6,10 @@ The DataHub integration for OpenAPI covers document/workspace entities and hiera
 
 ## Concept Mapping
 
-| Source Concept | DataHub Concept                                                                           | Notes                  |
-| -------------- | ----------------------------------------------------------------------------------------- | ---------------------- |
-| `"OpenAPI"`    | [Data Platform](https://docs.datahub.com/docs/generated/metamodel/entities/dataplatform/) |                        |
-| API Endpoint   | [Dataset](https://docs.datahub.com/docs/generated/metamodel/entities/dataset/)            | Subtype `API_ENDPOINT` |
+| Source Concept            | DataHub Concept                                                          | Notes                                                                                                              |
+| ------------------------- | ------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| `"OpenApi"`               | [Data Platform](../../metamodel/entities/dataPlatform.md) (subtype: —)   | Dataset URNs use `urn:li:dataPlatform:OpenApi`.                                                                    |
+| API endpoint (path)       | [Dataset](../../metamodel/entities/dataset.md) (subtype: `API Endpoint`) | One per path, named `<name>.<path>`; paths in `ignore_endpoints` are skipped.                                      |
+| Endpoint description      | `datasetProperties`                                                      | Display name is the path with `/` replaced by `.`.                                                                 |
+| Request / response schema | `schemaMetadata`                                                         | From the spec, then examples, then a live GET call when `enable_api_calls_for_schema_extraction` (default `true`). |
+| Operation `tags`          | [Tag](../../metamodel/entities/tag.md) (subtype: —)                      | Attached to the endpoint dataset in `globalTags`.                                                                  |

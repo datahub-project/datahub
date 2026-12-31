@@ -25,6 +25,11 @@ public class GenericJsonPatch {
   public static final String ARRAY_PRIMARY_KEYS_FIELD = "arrayPrimaryKeys";
   public static final String PATCH_FIELD = "patch";
 
+  /** Escapes a value used as one JSON Pointer segment: '~' first, so '~1' is not re-encoded. */
+  public static String escapePointerSegment(@Nonnull String value) {
+    return value.replace("~", "~0").replace("/", "~1");
+  }
+
   @Nullable private Map<String, List<String>> arrayPrimaryKeys;
 
   @Nonnull private List<PatchOp> patch;

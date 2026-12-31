@@ -31,7 +31,10 @@ from datahub.executor.execution.sub_process_ingestion_task import (
     SubProcessIngestionTaskConfig,
     split_run_options,
 )
-from datahub.executor.execution.sub_process_task_common import SubProcessTaskUtil
+from datahub.executor.execution.sub_process_task_common import (
+    MASKING_FAILED_REPORT,
+    SubProcessTaskUtil,
+)
 from datahub.executor.execution.task import TaskError
 from datahub.executor.report.execution_report import ExecutionReport
 from datahub.executor.request.execution_request import ExecutionRequest
@@ -54,7 +57,8 @@ _FORMAT_LOG_LINES = (
     "datahub.executor.execution.sub_process_task_common"
     ".SubProcessTaskUtil._format_log_lines"
 )
-_SETUP_VENV = "datahub.executor.execution.sub_process_ingestion_task.setup_venv"
+# The venv setup lives in the shared recipe-task skeleton now.
+_SETUP_VENV = "datahub.executor.execution.sub_process_task_common.setup_venv"
 
 
 @pytest.fixture(autouse=True)
@@ -80,6 +84,7 @@ def mock_execution_context() -> Mock:
     ctx.exec_id = str(uuid.uuid4())
     ctx.request = Mock(spec=ExecutionRequest)
     ctx.request.progress_callback = None
+    ctx.subprocess_pid = None
 
     report = Mock(spec=ExecutionReport)
     report.report_info = Mock()
@@ -491,7 +496,7 @@ class TestSubProcessIngestionTaskExecution:
             ingestion_task._monitor_subprocess.assert_called_once()  # type: ignore[attr-defined]
             ingestion_task._handle_subprocess_completion.assert_called_once()  # type: ignore[attr-defined]
 
-    async def test_execute_publishes_artifact_dir_on_context(
+    async def test_execute_publishes_artifact_dir_and_pid_on_context(
         self,
         ingestion_task: SubProcessIngestionTask,
         sample_args: dict[str, str],
@@ -499,8 +504,10 @@ class TestSubProcessIngestionTaskExecution:
     ) -> None:
         # The artifact directory deliberately outlives the run, so callers locate
         # this run's logs and artifacts through the context once execute() returns.
+        # The pid lets a caller watch the subprocess while the run is in progress.
         mock_process = AsyncMock()
         mock_process.returncode = 0
+        mock_process.pid = 4242
 
         with (
             patch.multiple(
@@ -528,6 +535,7 @@ class TestSubProcessIngestionTaskExecution:
         mock_execution_context.set_artifact_dir.assert_called_once_with(
             "/tmp/logs/some-exec-id"
         )
+        assert mock_execution_context.subprocess_pid == 4242
 
     async def test_artifact_dir_is_not_published_when_the_subprocess_never_starts(
         self,
@@ -542,6 +550,7 @@ class TestSubProcessIngestionTaskExecution:
         the artifact directory were published anyway, a consumer that uploads artifacts
         would ship a zero-byte log for every venv or dependency-resolution failure, and
         those are common. The useful error text is in the result report instead.
+        There is no pid to publish either.
         """
         with (
             patch.multiple(
@@ -568,6 +577,7 @@ class TestSubProcessIngestionTaskExecution:
             await ingestion_task.execute(sample_args, mock_execution_context)
 
         mock_execution_context.set_artifact_dir.assert_not_called()
+        assert mock_execution_context.subprocess_pid is None
 
     async def test_execute_handles_task_error_from_recipe_resolution(
         self,
@@ -1728,7 +1738,15 @@ class TestPublishChokePoints:
             self._run_completion(ingestion_task, mock_execution_context, LogHolder())
         report = mock_execution_context.get_report()
         published = report.set_structured_report.call_args.args[0]
-        assert published == MASKING_ERROR_MESSAGE
+        # What this test's NAME has always claimed, which its assertion did
+        # not: a withheld report is MASKING_FAILED_REPORT, not the bare
+        # sentinel. mask_text reports failure by RETURNING a sentinel rather
+        # than raising or returning None, so the sentinel passed the `is None`
+        # check and was published as the structured report -- which a consumer
+        # parses, and `[MASKING_ERROR - ...]` is not JSON.
+        assert published == MASKING_FAILED_REPORT
+        assert json.loads(published)["error"]
+        assert MASKING_ERROR_MESSAGE not in published
 
     def test_pip_referenced_env_secrets_are_masked_in_published_logs(
         self,
@@ -1895,3 +1913,55 @@ class TestIngestionMemoryInfo:
         info = IngestionMemoryInfo(last_reported_peak="2 GB")
         info.record_log_line(line)
         assert info.last_reported_peak == "2 GB"
+
+
+class TestVenvFailureLeavesNothingOnDisk:
+    """exec_out_dir must not survive a failure before the monitor loop.
+
+    setup_venv writes extra-requirements.txt into exec_out_dir with every
+    ${VAR} already EXPANDED -- a private index URL with its token in clear
+    text. Venv setup runs inside _create_subprocess, which is called before
+    the try whose finally removes that directory, so the common failures on
+    this path (bad token, unreachable index, unresolvable pin) used to leave
+    the token file behind on the executor's disk.
+    """
+
+    async def test_a_failure_in_create_subprocess_removes_exec_out_dir(
+        self,
+        tmp_path: Path,
+        mock_executor_context: Mock,
+        mock_execution_context: Mock,
+        sample_recipe: str,
+    ) -> None:
+        config = SubProcessIngestionTaskConfig(
+            tmp_dir=str(tmp_path / "ingest"), log_dir=str(tmp_path / "logs")
+        )
+        task = SubProcessIngestionTask(config, mock_executor_context)
+        exec_id = "venv-failure-exec-id"
+        recipe = json.loads(sample_recipe)
+
+        with (
+            patch.object(
+                SubProcessTaskUtil, "_resolve_recipe", return_value=(recipe, {})
+            ),
+            patch.object(task, "_prepare_subprocess_environment", return_value={}),
+            patch.object(
+                task,
+                "_create_subprocess",
+                side_effect=TaskError("uv pip install failed: 401 from index"),
+            ),
+        ):
+            with pytest.raises(TaskError):
+                await task._execute_with_debug(
+                    SubProcessIngestionTaskArgs.model_validate(
+                        {"recipe": sample_recipe}
+                    ),
+                    mock_execution_context,
+                    exec_id,
+                )
+
+        exec_out_dir = Path(config.tmp_dir) / exec_id
+        assert not exec_out_dir.exists(), (
+            f"{exec_out_dir} survived a venv-setup failure; it holds "
+            "extra-requirements.txt with expanded ${VAR} credentials"
+        )

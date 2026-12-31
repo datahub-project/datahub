@@ -187,10 +187,18 @@ export enum EventType {
     // Micro frontend (MFE) host events
     MfePageViewEvent,
     MfeLoadEvent,
+    GithubStarClickEvent,
+    DarkModeToggleEvent,
 }
 
 /**
  * Base Interface for all React analytics events.
+ *
+ * NOTE: All usage events are indexed into a single Elasticsearch/OpenSearch index (`datahub_usage_event`).
+ * Any field name shared across event types MUST use a consistent type, or dynamic mapping conflicts will
+ * reject documents with `mapper_parsing_exception`. In particular, `duration` is mapped as `text` (with a
+ * `keyword` subfield) and MUST be emitted as a `string` (e.g. `"P30D"` for token expiry, or `String(ms)`).
+ * For new events that need a numeric duration/latency, use a distinct numeric field name (e.g. `durationMs`).
  */
 interface BaseEvent {
     actorUrn?: string;
@@ -1112,6 +1120,11 @@ export interface WelcomeToDataHubModalClickViewDocumentationEvent extends BaseEv
     url: string;
 }
 
+export interface GithubStarClickEvent extends BaseEvent {
+    type: EventType.GithubStarClickEvent;
+    sourceType: 'welcomeModal' | 'resourcesMenu';
+}
+
 export interface ProductTourButtonClickEvent extends BaseEvent {
     type: EventType.ProductTourButtonClickEvent;
     originPage: string; // Page where the button was clicked
@@ -1292,13 +1305,13 @@ export interface FileDownloadViewEvent extends BaseEvent {
 export interface FileUploadLatencyEvent extends BaseEvent {
     type: EventType.FileUploadLatencyEvent;
     url: string;
-    duration: number;
+    duration: string;
 }
 
 export interface FileDownloadLatencyEvent extends BaseEvent {
     type: EventType.FileDownloadLatencyEvent;
     url: string;
-    duration: number;
+    duration: string;
 }
 
 /**
@@ -1352,11 +1365,11 @@ export interface DeleteDocumentEvent extends BaseEvent {
 }
 
 /**
- * Logged when a user imports documents from a source (file upload or GitHub).
+ * Logged when a user imports documents from a source (file upload, GitHub, GitLab, Notion or Confluence).
  */
 export interface ImportDocumentsEvent extends BaseEvent {
     type: EventType.ImportDocumentsEvent;
-    source: 'FILE_UPLOAD' | 'GITHUB' | 'NOTION' | 'CONFLUENCE';
+    source: 'FILE_UPLOAD' | 'GITHUB' | 'GITLAB' | 'NOTION' | 'CONFLUENCE';
     createdCount: number;
     updatedCount: number;
     failedCount: number;
@@ -1390,6 +1403,11 @@ interface GoToPhysicalChildColumnEvent extends BaseEvent {
  * A user changed their UI language in Settings. `newLanguage` is null when they cleared their
  * choice; `browserLanguage` is what browser detection would pick, so overrides can be counted.
  */
+export interface DarkModeToggleEvent extends BaseEvent {
+    type: EventType.DarkModeToggleEvent;
+    isDarkMode: boolean;
+}
+
 export interface LanguageChangeEvent extends BaseEvent {
     type: EventType.LanguageChangeEvent;
     previousLanguage: string;
@@ -1578,6 +1596,7 @@ export type Event =
     | WelcomeToDataHubModalExitEvent
     | WelcomeToDataHubModalClickViewDocumentationEvent
     | ProductTourButtonClickEvent
+    | GithubStarClickEvent
     | IngestionTestConnectionEvent
     | IngestionExecutionResultViewedEvent
     | IngestionViewAllClickEvent
@@ -1609,5 +1628,6 @@ export type Event =
     | GoToLogicalParentColumnEvent
     | GoToPhysicalChildColumnEvent
     | LanguageChangeEvent
+    | DarkModeToggleEvent
     | MfePageViewEvent
     | MfeLoadEvent;
