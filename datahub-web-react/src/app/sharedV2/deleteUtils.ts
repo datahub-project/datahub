@@ -1,17 +1,19 @@
+import { DocumentNode, OperationVariables, useMutation } from '@apollo/client';
+
 import { EntityTabPath } from '@app/entityV2/shared/constants';
 import { GenericEntityProperties } from '@app/entityV2/shared/types';
 import { PageRoutes } from '@conf/Global';
 
-import { useDeleteApplicationMutation } from '@graphql/application.generated';
-import { useDeleteAssertionMutation } from '@graphql/assertion.generated';
-import { useDeleteBusinessAttributeMutation } from '@graphql/businessAttribute.generated';
-import { useDeleteDataProductMutation } from '@graphql/dataProduct.generated';
-import { useDeleteDomainMutation } from '@graphql/domain.generated';
-import { useDeleteGlossaryEntityMutation } from '@graphql/glossary.generated';
-import { useRemoveGroupMutation } from '@graphql/group.generated';
-import { useBatchUpdateSoftDeletedMutation } from '@graphql/mutations.generated';
-import { useDeleteTagMutation } from '@graphql/tag.generated';
-import { useRemoveUserMutation } from '@graphql/user.generated';
+import { DeleteApplicationDocument } from '@graphql/application.generated';
+import { DeleteAssertionDocument } from '@graphql/assertion.generated';
+import { DeleteBusinessAttributeDocument } from '@graphql/businessAttribute.generated';
+import { DeleteDataProductDocument } from '@graphql/dataProduct.generated';
+import { DeleteDomainDocument } from '@graphql/domain.generated';
+import { DeleteGlossaryEntityDocument } from '@graphql/glossary.generated';
+import { RemoveGroupDocument } from '@graphql/group.generated';
+import { BatchUpdateSoftDeletedDocument } from '@graphql/mutations.generated';
+import { DeleteTagDocument } from '@graphql/tag.generated';
+import { RemoveUserDocument } from '@graphql/user.generated';
 import { EntityType } from '@types';
 
 /**
@@ -49,49 +51,60 @@ export const getEntityProfileDeleteRedirectPath = (type: EntityType, entityData:
     }
 };
 
-/**
- * Returns a mutation hook for deleting an entity of a particular type.
- *
- * TODO: Push this back into the entity registry.
- *
- * @param type the entity type being deleted
- */
-/**
- * Adapter exposing the generic soft-delete (Status.removed) with the `{ variables: { urn } }`
- * shape that the per-entity delete mutations use. Used for entities without a dedicated delete
- * mutation — e.g. datasets / logical models.
- */
-const useSoftDeleteByUrnMutation = () => {
-    const [batchUpdateSoftDeleted, result] = useBatchUpdateSoftDeletedMutation();
-    const softDelete = (options: { variables: { urn: string } }) =>
-        batchUpdateSoftDeleted({ variables: { input: { urns: [options.variables.urn], deleted: true } } });
-    return [softDelete, result] as const;
+type DeleteEntityMutation = {
+    document: DocumentNode;
+    toVariables: (urn: string) => OperationVariables;
 };
 
-export const getDeleteEntityMutation = (type: EntityType) => {
+const byUrn = (urn: string) => ({ urn });
+
+/**
+ * The mutation that deletes an entity of a particular type, or undefined when the type cannot be
+ * deleted from the UI.
+ *
+ * TODO: Push this back into the entity registry.
+ */
+export function getDeleteEntityMutation(type: EntityType): DeleteEntityMutation | undefined {
     switch (type) {
+        // No dedicated delete mutation: soft-delete (Status.removed), e.g. logical models.
         case EntityType.Dataset:
-            return useSoftDeleteByUrnMutation;
+            return {
+                document: BatchUpdateSoftDeletedDocument,
+                toVariables: (urn) => ({ input: { urns: [urn], deleted: true } }),
+            };
         case EntityType.CorpGroup:
-            return useRemoveGroupMutation;
+            return { document: RemoveGroupDocument, toVariables: byUrn };
         case EntityType.CorpUser:
-            return useRemoveUserMutation;
+            return { document: RemoveUserDocument, toVariables: byUrn };
         case EntityType.Assertion:
-            return useDeleteAssertionMutation;
+            return { document: DeleteAssertionDocument, toVariables: byUrn };
         case EntityType.Domain:
-            return useDeleteDomainMutation;
+            return { document: DeleteDomainDocument, toVariables: byUrn };
         case EntityType.Tag:
-            return useDeleteTagMutation;
+            return { document: DeleteTagDocument, toVariables: byUrn };
         case EntityType.GlossaryNode:
         case EntityType.GlossaryTerm:
-            return useDeleteGlossaryEntityMutation;
+            return { document: DeleteGlossaryEntityDocument, toVariables: byUrn };
         case EntityType.DataProduct:
-            return useDeleteDataProductMutation;
+            return { document: DeleteDataProductDocument, toVariables: byUrn };
         case EntityType.BusinessAttribute:
-            return useDeleteBusinessAttributeMutation;
+            return { document: DeleteBusinessAttributeDocument, toVariables: byUrn };
         case EntityType.Application:
-            return useDeleteApplicationMutation;
+            return { document: DeleteApplicationDocument, toVariables: byUrn };
         default:
-            return () => undefined;
+            return undefined;
     }
-};
+}
+
+/**
+ * Returns a function that deletes an entity of the given type by urn, or undefined when the type
+ * cannot be deleted. Every type calls the same single useMutation: a component reused for another
+ * entity type (an index-keyed search result row) must call the same hooks, or React crashes.
+ */
+export function useDeleteEntityMutation(type: EntityType) {
+    const mutation = getDeleteEntityMutation(type);
+    // A type that cannot be deleted still needs a mutation document; it is never executed.
+    const [mutate] = useMutation(mutation?.document ?? BatchUpdateSoftDeletedDocument);
+    if (!mutation) return undefined;
+    return (urn: string) => mutate({ variables: mutation.toVariables(urn) });
+}
