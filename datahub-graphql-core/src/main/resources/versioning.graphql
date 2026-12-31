@@ -420,8 +420,9 @@ extend type Mutation {
   while HEAD exists, on HEAD. A version set without a HEAD is refused; delete it like any other
   entity. Works even when version snapshots are disabled. If the call fails
   or times out part-way, or reports that the set changed, call it again. A snapshot with a
-  caller-supplied label is found through the search index or the graph, so one created moments
-  before may be missed and left behind.
+  caller-supplied label is found through the search index or the graph, and an assertion snapshot
+  through the search index, so one created moments before may be missed and left behind. A leftover
+  assertion snapshot can be deleted with its own assertion's version set.
   """
   deleteVersionSet(input: DeleteVersionSetInput!): DeleteVersionSetResult!
 

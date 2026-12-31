@@ -1261,6 +1261,31 @@ public class HardDeleteServiceTest {
     verify(entityService, never()).deleteUrn(any(), eq(COLUMN), any(DeleteCeiling.class));
   }
 
+  @DataProvider
+  public Object[][] datasetChangedSinceTheRequest() {
+    return new Object[][] {
+      {"newer write", Map.of("datasetKey", 1L, "datasetProperties", 4L), 0},
+      {"new aspect", Map.of("datasetKey", 1L, "datasetProperties", 3L, "ownership", 1L), 0},
+      {"removed aspect", Map.of("datasetKey", 1L), 1},
+    };
+  }
+
+  /** Only a newer write keeps the dataset, and then its columns stay with it. */
+  @Test(dataProvider = "datasetChangedSinceTheRequest")
+  public void theColumnsStayWhenTheDatasetIsKeptForANewerWrite(
+      final String change, final Map<String, Long> stored, final int columnDeletes) {
+    storeColumn(LIMIT);
+    when(entityService.captureDeleteCeiling(any(), eq(URN)))
+        .thenReturn(
+            Optional.of(CAPTURED),
+            Optional.of(new DeleteCeiling(stored, CAPTURED.keyCreatedOnMillis())));
+
+    service(true, null).deleteEntity(opContext, URN);
+
+    verify(entityService, times(columnDeletes))
+        .deleteUrn(any(), eq(COLUMN), any(DeleteCeiling.class));
+  }
+
   /** Nothing could find a column that is left behind, so the dependents' limit is not for them. */
   @Test
   public void columnsAreDeletedWhateverTheLimitOnDependents() {

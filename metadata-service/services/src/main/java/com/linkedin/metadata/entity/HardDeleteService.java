@@ -663,9 +663,9 @@ public class HardDeleteService {
    *
    * <p>A column is bounded exactly as {@code urn} is. When deletes are bounded, a column written
    * after its versions were read is kept and fails the request, and the columns of an entity that
-   * was deleted and created again since {@code versions} was captured are not touched. A dataset
-   * that is kept because it was written to meanwhile has still lost its columns. When deletes are
-   * unbounded, {@code urn} goes in whatever state it is in, and its columns with it.
+   * was created again or written to since {@code versions} was captured are not touched, because
+   * that entity is kept. When deletes are unbounded, {@code urn} goes in whatever state it is in,
+   * and its columns with it.
    *
    * @param versions what the delete of {@code urn} is bounded by, as captured for it
    * @return how many columns were deleted, counting any that were already gone
@@ -690,7 +690,9 @@ public class HardDeleteService {
                 reliableHardDelete.isEnabled()
                     ? reliableHardDelete.capture(opContext, column)
                     : Optional.empty()));
-    if (reliableHardDelete.isEnabled() && !isStillTheEntity(opContext, urn, versions)) {
+    if (reliableHardDelete.isEnabled()
+        && (!isStillTheEntity(opContext, urn, versions)
+            || isWrittenSince(opContext, urn, versions))) {
       return 0;
     }
     columnVersions.forEach((column, bound) -> deleteHere(opContext, column, bound));
@@ -706,6 +708,24 @@ public class HardDeleteService {
     final Optional<Long> storedKey =
         reliableHardDelete.capture(opContext, urn).map(DeleteCeiling::keyCreatedOnMillis);
     return storedKey.isPresent() && storedKey.equals(capturedKey);
+  }
+
+  /**
+   * True when {@code urn} has an aspect newer than {@code versions}, so a bounded delete keeps it.
+   * An aspect removed since doesn't count: the delete still goes ahead.
+   */
+  private boolean isWrittenSince(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final Urn urn,
+      @Nonnull final Optional<DeleteCeiling> versions) {
+    final Map<String, Long> captured = versions.map(DeleteCeiling::aspectVersions).orElse(Map.of());
+    final Map<String, Long> stored =
+        reliableHardDelete
+            .capture(opContext, urn)
+            .map(DeleteCeiling::aspectVersions)
+            .orElse(Map.of());
+    return stored.entrySet().stream()
+        .anyMatch(aspect -> aspect.getValue() > captured.getOrDefault(aspect.getKey(), 0L));
   }
 
   /**
