@@ -2,6 +2,8 @@ import json
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 from unittest.mock import patch
 
+import pytest
+
 from datahub.emitter.mce_builder import make_dataset_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
@@ -259,6 +261,32 @@ def test_default_config_rows_in_order() -> None:
         for k, v in TABLE_CUSTOM_PROPERTIES.items()
     ]
     _assert_view(rows)
+
+
+@pytest.mark.parametrize(
+    "simplify, nested_path, partition_path",
+    [
+        (True, "shipment.dt", "dt"),
+        (
+            False,
+            "[version=2.0].[type=struct].[type=struct].shipment.[type=string].dt",
+            "[version=2.0].[type=string].dt",
+        ),
+    ],
+)
+def test_partition_key_does_not_mark_nested_field_with_same_name(
+    simplify: bool, nested_path: str, partition_path: str
+) -> None:
+    columns = _table_rows(duplicate_column=False)
+    columns[1].update(col_name="shipment", col_type="struct<dt:string,quantity:bigint>")
+    with patch.object(_StubFetcher, "fetch_table_rows", return_value=columns):
+        rows = _run({"simplify_nested_field_paths": simplify})
+
+    fields = _aspect(rows, TABLE_URN, "schemaMetadata")["fields"]
+    assert nested_path in {field["fieldPath"] for field in fields}
+    assert [
+        field["fieldPath"] for field in fields if field.get("isPartitioningKey")
+    ] == [partition_path]
 
 
 def test_properties_merge_off_emits_upsert_after_schema() -> None:

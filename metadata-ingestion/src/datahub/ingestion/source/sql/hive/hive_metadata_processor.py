@@ -240,12 +240,17 @@ class HiveMetadataProcessor:
         Returns:
             List of SchemaField objects (may be multiple for complex types)
         """
-        return get_schema_fields_for_hive_column(
+        fields = get_schema_fields_for_hive_column(
             column["col_name"],
             column["col_type"],
             description=column.get("col_description", ""),
             default_nullable=True,
         )
+        # Only the root field belongs to the partition key. Nested fields of
+        # other columns can have the same name as a partition column.
+        if column.get("is_partition_col"):
+            fields[0].isPartitioningKey = True
+        return fields
 
     def get_schema_fields(
         self, dataset_name: str, columns: List[Dict[str, Any]]
@@ -285,23 +290,6 @@ class HiveMetadataProcessor:
                 log=False,
             )
         return schema_fields
-
-    @staticmethod
-    def _set_partition_key(
-        columns: List[Dict[str, Any]], schema_fields: List[SchemaField]
-    ) -> None:
-        """Mark partition columns in schema fields."""
-        if not columns:
-            return
-
-        partition_key_names = {
-            col["col_name"] for col in columns if col.get("is_partition_col")
-        }
-
-        for schema_field in schema_fields:
-            name = schema_field.fieldPath.split(".")[-1]
-            if name in partition_key_names:
-                schema_field.isPartitioningKey = True
 
     def _get_presto_view_column_metadata(
         self, view_original_text: str
@@ -507,7 +495,6 @@ class HiveMetadataProcessor:
             )
             # Generate schema fields
             schema_fields = self.get_schema_fields(dataset_name, columns)
-            self._set_partition_key(columns, schema_fields)
 
             schema_metadata = get_schema_metadata(
                 cast(SQLSourceReport, self.report),
