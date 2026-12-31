@@ -295,3 +295,22 @@ def test_mlmodel_job_lists_without_ui_links_are_live() -> None:
 
     assert entity._ensure_model_props().trainingJobs == [job]
     assert entity._ensure_model_props().downstreamJobs == [job]
+
+
+def test_mlmodel_none_metric_and_param_values_stay_none() -> None:
+    # The dict input types allow None values; set_* must keep them as None
+    # (as add_* does) instead of writing the literal string "None".
+    model = MLModel(id="none_values", platform="mlflow")
+    model.set_training_metrics({"accuracy": None, "f1": "0.9"})
+    model.set_hyper_params({"learning_rate": None, "num_layers": "3"})
+
+    assert model.training_metrics is not None
+    assert {m.name: m.value for m in model.training_metrics} == {
+        "accuracy": None,
+        "f1": "0.9",
+    }
+    assert model.hyper_params is not None
+    assert {p.name: p.value for p in model.hyper_params} == {
+        "learning_rate": None,
+        "num_layers": "3",
+    }
