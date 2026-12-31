@@ -665,18 +665,19 @@ finally:
     # After a run that raised too: nothing else records what it wrote.
     run = source.caller_result()
     urns.update(run.kept_urns)
-    targets = run.written_targets
+    # Nothing is removed yet, so add to what was saved.
+    checkpoint = ODCSCallerState(
+        urns=sorted(urns.union(saved.urns)),
+        written_targets=run.written_targets + saved.written_targets,
+    ).model_dump_json()
+    ...  # save it
     if run.complete:
         stale = set(saved.urns) - urns - only_patched
         ...  # soft-delete these
-    else:
-        # Nothing is stale yet: add to what was saved.
-        urns.update(saved.urns)
-        targets = targets + saved.written_targets
-    checkpoint = ODCSCallerState(
-        urns=sorted(urns), written_targets=targets
-    ).model_dump_json()
-    ...  # save it
+        checkpoint = ODCSCallerState(
+            urns=sorted(urns), written_targets=run.written_targets
+        ).model_dump_json()
+        ...  # save it
 ```
 
 - **Save only what this source wrote or kept.** It soft-deletes data contracts in `urns` itself

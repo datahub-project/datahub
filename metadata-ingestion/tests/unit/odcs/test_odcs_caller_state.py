@@ -141,6 +141,7 @@ class Caller:
     graph: Any
     nested: bool = False
     checkpoint: str = field(default_factory=NOTHING.model_dump_json)
+    soft_delete: Callable[[str], None] = lambda urn: None
     # What the last run delivered, also when it raised.
     delivered: List[MetadataWorkUnit] = field(default_factory=list)
 
@@ -176,15 +177,17 @@ class Caller:
         finally:
             run = source.caller_result()
             urns.update(run.kept_urns)
-            targets = run.written_targets
+            self.checkpoint = ODCSCallerState(
+                urns=sorted(urns.union(saved.urns)),
+                written_targets=run.written_targets + saved.written_targets,
+            ).model_dump_json()
             if run.complete and (outer_finished or not self.nested):
                 removed = sorted(set(saved.urns) - urns - not_primary)
-            else:
-                urns.update(saved.urns)
-                targets = targets + saved.written_targets
-            self.checkpoint = ODCSCallerState(
-                urns=sorted(urns), written_targets=targets
-            ).model_dump_json()
+                for urn in removed:
+                    self.soft_delete(urn)
+                self.checkpoint = ODCSCallerState(
+                    urns=sorted(urns), written_targets=run.written_targets
+                ).model_dump_json()
         return Deploy(
             source, self.delivered, set(run.kept_urns), run.written_targets, removed
         )
@@ -375,7 +378,13 @@ class Governed:
     count: int = 0
 
     def __post_init__(self) -> None:
-        self.caller = Caller(self.datahub.graph, self.nested)
+        self.caller = Caller(
+            self.datahub.graph, self.nested, soft_delete=self._soft_delete
+        )
+
+    def _soft_delete(self, urn: str) -> None:
+        if urn in self.datahub.contracts:
+            self.datahub.contracts[urn]["status"] = StatusClass(removed=True)
 
     def source_config(self) -> Dict[str, Any]:
         return {
@@ -404,9 +413,6 @@ class Governed:
             write_metadata_file(output, [wu.metadata for wu in delivered])
             self.datahub.apply(output)
             self.datahub.receive(delivered)
-        for urn in done.removed:
-            if urn in self.datahub.contracts:
-                self.datahub.contracts[urn]["status"] = StatusClass(removed=True)
         return done
 
 
@@ -839,6 +845,31 @@ def test_what_a_run_that_raised_wrote_is_cleaned_up_later(
     governed.deploy(_OTHER)
     assert governed.datahub.given_to_table() == set()
     assert governed.datahub.live_on_table() == []
+
+
+def test_what_a_failed_removal_left_is_removed_later(tmp_path: pathlib.Path) -> None:
+    """So is what the run before it wrote, which only that run read."""
+    governed = Governed(tmp_path)
+    governed.deploy({**_OTHER, "c.yaml": _governed()})
+    theirs = "urn:li:dataContract:c2/x"
+    with (
+        patch.object(governed.caller, "soft_delete", side_effect=RuntimeError),
+        pytest.raises(RuntimeError),
+    ):
+        governed.deploy({**_OTHER, "new.yaml": _contract("c2", ["x@third"])})
+    assert theirs in governed.datahub.contracts
+
+    done = governed.deploy(_OTHER)
+    assert {OURS, theirs} <= set(done.removed)
+    assert governed.deploy(_OTHER).removed == []
+
+
+def test_a_nested_run_creates_no_glossary_terms(tmp_path: pathlib.Path) -> None:
+    done = Governed(tmp_path, nested=True).deploy({"c.yaml": _governed()})
+    assert _on_table(done.targets) == _EVERYTHING
+    assert not [
+        wu for wu in done.workunits if wu.get_urn().startswith("urn:li:glossaryTerm:")
+    ]
 
 
 def test_a_target_saved_again_after_it_was_removed_is_forgotten_later(
