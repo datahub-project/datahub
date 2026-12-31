@@ -243,6 +243,32 @@ public class KafkaEventProducerTest {
     assertFalse(logs.contains("aspect-content"), logs);
   }
 
+  @Test
+  public void testFailedProposalKeyCanonicalizesValidUrn() {
+    eventProducer.setWritable(true);
+
+    GenericAspect aspect =
+        new GenericAspect()
+            .setContentType("application/json")
+            .setValue(ByteString.copyString("aspect-content", StandardCharsets.UTF_8));
+    MetadataChangeProposal mcp =
+        new MetadataChangeProposal()
+            .setEntityType(CORP_USER_ENTITY_NAME)
+            .setAspectName("status")
+            .setChangeType(ChangeType.UPSERT)
+            .setAspect(aspect);
+    // The parenthesized spelling parses, but Urn.toString() drops the parentheses.
+    mcp.data().put("entityUrn", "urn:li:corpuser:(alice)");
+
+    eventProducer.produceFailedMetadataChangeProposalAsync(
+        opContext, mcp, Set.of(new RuntimeException("Test error")));
+
+    ArgumentCaptor<ProducerRecord> recordCaptor = ArgumentCaptor.forClass(ProducerRecord.class);
+    verify(mockProducer).send(recordCaptor.capture(), any(Callback.class));
+    assertEquals(recordCaptor.getValue().topic(), FMCP_TOPIC);
+    assertEquals(recordCaptor.getValue().key(), "urn:li:corpuser:alice");
+  }
+
   @Test(dataProvider = "writabilityConfig")
   public void testProduceFailedMetadataChangeProposalAsyncWithWritability(
       boolean canWrite, String description) throws Exception {
