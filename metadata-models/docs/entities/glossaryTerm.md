@@ -106,6 +106,24 @@ General-purpose relationship for terms that are semantically related but don't f
 
 **Use case**: `Revenue` RelatedTo `Profit`, `Customer` RelatedTo `Account`
 
+#### 5. Synonym Relationships
+
+Indicates that two terms mean the same thing. Stored in `synonymOf`; it reads the same from both terms.
+
+**Use case**: `Revenue` SynonymOf `Turnover`
+
+#### 6. Antonym Relationships
+
+Indicates that two terms mean opposite things. Stored in `antonymOf`; it reads the same from both terms.
+
+**Use case**: `Profit` AntonymOf `Loss`
+
+#### 7. TranslatesTo Relationships
+
+Indicates that the related term is this term in another language or dialect. Stored in `translatesTo`; the related term reads it as "translated from".
+
+**Use case**: `Revenue` TranslatesTo `Umsatz`
+
 ### Hierarchical Organization
 
 GlossaryTerms can be organized hierarchically through **GlossaryNodes** (term groups). The `parentNode` field in `glossaryTermInfo` establishes this relationship:

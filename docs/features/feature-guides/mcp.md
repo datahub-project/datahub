@@ -174,7 +174,7 @@ Mutation tools are available on DataHub Cloud v0.3.17+ and on DataHub Core v1.10
 
 `create_glossary_term_version` — Create a new version of an existing glossary term to capture changes over time.
 
-`add_related_terms` — Link related glossary terms to express relationships in the business vocabulary: Inherits and Contains. DataHub Cloud adds more relationship types, such as synonyms.
+`add_related_terms` — Link related glossary terms to express relationships in the business vocabulary: Inherits, Contains, Synonym, Antonym, Translates to, Valid values and Related to. On DataHub Core, all but Inherits and Contains need 1.11.0 or later.
 
 </details>
 

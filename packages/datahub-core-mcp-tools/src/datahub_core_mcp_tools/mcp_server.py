@@ -313,7 +313,7 @@ def register_tools(
     add("add_terms", add_glossary_terms, ToolType.MUTATION)
     add("remove_terms", remove_glossary_terms, ToolType.MUTATION)
     add("create_glossary_term", create_glossary_term, ToolType.MUTATION)
-    # DataHub Cloud relates terms in more ways than Core's isA / hasA.
+    # Both relate terms the same ways; Core's variant checks the Core release supports them.
     add(
         "add_related_terms",
         add_related_terms if is_oss else add_related_terms_cloud,

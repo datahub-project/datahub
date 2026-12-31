@@ -13,19 +13,21 @@ from pydantic import BeforeValidator
 
 from .. import arg_validation, graphql_helpers
 from ..arg_validation import StrList
+from ..gms_server_info import GmsServerInfo
 from ..read_backend import get_read_backend
-from ..version_requirements import idempotent, min_version
+from ..version_requirements import idempotent, min_version, parse_version
 
 _TERM_PREFIX = "urn:li:glossaryTerm:"
 _NODE_PREFIX = "urn:li:glossaryNode:"
 # An id becomes part of the term's URN, where these characters delimit parts.
 _RESERVED_ID_CHARS = ("(", ")", ",")
 
-# DataHub Core's TermRelationshipType has only isA and hasA. DataHub Cloud's
-# adds the rest, so the tool offers a different set on each.
-_CLOUD_ONLY_RELATIONSHIPS = frozenset(
-    {"synonymOf", "antonymOf", "translatesTo", "hasValue", "isRelatedTo"}
-)
+# DataHub Core releases before this reject the relationships Core gained after isA
+# and hasA; DataHub Cloud has had all of them.
+_CORE_RELATIONSHIPS_SINCE = {
+    kind: "1.11.0"
+    for kind in ("isRelatedTo", "hasValue", "synonymOf", "antonymOf", "translatesTo")
+}
 _RELATIONSHIP_ALIASES = {
     "isa": "isA",
     "is_a": "isA",
@@ -35,7 +37,13 @@ _RELATIONSHIP_ALIASES = {
     "has_a": "hasA",
     "has a": "hasA",
     "contains": "hasA",
-    **{kind.lower(): kind for kind in _CLOUD_ONLY_RELATIONSHIPS},
+    "related to": "isRelatedTo",
+    "related_to": "isRelatedTo",
+    "valid values": "hasValue",
+    "synonym": "synonymOf",
+    "antonym": "antonymOf",
+    "translates to": "translatesTo",
+    **{kind.lower(): kind for kind in _CORE_RELATIONSHIPS_SINCE},
 }
 
 
@@ -45,18 +53,39 @@ def _coerce_relationship_type(value: object) -> object:
     return _RELATIONSHIP_ALIASES.get(value.strip().lower(), value)
 
 
-def _coerce_core_relationship_type(value: object) -> object:
-    coerced = _coerce_relationship_type(value)
-    if coerced in _CLOUD_ONLY_RELATIONSHIPS:
-        raise ValueError(
-            f"{coerced} relationships are not available on DataHub Core, "
-            'which has "isA" (inherits from) and "hasA" (contains).'
+def _require_core_supports(relationship_type: str, *, tool: str) -> None:
+    """Refuse a relationship the connected DataHub Core is too old to store.
+
+    Like the version filter, an unreleased build or an unknown version is let through.
+    """
+    since = _CORE_RELATIONSHIPS_SINCE.get(relationship_type)
+    if since is None:
+        return
+    try:
+        info = graphql_helpers.get_mcp_context().tool_context.get(GmsServerInfo)
+    except LookupError:
+        return
+    if info is None or info.is_cloud:
+        return
+    version = info.parsed_version
+    if version is not None and version < parse_version(since):
+        raise ToolError(
+            f"{tool}: {relationship_type} relationships need DataHub Core {since} or "
+            f'later; this DataHub is {info.version}. Use "isA" or "hasA" instead.'
         )
-    return coerced
 
 
 RelationshipType = Annotated[
-    Literal["isA", "hasA"], BeforeValidator(_coerce_core_relationship_type)
+    Literal[
+        "isA",
+        "hasA",
+        "isRelatedTo",
+        "hasValue",
+        "synonymOf",
+        "antonymOf",
+        "translatesTo",
+    ],
+    BeforeValidator(_coerce_relationship_type),
 ]
 CloudRelationshipType = Annotated[
     Literal[
@@ -247,13 +276,27 @@ def add_related_terms(
                (e.g. CreditCardNumber isA PII). Shown as "Inherits" in DataHub.
     - "hasA" — composition: term_urn contains each related term
                (e.g. Address hasA PostalCode). Shown as "Contains" in DataHub.
+    - "isRelatedTo" — a general relationship that reads the same from both terms
+               (e.g. Revenue isRelatedTo Profit). Shown as "Related to" in DataHub.
+               Needs DataHub Core 1.11.0 or later.
+    - "hasValue" — each related term is an allowed value of term_urn
+               (e.g. Color hasValue Red). Shown as "Valid values" in DataHub.
+    - "synonymOf" — the terms mean the same; reads the same from both terms
+               (e.g. Revenue synonymOf Turnover). Shown as "Synonyms" in DataHub.
+    - "antonymOf" — the terms mean opposite things; reads the same from both terms
+               (e.g. Profit antonymOf Loss). Shown as "Antonyms" in DataHub.
+    - "translatesTo" — each related term is term_urn in another language
+               (e.g. Revenue translatesTo Umsatz). Shown as "Translates to" in DataHub.
+
+    Every type but "isA" and "hasA" needs DataHub Core 1.11.0 or later.
 
     A relationship that already exists is left as is, so calling this again is safe.
 
     Args:
         term_urn: URN of the source GlossaryTerm (e.g., "urn:li:glossaryTerm:CreditCardNumber").
         related_term_urns: List of target GlossaryTerm URNs to link to.
-        relationship_type: "isA" or "hasA".
+        relationship_type: "isA", "hasA", "isRelatedTo", "hasValue", "synonymOf",
+            "antonymOf" or "translatesTo".
 
     Returns:
         Dictionary with:
@@ -277,6 +320,7 @@ def add_related_terms(
             relationship_type="hasA"
         )
     """
+    _require_core_supports(relationship_type, tool="add_related_terms")
     return _add_related_terms(term_urn, related_term_urns, relationship_type)
 
 

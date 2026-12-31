@@ -10,8 +10,10 @@ from datahub.configuration.common import GraphError
 from fastmcp import Client, FastMCP
 from fastmcp.exceptions import ToolError
 
+from datahub_core_mcp_tools.gms_server_info import GmsServerInfo
 from datahub_core_mcp_tools.graphql_helpers import with_datahub_client
 from datahub_core_mcp_tools.mcp_server import register_tools
+from datahub_core_mcp_tools.tool_context import ToolContext
 from datahub_core_mcp_tools.tools.glossary import (
     add_related_terms,
     create_glossary_term,
@@ -160,6 +162,62 @@ def test_invalid_relationships_write_nothing(
     graph.execute_graphql.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("given", "sent"),
+    [
+        ("isRelatedTo", "isRelatedTo"),
+        ("hasValue", "hasValue"),
+        ("synonymOf", "synonymOf"),
+        ("antonymOf", "antonymOf"),
+        ("translatesTo", "translatesTo"),
+    ],
+)
+def test_core_relates_terms_every_built_in_way(
+    graph: MagicMock, given: str, sent: str
+) -> None:
+    graph.execute_graphql.return_value = {"addRelatedTerms": True}
+
+    add_related_terms(
+        term_urn=MRR, related_term_urns=[REVENUE], relationship_type=given
+    )
+
+    assert _sent(graph)["variables"]["input"]["relationshipType"] == sent
+
+
+@pytest.mark.parametrize(
+    ("version", "server_env", "refused"),
+    [
+        ("v1.10.0", "core", True),
+        ("v1.11.0", "core", False),
+        ("v1.11.0rc1-SNAPSHOT", "core", False),
+        ("v0.3.16", "cloud", False),
+    ],
+)
+def test_related_to_needs_a_core_release_that_stores_it(
+    version: str, server_env: str, refused: bool
+) -> None:
+    client = MagicMock()
+    client._graph.execute_graphql.return_value = {"addRelatedTerms": True}
+    info = GmsServerInfo(version=version, server_env=server_env)
+
+    with with_datahub_client(client, tool_context=ToolContext([info])):
+        if refused:
+            with pytest.raises(ToolError, match="need DataHub Core 1.11.0 or later"):
+                add_related_terms(
+                    term_urn=MRR,
+                    related_term_urns=[REVENUE],
+                    relationship_type="isRelatedTo",
+                )
+        else:
+            add_related_terms(
+                term_urn=MRR,
+                related_term_urns=[REVENUE],
+                relationship_type="isRelatedTo",
+            )
+
+    assert client._graph.execute_graphql.called is not refused
+
+
 def test_a_relationship_gms_did_not_add_is_an_error(graph: MagicMock) -> None:
     graph.execute_graphql.return_value = {"addRelatedTerms": False}
 
@@ -186,23 +244,32 @@ async def test_relationship_types_offered_on_core() -> None:
                     "relationship_type": "Inherits",
                 },
             )
-            cloud_only = await mcp_client.call_tool(
+            synonym = await mcp_client.call_tool(
                 "add_related_terms",
                 {
                     "term_urn": MRR,
                     "related_term_urns": [REVENUE],
-                    "relationship_type": "synonymOf",
+                    "relationship_type": "Synonym",
                 },
                 raise_on_error=False,
             )
 
     schema = tools["add_related_terms"].input_schema["properties"]["relationship_type"]
-    assert schema["enum"] == ["isA", "hasA"]
+    assert schema["enum"] == [
+        "isA",
+        "hasA",
+        "isRelatedTo",
+        "hasValue",
+        "synonymOf",
+        "antonymOf",
+        "translatesTo",
+    ]
     sent = client._graph.execute_graphql.call_args_list
-    assert len(sent) == 1
-    assert sent[0].kwargs["variables"]["input"]["relationshipType"] == "isA"
-    assert cloud_only.is_error
-    assert "not available on DataHub Core" in str(cloud_only.content)
+    assert [call.kwargs["variables"]["input"]["relationshipType"] for call in sent] == [
+        "isA",
+        "synonymOf",
+    ]
+    assert not synonym.is_error
 
     hints = {
         name: (

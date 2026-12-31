@@ -6911,14 +6911,72 @@
                         "fieldType" : "URN",
                         "hasValuesFieldName" : "hasGlossaryTerms",
                         "v3" : {
-                          "boostScore" : 0.25,
-                          "degree" : 1,
-                          "mappings" : [ {
-                            "type" : "URN"
-                          } ],
-                          "queryByDefault" : false,
-                          "searchLabel" : "glossaryTerms"
+                          "hasValues" : false,
+                          "queryByDefault" : false
                         }
+                      }
+                    }
+                  }, {
+                    "name" : "synonymOf",
+                    "type" : {
+                      "type" : "array",
+                      "items" : "com.linkedin.common.GlossaryTermUrn"
+                    },
+                    "doc" : "The related terms mean the same as this term. Reads the same from both terms.",
+                    "optional" : true,
+                    "Relationship" : {
+                      "/*" : {
+                        "entityTypes" : [ "glossaryTerm" ],
+                        "name" : "IsSynonymOf"
+                      }
+                    },
+                    "Searchable" : {
+                      "/*" : {
+                        "fieldName" : "synonymOf",
+                        "fieldType" : "URN",
+                        "queryByDefault" : false
+                      }
+                    }
+                  }, {
+                    "name" : "antonymOf",
+                    "type" : {
+                      "type" : "array",
+                      "items" : "com.linkedin.common.GlossaryTermUrn"
+                    },
+                    "doc" : "The related terms mean the opposite of this term. Reads the same from both terms.",
+                    "optional" : true,
+                    "Relationship" : {
+                      "/*" : {
+                        "entityTypes" : [ "glossaryTerm" ],
+                        "name" : "IsAntonymOf"
+                      }
+                    },
+                    "Searchable" : {
+                      "/*" : {
+                        "fieldName" : "antonymOf",
+                        "fieldType" : "URN",
+                        "queryByDefault" : false
+                      }
+                    }
+                  }, {
+                    "name" : "translatesTo",
+                    "type" : {
+                      "type" : "array",
+                      "items" : "com.linkedin.common.GlossaryTermUrn"
+                    },
+                    "doc" : "The related terms are this term in another language or dialect. Shown as Translated from on the related terms.",
+                    "optional" : true,
+                    "Relationship" : {
+                      "/*" : {
+                        "entityTypes" : [ "glossaryTerm" ],
+                        "name" : "TranslatesTo"
+                      }
+                    },
+                    "Searchable" : {
+                      "/*" : {
+                        "fieldName" : "translatesTo",
+                        "fieldType" : "URN",
+                        "queryByDefault" : false
                       }
                     }
                   } ],

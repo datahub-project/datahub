@@ -24,7 +24,7 @@ A Business Glossary is comprised of two important primitives: Terms and Term Gro
 
 Both Terms and Term Groups allow you to add documentation and unique owners.
 
-For Glossary Terms, you are also able to establish relationships between different Terms in the **Related Terms** tab. Here you can create Contains and Inherits relationships. Finally, you can view all of the entities that have been tagged with a Term in the **Related Entities** tab.
+For Glossary Terms, you are also able to establish relationships between different Terms in the **Related Terms** tab. Here you can create Inherits, Contains, Synonym, Antonym, Translates to, Valid values and Related to relationships, and filter the tab by relationship type. The term's sidebar also lists its relationships. Finally, you can view all of the entities that have been tagged with a Term in the **Related Entities** tab.
 
 Relationships between Terms are what turn a Business Glossary into a **business ontology** — a connected, machine-readable model of your business that can be visualized, traversed, and queried. See [What is an Ontology?](../features/feature-guides/ontology/overview.md), and [What is RDF?](../standards/rdf.md) for the open formats an ontology is written in.
 
@@ -171,13 +171,31 @@ the glossary file, and how to ingest it into DataHub, check out the [Business Gl
 
 ## About Glossary Term Relationships
 
-DataHub supports 2 different kinds of relationships _between_ individual Glossary Terms: **Inherits From** and **Contains**.
+DataHub supports 7 different kinds of relationships _between_ individual Glossary Terms: **Inherits From**, **Contains**, **Synonym**, **Antonym**, **Translates to**, **Valid values** and **Related to**.
 
 **Contains** can be used to relate two Glossary Terms when one is a _superset_ of or _consists_ of another.
 For example: **Address** Term _Contains_ **Zip Code** Term, **Street** Term, & **City** Term (_Has-A_ style relationship)
 
 **Inherits** can be used to relate two Glossary Terms when one is a _sub-type_ or _sub-category_ of another.
 For example: **Email** Term _Inherits From_ **PII** Term (_Is-A_ style relationship)
+
+**Related to** can be used to relate two Glossary Terms that are connected but fit neither of the above.
+For example: **Revenue** Term is _Related to_ **Profit** Term. It reads the same from both Terms.
+
+**Synonym** can be used when two Glossary Terms mean the same thing.
+For example: **Revenue** Term is a _Synonym_ of **Turnover** Term. It reads the same from both Terms.
+
+**Antonym** can be used when two Glossary Terms mean opposite things.
+For example: **Profit** Term is an _Antonym_ of **Loss** Term. It reads the same from both Terms.
+
+**Translates to** can be used when one Glossary Term is another expressed in a different language or dialect.
+For example: **Revenue** Term _Translates to_ **Umsatz** Term. From the other side, **Umsatz** is _Translated from_ **Revenue**.
+
+**Valid values** can be used to list the allowed values of an enumerated Term.
+For example: **Color** Term has the _Valid values_ **Red**, **Green** and **Blue**. From the other side, **Red** is a _Valid value for_ **Color**.
+
+Each relationship is stored on one of the two Terms and shown on both. On the Term that does not store it, Contains reads as _Contained by_, Inherits as _Inherited by_, Translates to as _Translated from_ and Valid values as _Valid value for_.
+When adding a relationship you can pick either direction; the relationship is then stored on the Term that reads it forwards.
 
 These relationship types allow you to map the concepts existing within your organization, enabling you to
 change the mapping between concepts behind the scenes, without needing to change the Glossary Terms
@@ -188,7 +206,7 @@ data type, and then associate this with a higher-level `PII` Glossary Term via a
 This allows you to easily maintain a set of all Data Assets that contain or process `PII`, while keeping it easy to add
 and remove new Terms from the `PII` Classification, e.g. without requiring re-annotation of individual Data Assets or Columns.
 
-In DataHub Cloud, a relationship can be removed from the **Related Terms** tab of either term, even when it is stored on the other term. Removing it requires permission to edit the term that stores it.
+A relationship can be removed from the **Related Terms** tab or sidebar of either Term, even when it is stored on the other Term. Adding or removing relationships requires permission to manage the Term, and a relationship stored on the other Term also requires permission to edit that Term.
 
 ## Demo
 

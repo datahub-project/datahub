@@ -105,4 +105,57 @@ record GlossaryRelatedTerms {
   }
   relatedTerms: optional array[GlossaryTermUrn]
 
+  /**
+   * The related terms mean the same as this term. Reads the same from both terms.
+   */
+  @Relationship = {
+    "/*": {
+      "name": "IsSynonymOf",
+      "entityTypes": [ "glossaryTerm" ]
+    }
+  }
+  @Searchable = {
+    "/*": {
+      "fieldName": "synonymOf",
+      "fieldType": "URN",
+      "queryByDefault": false,
+    }
+  }
+  synonymOf: optional array[GlossaryTermUrn]
+
+  /**
+   * The related terms mean the opposite of this term. Reads the same from both terms.
+   */
+  @Relationship = {
+    "/*": {
+      "name": "IsAntonymOf",
+      "entityTypes": [ "glossaryTerm" ]
+    }
+  }
+  @Searchable = {
+    "/*": {
+      "fieldName": "antonymOf",
+      "fieldType": "URN",
+      "queryByDefault": false,
+    }
+  }
+  antonymOf: optional array[GlossaryTermUrn]
+
+  /**
+   * The related terms are this term in another language or dialect. Shown as Translated from on the related terms.
+   */
+  @Relationship = {
+    "/*": {
+      "name": "TranslatesTo",
+      "entityTypes": [ "glossaryTerm" ]
+    }
+  }
+  @Searchable = {
+    "/*": {
+      "fieldName": "translatesTo",
+      "fieldType": "URN",
+      "queryByDefault": false,
+    }
+  }
+  translatesTo: optional array[GlossaryTermUrn]
 }
