@@ -58,6 +58,7 @@ from datahub.ingestion.sink.datahub_rest import (
 from datahub.ingestion.sink.sink_registry import sink_registry
 from datahub.ingestion.source.source_registry import source_registry
 from datahub.ingestion.transformer.transform_registry import transform_registry
+from datahub.ingestion.workunit_processors.auto_status_aspect import patch_plain_status
 from datahub.sdk._attribution import KnownAttribution, change_default_attribution
 from datahub.telemetry import stats
 from datahub.telemetry.telemetry import telemetry_instance
@@ -791,7 +792,11 @@ class Pipeline:
         for transformer in self.transformers:
             records = transformer.transform(records)
 
-        return records
+        for envelope in records:
+            if self.ctx.patch_status:
+                # Transformers only handle whole aspects, so this has to come after them.
+                envelope.record = patch_plain_status(envelope.record)
+            yield envelope
 
     def process_commits(self) -> None:
         """

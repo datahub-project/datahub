@@ -10,10 +10,12 @@ from datahub.ingestion.api.workunit_processor import (
     WorkunitProcessorReport,
 )
 from datahub.metadata.schema_classes import (
+    ChangeTypeClass,
     MetadataChangeEventClass,
     MetadataChangeProposalClass,
     StatusClass,
 )
+from datahub.metadata.urns import DataContractUrn
 from datahub.specific.status import StatusPatchBuilder
 from datahub.utilities.server_config_util import RestServiceConfig, get_gms_config
 from datahub.utilities.urns.urn import guess_entity_type
@@ -43,6 +45,24 @@ def _gms_supports_status_patch() -> bool:
         return service_config.is_version_at_least(1, 7, 0)
 
 
+def patch_plain_status(record: object) -> object:
+    """Turn an upsert that only says removed=False into a patch of ``/removed``, which
+    keeps a lifecycle stage set in DataHub. Any other record is returned as is."""
+    if (
+        not isinstance(record, MetadataChangeProposalWrapper)
+        or record.changeType != ChangeTypeClass.UPSERT
+        or record.aspect != StatusClass(removed=False)
+        # The ODCS source owns a contract's stage and clears it with this same write.
+        or record.entityType == DataContractUrn.ENTITY_TYPE
+    ):
+        return record
+    assert record.entityUrn
+    [patch] = StatusPatchBuilder(record.entityUrn).set_removed(False).build()
+    mcp = record.make_mcp()
+    mcp.changeType, mcp.aspect = patch.changeType, patch.aspect
+    return mcp
+
+
 @dataclass
 class AutoStatusAspectProcessorReport(WorkunitProcessorReport):
     """Report for AutoStatusAspectProcessor metrics."""
@@ -65,6 +85,11 @@ class AutoStatusAspectProcessor(WorkunitProcessor[AutoStatusAspectProcessorRepor
         """
         For all entities that don't have a status aspect, add one with removed set to false.
         """
+        use_patch = _gms_supports_status_patch()
+        self.report.status_patch_mode = use_patch
+        # Pipeline.transform then also patches the plain statuses that sources and
+        # transformers write.
+        self.ctx.pipeline_context.patch_status = use_patch
         all_urns: Set[str] = set()
         status_urns: Set[str] = set()
         for wu in stream:
@@ -91,9 +116,6 @@ class AutoStatusAspectProcessor(WorkunitProcessor[AutoStatusAspectProcessorRepor
                 raise ValueError(f"Unexpected type {type(wu.metadata)}")
 
             yield wu
-
-        use_patch = _gms_supports_status_patch()
-        self.report.status_patch_mode = use_patch
 
         for urn in sorted(all_urns - status_urns):
             entity_type = guess_entity_type(urn)
