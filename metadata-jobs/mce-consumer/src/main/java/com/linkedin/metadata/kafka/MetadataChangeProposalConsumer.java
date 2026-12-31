@@ -6,6 +6,7 @@ import static com.linkedin.metadata.Constants.MDC_ENTITY_TYPE;
 import static com.linkedin.metadata.Constants.MDC_ENTITY_URN;
 
 import com.linkedin.common.urn.Urn;
+import com.linkedin.data.template.GetMode;
 import com.linkedin.entity.client.SystemEntityClient;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.EventUtils;
@@ -121,8 +122,12 @@ public class MetadataChangeProposalConsumer {
 
               log.info("Successfully processed MCP event urn: {}", event.getEntityUrn());
             } catch (Throwable throwable) {
-              log.error("MCP Processor Error", throwable);
-              log.error("Message: {}", record);
+              log.error(
+                  "MCP Processor Error: urn={}, aspect={}, changeType={}",
+                  event.getEntityUrn(),
+                  event.getAspectName(),
+                  event.getChangeType(GetMode.NULL),
+                  throwable);
               Span currentSpan = Span.current();
               currentSpan.recordException(throwable);
               currentSpan.setStatus(StatusCode.ERROR, throwable.getMessage());
