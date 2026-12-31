@@ -2705,6 +2705,10 @@ metadataChangeProposal:
     ignoreUnknown: ${MCP_VALIDATION_IGNORE_UNKNOWN:true}
     privilegeConstraints:
       enabled: ${MCP_VALIDATION_PRIVILEGE_CONSTRAINTS:true}
+    policyFilterUrn:
+      # Rejects new policy filter and privilege constraint values that are not valid URNs for their
+      # field. Off, only the field types are checked.
+      enabled: ${MCP_VALIDATION_POLICY_FILTER_URN:true}
     aspectAuthorization:
       assertion:
         # Requires Edit Assertions (or Edit Entity) on the asserted asset to attach, re-target,

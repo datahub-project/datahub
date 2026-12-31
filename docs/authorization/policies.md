@@ -99,6 +99,10 @@ Keep the following in mind when using conditions:
   types, so a prefix would leave no privileges to select. Use `Equals` or `Not Equals` instead.
 - **Changing to or from `Starts With` clears the filter's values**, because a prefix and a list of selected assets are
   not interchangeable. Switching between `Equals` and `Not Equals` keeps your selections.
+- **`Equals` and `Not Equals` need complete URNs.** For every filter except resource type and structured properties, each
+  value must be a valid URN of a matching entity type, for example `urn:li:domain:marketing` for a domain. Saving a policy
+  with a new value that is not is rejected, through the UI or any API. The same applies to `privilegeConstraints`. DataHub
+  does not check that the entity exists, and invalid values a policy already had do not block editing it.
 
 ##### Domain-Based Policy Targeting
 
