@@ -13,7 +13,10 @@ record DiscoveredDataSourceInfo {
    * The data platform that was discovered.
    */
   @Searchable = {
-    "fieldType": "URN"
+    "fieldType": "URN",
+    "v3": {
+      "searchLabel": "platform"
+    }
   }
   platform: Urn
 
