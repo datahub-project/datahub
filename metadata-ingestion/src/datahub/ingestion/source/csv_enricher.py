@@ -435,6 +435,8 @@ class CSVEnricherSource(Source):
                         if value not in existing_values:
                             existing_assignment.values.append(value)
                             existing_values.add(value)
+                            # Names who set the other values; sent back, it would credit the new one to them.
+                            existing_assignment.attribution = None
                             needs_write = True
                 else:
                     current_structured_properties.properties.append(new_assignment)

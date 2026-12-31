@@ -16,6 +16,7 @@ from datahub.metadata.schema_classes import (
     EditableDatasetPropertiesClass,
     EditableSchemaMetadataClass,
     GlossaryTermAssociationClass,
+    MetadataAttributionClass,
     OtherSchemaClass,
     OwnerClass,
     OwnershipSourceClass,
@@ -325,6 +326,40 @@ def test_get_resource_structured_properties_no_new_values():
         structured_properties,
     )
     assert not maybe_wu
+
+
+def test_appended_structured_property_value_drops_previous_writers_attribution():
+    source = create_mocked_csv_enricher_source()
+    property_urn = "urn:li:structuredProperty:io.acryl.test.classification"
+    graph = cast(mock.MagicMock, source.ctx.graph)
+    graph.get_aspect.return_value = StructuredPropertiesClass(
+        properties=[
+            StructuredPropertyValueAssignmentClass(
+                propertyUrn=property_urn,
+                values=["Sensitive"],
+                attribution=MetadataAttributionClass(
+                    source="urn:li:dataHubAction:other",
+                    actor="urn:li:corpuser:other",
+                    time=1,
+                ),
+            )
+        ]
+    )
+
+    wu = source.get_resource_structured_properties_work_unit(
+        DATASET_URN,
+        [
+            StructuredPropertyValueAssignmentClass(
+                propertyUrn=property_urn, values=["Internal"]
+            )
+        ],
+    )
+
+    assert wu
+    aspect = wu.get_aspect_of_type(StructuredPropertiesClass)
+    assert aspect
+    assert aspect.properties[0].values == ["Sensitive", "Internal"]
+    assert aspect.properties[0].attribution is None
 
 
 def test_get_workunits_internal_emits_structured_properties(tmp_path):
