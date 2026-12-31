@@ -11,9 +11,11 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertThrows;
@@ -46,15 +48,18 @@ import com.linkedin.metadata.entity.versioning.BatchResolveItem;
 import com.linkedin.metadata.entity.versioning.BatchResolveResult;
 import com.linkedin.metadata.entity.versioning.CurrentVersionsPage;
 import com.linkedin.metadata.entity.versioning.EntityVersioningService;
+import com.linkedin.metadata.entity.versioning.VersionSetDeleteResult;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRequest;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotResult;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotApiSupport;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.versionset.VersionSetProperties;
 import graphql.schema.DataFetchingEnvironment;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.lang.reflect.Field;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -451,6 +456,122 @@ public class VersionSnapshotResolversTest {
             .get();
 
     assertTrue(result.getResults().isEmpty());
+  }
+
+  /** {@code context} with an aspect retriever in which the version set records {@code head}. */
+  private static QueryContext withSetHead(final QueryContext context, final Urn head) {
+    final AspectRetriever retriever = mock(AspectRetriever.class);
+    when(retriever.getLatestAspectObject(
+            any(), eq(SET_URN), eq(Constants.VERSION_SET_PROPERTIES_ASPECT_NAME)))
+        .thenReturn(new Aspect(new VersionSetProperties().setHead(head).data()));
+    final OperationContext opContext = spy(context.getOperationContext());
+    doReturn(retriever).when(opContext).getAspectRetriever();
+    when(context.getOperationContext()).thenReturn(opContext);
+    return context;
+  }
+
+  private static Map<String, Object> deleteInput(final Urn versionSet) {
+    return Map.of("input", Map.of("versionSet", versionSet.toString()));
+  }
+
+  @Test
+  public void testDeleteVersionSetNeedsDeleteOnTheSetAndOnHead() {
+    final var resolver = new VersionSnapshotResolvers.DeleteVersionSetResolver(service);
+
+    for (Urn denied : List.of(SET_URN, LIVE_URN)) {
+      final var future =
+          resolver.get(
+              env(withSetHead(contextDenying(Set.of(denied)), LIVE_URN), deleteInput(SET_URN)));
+
+      final Exception e = org.testng.Assert.expectThrows(Exception.class, future::get);
+      assertTrue(rootCause(e) instanceof AuthorizationException);
+    }
+    verify(service, never()).deleteVersionSet(any(), any());
+  }
+
+  @Test
+  public void testDeleteVersionSetReturnsWhatWasDeleted() throws Exception {
+    when(service.deleteVersionSet(any(), eq(SET_URN)))
+        .thenReturn(new VersionSetDeleteResult(SET_URN, LIVE_URN, List.of(SNAPSHOT_URN), 2, false));
+    final var resolver = new VersionSnapshotResolvers.DeleteVersionSetResolver(service);
+
+    final var result =
+        resolver
+            .get(env(withSetHead(contextDenying(Set.of()), LIVE_URN), deleteInput(SET_URN)))
+            .get();
+
+    assertEquals(result.getVersionSet(), SET_URN.toString());
+    assertEquals(result.getHead(), LIVE_URN.toString());
+    assertEquals(result.getDeletedSnapshots(), List.of(SNAPSHOT_URN.toString()));
+    assertEquals(result.getDeletedColumnCopies(), 2);
+    assertFalse(result.getQueued());
+  }
+
+  @Test
+  public void testDeleteVersionSetSaysWhenItIsQueued() throws Exception {
+    when(service.deleteVersionSet(any(), eq(SET_URN)))
+        .thenReturn(VersionSetDeleteResult.queued(SET_URN, LIVE_URN));
+    final var resolver = new VersionSnapshotResolvers.DeleteVersionSetResolver(service);
+
+    final var result =
+        resolver
+            .get(env(withSetHead(contextDenying(Set.of()), LIVE_URN), deleteInput(SET_URN)))
+            .get();
+
+    assertTrue(result.getQueued());
+  }
+
+  /** Nothing is left to authorize on, and the set must stay deletable. */
+  @Test
+  public void testDeleteVersionSetNeedsDeleteOnTheSetAloneOnceHeadIsGone() throws Exception {
+    when(service.deleteVersionSet(any(), eq(SET_URN)))
+        .thenReturn(new VersionSetDeleteResult(SET_URN, LIVE_URN, List.of(), 0, false));
+    final var resolver = new VersionSnapshotResolvers.DeleteVersionSetResolver(service);
+    final QueryContext context = withSetHead(contextDenying(Set.of(LIVE_URN)), LIVE_URN);
+    final AspectRetriever retriever = context.getOperationContext().getAspectRetriever();
+    when(retriever.entityExists(any(), eq(Set.of(LIVE_URN)))).thenReturn(Map.of(LIVE_URN, false));
+
+    resolver.get(env(context, deleteInput(SET_URN))).get();
+
+    verify(service).deleteVersionSet(any(), eq(SET_URN));
+
+    // A lookup that failed says nothing about HEAD.
+    when(retriever.entityExists(any(), eq(Set.of(LIVE_URN))))
+        .thenThrow(new IllegalStateException("storage down"));
+    final var failed = resolver.get(env(context, deleteInput(SET_URN)));
+    org.testng.Assert.expectThrows(Exception.class, failed::get);
+    verify(service, times(1)).deleteVersionSet(any(), any());
+  }
+
+  /** Its first snapshot could give it a HEAD that the caller was not checked on. */
+  @Test
+  public void testDeleteVersionSetStopsAtASetThatHadNoHeadWhenItWasChecked() {
+    final var resolver = new VersionSnapshotResolvers.DeleteVersionSetResolver(service);
+    final QueryContext context = withSetHead(contextDenying(Set.of(LIVE_URN)), LIVE_URN);
+    final AspectRetriever retriever = context.getOperationContext().getAspectRetriever();
+
+    for (Aspect notSnapshotSet :
+        Arrays.asList(null, new Aspect(new VersionSetProperties().data()))) {
+      when(retriever.getLatestAspectObject(
+              any(), eq(SET_URN), eq(Constants.VERSION_SET_PROPERTIES_ASPECT_NAME)))
+          .thenReturn(notSnapshotSet);
+      final var future = resolver.get(env(context, deleteInput(SET_URN)));
+
+      final Exception e = org.testng.Assert.expectThrows(Exception.class, future::get);
+      assertTrue(rootCause(e) instanceof VersionSnapshotException);
+    }
+    verify(service, never()).deleteVersionSet(any(), any());
+  }
+
+  @Test
+  public void testDeleteVersionSetRejectsAnotherEntityType() {
+    final var resolver = new VersionSnapshotResolvers.DeleteVersionSetResolver(service);
+
+    final var future = resolver.get(env(getMockAllowContext(), deleteInput(LIVE_URN)));
+
+    final Exception e = org.testng.Assert.expectThrows(Exception.class, future::get);
+    assertTrue(rootCause(e) instanceof IllegalArgumentException);
+    verify(service, never()).deleteVersionSet(any(), any());
   }
 
   private static Throwable rootCause(final Throwable t) {

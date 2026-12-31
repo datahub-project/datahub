@@ -1,5 +1,7 @@
 package com.linkedin.metadata.entity;
 
+import static com.linkedin.metadata.Constants.SCHEMA_METADATA_ASPECT_NAME;
+
 import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntity;
 import com.linkedin.metadata.models.AspectSpec;
@@ -19,6 +21,7 @@ import com.linkedin.timeseries.DeleteAspectValuesResult;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -50,12 +53,21 @@ import lombok.extern.slf4j.Slf4j;
  * bounded by the versions or today's unbounded {@code deleteUrn}. An entity that does not exist is
  * not offered; today's code handles it.
  *
- * <p>With {@code hardDelete.delete-columns-enabled} on, a dataset's column entities are deleted
- * right before the dataset itself ({@link #deleteColumnsOf}). An ingestion rollback does not come
- * through here, so it leaves them in place.
+ * <p>With {@code hardDelete.delete-columns-enabled} on, and always for a version snapshot, a
+ * dataset's column entities are deleted right before the dataset itself ({@link #deleteColumnsOf}).
+ * An ingestion rollback does not come through here, so it leaves them in place.
  */
 @Slf4j
 public class HardDeleteService {
+  /**
+   * What {@link #deleteColumnsOf} did.
+   *
+   * @param deleted how many columns were deleted, counting any that were already gone
+   * @param versions what the delete of the dataset itself must be bounded by: as captured, without
+   *     the schema when the columns were kept, because only the schema names them
+   */
+  public record ColumnDelete(int deleted, @Nonnull Optional<DeleteCeiling> versions) {}
+
   /**
    * The references still to remove after {@link #deleteReferencesThenEntity(OperationContext, Urn,
    * Function)} has deleted the entity, or decided not to. {@link #choice()} is known then. {@link
@@ -211,8 +223,8 @@ public class HardDeleteService {
                 return nothingDeletedHere();
               }
               final List<Urn> dependents = dependentsInRequest(opContext, urn);
-              deleteColumnsOf(opContext, urn, entityVersions);
-              final RollbackRunResult deleted = deleteHere(opContext, urn, entityVersions);
+              final ColumnDelete columns = deleteColumnsOf(opContext, urn, entityVersions);
+              final RollbackRunResult deleted = deleteHere(opContext, urn, columns.versions());
               deleteDependents(opContext, urn, dependents);
               return deleted;
             })
@@ -328,8 +340,8 @@ public class HardDeleteService {
           if (!skipGraphReferences) {
             deleteEntityService.deleteGraphReferences(opContext, urn);
           }
-          deleteColumnsOf(opContext, urn, versions);
-          deleteHere(opContext, urn, versions);
+          final ColumnDelete columns = deleteColumnsOf(opContext, urn, versions);
+          deleteHere(opContext, urn, columns.versions());
           return noReferencesDeleted();
         });
     if (skipGraphReferences) {
@@ -465,10 +477,10 @@ public class HardDeleteService {
     }
 
     final List<Urn> dependents = dependentsInRequest(opContext, urn);
-    deleteColumnsOf(opContext, urn, versions);
+    final ColumnDelete columns = deleteColumnsOf(opContext, urn, versions);
     final DeleteEntityResponse response = new DeleteEntityResponse();
     if (reliableHardDelete.isEnabled()) {
-      response.setRows(reliableHardDelete.delete(opContext, urn, versions).rowsDeleted());
+      response.setRows(reliableHardDelete.delete(opContext, urn, columns.versions()).rowsDeleted());
     } else {
       RollbackRunResult result = entityService.deleteUrn(opContext, urn);
       Integer rows = result.getRowsDeletedFromEntityDeletion();
@@ -651,10 +663,10 @@ public class HardDeleteService {
   /**
    * Hard-deletes the column (schemaField) entities of the dataset {@code urn}, which must go before
    * {@code urn}: its stored schema is what names them, so a delete that stops part-way can be
-   * repeated. Does nothing unless {@code hardDelete.delete-columns-enabled} is on, or for a delete
-   * the validators refuse. Any failure is thrown and leaves {@code urn} in place. The columns are
-   * not offered to the dispatcher and are not limited in number: once {@code urn} is gone nothing
-   * names them, so any left behind could never be found.
+   * repeated. Does nothing when {@link DeleteEntityService#deletesColumnsOf} says no, or for a
+   * delete the validators refuse. Any failure is thrown and leaves {@code urn} in place. The
+   * columns are not offered to the dispatcher and are not limited in number: once {@code urn} is
+   * gone nothing names them, so any left behind could never be found.
    *
    * <p>Only the columns' own rows go. Their references are not cleaned up: that would rewrite the
    * {@code fineGrainedLineages} of other datasets. The key delete removes the columns' graph edges,
@@ -663,23 +675,23 @@ public class HardDeleteService {
    *
    * <p>A column is bounded exactly as {@code urn} is. When deletes are bounded, a column written
    * after its versions were read is kept and fails the request, and the columns of an entity that
-   * was deleted and created again since {@code versions} was captured are not touched. A dataset
-   * that is kept because it was written to meanwhile has still lost its columns. When deletes are
-   * unbounded, {@code urn} goes in whatever state it is in, and its columns with it.
+   * was created again or written to since {@code versions} was captured are not touched, because
+   * that entity is kept. When deletes are unbounded, {@code urn} goes in whatever state it is in,
+   * and its columns with it.
    *
    * @param versions what the delete of {@code urn} is bounded by, as captured for it
-   * @return how many columns were deleted, counting any that were already gone
    */
-  public int deleteColumnsOf(
+  @Nonnull
+  public ColumnDelete deleteColumnsOf(
       @Nonnull final OperationContext opContext,
       @Nonnull final Urn urn,
       @Nonnull final Optional<DeleteCeiling> versions) {
-    if (!deleteEntityService.isDeleteColumnsEnabled()) {
-      return 0;
+    if (!deleteEntityService.deletesColumnsOf(opContext, urn)) {
+      return new ColumnDelete(0, versions);
     }
     final Set<Urn> columns = DatasetColumns.existing(entityService, opContext, urn);
     if (columns.isEmpty()) {
-      return 0;
+      return new ColumnDelete(0, versions);
     }
     validateDelete(opContext, urn);
     final Map<Urn, Optional<DeleteCeiling>> columnVersions = new LinkedHashMap<>();
@@ -690,15 +702,23 @@ public class HardDeleteService {
                 reliableHardDelete.isEnabled()
                     ? reliableHardDelete.capture(opContext, column)
                     : Optional.empty()));
-    if (reliableHardDelete.isEnabled() && !isStillTheEntity(opContext, urn, versions)) {
-      return 0;
+    if (reliableHardDelete.isEnabled()
+        && (!isStillTheEntity(opContext, urn, versions)
+            || isWrittenSince(opContext, urn, versions))) {
+      return new ColumnDelete(0, versions.map(HardDeleteService::withoutSchema));
     }
     columnVersions.forEach((column, bound) -> deleteHere(opContext, column, bound));
-    return columnVersions.size();
+    return new ColumnDelete(columnVersions.size(), versions);
+  }
+
+  private static DeleteCeiling withoutSchema(@Nonnull final DeleteCeiling versions) {
+    final Map<String, Long> aspectVersions = new HashMap<>(versions.aspectVersions());
+    aspectVersions.remove(SCHEMA_METADATA_ASPECT_NAME);
+    return new DeleteCeiling(aspectVersions, versions.keyCreatedOnMillis());
   }
 
   /** False when {@code urn} is gone, or was created again, since {@code versions} was captured. */
-  private boolean isStillTheEntity(
+  public boolean isStillTheEntity(
       @Nonnull final OperationContext opContext,
       @Nonnull final Urn urn,
       @Nonnull final Optional<DeleteCeiling> versions) {
@@ -706,6 +726,24 @@ public class HardDeleteService {
     final Optional<Long> storedKey =
         reliableHardDelete.capture(opContext, urn).map(DeleteCeiling::keyCreatedOnMillis);
     return storedKey.isPresent() && storedKey.equals(capturedKey);
+  }
+
+  /**
+   * True when {@code urn} has an aspect newer than {@code versions}, so a bounded delete keeps it.
+   * An aspect removed since doesn't count: the delete still goes ahead.
+   */
+  private boolean isWrittenSince(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final Urn urn,
+      @Nonnull final Optional<DeleteCeiling> versions) {
+    final Map<String, Long> captured = versions.map(DeleteCeiling::aspectVersions).orElse(Map.of());
+    final Map<String, Long> stored =
+        reliableHardDelete
+            .capture(opContext, urn)
+            .map(DeleteCeiling::aspectVersions)
+            .orElse(Map.of());
+    return stored.entrySet().stream()
+        .anyMatch(aspect -> aspect.getValue() > captured.getOrDefault(aspect.getKey(), 0L));
   }
 
   /**
@@ -868,6 +906,20 @@ public class HardDeleteService {
             return noReferencesDeleted();
           });
     }
+  }
+
+  /**
+   * Offers a version set's cascade delete to the dispatcher, with the versions the set has now, for
+   * {@code VersionSetCascadeDeleter}, which runs it in this process when it is not taken.
+   *
+   * @return true when it was taken
+   */
+  public boolean offerVersionSet(
+      @Nonnull final OperationContext opContext, @Nonnull final Urn versionSetUrn) {
+    return capture(opContext, versionSetUrn)
+        .map(versions -> HardDeleteRequest.versionSet(versionSetUrn, versions))
+        .map(request -> offered(opContext, request))
+        .orElse(false);
   }
 
   private boolean offered(

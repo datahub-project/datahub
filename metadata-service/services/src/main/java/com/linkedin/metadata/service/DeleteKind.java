@@ -15,5 +15,7 @@ public enum DeleteKind {
    */
   ENTITY_AND_TIMESERIES,
   /** Only the references other entities hold to the entity. */
-  REFERENCES
+  REFERENCES,
+  /** A version set with its snapshots: what {@code VersionSetCascadeDeleter} deletes. */
+  VERSION_SET
 }

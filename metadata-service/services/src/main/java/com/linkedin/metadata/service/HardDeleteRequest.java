@@ -82,4 +82,9 @@ public record HardDeleteRequest(
   public static HardDeleteRequest references(@Nonnull Urn urn) {
     return new HardDeleteRequest(urn, DeleteKind.REFERENCES, null, null, null, null);
   }
+
+  @Nonnull
+  public static HardDeleteRequest versionSet(@Nonnull Urn urn, @Nonnull DeleteCeiling versions) {
+    return new HardDeleteRequest(urn, DeleteKind.VERSION_SET, versions, null, null, null);
+  }
 }

@@ -11,11 +11,14 @@ import javax.annotation.Nullable;
  *
  * <p>A taken delete of an entity is the whole delete: what runs it also hard-deletes the entities
  * that depend on that entity, unless {@code hardDelete.delete-dependents-enabled} is off, and
- * before it a dataset's column entities when {@code hardDelete.delete-columns-enabled} is on
- * ({@code HardDeleteService#deleteColumnsOf}). {@code HardDeleteService} does not delete them here.
- * {@code hardDelete.graph-reference-over-limit} does not apply to them: it bounds the work of one
- * request in this process, so what runs a taken delete deletes every one of them, in parts if it
- * needs to.
+ * before it a dataset's column entities, as {@code HardDeleteService#deleteColumnsOf} does. {@code
+ * HardDeleteService} does not delete them here. {@code hardDelete.graph-reference-over-limit} does
+ * not apply to them: it bounds the work of one request in this process, so what runs a taken delete
+ * deletes every one of them, in parts if it needs to.
+ *
+ * <p>A taken {@link DeleteKind#VERSION_SET} is the whole cascade: what runs it calls {@code
+ * VersionSetCascadeDeleter} in a process that has no dispatcher. Answer QUEUED for one, not DONE:
+ * an {@link Outcome} cannot carry what was deleted, so the caller is told that it runs later.
  */
 public interface HardDeleteDispatcher {
 

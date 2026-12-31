@@ -3,26 +3,31 @@ package com.linkedin.metadata.entity.versioning;
 import com.linkedin.common.urn.Urn;
 import java.util.List;
 import javax.annotation.Nonnull;
-import javax.annotation.Nullable;
 
 /**
  * What a version set cascade delete removed.
  *
  * @param versionSetUrn the deleted set
- * @param headUrn the live entity (HEAD) of the set, or null if the set had none recorded
- * @param deletedSnapshots snapshots hard-deleted (their column copies went with them)
+ * @param headUrn the live entity (HEAD) the set recorded, which may have been gone already
+ * @param deletedSnapshots snapshots hard-deleted
  * @param deletedColumnCopies number of column-copy entities hard-deleted
- * @param headDeleted true when HEAD itself was deleted too (deleteHead = true); otherwise HEAD is
- *     left as an ordinary, unversioned entity
+ * @param queued true when a hard delete dispatcher took the whole cascade to run it later, so there
+ *     are no snapshots or copies to report yet
  */
 public record VersionSetDeleteResult(
     @Nonnull Urn versionSetUrn,
-    @Nullable Urn headUrn,
+    @Nonnull Urn headUrn,
     @Nonnull List<Urn> deletedSnapshots,
     int deletedColumnCopies,
-    boolean headDeleted) {
+    boolean queued) {
 
   public VersionSetDeleteResult {
     deletedSnapshots = List.copyOf(deletedSnapshots);
+  }
+
+  /** The cascade was handed over to run later. */
+  @Nonnull
+  public static VersionSetDeleteResult queued(@Nonnull Urn versionSetUrn, @Nonnull Urn headUrn) {
+    return new VersionSetDeleteResult(versionSetUrn, headUrn, List.of(), 0, true);
   }
 }

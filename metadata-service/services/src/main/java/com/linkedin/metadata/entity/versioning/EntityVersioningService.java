@@ -108,6 +108,21 @@ public interface EntityVersioningService {
       @Nullable String scrollId);
 
   /**
+   * Deletes a version set, its snapshots with their column copies, and the assertion snapshots
+   * taken of them. HEAD becomes an ordinary unversioned entity. The caller must be authorized to
+   * delete the set and its HEAD. Safe to call again after a failure part-way. Works whatever the
+   * version snapshot flags say: a set with a HEAD can't be deleted any other way.
+   *
+   * <p>A deployment may run it later in another process; the result then says {@code queued}.
+   *
+   * @throws VersionSnapshotException NOT_FOUND when the set does not exist, NOT_SNAPSHOT_SET when
+   *     it has no HEAD, HEAD_MODIFIED (retryable) when it keeps changing
+   */
+  @Nonnull
+  VersionSetDeleteResult deleteVersionSet(
+      @Nonnull OperationContext opContext, @Nonnull Urn versionSetUrn);
+
+  /**
    * The time a snapshot was taken, for "as of" reads of HEAD's timeseries (profiles): read at or
    * before this instant. Empty when {@code snapshotUrn} isn't a snapshot, or when snapshots are
    * disabled.

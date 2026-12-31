@@ -2,6 +2,7 @@ package com.linkedin.datahub.graphql.resolvers.entity.versioning;
 
 import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.bindArgument;
 import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.bindArgumentByTypeRef;
+import static com.linkedin.metadata.authorization.ApiOperation.DELETE;
 import static com.linkedin.metadata.authorization.ApiOperation.UPDATE;
 
 import com.datahub.authorization.AuthUtil;
@@ -19,6 +20,8 @@ import com.linkedin.datahub.graphql.generated.BatchResolveVersionInput;
 import com.linkedin.datahub.graphql.generated.BatchResolveVersionResult;
 import com.linkedin.datahub.graphql.generated.CreateVersionSnapshotInput;
 import com.linkedin.datahub.graphql.generated.CreateVersionSnapshotResult;
+import com.linkedin.datahub.graphql.generated.DeleteVersionSetInput;
+import com.linkedin.datahub.graphql.generated.DeleteVersionSetResult;
 import com.linkedin.datahub.graphql.generated.Entity;
 import com.linkedin.datahub.graphql.generated.EntityType;
 import com.linkedin.datahub.graphql.generated.ListCurrentVersionsResult;
@@ -30,11 +33,13 @@ import com.linkedin.datahub.graphql.resolvers.load.EntityTypeResolver;
 import com.linkedin.datahub.graphql.types.common.mappers.UrnToEntityMapper;
 import com.linkedin.metadata.entity.versioning.CurrentVersionsPage;
 import com.linkedin.metadata.entity.versioning.EntityVersioningService;
+import com.linkedin.metadata.entity.versioning.VersionSetDeleteResult;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRequest;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotResult;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotApiSupport;
 import graphql.schema.DataFetcher;
 import graphql.schema.DataFetchingEnvironment;
+import io.datahubproject.metadata.context.OperationContext;
 import java.util.List;
 import java.util.concurrent.CompletableFuture;
 import java.util.stream.Collectors;
@@ -43,8 +48,8 @@ import javax.annotation.Nullable;
 import lombok.RequiredArgsConstructor;
 
 /**
- * GraphQL resolvers for version snapshots. All are gated by the entityVersioning and
- * entitySnapshotting flags.
+ * GraphQL resolvers for version snapshots. All except deleteVersionSet are gated by the
+ * entityVersioning and entitySnapshotting flags.
  */
 public final class VersionSnapshotResolvers {
 
@@ -149,6 +154,49 @@ public final class VersionSnapshotResolvers {
             versionSet.setUrn(result.versionSetUrn().toString());
             versionSet.setType(EntityType.VERSION_SET);
             out.setVersionSet(versionSet);
+            return out;
+          },
+          this.getClass().getSimpleName(),
+          "get");
+    }
+  }
+
+  /**
+   * deleteVersionSet: needs DELETE on the set and, while it exists, on its HEAD. Not gated by the
+   * flags: a set with a HEAD can't be deleted any other way.
+   */
+  @RequiredArgsConstructor
+  public static class DeleteVersionSetResolver
+      implements DataFetcher<CompletableFuture<DeleteVersionSetResult>> {
+    private final EntityVersioningService entityVersioningService;
+
+    @Override
+    public CompletableFuture<DeleteVersionSetResult> get(DataFetchingEnvironment env) {
+      final QueryContext context = env.getContext();
+      final DeleteVersionSetInput input =
+          bindArgument(env.getArgument("input"), DeleteVersionSetInput.class);
+      final Urn versionSetUrn = parseUrn(input.getVersionSet());
+      return GraphQLConcurrencyUtils.supplyAsync(
+          () -> {
+            final OperationContext opContext = context.getOperationContext();
+            if (!VersionSnapshotApiSupport.mayDeleteVersionSet(
+                opContext,
+                versionSetUrn,
+                urns -> AuthUtil.isAuthorizedEntityUrns(opContext, DELETE, urns))) {
+              throw new AuthorizationException(
+                  "Unauthorized to delete "
+                      + versionSetUrn
+                      + ": delete rights on the version set and its HEAD are required.");
+            }
+            final VersionSetDeleteResult result =
+                entityVersioningService.deleteVersionSet(opContext, versionSetUrn);
+            final DeleteVersionSetResult out = new DeleteVersionSetResult();
+            out.setVersionSet(result.versionSetUrn().toString());
+            out.setHead(result.headUrn().toString());
+            out.setDeletedSnapshots(
+                result.deletedSnapshots().stream().map(Urn::toString).collect(Collectors.toList()));
+            out.setDeletedColumnCopies(result.deletedColumnCopies());
+            out.setQueued(result.queued());
             return out;
           },
           this.getClass().getSimpleName(),

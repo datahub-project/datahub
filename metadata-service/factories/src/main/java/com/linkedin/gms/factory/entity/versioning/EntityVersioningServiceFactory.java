@@ -3,6 +3,7 @@ package com.linkedin.gms.factory.entity.versioning;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.versioning.EntityVersioningService;
 import com.linkedin.metadata.entity.versioning.EntityVersioningServiceImpl;
+import com.linkedin.metadata.entity.versioning.VersionSetCascadeDeleter;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotRules;
 import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotLimits;
 import io.datahubproject.metadata.context.OperationContext;
@@ -32,7 +33,8 @@ public class EntityVersioningServiceFactory {
       @Value("${entityVersioning.snapshot.writeQueueTimeoutSeconds:60}")
           long writeQueueTimeoutSeconds,
       @Value("${featureFlags.entitySnapshotting:false}") boolean snapshottingEnabled,
-      @Value("${entityService.impl:ebean}") String entityServiceImpl) {
+      @Value("${entityService.impl:ebean}") String entityServiceImpl,
+      VersionSetCascadeDeleter versionSetCascadeDeleter) {
 
     return new EntityVersioningServiceImpl(
         entityService,
@@ -44,6 +46,7 @@ public class EntityVersioningServiceFactory {
             maxConcurrentAspectWrites,
             TimeUnit.SECONDS.toMillis(writeQueueTimeoutSeconds),
             "cassandra".equalsIgnoreCase(entityServiceImpl)),
-        snapshottingEnabled);
+        snapshottingEnabled,
+        versionSetCascadeDeleter);
   }
 }

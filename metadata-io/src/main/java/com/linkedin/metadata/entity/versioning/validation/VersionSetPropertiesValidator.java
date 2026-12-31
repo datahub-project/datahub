@@ -1,5 +1,6 @@
 package com.linkedin.metadata.entity.versioning.validation;
 
+import static com.linkedin.metadata.Constants.VERSION_SET_KEY_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.VERSION_SET_PROPERTIES_ASPECT_NAME;
 
 import com.datahub.context.OperationFingerprint;
@@ -43,9 +44,60 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
       OperationFingerprint operationContext,
       @Nonnull Collection<? extends BatchItem> mcpItems,
       @Nonnull RetrieverContext retrieverContext) {
-    return Stream.concat(
-        validateLatestProposals(operationContext, mcpItems, retrieverContext),
-        validateSetPropertiesDeletes(operationContext, mcpItems, retrieverContext));
+    return Stream.of(
+            validateLatestProposals(operationContext, mcpItems, retrieverContext),
+            validateSetPropertiesDeletes(operationContext, mcpItems, retrieverContext),
+            validateSetDeletes(operationContext, mcpItems, retrieverContext))
+        .flatMap(problems -> problems);
+  }
+
+  /**
+   * Rejects deleting a version set that has a HEAD, unless the version set delete does it. Deleting
+   * the key aspect deletes the set alone: its snapshots would stay behind, naming a set that is
+   * gone, and HEAD could no longer be told from an ordinary version. A rollback is refused too,
+   * since it removes rows without the cascade. Sets without a HEAD stay deletable as before.
+   *
+   * @param operationFingerprint the write's context; the version set delete marks it exempt
+   * @param mcpItems the batch's proposed items; only deletes of a set's key are checked
+   * @param retrieverContext reads the stored set
+   * @return one exception per rejected delete
+   */
+  @VisibleForTesting
+  public static Stream<AspectValidationException> validateSetDeletes(
+      @Nullable OperationFingerprint operationFingerprint,
+      @Nonnull Collection<? extends BatchItem> mcpItems,
+      @Nonnull RetrieverContext retrieverContext) {
+    final ValidationExceptionCollection exceptions = ValidationExceptionCollection.newCollection();
+    final boolean isCascade =
+        VersionSnapshotWriters.DELETE_VERSION_SET_WRITER.equals(
+            VersionSnapshotWriters.exemptWriter(operationFingerprint));
+    if (isCascade) {
+      return exceptions.streamAllExceptions();
+    }
+    for (BatchItem item : mcpItems) {
+      final boolean isSetDelete = isDeleteOf(VERSION_SET_KEY_ASPECT_NAME, item);
+      if (isSetDelete && storedSetHasHead(operationFingerprint, item, retrieverContext)) {
+        exceptions.addException(
+            item,
+            "A version set with a HEAD can't be deleted on its own; use deleteVersionSet, which"
+                + " also deletes its snapshots.");
+      }
+    }
+    return exceptions.streamAllExceptions();
+  }
+
+  private static boolean isDeleteOf(@Nonnull String aspectName, @Nonnull BatchItem item) {
+    return aspectName.equals(item.getAspectName())
+        && ChangeType.DELETE.equals(item.getChangeType());
+  }
+
+  private static boolean storedSetHasHead(
+      @Nullable OperationFingerprint operationFingerprint,
+      @Nonnull BatchItem item,
+      @Nonnull RetrieverContext retrieverContext) {
+    final VersionSetProperties stored =
+        storedSet(operationFingerprint, item.getUrn(), retrieverContext.getAspectRetriever());
+    return stored != null && stored.hasHead();
   }
 
   /**
@@ -82,18 +134,13 @@ public class VersionSetPropertiesValidator extends AspectPayloadValidator {
       @Nullable OperationFingerprint operationFingerprint,
       @Nonnull BatchItem item,
       @Nonnull RetrieverContext retrieverContext) {
-    final boolean isSetDelete =
-        VERSION_SET_PROPERTIES_ASPECT_NAME.equals(item.getAspectName())
-            && ChangeType.DELETE.equals(item.getChangeType());
+    final boolean isPropertiesDelete = isDeleteOf(VERSION_SET_PROPERTIES_ASPECT_NAME, item);
     final boolean mayUnlink =
         VersionSnapshotWriters.mayUnlinkSnapshotSet(operationFingerprint, item);
-    // Decided on the cheap facts first, so only a guarded delete reads the stored set.
-    if (!isSetDelete || mayUnlink) {
-      return false;
-    }
-    final VersionSetProperties stored =
-        storedSet(operationFingerprint, item.getUrn(), retrieverContext.getAspectRetriever());
-    return stored != null && stored.hasHead();
+    // The cheap facts first, so only a guarded delete reads the stored set.
+    return isPropertiesDelete
+        && !mayUnlink
+        && storedSetHasHead(operationFingerprint, item, retrieverContext);
   }
 
   @Nullable

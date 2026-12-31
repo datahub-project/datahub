@@ -190,10 +190,9 @@ def list_all_current(session: TestSessionWrapper, entity_type: str) -> List[str]
             return urns
 
 
-def delete_set(session: TestSessionWrapper, set_urn: str, delete_head: bool = False):
+def delete_set(session: TestSessionWrapper, set_urn: str):
     response = session.delete(
         f"{session.gms_url()}/openapi/v3/entity/versioning/versionSet/{quote(set_urn)}"
-        f"?deleteHead={str(delete_head).lower()}"
     )
     return response.status_code, json_of(response)
 
@@ -242,8 +241,9 @@ def purge(session: TestSessionWrapper, entity_type: str, urn: str) -> None:
         version_set = aspect_value(entity, "versionProperties").get("versionSet")
         snapshots = _created_snapshots.pop(urn, [])
         if version_set:
-            code, body = delete_set(session, version_set, delete_head=True)
+            code, body = delete_set(session, version_set)
             if code < 300:
+                _delete_checked(session, entity_type, urn)
                 return
             if code not in (404, 405):
                 logger.warning(

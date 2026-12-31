@@ -65,12 +65,14 @@ import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.PatchOperationType;
 import com.linkedin.metadata.aspect.patch.builder.GlobalTagsPatchBuilder;
 import com.linkedin.metadata.aspect.validation.ConditionalWriteValidator;
+import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.entity.restoreindices.RestoreIndicesArgs;
 import com.linkedin.metadata.entity.validation.ValidationApiUtils;
 import com.linkedin.metadata.entity.validation.ValidationException;
+import com.linkedin.metadata.entity.versioning.snapshot.VersionSnapshotMarkers;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.graph.cache.EntityGraphCache;
 import com.linkedin.metadata.key.CorpUserKey;
@@ -3929,10 +3931,15 @@ public abstract class EntityServiceTest<T_AD extends AspectDao, T_RS extends Ret
     return datasetUrn;
   }
 
-  /** Hard deletes as the APIs run them with column deletes on, against this test's storage. */
-  private static HardDeleteService hardDeletes(EntityService<?> entityService, boolean reliable) {
-    DeleteEntityService deleteEntityService = mock(DeleteEntityService.class);
-    when(deleteEntityService.isDeleteColumnsEnabled()).thenReturn(true);
+  /** Hard deletes as the APIs run them, against this test's storage. */
+  private static HardDeleteService hardDeletes(
+      EntityService<?> entityService, boolean reliable, boolean deleteColumns) {
+    DeleteEntityService deleteEntityService =
+        DeleteEntityService.builder()
+            .entityService(entityService)
+            .deleteDependentsEnabled(false)
+            .deleteColumnsEnabled(deleteColumns)
+            .build();
     return new HardDeleteService(
         entityService,
         deleteEntityService,
@@ -3953,7 +3960,7 @@ public abstract class EntityServiceTest<T_AD extends AspectDao, T_RS extends Ret
     Urn otherColA = SchemaFieldUtils.generateSchemaFieldUrn(otherDataset, "col_a");
     assertTrue(_entityServiceImpl.exists(opContext, colA, true));
 
-    hardDeletes(_entityServiceImpl, false).deleteEntity(opContext, datasetUrn);
+    hardDeletes(_entityServiceImpl, false, true).deleteEntity(opContext, datasetUrn);
 
     assertFalse(_entityServiceImpl.exists(opContext, datasetUrn, true));
     assertFalse(_entityServiceImpl.exists(opContext, colA, true));
@@ -3972,7 +3979,7 @@ public abstract class EntityServiceTest<T_AD extends AspectDao, T_RS extends Ret
     ingestOne(v2Column, new Status().setRemoved(false), Status.class);
     ingestOne(v1Column, new Status().setRemoved(true), Status.class);
 
-    hardDeletes(_entityServiceImpl, false).deleteEntity(opContext, datasetUrn);
+    hardDeletes(_entityServiceImpl, false, true).deleteEntity(opContext, datasetUrn);
 
     assertEquals(
         _entityServiceImpl.exists(opContext, List.of(datasetUrn, v2Column, v1Column), true),
@@ -4000,11 +4007,11 @@ public abstract class EntityServiceTest<T_AD extends AspectDao, T_RS extends Ret
 
     assertThrows(
         IllegalStateException.class,
-        () -> hardDeletes(failing, reliable).deleteEntity(opContext, datasetUrn));
+        () -> hardDeletes(failing, reliable, true).deleteEntity(opContext, datasetUrn));
     assertTrue(
         _entityServiceImpl.exists(opContext, all, true).containsAll(Set.of(datasetUrn, colB)));
 
-    hardDeletes(_entityServiceImpl, reliable).deleteEntity(opContext, datasetUrn);
+    hardDeletes(_entityServiceImpl, reliable, true).deleteEntity(opContext, datasetUrn);
     assertEquals(_entityServiceImpl.exists(opContext, all, true), Set.of());
   }
 
@@ -4036,6 +4043,36 @@ public abstract class EntityServiceTest<T_AD extends AspectDao, T_RS extends Ret
 
     assertEquals(
         _entityServiceImpl.exists(opContext, List.of(datasetUrn, column), true), Set.of(column));
+  }
+
+  @Test
+  public void testWithColumnDeletesOffOnlyASnapshotsColumnCopiesAreDeleted() throws Exception {
+    Urn live = ingestDatasetWithSchemaFieldEntities("schemaFieldLive", "col_a");
+    Urn liveColumn = SchemaFieldUtils.generateSchemaFieldUrn(live, "col_a");
+    Urn snapshotUrn =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,schemaFieldSnapshot~1,PROD)");
+    Urn columnCopy = SchemaFieldUtils.generateSchemaFieldUrn(snapshotUrn, "col_a");
+    ingestSnapshotAspect(
+        snapshotUrn, SCHEMA_METADATA_ASPECT_NAME, schemaMetadataWithFields("col_a"));
+    ingestSnapshotAspect(columnCopy, STATUS_ASPECT_NAME, new Status().setRemoved(false));
+    assertTrue(VersionSnapshotMarkers.isSnapshot(opContext, snapshotUrn));
+
+    HardDeleteService service = hardDeletes(_entityServiceImpl, true, false);
+    service.deleteEntity(opContext, snapshotUrn);
+    service.deleteEntity(opContext, live);
+
+    assertEquals(
+        _entityServiceImpl.exists(
+            opContext, List.of(snapshotUrn, columnCopy, live, liveColumn), true),
+        Set.of(liveColumn));
+    assertFalse(VersionSnapshotMarkers.isSnapshot(opContext, snapshotUrn));
+  }
+
+  private void ingestSnapshotAspect(Urn urn, String aspectName, RecordTemplate aspect) {
+    SystemMetadata marked = AspectGenerationUtils.createSystemMetadata();
+    VersionSnapshotMarker.mark(marked, urn);
+    _entityServiceImpl.ingestAspects(
+        opContext, urn, List.of(Pair.of(aspectName, aspect)), TEST_AUDIT_STAMP, marked);
   }
 
   private static Map<String, String> upToVersion(long version) {

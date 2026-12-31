@@ -3,6 +3,8 @@ package com.linkedin.gms.factory.plugins;
 import static org.testng.Assert.*;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.linkedin.common.urn.UrnUtils;
+import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.metadata.aliases.sideeffects.AliasesSideEffect;
 import com.linkedin.metadata.aspect.hooks.AspectMigrationMutatorChain;
@@ -235,6 +237,12 @@ public class StandardPluginConfigurationTest extends AbstractTestNGSpringContext
         context.getBean("versionSetPropertiesValidator", AspectPayloadValidator.class);
     assertNotNull(validator);
     assertTrue(validator instanceof VersionSetPropertiesValidator);
+    // Deleting a set is deleting its key aspect, which the validator must see to refuse it.
+    assertTrue(
+        validator.shouldApply(
+            ChangeType.DELETE,
+            UrnUtils.getUrn("urn:li:versionSet:(abc,dataset)"),
+            "versionSetKey"));
   }
 
   @Test

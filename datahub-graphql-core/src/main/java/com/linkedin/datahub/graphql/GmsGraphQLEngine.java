@@ -2003,11 +2003,16 @@ public class GmsGraphQLEngine {
                     "removeBusinessAttribute",
                     new RemoveBusinessAttributeResolver(this.entityService));
           }
-          // Wired whatever the flags: the resolver reports FEATURE_DISABLED itself.
-          typeWiring.dataFetcher(
-              "createVersionSnapshot",
-              new VersionSnapshotResolvers.CreateVersionSnapshotResolver(
-                  this.entityVersioningService, this.featureFlags));
+          // Wired whatever the flags: create reports FEATURE_DISABLED itself, and delete works.
+          typeWiring
+              .dataFetcher(
+                  "createVersionSnapshot",
+                  new VersionSnapshotResolvers.CreateVersionSnapshotResolver(
+                      this.entityVersioningService, this.featureFlags))
+              .dataFetcher(
+                  "deleteVersionSet",
+                  new VersionSnapshotResolvers.DeleteVersionSetResolver(
+                      this.entityVersioningService));
           if (featureFlags.isEntityVersioning()) {
             typeWiring
                 .dataFetcher(

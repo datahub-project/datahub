@@ -1,5 +1,5 @@
 """
-Smoke tests for who may create, resolve and list version snapshots.
+Smoke tests for who may create, resolve, list and delete version snapshots.
 
 Uses real native users: the admin, an editor with EDIT_ENTITY on the live
 entity only, a plain reader with the default policies, and, when view
@@ -160,6 +160,39 @@ def test_editor_of_the_live_entity_can_create_and_extend_the_set(
     assert first["version"] == "1"
     second = _expect_create(editor_session, orders, 200, expected_latest="1")
     assert second["version"] == "2"
+
+
+def test_deleting_a_set_needs_delete_on_the_set_and_its_head(
+    auth_session: TestSessionWrapper,
+    editor: Tuple[str, TestSessionWrapper],
+    grant: Callable[[str, str, list], str],
+    orders: str,
+) -> None:
+    editor_urn, editor_session = editor
+    snapshot = sh.snapshot_ok(auth_session, orders, expected_latest="HEAD")
+    grant(
+        editor_urn, orders, ["EDIT_ENTITY", "VIEW_ENTITY_PAGE", "GET_ENTITY_PRIVILEGE"]
+    )
+
+    @with_test_retry(max_attempts=10)
+    def delete_denied() -> None:
+        code, body = sh.delete_set(editor_session, snapshot["versionSet"])
+        assert code == 403, (code, body)
+
+    delete_denied()
+    assert sh.get_entity(auth_session, "dataset", snapshot["urn"]) is not None
+
+    grant(editor_urn, orders, ["DELETE_ENTITY"])
+
+    @with_test_retry(max_attempts=10)
+    def delete_allowed() -> None:
+        code, body = sh.delete_set(editor_session, snapshot["versionSet"])
+        assert code == 200, (code, body)
+
+    delete_allowed()
+    assert sh.get_entity(auth_session, "dataset", snapshot["urn"]) is None
+    head = sh.get_entity(auth_session, "dataset", orders)
+    assert head is not None and "versionProperties" not in head
 
 
 def test_user_without_view_access_sees_nothing_and_a_head_policy_covers_snapshots(
