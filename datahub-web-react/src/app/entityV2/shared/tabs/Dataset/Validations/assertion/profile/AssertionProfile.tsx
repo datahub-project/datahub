@@ -6,6 +6,7 @@ import { AssertionProfileHeader } from '@app/entityV2/shared/tabs/Dataset/Valida
 import { AssertionProfileHeaderLoading } from '@app/entityV2/shared/tabs/Dataset/Validations/assertion/profile/AssertionProfileHeaderLoading';
 import { AssertionTabs } from '@app/entityV2/shared/tabs/Dataset/Validations/assertion/profile/AssertionTabs';
 import { AssertionSummaryTab } from '@app/entityV2/shared/tabs/Dataset/Validations/assertion/profile/summary/AssertionSummaryTab';
+import useCanEditDataContract from '@app/entityV2/shared/tabs/Dataset/Validations/contract/useCanEditDataContract';
 import { useGetAssertionWithRunEventsQuery } from '@src/graphql/assertion.generated';
 
 import { Assertion, DataContract } from '@types';
@@ -27,6 +28,7 @@ type Props = {
 
 export const AssertionProfile = ({ urn, contract, contractLoading = false, close, refetch }: Props) => {
     const { t } = useTranslation('entity.profile.validations');
+    const { canEdit: canEditContract } = useCanEditDataContract();
     const {
         data,
         loading,
@@ -55,7 +57,7 @@ export const AssertionProfile = ({ urn, contract, contractLoading = false, close
                     assertion={assertion}
                     contract={contract}
                     result={result || undefined}
-                    canEditContract
+                    canEditContract={canEditContract}
                     refetch={fullRefetch}
                     close={close}
                 />

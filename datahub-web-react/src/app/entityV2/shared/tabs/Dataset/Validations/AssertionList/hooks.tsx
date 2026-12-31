@@ -18,6 +18,7 @@ import {
     getCustomAssertionType,
 } from '@app/entityV2/shared/tabs/Dataset/Validations/acrylUtils';
 import { getQueryParams } from '@app/entityV2/shared/tabs/Dataset/Validations/assertionUtils';
+import useCanEditDataContract from '@app/entityV2/shared/tabs/Dataset/Validations/contract/useCanEditDataContract';
 import { getTimeFromNow } from '@src/app/sharedV2/time/timeUtils';
 import { AssertionResultType, AssertionType, DataContract } from '@src/types.generated';
 import dayjs from '@utils/dayjs';
@@ -74,6 +75,7 @@ export const useAssertionsTableColumns = ({
 }) => {
     const { t } = useTranslation('entity.profile.validations');
     const { t: tl } = useTranslation('common.labels');
+    const { canEdit: canEditContract } = useCanEditDataContract();
     const renderAssertionName = useCallback(
         (record: AssertionListTableRow) => (
             <AssertionName
@@ -136,13 +138,13 @@ export const useAssertionsTableColumns = ({
                     key={record.urn}
                     assertion={record.assertion}
                     contract={contract}
-                    canEditContract
+                    canEditContract={canEditContract}
                     refetch={refetch}
                     shouldRightAlign
                     options={{ removeRightPadding: true }}
                 />
             ),
-        [contract, refetch],
+        [contract, canEditContract, refetch],
     );
 
     return useMemo(() => {

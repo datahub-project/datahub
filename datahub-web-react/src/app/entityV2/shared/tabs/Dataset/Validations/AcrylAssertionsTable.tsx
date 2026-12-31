@@ -14,6 +14,7 @@ import {
 import { getEntityUrnForAssertion, getSiblingWithUrn } from '@app/entityV2/shared/tabs/Dataset/Validations/acrylUtils';
 import { useOpenAssertionDetailModal } from '@app/entityV2/shared/tabs/Dataset/Validations/assertion/hooks';
 import { AssertionProfileDrawer } from '@app/entityV2/shared/tabs/Dataset/Validations/assertion/profile/AssertionProfileDrawer';
+import useCanEditDataContract from '@app/entityV2/shared/tabs/Dataset/Validations/contract/useCanEditDataContract';
 
 import { Assertion, AssertionRunStatus, DataContract } from '@types';
 
@@ -52,6 +53,7 @@ export const AcrylAssertionsTable = ({
 }: Props) => {
     const { t } = useTranslation('entity.profile.validations');
     const { entityData } = useEntityData();
+    const { canEdit: canEditContract } = useCanEditDataContract();
     const [focusAssertionUrn, setFocusAssertionUrn] = useState<string | null>(null);
 
     const focusedAssertion = assertions.find((assertion) => assertion.urn === focusAssertionUrn);
@@ -119,10 +121,14 @@ export const AcrylAssertionsTable = ({
             title: '',
             key: 'actions',
             alignment: 'right',
-            // TODO: Add permission for editing contract.
             render: (record) =>
                 showMenu ? (
-                    <ActionsColumn assertion={record.assertion} contract={contract} canEditContract refetch={refetch} />
+                    <ActionsColumn
+                        assertion={record.assertion}
+                        contract={contract}
+                        canEditContract={canEditContract}
+                        refetch={refetch}
+                    />
                 ) : null,
         },
     ];

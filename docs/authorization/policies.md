@@ -678,14 +678,16 @@ The UI disables or hides the create, edit, move, delete and add-assets actions f
 
 **Add Term** and **Add Term Group** are disabled, or hidden on an empty Glossary or Term Group, for users who cannot create there. Users who can propose there keep them enabled.[^1] See [Business Glossary](../glossary/business-glossary.md#privileges).
 
-#### Data Contracts[^1]
+#### Data Contracts
 
-| Operation                                       | Privilege evaluated                          | Resource    |
-| ----------------------------------------------- | -------------------------------------------- | ----------- |
-| Create or edit a data contract                  | **Edit Data Contract** or **Edit Entity**    | The dataset |
-| Propose a data contract (`proposeDataContract`) | **Propose Data Contract** or **Edit Entity** | The dataset |
+| Operation                                           | Privilege evaluated                          | Resource    |
+| --------------------------------------------------- | -------------------------------------------- | ----------- |
+| Create or edit a data contract                      | **Edit Data Contract** or **Edit Entity**    | The dataset |
+| Propose a data contract (`proposeDataContract`)[^1] | **Propose Data Contract** or **Edit Entity** | The dataset |
 
-On a dataset's Contract tab, **Edit**, and **Create** on a dataset with no contract and no pending proposal, are disabled for users who can neither edit nor propose a contract. In the contract builder, **Save** needs edit access and **Propose** needs propose access; when either is disabled for lack of permission, its tooltip says which permission is missing. By default Admins, Editors and the asset's owners can edit contracts, and all default roles, Readers included, can propose them.
+On a dataset's Contract tab, **Create**, **Edit** and the contract builder's **Save** are disabled for users who can't edit the contract, and so is an assertion's **Add to contract** / **Remove from contract** action. Their tooltip says the permission is missing. By default Admins, Editors and the asset's owners can edit contracts.
+
+On DataHub Cloud, users who can propose a contract can still open the builder and **Propose**, and all default roles, Readers included, can propose contracts.[^1]
 
 #### Query entities
 
@@ -775,7 +777,7 @@ These privileges are not generalizable.
 | Dataset      | Create erModelRelationship                | Allow actor to add erModelRelationship on a dataset.                                                                                                                                                                                                                                                                                                                                                                             |
 | Dataset      | Edit Monitors[^1]                         | Allow actor to edit monitors for the entity.                                                                                                                                                                                                                                                                                                                                                                                     |
 | Dataset      | Edit SQL Assertion Monitors[^1]           | Allow actor to edit custom SQL assertion monitors for the entity. Note that this gives read query access to users with through the Custom SQL assertion builder. Grant with care.                                                                                                                                                                                                                                                |
-| Dataset      | Edit Data Contract[^1]                    | Allow actor to edit the Data Contract for an entity.                                                                                                                                                                                                                                                                                                                                                                             |
+| Dataset      | Edit Data Contract                        | Allow actor to edit the Data Contract for an entity.                                                                                                                                                                                                                                                                                                                                                                             |
 | Dataset      | Manage Data Contract Proposals[^1]        | Allow actor to manage a proposal for a Data Contract                                                                                                                                                                                                                                                                                                                                                                             |
 | Tag          | Edit Tag Color                            | Allow actor to change the color of a Tag.                                                                                                                                                                                                                                                                                                                                                                                        |
 | Domain       | Manage Data Products                      | Allow actor to create, update, and delete Data Products scoped to a Domain, including changing a product's `assets` membership from the product side when the actor has this privilege on at least one Domain associated with the product.                                                                                                                                                                                       |
