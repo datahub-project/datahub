@@ -6,7 +6,10 @@ import datahub.emitter.mce_builder as builder
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.source.metabase.config import MetabaseConfig
-from datahub.ingestion.source.metabase.mbql import _extract_field_ids_from_mbql
+from datahub.ingestion.source.metabase.mbql import (
+    _extract_field_ids_from_mbql,
+    mbql5_to_legacy_dataset_query,
+)
 from datahub.ingestion.source.metabase.models import (
     DatasourceInfo,
     MetabaseCard,
@@ -1066,3 +1069,141 @@ def test_query_builder_model_ref_respects_extract_models(
     src.config.extract_models = False
     assert src._get_table_urns_from_query_builder(card) == [FILM_TABLE_URN]
     src.close()
+
+
+# ---------------------------------------------------------------------------
+# MBQL 5 (Metabase 0.57+ storage format) -> legacy conversion
+# ---------------------------------------------------------------------------
+
+
+def test_mbql5_native_query_converts_to_legacy():
+    card = MetabaseCard.model_validate(
+        {
+            "id": 1,
+            "name": "native",
+            "dataset_query": {
+                "lib/type": "mbql/query",
+                "database": 9,
+                "stages": [
+                    {
+                        "lib/type": "mbql.stage/native",
+                        "native": "select * from film where id = {{id}}",
+                        "template-tags": [{"name": "id", "type": "number"}],
+                    }
+                ],
+            },
+        }
+    )
+    assert card.effective_query_type == "native"
+    assert card.dataset_query.database == 9
+    assert card.dataset_query.native is not None
+    assert card.dataset_query.native.query == "select * from film where id = {{id}}"
+    assert card.dataset_query.native.template_tags == {
+        "id": {"name": "id", "type": "number"}
+    }
+
+
+def test_mbql5_query_builder_converts_to_legacy():
+    card = MetabaseCard.model_validate(
+        {
+            "id": 2,
+            "name": "mbql",
+            "dataset_query": {
+                "lib/type": "mbql/query",
+                "database": 5,
+                "stages": [
+                    {
+                        "lib/type": "mbql.stage/mbql",
+                        "source-table": 10,
+                        "joins": [
+                            {
+                                "lib/type": "mbql/join",
+                                "alias": "Actor",
+                                "stages": [
+                                    {"lib/type": "mbql.stage/mbql", "source-card": 77}
+                                ],
+                                "conditions": [
+                                    [
+                                        "=",
+                                        {"lib/uuid": "c1"},
+                                        ["field", {"lib/uuid": "f1"}, 100],
+                                        ["field", {"join-alias": "Actor"}, 200],
+                                    ]
+                                ],
+                            }
+                        ],
+                        "aggregation": [
+                            ["sum", {"lib/uuid": "agg-1"}, ["field", {}, 101]]
+                        ],
+                        "breakout": [["field", {"temporal-unit": "day"}, 102]],
+                        "filters": [
+                            [">", {}, ["field", {}, 103], 1],
+                            ["=", {}, ["expression", {}, "double"], 2],
+                        ],
+                        "expressions": [
+                            [
+                                "*",
+                                {"lib/expression-name": "double"},
+                                ["field", {}, 104],
+                                2,
+                            ]
+                        ],
+                    }
+                ],
+            },
+        }
+    )
+    assert card.effective_query_type == "query"
+    query = card.dataset_query.query
+    assert query is not None
+    assert query.source_table_refs == [10, "card__77"]
+    assert query.aggregation == [["sum", ["field", 101, None]]]
+    assert query.breakout == [["field", 102, {"temporal-unit": "day"}]]
+    assert query.filter == [
+        "and",
+        [">", ["field", 103, None], 1],
+        ["=", ["expression", "double"], 2],
+    ]
+    assert query.expressions == {"double": ["*", ["field", 104, None], 2]}
+    assert sorted(query.collect_field_refs().ids) == [101, 102, 104]
+
+
+def test_mbql5_multi_stage_nests_source_query_and_resolves_aggregation_refs():
+    legacy = mbql5_to_legacy_dataset_query(
+        {
+            "lib/type": "mbql/query",
+            "database": 5,
+            "stages": [
+                {
+                    "lib/type": "mbql.stage/mbql",
+                    "source-table": 10,
+                    "aggregation": [
+                        ["count", {"lib/uuid": "a0"}],
+                        ["sum", {"lib/uuid": "a1"}, ["field", {}, 101]],
+                    ],
+                    "fields": [["aggregation", {}, "a1"]],
+                },
+                {
+                    "lib/type": "mbql.stage/mbql",
+                    "filters": [[">", {}, ["field", {}, "sum"], 0]],
+                },
+            ],
+        }
+    )
+    assert legacy == {
+        "database": 5,
+        "type": "query",
+        "query": {
+            "filter": [">", ["field", "sum", None], 0],
+            "source-query": {
+                "source-table": 10,
+                "aggregation": [["count"], ["sum", ["field", 101, None]]],
+                "fields": [["aggregation", 1]],
+            },
+        },
+    }
+
+
+def test_legacy_dataset_query_is_left_unchanged():
+    legacy = {"type": "query", "database": 1, "query": {"source-table": 10}}
+    assert mbql5_to_legacy_dataset_query(legacy) is legacy

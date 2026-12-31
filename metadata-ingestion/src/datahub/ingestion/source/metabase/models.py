@@ -1,6 +1,6 @@
 from typing import Dict, List, Literal, Optional, Union
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.source.metabase.constants import (
@@ -17,6 +17,7 @@ from datahub.ingestion.source.metabase.constants import (
 from datahub.ingestion.source.metabase.mbql import (
     MBQLFieldRefs,
     extract_mbql_field_refs,
+    mbql5_to_legacy_dataset_query,
 )
 
 
@@ -117,6 +118,13 @@ class MetabaseDatasetQuery(MetabaseBaseModel):
     database: Optional[int] = None
     native: Optional[MetabaseNativeQuery] = None
     query: Optional[MetabaseQuery] = None
+
+    # Newer Metabase versions return MBQL 5 from the card API regardless of the
+    # legacy-mbql parameter; the rest of the source reads the legacy shape.
+    @model_validator(mode="before")
+    @classmethod
+    def _convert_mbql5(cls, value: object) -> object:
+        return mbql5_to_legacy_dataset_query(value)
 
 
 class MetabaseLastEditInfo(MetabaseBaseModel):
