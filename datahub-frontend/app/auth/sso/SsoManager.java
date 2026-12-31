@@ -92,7 +92,7 @@ public class SsoManager {
       ssoConfigs = new SsoConfigs.Builder().from(configs).build();
     } catch (Exception e) {
       // Debug-level logging since this is expected to fail if SSO has not been configured.
-      log.debug("Missing SSO settings in static configs {}", configs, e);
+      log.debug("Missing SSO settings in static configs: {}", SsoErrors.describeSafely(e));
     }
 
     if (ssoConfigs != null && ssoConfigs.isOidcEnabled()) {
@@ -101,7 +101,8 @@ public class SsoManager {
         maybeUpdateOidcProvider(oidcConfigs);
       } catch (Exception e) {
         // Error-level logging since this is unexpected to fail if SSO has been configured.
-        log.error(String.format("Error building OidcConfigs from static configs %s", configs), e);
+        log.error(
+            "Error building OidcConfigs from static configs: {}", SsoErrors.describeSafely(e));
       }
     } else {
       // Clear the SSO Provider since no SSO is enabled.
@@ -124,10 +125,8 @@ public class SsoManager {
       ssoConfigs = new SsoConfigs.Builder().from(ssoSettingsJsonStr).build();
     } catch (Exception e) {
       log.error(
-          String.format(
-              "Error building SsoConfigs from invalid json %s, reusing previous settings",
-              ssoSettingsJsonStr),
-          e);
+          "Error building SsoConfigs from the SSO settings, reusing previous settings: {}",
+          SsoErrors.describeSafely(e));
       return;
     }
 
@@ -138,10 +137,8 @@ public class SsoManager {
         maybeUpdateOidcProvider(oidcConfigs);
       } catch (Exception e) {
         log.error(
-            String.format(
-                "Error building OidcConfigs from invalid json %s, reusing previous settings",
-                ssoSettingsJsonStr),
-            e);
+            "Error building OidcConfigs from the SSO settings, reusing previous settings: {}",
+            SsoErrors.describeSafely(e));
       }
     } else if (_provider != null && !_provider.configs().isOidcEnabled()) {
       // Clear the SSO Provider since no SSO is enabled.
