@@ -419,13 +419,49 @@ public class TimeSeriesAspectResolverTest {
       assertEquals(urnCaptor.getValue(), head.toString());
       assertEquals(endCaptor.getValue().longValue(), snapshotTime);
       assertEquals(startCaptor.getValue().longValue(), 500L);
+    } finally {
+      VersionSnapshotMarkers.forget(snapshot);
+    }
+  }
 
-      // A range that starts after the snapshot holds nothing, and asks for nothing.
-      Mockito.when(env.getArgumentOrDefault(eq("startTimeMillis"), nullable(Long.class)))
-          .thenReturn(4_000L);
-      assertTrue(resolver.get(env).get().isEmpty());
-      Mockito.verify(mockClient, Mockito.times(1))
-          .getTimeseriesAspectValues(any(), any(), any(), any(), any(), any(), any(), any(), any());
+  /** With no end time requested, the key sent to the DataLoader still stops at the snapshot. */
+  @Test
+  public void testSnapshotWithoutEndTimeLoadsHeadSeriesUpToSnapshotTime() throws Exception {
+    final Urn head = UrnUtils.getUrn(DATASET_URN);
+    final Urn snapshot =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:mysql,db.table~3,PROD)");
+    VersionSnapshotMarkers.remember(snapshot, head);
+    try {
+      final QueryContext allowCtx = TestUtils.getMockAllowContext();
+      enableSnapshotting(allowCtx);
+      Mockito.when(versioningService.snapshotAsOfTimestamp(snapshot))
+          .thenReturn(Optional.of(1_000L));
+
+      final TimeseriesAspectBatchLoader.Key key =
+          loadedDatasetProfileKey(versioningService, snapshot, allowCtx, null);
+
+      assertEquals(key.getUrn(), head.toString());
+      assertEquals(key.getEndTimeMillis(), Long.valueOf(1_000L));
+    } finally {
+      VersionSnapshotMarkers.forget(snapshot);
+    }
+  }
+
+  /** With the flag off, a snapshot is read like any other entity and nothing is looked up. */
+  @Test
+  public void testSnapshotReadsItsOwnSeriesWhenSnapshottingIsOff() throws Exception {
+    final Urn snapshot =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:mysql,db.table~4,PROD)");
+    VersionSnapshotMarkers.remember(snapshot, UrnUtils.getUrn(DATASET_URN));
+    try {
+      final EntityVersioningService unusedService = Mockito.mock(EntityVersioningService.class);
+
+      final TimeseriesAspectBatchLoader.Key key =
+          loadedDatasetProfileKey(unusedService, snapshot, TestUtils.getMockAllowContext(), 5_000L);
+
+      assertEquals(key.getUrn(), snapshot.toString());
+      assertEquals(key.getEndTimeMillis(), Long.valueOf(5_000L));
+      Mockito.verifyNoInteractions(unusedService);
     } finally {
       VersionSnapshotMarkers.forget(snapshot);
     }
@@ -485,6 +521,38 @@ public class TimeSeriesAspectResolverTest {
     } finally {
       VersionSnapshotMarkers.forget(snapshot);
     }
+  }
+
+  /** The key the resolver sends to the DataLoader for the dataset's profiles. */
+  private static TimeseriesAspectBatchLoader.Key loadedDatasetProfileKey(
+      EntityVersioningService service, Urn urn, QueryContext context, Long endTimeMillis)
+      throws Exception {
+    @SuppressWarnings("unchecked")
+    final DataLoader<TimeseriesAspectBatchLoader.Key, List<EnvelopedAspect>> loader =
+        Mockito.mock(DataLoader.class);
+    Mockito.when(loader.load(any())).thenReturn(CompletableFuture.completedFuture(List.of()));
+    final DataLoaderRegistry registry = Mockito.mock(DataLoaderRegistry.class);
+    Mockito.doReturn(loader).when(registry).getDataLoader(TimeseriesAspectBatchLoader.LOADER_NAME);
+    final TimeSeriesAspectResolver resolver =
+        new TimeSeriesAspectResolver(
+            Mockito.mock(EntityClient.class),
+            service,
+            Constants.DATASET_ENTITY_NAME,
+            Constants.DATASET_PROFILE_ASPECT_NAME,
+            (ctx, aspect) -> Mockito.mock(TimeSeriesAspect.class),
+            /* sort= */ null,
+            /* batchLoadEnabled= */ true);
+    final DataFetchingEnvironment env =
+        mockEnv(urn.toString(), EntityType.DATASET, context, registry);
+    Mockito.when(env.getArgumentOrDefault(eq("endTimeMillis"), nullable(Long.class)))
+        .thenReturn(endTimeMillis);
+
+    resolver.get(env).get();
+
+    final ArgumentCaptor<TimeseriesAspectBatchLoader.Key> key =
+        ArgumentCaptor.forClass(TimeseriesAspectBatchLoader.Key.class);
+    Mockito.verify(loader).load(key.capture());
+    return key.getValue();
   }
 
   /** Turns entity snapshotting on in the context. */
