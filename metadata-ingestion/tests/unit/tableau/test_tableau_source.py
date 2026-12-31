@@ -60,6 +60,8 @@ from datahub.metadata.schema_classes import (
     FineGrainedLineageClass,
     FineGrainedLineageDownstreamTypeClass,
     FineGrainedLineageUpstreamTypeClass,
+    NullTypeClass,
+    NumberTypeClass,
     OwnershipClass,
     UpstreamClass,
     UpstreamLineageClass,
@@ -788,6 +790,40 @@ def test_tableau_source_handles_none_nativedatatype():
         field=field, ingest_tags=False
     )
     assert schema_field.nativeDataType == "UNKNOWN"
+
+
+def test_embedded_datasource_queries_the_published_field_type() -> None:
+    query = " ".join(embedded_datasource_graphql_query.split())
+    assert (
+        "... on DatasourceField { remoteField { ... on DataField { dataType }" in query
+    )
+
+
+def test_datasource_field_uses_remote_type_and_keeps_local_metadata() -> None:
+    field = {
+        "__typename": "DatasourceField",
+        "name": "Local revenue",
+        "description": "Workbook description",
+        "remoteField": {"name": "Revenue", "dataType": "REAL"},
+    }
+    result = tableau_field_to_schema_field(field, ingest_tags=False)
+
+    assert result.fieldPath == "Local revenue"
+    assert result.description == "Workbook description\n\n"
+    assert result.nativeDataType == "REAL"
+    assert isinstance(result.type.type, NumberTypeClass)
+
+
+@pytest.mark.parametrize("remote", [None, {}, {"dataType": None}])
+def test_datasource_field_without_remote_type_stays_unknown(
+    remote: Optional[Dict[str, Optional[str]]],
+) -> None:
+    result = tableau_field_to_schema_field(
+        {"__typename": "DatasourceField", "name": "Revenue", "remoteField": remote},
+        ingest_tags=False,
+    )
+    assert result.nativeDataType == "UNKNOWN"
+    assert isinstance(result.type.type, NullTypeClass)
 
 
 def test_tableau_field_description_falls_back_to_inherited():

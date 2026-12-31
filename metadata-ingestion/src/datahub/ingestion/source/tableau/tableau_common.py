@@ -285,6 +285,13 @@ embedded_datasource_graphql_query = """
             role
             dataType
         }
+        ... on DatasourceField {
+            remoteField {
+                ... on DataField {
+                    dataType
+                }
+            }
+        }
     }
     upstreamDatasources {
         id
@@ -613,12 +620,13 @@ def get_field_description(field: dict) -> str:
 
 
 def tableau_field_to_schema_field(field, ingest_tags):
-    # The check here makes sure that even if 'dataType' key exists in the 'field' dictionary but has value None,
-    # it will be set as "UNKNOWN" (nativeDataType field can not be None in the SchemaField).
-    # Hence, field.get("dataType", "UNKNOWN") is not enough
+    # Embedded fields can rename a published field, but its type lives on the
+    # referenced field. Keep the local name and description.
     nativeDataType = field.get("dataType")
+    if nativeDataType is None and field.get(c.TYPE_NAME) == c.DATA_SOURCE_FIELD:
+        nativeDataType = (field.get("remoteField") or {}).get("dataType")
     if nativeDataType is None:
-        nativeDataType = "UNKNOWN"
+        nativeDataType = c.UNKNOWN
     TypeClass = FIELD_TYPE_MAPPING.get(nativeDataType, NullTypeClass)
 
     schema_field = SchemaField(

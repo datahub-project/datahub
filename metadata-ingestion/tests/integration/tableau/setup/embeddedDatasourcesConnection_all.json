@@ -1747,6 +1747,9 @@
                         {
                             "__typename": "DatasourceField",
                             "id": "a69ba55b-4434-6988-e276-06183ba7ee63",
+                            "remoteField": {
+                                "dataType": "STRING"
+                            },
                             "name": "Category",
                             "description": null,
                             "isHidden": false,
@@ -1779,6 +1782,9 @@
                         {
                             "__typename": "DatasourceField",
                             "id": "cbf261c1-b86b-2f51-7aa7-9ec601acdadf",
+                            "remoteField": {
+                                "dataType": "STRING"
+                            },
                             "name": "Segment",
                             "description": null,
                             "isHidden": false,
@@ -1827,6 +1833,9 @@
                         {
                             "__typename": "DatasourceField",
                             "id": "eaad917f-9a67-d25b-2f18-7c740e9064a7",
+                            "remoteField": {
+                                "dataType": "STRING"
+                            },
                             "name": "Customer Name",
                             "description": null,
                             "isHidden": false,
@@ -11018,6 +11027,9 @@
                         {
                             "__typename": "DatasourceField",
                             "id": "60ca9dc0-f867-01a1-6d9f-e196636c0f08",
+                            "remoteField": {
+                                "dataType": "STRING"
+                            },
                             "name": "staff_last_name",
                             "description": null,
                             "isHidden": false,
@@ -11042,6 +11054,9 @@
                         {
                             "__typename": "DatasourceField",
                             "id": "c058d792-9f88-8642-4e63-682cfb6382af",
+                            "remoteField": {
+                                "dataType": "REAL"
+                            },
                             "name": "amount",
                             "description": null,
                             "isHidden": false,
@@ -11050,6 +11065,9 @@
                         {
                             "__typename": "DatasourceField",
                             "id": "d432bec7-b5cf-7891-3a47-087a65f3679b",
+                            "remoteField": {
+                                "dataType": "STRING"
+                            },
                             "name": "customer_first_name",
                             "description": null,
                             "isHidden": false,

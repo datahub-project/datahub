@@ -4059,10 +4059,10 @@
                         "description": "",
                         "type": {
                             "type": {
-                                "com.linkedin.schema.NullType": {}
+                                "com.linkedin.schema.StringType": {}
                             }
                         },
-                        "nativeDataType": "UNKNOWN",
+                        "nativeDataType": "STRING",
                         "recursive": false,
                         "globalTags": {
                             "tags": [
@@ -4082,10 +4082,10 @@
                         "description": "",
                         "type": {
                             "type": {
-                                "com.linkedin.schema.NullType": {}
+                                "com.linkedin.schema.StringType": {}
                             }
                         },
-                        "nativeDataType": "UNKNOWN",
+                        "nativeDataType": "STRING",
                         "recursive": false,
                         "globalTags": {
                             "tags": [
@@ -4105,10 +4105,10 @@
                         "description": "",
                         "type": {
                             "type": {
-                                "com.linkedin.schema.NullType": {}
+                                "com.linkedin.schema.StringType": {}
                             }
                         },
-                        "nativeDataType": "UNKNOWN",
+                        "nativeDataType": "STRING",
                         "recursive": false,
                         "globalTags": {
                             "tags": [
@@ -11580,10 +11580,10 @@
                         "description": "",
                         "type": {
                             "type": {
-                                "com.linkedin.schema.NullType": {}
+                                "com.linkedin.schema.NumberType": {}
                             }
                         },
-                        "nativeDataType": "UNKNOWN",
+                        "nativeDataType": "REAL",
                         "recursive": false,
                         "globalTags": {
                             "tags": [
@@ -11603,10 +11603,10 @@
                         "description": "",
                         "type": {
                             "type": {
-                                "com.linkedin.schema.NullType": {}
+                                "com.linkedin.schema.StringType": {}
                             }
                         },
-                        "nativeDataType": "UNKNOWN",
+                        "nativeDataType": "STRING",
                         "recursive": false,
                         "globalTags": {
                             "tags": [
@@ -11626,10 +11626,10 @@
                         "description": "",
                         "type": {
                             "type": {
-                                "com.linkedin.schema.NullType": {}
+                                "com.linkedin.schema.StringType": {}
                             }
                         },
-                        "nativeDataType": "UNKNOWN",
+                        "nativeDataType": "STRING",
                         "recursive": false,
                         "globalTags": {
                             "tags": [
@@ -16196,10 +16196,10 @@
                     "description": "",
                     "type": {
                         "type": {
-                            "com.linkedin.schema.NullType": {}
+                            "com.linkedin.schema.StringType": {}
                         }
                     },
-                    "nativeDataType": "UNKNOWN",
+                    "nativeDataType": "STRING",
                     "recursive": false,
                     "globalTags": {
                         "tags": [
@@ -16276,10 +16276,10 @@
                     "description": "",
                     "type": {
                         "type": {
-                            "com.linkedin.schema.NullType": {}
+                            "com.linkedin.schema.StringType": {}
                         }
                     },
-                    "nativeDataType": "UNKNOWN",
+                    "nativeDataType": "STRING",
                     "recursive": false,
                     "globalTags": {
                         "tags": [
@@ -16396,10 +16396,10 @@
                     "description": "",
                     "type": {
                         "type": {
-                            "com.linkedin.schema.NullType": {}
+                            "com.linkedin.schema.StringType": {}
                         }
                     },
-                    "nativeDataType": "UNKNOWN",
+                    "nativeDataType": "STRING",
                     "recursive": false,
                     "globalTags": {
                         "tags": [
@@ -33355,10 +33355,10 @@
                     "description": "",
                     "type": {
                         "type": {
-                            "com.linkedin.schema.NullType": {}
+                            "com.linkedin.schema.StringType": {}
                         }
                     },
-                    "nativeDataType": "UNKNOWN",
+                    "nativeDataType": "STRING",
                     "recursive": false,
                     "globalTags": {
                         "tags": [
@@ -33415,10 +33415,10 @@
                     "description": "",
                     "type": {
                         "type": {
-                            "com.linkedin.schema.NullType": {}
+                            "com.linkedin.schema.NumberType": {}
                         }
                     },
-                    "nativeDataType": "UNKNOWN",
+                    "nativeDataType": "REAL",
                     "recursive": false,
                     "globalTags": {
                         "tags": [
@@ -33435,10 +33435,10 @@
                     "description": "",
                     "type": {
                         "type": {
-                            "com.linkedin.schema.NullType": {}
+                            "com.linkedin.schema.StringType": {}
                         }
                     },
-                    "nativeDataType": "UNKNOWN",
+                    "nativeDataType": "STRING",
                     "recursive": false,
                     "globalTags": {
                         "tags": [
