@@ -134,6 +134,7 @@ public class DeleteEntityServiceConditionalReferenceTest {
     formReferenceWriter = mock(FormReferenceWriter.class);
     when(formReferenceWriter.write(
             any(OperationContext.class),
+            any(Urn.class),
             any(MetadataChangeProposal.class),
             any(AuditStamp.class),
             anyBoolean()))
@@ -707,7 +708,12 @@ public class DeleteEntityServiceConditionalReferenceTest {
     final ArgumentCaptor<MetadataChangeProposal> patch =
         ArgumentCaptor.forClass(MetadataChangeProposal.class);
     verify(formReferenceWriter)
-        .write(any(OperationContext.class), patch.capture(), any(AuditStamp.class), anyBoolean());
+        .write(
+            any(OperationContext.class),
+            eq(DELETED_FORM),
+            patch.capture(),
+            any(AuditStamp.class),
+            anyBoolean());
     return patch.getValue();
   }
 

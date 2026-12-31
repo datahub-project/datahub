@@ -34,6 +34,7 @@ public class EntityServiceFormReferenceWriter implements FormReferenceWriter {
   @Override
   public Outcome write(
       @Nonnull OperationContext opContext,
+      @Nonnull Urn deletedUrn,
       @Nonnull MetadataChangeProposal patch,
       @Nonnull AuditStamp auditStamp,
       boolean async) {
@@ -72,7 +73,7 @@ public class EntityServiceFormReferenceWriter implements FormReferenceWriter {
                       : null;
       if (endsPass != null) {
         log.warn("Forms patch for {} ended the pass: {}", patch.getEntityUrn(), e.getMessage());
-        throw passEnded(collection, endsPass);
+        throw passEnded(collection, endsPass, deletedUrn);
       }
       log.warn("Forms patch for {} was rejected: {}", patch.getEntityUrn(), e.getMessage());
       return Outcome.REJECTED;
@@ -101,10 +102,8 @@ public class EntityServiceFormReferenceWriter implements FormReferenceWriter {
                   ? message
                       + "; "
                       + rejectedCount
-                      + " asset(s) rejected. To remove it from them later, run `datahub delete"
-                      + " references --urn "
-                      + deletedUrn
-                      + "`"
+                      + " asset(s) rejected. "
+                      + removeLaterHint(deletedUrn)
                   : message));
       first = false;
     }
@@ -116,7 +115,9 @@ public class EntityServiceFormReferenceWriter implements FormReferenceWriter {
   /** The pass-ending failure, rebuilt so its message does not name the asset. */
   @Nonnull
   private static ValidationException passEnded(
-      @Nonnull ValidationExceptionCollection original, @Nonnull ValidationSubType subType) {
+      @Nonnull ValidationExceptionCollection original,
+      @Nonnull ValidationSubType subType,
+      @Nonnull Urn deletedUrn) {
     // A subtype is only in getSubTypes() when an exception with it was added.
     final AspectValidationException cause =
         original
@@ -132,9 +133,20 @@ public class EntityServiceFormReferenceWriter implements FormReferenceWriter {
     collection.addException(
         new AspectValidationException(
             cause.getItem(),
-            "Could not remove the deleted form from an asset's forms: " + reason,
+            "Could not remove the deleted form "
+                + deletedUrn
+                + " from an asset's forms: "
+                + reason
+                + ". Assets not yet cleaned still reference it. "
+                + removeLaterHint(deletedUrn),
             subType,
             null));
     return new ValidationException(collection);
+  }
+
+  /** How to remove {@code deletedUrn} later from the assets that still reference it. */
+  @Nonnull
+  private static String removeLaterHint(@Nonnull Urn deletedUrn) {
+    return "To remove it from them later, run `datahub delete references --urn " + deletedUrn + "`";
   }
 }

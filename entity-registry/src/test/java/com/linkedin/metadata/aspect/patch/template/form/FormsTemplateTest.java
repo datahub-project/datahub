@@ -298,6 +298,41 @@ public class FormsTemplateTest {
     assertEquals(result.getCompletedForms().get(0).getUrn(), formUrn);
   }
 
+  @Test
+  public void testAddAtIncompleteFormsIndexIsRejected() {
+    FormsTemplate template = new FormsTemplate();
+    Forms forms = template.getDefault();
+    forms.setIncompleteForms(
+        new FormAssociationArray(
+            new FormAssociation().setUrn(UrnUtils.getUrn("urn:li:form:testForm1"))));
+
+    JsonPatch patch =
+        Json.createPatchBuilder()
+            .add(
+                "/incompleteForms/0",
+                Json.createObjectBuilder().add("urn", "urn:li:form:testForm2").build())
+            .build();
+
+    IllegalArgumentException e =
+        expectThrows(IllegalArgumentException.class, () -> template.applyPatch(forms, patch));
+    assertTrue(e.getMessage().contains("/incompleteForms/0"), e.getMessage());
+  }
+
+  @Test
+  public void testRemoveUnderCompletedFormsIsRejected() {
+    FormsTemplate template = new FormsTemplate();
+    Urn formUrn = UrnUtils.getUrn("urn:li:form:testForm1");
+    Forms forms = template.getDefault();
+    forms.setCompletedForms(new FormAssociationArray(new FormAssociation().setUrn(formUrn)));
+
+    // Without the check this removes the entry, which rebaseFields then restores from forms.
+    JsonPatch patch = Json.createPatchBuilder().remove("/completedForms/" + formUrn).build();
+
+    IllegalArgumentException e =
+        expectThrows(IllegalArgumentException.class, () -> template.applyPatch(forms, patch));
+    assertTrue(e.getMessage().contains("/completedForms/" + formUrn), e.getMessage());
+  }
+
   public static JsonPatch convertToJsonPatch(MetadataChangeProposal mcp) {
     try {
       return Json.createPatch(

@@ -442,6 +442,7 @@ public class DeleteEntityServiceFormCleanupTest {
     @Override
     public Outcome write(
         @Nonnull OperationContext opContext,
+        @Nonnull Urn deletedUrn,
         @Nonnull MetadataChangeProposal patch,
         @Nonnull AuditStamp auditStamp,
         boolean async) {
@@ -453,7 +454,7 @@ public class DeleteEntityServiceFormCleanupTest {
       if (asset.equals(rejectAsset)) {
         outcome = Outcome.REJECTED;
       } else {
-        outcome = delegate.write(opContext, patch, auditStamp, async);
+        outcome = delegate.write(opContext, deletedUrn, patch, auditStamp, async);
       }
       outcomes.put(asset, outcome);
       if (asset.equals(afterAsset)) {

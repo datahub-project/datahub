@@ -164,8 +164,8 @@ public class FormAssignmentAuthorizationValidator extends AbstractAspectAuthoriz
       return null;
     }
     // The write uses the generic template, not FormsTemplate, for these (PatchItemImpl.applyPatch).
-    // FormsTemplate would accept and then drop an add at /incompleteForms/<urn>, so the check would
-    // see no change and let the assignment through.
+    // A generic patch may address /incompleteForms or /completedForms by index, which FormsTemplate
+    // rejects; applying it through the template would hide its change from this check.
     final GenericJsonPatch generic = PatchOperationUtils.resolveGenericJsonPatch((MCPItem) item);
     final boolean writtenGenerically =
         generic != null

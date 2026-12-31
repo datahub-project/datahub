@@ -76,13 +76,15 @@ public class EntityServiceFormReferenceWriterTest {
             .setContentType("application/json")
             .setValue(ByteString.copyString("not a json patch", StandardCharsets.UTF_8)));
     assertEquals(
-        writer.write(store.opContext, unparsable, AuditStampUtils.createDefaultAuditStamp(), false),
+        writer.write(
+            store.opContext, FORM, unparsable, AuditStampUtils.createDefaultAuditStamp(), false),
         FormReferenceWriter.Outcome.REJECTED);
 
     // The asset exists but has no forms aspect: If-Match: * skips the patch.
     assertEquals(
         writer.write(
             store.opContext,
+            FORM,
             DeleteEntityUtils.removeFormFromFormsAspect(ASSET, FORM),
             AuditStampUtils.createDefaultAuditStamp(),
             false),
@@ -102,6 +104,7 @@ public class EntityServiceFormReferenceWriterTest {
             .writer()
             .write(
                 store.opContext,
+                FORM,
                 DeleteEntityUtils.removeFormFromFormsAspect(ASSET, FORM),
                 AuditStampUtils.createDefaultAuditStamp(),
                 false),
@@ -123,6 +126,7 @@ public class EntityServiceFormReferenceWriterTest {
                     .writer()
                     .write(
                         store.opContext,
+                        FORM,
                         DeleteEntityUtils.removeFormFromFormsAspect(ASSET, FORM),
                         AuditStampUtils.createDefaultAuditStamp(),
                         false));
@@ -135,6 +139,10 @@ public class EntityServiceFormReferenceWriterTest {
             .contains(ValidationSubType.PRECONDITION));
     // Regression: the pass-ending error named the asset, which the caller may not be allowed to see
     assertFalse(thrown.getMessage().contains(ASSET.toString()));
+    // It names the form and how to remove it from the assets later.
+    assertTrue(
+        thrown.getMessage().contains("datahub delete references --urn " + FORM),
+        thrown.getMessage());
     assertTrue(store.hasForm(ASSET, FORM));
   }
 
@@ -153,6 +161,7 @@ public class EntityServiceFormReferenceWriterTest {
                     .writer()
                     .write(
                         store.opContext,
+                        FORM,
                         DeleteEntityUtils.removeFormFromFormsAspect(ASSET, FORM),
                         AuditStampUtils.createDefaultAuditStamp(),
                         false));
@@ -165,6 +174,10 @@ public class EntityServiceFormReferenceWriterTest {
             .contains(ValidationSubType.AUTHORIZATION));
     // Regression: the pass-ending error named the asset, which the caller may not be allowed to see
     assertFalse(thrown.getMessage().contains(ASSET.toString()));
+    // It names the form and how to remove it from the assets later.
+    assertTrue(
+        thrown.getMessage().contains("datahub delete references --urn " + FORM),
+        thrown.getMessage());
     assertTrue(store.hasForm(ASSET, FORM));
   }
 

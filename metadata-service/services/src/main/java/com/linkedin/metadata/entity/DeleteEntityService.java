@@ -1410,7 +1410,7 @@ public class DeleteEntityService {
                     if (formsPass != null) {
                       // With conditional reference writes on, the only patch built here is the
                       // forms one; formInfo is rewritten in place.
-                      writeFormsPatch(opContext, mcp, cascade, formsPass);
+                      writeFormsPatch(opContext, deletedUrn, mcp, cascade, formsPass);
                     } else {
                       _entityService.ingestProposal(opContext, mcp, createAuditStamp(), true);
                     }
@@ -1451,11 +1451,12 @@ public class DeleteEntityService {
    */
   private void writeFormsPatch(
       @Nonnull OperationContext opContext,
+      @Nonnull final Urn deletedUrn,
       @Nonnull final MetadataChangeProposal patch,
       @Nullable final CascadeOperationContext cascade,
       @Nonnull final FormsPass formsPass) {
     final FormReferenceWriter.Outcome outcome =
-        _formReferenceWriter.write(opContext, patch, createAuditStamp(), false);
+        _formReferenceWriter.write(opContext, deletedUrn, patch, createAuditStamp(), false);
     if (outcome == FormReferenceWriter.Outcome.REJECTED) {
       // The writer logged the asset and the reason.
       if (cascade != null) {

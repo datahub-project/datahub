@@ -22,15 +22,16 @@ public interface FormReferenceWriter {
   }
 
   /**
-   * Writes one guarded forms patch (If-Match: *). async=false: committed when this returns.
-   * async=true: produced and acknowledged. SKIPPED: the asset or its forms aspect was gone
-   * (If-Match: *). REJECTED: the proposal was rejected (a rejected proposal in the batch, or a
-   * WriteRejectedException that is not a PRECONDITION). Any other failure, a PRECONDITION rejection
-   * included, is thrown.
+   * Writes one guarded forms patch (If-Match: *) that removes {@code deletedUrn}, which a thrown
+   * failure names. async=false: committed when this returns. async=true: produced and acknowledged.
+   * SKIPPED: the asset or its forms aspect was gone (If-Match: *). REJECTED: the proposal was
+   * rejected (a rejected proposal in the batch, or a WriteRejectedException that is not a
+   * PRECONDITION). Any other failure, a PRECONDITION rejection included, is thrown.
    */
   @Nonnull
   Outcome write(
       @Nonnull OperationContext opContext,
+      @Nonnull Urn deletedUrn,
       @Nonnull MetadataChangeProposal patch,
       @Nonnull AuditStamp auditStamp,
       boolean async);

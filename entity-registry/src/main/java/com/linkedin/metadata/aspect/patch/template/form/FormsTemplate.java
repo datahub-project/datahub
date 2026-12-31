@@ -9,6 +9,9 @@ import com.linkedin.common.FormAssociationArray;
 import com.linkedin.common.Forms;
 import com.linkedin.data.template.RecordTemplate;
 import com.linkedin.metadata.aspect.patch.template.ArrayMergingTemplate;
+import jakarta.json.JsonObject;
+import jakarta.json.JsonPatch;
+import jakarta.json.JsonValue;
 import java.util.Collections;
 import javax.annotation.Nonnull;
 
@@ -42,6 +45,37 @@ public class FormsTemplate implements ArrayMergingTemplate<Forms> {
     return new Forms()
         .setIncompleteForms(new FormAssociationArray())
         .setCompletedForms(new FormAssociationArray());
+  }
+
+  /**
+   * Rejects a patch that addresses {@code incompleteForms} or {@code completedForms} directly.
+   * {@link #rebaseFields} rebuilds both arrays from the keyed {@code forms} map, so such a patch
+   * would be accepted and then dropped.
+   */
+  @Override
+  public JsonPatch preprocessPatch(@Nonnull JsonNode stored, @Nonnull JsonPatch jsonPatch) {
+    for (JsonValue value : jsonPatch.toJsonArray()) {
+      JsonObject op = value.asJsonObject();
+      rejectStoredArrayPath(op.getString("path", ""));
+      rejectStoredArrayPath(op.getString("from", ""));
+    }
+    return jsonPatch;
+  }
+
+  private static void rejectStoredArrayPath(@Nonnull String path) {
+    if (isUnderField(path, INCOMPLETE_FORMS_FIELD_NAME)
+        || isUnderField(path, COMPLETED_FORMS_FIELD_NAME)) {
+      throw new IllegalArgumentException(
+          String.format(
+              "Patch path `%s` is not supported for forms: address entries by form urn"
+                  + " (/forms/<urn>) or send the patch with forceGenericPatch",
+              path));
+    }
+  }
+
+  private static boolean isUnderField(@Nonnull String path, @Nonnull String fieldName) {
+    String fieldPath = "/" + fieldName;
+    return path.equals(fieldPath) || path.startsWith(fieldPath + "/");
   }
 
   @Nonnull

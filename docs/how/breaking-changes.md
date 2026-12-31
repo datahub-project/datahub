@@ -82,7 +82,7 @@ pick up this change.
 
 **Before:** `forms` had no patch template, so a PATCH was applied as a plain JSON patch and addressed entries by their index in `incompleteForms`/`completedForms`.
 
-**Now:** `forms` has a patch template. A PATCH addresses entries by form urn (`/forms/<urn>`, `/verifications/<urn>`), not by array index. A patch sent in the generic envelope with `"forceGenericPatch": true` (or with `arrayPrimaryKeys`) still skips the template and is applied as a plain JSON patch.
+**Now:** `forms` has a patch template. A PATCH addresses entries by form urn (`/forms/<urn>`, `/verifications/<urn>`), not by array index. A patch sent in the generic envelope with `"forceGenericPatch": true` (or with `arrayPrimaryKeys`) still skips the template and is applied as a plain JSON patch. Any other patch that addresses `/incompleteForms` or `/completedForms` is rejected with an error instead of being applied.
 
 **Action:** clients that send index-path patches to `forms` should send the whole aspect, use `FormsPatchBuilder` (Java only), or wrap the patch as `{"patch": [...], "forceGenericPatch": true}`.
 
