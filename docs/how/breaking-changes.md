@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Policies: filter values that are not valid URNs are now rejected ([#PR_NUMBER](https://github.com/datahub-project/datahub/pull/PR_NUMBER))
+### Policies: filter values that are not valid URNs are now rejected ([#22696](https://github.com/datahub-project/datahub/pull/22696))
 
 **Affected:** anyone who creates or edits policies through the API, ingestion or scripts with values that are not complete URNs, such as `marketing` instead of `urn:li:domain:marketing`.
 
