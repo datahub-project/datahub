@@ -26,8 +26,8 @@ The capability area is organized around three jobs:
 
 The open source edition brings your data quality results together, next to the lineage, owners, and documentation of each asset:
 
-- **Profile your data.** [SQL Profiling](/metadata-ingestion/docs/dev_guides/sql_profiles.md) runs during ingestion and records row counts, plus null counts, distinct counts, ranges, averages, and sample values for each column. It's off by default. Turn it on in the recipe with `profiling.enabled: true`. Histograms and quantiles are separate options.
-- **See test results on the asset.** Results from dbt tests, Great Expectations, Snowflake Data Metric Functions, and [other tools](#bring-your-own-quality-signals--integrations) appear on the dataset's **Quality** tab with their history. Some sources need this turned on in the recipe, so check the page for each integration.
+- **Profile your data.** [SQL Profiling](/metadata-ingestion/docs/dev_guides/sql_profiles.md) runs during ingestion and records row counts, plus null counts, distinct counts, and sample values for each column, with ranges and averages where they apply. It's off by default. Turn it on in the recipe with `profiling.enabled: true`. Histograms and quantiles are separate options.
+- **See test results on the asset.** Results from dbt tests, Great Expectations, Snowflake Data Metric Functions, and [other tools](#bring-your-own-quality-signals--integrations) appear on the dataset's **Quality** tab with their history. Some sources need this turned on in the recipe, and some bring in only the rules, not results, so check the page for each integration.
 - **Report your own checks.** Send results from any script or tool with the [Custom Assertions API](/docs/api/tutorials/custom-assertions.md).
 - **Track problems.** Raise and resolve [incidents](/docs/incidents/incidents.md) on affected assets.
 
