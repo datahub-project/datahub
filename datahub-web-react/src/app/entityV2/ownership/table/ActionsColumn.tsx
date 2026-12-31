@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next';
 import { Menu } from '@components/components/Menu';
 import { ItemType } from '@components/components/Menu/types';
 
+import { isSystemOwnershipType } from '@app/entityV2/shared/containers/profile/sidebar/Ownership/ownershipUtils';
 import { ConfirmationModal } from '@app/sharedV2/modals/ConfirmationModal';
 
 import { useDeleteOwnershipTypeMutation } from '@graphql/ownership.generated';
@@ -38,7 +39,10 @@ export const ActionsColumn = ({ ownershipType, setIsOpen, setOwnershipType, refe
         navigator.clipboard.writeText(ownershipType.urn);
     };
 
+    // Close on confirm, before the request settles, so a second click can't send another delete
+    // and a slow response can't close a dialog the user has since reopened.
     const onDelete = () => {
+        setShowDeleteConfirm(false);
         deleteOwnershipTypeMutation({
             variables: {
                 urn: ownershipType.urn,
@@ -52,8 +56,7 @@ export const ActionsColumn = ({ ownershipType, setIsOpen, setOwnershipType, refe
             })
             .catch(() => {
                 toast.error(t('deleteError'));
-            })
-            .finally(() => setShowDeleteConfirm(false));
+            });
     };
 
     const menuItems: ItemType[] = [
@@ -98,7 +101,8 @@ export const ActionsColumn = ({ ownershipType, setIsOpen, setOwnershipType, refe
                 handleConfirm={onDelete}
                 handleClose={() => setShowDeleteConfirm(false)}
                 modalTitle={t('deleteTitle', { name: ownershipType.info?.name || ownershipType.urn })}
-                modalText={t('deleteText')}
+                // Deleting a custom type removes every owner assigned with it; built-in types are only hidden.
+                modalText={t(isSystemOwnershipType(ownershipType.urn) ? 'deleteSystemText' : 'deleteText')}
                 confirmButtonText={tc('delete')}
                 isDeleteModal
             />

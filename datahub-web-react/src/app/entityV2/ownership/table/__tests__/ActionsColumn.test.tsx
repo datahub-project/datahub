@@ -41,15 +41,18 @@ vi.mock('@app/sharedV2/modals/ConfirmationModal', () => ({
         handleConfirm,
         handleClose,
         modalTitle,
+        modalText,
     }: {
         isOpen: boolean;
         handleConfirm: () => void;
         handleClose: () => void;
         modalTitle?: string;
+        modalText?: string;
     }) =>
         isOpen ? (
             <div>
                 <div>{modalTitle}</div>
+                <div>{modalText}</div>
                 <button type="button" aria-label="Cancel" data-testid="modal-cancel-button" onClick={handleClose} />
                 <button type="button" aria-label="Confirm" data-testid="modal-confirm-button" onClick={handleConfirm} />
             </div>
@@ -58,13 +61,14 @@ vi.mock('@app/sharedV2/modals/ConfirmationModal', () => ({
 
 const URN = 'urn:li:ownershipType:architect';
 
-const ownershipType: OwnershipTypeEntity = {
-    urn: URN,
-    type: EntityType.CustomOwnershipType,
-    info: { name: 'Architect' },
-} as OwnershipTypeEntity;
+const buildOwnershipType = (urn: string, name: string): OwnershipTypeEntity =>
+    ({
+        urn,
+        type: EntityType.CustomOwnershipType,
+        info: { name },
+    }) as OwnershipTypeEntity;
 
-const renderActions = () =>
+const renderActions = (ownershipType = buildOwnershipType(URN, 'Architect')) =>
     render(
         <ThemeProvider theme={themes.themeV2}>
             <ActionsColumn
@@ -93,12 +97,24 @@ describe('ActionsColumn', () => {
 
         fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
         expect(screen.getByText('Delete Architect?')).toBeInTheDocument();
+        expect(screen.getByText(/will be removed as an owner/)).toBeInTheDocument();
         expect(deleteOwnershipType).not.toHaveBeenCalled();
 
         fireEvent.click(screen.getByTestId('modal-confirm-button'));
 
-        await waitFor(() => expect(deleteOwnershipType).toHaveBeenCalledWith({ variables: { urn: URN } }));
-        await waitFor(() => expect(screen.queryByTestId('modal-confirm-button')).not.toBeInTheDocument());
+        // The dialog closes on confirm, so the delete can't be sent twice while it is in flight.
+        expect(screen.queryByTestId('modal-confirm-button')).not.toBeInTheDocument();
+        await waitFor(() => expect(deleteOwnershipType).toHaveBeenCalledTimes(1));
+        expect(deleteOwnershipType).toHaveBeenCalledWith({ variables: { urn: URN } });
+    });
+
+    it('tells the user that owners keep a built-in type', () => {
+        renderActions(buildOwnershipType('urn:li:ownershipType:__system__technical_owner', 'Technical Owner'));
+
+        fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+        expect(screen.getByText(/Existing owners keep it/)).toBeInTheDocument();
+        expect(screen.queryByText(/will be removed as an owner/)).not.toBeInTheDocument();
     });
 
     it('does not delete when the confirmation is cancelled', () => {
