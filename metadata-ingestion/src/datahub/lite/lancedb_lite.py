@@ -284,7 +284,9 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
             # such as denied access, has to surface.
             if "not found" in str(e).lower():
                 return None
-            raise
+            # Lance raises ValueError here even if the store cannot be reached, which
+            # callers would take for a problem with a record.
+            raise OSError(f"Cannot open {self._uri(table)}: {e}") from e
 
     def _create_table(
         self, table: str, data: pa.Table, mode: str = "create"

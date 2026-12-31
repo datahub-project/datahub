@@ -348,6 +348,17 @@ def test_sink_does_not_split_a_batch_when_the_storage_fails(
     callback.on_success.assert_not_called()
 
 
+def test_an_unreachable_store_is_a_storage_failure(
+    store: Open, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    lite = store()
+    # What Lance raises when it cannot connect to an object store.
+    unreachable = ValueError("LanceError(IO): Generic S3 error: error sending request")
+    monkeypatch.setattr(lance, "dataset", Mock(side_effect=unreachable))
+    with pytest.raises(OSError):
+        _write(lite, EVENTS_URN, DatasetPropertiesClass(name="events"))
+
+
 # --- Derived tables
 
 
