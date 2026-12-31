@@ -157,11 +157,13 @@ public abstract class EventProducer {
   /**
    * The record key of a failed proposal: its urn, or its entity type when it has none. A proposal
    * may carry only an entityKeyAspect, and validation fills in its urn only for an entity type this
-   * version knows, so one that failed before that still reaches the failure topic.
+   * version knows, so one that failed before that still reaches the failure topic. The urn is read
+   * raw because {@code getEntityUrn()} throws when it is malformed.
    */
   @Nonnull
   protected static String failedProposalKey(@Nonnull MetadataChangeProposal mcp) {
-    return mcp.getEntityUrn() != null ? mcp.getEntityUrn().toString() : mcp.getEntityType();
+    final Object rawUrn = mcp.data().get("entityUrn");
+    return rawUrn != null ? rawUrn.toString() : mcp.getEntityType();
   }
 
   /**

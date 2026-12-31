@@ -356,6 +356,32 @@ public class MetadataChangeProposalsProcessorTest {
   }
 
   @Test
+  public void testMalformedUrnIsLoggedAndSentToFailureTopic() throws Exception {
+    MetadataChangeProposal mcp = createSimpleMCP();
+    MetadataChangeProposal malformed = new MetadataChangeProposal(mcp.data().copy());
+    malformed.data().put("entityUrn", "not-a-urn");
+    eventUtilsMock.when(() -> EventUtils.avroToPegasusMCP(mockRecord)).thenReturn(malformed);
+
+    Logger logger = (Logger) LoggerFactory.getLogger(MetadataChangeProposalConsumer.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      processor.consume(mockConsumerRecord);
+    } finally {
+      logger.detachAppender(appender);
+    }
+
+    assertTrue(
+        appender.list.stream()
+            .filter(event -> event.getLevel() == Level.ERROR)
+            .anyMatch(event -> event.getFormattedMessage().contains("urn=not-a-urn")));
+    verify(mockKafkaProducer)
+        .produceFailedMetadataChangeProposal(
+            eq(opContext), eq(List.of(malformed)), any(Throwable.class));
+  }
+
+  @Test
   public void testSuccess() {
     // Create a successful MCP
     MetadataChangeProposal mcp = new MetadataChangeProposal();

@@ -175,8 +175,11 @@ public class KafkaEventProducer extends EventProducer {
           "Sending FailedMessages to topic - {}",
           _topicConvention.getFailedMetadataChangeProposalTopicName());
       log.info(
-          "Error while processing FMCP: FailedMetadataChangeProposal - {}",
-          failedMetadataChangeProposal);
+          "Error while processing FMCP: urn={}, aspect={}, changeType={}, error={}",
+          mcp.data().get("entityUrn"),
+          mcp.data().get("aspectName"),
+          mcp.data().get("changeType"),
+          failedMetadataChangeProposal.getError());
 
       final String key = failedProposalKey(mcp);
       ProducerRecord<String, GenericRecord> producerRecord =
@@ -186,9 +189,11 @@ public class KafkaEventProducer extends EventProducer {
           producerRecord, _kafkaHealthChecker.getKafkaCallBack(metricUtils, "FMCP", key));
     } catch (IOException e) {
       log.error(
-          "Error while sending FailedMetadataChangeProposal: Exception  - {}, FailedMetadataChangeProposal - {}",
-          e.getStackTrace(),
-          mcp);
+          "Error while sending FailedMetadataChangeProposal: urn={}, aspect={}, changeType={}",
+          mcp.data().get("entityUrn"),
+          mcp.data().get("aspectName"),
+          mcp.data().get("changeType"),
+          e);
       return CompletableFuture.failedFuture(e);
     }
   }
