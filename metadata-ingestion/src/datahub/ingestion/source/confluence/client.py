@@ -5,7 +5,6 @@ from urllib.parse import parse_qs, urlsplit
 
 from atlassian import Confluence
 from atlassian.errors import ApiNotFoundError, ApiPermissionError
-from more_itertools import chunked
 from pydantic import ValidationError
 from requests import HTTPError
 
@@ -341,7 +340,8 @@ class ConfluenceCloudClient(ConfluenceClient):
         return ((raw.get("body") or {}).get("view") or {}).get("value") or ""
 
     def _pages_by_id(self, ids: List[str], include_storage: bool) -> Iterator[dict]:
-        for chunk in chunked(ids, _ID_BATCH_SIZE):
+        for offset in range(0, len(ids), _ID_BATCH_SIZE):
+            chunk = ids[offset : offset + _ID_BATCH_SIZE]
             params: dict = {"id": ",".join(chunk), "limit": len(chunk)}
             if include_storage:
                 params["body-format"] = "storage"
