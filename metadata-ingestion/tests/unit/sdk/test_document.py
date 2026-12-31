@@ -9,12 +9,17 @@ and example scripts. They cover:
 - All property getters and setters
 """
 
+from datetime import datetime, timezone
+
 import pytest
 
 import datahub.metadata.schema_classes as models
 from datahub.errors import SdkUsageError
 from datahub.metadata.urns import CorpUserUrn, DocumentUrn
 from datahub.sdk.document import Document
+
+PUBLISHED_STAGE = "urn:li:lifecycleStageType:PUBLISHED"
+DRAFT_STAGE = "urn:li:lifecycleStageType:DRAFT"
 
 
 class TestDocumentCreation:
@@ -233,6 +238,87 @@ class TestDocumentLifecycle:
 
         doc.set_status(models.DocumentStateClass.PUBLISHED)
         assert doc.status == models.DocumentStateClass.PUBLISHED
+
+    def test_create_sets_lifecycle_stage(self):
+        """A published document gets the PUBLISHED stage; an unpublished one gets none,
+        so the legacy UNPUBLISHED state decides visibility."""
+        doc = Document.create_document(id="stage-doc", title="Stage", text="Content")
+        status = doc._get_aspect(models.StatusClass)
+        assert status is not None
+        assert status.removed is False
+        assert doc.lifecycle_stage == PUBLISHED_STAGE
+
+        unpublished = Document.create_document(
+            id="stage-doc-2", title="Stage", text="Content", status="UNPUBLISHED"
+        )
+        unpublished_status = unpublished._get_aspect(models.StatusClass)
+        assert unpublished_status is not None
+        assert unpublished_status.removed is False
+        assert unpublished.lifecycle_stage is None
+
+    def test_create_stamps_stage_only_with_a_source_time(self):
+        """Without a source modification time, the stage stamp is left unset so the
+        same document re-emitted on a later run writes an identical Status."""
+        first = Document.create_document(id="stamp-doc", title="T", text="Content")
+        second = Document.create_document(id="stamp-doc", title="T", text="Content")
+        first_status = first._get_aspect(models.StatusClass)
+        second_status = second._get_aspect(models.StatusClass)
+        assert first_status is not None and second_status is not None
+        assert first_status.lifecycleLastUpdated is None
+        assert first_status.to_obj() == second_status.to_obj()
+
+        modified = datetime(2024, 5, 1, tzinfo=timezone.utc)
+        dated = Document.create_document(
+            id="stamp-doc", title="T", text="Content", last_modified_time=modified
+        )
+        dated_status = dated._get_aspect(models.StatusClass)
+        assert dated_status is not None and dated_status.lifecycleLastUpdated
+        assert dated_status.lifecycleLastUpdated.time == int(
+            modified.timestamp() * 1000
+        )
+
+    def test_status_changes_keep_lifecycle_stage_in_sync(self):
+        doc = Document.create_document(
+            id="stage-sync-doc", title="Stage", text="Content", status="UNPUBLISHED"
+        )
+        doc.publish(actor="urn:li:corpuser:alice")
+        assert doc.lifecycle_stage == PUBLISHED_STAGE
+        status = doc._get_aspect(models.StatusClass)
+        assert status is not None and status.lifecycleLastUpdated is not None
+        assert status.lifecycleLastUpdated.actor == "urn:li:corpuser:alice"
+
+        # Unpublishing clears the PUBLISHED stage instead of leaving it to win.
+        doc.unpublish()
+        assert doc.lifecycle_stage is None
+        assert doc.status == models.DocumentStateClass.UNPUBLISHED
+
+    def test_create_without_status_aspect(self):
+        """Callers that manage status themselves can opt out of the status write."""
+        doc = Document.create_document(
+            id="no-status-doc", title="Stage", text="Content", write_status=False
+        )
+        assert doc._get_aspect(models.StatusClass) is None
+        assert doc.status == models.DocumentStateClass.PUBLISHED
+        assert "status" not in [mcp.aspectName for mcp in doc.as_mcps()]
+
+        external = Document.create_external_document(
+            id="no-status-external",
+            title="Stage",
+            platform="notion",
+            external_url="https://example.com/page",
+            write_status=False,
+        )
+        assert external._get_aspect(models.StatusClass) is None
+
+    def test_unpublish_keeps_existing_non_published_stage(self):
+        doc = Document.create_document(id="draft-doc", title="Stage", text="Content")
+        doc._set_aspect(models.StatusClass(removed=False, lifecycleStage=DRAFT_STAGE))
+
+        doc.unpublish()
+        assert doc.lifecycle_stage == DRAFT_STAGE
+
+        doc.publish()
+        assert doc.lifecycle_stage == PUBLISHED_STAGE
 
 
 class TestDocumentRelationships:
@@ -522,6 +608,7 @@ class TestDocumentAspects:
 
         # Should have documentInfo aspect
         assert "documentInfo" in aspect_names
+        assert "status" in aspect_names
         # Should have tags and ownership from mixins
         assert "globalTags" in aspect_names
         assert "ownership" in aspect_names

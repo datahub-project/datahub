@@ -15,6 +15,12 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Imported documents are reset to the Published lifecycle stage on re-ingestion ([#21146](https://github.com/datahub-project/datahub/pull/21146))
+
+Document connectors built on the Python SDK (GitHub and GitLab documents, Hex, Confluence, Google Drive and unstructured files) now set each document's lifecycle stage to **Published** whenever they write the document. Before, a stage someone set on an imported document in DataHub, such as **Archived**, **Deprecated** or **Rejected**, survived re-ingestion. Now it is reset to **Published** the next time the connector writes that document. For GitHub and GitLab documents, that happens once for every file on the first run after upgrading, then whenever a file changes. A file whose text still matches what DataHub last exported to it is not re-imported; it only gets the **Published** stage if it has no stage yet. Folders are only written when first imported or when restored after deletion. For the other connectors it depends on how often they re-emit a document.
+
+The repository or source system now decides whether an imported document is published. To hide one, remove it at the source or exclude it from ingestion. Custom code that calls `Document.create_document` or `Document.create_external_document` and manages the document's status itself can pass `write_status=False` to keep its own stage.
+
 ### Upgrade jobs: silent database reads and slow RestoreIndices queries now fail ([#22659](https://github.com/datahub-project/datahub/pull/22659))
 
 **Affected:** `datahub-upgrade` jobs with a database statement that runs for over an hour, and `RestoreIndices` runs with a batch query that takes over 30 minutes. SqlSetup is not affected. New database connections on GMS, the MCE consumer and upgrade jobs are also affected if they take more than 10 seconds to open.
