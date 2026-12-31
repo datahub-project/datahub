@@ -63,6 +63,12 @@ class DBTTestResult:
 
     native_results: Dict[str, str]
 
+    def __post_init__(self) -> None:
+        # dbt Core reports lowercase statuses; dbt v2 (Fusion) and the dbt Cloud Discovery API
+        # report them capitalized ("Pass", "Warn", "Error"). Fold both to one spelling so the
+        # assertion mapping and the emitted aspect agree regardless of the producer.
+        self.status = self.status.strip().lower()
+
     def has_success_status(self) -> bool:
         return self.status in ("pass", "success")
 
@@ -226,6 +232,8 @@ def _map_dbt_test_status(
 
     Severity is only meaningful on FAILURE results.
     """
+    # dbt Core writes these lowercase; dbt v2 (Fusion) capitalizes them.
+    status = status.strip().lower()
     if status in ("pass", "success"):
         return AssertionResultTypeClass.SUCCESS, None
     if status in ("error", "runtime error"):
@@ -251,6 +259,8 @@ def _map_dbt_freshness_status(
     threshold was exceeded - the check ran to completion and produced a verdict.
     Only ``runtime error`` indicates the freshness check itself failed to run.
     """
+    # dbt Core writes these lowercase; dbt v2 (Fusion) capitalizes them.
+    status = status.strip().lower()
     if status == "pass":
         return AssertionResultTypeClass.SUCCESS, None
     if status == "runtime error":
@@ -796,6 +806,8 @@ def classify_contract_model_run(
     unrelated SQL / warehouse error, including a DDL constraint violation,
     which dbt reports as a generic database error).
     """
+    # dbt Core writes these lowercase; dbt v2 (Fusion) capitalizes them.
+    status = status.strip().lower()
     if status == "success":
         return ContractRunClassification.SUCCESS
     if status == "error" and is_contract_preflight_failure(message):
