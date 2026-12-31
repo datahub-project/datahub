@@ -37,6 +37,7 @@ import java.util.Collection;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -265,11 +266,14 @@ public class PolicyFieldTypeValidator extends AspectPayloadValidator {
       // STARTS_WITH values are prefixes, which need not be complete URNs.
       if (!criterion.hasField()
           || !criterion.hasValues()
-          || PolicyMatchCondition.STARTS_WITH.equals(criterion.getCondition())
-          || !VALID_ENTITY_FIELD_TYPES.contains(criterion.getField())) {
+          || PolicyMatchCondition.STARTS_WITH.equals(criterion.getCondition())) {
         continue;
       }
-      EntityFieldType field = EntityFieldType.valueOf(criterion.getField());
+      String normalizedField = criterion.getField().toUpperCase(Locale.ROOT);
+      if (!VALID_ENTITY_FIELD_TYPES.contains(normalizedField)) {
+        continue;
+      }
+      EntityFieldType field = EntityFieldType.valueOf(normalizedField);
       List<String> entityTypes = URN_FIELD_ENTITY_TYPES.get(field);
       if (entityTypes == null) {
         continue;

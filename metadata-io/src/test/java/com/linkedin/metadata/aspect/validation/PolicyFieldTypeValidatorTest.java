@@ -660,6 +660,19 @@ public class PolicyFieldTypeValidatorTest {
   }
 
   @Test
+  public void testCaseVariantStoredFieldStillChecksNewUrnValues() {
+    DataHubPolicyInfo stored = createPolicyInfoWithFilter("domain", "marketing");
+    storePolicy(stored);
+
+    assertEquals(proposedErrors(stored), List.of());
+
+    DataHubPolicyInfo edited = createPolicyInfoWithFilter("domain", "sales");
+    List<String> errors = proposedErrors(edited);
+    assertEquals(errors.size(), 1);
+    assertTrue(errors.get(0).contains("sales"));
+  }
+
+  @Test
   public void testUrnValuesNotCheckedWhenDisabled() {
     validator.setValidateFilterUrns(false);
     DataHubPolicyInfo invalid = createPolicyInfoWithFilter("DOMAIN", "bad");
