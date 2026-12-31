@@ -352,6 +352,7 @@ class Folder(_GrafanaBaseModel):
     description: Optional[str] = ""
     folder_id: Optional[str] = Field(default=None, alias="folderId")
     folder_uid: Optional[str] = Field(default=None, alias="folderUid")
+    folder_title: Optional[str] = Field(default=None, alias="folderTitle")
 
     @model_validator(mode="before")
     @classmethod

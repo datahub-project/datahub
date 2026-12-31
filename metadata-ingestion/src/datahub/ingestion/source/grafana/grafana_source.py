@@ -1,9 +1,10 @@
 import logging
-from typing import Dict, Iterable, List, Literal, Optional, Set, Tuple
+from typing import Dict, Iterable, List, Literal, Optional
 
 import requests
 from typing_extensions import assert_never
 
+from datahub.configuration.common import OperationalError
 from datahub.emitter.mce_builder import (
     make_chart_urn,
     make_dashboard_urn,
@@ -31,8 +32,15 @@ from datahub.ingestion.source.grafana.constants import (
     DASHBOARD_WITHOUT_FOLDER_ID_TITLE,
     DASHBOARDS_SKIPPED_MESSAGE,
     DASHBOARDS_SKIPPED_TITLE,
+    FOLDER_LISTING_ERROR_TITLES,
+    FOLDER_PARENT_CONTEXT_TEMPLATE,
+    FOLDER_PARENT_CYCLE_MESSAGE,
+    FOLDER_PARENT_CYCLE_TITLE,
     FOLDER_PARENT_NOT_INGESTED_MESSAGE,
     FOLDER_PARENT_NOT_INGESTED_TITLE,
+    FOLDER_PARENT_NOT_INGESTED_WITH_ERRORS_MESSAGE,
+    FOLDER_STALE_PARENT_CLEAR_ERROR_MESSAGE,
+    FOLDER_STALE_PARENT_CLEAR_ERROR_TITLE,
     FOLDERS_UNPARSEABLE_MESSAGE,
     FOLDERS_UNPARSEABLE_TITLE,
     GRAFANA_BASIC_EXTRACTION,
@@ -42,6 +50,7 @@ from datahub.ingestion.source.grafana.constants import (
     GRAFANA_PANEL_EXTRACTION,
     PANEL_SKIPPED_MESSAGE,
     PANEL_SKIPPED_TITLE,
+    STALE_CONTAINER_BATCH_SIZE,
     FolderPlacement,
 )
 from datahub.ingestion.source.grafana.entity_mcp_builder import (
@@ -50,6 +59,10 @@ from datahub.ingestion.source.grafana.entity_mcp_builder import (
     build_datasource_mcps,
 )
 from datahub.ingestion.source.grafana.field_utils import extract_fields_from_panel
+from datahub.ingestion.source.grafana.folder_hierarchy import (
+    FolderParentOutcome,
+    order_folders,
+)
 from datahub.ingestion.source.grafana.grafana_api import GrafanaAPIClient
 from datahub.ingestion.source.grafana.grafana_config import (
     GrafanaSourceConfig,
@@ -75,6 +88,7 @@ from datahub.metadata.schema_classes import (
     SchemaFieldClass,
     StatusClass,
 )
+from datahub.utilities import config_clean
 
 logger = logging.getLogger(__name__)
 
@@ -257,26 +271,26 @@ class GrafanaSource(StatefulIngestionSourceBase):
                     message=FOLDERS_UNPARSEABLE_MESSAGE,
                     context=f"{listing.unparseable} folder(s)",
                 )
-            for (
-                folder,
-                parent_folder_id,
-                warn_missing_parent,
-            ) in self._iter_folders_in_parent_order(listing.folders):
-                if warn_missing_parent:
-                    context_parts = [f"id {folder.id}"]
-                    if folder.folder_uid:
-                        context_parts.append(f"parent_uid {folder.folder_uid}")
-                    if folder.folder_id is not None:
-                        context_parts.append(f"parent_id {folder.folder_id}")
-                    self.report.warning(
-                        title=FOLDER_PARENT_NOT_INGESTED_TITLE,
-                        message=FOLDER_PARENT_NOT_INGESTED_MESSAGE,
-                        context=f"{folder.title} ({', '.join(context_parts)})",
-                    )
+            has_folder_listing_errors = listing.unparseable > 0 or any(
+                failure.title in FOLDER_LISTING_ERROR_TITLES
+                for failure in self.report.failures
+            )
+            hierarchy = order_folders(listing.folders, self.config.folder_pattern)
+            self._folder_placements = dict(hierarchy.placements)
+            root_folder_urns: List[str] = []
+            for item in hierarchy.ordered_folders:
+                self._report_folder_parent_outcome(
+                    item.folder,
+                    item.outcome,
+                    has_folder_listing_errors=has_folder_listing_errors,
+                )
                 self.report.report_folder_scanned()
                 yield from self._process_folder(
-                    folder, parent_folder_id=parent_folder_id
+                    item.folder, parent_folder_id=item.parent_folder_id
                 )
+                if item.parent_folder_id is None:
+                    root_folder_urns.append(self._folder_key(item.folder.id).as_urn())
+            self._clear_stale_parent_containers(root_folder_urns)
 
         # Process dashboards
         with self.report.new_stage(GRAFANA_DASHBOARD_EXTRACTION):
@@ -287,109 +301,94 @@ class GrafanaSource(StatefulIngestionSourceBase):
                     self.report.report_dashboard_scanned()
                     yield from self._process_dashboard(dashboard)
 
-    @staticmethod
-    def _resolve_folder_parent(
-        folder: Folder, uid_to_id: Dict[str, str]
-    ) -> Tuple[Optional[str], bool]:
-        """Resolve a folder's parent id from folderUid (preferred) or folderId.
+    def _report_folder_parent_outcome(
+        self,
+        folder: Folder,
+        outcome: FolderParentOutcome,
+        *,
+        has_folder_listing_errors: bool,
+    ) -> None:
+        if outcome == FolderParentOutcome.ROOT or outcome == FolderParentOutcome.NESTED:
+            return
+        context = FOLDER_PARENT_CONTEXT_TEMPLATE.format(
+            title=folder.title,
+            id=folder.id,
+            parent_title=folder.folder_title or "none",
+            parent_uid=folder.folder_uid or "none",
+            parent_id=folder.folder_id or "none",
+        )
+        if outcome == FolderParentOutcome.PARENT_MISSING:
+            message = (
+                FOLDER_PARENT_NOT_INGESTED_WITH_ERRORS_MESSAGE
+                if has_folder_listing_errors
+                else FOLDER_PARENT_NOT_INGESTED_MESSAGE
+            )
+            self.report.warning(
+                title=FOLDER_PARENT_NOT_INGESTED_TITLE,
+                message=message,
+                context=context,
+            )
+        elif outcome == FolderParentOutcome.CYCLE_BROKEN:
+            self.report.warning(
+                title=FOLDER_PARENT_CYCLE_TITLE,
+                message=FOLDER_PARENT_CYCLE_MESSAGE,
+                context=context,
+            )
+        else:
+            assert_never(outcome)
 
-        Returns (parent_id, unresolved_declared_parent).
+    def _clear_stale_parent_containers(self, root_folder_urns: List[str]) -> None:
+        """Delete stale GMS container aspects from folders now emitted at root.
+
+        gen_containers omits the container aspect when parent_container_key is None,
+        so a folder moved to top level (or whose parent became invisible) would keep
+        pointing at its old parent in GMS. Because MCP ingestion does not support
+        non-key aspect deletes, clear them through GMS's OpenAPI v3 deleteAspect
+        endpoint when a graph client is available.
         """
-        if folder.folder_uid:
-            resolved = uid_to_id.get(folder.folder_uid)
-            if resolved is not None:
-                if resolved == GRAFANA_GENERAL_FOLDER_ID:
-                    return None, False
-                return resolved, False
-            if folder.folder_id and folder.folder_id != GRAFANA_GENERAL_FOLDER_ID:
-                return folder.folder_id, False
-            return None, True
-        if folder.folder_id and folder.folder_id != GRAFANA_GENERAL_FOLDER_ID:
-            return folder.folder_id, False
-        return None, False
+        graph = self.ctx.graph
+        if (
+            not root_folder_urns
+            or graph is None
+            or self.ctx.dry_run_mode
+            or self.ctx.preview_mode
+        ):
+            return
 
-    @staticmethod
-    def _pick_cycle_breaker(pending: List[Folder], uid_to_id: Dict[str, str]) -> Folder:
-        """Walk parent pointers from pending[0] to pick an actual cycle member."""
-        by_id = {folder.id: folder for folder in pending}
-        current = pending[0]
-        visited: Set[str] = set()
-        while current.id not in visited:
-            visited.add(current.id)
-            parent_id, _ = GrafanaSource._resolve_folder_parent(current, uid_to_id)
-            if parent_id is None or parent_id not in by_id:
-                break
-            current = by_id[parent_id]
-        return current
-
-    def _iter_folders_in_parent_order(
-        self, folders: List[Folder]
-    ) -> Iterable[Tuple[Folder, Optional[str], bool]]:
-        """Yield allowed folders parent-before-child with cycle/missing-parent guards.
-
-        Each yielded tuple is (folder, parent_folder_id, warn_missing_parent).
-        """
-        self._folder_placements.clear()
-        unique_folders: List[Folder] = []
-        seen_ids: Set[str] = set()
-        for folder in folders:
-            if folder.id in seen_ids:
+        gms_server = config_clean.remove_trailing_slashes(graph.config.server)
+        for start in range(0, len(root_folder_urns), STALE_CONTAINER_BATCH_SIZE):
+            chunk = root_folder_urns[start : start + STALE_CONTAINER_BATCH_SIZE]
+            try:
+                existing = graph.get_entities(
+                    entity_name="container",
+                    urns=chunk,
+                    aspects=["container"],
+                )
+            except (requests.exceptions.RequestException, OperationalError) as e:
+                self.report.warning(
+                    title=FOLDER_STALE_PARENT_CLEAR_ERROR_TITLE,
+                    message=FOLDER_STALE_PARENT_CLEAR_ERROR_MESSAGE,
+                    context=f"batch check for {len(chunk)} root folder(s)",
+                    exc=e,
+                )
                 continue
-            seen_ids.add(folder.id)
-            unique_folders.append(folder)
 
-        uid_to_id: Dict[str, str] = {}
-        for folder in unique_folders:
-            if folder.uid and folder.uid not in uid_to_id:
-                uid_to_id[folder.uid] = folder.id
-
-        pending: List[Folder] = []
-        for folder in unique_folders:
-            if self.config.folder_pattern.allowed(folder.title):
-                pending.append(folder)
-            else:
-                self._folder_placements[folder.id] = FolderPlacement.FILTERED
-
-        while pending:
-            pending_ids = {folder.id for folder in pending}
-            next_pending: List[Folder] = []
-            progressed = False
-
-            for folder in pending:
-                parent_id, unresolved = self._resolve_folder_parent(folder, uid_to_id)
-                if unresolved:
-                    self._folder_placements[folder.id] = FolderPlacement.PLACED
-                    yield folder, None, True
-                    progressed = True
-                elif parent_id is None:
-                    self._folder_placements[folder.id] = FolderPlacement.PLACED
-                    yield folder, None, False
-                    progressed = True
-                elif parent_id in self._folder_placements:
-                    emitted_parent = (
-                        parent_id
-                        if self._folder_placements[parent_id] == FolderPlacement.PLACED
-                        else None
+            for urn in chunk:
+                if "container" not in existing.get(urn, {}):
+                    continue
+                try:
+                    response = graph.session.delete(
+                        f"{gms_server}/openapi/v3/entity/container/{urn}/container",
+                        headers={"Accept": "application/json"},
                     )
-                    self._folder_placements[folder.id] = FolderPlacement.PLACED
-                    yield folder, emitted_parent, False
-                    progressed = True
-                elif parent_id == folder.id or parent_id not in pending_ids:
-                    self._folder_placements[folder.id] = FolderPlacement.PLACED
-                    yield folder, None, True
-                    progressed = True
-                else:
-                    next_pending.append(folder)
-
-            if not progressed:
-                # Break any cycle on an actual cycle member so descendants stay
-                # nested beneath it and the emitted hierarchy stays acyclic.
-                cycle_breaker = self._pick_cycle_breaker(next_pending, uid_to_id)
-                next_pending.remove(cycle_breaker)
-                self._folder_placements[cycle_breaker.id] = FolderPlacement.PLACED
-                yield cycle_breaker, None, True
-
-            pending = next_pending
+                    response.raise_for_status()
+                except (requests.exceptions.RequestException, OperationalError) as e:
+                    self.report.warning(
+                        title=FOLDER_STALE_PARENT_CLEAR_ERROR_TITLE,
+                        message=FOLDER_STALE_PARENT_CLEAR_ERROR_MESSAGE,
+                        context=urn,
+                        exc=e,
+                    )
 
     def _process_folder(
         self, folder: Folder, parent_folder_id: Optional[str] = None

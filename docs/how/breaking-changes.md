@@ -15,6 +15,23 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Grafana: nested subfolders ingested and `folder_pattern` applies to subtrees ([#22526](https://github.com/datahub-project/datahub/pull/22526))
+
+**Affected:** Grafana recipes in enhanced mode (`basic_mode: false`, the default) running against Grafana 11+ with nested folders, especially recipes that configure `folder_pattern`.
+
+**Before:** the Grafana source listed folders from `/api/folders`, which only returned top-level folders. Nested subfolders were not ingested as containers, so dashboards inside subfolders pointed at missing folder containers, and `folder_pattern` only matched top-level folder titles.
+
+**Now:**
+
+- Folders are listed from `/api/search?type=dash-folder`, so nested subfolders are ingested as nested `Folder` containers with parent-child `container` and `browsePathsV2` relationships. Container URNs for existing top-level folders and dashboards do not change.
+- `folder_pattern` matches each folder's own title at every nesting depth, and excluding any folder excludes its entire descendant subtree. Dashboards inside excluded folders are still ingested without a folder container and counted in `dashboards_in_filtered_folders`.
+- Subfolders whose parent folder is not visible to the Grafana service account (for example under "Shared with me") are emitted at the root level with a warning.
+
+**What to do:**
+
+- If your recipe uses `folder_pattern.allow` written only for top-level folder titles, update the regex to also match any nested subfolder titles you want ingested; otherwise those subfolders are filtered out and their dashboards are counted in `dashboards_in_filtered_folders`.
+- Ensure the Grafana service account has at least View permission on parent folders if you want the full nested hierarchy without missing-parent warnings.
+
 ### Docker images: the JVM serial filter rejects relocated library copies ([#22699](https://github.com/datahub-project/datahub/pull/22699))
 
 - **Affected:** code that Java-deserializes (`ObjectInputStream`) a Jackson `JsonNode` (through `NodeSerialization`), a protobuf-java message (through `GeneratedMessageLite$SerializedForm`), or a class under one of the relocated-library prefixes listed below, in a JVM that has no serial filter of its own. DataHub itself does not Java-serialize any of these.

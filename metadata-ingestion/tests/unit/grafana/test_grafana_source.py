@@ -5,16 +5,23 @@ import pytest
 import requests
 
 from datahub.configuration.common import AllowDenyPattern
+from datahub.emitter.mce_builder import make_dataplatform_instance_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.graph.config import DatahubClientConfig
 from datahub.ingestion.source.common.subtypes import BIContainerSubTypes
 from datahub.ingestion.source.grafana.constants import (
     DASHBOARD_FOLDER_NOT_INGESTED_TITLE,
     DASHBOARD_SEARCH_ERROR_TITLE,
     DASHBOARD_WITHOUT_FOLDER_ID_TITLE,
     DASHBOARDS_SKIPPED_TITLE,
+    FOLDER_FETCH_ERROR_TITLE,
+    FOLDER_PARENT_CYCLE_TITLE,
+    FOLDER_PARENT_NOT_INGESTED_MESSAGE,
     FOLDER_PARENT_NOT_INGESTED_TITLE,
+    FOLDER_PARENT_NOT_INGESTED_WITH_ERRORS_MESSAGE,
+    FOLDER_STALE_PARENT_CLEAR_ERROR_TITLE,
     FOLDERS_UNPARSEABLE_TITLE,
     PANEL_SKIPPED_TITLE,
 )
@@ -33,6 +40,7 @@ from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StatefulStaleMetadataRemovalConfig,
 )
 from datahub.metadata.schema_classes import (
+    BrowsePathsV2Class,
     ContainerClass,
     ContainerPropertiesClass,
     SubTypesClass,
@@ -561,20 +569,9 @@ def test_subfolders_three_level_nesting_grafana_12_plus(
             id="folder-uid-wins-over-zero-folder-id",
         ),
         pytest.param(
-            {
-                "id": "3",
-                "uid": "c",
-                "title": "Child",
-                "folderUid": "unknown-uid",
-                "folderId": 2,
-            },
-            [_folder_urn("2")],
-            id="falls-back-to-folder-id-when-uid-unresolved",
-        ),
-        pytest.param(
             {"id": "3", "uid": "c", "title": "Child", "folderId": "2"},
             [_folder_urn("2")],
-            id="falls-back-to-folder-id-when-uid-absent",
+            id="uses-folder-id-when-uid-absent",
         ),
         pytest.param(
             {"id": "3", "uid": "c", "title": "Root", "folderId": 0},
@@ -586,9 +583,14 @@ def test_subfolders_three_level_nesting_grafana_12_plus(
             [],
             id="zero-folder-id-empty-uid-is-root",
         ),
+        pytest.param(
+            {"id": "3", "uid": "c", "title": "Root", "folderUid": "general"},
+            [],
+            id="general-folder-uid-is-root",
+        ),
     ],
 )
-def test_subfolder_parent_resolution_precedence_and_fallback(
+def test_subfolder_parent_resolution_precedence(
     mock_api, mock_config, mock_context, child_data, expected_parents
 ):
     p1 = Folder.model_validate({"id": "1", "uid": "p1", "title": "Parent 1"})
@@ -607,7 +609,7 @@ def test_subfolder_parent_resolution_precedence_and_fallback(
     assert not source.report.warnings
 
 
-def test_subfolder_with_filtered_parent_emitted_at_root_without_warning(
+def test_subfolder_with_filtered_parent_excludes_subtree(
     mock_api, mock_config, mock_context
 ):
     mock_config.folder_pattern = AllowDenyPattern(deny=["level 1"])
@@ -627,20 +629,16 @@ def test_subfolder_with_filtered_parent_emitted_at_root_without_warning(
         dashboards=[_make_dashboard(folder_id="2")],
     )
 
-    order = _emitted_container_order(workunits)
     emitted = _emitted_container_urns(workunits)
-    assert _folder_urn("1") not in emitted
-    assert _folder_urn("2") in emitted
-    assert _folder_urn("3") in emitted
-    assert order.index(_folder_urn("2")) < order.index(_folder_urn("3"))
-    assert _parents(workunits, _folder_urn("2")) == []
-    assert _parents(workunits, _folder_urn("3")) == [_folder_urn("2")]
-    assert _parents(workunits, _dashboard_container_urn("2")) == [_folder_urn("2")]
-    assert source.report.folders_scanned == 2
+    assert not {_folder_urn("1"), _folder_urn("2"), _folder_urn("3")} & emitted
+    assert _parents(workunits, _dashboard_container_urn("2")) == []
+    assert source.report.folders_scanned == 0
+    assert source.report.dashboards_in_filtered_folders == 1
+    assert source.report.dashboards_without_folder_container == 0
     assert not source.report.warnings
 
 
-def test_subfolder_with_filtered_middle_folder_emitted_at_root_without_warning(
+def test_subfolder_with_filtered_middle_folder_excludes_descendants(
     mock_api, mock_config, mock_context
 ):
     mock_config.folder_pattern = AllowDenyPattern(deny=["level 2"])
@@ -657,30 +655,43 @@ def test_subfolder_with_filtered_middle_folder_emitted_at_root_without_warning(
         mock_context,
         mock_api,
         folders=[level3, level2, level1],
-        dashboards=[],
+        dashboards=[_make_dashboard(folder_id="3")],
     )
 
     emitted = _emitted_container_urns(workunits)
-    assert _folder_urn("2") not in emitted
-    assert {_folder_urn("1"), _folder_urn("3")} <= emitted
+    assert _folder_urn("1") in emitted
+    assert not {_folder_urn("2"), _folder_urn("3")} & emitted
     assert _parents(workunits, _folder_urn("1")) == []
-    assert _parents(workunits, _folder_urn("3")) == []
-    assert source.report.folders_scanned == 2
+    assert _parents(workunits, _dashboard_container_urn("3")) == []
+    assert source.report.folders_scanned == 1
+    assert source.report.dashboards_in_filtered_folders == 1
     assert not source.report.warnings
 
 
 @pytest.mark.parametrize(
-    "child_data, unexpected_context_token",
+    "child_data, expected_tokens",
     [
         pytest.param(
             {"id": "2", "uid": "c", "title": "Orphan", "folderId": 99},
-            "parent_uid",
+            ["Orphan", "id 2", "parent_title none", "parent_uid none", "parent_id 99"],
             id="missing-folder-id",
         ),
         pytest.param(
-            {"id": "2", "uid": "c", "title": "Orphan", "folderUid": "missing-uid"},
-            "parent_id",
-            id="unresolved-folder-uid-no-id",
+            {
+                "id": "2",
+                "uid": "c",
+                "title": "Orphan",
+                "folderUid": "missing-uid",
+                "folderTitle": "Secret Parent",
+            },
+            [
+                "Orphan",
+                "id 2",
+                "parent_title Secret Parent",
+                "parent_uid missing-uid",
+                "parent_id none",
+            ],
+            id="unresolved-folder-uid-with-title",
         ),
         pytest.param(
             {
@@ -690,7 +701,7 @@ def test_subfolder_with_filtered_middle_folder_emitted_at_root_without_warning(
                 "folderUid": "missing-uid",
                 "folderId": 0,
             },
-            None,
+            ["id 2", "parent_uid missing-uid", "parent_id 0"],
             id="unresolved-folder-uid-zero-id",
         ),
         pytest.param(
@@ -701,7 +712,7 @@ def test_subfolder_with_filtered_middle_folder_emitted_at_root_without_warning(
                 "folderUid": "missing-uid",
                 "folderId": "",
             },
-            None,
+            ["id 2", "parent_uid missing-uid", "parent_id none"],
             id="unresolved-folder-uid-empty-id",
         ),
         pytest.param(
@@ -710,33 +721,71 @@ def test_subfolder_with_filtered_middle_folder_emitted_at_root_without_warning(
                 "uid": "c",
                 "title": "Orphan",
                 "folderUid": "missing-uid",
-                "folderId": 99,
+                "folderId": 1,
             },
-            None,
-            id="unresolved-folder-uid-missing-folder-id",
+            ["id 2", "parent_uid missing-uid", "parent_id 1"],
+            id="unresolved-folder-uid-does-not-fall-back-to-visible-folder-id",
         ),
     ],
 )
 def test_subfolder_with_missing_parent_emitted_at_root_with_warning(
-    mock_api, mock_config, mock_context, child_data, unexpected_context_token
+    mock_api, mock_config, mock_context, child_data, expected_tokens
 ):
+    other_visible = Folder.model_validate(
+        {"id": "1", "uid": "other", "title": "Other Visible"}
+    )
     child = Folder.model_validate(child_data)
 
     source, workunits = _run(
         mock_config,
         mock_context,
         mock_api,
-        folders=[child],
+        folders=[other_visible, child],
         dashboards=[],
     )
 
     assert _folder_urn("2") in _emitted_container_urns(workunits)
     assert _parents(workunits, _folder_urn("2")) == []
     assert log_titles(source.report.warnings) == {FOLDER_PARENT_NOT_INGESTED_TITLE}
+    [warning] = [
+        w for w in source.report.warnings if w.title == FOLDER_PARENT_NOT_INGESTED_TITLE
+    ]
+    assert warning.message == FOLDER_PARENT_NOT_INGESTED_MESSAGE
     contexts = log_contexts(source.report.warnings)
-    assert any("Orphan" in c for c in contexts)
-    if unexpected_context_token is not None:
-        assert all(unexpected_context_token not in c for c in contexts)
+    for token in expected_tokens:
+        assert any(token in c for c in contexts), f"missing {token!r} in {contexts}"
+
+
+@pytest.mark.parametrize(
+    "unparseable, pre_record_fetch_failure",
+    [
+        pytest.param(1, False, id="unparseable-folders"),
+        pytest.param(0, True, id="folder-fetch-failure"),
+    ],
+)
+def test_missing_parent_warning_mentions_listing_errors_when_errors_occurred(
+    mock_api, mock_config, mock_context, unparseable, pre_record_fetch_failure
+):
+    child = Folder.model_validate(
+        {"id": "2", "uid": "c", "title": "Orphan", "folderUid": "missing-uid"}
+    )
+    source = GrafanaSource(mock_config, mock_context)
+    if pre_record_fetch_failure:
+        source.report.failure(
+            title=FOLDER_FETCH_ERROR_TITLE,
+            message="Failed to fetch page 2",
+        )
+    mock_api.get_folders.return_value = FolderListing(
+        folders=[child], unparseable=unparseable
+    )
+    mock_api.get_dashboards.return_value = DashboardListing()
+
+    list(source.get_workunits_internal())
+
+    [warning] = [
+        w for w in source.report.warnings if w.title == FOLDER_PARENT_NOT_INGESTED_TITLE
+    ]
+    assert warning.message == FOLDER_PARENT_NOT_INGESTED_WITH_ERRORS_MESSAGE
 
 
 @pytest.mark.parametrize(
@@ -767,7 +816,7 @@ def test_subfolder_self_reference_broken_with_warning(
 
     assert _folder_urn("1") in _emitted_container_urns(workunits)
     assert _parents(workunits, _folder_urn("1")) == []
-    assert log_titles(source.report.warnings) == {FOLDER_PARENT_NOT_INGESTED_TITLE}
+    assert log_titles(source.report.warnings) == {FOLDER_PARENT_CYCLE_TITLE}
     assert len(source.report.warnings) == 1
 
 
@@ -784,8 +833,6 @@ def test_subfolder_cycle_broken_with_warning_and_keeps_descendant(
         {"id": "3", "uid": "c", "title": "C", "folderUid": "a"}
     )
 
-    # Put non-cycle descendant folder_c first to prove _pick_cycle_breaker walks
-    # back to an actual cycle member instead of popping pending[0].
     source, workunits = _run(
         mock_config,
         mock_context,
@@ -803,7 +850,7 @@ def test_subfolder_cycle_broken_with_warning_and_keeps_descendant(
     assert _parents(workunits, _folder_urn("2")) == [_folder_urn("1")]
     assert _parents(workunits, _folder_urn("3")) == [_folder_urn("1")]
     assert source.report.folders_scanned == 3
-    assert log_titles(source.report.warnings) == {FOLDER_PARENT_NOT_INGESTED_TITLE}
+    assert log_titles(source.report.warnings) == {FOLDER_PARENT_CYCLE_TITLE}
     assert len(source.report.warnings) == 1
 
 
@@ -827,36 +874,199 @@ def test_subfolder_parent_uid_resolving_to_general_folder_is_root(
     assert not source.report.warnings
 
 
-def test_iter_folders_clears_stale_placements_between_runs(mock_config, mock_context):
+def _browse_path_ids(workunits: List[MetadataWorkUnit], urn: str) -> List[str]:
+    aspects = aspects_by_urn(workunits).get(urn, [])
+    paths = aspects_of_type(aspects, BrowsePathsV2Class)
+    assert len(paths) == 1, f"expected 1 BrowsePathsV2 for {urn}, got {len(paths)}"
+    return [entry.id for entry in paths[0].path]
+
+
+def test_nested_subfolders_emit_browse_paths_v2_chain(
+    mock_api, mock_config, mock_context
+):
+    # Calling source.get_workunits() runs AutoBrowsePathV2Processor end-to-end.
+    level3 = Folder.model_validate(
+        {"id": 3, "uid": "l3", "title": "level 3", "folderId": 2, "folderUid": "l2"}
+    )
+    level2 = Folder.model_validate(
+        {"id": 2, "uid": "l2", "title": "level 2", "folderId": 1, "folderUid": "l1"}
+    )
+    level1 = Folder.model_validate({"id": 1, "uid": "l1", "title": "level 1"})
+    mock_api.get_folders.return_value = FolderListing(folders=[level3, level2, level1])
+    mock_api.get_dashboards.return_value = DashboardListing(
+        dashboards=[_make_dashboard(folder_id=3)]
+    )
+
     source = GrafanaSource(mock_config, mock_context)
-    parent = Folder.model_validate({"id": "1", "uid": "p1", "title": "Parent"})
-    child = Folder.model_validate(
-        {"id": "2", "uid": "c2", "title": "Child", "folderUid": "p1"}
-    )
+    workunits = list(source.get_workunits())
 
-    first = list(source._iter_folders_in_parent_order([parent, child]))
-    assert [(f.id, p, w) for f, p, w in first] == [
-        ("1", None, False),
-        ("2", "1", False),
+    instance_urn = make_dataplatform_instance_urn("grafana", PLATFORM_INSTANCE)
+    assert _browse_path_ids(workunits, _folder_urn("1")) == [instance_urn]
+    assert _browse_path_ids(workunits, _folder_urn("2")) == [
+        instance_urn,
+        _folder_urn("1"),
     ]
-
-    second = list(source._iter_folders_in_parent_order([child]))
-    assert [(f.id, p, w) for f, p, w in second] == [("2", None, True)]
-
-
-def test_duplicate_folder_ids_emitted_once(mock_api, mock_config, mock_context):
-    first = Folder.model_validate({"id": "1", "uid": "f1", "title": "First"})
-    dup = Folder.model_validate({"id": "1", "uid": "f1", "title": "Duplicate"})
-
-    source, workunits = _run(
-        mock_config,
-        mock_context,
-        mock_api,
-        folders=[first, dup],
-        dashboards=[],
-    )
-
-    emitted_order = _emitted_container_order(workunits)
-    assert emitted_order.count(_folder_urn("1")) == 1
-    assert source.report.folders_scanned == 1
+    assert _browse_path_ids(workunits, _folder_urn("3")) == [
+        instance_urn,
+        _folder_urn("1"),
+        _folder_urn("2"),
+    ]
+    assert _browse_path_ids(workunits, _dashboard_container_urn("3")) == [
+        instance_urn,
+        _folder_urn("1"),
+        _folder_urn("2"),
+        _folder_urn("3"),
+    ]
     assert not source.report.warnings
+
+
+class _FakeGmsGraph:
+    """In-memory GMS container-aspect store for two-run stale-parent tests."""
+
+    def __init__(self, server: str = "http://gms.test/") -> None:
+        self.config = DatahubClientConfig(server=server)
+        self.containers: Dict[str, ContainerClass] = {}
+        self.get_entities_calls: List[Tuple[str, List[str], Optional[List[str]]]] = []
+        self.deleted_urls: List[str] = []
+        self.session = MagicMock()
+        self.session.delete.side_effect = self._handle_delete
+
+    def get_config(self) -> Dict[str, object]:
+        return {}
+
+    def record_workunits(self, workunits: List[MetadataWorkUnit]) -> None:
+        for wu in workunits:
+            aspect = wu.get_aspect_of_type(ContainerClass)
+            if aspect is not None:
+                self.containers[wu.get_urn()] = aspect
+
+    def get_entities(
+        self,
+        entity_name: str,
+        urns: List[str],
+        aspects: Optional[List[str]] = None,
+    ) -> Dict[str, Dict[str, Tuple[ContainerClass, None]]]:
+        self.get_entities_calls.append((entity_name, list(urns), aspects))
+        result: Dict[str, Dict[str, Tuple[ContainerClass, None]]] = {}
+        for urn in urns:
+            if urn in self.containers:
+                result[urn] = {"container": (self.containers[urn], None)}
+        return result
+
+    def _handle_delete(
+        self, url: str, headers: Optional[Dict[str, str]] = None
+    ) -> MagicMock:
+        self.deleted_urls.append(url)
+        prefix = "http://gms.test/openapi/v3/entity/container/"
+        suffix = "/container"
+        assert url.startswith(prefix) and url.endswith(suffix)
+        urn = url[len(prefix) : -len(suffix)]
+        self.containers.pop(urn, None)
+        response = MagicMock()
+        response.raise_for_status.return_value = None
+        return response
+
+
+def test_two_run_nested_folder_moved_to_root_clears_stale_parent_container(
+    mock_api, mock_config
+):
+    fake_graph = _FakeGmsGraph()
+
+    # Run 1: child is nested under parent.
+    parent = Folder.model_validate({"id": "1", "uid": "p1", "title": "Parent"})
+    child_nested = Folder.model_validate(
+        {"id": "2", "uid": "c2", "title": "Child", "folderUid": "p1", "folderId": "1"}
+    )
+    mock_api.get_folders.return_value = FolderListing(folders=[parent, child_nested])
+    mock_api.get_dashboards.return_value = DashboardListing()
+    ctx1 = PipelineContext(run_id="run-1", graph=fake_graph)  # type: ignore[arg-type]
+    source1 = GrafanaSource(mock_config, ctx1)
+    run1_wus = list(source1.get_workunits())
+    fake_graph.record_workunits(run1_wus)
+
+    assert _folder_urn("2") in fake_graph.containers
+    assert fake_graph.containers[_folder_urn("2")].container == _folder_urn("1")
+    assert fake_graph.deleted_urls == []
+
+    # Run 2: child is moved to root alongside a brand-new root folder.
+    child_at_root = Folder.model_validate({"id": "2", "uid": "c2", "title": "Child"})
+    fresh_root = Folder.model_validate({"id": "3", "uid": "r3", "title": "Fresh Root"})
+    mock_api.get_folders.return_value = FolderListing(
+        folders=[child_at_root, fresh_root]
+    )
+    ctx2 = PipelineContext(run_id="run-2", graph=fake_graph)  # type: ignore[arg-type]
+    source2 = GrafanaSource(mock_config, ctx2)
+    run2_wus = list(source2.get_workunits())
+
+    assert fake_graph.get_entities_calls[-1] == (
+        "container",
+        [_folder_urn("2"), _folder_urn("3")],
+        ["container"],
+    )
+    assert fake_graph.deleted_urls == [
+        f"http://gms.test/openapi/v3/entity/container/{_folder_urn('2')}/container"
+    ]
+    assert _folder_urn("2") not in fake_graph.containers
+    instance_urn = make_dataplatform_instance_urn("grafana", PLATFORM_INSTANCE)
+    assert _browse_path_ids(run2_wus, _folder_urn("2")) == [instance_urn]
+    assert not source2.report.warnings
+    assert not source2.report.failures
+
+
+@pytest.mark.parametrize(
+    "dry_run, preview_mode",
+    [
+        pytest.param(True, False, id="dry-run"),
+        pytest.param(False, True, id="preview-mode"),
+    ],
+)
+def test_stale_parent_cleanup_skipped_in_dry_run_and_preview_mode(
+    mock_api, mock_config, dry_run, preview_mode
+):
+    fake_graph = _FakeGmsGraph()
+    fake_graph.containers[_folder_urn("2")] = ContainerClass(container=_folder_urn("1"))
+    mock_api.get_folders.return_value = FolderListing(
+        folders=[Folder.model_validate({"id": "2", "uid": "c2", "title": "Child"})]
+    )
+    mock_api.get_dashboards.return_value = DashboardListing()
+
+    ctx = PipelineContext(
+        run_id="test",
+        graph=fake_graph,  # type: ignore[arg-type]
+        dry_run=dry_run,
+        preview_mode=preview_mode,
+    )
+    source = GrafanaSource(mock_config, ctx)
+    list(source.get_workunits_internal())
+
+    assert fake_graph.get_entities_calls == []
+    assert fake_graph.deleted_urls == []
+    assert _folder_urn("2") in fake_graph.containers
+
+
+@pytest.mark.parametrize("fail_stage", ["batch_get", "delete"])
+def test_stale_parent_cleanup_warns_without_failing_on_gms_error(
+    mock_api, mock_config, fail_stage
+):
+    fake_graph = _FakeGmsGraph()
+    fake_graph.containers[_folder_urn("2")] = ContainerClass(container=_folder_urn("1"))
+    if fail_stage == "batch_get":
+        fake_graph.get_entities = MagicMock(  # type: ignore[method-assign]
+            side_effect=requests.exceptions.ConnectionError("GMS unreachable")
+        )
+    else:
+        fake_graph.session.delete.side_effect = requests.exceptions.HTTPError(
+            "403 Forbidden"
+        )
+
+    mock_api.get_folders.return_value = FolderListing(
+        folders=[Folder.model_validate({"id": "2", "uid": "c2", "title": "Child"})]
+    )
+    mock_api.get_dashboards.return_value = DashboardListing()
+    ctx = PipelineContext(run_id="test", graph=fake_graph)  # type: ignore[arg-type]
+    source = GrafanaSource(mock_config, ctx)
+    workunits = list(source.get_workunits_internal())
+
+    assert _folder_urn("2") in _emitted_container_urns(workunits)
+    assert log_titles(source.report.warnings) == {FOLDER_STALE_PARENT_CLEAR_ERROR_TITLE}
+    assert not source.report.failures

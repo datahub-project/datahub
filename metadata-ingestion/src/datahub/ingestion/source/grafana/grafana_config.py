@@ -55,7 +55,9 @@ class GrafanaSourceConfig(
     # API pagination configuration
     page_size: int = Field(
         default=100,
-        description="Number of items to fetch per API call when paginating through folders and dashboards",
+        description="Number of dashboards to fetch per API call when paginating through /api/search. "
+        "Folders are fetched separately with Grafana's max /api/search page size (5000) to avoid "
+        "page-boundary drift on duplicate subfolder titles.",
     )
 
     # Extraction mode configuration
@@ -73,7 +75,10 @@ class GrafanaSourceConfig(
     )
     folder_pattern: AllowDenyPattern = Field(
         default=AllowDenyPattern.allow_all(),
-        description="Regex pattern to filter folders for ingestion",
+        description="Regex pattern to filter folders for ingestion. Patterns match each folder's title "
+        "(including nested subfolders on Grafana 11+). Excluding a folder also excludes its entire "
+        "descendant subtree; dashboards inside excluded folders are still ingested without a folder "
+        "container and counted in dashboards_in_filtered_folders.",
     )
 
     # Feature toggles

@@ -15,7 +15,7 @@ For optimal SQL lineage extraction:
 
 The connector extracts metadata from Grafana APIs with support for:
 
-- Folder and dashboard container hierarchy
+- Folder and dashboard container hierarchy, including nested subfolders (Grafana 11+) ingested as nested `Folder` containers
 - Panel and visualization entities (chart modeling)
 - Data source references for dataset linking
 - Dashboard ownership and tags
@@ -31,7 +31,7 @@ For full metadata extraction including lineage, containers, and detailed panel i
 
 1. A running Grafana instance
 2. A service account token with **Admin permissions** to:
-   - Read dashboards and folders
+   - Read dashboards and folders (including parent folders of nested subfolders; if the service account can see a subfolder such as under "Shared with me" but lacks at least View permission on its parent folder, the subfolder is emitted at the root level with a warning)
    - Access data source configurations
    - View user information
    - Access detailed dashboard metadata

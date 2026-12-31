@@ -3,6 +3,13 @@ from datahub.utilities.str_enum import StrEnum
 # General is Grafana's virtual root folder; no folder container exists for it.
 # Grafana sends folderId 0 as an int; the models' coerce_numbers_to_str makes it "0".
 GRAFANA_GENERAL_FOLDER_ID = "0"
+# Some Grafana 12.x builds send folderUid "general" for top-level folders instead of "".
+GRAFANA_GENERAL_FOLDER_UID = "general"
+
+# Grafana /api/search accepts limit up to 5000. Fetching folders in one large page
+# avoids title-sorted page-boundary drift when nested subfolders share titles.
+GRAFANA_FOLDER_SEARCH_PAGE_SIZE = 5000
+STALE_CONTAINER_BATCH_SIZE = 100
 
 # Grafana-specific ingestion stages
 GRAFANA_BASIC_EXTRACTION = "Grafana Basic Dashboard Extraction"
@@ -102,12 +109,50 @@ REPEATED_PAGE_MESSAGE = (
     "later pages may be missing; the API may be ignoring the page parameter. "
     "This run removes no stale metadata, so nothing missing is soft-deleted."
 )
+FOLDER_DUPLICATE_ACROSS_PAGES_TITLE = "Duplicate folder across pages"
+FOLDER_DUPLICATE_ACROSS_PAGES_MESSAGE = (
+    "Grafana returned the same folder id on multiple pages of "
+    "/api/search?type=dash-folder. Because /api/search sorts by title without a "
+    "tie-breaker, folders sharing a title across a page boundary can repeat while "
+    "another folder is skipped. This run removes no stale metadata, so nothing "
+    "missing is soft-deleted."
+)
 FOLDER_PARENT_NOT_INGESTED_TITLE = "Folder parent not ingested"
 FOLDER_PARENT_NOT_INGESTED_MESSAGE = (
-    "The folder's parent folder was not ingested or forms a cycle, so the "
-    "folder was emitted at the root level. Check for "
-    f"{FOLDER_FETCH_ERROR_TITLE}, {FOLDER_PARSE_ERROR_TITLE}, or "
-    f"{REPEATED_PAGE_TITLE} entries in this report."
+    "The folder's parent folder was not in Grafana's folder listing, so the folder "
+    "was emitted at the root level. Most commonly, the service account has access "
+    "to the subfolder (for example via 'Shared with me') but not its parent; grant "
+    "the service account at least View permission on the parent folder if you want "
+    "the full folder hierarchy."
+)
+FOLDER_PARENT_NOT_INGESTED_WITH_ERRORS_MESSAGE = (
+    f"{FOLDER_PARENT_NOT_INGESTED_MESSAGE} Folder listing errors also occurred on "
+    f"this run; check {FOLDER_FETCH_ERROR_TITLE}, {FOLDER_PARSE_ERROR_TITLE}, "
+    f"{REPEATED_PAGE_TITLE}, or {FOLDER_DUPLICATE_ACROSS_PAGES_TITLE} entries in "
+    "this report."
+)
+FOLDER_PARENT_CYCLE_TITLE = "Folder parent cycle detected"
+FOLDER_PARENT_CYCLE_MESSAGE = (
+    "The folder's parent chain forms a cycle or references itself, so the cycle "
+    "was broken and this folder was emitted at the root level."
+)
+FOLDER_PARENT_CONTEXT_TEMPLATE = (
+    "{title} (id {id}, parent_title {parent_title}, parent_uid {parent_uid}, "
+    "parent_id {parent_id})"
+)
+FOLDER_STALE_PARENT_CLEAR_ERROR_TITLE = "Failed to clear stale parent folder"
+FOLDER_STALE_PARENT_CLEAR_ERROR_MESSAGE = (
+    "Could not delete the prior container aspect from DataHub GMS for a folder "
+    "now emitted at the root level. Its browsePathsV2 was still updated to root, "
+    "but its previous parent container link may remain until cleared."
+)
+FOLDER_LISTING_ERROR_TITLES = frozenset(
+    {
+        FOLDER_FETCH_ERROR_TITLE,
+        FOLDERS_UNPARSEABLE_TITLE,
+        REPEATED_PAGE_TITLE,
+        FOLDER_DUPLICATE_ACROSS_PAGES_TITLE,
+    }
 )
 PANEL_SKIPPED_TITLE = "Panel Skipped"
 PANEL_SKIPPED_MESSAGE = (
