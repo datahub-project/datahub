@@ -7,6 +7,7 @@ import static org.testng.Assert.*;
 
 import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.graphql.QueryContext;
+import com.linkedin.datahub.graphql.exception.AuthorizationException;
 import com.linkedin.datahub.graphql.generated.CreateTestConnectionRequestInput;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.execution.ExecutionRequestInput;
@@ -18,6 +19,7 @@ import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
 import graphql.schema.DataFetchingEnvironment;
 import java.util.Optional;
+import java.util.concurrent.CompletionException;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.testng.annotations.Test;
@@ -198,6 +200,57 @@ public class CreateTestConnectionRequestResolverTest {
 
     assertThrows(RuntimeException.class, () -> resolver.get(mockEnv).join());
     Mockito.verify(mockClient, Mockito.times(0)).ingestProposal(any(), Mockito.any(), anyBoolean());
+  }
+
+  @Test
+  public void testEditAndDeleteWithoutManageIngestionIsUnauthorized() throws Exception {
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+
+    CompletionException e =
+        expectThrows(
+            CompletionException.class,
+            () -> runAs(mockClient, getMockContextWithPrivileges("EDIT_ENTITY", "DELETE_ENTITY")));
+
+    assertTrue(e.getCause() instanceof AuthorizationException);
+    Mockito.verify(mockClient, Mockito.never()).ingestProposal(any(), any(), anyBoolean());
+  }
+
+  @Test
+  public void testManageIngestionAloneIsAllowed() throws Exception {
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+
+    runAs(mockClient, getMockContextWithPrivileges("MANAGE_INGESTION"));
+
+    Mockito.verify(mockClient).ingestProposal(any(), any(), Mockito.eq(false));
+  }
+
+  @Test
+  public void testFailureIdentifiesTheRequestByUrn() throws Exception {
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+    Mockito.when(mockClient.ingestProposal(any(), any(), anyBoolean()))
+        .thenThrow(new RuntimeException("write failed"));
+
+    CompletionException e =
+        expectThrows(CompletionException.class, () -> runAs(mockClient, getMockAllowContext()));
+
+    String message = e.getCause().getMessage();
+    assertTrue(
+        message.matches(
+            "Failed to create new test ingestion connection request "
+                + "urn:li:dataHubExecutionRequest:[0-9a-f-]+"),
+        message);
+  }
+
+  private static String runAs(EntityClient mockClient, QueryContext context) throws Exception {
+    IngestionConfiguration ingestionConfiguration = new IngestionConfiguration();
+    ingestionConfiguration.setDefaultCliVersion(DEFAULT_VERSION);
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(TEST_INPUT_WITH_VERSION);
+    Mockito.when(mockEnv.getContext()).thenReturn(context);
+    return new CreateTestConnectionRequestResolver(
+            mockClient, ingestionConfiguration, disabledMatrixService())
+        .get(mockEnv)
+        .join();
   }
 
   /**

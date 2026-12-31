@@ -8,7 +8,6 @@ import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.ingestion.DataHubIngestionSourceInfo;
-import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
@@ -17,10 +16,8 @@ import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.metadata.authorization.ApiOperation;
-import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import java.util.Collection;
 import java.util.List;
-import java.util.Map;
 import java.util.stream.Stream;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -53,16 +50,20 @@ public class ModifyIngestionSourceAuthValidator extends AspectPayloadValidator {
       return Stream.empty();
     }
 
-    AspectRetriever aspectRetriever = retrieverContext.getAspectRetriever();
-    Map<Urn, DataHubIngestionSourceInfo> stored =
-        PatchItemImpl.readStoredForPatches(
-            operationContext,
-            aspectRetriever,
-            mcpItems,
-            INGESTION_INFO_ASPECT_NAME,
-            DataHubIngestionSourceInfo.class);
     for (BatchItem item : mcpItems) {
       ChangeType type = item.getChangeType();
+
+      if (ChangeType.PATCH.equals(type)) {
+        // This aspect must be written whole.
+        if (!operationContext.isSystemAuth()) {
+          exceptions.addException(
+              item,
+              "PATCH is not supported for "
+                  + INGESTION_INFO_ASPECT_NAME
+                  + "; write the full aspect");
+        }
+        continue;
+      }
 
       switch (type) {
         case CREATE:
@@ -75,7 +76,6 @@ public class ModifyIngestionSourceAuthValidator extends AspectPayloadValidator {
           }
           break;
         case RESTATE:
-        case PATCH:
         case UPDATE:
         case UPSERT:
           if (!AuthUtil.isAuthorizedEntityUrns(
@@ -91,7 +91,6 @@ public class ModifyIngestionSourceAuthValidator extends AspectPayloadValidator {
             exceptions.addAuthException(
                 item, "Doesn't have permissions to delete this Ingestion source");
           }
-          stored.remove(item.getUrn());
           continue;
         default:
           throw new RuntimeException("Unsupported change type: " + type);
@@ -99,27 +98,11 @@ public class ModifyIngestionSourceAuthValidator extends AspectPayloadValidator {
 
       // A scheduled source is executed by the scheduler as the system actor, so a user who can only
       // edit it would otherwise get recurring execution. Leaving a schedule on the source (or
-      // editing a scheduled source) requires permission to execute it. This is a fast fail on the
-      // aspect read here; validatePreCommitAspectsWithAuth repeats it on the aspect being written.
-      final DataHubIngestionSourceInfo proposed;
-      try {
-        proposed =
-            PatchItemImpl.resolveProposedAspect(
-                item, stored.get(item.getUrn()), aspectRetriever, DataHubIngestionSourceInfo.class);
-      } catch (RuntimeException e) {
-        // dataHubIngestionSourceInfo has no patch template; a PATCH that cannot be applied fails
-        // the write too.
-        log.warn("Unable to resolve dataHubIngestionSourceInfo PATCH for {}", item.getUrn(), e);
-        exceptions.addException(item, "Unable to apply dataHubIngestionSourceInfo PATCH", e);
-        continue;
-      }
+      // editing a scheduled source) requires permission to execute it. This is a fast fail;
+      // validatePreCommitAspectsWithAuth repeats it on the aspect being written.
+      final DataHubIngestionSourceInfo proposed = item.getAspect(DataHubIngestionSourceInfo.class);
       if (proposed != null && proposed.hasSchedule() && !canExecute(session, item.getUrn())) {
         exceptions.addAuthException(item, SCHEDULE_DENIED_MESSAGE);
-        continue;
-      }
-      // Items are applied in order, so a later PATCH to the same source applies on top of this one.
-      if (proposed != null) {
-        stored.put(item.getUrn(), proposed);
       }
     }
 
@@ -142,11 +125,7 @@ public class ModifyIngestionSourceAuthValidator extends AspectPayloadValidator {
     return Stream.empty();
   }
 
-  /**
-   * Repeats the schedule check on the aspect about to be written. A PATCH is applied again to the
-   * latest stored aspect inside the transaction, which may carry a schedule written after the
-   * proposal was validated.
-   */
+  /** Repeats the schedule check on the complete aspect about to be written. */
   @Override
   protected Stream<AspectValidationException> validatePreCommitAspectsWithAuth(
       @Nonnull OperationFingerprint operationContext,

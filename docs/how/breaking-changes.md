@@ -15,6 +15,21 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Ingestion: execution requests without an ingestion source now require Manage Metadata Ingestion ([#22692](https://github.com/datahub-project/datahub/pull/22692))
+
+**Affected:** API clients that submit `RUN_INGEST`, `TEST_CONNECTION`, or `PROBE_SOURCE` `dataHubExecutionRequestInput` aspects without a `source.ingestionSource` URN, users who run the `createTestConnectionRequest` GraphQL mutation using `EDIT_ENTITY` + `DELETE_ENTITY` on ingestion sources without the `Manage Metadata Ingestion` (`MANAGE_INGESTION`) platform privilege, and API clients that PATCH `dataHubExecutionRequestInput` or `dataHubIngestionSourceInfo`. Standard UI ingestion runs, scheduled runs, and CLI reporting are unchanged.
+
+**Before:** `ExecuteIngestionAuthValidator` only checked execution permissions when `source.ingestionSource` was set, and did not verify that `source.ingestionSource` named a `dataHubIngestionSource` entity.
+
+**Now:**
+
+- Submitting a `RUN_INGEST`, `TEST_CONNECTION`, or `PROBE_SOURCE` execution request without `source.ingestionSource` requires the `Manage Metadata Ingestion` (`MANAGE_INGESTION`) platform privilege.
+- The `createTestConnectionRequest` GraphQL mutation requires the same privilege.
+- When `source.ingestionSource` is set, it must be a `dataHubIngestionSource` URN.
+- PATCH writes to `dataHubExecutionRequestInput` and `dataHubIngestionSourceInfo` are rejected, except from the system user. These aspects must be written whole.
+
+**What to do:** grant the `Manage Metadata Ingestion` platform privilege to any user or service account that submits ad-hoc recipe, test-connection, or probe execution requests without an ingestion source, or reference a `dataHubIngestionSource` URN that the caller is authorized to execute. Replace PATCH writes to these two aspects with an UPSERT of the full aspect.
+
 ### Rest.li `runs`: `describe` omits unauthorized rows and `list` requires entity read access ([#22693](https://github.com/datahub-project/datahub/pull/22693))
 
 - **Affected:** callers of `POST /runs?action=describe` and `POST /runs?action=list` (including `datahub ingest list-runs` and `datahub ingest show`).
