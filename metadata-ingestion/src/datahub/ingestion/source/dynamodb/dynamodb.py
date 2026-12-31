@@ -444,9 +444,12 @@ class DynamoDBSource(StatefulIngestionSourceBase):
                 if table_names:
                     yield from table_names
         except Exception as ex:
-            # TODO: If regions is config input then this would be self.report.report_warning,
-            # we can create dynamodb client to take aws region or regions as user input
-            logger.info(f"Exception happened while listing tables, skipping: {ex}")
+            self.report.failure(
+                title="Failed to list DynamoDB tables",
+                message="Could not complete DynamoDB table discovery. Check that the AWS identity has the 'dynamodb:ListTables' IAM permission.",
+                context=f"region={dynamodb_client.meta.region_name}",
+                exc=ex,
+            )
 
     def construct_schema_from_dynamodb(
         self,

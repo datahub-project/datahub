@@ -1,17 +1,21 @@
 import json
 from types import SimpleNamespace
-from typing import List, Tuple
+from typing import Dict, Iterator, List, Tuple
 from unittest.mock import MagicMock, call, patch
 
 import pytest
+from botocore.exceptions import ClientError
 
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.source.dynamodb.dynamodb import (
     PAGE_SIZE,
     DynamoDBConfig,
     DynamoDBSource,
 )
+from datahub.ingestion.source.state.checkpoint import DEFAULT_MAX_STATE_SIZE, Checkpoint
+from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
 from datahub.metadata.schema_classes import (
     ChangeTypeClass,
     DatasetPropertiesClass,
@@ -20,6 +24,7 @@ from datahub.metadata.schema_classes import (
     FineGrainedLineageUpstreamTypeClass,
     GlobalTagsClass,
     MetadataChangeProposalClass,
+    StatusClass,
     UpstreamClass,
     UpstreamLineageClass,
 )
@@ -116,6 +121,94 @@ def _mock_orders_table_client() -> MagicMock:
         "ExportDescription": {"S3Bucket": "export-bucket", "S3Prefix": "orders"}
     }
     return mock_client
+
+
+class TestDynamoDBTableListing:
+    @pytest.fixture
+    def client(self, monkeypatch: pytest.MonkeyPatch) -> MagicMock:
+        client = _mock_orders_table_client()
+        monkeypatch.setattr(DynamoDBConfig, "get_dynamodb_client", lambda self: client)
+        return client
+
+    @staticmethod
+    def _listing_error() -> ClientError:
+        return ClientError(
+            {"Error": {"Code": "AccessDeniedException", "Message": "Access denied"}},
+            "ListTables",
+        )
+
+    def test_first_page_failure_reports_cause(
+        self, client: MagicMock, mock_context: PipelineContext
+    ) -> None:
+        paginator = client.get_paginator("list_tables")
+        paginator.paginate.side_effect = self._listing_error()
+        source = DynamoDBSource.create({}, mock_context)
+
+        assert not list(source.get_workunits_internal())
+
+        failures = source.get_report().failures
+        assert [failure.title for failure in failures] == [
+            "Failed to list DynamoDB tables"
+        ]
+        assert "dynamodb:ListTables" in failures[0].message
+        assert any(
+            context.startswith("region=us-west-2")
+            and "AccessDeniedException" in context
+            for context in failures[0].context
+        )
+
+    def test_second_page_failure_keeps_tables_and_skips_stale_removal(
+        self, client: MagicMock
+    ) -> None:
+        def pages() -> Iterator[Dict[str, List[str]]]:
+            yield {"TableNames": ["orders"]}
+            raise self._listing_error()
+
+        client.get_paginator("list_tables").paginate.return_value = pages()
+        orders_urn = "urn:li:dataset:(urn:li:dataPlatform:dynamodb,123456789012.us-west-2.orders,PROD)"
+        unseen_urn = "urn:li:dataset:(urn:li:dataPlatform:dynamodb,123456789012.us-west-2.customers,PROD)"
+        graph = MagicMock(spec=DataHubGraph)
+        graph.get_config.return_value = {"statefulIngestionCapable": True}
+        graph.get_latest_timeseries_value.return_value = Checkpoint(
+            job_name="dynamodb_stale_entity_removal",
+            pipeline_name="test_pipeline",
+            run_id="previous_run",
+            state=GenericCheckpointState(urns=[orders_urn, unseen_urn]),
+        ).to_checkpoint_aspect(DEFAULT_MAX_STATE_SIZE)
+        source = DynamoDBSource.create(
+            {"stateful_ingestion": {"enabled": True, "fail_safe_threshold": 100}},
+            PipelineContext(
+                run_id="test_run", pipeline_name="test_pipeline", graph=graph
+            ),
+        )
+
+        workunits = list(source.get_workunits())
+
+        assert [
+            wu.get_urn()
+            for wu in workunits
+            if wu.get_aspect_of_type(DatasetPropertiesClass) is not None
+        ] == [orders_urn]
+        assert not [
+            wu.get_urn()
+            for wu in workunits
+            if (status := wu.get_aspect_of_type(StatusClass)) is not None
+            and status.removed
+        ]
+        assert [failure.title for failure in source.get_report().failures] == [
+            "Failed to list DynamoDB tables"
+        ]
+
+    def test_empty_listing_has_no_failure(
+        self, client: MagicMock, mock_context: PipelineContext
+    ) -> None:
+        paginator = client.get_paginator("list_tables")
+        paginator.paginate.return_value = [{"TableNames": []}]
+        source = DynamoDBSource.create({}, mock_context)
+
+        assert not list(source.get_workunits_internal())
+        paginator.paginate.assert_called_once()
+        assert not source.get_report().failures
 
 
 class TestDynamoDBTagsIngestion:
