@@ -1,5 +1,5 @@
 import { GetDatasetQuery } from '@src/graphql/dataset.generated';
-import { CorpGroup, CorpUser, EntityType } from '@src/types.generated';
+import { CorpGroup, CorpUser, DatasetProfile, EntityType } from '@src/types.generated';
 
 export const isPresent = (val?: string | number | null): val is string | number => {
     return val !== undefined && val !== null;
@@ -48,10 +48,19 @@ export const getUserOrGroupAvatarUrl = (entity: CorpUser | CorpGroup) => {
     return entity.editableProperties?.pictureLink;
 };
 
-const hasStats = (entity) => {
+type StatsEntity = Pick<
+    NonNullable<GetDatasetQuery['dataset']>,
+    'urn' | 'latestFullTableProfile' | 'latestPartitionProfile' | 'usageStats' | 'operations'
+>;
+
+function hasProfileStats(profile: Pick<DatasetProfile, 'rowCount' | 'sizeInBytes' | 'fieldProfiles'>) {
+    return profile.rowCount != null || profile.sizeInBytes != null || (profile.fieldProfiles?.length ?? 0) > 0;
+}
+
+const hasStats = (entity?: StatsEntity | null) => {
     return (
-        (entity?.latestFullTableProfile?.length || 0) > 0 ||
-        (entity?.latestPartitionProfile?.length || 0) > 0 ||
+        !!entity?.latestFullTableProfile?.some(hasProfileStats) ||
+        !!entity?.latestPartitionProfile?.some(hasProfileStats) ||
         (entity?.usageStats?.buckets?.length || 0) > 0 ||
         (entity?.operations?.length || 0) > 0
     );
