@@ -496,6 +496,24 @@ export class GlossaryPage extends BasePage {
     await expect(this.getContentsTabItemLocator(urn)).toBeHidden({ timeout: 15000 });
   }
 
+  async openSummaryTab(): Promise<void> {
+    await this.openTabByName('Summary');
+  }
+
+  /** Waits, without reloading, for a sidebar group row to offer an expand toggle (its child count is above zero). */
+  async expectSidebarNodeExpandable(urn: string): Promise<void> {
+    await expect(this.getSidebarNodeLocator(urn).getByRole('button', { name: /^(Expand|Collapse)$/ })).toBeAttached({
+      timeout: 30000,
+    });
+  }
+
+  /** Waits, without reloading, for an entity to appear in the Contents module on the Summary tab. */
+  async expectInContentsModule(name: string): Promise<void> {
+    await expect(this.page.getByTestId('hierarchy-module-nodes').getByText(name, { exact: true })).toBeVisible({
+      timeout: 30000,
+    });
+  }
+
   async expectSidebarContainsNode(urn: string): Promise<void> {
     // ES indexing after creation can take 60+ s. Reload until the sidebar node appears.
     const locator = this.getSidebarNodeLocator(urn);

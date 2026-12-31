@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useInView } from 'react-intersection-observer';
 
 import { getGlossaryScrollInput } from '@app/glossaryV2/glossarySidebarFilters/getGlossaryScrollInput';
@@ -6,6 +6,7 @@ import {
     DEFAULT_GLOSSARY_SIDEBAR_SORT,
     GlossarySidebarSortValue,
 } from '@app/glossaryV2/glossarySidebarFilters/glossarySidebarSort';
+import { mergeUrnEntities } from '@app/sharedV2/utils/mergeUrnEntities';
 
 import { useScrollAcrossEntitiesQuery } from '@graphql/search.generated';
 import { Entity, EntityType } from '@types';
@@ -81,13 +82,14 @@ export default function useScrollGlossaryEntities({
 
     useEffect(() => {
         if (scrollData?.scrollAcrossEntities?.searchResults) {
-            const newResults = scrollData.scrollAcrossEntities.searchResults
-                .filter((r) => !dataUrnsSet.has(r.entity.urn))
+            const fresh = scrollData.scrollAcrossEntities.searchResults
                 .map((r) => r.entity)
                 .filter((e) => e.type === EntityType.GlossaryNode || e.type === EntityType.GlossaryTerm);
+            // A refetch also refreshes rows already shown, e.g. a group's child count after a term is added to it.
+            setData((currData) => mergeUrnEntities(currData, fresh, false));
 
+            const newResults = fresh.filter((e) => !dataUrnsSet.has(e.urn));
             if (newResults.length > 0) {
-                setData((currData) => [...currData, ...newResults]);
                 setDataUrnsSet((currSet) => {
                     const newSet = new Set(currSet);
                     newResults.forEach((r) => newSet.add(r.urn));
@@ -97,6 +99,21 @@ export default function useScrollGlossaryEntities({
             setHasInitialized(true);
         }
     }, [scrollData, dataUrnsSet]);
+
+    const scrollIdRef = useRef(scrollId);
+    useEffect(() => {
+        scrollIdRef.current = scrollId;
+    }, [scrollId]);
+
+    // Refetching at the current scrollId reloads only the last page, so rows from earlier pages would keep
+    // stale counts. Go back to the first page; scrolling down then reloads the later pages.
+    const refetchFromFirstPage = useCallback(() => {
+        if (scrollIdRef.current === null) {
+            refetch();
+        } else {
+            setScrollId(null);
+        }
+    }, [refetch]);
 
     const nextScrollId = scrollData?.scrollAcrossEntities?.nextScrollId;
     const [scrollRef, inView] = useInView({ triggerOnce: false });
@@ -112,7 +129,7 @@ export default function useScrollGlossaryEntities({
         hasInitialized,
         loading,
         error,
-        refetch,
+        refetch: refetchFromFirstPage,
         scrollRef,
     };
 }

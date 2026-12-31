@@ -7,6 +7,7 @@ import { useRefetch } from '@app/entityV2/shared/EntityContext';
 import NodeParentSelect from '@app/entityV2/shared/EntityDropdown/NodeParentSelect';
 import { useGlossaryEntityData } from '@app/entityV2/shared/GlossaryEntityContext';
 import { GenericEntityProperties } from '@app/entityV2/shared/types';
+import useRefreshGlossaryChildCounts from '@app/glossaryV2/useRefreshGlossaryChildCounts';
 import { getGlossaryRootToUpdate, getParentNodeToUpdate, updateGlossarySidebar } from '@app/glossaryV2/utils';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 import { Modal } from '@src/alchemy-components';
@@ -39,6 +40,7 @@ function MoveGlossaryEntityModal({ onClose, urn, entityData, entityType }: Props
     const entityRegistry = useEntityRegistry();
     const [selectedParentUrn, setSelectedParentUrn] = useState('');
     const refetch = useRefetch();
+    const refreshChildCounts = useRefreshGlossaryChildCounts();
 
     const [updateParentNode] = useUpdateParentNodeMutation();
 
@@ -53,6 +55,10 @@ function MoveGlossaryEntityModal({ onClose, urn, entityData, entityType }: Props
         })
             .then(() => {
                 message.loading({ content: tcf('updating'), duration: 2 });
+                const oldParentUrn = entityData?.parentNodes?.nodes?.[0]?.urn;
+                refreshChildCounts(
+                    [oldParentUrn, selectedParentUrn].filter((groupUrn): groupUrn is string => !!groupUrn),
+                );
                 setTimeout(() => {
                     message.success({
                         content: t('move.success', {
