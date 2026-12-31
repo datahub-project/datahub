@@ -11,6 +11,7 @@ import com.datahub.context.OperationFingerprint;
 import com.linkedin.common.Status;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.aspect.ReadItem;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
@@ -113,6 +114,120 @@ public class StructuredPropertiesAssignmentMutatorTest {
         mockRetrieverContext);
     assertEquals(
         test.getProperties().size(), 1, "Expected 1 value because 1 definition is soft deleted");
+  }
+
+  @Test
+  public void testSoftDeleteFilterWithTwoVersionsOfSameUrn()
+      throws URISyntaxException, CloneNotSupportedException {
+    Urn datasetUrn = Urn.createFromString("urn:li:dataset:(urn:li:dataPlatform:hive,test,PROD)");
+    Urn propertyUrnA =
+        Urn.createFromString("urn:li:structuredProperty:io.acryl.privacy.retentionTime");
+    Urn propertyUrnB =
+        Urn.createFromString("urn:li:structuredProperty:io.acryl.privacy.retentionTimeDeleted");
+    StructuredPropertyDefinition stringPropertyDefA =
+        new StructuredPropertyDefinition()
+            .setValueType(Urn.createFromString("urn:li:type:datahub.string"));
+    StructuredPropertyDefinition stringPropertyDefB =
+        new StructuredPropertyDefinition()
+            .setValueType(Urn.createFromString("urn:li:type:datahub.string"));
+
+    StructuredProperties currentVersion = new StructuredProperties();
+    currentVersion.setProperties(
+        new StructuredPropertyValueAssignmentArray(
+            new StructuredPropertyValueAssignment()
+                .setPropertyUrn(propertyUrnA)
+                .setValues(new PrimitivePropertyValueArray(PrimitivePropertyValue.create(1.0))),
+            new StructuredPropertyValueAssignment()
+                .setPropertyUrn(propertyUrnB)
+                .setValues(new PrimitivePropertyValueArray(PrimitivePropertyValue.create(1.0)))));
+    StructuredProperties olderVersion = new StructuredProperties();
+    olderVersion.setProperties(
+        new StructuredPropertyValueAssignmentArray(
+            new StructuredPropertyValueAssignment()
+                .setPropertyUrn(propertyUrnA)
+                .setValues(new PrimitivePropertyValueArray(PrimitivePropertyValue.create(2.0))),
+            new StructuredPropertyValueAssignment()
+                .setPropertyUrn(propertyUrnB)
+                .setValues(new PrimitivePropertyValueArray(PrimitivePropertyValue.create(2.0)))));
+    StructuredProperties oldestVersion = new StructuredProperties();
+    oldestVersion.setProperties(
+        new StructuredPropertyValueAssignmentArray(
+            new StructuredPropertyValueAssignment()
+                .setPropertyUrn(propertyUrnA)
+                .setValues(new PrimitivePropertyValueArray(PrimitivePropertyValue.create(3.0)))));
+
+    StructuredPropertiesAssignmentMutator testHook =
+        new StructuredPropertiesAssignmentMutator()
+            .setConfig(
+                AspectPluginConfig.builder()
+                    .enabled(true)
+                    .className(StructuredPropertiesAssignmentMutator.class.getName())
+                    .supportedEntityAspectNames(
+                        List.of(
+                            AspectPluginConfig.EntityAspectName.builder()
+                                .entityName(DATASET_ENTITY_NAME)
+                                .aspectName(Constants.STRUCTURED_PROPERTIES_ASPECT_NAME)
+                                .build()))
+                    .build());
+
+    RetrieverContext mockRetrieverContext = mock(RetrieverContext.class);
+    when(mockRetrieverContext.getAspectRetriever())
+        .thenReturn(
+            new MockAspectRetriever(
+                Map.of(
+                    propertyUrnA,
+                    List.of(stringPropertyDefA),
+                    propertyUrnB,
+                    List.of(stringPropertyDefB, new Status().setRemoved(true)))));
+
+    List<Pair<ReadItem, Boolean>> results =
+        testHook
+            .readMutation(
+                OperationFingerprint.EMPTY,
+                List.of(
+                    TestMCP.builder()
+                        .urn(datasetUrn)
+                        .entitySpec(TEST_REGISTRY.getEntitySpec(DATASET_ENTITY_NAME))
+                        .aspectSpec(
+                            TEST_REGISTRY
+                                .getEntitySpec(DATASET_ENTITY_NAME)
+                                .getAspectSpec(Constants.STRUCTURED_PROPERTIES_ASPECT_NAME))
+                        .recordTemplate(currentVersion)
+                        .build(),
+                    TestMCP.builder()
+                        .urn(datasetUrn)
+                        .entitySpec(TEST_REGISTRY.getEntitySpec(DATASET_ENTITY_NAME))
+                        .aspectSpec(
+                            TEST_REGISTRY
+                                .getEntitySpec(DATASET_ENTITY_NAME)
+                                .getAspectSpec(Constants.STRUCTURED_PROPERTIES_ASPECT_NAME))
+                        .recordTemplate(olderVersion)
+                        .build(),
+                    TestMCP.builder()
+                        .urn(datasetUrn)
+                        .entitySpec(TEST_REGISTRY.getEntitySpec(DATASET_ENTITY_NAME))
+                        .aspectSpec(
+                            TEST_REGISTRY
+                                .getEntitySpec(DATASET_ENTITY_NAME)
+                                .getAspectSpec(Constants.STRUCTURED_PROPERTIES_ASPECT_NAME))
+                        .recordTemplate(oldestVersion)
+                        .build()),
+                mockRetrieverContext)
+            .toList();
+
+    assertEquals(results.size(), 3);
+    assertEquals(results.get(0).getSecond(), Boolean.TRUE);
+    assertEquals(results.get(1).getSecond(), Boolean.TRUE);
+    assertEquals(results.get(2).getSecond(), Boolean.FALSE);
+    assertEquals(currentVersion.getProperties().size(), 1);
+    assertEquals(olderVersion.getProperties().size(), 1);
+    assertEquals(oldestVersion.getProperties().size(), 1);
+    assertEquals(
+        currentVersion.getProperties().get(0).getValues().get(0).getDouble(), Double.valueOf(1.0));
+    assertEquals(
+        olderVersion.getProperties().get(0).getValues().get(0).getDouble(), Double.valueOf(2.0));
+    assertEquals(
+        oldestVersion.getProperties().get(0).getValues().get(0).getDouble(), Double.valueOf(3.0));
   }
 
   @Test
