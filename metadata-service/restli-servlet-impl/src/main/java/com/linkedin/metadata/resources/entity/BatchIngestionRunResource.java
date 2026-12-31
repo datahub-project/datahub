@@ -263,66 +263,115 @@ public class BatchIngestionRunResource
       return summaries;
     }
 
+    final List<Urn> parsedUrns = new ArrayList<>(summaries.size());
     final Set<Urn> queryUrns = new HashSet<>();
+    final Map<String, Set<Urn>> otherUrnsByType = new HashMap<>();
+    int invalidUrnCount = 0;
+    Exception firstInvalidUrnError = null;
+
     for (AspectRowSummary summary : summaries) {
       try {
         final Urn urn = UrnUtils.getUrn(summary.getUrn());
+        parsedUrns.add(urn);
         if (EntityAspectAuthorizationUtils.isQueryEntity(urn)) {
           queryUrns.add(urn);
+        } else {
+          otherUrnsByType.computeIfAbsent(urn.getEntityType(), k -> new HashSet<>()).add(urn);
         }
       } catch (Exception e) {
-        log.error("Invalid URN in run summary {}", summary, e);
+        parsedUrns.add(null);
+        invalidUrnCount++;
+        if (firstInvalidUrnError == null) {
+          firstInvalidUrnError = e;
+        }
       }
     }
+
+    int authErrorCount = 0;
+    Exception firstAuthError = null;
 
     Set<Urn> readableQueries = Set.of();
     if (!queryUrns.isEmpty()) {
       try {
-        readableQueries = EntityAuthorizationUtils.filterAPIAuthorizedQueryUrns(opContext, queryUrns);
+        readableQueries =
+            EntityAuthorizationUtils.filterAPIAuthorizedQueryUrns(opContext, queryUrns);
       } catch (Exception e) {
-        log.error("Error while authorizing query run summaries", e);
+        authErrorCount += queryUrns.size();
+        firstAuthError = e;
       }
     }
 
-    final Map<Urn, Boolean> entityReadCache = new HashMap<>();
-    final List<AspectRowSummary> authorized = new ArrayList<>(summaries.size());
-    for (AspectRowSummary summary : summaries) {
+    final Set<Urn> readableOtherUrns = new HashSet<>();
+    for (Set<Urn> urnsForType : otherUrnsByType.values()) {
+      boolean batchAllowed = false;
       try {
-        final Urn urn = UrnUtils.getUrn(summary.getUrn());
-        if (canReadRow(
-            opContext, urn, summary.getAspectName(), readableQueries, entityReadCache)) {
+        batchAllowed =
+            EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(opContext, READ, urnsForType);
+      } catch (Exception e) {
+        if (urnsForType.size() == 1) {
+          authErrorCount++;
+          if (firstAuthError == null) {
+            firstAuthError = e;
+          }
+        }
+      }
+      if (batchAllowed) {
+        readableOtherUrns.addAll(urnsForType);
+      } else if (urnsForType.size() > 1) {
+        for (Urn urn : urnsForType) {
+          try {
+            if (EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
+                opContext, READ, List.of(urn))) {
+              readableOtherUrns.add(urn);
+            }
+          } catch (Exception e) {
+            authErrorCount++;
+            if (firstAuthError == null) {
+              firstAuthError = e;
+            }
+          }
+        }
+      }
+    }
+
+    final List<AspectRowSummary> authorized = new ArrayList<>(summaries.size());
+    for (int i = 0; i < summaries.size(); i++) {
+      final Urn urn = parsedUrns.get(i);
+      if (urn == null) {
+        continue;
+      }
+      final AspectRowSummary summary = summaries.get(i);
+      try {
+        final boolean entityReadable =
+            EntityAspectAuthorizationUtils.isQueryEntity(urn)
+                ? readableQueries.contains(urn)
+                : readableOtherUrns.contains(urn);
+        if (entityReadable
+            && !EntityAuthorizationUtils.isQuerySqlAspectRestricted(
+                opContext, urn, summary.getAspectName())
+            && SensitiveAspectAuthUtil.canReadAspect(opContext, urn, summary.getAspectName())) {
           authorized.add(summary);
         }
       } catch (Exception e) {
-        log.error("Error while authorizing run summary {}", summary, e);
+        authErrorCount++;
+        if (firstAuthError == null) {
+          firstAuthError = e;
+        }
       }
+    }
+
+    if (invalidUrnCount > 0) {
+      log.error(
+          "Dropped {} run summary row(s) with invalid URNs",
+          invalidUrnCount,
+          firstInvalidUrnError);
+    }
+    if (authErrorCount > 0) {
+      log.error(
+          "Dropped {} run summary row(s) due to authorization errors",
+          authErrorCount,
+          firstAuthError);
     }
     return authorized;
-  }
-
-  private boolean canReadRow(
-      @Nonnull OperationContext opContext,
-      @Nonnull Urn urn,
-      @Nullable String aspectName,
-      @Nonnull Set<Urn> readableQueries,
-      @Nonnull Map<Urn, Boolean> entityReadCache) {
-    final boolean entityReadable;
-    if (EntityAspectAuthorizationUtils.isQueryEntity(urn)) {
-      entityReadable = readableQueries.contains(urn);
-    } else {
-      Boolean cached = entityReadCache.get(urn);
-      if (cached == null) {
-        cached = EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(opContext, READ, List.of(urn));
-        entityReadCache.put(urn, cached);
-      }
-      entityReadable = cached;
-    }
-    if (!entityReadable) {
-      return false;
-    }
-    if (EntityAuthorizationUtils.isQuerySqlAspectRestricted(opContext, urn, aspectName)) {
-      return false;
-    }
-    return SensitiveAspectAuthUtil.canReadAspect(opContext, urn, aspectName);
   }
 }

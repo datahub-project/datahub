@@ -344,6 +344,52 @@ public class BatchIngestionRunResourceDescribeTest {
     assertFalse(runs.isEmpty());
   }
 
+  @Test
+  public void describeHandlesEmptyPageAndIncludeSoft() throws Exception {
+    when(systemMetadataService.findByRunId(any(OperationContext.class), eq(RUN_ID), eq(false), eq(0), eq(10)))
+        .thenReturn(List.of());
+    final AspectRowSummaryArray empty = awaitTask(resource.describe(RUN_ID, 0, 10, false, true));
+    assertTrue(empty.isEmpty());
+
+    when(systemMetadataService.findByRunId(any(OperationContext.class), eq(RUN_ID), eq(true), eq(0), eq(10)))
+        .thenReturn(List.of(row(DATASET, DATASET_PROPERTIES_ASPECT_NAME), row(SECRET, SECRET_VALUE_ASPECT_NAME)));
+    final AspectRowSummaryArray softRows = awaitTask(resource.describe(RUN_ID, 0, 10, true, false));
+    assertEquals(softRows.size(), 1);
+    assertEquals(softRows.get(0).getUrn(), DATASET.toString());
+  }
+
+  @Test
+  public void describeFallsBackPerUrnWhenSameTypeBatchIsMixed() throws Exception {
+    final Urn deniedDataset =
+        UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,denied_table,PROD)");
+    when(authorizer.authorize(any(AuthorizationRequest.class)))
+        .thenAnswer(
+            invocation -> {
+              final AuthorizationRequest request = invocation.getArgument(0);
+              final boolean isDeniedDataset =
+                  request.getResourceSpec().isPresent()
+                      && deniedDataset.toString().equals(request.getResourceSpec().get().getEntity());
+              final boolean allowed =
+                  !isDeniedDataset
+                      && PoliciesConfig.VIEW_ENTITY_PAGE_PRIVILEGE
+                          .getType()
+                          .equals(request.getPrivilege());
+              return new AuthorizationResult(
+                  request,
+                  allowed ? AuthorizationResult.Type.ALLOW : AuthorizationResult.Type.DENY,
+                  "");
+            });
+    when(systemMetadataService.findByRunId(any(OperationContext.class), eq(RUN_ID), eq(false), eq(0), eq(10)))
+        .thenReturn(
+            List.of(
+                row(DATASET, DATASET_PROPERTIES_ASPECT_NAME),
+                row(deniedDataset, DATASET_PROPERTIES_ASPECT_NAME)));
+
+    final AspectRowSummaryArray rows = awaitTask(resource.describe(RUN_ID, 0, 10, false, false));
+    assertEquals(rows.size(), 1);
+    assertEquals(rows.get(0).getUrn(), DATASET.toString());
+  }
+
   private void grantPrivileges(final Set<String> allowedPrivileges) {
     when(authorizer.authorize(any(AuthorizationRequest.class)))
         .thenAnswer(

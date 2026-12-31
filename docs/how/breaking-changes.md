@@ -15,7 +15,7 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
-### Rest.li `runs`: `describe` omits unauthorized rows and `list` requires entity read access
+### Rest.li `runs`: `describe` omits unauthorized rows and `list` requires entity read access ([#22693](https://github.com/datahub-project/datahub/pull/22693))
 
 - **Affected:** callers of `POST /runs?action=describe` and `POST /runs?action=list` (including `datahub ingest list-runs` and `datahub ingest show`).
 - **Before:** `list` had no authorization check, and `describe` checked only generic entity read access before returning every row and aspect in the run.
