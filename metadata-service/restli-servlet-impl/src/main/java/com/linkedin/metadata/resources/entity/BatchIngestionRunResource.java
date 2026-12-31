@@ -19,6 +19,9 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.metadata.aspect.VersionedAspect;
+import com.linkedin.metadata.authorization.EntityAspectAuthorizationUtils;
+import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
+import com.linkedin.metadata.authorization.SensitiveAspectAuthUtil;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.resources.restli.RestliUtils;
 import com.linkedin.metadata.run.AspectRowSummary;
@@ -41,7 +44,12 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.usage.UsageOperation;
 import io.datahubproject.metadata.context.RequestContext;
 import io.opentelemetry.instrumentation.annotations.WithSpan;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
+import java.util.Set;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import javax.inject.Inject;
@@ -169,6 +177,11 @@ public class BatchIngestionRunResource
             auth,
             true);
 
+    if (!AuthUtil.isAPIAuthorized(opContext, ENTITY, READ)) {
+      throw new RestLiServiceException(
+          HttpStatus.S_403_FORBIDDEN, "User is unauthorized to get entity");
+    }
+
     return RestliUtils.toTask(
         opContext,
         () -> {
@@ -216,8 +229,10 @@ public class BatchIngestionRunResource
         opContext,
         () -> {
           List<AspectRowSummary> summaries =
-              systemMetadataService.findByRunId(
-                  opContext, runId, includeSoft != null && includeSoft, start, count);
+              filterAuthorizedSummaries(
+                  opContext,
+                  systemMetadataService.findByRunId(
+                      opContext, runId, includeSoft != null && includeSoft, start, count));
 
           if (includeAspect != null && includeAspect) {
             summaries.forEach(
@@ -240,5 +255,123 @@ public class BatchIngestionRunResource
           return new AspectRowSummaryArray(summaries);
         },
         MetricRegistry.name(this.getClass(), "describe"));
+  }
+
+  private List<AspectRowSummary> filterAuthorizedSummaries(
+      @Nonnull OperationContext opContext, @Nonnull List<AspectRowSummary> summaries) {
+    if (summaries.isEmpty()) {
+      return summaries;
+    }
+
+    final List<Urn> parsedUrns = new ArrayList<>(summaries.size());
+    final Set<Urn> queryUrns = new HashSet<>();
+    final Map<String, Set<Urn>> otherUrnsByType = new HashMap<>();
+    int invalidUrnCount = 0;
+    Exception firstInvalidUrnError = null;
+
+    for (AspectRowSummary summary : summaries) {
+      try {
+        final Urn urn = UrnUtils.getUrn(summary.getUrn());
+        parsedUrns.add(urn);
+        if (EntityAspectAuthorizationUtils.isQueryEntity(urn)) {
+          queryUrns.add(urn);
+        } else {
+          otherUrnsByType.computeIfAbsent(urn.getEntityType(), k -> new HashSet<>()).add(urn);
+        }
+      } catch (Exception e) {
+        parsedUrns.add(null);
+        invalidUrnCount++;
+        if (firstInvalidUrnError == null) {
+          firstInvalidUrnError = e;
+        }
+      }
+    }
+
+    int authErrorCount = 0;
+    Exception firstAuthError = null;
+
+    Set<Urn> readableQueries = Set.of();
+    if (!queryUrns.isEmpty()) {
+      try {
+        readableQueries =
+            EntityAuthorizationUtils.filterAPIAuthorizedQueryUrns(opContext, queryUrns);
+      } catch (Exception e) {
+        authErrorCount += queryUrns.size();
+        firstAuthError = e;
+      }
+    }
+
+    final Set<Urn> readableOtherUrns = new HashSet<>();
+    for (Set<Urn> urnsForType : otherUrnsByType.values()) {
+      boolean batchAllowed = false;
+      try {
+        batchAllowed =
+            EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(opContext, READ, urnsForType);
+      } catch (Exception e) {
+        if (urnsForType.size() == 1) {
+          authErrorCount++;
+          if (firstAuthError == null) {
+            firstAuthError = e;
+          }
+        }
+      }
+      if (batchAllowed) {
+        readableOtherUrns.addAll(urnsForType);
+      } else if (urnsForType.size() > 1) {
+        for (Urn urn : urnsForType) {
+          try {
+            if (EntityAuthorizationUtils.isAPIAuthorizedEntityUrns(
+                opContext, READ, List.of(urn))) {
+              readableOtherUrns.add(urn);
+            }
+          } catch (Exception e) {
+            authErrorCount++;
+            if (firstAuthError == null) {
+              firstAuthError = e;
+            }
+          }
+        }
+      }
+    }
+
+    final List<AspectRowSummary> authorized = new ArrayList<>(summaries.size());
+    for (int i = 0; i < summaries.size(); i++) {
+      final Urn urn = parsedUrns.get(i);
+      if (urn == null) {
+        continue;
+      }
+      final AspectRowSummary summary = summaries.get(i);
+      try {
+        final boolean entityReadable =
+            EntityAspectAuthorizationUtils.isQueryEntity(urn)
+                ? readableQueries.contains(urn)
+                : readableOtherUrns.contains(urn);
+        if (entityReadable
+            && !EntityAuthorizationUtils.isQuerySqlAspectRestricted(
+                opContext, urn, summary.getAspectName())
+            && SensitiveAspectAuthUtil.canReadAspect(opContext, urn, summary.getAspectName())) {
+          authorized.add(summary);
+        }
+      } catch (Exception e) {
+        authErrorCount++;
+        if (firstAuthError == null) {
+          firstAuthError = e;
+        }
+      }
+    }
+
+    if (invalidUrnCount > 0) {
+      log.error(
+          "Dropped {} run summary row(s) with invalid URNs",
+          invalidUrnCount,
+          firstInvalidUrnError);
+    }
+    if (authErrorCount > 0) {
+      log.error(
+          "Dropped {} run summary row(s) due to authorization errors",
+          authErrorCount,
+          firstAuthError);
+    }
+    return authorized;
   }
 }

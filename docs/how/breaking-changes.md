@@ -15,6 +15,13 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Rest.li `runs`: `describe` omits unauthorized rows and `list` requires entity read access ([#22693](https://github.com/datahub-project/datahub/pull/22693))
+
+- **Affected:** callers of `POST /runs?action=describe` and `POST /runs?action=list` (including `datahub ingest list-runs` and `datahub ingest show`).
+- **Before:** `list` had no authorization check, and `describe` checked only generic entity read access before returning every row and aspect in the run.
+- **Now:** `list` requires generic entity read access (returning `403` when denied). `describe` filters every row against entity read authorization, query SQL aspect restrictions, and sensitive-aspect rules for both `includeAspect=true` and `includeAspect=false`; pages may contain fewer than `count` rows when rows are omitted.
+- **What to do:** ensure callers using `list` or `describe` hold entity read access and any entity-specific or aspect-specific privileges required for the rows they need to inspect.
+
 ### Upgrade jobs: silent database reads and slow RestoreIndices queries now fail ([#22659](https://github.com/datahub-project/datahub/pull/22659))
 
 **Affected:** `datahub-upgrade` jobs with a database statement that runs for over an hour, and `RestoreIndices` runs with a batch query that takes over 30 minutes. SqlSetup is not affected. New database connections on GMS, the MCE consumer and upgrade jobs are also affected if they take more than 10 seconds to open.
