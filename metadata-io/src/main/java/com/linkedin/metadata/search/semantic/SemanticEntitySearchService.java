@@ -380,7 +380,8 @@ public class SemanticEntitySearchService implements SemanticEntitySearch {
             searchableFieldTypes,
             opContext,
             queryFilterRewriteChain,
-            readV3 && !entitySpecs.isEmpty() ? new SearchFieldResolver(entitySpecs) : null);
+            readV3 && !entitySpecs.isEmpty() ? new SearchFieldResolver(entitySpecs) : null,
+            entityNames);
     Map<String, Object> finalFilterMap =
         filterQuery.hasClauses() ? ESUtils.filterMap(filterQuery) : null;
     // A shared V3 index holds every entity in its search group. The index name does not identify

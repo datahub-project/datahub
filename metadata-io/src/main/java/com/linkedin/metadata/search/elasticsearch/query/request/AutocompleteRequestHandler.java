@@ -149,7 +149,13 @@ public class AutocompleteRequestHandler extends BaseRequestHandler {
     // Initial query with input filters
     BoolQueryBuilder filterQuery =
         ESUtils.buildFilterQuery(
-            filter, false, searchableFieldTypes, opContext, queryFilterRewriteChain);
+            filter,
+            false,
+            searchableFieldTypes,
+            opContext,
+            queryFilterRewriteChain,
+            null,
+            List.of(entitySpec.getName()));
     baseQuery.filter(filterQuery);
 
     // Apply field configuration to autocomplete fields
