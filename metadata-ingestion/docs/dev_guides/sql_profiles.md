@@ -29,7 +29,7 @@ Extracts:
   - mean, median, and standard deviation, for numeric columns
   - sample values
 
-When profiling is enabled, most SQL sources collect these column statistics by default. On BigQuery and Snowflake, column statistics for tables with more than 10,000 rows (`sample_size`) come from a [sample](#sampling), while row counts still cover the whole table. For partitioned BigQuery tables, they come from the latest partition, which is sampled only if it has more than 10,000 rows. By default, tables over 5 GB or 5 million rows on those two sources get only table-level statistics. To collect column statistics for them, raise `profile_table_size_limit` and `profile_table_row_limit`, or set them to `null`.
+When profiling is enabled, most SQL sources collect these column statistics by default. On BigQuery and Snowflake, column statistics for tables with more than 10,000 rows (`sample_size`) come from a [sample](#sampling), while row counts still cover the whole table when the source's metadata provides them (see [below](#rowcount-and-the-column-statistics-are-measured-over-different-things)). For partitioned BigQuery tables, they come from the latest partition, which is sampled only if it has more than 10,000 rows. By default, tables over 5 GB or 5 million rows on those two sources get only table-level statistics. To collect column statistics for them, raise `profile_table_size_limit` and `profile_table_row_limit`, or set them to `null`.
 
 Sample values, minimums, and maximums are real values from your tables, and a median can be one too. If they shouldn't be stored in DataHub, set `include_field_sample_values`, `include_field_min_value`, `include_field_max_value`, and `include_field_median_value` to `false`. Also leave `include_field_quantiles`, `include_field_histogram`, and `include_field_distinct_value_frequencies` off, because they can store real values as well. Databricks profiling with `method: analyze` doesn't have these settings; set `profile_table_level_only: true` there instead.
 
@@ -47,7 +47,7 @@ source:
 
 With the SQLAlchemy profiler, these three need `include_field_distinct_count`, which is on by default, and they're usually skipped for columns where every non-null value is unique. Some sources, such as BigQuery, estimate distinct counts, so a unique column can still get them. Dremio's quantiles don't depend on distinct counts, so neither that setting nor the limits in the comments above apply to them.
 
-Not every source supports every statistic. For example, MySQL doesn't return quantiles; Dremio doesn't collect sample values and leaves the median off by default; Iceberg's only column statistics are null counts, minimums, and maximums; and Informix collects only row counts.
+Not every source supports every statistic. For example, MySQL doesn't return quantiles; Dremio doesn't collect sample values and leaves the median off by default; Iceberg's only column statistics are null counts and proportions, plus minimums and maximums for numeric, date, and time columns; and Informix collects only row counts.
 
 ## Supported Sources
 
