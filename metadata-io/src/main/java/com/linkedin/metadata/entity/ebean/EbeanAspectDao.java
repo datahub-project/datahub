@@ -16,6 +16,7 @@ import com.linkedin.metadata.aspect.EntityAspect;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.SystemAspectValidator;
 import com.linkedin.metadata.aspect.batch.AspectsBatch;
+import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.config.AspectSizeValidationConfiguration;
 import com.linkedin.metadata.config.EbeanConfiguration;
 import com.linkedin.metadata.config.TransactionRetryConfiguration;
@@ -1998,8 +1999,12 @@ public class EbeanAspectDao implements AspectDao, AspectMigrationsDao {
           incrementOptimisticMetric("optimistic_lock_retry");
         }
         if (exception instanceof DuplicateKeyException) {
+          // Only a single entity can skip the retry: the duplicate means its key already exists.
+          // With
+          // more entities, the rollback also discards keys that nobody else wrote.
           if (!optimisticLocking
               && batch != null
+              && batch.getItems().stream().map(BatchItem::getUrn).distinct().count() == 1
               && batch.getItems().stream()
                   .allMatch(
                       a ->
