@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from datahub.configuration.common import ConfigurationError
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.source import MetadataWorkUnitProcessor, Source, SourceReport
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.sink.file import write_metadata_file
 from datahub.ingestion.source.odcs.odcs_caller_state import ODCSCallerState
@@ -25,6 +26,7 @@ from datahub.ingestion.source.odcs.odcs_source import ODCSSource
 from datahub.ingestion.source.odcs.odcs_term_state import TermTarget
 from datahub.metadata.schema_classes import (
     AiContextClass,
+    GlossaryTermKeyClass,
     MetadataChangeProposalClass,
     NumberTypeClass,
     OtherSchemaClass,
@@ -105,13 +107,42 @@ def _source(graph: Any, config: Dict[str, Any]) -> ODCSSource:
 NOTHING = ODCSCallerState(urns=[], written_targets=[])
 
 
+def _without_term_keys(
+    stream: Iterable[MetadataWorkUnit],
+) -> Iterable[MetadataWorkUnit]:
+    for wu in stream:
+        if not isinstance(getattr(wu.metadata, "aspect", None), GlossaryTermKeyClass):
+            yield wu
+
+
+class Outer(Source):
+    """A source that runs the odcs source inside its own."""
+
+    def __init__(self, odcs: ODCSSource) -> None:
+        super().__init__(odcs.ctx)
+        self.odcs = odcs
+        self.report = SourceReport()
+
+    def get_workunit_processors(self) -> List[Optional[MetadataWorkUnitProcessor]]:
+        return [*super().get_workunit_processors(), _without_term_keys]
+
+    def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
+        yield from self.odcs.get_workunits_internal()
+
+    def get_report(self) -> SourceReport:
+        return self.report
+
+
 @dataclass
 class Caller:
-    """Runs the source and keeps, as JSON, what the next run needs, as the
-    source's docs say to."""
+    """Runs the source, inside another one if `nested`, and keeps, as JSON, what
+    the next run needs, as the source's docs say to."""
 
     graph: Any
+    nested: bool = False
     checkpoint: str = field(default_factory=NOTHING.model_dump_json)
+    # What the last run delivered, also when it raised.
+    delivered: List[MetadataWorkUnit] = field(default_factory=list)
 
     def deploy(
         self,
@@ -126,31 +157,36 @@ class Caller:
         source.use_caller_state(None if unknown else saved)
         urns: Set[str] = set()
         not_primary: Set[str] = set()
-        workunits: List[MetadataWorkUnit] = []
-        for wu in source.get_workunits():
-            workunits.append(wu)
-            if guess_entity_type(wu.get_urn()) in (
-                "dataset",
-                "assertion",
-                "dataContract",
-            ):
-                (urns if wu.is_primary_source else not_primary).add(wu.get_urn())
-            if len(workunits) == stop_after:
-                break
-        run = source.caller_result()
-        urns.update(run.kept_urns)
-        targets = run.written_targets
         removed: List[str] = []
-        if run.complete:
-            removed = sorted(set(saved.urns) - urns - not_primary)
-        else:
-            urns.update(saved.urns)
-            targets = targets + saved.written_targets
-        self.checkpoint = ODCSCallerState(
-            urns=sorted(urns), written_targets=targets
-        ).model_dump_json()
+        self.delivered = []
+        outer_finished = False
+        try:
+            for wu in (Outer(source) if self.nested else source).get_workunits():
+                self.delivered.append(wu)
+                if guess_entity_type(wu.get_urn()) in (
+                    "dataset",
+                    "assertion",
+                    "dataContract",
+                ):
+                    (urns if wu.is_primary_source else not_primary).add(wu.get_urn())
+                if len(self.delivered) == stop_after:
+                    break
+            else:
+                outer_finished = True
+        finally:
+            run = source.caller_result()
+            urns.update(run.kept_urns)
+            targets = run.written_targets
+            if run.complete and (outer_finished or not self.nested):
+                removed = sorted(set(saved.urns) - urns - not_primary)
+            else:
+                urns.update(saved.urns)
+                targets = targets + saved.written_targets
+            self.checkpoint = ODCSCallerState(
+                urns=sorted(urns), written_targets=targets
+            ).model_dump_json()
         return Deploy(
-            source, workunits, set(run.kept_urns), run.written_targets, removed
+            source, self.delivered, set(run.kept_urns), run.written_targets, removed
         )
 
 
@@ -335,10 +371,11 @@ class Governed:
     tmp_path: pathlib.Path
     datahub: GovernedDataHub = field(default_factory=GovernedDataHub)
     config: Dict[str, Any] = field(default_factory=dict)
+    nested: bool = False
     count: int = 0
 
     def __post_init__(self) -> None:
-        self.caller = Caller(self.datahub.graph)
+        self.caller = Caller(self.datahub.graph, self.nested)
 
     def source_config(self) -> Dict[str, Any]:
         return {
@@ -358,12 +395,15 @@ class Governed:
             old.unlink()
         for name, body in files.items():
             (self.tmp_path / name).write_text(body, encoding="utf-8")
-        done = self.caller.deploy(self.source_config(), stop_after, unknown)
-        self.count += 1
-        output = self.tmp_path / f"run{self.count}.json"
-        write_metadata_file(output, [wu.metadata for wu in done.workunits])
-        self.datahub.apply(output)
-        self.datahub.receive(done.workunits)
+        try:
+            done = self.caller.deploy(self.source_config(), stop_after, unknown)
+        finally:
+            delivered = self.caller.delivered
+            self.count += 1
+            output = self.tmp_path / f"run{self.count}.json"
+            write_metadata_file(output, [wu.metadata for wu in delivered])
+            self.datahub.apply(output)
+            self.datahub.receive(delivered)
         for urn in done.removed:
             if urn in self.datahub.contracts:
                 self.datahub.contracts[urn]["status"] = StatusClass(removed=True)
@@ -727,16 +767,20 @@ _NEXT = {
 }
 
 
+_NESTED = pytest.mark.parametrize("nested", [False, True], ids=["alone", "nested"])
+
+
+@_NESTED
 @pytest.mark.parametrize("name", list(_NEXT))
 def test_a_run_stopped_after_any_workunit_loses_track_of_nothing(
-    tmp_path: pathlib.Path, name: str
+    tmp_path: pathlib.Path, name: str, nested: bool
 ) -> None:
     """The source works ahead: processors hold workunits back, so it may have
     finished, or cleared a target, before the caller got the workunit that says
     so. Wherever a run stops, complete ones after it end in the same place."""
     files, given, live = _NEXT[name]
     (tmp_path / "whole").mkdir()
-    whole = Governed(tmp_path / "whole")
+    whole = Governed(tmp_path / "whole", nested=nested)
     whole.deploy({"c.yaml": _governed()})
     total = len(whole.deploy(files).workunits)
     assert total > 5
@@ -745,7 +789,7 @@ def test_a_run_stopped_after_any_workunit_loses_track_of_nothing(
     assert whole.datahub.given_to_table() == given
     for stop_after in range(1, total + 1):
         (tmp_path / str(stop_after)).mkdir()
-        governed = Governed(tmp_path / str(stop_after))
+        governed = Governed(tmp_path / str(stop_after), nested=nested)
         governed.deploy({"c.yaml": _governed()})
         stopped = governed.deploy(files, stop_after=stop_after)
         assert stopped.removed == []
@@ -757,25 +801,44 @@ def test_a_run_stopped_after_any_workunit_loses_track_of_nothing(
         assert _on_table(done.targets) == tracked, stop_after
 
 
+@_NESTED
 @pytest.mark.parametrize("name", list(_NEXT))
 def test_a_contract_deleted_after_a_stopped_run_leaves_nothing_on_its_table(
-    tmp_path: pathlib.Path, name: str
+    tmp_path: pathlib.Path, name: str, nested: bool
 ) -> None:
     """Nothing the stopped run had yet to deliver is written again by a later
     run, so only what the caller saved can clean the table up."""
     files, _, _ = _NEXT[name]
     (tmp_path / "whole").mkdir()
-    whole = Governed(tmp_path / "whole")
+    whole = Governed(tmp_path / "whole", nested=nested)
     whole.deploy({"c.yaml": _governed()})
     for stop_after in range(1, len(whole.deploy(files).workunits) + 1):
         (tmp_path / str(stop_after)).mkdir()
-        governed = Governed(tmp_path / str(stop_after))
+        governed = Governed(tmp_path / str(stop_after), nested=nested)
         governed.deploy({"c.yaml": _governed()})
         governed.deploy(files, stop_after=stop_after)
         done = governed.deploy(_OTHER)
         assert governed.datahub.given_to_table() == set(), stop_after
         assert governed.datahub.live_on_table() == [], stop_after
         assert _on_table(done.targets) == set(), stop_after
+
+
+@_NESTED
+def test_what_a_run_that_raised_wrote_is_cleaned_up_later(
+    tmp_path: pathlib.Path, nested: bool
+) -> None:
+    """The contract is only ever read by the run that raised."""
+    governed = Governed(tmp_path, nested=nested)
+    governed.deploy(_OTHER)
+    with (
+        patch.object(ODCSSource, "_remove_dropped_terms", side_effect=RuntimeError),
+        pytest.raises(RuntimeError),
+    ):
+        governed.deploy({**_OTHER, "c.yaml": _governed()})
+    assert governed.datahub.given_to_table() & _EVERYTHING
+    governed.deploy(_OTHER)
+    assert governed.datahub.given_to_table() == set()
+    assert governed.datahub.live_on_table() == []
 
 
 def test_a_target_saved_again_after_it_was_removed_is_forgotten_later(

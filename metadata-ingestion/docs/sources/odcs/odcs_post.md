@@ -655,40 +655,41 @@ source = ODCSSource.create(
 source.use_caller_state(saved)
 
 urns, only_patched = set(), set()
-for workunit in source.get_workunits():
-    urn = workunit.get_urn()
-    if guess_entity_type(urn) in ("dataset", "assertion", "dataContract"):
-        (urns if workunit.is_primary_source else only_patched).add(urn)
-    ...  # emit it
-
-run = source.caller_result()
-urns.update(run.kept_urns)
-targets = run.written_targets
-if run.complete:
-    stale = set(saved.urns) - urns - only_patched
-    ...  # soft-delete these
-else:
-    # Nothing is stale yet: add to what was saved.
-    urns.update(saved.urns)
-    targets = targets + saved.written_targets
-checkpoint = ODCSCallerState(
-    urns=sorted(urns), written_targets=targets
-).model_dump_json()
+try:
+    for workunit in source.get_workunits():
+        urn = workunit.get_urn()
+        if guess_entity_type(urn) in ("dataset", "assertion", "dataContract"):
+            (urns if workunit.is_primary_source else only_patched).add(urn)
+        ...  # emit it
+finally:
+    # After a run that raised too: nothing else records what it wrote.
+    run = source.caller_result()
+    urns.update(run.kept_urns)
+    targets = run.written_targets
+    if run.complete:
+        stale = set(saved.urns) - urns - only_patched
+        ...  # soft-delete these
+    else:
+        # Nothing is stale yet: add to what was saved.
+        urns.update(saved.urns)
+        targets = targets + saved.written_targets
+    checkpoint = ODCSCallerState(
+        urns=sorted(urns), written_targets=targets
+    ).model_dump_json()
+    ...  # save it
 ```
-
-If another source runs this one inside its own `get_workunits_internal()`, take the workunits from
-this source's `get_workunits_internal()` too: the outer pipeline applies the workunit processors.
 
 - **Save only what this source wrote or kept.** It soft-deletes data contracts in `urns` itself
   when a contract replaces them, for example after a schema entry's `id` changed, so a data
   contract from another source could be deleted. Leave out the other entity types it writes,
   such as tags and structured properties: other sources use them too.
 - **Don't stale-remove what the run only patched.** A workunit that isn't primary adds a
-  contract's terms or description to a table that another source owns.
+  contract's terms or description to a table that another source owns, or soft-deletes a data
+  contract that this source replaced or retired.
 - **Use `run.complete`, not the failure list.** It is true only once you have taken the last
   workunit and nothing failed. The source works ahead of the workunits you have received, so
   after a run that raised, or that you stopped, its lists alone can leave out something that is
-  still in DataHub. Save the result of those runs too.
+  still in DataHub.
 - **`run.kept_urns` can hold everything.** It lists what the source left in place without writing
   it: a data contract whose table couldn't be checked, a retired one that is archived, or all of
   `urns` when a file, a path or a table's contracts couldn't be read. Most of these are warnings,
@@ -708,6 +709,17 @@ this source's `get_workunits_internal()` too: the outer pipeline applies the wor
 - **Expect one extra read per table.** On every run, the source reads the AI context of each
   table and logical dataset whose contract has no context, in case an earlier run wrote some
   before you saved the targets.
+
+Another source can run this one inside its own. It then takes the workunits from this source's
+`get_workunits_internal()`, since the outer pipeline applies the workunit processors, and two
+things are different:
+
+- **`run.complete` only covers what you took from this source.** The outer pipeline can hold
+  workunits back, so treat the run as complete once that has also emitted its last workunit
+  without a failure.
+- **Drop the `glossaryTermKey` aspects the outer pipeline adds.** It adds one for every glossary
+  term a contract names, which creates terms that don't exist. This source drops them in its own
+  `get_workunits()`.
 
 ### Limitations
 

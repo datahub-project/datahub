@@ -34,7 +34,9 @@ class ODCSCallerRunResult(BaseModel):
     # The entities that carry a contract's glossary terms, description or AI
     # context after the run.
     written_targets: List[TermTarget]
-    # Whether the last workunit was taken and no failure was reported. Unless it
-    # is, nothing is stale, and both lists are added to what was saved before
-    # rather than replacing it: the source works ahead of the workunits taken.
+    # Whether the last workunit was taken from the source and no failure was
+    # reported. Unless it is, nothing is stale, and both lists are added to what
+    # was saved before rather than replacing it: the source works ahead of the
+    # workunits taken. A source that runs this one inside its own must also have
+    # emitted them all.
     complete: bool
