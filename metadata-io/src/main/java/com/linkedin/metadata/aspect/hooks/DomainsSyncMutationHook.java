@@ -83,7 +83,9 @@ public class DomainsSyncMutationHook extends MutationHook {
     } else {
       // Both fields present — determine which actually changed to decide source of truth.
       boolean domainsChanged = didDomainsChange(proposed, previous);
-      boolean associationsChanged = didAssociationsChange(proposed, previous);
+      boolean associationsChanged =
+          didAssociationsChange(proposed, previous)
+              && didAssociationsChange(proposed, withAssociations(previous));
 
       if (domainsChanged && associationsChanged) {
         // Both changed — only allowed if they are consistent.
@@ -131,7 +133,7 @@ public class DomainsSyncMutationHook extends MutationHook {
    * Derives {@code domainAssociations} from a diff between previous and proposed {@code domains}.
    * New URNs get empty-attribution entries; removed URNs have all their associations deleted.
    */
-  private void deriveAssociationsFromDomains(Domains proposed, @Nullable Domains previous) {
+  private static void deriveAssociationsFromDomains(Domains proposed, @Nullable Domains previous) {
     Set<Urn> proposedUrns = new LinkedHashSet<>(proposed.getDomains());
 
     // Start from previous associations if available
@@ -185,6 +187,22 @@ public class DomainsSyncMutationHook extends MutationHook {
     }
     String propagated = attribution.getSourceDetail().get(PROPAGATED_KEY);
     return propagated != null && propagated.equalsIgnoreCase("true");
+  }
+
+  /**
+   * A patch applies to the stored row after it is upgraded, but {@code previous} is the row as
+   * stored. One written before {@code domainAssociations} existed gets the ones the upgrade gave
+   * it, so that they don't count as a change the patch made.
+   */
+  @Nullable
+  private static Domains withAssociations(@Nullable Domains previous) {
+    if (previous == null
+        || (previous.hasDomainAssociations() && !previous.getDomainAssociations().isEmpty())) {
+      return previous;
+    }
+    Domains upgraded = new Domains().setDomains(previous.getDomains());
+    deriveAssociationsFromDomains(upgraded, null);
+    return upgraded;
   }
 
   private static boolean didDomainsChange(Domains proposed, @Nullable Domains previous) {

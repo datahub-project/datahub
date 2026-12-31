@@ -15,6 +15,20 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Upgrade jobs: silent database reads and slow RestoreIndices queries now fail ([#22659](https://github.com/datahub-project/datahub/pull/22659))
+
+**Affected:** `datahub-upgrade` jobs with a database statement that runs for over an hour, and `RestoreIndices` runs with a batch query that takes over 30 minutes. SqlSetup is not affected. New database connections on GMS, the MCE consumer and upgrade jobs are also affected if they take more than 10 seconds to open.
+
+**Before:** there was no limit on how long a job waited, so a dropped connection could hang it forever.
+
+**Now:**
+
+- In upgrade jobs, a database read fails after 3600 seconds without data (`EBEAN_SOCKET_TIMEOUT_SECONDS`). On GMS and the MCE consumer this stays off unless you set it.
+- `RestoreIndices` cancels a batch query after 1800 seconds (`queryTimeoutSeconds`) and ends with FAILED.
+- Opening a connection fails after 10 seconds (`EBEAN_CONNECT_TIMEOUT_SECONDS`).
+
+**What to do:** nothing in most cases. If you have slower statements, raise the matching setting, or set it to `0` to remove the limit. `connectTimeout` and `socketTimeout` in your JDBC URL still take precedence. To resume a failed restore, see [Search and Graph Reindexing](./restore-indices.md#timeouts).
+
 ### SQL parsing: queries nested more than 200 levels deep are no longer parsed ([#22568](https://github.com/datahub-project/datahub/pull/22568))
 
 - **Affected:** ingestion of queries or views nested more than 200 levels deep. Brackets, subqueries, `CASE` expressions, chained prefix operators such as `NOT`, and joins still waiting for their `ON` all count.
