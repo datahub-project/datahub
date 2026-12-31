@@ -42,7 +42,7 @@ public final class ParentContainersBatchLoader {
       final EntityClient entityClient, final QueryContext queryContext) {
     final BatchLoaderContextProvider provider = () -> queryContext;
     final DataLoaderOptions options =
-        DataLoaderOptions.newOptions().setBatchLoaderContextProvider(provider);
+        DataLoaderOptions.newOptions().setBatchLoaderContextProvider(provider).build();
 
     // Keep the batchLoad span under the operation rather than the executor thread.
     final Context batchContext = Context.current();

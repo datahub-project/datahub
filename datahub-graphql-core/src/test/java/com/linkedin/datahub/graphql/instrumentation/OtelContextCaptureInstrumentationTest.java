@@ -21,6 +21,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import org.dataloader.DataLoader;
+import org.dataloader.DataLoaderFactory;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -63,7 +64,7 @@ public class OtelContextCaptureInstrumentationTest {
             "test",
             qc -> {
               spanSeenAtSupplierInvocation.set(Span.current());
-              return DataLoader.newDataLoader(
+              return DataLoaderFactory.newDataLoader(
                   (keys, ctx) -> CompletableFuture.completedFuture(keys));
             });
     LazyDataLoaderRegistry registry =
@@ -101,7 +102,7 @@ public class OtelContextCaptureInstrumentationTest {
             "test",
             qc -> {
               spanSeenAtSupplierInvocation.set(Span.current());
-              return DataLoader.newDataLoader(
+              return DataLoaderFactory.newDataLoader(
                   (keys, ctx) -> CompletableFuture.completedFuture(keys));
             });
     LazyDataLoaderRegistry registry =

@@ -31,6 +31,7 @@ import java.util.stream.Collectors;
 import lombok.extern.slf4j.Slf4j;
 import org.dataloader.BatchLoaderContextProvider;
 import org.dataloader.DataLoader;
+import org.dataloader.DataLoaderFactory;
 import org.dataloader.DataLoaderOptions;
 
 /**
@@ -73,13 +74,13 @@ public final class DomainEntityCountsBatchLoader {
       final EntityClient entityClient, final QueryContext queryContext) {
     final BatchLoaderContextProvider provider = () -> queryContext;
     final DataLoaderOptions options =
-        DataLoaderOptions.newOptions().setBatchLoaderContextProvider(provider);
+        DataLoaderOptions.newOptions().setBatchLoaderContextProvider(provider).build();
 
     // Parent the batchLoad span under the operation, not the executor thread (see
     // GlossaryTreeCountsBatchLoader / EntityAspectsDataLoader).
     final Context batchContext = Context.current();
 
-    return DataLoader.newDataLoader(
+    return DataLoaderFactory.newDataLoader(
         (keys, env) ->
             GraphQLConcurrencyUtils.supplyAsync(
                 () -> {

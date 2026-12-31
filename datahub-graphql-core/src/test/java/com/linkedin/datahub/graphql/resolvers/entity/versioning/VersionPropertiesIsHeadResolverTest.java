@@ -53,7 +53,7 @@ public class VersionPropertiesIsHeadResolverTest {
     when(env.getDataLoaderRegistry()).thenReturn(registry);
 
     final CompletableFuture<Boolean> result = new VersionPropertiesIsHeadResolver().get(env);
-    loader.dispatch();
+    registry.dispatchAll();
     return result.get();
   }
 

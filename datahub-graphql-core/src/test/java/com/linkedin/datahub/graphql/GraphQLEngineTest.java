@@ -17,6 +17,7 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.*;
 import java.util.function.Function;
 import org.dataloader.DataLoader;
+import org.dataloader.DataLoaderFactory;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.testng.annotations.BeforeMethod;
@@ -395,7 +396,7 @@ public class GraphQLEngineTest {
     // Setup data loader
     Function<QueryContext, DataLoader<?, ?>> userLoaderSupplier =
         context ->
-            DataLoader.newDataLoader(
+            DataLoaderFactory.newDataLoader(
                 keys -> {
                   List<User> users = new ArrayList<>();
                   for (Object key : keys) {
@@ -443,13 +444,13 @@ public class GraphQLEngineTest {
     loaders.put(
         "loader1",
         ctx ->
-            DataLoader.newDataLoader(
+            DataLoaderFactory.newDataLoader(
                 keys ->
                     java.util.concurrent.CompletableFuture.completedFuture(new ArrayList<>(keys))));
     loaders.put(
         "loader2",
         ctx ->
-            DataLoader.newDataLoader(
+            DataLoaderFactory.newDataLoader(
                 keys ->
                     java.util.concurrent.CompletableFuture.completedFuture(new ArrayList<>(keys))));
 

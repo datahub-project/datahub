@@ -38,6 +38,7 @@ import lombok.Value;
 import lombok.extern.slf4j.Slf4j;
 import org.dataloader.BatchLoaderContextProvider;
 import org.dataloader.DataLoader;
+import org.dataloader.DataLoaderFactory;
 import org.dataloader.DataLoaderOptions;
 
 /**
@@ -105,8 +106,8 @@ public class EntityHealthBatchLoader {
             entityClient, graphClient, timeseriesAspectService, entitySearchService);
     final BatchLoaderContextProvider provider = () -> queryContext;
     final DataLoaderOptions options =
-        DataLoaderOptions.newOptions().setBatchLoaderContextProvider(provider);
-    return DataLoader.newDataLoader(
+        DataLoaderOptions.newOptions().setBatchLoaderContextProvider(provider).build();
+    return DataLoaderFactory.newDataLoader(
         (keys, env) ->
             GraphQLConcurrencyUtils.supplyAsync(
                 () -> loader.batchLoad(keys, (QueryContext) env.getContext()),

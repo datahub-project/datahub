@@ -225,7 +225,9 @@ public class GraphQLEngine {
     private final List<String> _schemas = new ArrayList<>();
     private final Map<String, Function<QueryContext, DataLoader<?, ?>>> _loaderSuppliers =
         new HashMap<>();
-    private final RuntimeWiring.Builder _runtimeWiringBuilder = newRuntimeWiring();
+    // Resolver groups and plugins may register the same field more than once; the last one wins.
+    private final RuntimeWiring.Builder _runtimeWiringBuilder =
+        newRuntimeWiring().strictMode(false);
     private GraphQLConfiguration graphQLConfiguration;
     private MetricUtils metricUtils;
 
