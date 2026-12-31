@@ -717,7 +717,12 @@ public class SendMAEStepTest {
     assertEquals(result.result(), DataHubUpgradeState.FAILED);
     verify(mockReport)
         .addLine(
-            startsWith("The failed batch starts after lastUrn=urn:li:test:1, lastAspect=aspectA."));
+            startsWith(
+                "Exception while processing batch. Rerun with the original args, set only the"
+                    + " cursor -a urnBasedPagination=true -a 'lastUrn=urn:li:test:1'"
+                    + " -a 'lastAspect=aspectA', and drop -a clean (clean would drop the rows"
+                    + " already sent)."),
+            any(Exception.class));
   }
 
   @Test
@@ -729,7 +734,46 @@ public class SendMAEStepTest {
     UpgradeStepResult result = sendMAEStep.executable().apply(mockContext);
 
     assertEquals(result.result(), DataHubUpgradeState.FAILED);
-    verify(mockReport).addLine(startsWith("The first batch failed"));
+    verify(mockReport)
+        .addLine(
+            startsWith("Exception while processing batch. The first batch failed"),
+            any(Exception.class));
+  }
+
+  @Test
+  public void testShellQuoteBodyEscapesApostrophe() {
+    assertEquals(
+        SendMAEStep.shellQuoteBody("urn:li:corpuser:o'brien"), "urn:li:corpuser:o'\\''brien");
+    assertEquals(SendMAEStep.shellQuoteBody(null), "");
+  }
+
+  @Test
+  public void testDescribeUrnPaginationFailureFirstBatch() {
+    RestoreIndicesArgs args = new RestoreIndicesArgs();
+    args.lastUrn = "";
+    args.lastAspect = "";
+    args.queryTimeoutSeconds = 120;
+    assertEquals(
+        SendMAEStep.describeUrnPaginationFailure(args),
+        "Exception while processing batch. The first batch failed, so there is no cursor to"
+            + " resume from. Rerun with the original args. The next run repeats the same query:"
+            + " if it timed out, raise queryTimeoutSeconds (currently 120).");
+  }
+
+  @Test
+  public void testDescribeUrnPaginationFailureQuotesCursor() {
+    RestoreIndicesArgs args = new RestoreIndicesArgs();
+    args.lastUrn = "urn:li:corpuser:o'brien";
+    args.lastAspect = "status";
+    args.queryTimeoutSeconds = 30;
+    assertEquals(
+        SendMAEStep.describeUrnPaginationFailure(args),
+        "Exception while processing batch. Rerun with the original args, set only the cursor"
+            + " -a urnBasedPagination=true -a 'lastUrn=urn:li:corpuser:o'\\''brien'"
+            + " -a 'lastAspect=status', and drop -a clean (clean would drop the rows already"
+            + " sent). The cursor is the start of the failed batch, so a row that always fails"
+            + " fails again. The next run repeats the same query: if it timed out, raise"
+            + " queryTimeoutSeconds (currently 30).");
   }
 
   @Test
