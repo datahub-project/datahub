@@ -23,6 +23,10 @@ import pytest
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.metadata.schema_classes import GlossaryTermInfoClass, StatusClass
+from tests.e2e.entity_versioning.versioning_helpers import (
+    search_glossary_terms,
+    set_stage,
+)
 from tests.e2e.utils import with_test_retry
 from utilities.consistency_utils import wait_for_writes_to_sync
 from utilities.domains import Domain
@@ -61,43 +65,10 @@ def _create_term(graph_client: DataHubGraph, urn: str, name: str) -> None:
     )
 
 
-def _set_stage(graph_client: DataHubGraph, urn: str, stage_urn: Optional[str]) -> None:
-    """Emit a Status aspect to set (or clear) the lifecycleStage."""
-    graph_client.emit(
-        MetadataChangeProposalWrapper(
-            entityUrn=urn,
-            aspect=StatusClass(removed=False, lifecycleStage=stage_urn),
-        )
-    )
-
-
 def _get_stage(graph_client: DataHubGraph, urn: str) -> Optional[str]:
     """Return the current lifecycleStage URN, or None when the term is active."""
     status = graph_client.get_aspect(urn, StatusClass)
     return status.lifecycleStage if status is not None else None
-
-
-def _search_default(graph_client: DataHubGraph, name: str) -> List[str]:
-    """Default GLOSSARY_TERM search — hidden stages (DRAFT, IN_REVIEW, REJECTED, ARCHIVED) excluded."""
-    result = graph_client.execute_graphql(
-        """
-        query SearchTerms($input: SearchInput!) {
-            search(input: $input) {
-                total
-                searchResults { entity { urn } }
-            }
-        }
-        """,
-        variables={
-            "input": {
-                "type": "GLOSSARY_TERM",
-                "query": name,
-                "count": 50,
-                "searchFlags": {"skipCache": True},
-            }
-        },
-    )
-    return [r["entity"]["urn"] for r in result["search"]["searchResults"]]
 
 
 def _search_by_stage(
@@ -171,12 +142,12 @@ class TestGlossaryTermLifecycleStages:
         name, urn = self._new_term()
 
         # 1. DRAFT — hidden from default search
-        _set_stage(self.graph_client, urn, DRAFT_URN)
+        set_stage(self.graph_client, urn, DRAFT_URN)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _draft_hidden():
-            assert urn not in _search_default(self.graph_client, name), (
+            assert urn not in search_glossary_terms(self.graph_client, name), (
                 "DRAFT term should be hidden from default search"
             )
 
@@ -185,12 +156,12 @@ class TestGlossaryTermLifecycleStages:
         logger.info("DRAFT: term hidden from default search")
 
         # 2. IN_REVIEW — still hidden
-        _set_stage(self.graph_client, urn, IN_REVIEW_URN)
+        set_stage(self.graph_client, urn, IN_REVIEW_URN)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _in_review_hidden():
-            assert urn not in _search_default(self.graph_client, name), (
+            assert urn not in search_glossary_terms(self.graph_client, name), (
                 "IN_REVIEW term should be hidden from default search"
             )
 
@@ -199,12 +170,12 @@ class TestGlossaryTermLifecycleStages:
         logger.info("IN_REVIEW: term still hidden from default search")
 
         # 3. Approve — clear stage → active, visible
-        _set_stage(self.graph_client, urn, None)
+        set_stage(self.graph_client, urn, None)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _active_visible():
-            assert urn in _search_default(self.graph_client, name), (
+            assert urn in search_glossary_terms(self.graph_client, name), (
                 "Active/approved term should appear in default search"
             )
 
@@ -213,12 +184,12 @@ class TestGlossaryTermLifecycleStages:
         logger.info("Active (approved): term visible in default search")
 
         # 4. DEPRECATED — still visible in default search
-        _set_stage(self.graph_client, urn, DEPRECATED_URN)
+        set_stage(self.graph_client, urn, DEPRECATED_URN)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _deprecated_visible():
-            assert urn in _search_default(self.graph_client, name), (
+            assert urn in search_glossary_terms(self.graph_client, name), (
                 "DEPRECATED term should remain visible in default search"
             )
 
@@ -229,12 +200,12 @@ class TestGlossaryTermLifecycleStages:
         )
 
         # 5. ARCHIVED — hidden from default search
-        _set_stage(self.graph_client, urn, ARCHIVED_URN)
+        set_stage(self.graph_client, urn, ARCHIVED_URN)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _archived_hidden():
-            assert urn not in _search_default(self.graph_client, name), (
+            assert urn not in search_glossary_terms(self.graph_client, name), (
                 "ARCHIVED term should be hidden from default search"
             )
 
@@ -243,12 +214,12 @@ class TestGlossaryTermLifecycleStages:
         logger.info("ARCHIVED: term hidden from default search")
 
         # 6. Re-activate — clearing stage is always allowed
-        _set_stage(self.graph_client, urn, None)
+        set_stage(self.graph_client, urn, None)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _reactivated_visible():
-            assert urn in _search_default(self.graph_client, name), (
+            assert urn in search_glossary_terms(self.graph_client, name), (
                 "Re-activated term should appear in default search"
             )
 
@@ -267,16 +238,16 @@ class TestGlossaryTermLifecycleStages:
         """
         name, urn = self._new_term()
 
-        _set_stage(self.graph_client, urn, DRAFT_URN)
+        set_stage(self.graph_client, urn, DRAFT_URN)
         wait_for_writes_to_sync()
-        _set_stage(self.graph_client, urn, IN_REVIEW_URN)
+        set_stage(self.graph_client, urn, IN_REVIEW_URN)
         wait_for_writes_to_sync()
-        _set_stage(self.graph_client, urn, REJECTED_URN)
+        set_stage(self.graph_client, urn, REJECTED_URN)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _rejected_hidden():
-            assert urn not in _search_default(self.graph_client, name), (
+            assert urn not in search_glossary_terms(self.graph_client, name), (
                 "REJECTED term should be hidden from default search"
             )
 
@@ -285,18 +256,18 @@ class TestGlossaryTermLifecycleStages:
         logger.info("REJECTED: term hidden from default search")
 
         # Resubmit: REJECTED → IN_REVIEW
-        _set_stage(self.graph_client, urn, IN_REVIEW_URN)
+        set_stage(self.graph_client, urn, IN_REVIEW_URN)
         wait_for_writes_to_sync()
         assert _get_stage(self.graph_client, urn) == IN_REVIEW_URN
         logger.info("Resubmitted: REJECTED → IN_REVIEW")
 
         # Approve: clear stage → active
-        _set_stage(self.graph_client, urn, None)
+        set_stage(self.graph_client, urn, None)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _approved_visible():
-            assert urn in _search_default(self.graph_client, name), (
+            assert urn in search_glossary_terms(self.graph_client, name), (
                 "Term approved after rejection/resubmit should appear in default search"
             )
 
@@ -314,13 +285,13 @@ class TestGlossaryTermLifecycleStages:
         already supplies a lifecycleStage filter (ESPredicateUtils logic).
         """
         name, urn = self._new_term()
-        _set_stage(self.graph_client, urn, DRAFT_URN)
+        set_stage(self.graph_client, urn, DRAFT_URN)
         wait_for_writes_to_sync()
 
         # Default search: hidden
         @with_test_retry(max_attempts=12)
         def _hidden_in_default():
-            assert urn not in _search_default(self.graph_client, name), (
+            assert urn not in search_glossary_terms(self.graph_client, name), (
                 "DRAFT term should be hidden from default search"
             )
 

@@ -29,7 +29,6 @@ from __future__ import annotations
 import logging
 import os
 import uuid
-from typing import List, Optional
 
 import pytest
 
@@ -37,13 +36,17 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.metadata.schema_classes import (
     GlossaryTermInfoClass,
-    StatusClass,
     VersioningSchemeClass,
     VersionPropertiesClass,
-    VersionSetPropertiesClass,
     VersionTagClass,
 )
 from datahub.metadata.urns import VersionSetUrn
+from tests.e2e.entity_versioning.versioning_helpers import (
+    get_is_latest,
+    get_vsp_latest,
+    search_glossary_terms,
+    set_stage,
+)
 from tests.e2e.utils import with_test_retry
 from utilities.consistency_utils import wait_for_writes_to_sync
 from utilities.domains import Domain
@@ -87,68 +90,6 @@ def _create_versioned_term(
             ),
         )
     )
-
-
-def _set_stage(graph_client: DataHubGraph, urn: str, stage_urn: Optional[str]) -> None:
-    """Emit a Status aspect to set (or clear) the lifecycleStage."""
-    graph_client.emit(
-        MetadataChangeProposalWrapper(
-            entityUrn=urn,
-            aspect=StatusClass(removed=False, lifecycleStage=stage_urn),
-        )
-    )
-
-
-def _get_is_latest(graph_client: DataHubGraph, urn: str) -> Optional[bool]:
-    props = graph_client.get_aspect(urn, VersionPropertiesClass)
-    return props.isLatest if props is not None else None
-
-
-def _get_vsp_latest(graph_client: DataHubGraph, version_set_urn: str) -> Optional[str]:
-    vsp = graph_client.get_aspect(version_set_urn, VersionSetPropertiesClass)
-    return vsp.latest if vsp is not None else None
-
-
-def _search_default(graph_client: DataHubGraph, name: str) -> List[str]:
-    """Default GLOSSARY_TERM search — hidden lifecycle stages excluded."""
-    return _search_terms(graph_client, name, {"skipCache": True})
-
-
-def _search_with_hidden_stages(graph_client: DataHubGraph, name: str) -> List[str]:
-    """GLOSSARY_TERM search that hides old versions but asks for hidden lifecycle stages."""
-    return _search_terms(
-        graph_client,
-        name,
-        {
-            "skipCache": True,
-            "filterNonLatestVersions": True,
-            "includeHiddenLifecycleStages": True,
-        },
-    )
-
-
-def _search_terms(
-    graph_client: DataHubGraph, name: str, search_flags: dict
-) -> List[str]:
-    result = graph_client.execute_graphql(
-        """
-        query SearchTerms($input: SearchInput!) {
-            search(input: $input) {
-                total
-                searchResults { entity { urn } }
-            }
-        }
-        """,
-        variables={
-            "input": {
-                "type": "GLOSSARY_TERM",
-                "query": name,
-                "count": 50,
-                "searchFlags": search_flags,
-            }
-        },
-    )
-    return [r["entity"]["urn"] for r in result["search"]["searchResults"]]
 
 
 # ── Test class ────────────────────────────────────────────────────────────────
@@ -237,14 +178,14 @@ class TestEffectiveLatestVersioning:
     def test_single_version_goes_draft_is_demoted(self):
         """v1 (only version) → DRAFT: isLatest becomes False."""
         self._create_v1()
-        assert _get_is_latest(self.graph_client, self.v1_urn) is True
+        assert get_is_latest(self.graph_client, self.v1_urn) is True
 
-        _set_stage(self.graph_client, self.v1_urn, DRAFT_URN)
+        set_stage(self.graph_client, self.v1_urn, DRAFT_URN)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _check_demoted():
-            assert _get_is_latest(self.graph_client, self.v1_urn) is False, (
+            assert get_is_latest(self.graph_client, self.v1_urn) is False, (
                 "v1 should be isLatest=False after transitioning to DRAFT"
             )
 
@@ -255,22 +196,22 @@ class TestEffectiveLatestVersioning:
         """v1 → DRAFT → active: isLatest recovers to True."""
         self._create_v1()
 
-        _set_stage(self.graph_client, self.v1_urn, DRAFT_URN)
+        set_stage(self.graph_client, self.v1_urn, DRAFT_URN)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _demoted():
-            assert _get_is_latest(self.graph_client, self.v1_urn) is False
+            assert get_is_latest(self.graph_client, self.v1_urn) is False
 
         _demoted()
 
         # Clear stage → active/visible
-        _set_stage(self.graph_client, self.v1_urn, None)
+        set_stage(self.graph_client, self.v1_urn, None)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _repromoted():
-            assert _get_is_latest(self.graph_client, self.v1_urn) is True, (
+            assert get_is_latest(self.graph_client, self.v1_urn) is True, (
                 "v1 should be re-promoted to isLatest=True after returning from DRAFT"
             )
 
@@ -286,24 +227,24 @@ class TestEffectiveLatestVersioning:
         self._create_v1()
         self._create_v2()
 
-        assert _get_is_latest(self.graph_client, self.v2_urn) is True
-        assert _get_is_latest(self.graph_client, self.v1_urn) is False
+        assert get_is_latest(self.graph_client, self.v2_urn) is True
+        assert get_is_latest(self.graph_client, self.v1_urn) is False
 
-        _set_stage(self.graph_client, self.v2_urn, DRAFT_URN)
+        set_stage(self.graph_client, self.v2_urn, DRAFT_URN)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _check():
-            assert _get_is_latest(self.graph_client, self.v2_urn) is False, (
+            assert get_is_latest(self.graph_client, self.v2_urn) is False, (
                 "v2 should be demoted to isLatest=False"
             )
-            assert _get_is_latest(self.graph_client, self.v1_urn) is True, (
+            assert get_is_latest(self.graph_client, self.v1_urn) is True, (
                 "v1 should be promoted to isLatest=True"
             )
 
         _check()
 
-        vsp_latest = _get_vsp_latest(self.graph_client, self.vs_urn)
+        vsp_latest = get_vsp_latest(self.graph_client, self.vs_urn)
         assert vsp_latest == self.v1_urn, (
             f"VersionSetProperties.latest should point to v1, got {vsp_latest}"
         )
@@ -313,12 +254,12 @@ class TestEffectiveLatestVersioning:
         self._create_v1()
         self._create_v2()
 
-        _set_stage(self.graph_client, self.v2_urn, DRAFT_URN)
+        set_stage(self.graph_client, self.v2_urn, DRAFT_URN)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _v1_promoted():
-            assert _get_is_latest(self.graph_client, self.v1_urn) is True
+            assert get_is_latest(self.graph_client, self.v1_urn) is True
 
         _v1_promoted()
 
@@ -327,15 +268,15 @@ class TestEffectiveLatestVersioning:
         self._draft_v2_and_wait_for_v1_promotion()
 
         # v2 returns to active (clear stage)
-        _set_stage(self.graph_client, self.v2_urn, None)
+        set_stage(self.graph_client, self.v2_urn, None)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _v2_repromoted():
-            assert _get_is_latest(self.graph_client, self.v2_urn) is True, (
+            assert get_is_latest(self.graph_client, self.v2_urn) is True, (
                 "v2 should be re-promoted to isLatest=True after returning from DRAFT"
             )
-            assert _get_is_latest(self.graph_client, self.v1_urn) is False, (
+            assert get_is_latest(self.graph_client, self.v1_urn) is False, (
                 "v1 should be demoted back to isLatest=False"
             )
 
@@ -357,7 +298,7 @@ class TestEffectiveLatestVersioning:
 
         @with_test_retry(max_attempts=12)
         def _v2_visible_initially():
-            results = _search_default(self.graph_client, self.v2_name)
+            results = search_glossary_terms(self.graph_client, self.v2_name)
             assert self.v2_urn in results, (
                 "v2 (effective latest) should appear in default search"
             )
@@ -365,17 +306,17 @@ class TestEffectiveLatestVersioning:
         _v2_visible_initially()
 
         # v2 → DRAFT: v1 becomes the effective latest
-        _set_stage(self.graph_client, self.v2_urn, DRAFT_URN)
+        set_stage(self.graph_client, self.v2_urn, DRAFT_URN)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _v1_visible_v2_hidden():
-            assert _get_is_latest(self.graph_client, self.v1_urn) is True
-            v1_results = _search_default(self.graph_client, self.v1_name)
+            assert get_is_latest(self.graph_client, self.v1_urn) is True
+            v1_results = search_glossary_terms(self.graph_client, self.v1_name)
             assert self.v1_urn in v1_results, (
                 "v1 (promoted effective latest) should appear in default search"
             )
-            v2_results = _search_default(self.graph_client, self.v2_name)
+            v2_results = search_glossary_terms(self.graph_client, self.v2_name)
             assert self.v2_urn not in v2_results, (
                 "v2 (DRAFT, hidden) should NOT appear in default search"
             )
@@ -383,13 +324,13 @@ class TestEffectiveLatestVersioning:
         _v1_visible_v2_hidden()
 
         # v2 returns → v2 is visible again as effective latest
-        _set_stage(self.graph_client, self.v2_urn, None)
+        set_stage(self.graph_client, self.v2_urn, None)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _v2_back_in_search():
-            assert _get_is_latest(self.graph_client, self.v2_urn) is True
-            results = _search_default(self.graph_client, self.v2_name)
+            assert get_is_latest(self.graph_client, self.v2_urn) is True
+            results = search_glossary_terms(self.graph_client, self.v2_name)
             assert self.v2_urn in results, (
                 "v2 should reappear in search after returning from DRAFT"
             )
@@ -407,30 +348,34 @@ class TestEffectiveLatestVersioning:
         self._create_v1()
         self._create_v2()
 
-        _set_stage(self.graph_client, self.v2_urn, DRAFT_URN)
+        set_stage(self.graph_client, self.v2_urn, DRAFT_URN)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _v2_demoted():
-            assert _get_is_latest(self.graph_client, self.v1_urn) is True
-            assert _get_is_latest(self.graph_client, self.v2_urn) is False
+            assert get_is_latest(self.graph_client, self.v1_urn) is True
+            assert get_is_latest(self.graph_client, self.v2_urn) is False
 
         _v2_demoted()
 
         @with_test_retry(max_attempts=12)
         def _draft_listed_only_for_hidden_stage_callers():
-            v1_hidden = _search_with_hidden_stages(self.graph_client, self.v1_name)
+            v1_hidden = search_glossary_terms(
+                self.graph_client, self.v1_name, include_hidden_stages=True
+            )
             assert self.v1_urn in v1_hidden, (
                 "v1 (latest) should appear when asking for hidden stages"
             )
-            v2_hidden = _search_with_hidden_stages(self.graph_client, self.v2_name)
+            v2_hidden = search_glossary_terms(
+                self.graph_client, self.v2_name, include_hidden_stages=True
+            )
             assert self.v2_urn in v2_hidden, (
                 "v2 (DRAFT, isLatest=False) should appear when asking for hidden stages"
             )
-            assert self.v1_urn in _search_default(self.graph_client, self.v1_name), (
-                "v1 (latest) should appear in default search"
-            )
-            assert self.v2_urn not in _search_default(
+            assert self.v1_urn in search_glossary_terms(
+                self.graph_client, self.v1_name
+            ), "v1 (latest) should appear in default search"
+            assert self.v2_urn not in search_glossary_terms(
                 self.graph_client, self.v2_name
             ), "v2 (DRAFT, isLatest=False) should NOT appear in default search"
 
@@ -456,13 +401,13 @@ class TestEffectiveLatestVersioning:
         self._create_v1()
         self._create_v2()
 
-        _set_stage(self.graph_client, self.v2_urn, DRAFT_URN)
+        set_stage(self.graph_client, self.v2_urn, DRAFT_URN)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _v1_promoted_vsp_updated():
-            assert _get_is_latest(self.graph_client, self.v1_urn) is True
-            vsp_latest = _get_vsp_latest(self.graph_client, self.vs_urn)
+            assert get_is_latest(self.graph_client, self.v1_urn) is True
+            vsp_latest = get_vsp_latest(self.graph_client, self.vs_urn)
             assert vsp_latest == self.v1_urn, (
                 f"VSP.latest should be updated to v1 (effective latest), got {vsp_latest}"
             )
@@ -474,16 +419,16 @@ class TestEffectiveLatestVersioning:
 
         @with_test_retry(max_attempts=12)
         def _v3_only_effective_latest():
-            assert _get_is_latest(self.graph_client, self.v3_urn) is True, (
+            assert get_is_latest(self.graph_client, self.v3_urn) is True, (
                 "v3 (new version) should be isLatest=True"
             )
-            assert _get_is_latest(self.graph_client, self.v1_urn) is False, (
+            assert get_is_latest(self.graph_client, self.v1_urn) is False, (
                 "v1 should be demoted when v3 is created"
             )
-            assert _get_is_latest(self.graph_client, self.v2_urn) is False, (
+            assert get_is_latest(self.graph_client, self.v2_urn) is False, (
                 "v2 (DRAFT/hidden) should remain isLatest=False"
             )
-            vsp_latest = _get_vsp_latest(self.graph_client, self.vs_urn)
+            vsp_latest = get_vsp_latest(self.graph_client, self.vs_urn)
             assert vsp_latest == self.v3_urn, (
                 f"VSP.latest should point to v3 (the new effective latest), got {vsp_latest}"
             )
@@ -505,20 +450,20 @@ class TestEffectiveLatestVersioning:
 
         @with_test_retry(max_attempts=12)
         def _v3_latest():
-            assert _get_is_latest(self.graph_client, self.v3_urn) is True
+            assert get_is_latest(self.graph_client, self.v3_urn) is True
 
         _v3_latest()
 
         # v2 returns from DRAFT — v3 is still the best visible (higher sortId)
-        _set_stage(self.graph_client, self.v2_urn, None)
+        set_stage(self.graph_client, self.v2_urn, None)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _v3_stays_latest():
-            assert _get_is_latest(self.graph_client, self.v3_urn) is True, (
+            assert get_is_latest(self.graph_client, self.v3_urn) is True, (
                 "v3 should remain isLatest=True — it has higher sortId than returning v2"
             )
-            assert _get_is_latest(self.graph_client, self.v2_urn) is False, (
+            assert get_is_latest(self.graph_client, self.v2_urn) is False, (
                 "v2 should NOT be re-promoted — v3 has higher sortId and is visible"
             )
 
@@ -537,15 +482,15 @@ class TestEffectiveLatestVersioning:
         self._draft_v2_and_wait_for_v1_promotion()
 
         # Now send v1 to DRAFT — no visible sibling remains
-        _set_stage(self.graph_client, self.v1_urn, DRAFT_URN)
+        set_stage(self.graph_client, self.v1_urn, DRAFT_URN)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _both_hidden():
-            assert _get_is_latest(self.graph_client, self.v1_urn) is False, (
+            assert get_is_latest(self.graph_client, self.v1_urn) is False, (
                 "v1 should be demoted — no visible sibling to promote"
             )
-            assert _get_is_latest(self.graph_client, self.v2_urn) is False, (
+            assert get_is_latest(self.graph_client, self.v2_urn) is False, (
                 "v2 should remain isLatest=False"
             )
 
@@ -561,26 +506,26 @@ class TestEffectiveLatestVersioning:
         """
         self._draft_v2_and_wait_for_v1_promotion()
 
-        _set_stage(self.graph_client, self.v1_urn, DRAFT_URN)
+        set_stage(self.graph_client, self.v1_urn, DRAFT_URN)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _both_hidden():
-            assert _get_is_latest(self.graph_client, self.v1_urn) is False
-            assert _get_is_latest(self.graph_client, self.v2_urn) is False
+            assert get_is_latest(self.graph_client, self.v1_urn) is False
+            assert get_is_latest(self.graph_client, self.v2_urn) is False
 
         _both_hidden()
 
         # v1 returns from DRAFT; v2 is still DRAFT
-        _set_stage(self.graph_client, self.v1_urn, None)
+        set_stage(self.graph_client, self.v1_urn, None)
         wait_for_writes_to_sync()
 
         @with_test_retry(max_attempts=12)
         def _v1_repromoted():
-            assert _get_is_latest(self.graph_client, self.v1_urn) is True, (
+            assert get_is_latest(self.graph_client, self.v1_urn) is True, (
                 "v1 should be re-promoted when it returns from DRAFT (only visible version)"
             )
-            assert _get_is_latest(self.graph_client, self.v2_urn) is False, (
+            assert get_is_latest(self.graph_client, self.v2_urn) is False, (
                 "v2 should remain isLatest=False (still DRAFT)"
             )
 
