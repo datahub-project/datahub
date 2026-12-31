@@ -8,7 +8,7 @@ This enables operators of DataHub to integrate with 3rd party identity providers
 Before you do anything, you'll want to set up DataHub with your SSO provider, and get prerequisite credentials:
 
 1. _Client ID_ - A unique identifier for your application with the identity provider
-2. _Client Secret_ - A shared secret to use for exchange between you and your identity provider.
+2. _Client Secret_ - A shared secret to use for exchange between you and your identity provider. Not needed with [private key authentication](#private-key-authentication-private_key_jwt).
 3. _Discovery URL_ - A URL where the OIDC API of your identity provider can be discovered.
 
 [👉 See the steps here](./initialize-oidc.md)
@@ -35,14 +35,14 @@ AUTH_OIDC_BASE_URL=your-datahub-url
 | ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ------- |
 | AUTH_OIDC_ENABLED       | Enable delegating authentication to OIDC identity provider                                                                                                                                                                                                               |         |
 | AUTH_OIDC_CLIENT_ID     | Unique client id received from identity provider                                                                                                                                                                                                                         |         |
-| AUTH_OIDC_CLIENT_SECRET | Unique client secret received from identity provider                                                                                                                                                                                                                     |         |
+| AUTH_OIDC_CLIENT_SECRET | Unique client secret received from identity provider. Not needed with [`private_key_jwt`](#private-key-authentication-private_key_jwt)                                                                                                                                   |         |
 | AUTH_OIDC_DISCOVERY_URI | Location of the identity provider OIDC discovery API. Suffixed with `.well-known/openid-configuration`                                                                                                                                                                   |         |
 | AUTH_OIDC_BASE_URL      | The base URL of your DataHub deployment, e.g. https://yourorgdatahub.com (prod) or http://localhost:9002 (testing)                                                                                                                                                       |         |
 | AUTH_SESSION_TTL_HOURS  | The length of time in hours before a user will be prompted to login again. Controls the actor cookie expiration time in the browser. Numeric value converted to hours.                                                                                                   | 24      |
 | MAX_SESSION_TOKEN_AGE   | Determines the expiration time of a session token. Session tokens are stateless so this determines at what time a session token may no longer be used and a valid session token can be used until this time has passed. Accepts a valid relative Java date style String. | 24h     |
 
 Providing these configs will cause DataHub to delegate authentication to your identity
-provider, requesting the "oidc email profile" scopes and parsing the "preferred_username" claim from
+provider, requesting the "openid profile email" scopes and parsing the "email" claim from
 the authenticated profile as the DataHub CorpUser identity.
 
 :::note
@@ -100,13 +100,115 @@ AUTH_OIDC_SCOPE=your-custom-scope
 AUTH_OIDC_CLIENT_AUTHENTICATION_METHOD=authentication-method
 ```
 
-| Configuration                          | Description                                                                                                                                                                                                                                                                                                                                                                                                                         | Default             |
-| -------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------- |
-| AUTH_OIDC_USER_NAME_CLAIM              | The attribute that will contain the username used on the DataHub platform. By default, this is "email" providedas part of the standard `email` scope.                                                                                                                                                                                                                                                                               |                     |
-| AUTH_OIDC_USER_NAME_CLAIM_REGEX        | A regex string used for extracting the username from the userNameClaim attribute. For example, if the userNameClaim field will contain an email address, and we want to omit the domain name suffix of the email, we can specify a customregex to do so. (e.g. `([^@]+)`)                                                                                                                                                           |                     |
-| AUTH_OIDC_SCOPE                        | A string representing the scopes to be requested from the identity provider, granted by the end user. For more info, see [OpenID Connect Scopes](https://auth0.com/docs/scopes/openid-connect-scopes).                                                                                                                                                                                                                              |                     |
-| AUTH_OIDC_CLIENT_AUTHENTICATION_METHOD | a string representing the token authentication method to use with the identity provider. Default value is `client_secret_basic`, which uses HTTP Basic authentication. Another option is `client_secret_post`, which includes the client_id and secret_id as form parameters in the HTTP POST request. For more info, see [OAuth 2.0 Client Authentication](https://darutk.medium.com/oauth-2-0-client-authentication-4b5f929305d4) | client_secret_basic |
-| AUTH_OIDC_PREFERRED_JWS_ALGORITHM      | Can be used to select a preferred signing algorithm for id tokens. Examples include: `RS256` or `HS256`. If your IdP includes `none` before `RS256`/`HS256` in the list of signing algorithms, then this value **MUST** be set.                                                                                                                                                                                                     |                     |
+| Configuration                          | Description                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                        | Default              |
+| -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------- |
+| AUTH_OIDC_USER_NAME_CLAIM              | The attribute that will contain the username used on the DataHub platform. By default, this is "email" provided as part of the standard `email` scope.                                                                                                                                                                                                                                                                                                                                                                                                                                                             | email                |
+| AUTH_OIDC_USER_NAME_CLAIM_REGEX        | A regex string used for extracting the username from the userNameClaim attribute. For example, if the userNameClaim field will contain an email address, and we want to omit the domain name suffix of the email, we can specify a custom regex to do so. (e.g. `([^@]+)`)                                                                                                                                                                                                                                                                                                                                         | `(.*)`               |
+| AUTH_OIDC_SCOPE                        | A string representing the scopes to be requested from the identity provider, granted by the end user. For more info, see [OpenID Connect Scopes](https://auth0.com/docs/scopes/openid-connect-scopes).                                                                                                                                                                                                                                                                                                                                                                                                             | openid profile email |
+| AUTH_OIDC_CLIENT_AUTHENTICATION_METHOD | a string representing the token authentication method to use with the identity provider. Default value is `client_secret_basic`, which uses HTTP Basic authentication. Another option is `client_secret_post`, which includes the client_id and secret_id as form parameters in the HTTP POST request. `private_key_jwt` signs a short-lived assertion with a private key instead of sending a secret, see [Private key authentication](#private-key-authentication-private_key_jwt). For more info, see [OAuth 2.0 Client Authentication](https://darutk.medium.com/oauth-2-0-client-authentication-4b5f929305d4) | client_secret_basic  |
+| AUTH_OIDC_PREFERRED_JWS_ALGORITHM      | Can be used to select a preferred signing algorithm for id tokens. Examples include: `RS256` or `HS256`. If your IdP includes `none` before `RS256`/`HS256` in the list of signing algorithms, then this value **MUST** be set.                                                                                                                                                                                                                                                                                                                                                                                    |                      |
+
+### Private key authentication (private_key_jwt)
+
+DataHub can authenticate to your identity provider with a private key instead of a client secret
+(`private_key_jwt`, [RFC 7523](https://datatracker.ietf.org/doc/html/rfc7523)). For each token
+request, DataHub signs a short-lived assertion with the key, and the identity provider verifies it
+with the public key or certificate you registered. The key itself is never sent.
+
+```
+AUTH_OIDC_CLIENT_AUTHENTICATION_METHOD=private_key_jwt
+AUTH_OIDC_PRIVATE_KEY_PATH=/path/to/private-key.pem
+# Optional, depending on your identity provider:
+AUTH_OIDC_PRIVATE_KEY_ID=your-key-id
+AUTH_OIDC_CERTIFICATE_PATH=/path/to/certificate.pem
+```
+
+| Configuration                       | Description                                                                                                                                                              | Default                                                                             |
+| ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------- |
+| AUTH_OIDC_PRIVATE_KEY_PATH          | Path to the private key file: an unencrypted PKCS#8 PEM (`BEGIN PRIVATE KEY`) or a private JWK. RSA keys need at least 2048 bits. EC keys can use P-256, P-384 or P-521. |                                                                                     |
+| AUTH_OIDC_PRIVATE_KEY               | The private key itself, instead of a path. It wins if both are set. A PEM can be on one line with `\n` for line breaks.                                                  |                                                                                     |
+| AUTH_OIDC_PRIVATE_KEY_ID            | The `kid` of the assertion. It must match the ID your identity provider has for the key.                                                                                 | The JWK's `kid`, or else the certificate's SHA-256 thumbprint                       |
+| AUTH_OIDC_PRIVATE_KEY_JWS_ALGORITHM | The signing algorithm, for example `RS256`, `PS256` or `ES256`.                                                                                                          | The JWK's `alg`, or else `RS256` for RSA keys and the curve's algorithm for EC keys |
+| AUTH_OIDC_PRIVATE_KEY_JWT_AUDIENCE  | The `aud` of the assertion: `token_endpoint` or `issuer`.                                                                                                                | token_endpoint                                                                      |
+| AUTH_OIDC_CERTIFICATE_PATH          | Path to the key's X.509 certificate (PEM), followed by any intermediates. Adds the `x5t#S256` and `x5c` headers.                                                         |                                                                                     |
+
+#### Prepare a key
+
+To create a key and a self-signed certificate:
+
+```shell
+openssl req -x509 -newkey rsa:2048 -nodes -days 365 -subj "/CN=datahub" \
+  -keyout private-key.pem -out certificate.pem
+```
+
+If your identity provider takes a public key instead of a certificate:
+
+```shell
+openssl pkey -in private-key.pem -pubout -out public-key.pem
+```
+
+Encrypted keys and `BEGIN RSA PRIVATE KEY` or `BEGIN EC PRIVATE KEY` files must be converted first:
+
+```shell
+openssl pkcs8 -topk8 -nocrypt -in key.pem -out private-key.pem
+```
+
+#### Identity provider settings
+
+- **Okta**: choose **Public key / Private key** as the client authentication and add the public key.
+  Set `AUTH_OIDC_PRIVATE_KEY_ID` to the key's ID in Okta. If you use the private JWK that Okta
+  generates, DataHub reads the ID from it.
+- **Auth0**: choose **Private Key JWT** and set `AUTH_OIDC_PRIVATE_KEY_JWT_AUDIENCE=issuer`. The
+  algorithm must be the one you chose for the credential.
+- **Keycloak**: choose **Signed JWT** as the client authenticator and import the public key or
+  certificate. If Keycloak has an ID for the key, set `AUTH_OIDC_PRIVATE_KEY_ID` to it.
+- **Microsoft Entra ID**: upload the certificate to the app registration, then set
+  `AUTH_OIDC_CERTIFICATE_PATH` and `AUTH_OIDC_PRIVATE_KEY_JWS_ALGORITHM=PS256`. This follows
+  Microsoft's [certificate credentials](https://learn.microsoft.com/en-us/entra/identity-platform/certificate-credentials)
+  format, but a sign-in with Entra ID has not been tested yet.
+
+#### Kubernetes
+
+Store the key, and the certificate if you use one, in a secret:
+
+```shell
+kubectl create secret generic datahub-oidc-key \
+  --from-file=private-key.pem --from-file=certificate.pem
+```
+
+Then mount it in `datahub-frontend`:
+
+```yaml
+datahub-frontend:
+  extraVolumes:
+    - name: oidc-key
+      secret:
+        secretName: datahub-oidc-key
+  extraVolumeMounts:
+    - name: oidc-key
+      mountPath: /etc/datahub/oidc
+      readOnly: true
+  extraEnvs:
+    - name: AUTH_OIDC_ENABLED
+      value: "true"
+    - name: AUTH_OIDC_CLIENT_ID
+      value: your-client-id
+    - name: AUTH_OIDC_DISCOVERY_URI
+      value: your-provider-discovery-url
+    - name: AUTH_OIDC_BASE_URL
+      value: your-datahub-url
+    - name: AUTH_OIDC_CLIENT_AUTHENTICATION_METHOD
+      value: private_key_jwt
+    - name: AUTH_OIDC_PRIVATE_KEY_PATH
+      value: /etc/datahub/oidc/private-key.pem
+    - name: AUTH_OIDC_CERTIFICATE_PATH
+      value: /etc/datahub/oidc/certificate.pem
+```
+
+#### Replace a key
+
+Replace the key and its certificate together: DataHub doesn't configure SSO if they don't match.
+Then restart `datahub-frontend`, which reads them at startup.
 
 ## SSO Group-Based Access Control and Custom Messaging
 

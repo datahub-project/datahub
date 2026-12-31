@@ -17,6 +17,12 @@ title = "DataHub betterleaks config"
 #   PLANTEDvalue            -> fake private key in a credential-redaction test; its test name
 #                              lands in metadata-ingestion/tests/integration_test_weights.json
 #
+# Only in the OIDC private_key_jwt tests listed in the last clause: a private-key finding that is
+# just a PEM header ("BEGIN [RSA |ENCRYPTED ]PRIVATE KEY") with no key body. The tests generate
+# their keys at runtime. Only matches that start with that header are dropped, so other rules still
+# report in these files, and a match holding a base64 run of 40+ characters (real key material) is
+# still reported.
+#
 # matchesAny (regex) is used rather than containsAny: containsAny misses multi-line
 # matches (e.g. the multi-line RSA key block in archive.py).
 filter = '''
@@ -31,6 +37,12 @@ filter.matchesAny(finding["match"], [
   "Admin123!",
   "PLANTEDvalue",
 ])
+|| (filter.matchesAny(attributes["path"], [
+  `^datahub-frontend/test/auth/sso/oidc/PrivateKeyJwtAuthConfigTest\.java$`,
+  `^datahub-frontend/test/auth/sso/oidc/custom/CustomOidcAuthenticatorTest\.java$`,
+  `^metadata-service/auth-config/src/test/java/com/datahub/authentication/oidc/OidcSigningKeyTest\.java$`,
+]) && filter.matchesAny(finding["match"], [`^-----BEGIN (RSA |ENCRYPTED )?PRIVATE KEY-----`])
+   && !filter.matchesAny(finding["match"], [`[A-Za-z0-9+/]{40,}`]))
 '''
 
 # Start from betterleaks' built-in ruleset. Without this, ZERO rules are loaded and

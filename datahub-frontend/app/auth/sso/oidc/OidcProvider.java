@@ -54,10 +54,23 @@ public class OidcProvider implements SsoProvider<OidcConfigs> {
   private Client createPac4jClient() {
     final OidcConfiguration oidcConfiguration = new DiscoveryTimingOidcConfiguration();
     oidcConfiguration.setClientId(oidcConfigs.getClientId());
-    oidcConfiguration.setSecret(oidcConfigs.getClientSecret());
     oidcConfiguration.setDiscoveryURI(oidcConfigs.getDiscoveryUri());
     oidcConfiguration.setClientAuthenticationMethodAsString(
         oidcConfigs.getClientAuthenticationMethod());
+    if (oidcConfigs.usesPrivateKeyJwt()) {
+      // CustomOidcAuthenticator signs every token request itself. pac4j gets neither the key nor a
+      // secret, so its metadata resolver builds no client authentication of its own: it would also
+      // build one for the PAR endpoint and fail when the IdP has none. pac4j still gets the method,
+      // which keeps it from demanding a secret when PKCE is disabled. The key is parsed here so a
+      // missing or bad key fails when SSO is configured, not on the first login.
+      final PrivateKeyJwtAuthConfig privateKeyJwt = PrivateKeyJwtAuthConfig.from(oidcConfigs);
+      log.info(
+          "OIDC client authentication: private_key_jwt, alg={}, kid={}",
+          privateKeyJwt.getJwsAlgorithm(),
+          privateKeyJwt.getKeyID());
+    } else {
+      oidcConfiguration.setSecret(oidcConfigs.getClientSecret());
+    }
     oidcConfiguration.setScope(oidcConfigs.getScope());
     try {
       oidcConfiguration.setConnectTimeout(Integer.parseInt(oidcConfigs.getConnectTimeout()));

@@ -2,6 +2,7 @@
 # Manual edits can break the build and are not advised.
 # This file is expected to be part of source control.
 antlr:antlr:2.7.7=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
+com.beust:jcommander:1.82=testCompileClasspath,testRuntimeClasspath
 com.fasterxml.jackson.core:jackson-annotations:2.21=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
 com.fasterxml.jackson.core:jackson-core:2.21.7=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
 com.fasterxml.jackson.core:jackson-databind:2.21.7=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
@@ -45,4 +46,6 @@ org.ow2.asm:asm:9.9=jacocoAnt
 org.projectlombok:lombok:1.18.42=annotationProcessor,compileClasspath
 org.reflections:reflections:0.9.12=runtimeClasspath,testRuntimeClasspath
 org.slf4j:slf4j-api:1.7.36=compileClasspath,runtimeClasspath,testCompileClasspath,testRuntimeClasspath
+org.testng:testng:7.8.0=testCompileClasspath,testRuntimeClasspath
+org.webjars:jquery:3.6.1=testRuntimeClasspath
 empty=testAnnotationProcessor

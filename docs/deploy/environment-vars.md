@@ -1720,39 +1720,45 @@ Reference Links:
 
 #### Required OIDC Configuration
 
-| Environment Variable      | Default | Description                                          | Components |
-| ------------------------- | ------- | ---------------------------------------------------- | ---------- |
-| `AUTH_OIDC_ENABLED`       | `false` | Enable OIDC authentication                           | Frontend   |
-| `AUTH_OIDC_CLIENT_ID`     | `null`  | Unique client ID issued by the identity provider     | Frontend   |
-| `AUTH_OIDC_CLIENT_SECRET` | `null`  | Unique client secret issued by the identity provider | Frontend   |
-| `AUTH_OIDC_DISCOVERY_URI` | `null`  | The IdP OIDC discovery URL                           | Frontend   |
-| `AUTH_OIDC_BASE_URL`      | `null`  | The base URL associated with your DataHub deployment | Frontend   |
+| Environment Variable      | Default | Description                                                                             | Components |
+| ------------------------- | ------- | --------------------------------------------------------------------------------------- | ---------- |
+| `AUTH_OIDC_ENABLED`       | `false` | Enable OIDC authentication                                                              | Frontend   |
+| `AUTH_OIDC_CLIENT_ID`     | `null`  | Unique client ID issued by the identity provider                                        | Frontend   |
+| `AUTH_OIDC_CLIENT_SECRET` | `null`  | Unique client secret issued by the identity provider. Not needed with `private_key_jwt` | Frontend   |
+| `AUTH_OIDC_DISCOVERY_URI` | `null`  | The IdP OIDC discovery URL                                                              | Frontend   |
+| `AUTH_OIDC_BASE_URL`      | `null`  | The base URL associated with your DataHub deployment                                    | Frontend   |
 
 #### Optional OIDC Configuration
 
-| Environment Variable                        | Default               | Description                                                                                                           | Components |
-| ------------------------------------------- | --------------------- | --------------------------------------------------------------------------------------------------------------------- | ---------- |
-| `AUTH_OIDC_USER_NAME_CLAIM`                 | `preferred_username`  | The attribute/claim used to derive the DataHub username                                                               | Frontend   |
-| `AUTH_OIDC_USER_NAME_CLAIM_REGEX`           | `(.*)`                | The regex used to parse the DataHub username from the user name claim                                                 | Frontend   |
-| `AUTH_OIDC_SCOPE`                           | `oidc email profile`  | String representing the requested scope from the IdP                                                                  | Frontend   |
-| `AUTH_OIDC_CLIENT_AUTHENTICATION_METHOD`    | `client_secret_basic` | Authentication method to pass credentials to token endpoint                                                           | Frontend   |
-| `AUTH_OIDC_JIT_PROVISIONING_ENABLED`        | `true`                | Whether DataHub users should be provisioned on login if they don't exist                                              | Frontend   |
-| `AUTH_OIDC_PRE_PROVISIONING_REQUIRED`       | `false`               | Whether the user should already exist in DataHub on login                                                             | Frontend   |
-| `AUTH_OIDC_EXTRACT_GROUPS_ENABLED`          | `true`                | Whether groups should be extracted from a claim in the OIDC profile                                                   | Frontend   |
-| `AUTH_OIDC_REQUIRED_GROUPS`                 | `null`                | Comma-separated list of required groups, from the OIDC groups claim.                                                  | Frontend   |
-| `AUTH_OIDC_ACCESS_DENIED_REDIRECT_URL`      | `null`                | URL to redirect denied users (required groups or IdP access_denied). Takes precedence over the access-denied message. | Frontend   |
-| `AUTH_OIDC_ACCESS_DENIED_MESSAGE`           | `null`                | Message shown to users when denied access for missing required groups.                                                | Frontend   |
-| `AUTH_OIDC_GROUPS_CLAIM`                    | `groups`              | The OIDC claim to extract groups information from                                                                     | Frontend   |
-| `AUTH_OIDC_RESPONSE_TYPE`                   | `null`                | OIDC response type                                                                                                    | Frontend   |
-| `AUTH_OIDC_RESPONSE_MODE`                   | `null`                | OIDC response mode                                                                                                    | Frontend   |
-| `AUTH_OIDC_USE_NONCE`                       | `null`                | Whether to use nonce in OIDC flow                                                                                     | Frontend   |
-| `AUTH_OIDC_CUSTOM_PARAM_RESOURCE`           | `null`                | Custom resource parameter for OIDC                                                                                    | Frontend   |
-| `AUTH_OIDC_READ_TIMEOUT`                    | `null`                | OIDC read timeout                                                                                                     | Frontend   |
-| `AUTH_OIDC_CONNECT_TIMEOUT`                 | `null`                | OIDC connect timeout                                                                                                  | Frontend   |
-| `AUTH_OIDC_EXTRACT_JWT_ACCESS_TOKEN_CLAIMS` | `false`               | Whether to extract claims from JWT access token                                                                       | Frontend   |
-| `AUTH_OIDC_PREFERRED_JWS_ALGORITHM`         | `null`                | Which JWS algorithm to use                                                                                            | Frontend   |
-| `AUTH_OIDC_ACR_VALUES`                      | `null`                | OIDC ACR values                                                                                                       | Frontend   |
-| `AUTH_OIDC_GRANT_TYPE`                      | `null`                | OIDC grant type                                                                                                       | Frontend   |
+| Environment Variable                        | Default                | Description                                                                                                                        | Components |
+| ------------------------------------------- | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------- | ---------- |
+| `AUTH_OIDC_USER_NAME_CLAIM`                 | `email`                | The attribute/claim used to derive the DataHub username                                                                            | Frontend   |
+| `AUTH_OIDC_USER_NAME_CLAIM_REGEX`           | `(.*)`                 | The regex used to parse the DataHub username from the user name claim                                                              | Frontend   |
+| `AUTH_OIDC_SCOPE`                           | `openid profile email` | String representing the requested scope from the IdP                                                                               | Frontend   |
+| `AUTH_OIDC_CLIENT_AUTHENTICATION_METHOD`    | `client_secret_basic`  | How to authenticate to the token endpoint: `client_secret_basic`, `client_secret_post` or `private_key_jwt`                        | Frontend   |
+| `AUTH_OIDC_PRIVATE_KEY_PATH`                | `null`                 | Path to the `private_key_jwt` signing key: an unencrypted PKCS#8 PEM or a private JWK, RSA or EC                                   | Frontend   |
+| `AUTH_OIDC_PRIVATE_KEY`                     | `null`                 | The `private_key_jwt` signing key itself, instead of a path. Wins if both are set                                                  | Frontend   |
+| `AUTH_OIDC_PRIVATE_KEY_ID`                  | `null`                 | The `kid` of the assertion. Defaults to the JWK's `kid`, or else the certificate's SHA-256 thumbprint                              | Frontend   |
+| `AUTH_OIDC_PRIVATE_KEY_JWS_ALGORITHM`       | `null`                 | The assertion's signing algorithm. Defaults to the JWK's `alg`, or else `RS256` for RSA keys and the curve's algorithm for EC keys | Frontend   |
+| `AUTH_OIDC_PRIVATE_KEY_JWT_AUDIENCE`        | `token_endpoint`       | The assertion's audience: `token_endpoint` or `issuer`                                                                             | Frontend   |
+| `AUTH_OIDC_CERTIFICATE_PATH`                | `null`                 | Path to the signing key's X.509 certificate (PEM, leaf first). Adds the `x5t#S256` and `x5c` headers                               | Frontend   |
+| `AUTH_OIDC_JIT_PROVISIONING_ENABLED`        | `true`                 | Whether DataHub users should be provisioned on login if they don't exist                                                           | Frontend   |
+| `AUTH_OIDC_PRE_PROVISIONING_REQUIRED`       | `false`                | Whether the user should already exist in DataHub on login                                                                          | Frontend   |
+| `AUTH_OIDC_EXTRACT_GROUPS_ENABLED`          | `false`                | Whether groups should be extracted from a claim in the OIDC profile                                                                | Frontend   |
+| `AUTH_OIDC_REQUIRED_GROUPS`                 | `null`                 | Comma-separated list of required groups, from the OIDC groups claim.                                                               | Frontend   |
+| `AUTH_OIDC_ACCESS_DENIED_REDIRECT_URL`      | `null`                 | URL to redirect denied users (required groups or IdP access_denied). Takes precedence over the access-denied message.              | Frontend   |
+| `AUTH_OIDC_ACCESS_DENIED_MESSAGE`           | `null`                 | Message shown to users when denied access for missing required groups.                                                             | Frontend   |
+| `AUTH_OIDC_GROUPS_CLAIM`                    | `groups`               | The OIDC claim to extract groups information from                                                                                  | Frontend   |
+| `AUTH_OIDC_RESPONSE_TYPE`                   | `null`                 | OIDC response type                                                                                                                 | Frontend   |
+| `AUTH_OIDC_RESPONSE_MODE`                   | `null`                 | OIDC response mode                                                                                                                 | Frontend   |
+| `AUTH_OIDC_USE_NONCE`                       | `null`                 | Whether to use nonce in OIDC flow                                                                                                  | Frontend   |
+| `AUTH_OIDC_CUSTOM_PARAM_RESOURCE`           | `null`                 | Custom resource parameter for OIDC                                                                                                 | Frontend   |
+| `AUTH_OIDC_READ_TIMEOUT`                    | `5000`                 | OIDC read timeout in milliseconds                                                                                                  | Frontend   |
+| `AUTH_OIDC_CONNECT_TIMEOUT`                 | `1000`                 | OIDC connect timeout in milliseconds                                                                                               | Frontend   |
+| `AUTH_OIDC_EXTRACT_JWT_ACCESS_TOKEN_CLAIMS` | `false`                | Whether to extract claims from JWT access token                                                                                    | Frontend   |
+| `AUTH_OIDC_PREFERRED_JWS_ALGORITHM`         | `null`                 | Which JWS algorithm to use                                                                                                         | Frontend   |
+| `AUTH_OIDC_ACR_VALUES`                      | `null`                 | OIDC ACR values                                                                                                                    | Frontend   |
+| `AUTH_OIDC_GRANT_TYPE`                      | `null`                 | OIDC grant type                                                                                                                    | Frontend   |
 
 ### Authentication Methods Configuration
 

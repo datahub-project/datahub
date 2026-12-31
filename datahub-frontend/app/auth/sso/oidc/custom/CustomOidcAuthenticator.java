@@ -1,9 +1,13 @@
 package auth.sso.oidc.custom;
 
 import auth.sso.oidc.OidcConfigs;
+import auth.sso.oidc.PrivateKeyJwtAuthConfig;
+import com.nimbusds.jose.JOSEException;
 import com.nimbusds.oauth2.sdk.AuthorizationCode;
 import com.nimbusds.oauth2.sdk.AuthorizationCodeGrant;
+import com.nimbusds.oauth2.sdk.AuthorizationGrant;
 import com.nimbusds.oauth2.sdk.ParseException;
+import com.nimbusds.oauth2.sdk.Scope;
 import com.nimbusds.oauth2.sdk.TokenErrorResponse;
 import com.nimbusds.oauth2.sdk.TokenRequest;
 import com.nimbusds.oauth2.sdk.TokenResponse;
@@ -29,6 +33,7 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
+import javax.annotation.Nullable;
 import org.pac4j.core.context.CallContext;
 import org.pac4j.core.context.WebContext;
 import org.pac4j.core.credentials.Credentials;
@@ -53,6 +58,8 @@ public class CustomOidcAuthenticator extends OidcAuthenticator {
 
   private final ClientAuthentication clientAuthentication;
   private final OidcConfigs oidcConfigs;
+  // Set when the client authenticates with private_key_jwt; pac4j itself never holds the key.
+  @Nullable private final PrivateKeyJwtAuthConfig privateKeyJwt;
 
   public CustomOidcAuthenticator(final OidcClient client, final OidcConfigs oidcConfigs) {
     super(client.getConfiguration(), client);
@@ -71,6 +78,20 @@ public class CustomOidcAuthenticator extends OidcAuthenticator {
 
     List<ClientAuthenticationMethod> metadataMethods =
         providerMetadata.getTokenEndpointAuthMethods();
+
+    if (oidcConfigs.usesPrivateKeyJwt()) {
+      if (CommonHelper.isNotEmpty(metadataMethods)
+          && !metadataMethods.contains(ClientAuthenticationMethod.PRIVATE_KEY_JWT)) {
+        throw new TechnicalException(
+            "The identity provider does not support private_key_jwt according to its metadata ("
+                + metadataMethods
+                + ").");
+      }
+      privateKeyJwt = PrivateKeyJwtAuthConfig.from(oidcConfigs);
+      clientAuthentication = null; // Signed per request in createTokenRequest.
+      return;
+    }
+    privateKeyJwt = null;
 
     final ClientAuthenticationMethod preferredMethod =
         getPreferredAuthenticationMethod(configuration);
@@ -151,6 +172,35 @@ public class CustomOidcAuthenticator extends OidcAuthenticator {
       throw new TechnicalException(
           "None of the Token endpoint provider metadata authentication methods are supported: "
               + metadataMethods);
+    }
+  }
+
+  /**
+   * For private_key_jwt, signs a new assertion for every token request (code exchange and refresh).
+   * pac4j's default reuses one assertion until near expiry, and IdPs that enforce {@code jti}
+   * replay (Okta) then refuse a second login within that window.
+   */
+  @Override
+  protected TokenRequest createTokenRequest(final AuthorizationGrant grant) {
+    if (privateKeyJwt == null) {
+      return super.createTokenRequest(grant);
+    }
+    final OIDCProviderMetadata metadata = configuration.getOpMetadataResolver().load();
+    final URI tokenEndpoint = metadata.getTokenEndpointURI();
+    // Okta and Ping expect the token endpoint as the audience; Auth0 expects its tenant
+    // URL, which is the issuer (with its trailing slash).
+    final URI audience =
+        oidcConfigs.privateKeyJwtAudienceIsIssuer()
+            ? URI.create(metadata.getIssuer().getValue())
+            : tokenEndpoint;
+    try {
+      return new TokenRequest(
+          tokenEndpoint,
+          privateKeyJwt.createAssertion(configuration.getClientId(), audience),
+          grant,
+          Scope.parse(configuration.getScope()));
+    } catch (JOSEException e) {
+      throw new TechnicalException("Cannot sign the private_key_jwt client assertion", e);
     }
   }
 
@@ -245,9 +295,14 @@ public class CustomOidcAuthenticator extends OidcAuthenticator {
           httpResponse = tokenHttpRequest.send();
 
           final TokenResponse response = OIDCTokenResponseParser.parse(httpResponse);
-          if (response instanceof TokenErrorResponse) {
+          if (response instanceof TokenErrorResponse tokenError) {
+            // The IdP's error_description names the failing check (for example "The
+            // client_assertion JWT kid is invalid"); the code alone ("invalid_client") does not.
             throw new TechnicalException(
-                "Bad token response, error=" + ((TokenErrorResponse) response).getErrorObject());
+                "Bad token response, error="
+                    + tokenError.getErrorObject().getCode()
+                    + ", description="
+                    + tokenError.getErrorObject().getDescription());
           }
           logger.debug("Token response successful");
           return (OIDCTokenResponse) response;
