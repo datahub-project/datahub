@@ -14,6 +14,10 @@ import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertTrue;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.linkedin.common.Status;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
@@ -56,6 +60,7 @@ import java.io.IOException;
 import java.util.Collections;
 import java.util.List;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import org.apache.avro.generic.GenericRecord;
 import org.apache.kafka.clients.consumer.ConsumerRecord;
 import org.mockito.ArgumentCaptor;
@@ -63,6 +68,7 @@ import org.mockito.Mock;
 import org.mockito.MockedStatic;
 import org.mockito.Mockito;
 import org.mockito.MockitoAnnotations;
+import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
@@ -316,6 +322,63 @@ public class MetadataChangeProposalsProcessorTest {
     Throwable validationException = exceptionCaptor.getValue();
     verify(mockSpan).recordException(validationException);
     verify(mockSpan).setStatus(StatusCode.ERROR, "Unknown aspect INVALID for entity dataset");
+  }
+
+  @Test
+  public void testFailureLogIdentifiesTheProposalWithoutTheRecord() throws Exception {
+    MetadataChangeProposal mcp = new MetadataChangeProposal();
+    Urn entityUrn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,test,PROD)");
+    mcp.setEntityUrn(entityUrn);
+    mcp.setEntityType("dataset");
+    mcp.setAspectName("INVALID");
+    mcp.setChangeType(ChangeType.UPSERT);
+    mcp.setAspect(GenericRecordUtils.serializeAspect(new Status().setRemoved(false)));
+    when(mockRecord.toString()).thenReturn("aspect-content");
+    eventUtilsMock.when(() -> EventUtils.avroToPegasusMCP(mockRecord)).thenReturn(mcp);
+
+    Logger logger = (Logger) LoggerFactory.getLogger(MetadataChangeProposalConsumer.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      processor.consume(mockConsumerRecord);
+    } finally {
+      logger.detachAppender(appender);
+    }
+
+    String errors =
+        appender.list.stream()
+            .filter(event -> event.getLevel() == Level.ERROR)
+            .map(ILoggingEvent::getFormattedMessage)
+            .collect(Collectors.joining("\n"));
+    assertTrue(errors.contains(entityUrn.toString()), errors);
+    assertFalse(errors.contains("aspect-content"), errors);
+  }
+
+  @Test
+  public void testMalformedUrnIsLoggedAndSentToFailureTopic() throws Exception {
+    MetadataChangeProposal mcp = createSimpleMCP();
+    MetadataChangeProposal malformed = new MetadataChangeProposal(mcp.data().copy());
+    malformed.data().put("entityUrn", "not-a-urn");
+    eventUtilsMock.when(() -> EventUtils.avroToPegasusMCP(mockRecord)).thenReturn(malformed);
+
+    Logger logger = (Logger) LoggerFactory.getLogger(MetadataChangeProposalConsumer.class);
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    logger.addAppender(appender);
+    try {
+      processor.consume(mockConsumerRecord);
+    } finally {
+      logger.detachAppender(appender);
+    }
+
+    assertTrue(
+        appender.list.stream()
+            .filter(event -> event.getLevel() == Level.ERROR)
+            .anyMatch(event -> event.getFormattedMessage().contains("urn=not-a-urn")));
+    verify(mockKafkaProducer)
+        .produceFailedMetadataChangeProposal(
+            eq(opContext), eq(List.of(malformed)), any(Throwable.class));
   }
 
   @Test

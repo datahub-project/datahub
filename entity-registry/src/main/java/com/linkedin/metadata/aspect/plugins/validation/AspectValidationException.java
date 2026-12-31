@@ -7,6 +7,7 @@ import com.linkedin.util.Pair;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.EqualsAndHashCode;
+import lombok.ToString;
 import lombok.Value;
 
 @Value
@@ -37,7 +38,8 @@ public class AspectValidationException extends Exception {
     return new AspectValidationException(item, msg, ValidationSubType.PRECONDITION, e);
   }
 
-  @Nonnull BatchItem item;
+  // Left out of toString, which is logged: the item carries the whole aspect.
+  @ToString.Exclude @Nonnull BatchItem item;
   @Nonnull ChangeType changeType;
   @Nonnull Urn entityUrn;
   @Nonnull String aspectName;

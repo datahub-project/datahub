@@ -128,7 +128,7 @@ public class DataHubDataFetcherExceptionHandler implements DataFetcherExceptionH
           "Failed to execute: {}",
           metadataValidationException.getValidationExceptionCollection(),
           metadataValidationException);
-      // getMessage() may be the collection dump (payload and actor); only validator text goes out.
+      // getMessage() may be the collection dump; only validator text goes out.
       ValidationExceptionCollection collection =
           metadataValidationException.getValidationExceptionCollection();
       String userFacingMessage =

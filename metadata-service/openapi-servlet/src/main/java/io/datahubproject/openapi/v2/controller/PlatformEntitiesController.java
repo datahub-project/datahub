@@ -61,7 +61,14 @@ public class PlatformEntitiesController {
       HttpServletRequest request,
       @RequestBody @Nonnull List<MetadataChangeProposal> metadataChangeProposals,
       @RequestParam(required = false, name = "async") Boolean async) {
-    log.info("INGEST PROPOSAL proposal: {}", metadataChangeProposals);
+    log.info(
+        "INGEST PROPOSAL: {}",
+        metadataChangeProposals.stream()
+            .map(
+                p ->
+                    String.format(
+                        "%s %s %s", p.getChangeType(), p.getEntityUrn(), p.getAspectName()))
+            .collect(Collectors.toList()));
 
     Authentication authentication = AuthenticationContext.getAuthentication();
     String actorUrnStr = authentication.getActor().toUrnStr();

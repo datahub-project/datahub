@@ -121,8 +121,14 @@ public class MetadataChangeProposalConsumer {
 
               log.info("Successfully processed MCP event urn: {}", event.getEntityUrn());
             } catch (Throwable throwable) {
-              log.error("MCP Processor Error", throwable);
-              log.error("Message: {}", record);
+              // Read raw values: the typed getters throw on a malformed field, which would skip the
+              // failure topic below.
+              log.error(
+                  "MCP Processor Error: urn={}, aspect={}, changeType={}",
+                  event.data().get("entityUrn"),
+                  event.data().get("aspectName"),
+                  event.data().get("changeType"),
+                  throwable);
               Span currentSpan = Span.current();
               currentSpan.recordException(throwable);
               currentSpan.setStatus(StatusCode.ERROR, throwable.getMessage());
