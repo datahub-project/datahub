@@ -8,11 +8,21 @@ import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
 import javax.annotation.Nonnull;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.context.annotation.Import;
 
+/**
+ * Reads the usage event index, so it steps aside when {@code platformAnalytics.usageEvents.impl}
+ * names another backend. That backend must then register all four usage-based source bean names,
+ * which {@code RecommendationServiceFactory} requires.
+ */
 @Configuration
+@ConditionalOnProperty(
+    name = "platformAnalytics.usageEvents.impl",
+    havingValue = "elasticsearch",
+    matchIfMissing = true)
 @Import({IndexConventionFactory.class})
 public class RecentlySearchedCandidateSourceFactory {
   @Autowired

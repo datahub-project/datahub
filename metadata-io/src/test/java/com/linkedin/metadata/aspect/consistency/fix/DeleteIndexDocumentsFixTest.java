@@ -1,5 +1,6 @@
 package com.linkedin.metadata.aspect.consistency.fix;
 
+import static io.datahubproject.test.systemmetadata.SystemMetadataServiceTestUtils.elasticSearchService;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.*;
@@ -41,7 +42,9 @@ public class DeleteIndexDocumentsFixTest {
     MockitoAnnotations.openMocks(this);
     fix =
         new DeleteIndexDocumentsFix(
-            mockEsSystemMetadataDAO, mockEntitySearchService, mockGraphService);
+            elasticSearchService(mockEsSystemMetadataDAO),
+            mockEntitySearchService,
+            mockGraphService);
 
     // Setup mock chain for getEntityDocumentId
     when(mockOpContext.getSearchContext()).thenReturn(mockSearchContext);

@@ -18,9 +18,9 @@ import com.linkedin.metadata.aspect.consistency.fix.ConsistencyFixResult;
 import com.linkedin.metadata.aspect.consistency.fix.ConsistencyFixType;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.graph.GraphClient;
-import com.linkedin.metadata.search.elasticsearch.query.request.SearchAfterWrapper;
-import com.linkedin.metadata.search.utils.UrnExtractionUtils;
-import com.linkedin.metadata.systemmetadata.ESSystemMetadataDAO;
+import com.linkedin.metadata.systemmetadata.SystemMetadataScrollRequest;
+import com.linkedin.metadata.systemmetadata.SystemMetadataScrollResult;
+import com.linkedin.metadata.systemmetadata.SystemMetadataService;
 import com.linkedin.metadata.utils.UnknownDataGuard;
 import com.linkedin.metadata.utils.retry.ExponentialBackoffRetry;
 import io.datahubproject.metadata.context.OperationContext;
@@ -38,10 +38,6 @@ import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import javax.annotation.concurrent.ThreadSafe;
 import lombok.extern.slf4j.Slf4j;
-import org.opensearch.action.search.SearchResponse;
-import org.opensearch.index.query.BoolQueryBuilder;
-import org.opensearch.index.query.QueryBuilders;
-import org.opensearch.search.SearchHit;
 
 /**
  * Generic service for checking and fixing consistency issues across entity types.
@@ -82,7 +78,7 @@ public class ConsistencyService {
   private static final long SCROLL_INITIAL_BACKOFF_MS = 1000L;
 
   private final EntityService<?> entityService;
-  private final ESSystemMetadataDAO esSystemMetadataDAO;
+  private final SystemMetadataService systemMetadataService;
   @Nullable private final GraphClient graphClient;
   private final ConsistencyCheckRegistry checkRegistry;
   private final ConsistencyFixRegistry fixRegistry;
@@ -94,25 +90,25 @@ public class ConsistencyService {
    * Create a ConsistencyService without check-specific configuration.
    *
    * @param entityService entity service for fetching entity data from SQL
-   * @param esSystemMetadataDAO system metadata DAO for querying the system metadata index
+   * @param systemMetadataService system metadata service, scanned to discover entities
    * @param graphClient graph client (may be null)
    * @param checkRegistry registry of consistency checks
    * @param fixRegistry registry of consistency fixes
    */
   public ConsistencyService(
       @Nonnull EntityService<?> entityService,
-      @Nonnull ESSystemMetadataDAO esSystemMetadataDAO,
+      @Nonnull SystemMetadataService systemMetadataService,
       @Nullable GraphClient graphClient,
       @Nonnull ConsistencyCheckRegistry checkRegistry,
       @Nonnull ConsistencyFixRegistry fixRegistry) {
-    this(entityService, esSystemMetadataDAO, graphClient, checkRegistry, fixRegistry, Map.of());
+    this(entityService, systemMetadataService, graphClient, checkRegistry, fixRegistry, Map.of());
   }
 
   /**
    * Create a ConsistencyService with full configuration.
    *
    * @param entityService entity service for fetching entity data from SQL
-   * @param esSystemMetadataDAO system metadata DAO for querying the system metadata index
+   * @param systemMetadataService system metadata service, scanned to discover entities
    * @param graphClient graph client (may be null)
    * @param checkRegistry registry of consistency checks
    * @param fixRegistry registry of consistency fixes
@@ -120,13 +116,13 @@ public class ConsistencyService {
    */
   public ConsistencyService(
       @Nonnull EntityService<?> entityService,
-      @Nonnull ESSystemMetadataDAO esSystemMetadataDAO,
+      @Nonnull SystemMetadataService systemMetadataService,
       @Nullable GraphClient graphClient,
       @Nonnull ConsistencyCheckRegistry checkRegistry,
       @Nonnull ConsistencyFixRegistry fixRegistry,
       @Nonnull Map<String, Map<String, String>> checkConfigs) {
     this.entityService = entityService;
-    this.esSystemMetadataDAO = esSystemMetadataDAO;
+    this.systemMetadataService = systemMetadataService;
     this.graphClient = graphClient;
     this.checkRegistry = checkRegistry;
     this.fixRegistry = fixRegistry;
@@ -362,21 +358,16 @@ public class ConsistencyService {
               .keySet();
     }
 
-    // Build query for system metadata index (URNs are just another filter)
-    BoolQueryBuilder query =
-        buildSystemMetadataQuery(
-            opContext, resolvedEntityType, checks, request.getFilter(), request.getUrns());
-
-    // Scroll system metadata index. A null response is a failed search, not the end of the
+    // Scroll system metadata (URNs are just another filter). A failed read is not the end of the
     // results. Treating it as exhaustion starts the index pass, skips the remaining SQL pages,
     // and can still publish a cursor so the job looks finished.
-    final SearchResponse response = scrollWithRetry(opContext, query, request, resolvedEntityType);
+    final SystemMetadataScrollResult page =
+        scrollWithRetry(
+            opContext,
+            buildScrollRequest(opContext, resolvedEntityType, checks, request),
+            resolvedEntityType);
 
-    if (response.getHits() == null || response.getHits().getHits() == null) {
-      throw new IllegalStateException("Failed to scroll system metadata for " + resolvedEntityType);
-    }
-
-    if (response.getHits().getHits().length == 0) {
+    if (page.recordCount() == 0) {
       return finishBatch(
           opContext,
           resolvedEntityType,
@@ -393,16 +384,16 @@ public class ConsistencyService {
 
     // Extract unique URNs from results. A page of unreadable hits is not the end of SQL: the
     // index pass must wait until the scroll itself cannot continue.
-    Set<Urn> urnsFromEs = UrnExtractionUtils.extractUniqueUrns(response);
+    Set<Urn> urnsFromEs = page.urns();
 
     if (urnsFromEs.isEmpty()) {
-      String nextScrollId = extractNextScrollId(response);
+      String nextScrollId = page.nextScrollId();
       if (nextScrollId != null) {
         log.warn(
             "System metadata page for {} had no readable URNs; continuing the SQL scroll",
             resolvedEntityType);
         return CheckResult.builder()
-            .entitiesScanned(response.getHits().getHits().length)
+            .entitiesScanned(page.recordCount())
             .issuesFound(0)
             .issues(List.of())
             .scrollId(nextScrollId)
@@ -433,7 +424,7 @@ public class ConsistencyService {
       throw new IllegalStateException("Failed to load entities for " + resolvedEntityType, e);
     }
 
-    String nextScrollId = extractNextScrollId(response);
+    String nextScrollId = page.nextScrollId();
     return finishBatch(
         opContext,
         resolvedEntityType,
@@ -562,28 +553,30 @@ public class ConsistencyService {
         .build();
   }
 
-  /** Scrolls the system-metadata index, retrying failed searches; throws if every attempt fails. */
+  /**
+   * Scrolls system metadata, retrying failed reads; throws if every attempt fails. A service that
+   * does not support scrolling fails on the first attempt with its own exception, since retrying
+   * cannot change the answer.
+   */
   @Nonnull
-  private SearchResponse scrollWithRetry(
+  private SystemMetadataScrollResult scrollWithRetry(
       @Nonnull OperationContext opContext,
-      @Nonnull final BoolQueryBuilder query,
-      @Nonnull final CheckBatchRequest request,
+      @Nonnull final SystemMetadataScrollRequest scrollRequest,
       @Nonnull final String entityType) {
-    final SearchResponse[] response = new SearchResponse[1];
+    final SystemMetadataScrollResult[] response = new SystemMetadataScrollResult[1];
+    final UnsupportedOperationException[] unsupported = new UnsupportedOperationException[1];
     final boolean succeeded =
         ExponentialBackoffRetry.run(
             SCROLL_MAX_ATTEMPTS,
             SCROLL_INITIAL_BACKOFF_MS,
             () -> {
-              response[0] =
-                  esSystemMetadataDAO.scroll(
-                      opContext,
-                      query,
-                      request.isIncludeSoftDeleted(),
-                      request.getScrollId(),
-                      null, // pitId
-                      "5m", // keepAlive
-                      request.getBatchSize());
+              try {
+                response[0] = systemMetadataService.scrollRecords(opContext, scrollRequest);
+              } catch (UnsupportedOperationException e) {
+                // Completing the attempt stops the retry; the exception is rethrown below.
+                unsupported[0] = e;
+                return;
+              }
               if (response[0] == null) {
                 throw new IOException("System metadata scroll returned no response");
               }
@@ -595,6 +588,9 @@ public class ConsistencyService {
                     attempt,
                     SCROLL_MAX_ATTEMPTS,
                     error != null ? error.getMessage() : null));
+    if (unsupported[0] != null) {
+      throw unsupported[0];
+    }
     if (!succeeded) {
       throw new IllegalStateException(
           String.format(
@@ -608,8 +604,9 @@ public class ConsistencyService {
    * Count system-metadata documents matching the same discovery query used by {@link #checkBatch}.
    *
    * <p>With {@code keyAspectOnly=true} (upgrade default), the count approximates unique entities.
-   * Returns empty when the ES count query fails ({@link ESSystemMetadataDAO#count} soft-fails).
-   * Validation errors from entity-type resolution propagate to the caller.
+   * Returns empty when the count cannot be obtained: the service's {@code countRecords} returns
+   * empty (as its default does when counting is not supported) or throws. Validation errors from
+   * entity-type resolution propagate to the caller.
    *
    * @param opContext operation context
    * @param request same shape as checkBatch (entity type, check IDs, filter, URNs)
@@ -624,11 +621,10 @@ public class ConsistencyService {
     if (checks.isEmpty()) {
       return Optional.of(0L);
     }
-    BoolQueryBuilder query =
-        buildSystemMetadataQuery(
-            opContext, resolvedEntityType, checks, request.getFilter(), request.getUrns());
+    SystemMetadataScrollRequest scrollRequest =
+        buildScrollRequest(opContext, resolvedEntityType, checks, request);
     try {
-      return esSystemMetadataDAO.count(opContext, query, request.isIncludeSoftDeleted());
+      return systemMetadataService.countRecords(opContext, scrollRequest);
     } catch (RuntimeException e) {
       log.warn("countMatching failed (continuing without total): {}", e.getMessage(), e);
       return Optional.empty();
@@ -851,82 +847,33 @@ public class ConsistencyService {
   // ============================================================================
 
   /**
-   * Build a BoolQueryBuilder for the system metadata index.
+   * Build the system metadata scan for a batch: which records select the entities to check.
    *
    * <p>Package-private for testing.
    *
    * @param opContext operation context (used to resolve key aspect when keyAspectOnly)
-   * @param entityType entity type
+   * @param entityType resolved entity type
    * @param checks checks to run
-   * @param filter optional filter configuration
-   * @param urns optional URN filter - when provided, limits query to these specific URNs
-   * @return BoolQueryBuilder for the system metadata index
+   * @param request the batch request (URNs, filter, soft-delete, scroll id, batch size)
+   * @return the store-neutral scan request
    */
-  BoolQueryBuilder buildSystemMetadataQuery(
+  @Nonnull
+  SystemMetadataScrollRequest buildScrollRequest(
       @Nullable OperationContext opContext,
       @Nonnull String entityType,
       @Nonnull List<ConsistencyCheck> checks,
-      @Nullable SystemMetadataFilter filter,
-      @Nullable Set<Urn> urns) {
-
-    BoolQueryBuilder query = QueryBuilders.boolQuery();
-
-    // Filter by entity type via URN prefix
-    query.filter(QueryBuilders.prefixQuery("urn", "urn:li:" + entityType + ":"));
-
-    // Filter by specific URNs if provided
-    if (urns != null && !urns.isEmpty()) {
-      Set<String> urnStrings =
-          urns.stream().map(Urn::toString).collect(java.util.stream.Collectors.toSet());
-      query.filter(QueryBuilders.termsQuery("urn", urnStrings));
-    }
-
-    // Filter by aspect if check or config requires it
-    Set<String> targetAspects = getTargetAspects(opContext, entityType, checks, filter);
-    if (!targetAspects.isEmpty()) {
-      if (targetAspects.size() == 1) {
-        query.filter(QueryBuilders.termQuery("aspect", targetAspects.iterator().next()));
-      } else {
-        query.filter(QueryBuilders.termsQuery("aspect", targetAspects));
-      }
-    }
-
-    // Timestamp filters - use aspectModifiedTime (preferred) with aspectCreatedTime fallback
-    if (filter != null && (filter.getGePitEpochMs() != null || filter.getLePitEpochMs() != null)) {
-      BoolQueryBuilder timestampQuery = QueryBuilders.boolQuery();
-
-      // Try aspectModifiedTime first
-      BoolQueryBuilder modifiedTimeQuery = QueryBuilders.boolQuery();
-      modifiedTimeQuery.must(QueryBuilders.existsQuery("aspectModifiedTime"));
-      if (filter.getGePitEpochMs() != null) {
-        modifiedTimeQuery.must(
-            QueryBuilders.rangeQuery("aspectModifiedTime").gte(filter.getGePitEpochMs()));
-      }
-      if (filter.getLePitEpochMs() != null) {
-        modifiedTimeQuery.must(
-            QueryBuilders.rangeQuery("aspectModifiedTime").lte(filter.getLePitEpochMs()));
-      }
-
-      // Fallback to aspectCreatedTime if aspectModifiedTime doesn't exist
-      BoolQueryBuilder createdTimeQuery = QueryBuilders.boolQuery();
-      createdTimeQuery.mustNot(QueryBuilders.existsQuery("aspectModifiedTime"));
-      if (filter.getGePitEpochMs() != null) {
-        createdTimeQuery.must(
-            QueryBuilders.rangeQuery("aspectCreatedTime").gte(filter.getGePitEpochMs()));
-      }
-      if (filter.getLePitEpochMs() != null) {
-        createdTimeQuery.must(
-            QueryBuilders.rangeQuery("aspectCreatedTime").lte(filter.getLePitEpochMs()));
-      }
-
-      timestampQuery.should(modifiedTimeQuery);
-      timestampQuery.should(createdTimeQuery);
-      timestampQuery.minimumShouldMatch(1);
-
-      query.filter(timestampQuery);
-    }
-
-    return query;
+      @Nonnull CheckBatchRequest request) {
+    SystemMetadataFilter filter = request.getFilter();
+    return SystemMetadataScrollRequest.builder()
+        .entityType(entityType)
+        .urns(request.getUrns())
+        .aspectNames(getTargetAspects(opContext, entityType, checks, filter))
+        .minAspectTimeMs(filter != null ? filter.getGePitEpochMs() : null)
+        .maxAspectTimeMs(filter != null ? filter.getLePitEpochMs() : null)
+        .includeSoftDeleted(request.isIncludeSoftDeleted())
+        .scrollId(request.getScrollId())
+        .batchSize(request.getBatchSize())
+        .build();
   }
 
   /**
@@ -981,33 +928,6 @@ public class ConsistencyService {
     }
 
     return aspects;
-  }
-
-  /**
-   * Extract next scroll ID from search response for pagination.
-   *
-   * <p>Package-private for testing.
-   *
-   * @param response search response
-   * @return scroll ID or null if no more results
-   */
-  @Nullable
-  String extractNextScrollId(@Nonnull SearchResponse response) {
-    SearchHit[] hits = response.getHits().getHits();
-    if (hits.length == 0) {
-      return null;
-    }
-
-    // Get sort values from last hit for search_after pagination
-    SearchHit lastHit = hits[hits.length - 1];
-    Object[] sortValues = lastHit.getSortValues();
-    if (sortValues == null || sortValues.length == 0) {
-      return null;
-    }
-
-    // Create SearchAfterWrapper and encode as scrollId
-    SearchAfterWrapper wrapper = new SearchAfterWrapper(sortValues, null, 0);
-    return wrapper.toScrollId();
   }
 
   /**

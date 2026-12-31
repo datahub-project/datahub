@@ -12,6 +12,7 @@ import com.datahub.authorization.role.RoleService;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.data.schema.annotation.PathSpecBasedSchemaAnnotationVisitor;
 import com.linkedin.datahub.graphql.GraphQLEngine;
+import com.linkedin.datahub.graphql.analytics.service.AnalyticsService;
 import com.linkedin.datahub.graphql.featureflags.FeatureFlags;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.entity.client.SystemEntityClient;
@@ -437,6 +438,10 @@ public class GraphQLEngineFactoryTest extends AbstractTestNGSpringContextTests {
     setField(factoryWithAnalytics, "dataHubFileService", dataHubFileService);
     setField(factoryWithAnalytics, "objectStorageClient", objectStorageClient);
     setField(factoryWithAnalytics, "isAnalyticsEnabled", true);
+    setField(
+        factoryWithAnalytics,
+        "analyticsService",
+        new AnalyticsService(indexConvention, entityRegistry, null));
 
     // When
     GraphQLEngine engineWithAnalytics =

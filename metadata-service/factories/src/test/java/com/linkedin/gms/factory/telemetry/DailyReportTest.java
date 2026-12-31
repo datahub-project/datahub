@@ -201,12 +201,19 @@ public class DailyReportTest {
    * initialization failing, but that's expected in tests.
    */
   private DailyReport createDailyReportForTesting() {
+    return createDailyReportForTesting(
+        new AnalyticsService(
+            mockIndexConvention, TestOperationContexts.defaultEntityRegistry(), null));
+  }
+
+  private DailyReport createDailyReportForTesting(AnalyticsService analyticsService) {
     return new DailyReport(
         mockOperationContext,
         mockConfigurationProvider,
         mockEntityService,
         mockGitVersion,
-        mock(MixpanelEventSender.class));
+        mock(MixpanelEventSender.class),
+        analyticsService);
   }
 
   @Test
@@ -222,7 +229,8 @@ public class DailyReportTest {
             mockConfigurationProvider,
             mockEntityService,
             mockGitVersion,
-            sender);
+            sender,
+            null);
     // The startup profile update is queued on the sender, never sent from the constructor.
     verify(sender, times(1)).submit(any(JSONObject.class));
 
@@ -667,6 +675,30 @@ public class DailyReportTest {
         entityCountKeys,
         (long) REPORTED_ENTITY_TYPE_COUNT,
         "every reported entity type should carry a count");
+  }
+
+  /**
+   * Without an analyticsService bean (another usage events implementation that provides none), the
+   * report still goes out, without the metrics that need it.
+   */
+  @Test
+  public void testDailyReportWithoutAnalyticsServiceOmitsAnalytics() throws Exception {
+    stubEverything();
+
+    DailyReport spy = org.mockito.Mockito.spy(createDailyReportForTesting(null));
+    org.mockito.Mockito.doNothing().when(spy).ping(anyString(), any(JSONObject.class));
+    spy.dailyReport();
+
+    org.mockito.ArgumentCaptor<JSONObject> payload =
+        org.mockito.ArgumentCaptor.forClass(JSONObject.class);
+    verify(spy).ping(eq("service-daily"), payload.capture());
+    List<String> keys = keysOf(payload.getValue());
+
+    // Omitted rather than reported as zeros; counts that do not use the service are still sent.
+    assertFalse(keys.contains("dau"));
+    assertFalse(keys.contains("total_assets"));
+    assertFalse(keys.contains("platform_count"));
+    assertTrue(keys.contains("total_user_count"));
   }
 
   /**

@@ -4,6 +4,7 @@ import static com.linkedin.gms.factory.telemetry.TelemetryUtils.DATAHUB_ENGAGE_E
 import static com.linkedin.gms.factory.telemetry.TelemetryUtils.DATAHUB_EVENTS_ENDPOINT;
 
 import com.datahub.telemetry.MixpanelEventSender;
+import com.linkedin.datahub.graphql.analytics.service.AnalyticsService;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
@@ -30,7 +31,8 @@ public class ScheduledAnalyticsFactory {
       ConfigurationProvider configurationProvider,
       EntityService<?> entityService,
       GitVersion gitVersion,
-      @Nullable MetricUtils metricUtils) {
+      @Nullable MetricUtils metricUtils,
+      @Nullable @Qualifier("analyticsService") AnalyticsService analyticsService) {
     // The daily report always goes to DataHub's own collector with DataHub's token, on a client
     // of its own rather than the one TrackingService uses. DailyReport.close() stops the sender
     // when the bean is destroyed.
@@ -40,6 +42,11 @@ public class ScheduledAnalyticsFactory {
             new MixpanelAPI(DATAHUB_EVENTS_ENDPOINT, DATAHUB_ENGAGE_ENDPOINT),
             metricUtils);
     return new DailyReport(
-        systemOperationContext, configurationProvider, entityService, gitVersion, sender);
+        systemOperationContext,
+        configurationProvider,
+        entityService,
+        gitVersion,
+        sender,
+        analyticsService);
   }
 }

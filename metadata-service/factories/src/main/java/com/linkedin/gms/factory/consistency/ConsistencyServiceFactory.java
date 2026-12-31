@@ -9,7 +9,7 @@ import com.linkedin.metadata.config.ConsistencyChecksConfiguration;
 import com.linkedin.metadata.config.DataHubAppConfiguration;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.graph.GraphClient;
-import com.linkedin.metadata.systemmetadata.ESSystemMetadataDAO;
+import com.linkedin.metadata.systemmetadata.SystemMetadataService;
 import java.util.List;
 import java.util.Map;
 import javax.annotation.Nonnull;
@@ -74,7 +74,7 @@ public class ConsistencyServiceFactory {
    * Create the generic consistency service.
    *
    * @param entityService entity service for fetching entity data from SQL
-   * @param esSystemMetadataDAO system metadata DAO for querying the system metadata index
+   * @param systemMetadataService the selected system metadata service, scanned to discover entities
    * @param graphClient graph client
    * @param checkRegistry the check registry
    * @param fixRegistry the fix registry
@@ -85,7 +85,7 @@ public class ConsistencyServiceFactory {
   @Nonnull
   public ConsistencyService consistencyService(
       @Qualifier("entityService") final EntityService<?> entityService,
-      @Qualifier("esSystemMetadataDAO") final ESSystemMetadataDAO esSystemMetadataDAO,
+      @Qualifier("systemMetadataService") final SystemMetadataService systemMetadataService,
       @Qualifier("graphClient") final GraphClient graphClient,
       @Qualifier("genericConsistencyCheckRegistry") final ConsistencyCheckRegistry checkRegistry,
       @Qualifier("genericConsistencyFixRegistry") final ConsistencyFixRegistry fixRegistry,
@@ -98,6 +98,11 @@ public class ConsistencyServiceFactory {
     }
 
     return new ConsistencyService(
-        entityService, esSystemMetadataDAO, graphClient, checkRegistry, fixRegistry, checkConfigs);
+        entityService,
+        systemMetadataService,
+        graphClient,
+        checkRegistry,
+        fixRegistry,
+        checkConfigs);
   }
 }

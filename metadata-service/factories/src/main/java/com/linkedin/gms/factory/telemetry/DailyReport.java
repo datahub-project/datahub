@@ -33,6 +33,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 import org.joda.time.DateTime;
 import org.json.JSONObject;
@@ -51,6 +52,9 @@ public class DailyReport {
   private final ConfigurationProvider _configurationProvider;
   private final EntityService<?> _entityService;
   private final GitVersion _gitVersion;
+
+  /** Absent when the configured usage events implementation does not provide one. */
+  @Nullable private final AnalyticsService analyticsService;
 
   private static final String MIXPANEL_TOKEN = "5ee83d940754d63cacbf7d34daa6f44a";
 
@@ -100,12 +104,19 @@ public class DailyReport {
       ConfigurationProvider configurationProvider,
       EntityService<?> entityService,
       GitVersion gitVersion,
-      @Nonnull MixpanelEventSender mixpanelSender) {
+      @Nonnull MixpanelEventSender mixpanelSender,
+      @Nullable AnalyticsService analyticsService) {
     this.systemOperationContext = systemOperationContext;
     this._configurationProvider = configurationProvider;
     this._entityService = entityService;
     this._gitVersion = gitVersion;
     this.mixpanelSender = mixpanelSender;
+    this.analyticsService = analyticsService;
+    if (analyticsService == null) {
+      log.info(
+          "No analyticsService bean: the daily report omits active user counts and metadata"
+              + " analytics");
+    }
     try {
       String clientId = getClientId(systemOperationContext, entityService);
 
@@ -127,12 +138,6 @@ public class DailyReport {
   // statistics to send daily
   @Scheduled(fixedDelay = 24 * 60 * 60 * 1000)
   public void dailyReport() {
-    AnalyticsService analyticsService =
-        new AnalyticsService(
-            systemOperationContext.getSearchContext().getIndexConvention(),
-            systemOperationContext.getEntityRegistry(),
-            entityIndexConfiguration());
-
     DateTime endDate = DateTime.now();
     DateTime yesterday = endDate.minusDays(1);
     DateTime lastWeek = endDate.minusWeeks(1);
@@ -154,22 +159,24 @@ public class DailyReport {
 
     // TODO(opcontext-pr6): cannot use per-event opContext — scheduled telemetry job, no per-event
     // context available
-    try {
-      Map<String, Integer> activeUsers =
-          analyticsService.getUniqueCountsByRange(
-              systemOperationContext,
-              analyticsService.getUsageIndexName(systemOperationContext),
-              activeUserRanges,
-              BROWSER_ID);
-      activeUserRanges
-          .keySet()
-          .forEach(key -> report.put(key, anonymizeCount(activeUsers.get(key))));
-    } catch (Exception e) {
-      // Omit the keys rather than reporting zeros - an absent metric is honest, a fabricated
-      // zero is indistinguishable from a genuinely idle instance. Log the cause, not just the
-      // message: the message is usually the opaque "Search query failed:" wrapper, and this line
-      // is the only signal an operator gets that the metrics were dropped.
-      log.warn("Failed to collect active user counts", e);
+    if (analyticsService != null) {
+      try {
+        Map<String, Integer> activeUsers =
+            analyticsService.getUniqueCountsByRange(
+                systemOperationContext,
+                analyticsService.getUsageIndexName(systemOperationContext),
+                activeUserRanges,
+                BROWSER_ID);
+        activeUserRanges
+            .keySet()
+            .forEach(key -> report.put(key, anonymizeCount(activeUsers.get(key))));
+      } catch (Exception e) {
+        // Omit the keys rather than reporting zeros - an absent metric is honest, a fabricated
+        // zero is indistinguishable from a genuinely idle instance. Log the cause, not just the
+        // message: the message is usually the opaque "Search query failed:" wrapper, and this
+        // line is the only signal an operator gets that the metrics were dropped.
+        log.warn("Failed to collect active user counts", e);
+      }
     }
 
     report.put("server_type", _configurationProvider.getDatahub().getServerType());
@@ -184,11 +191,13 @@ public class DailyReport {
     report.put("total_service_account_count", anonymizeCount(totalServiceAccountCount));
 
     // Add metadata analytics
-    try {
-      addMetadataAnalytics(analyticsService, report);
-    } catch (Exception e) {
-      log.warn("Failed to collect metadata analytics: {}", e.getMessage());
-      // Continue with report even if metadata collection fails
+    if (analyticsService != null) {
+      try {
+        addMetadataAnalytics(analyticsService, report);
+      } catch (Exception e) {
+        log.warn("Failed to collect metadata analytics: {}", e.getMessage());
+        // Continue with report even if metadata collection fails
+      }
     }
 
     ping("service-daily", report);

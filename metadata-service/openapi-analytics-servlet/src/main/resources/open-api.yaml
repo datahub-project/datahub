@@ -30,3 +30,9 @@ paths:
             application/json:
               schema:
                 type: string
+        '501':
+          description: "Not available: the configured usage events implementation is not Elasticsearch"
+          content:
+            application/json:
+              schema:
+                type: string
