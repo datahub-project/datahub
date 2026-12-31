@@ -56,7 +56,8 @@ export default function SelectedSearchFilters({
                 negated: condition.negated,
             };
         });
-        onChangeFilters(newSelectedFilters);
+        const excludedFilters = selectedFilters.filter((filter) => EXCLUDED_ACTIVE_FILTERS.includes(filter.field));
+        onChangeFilters([...newSelectedFilters, ...excludedFilters]);
     };
 
     return (
