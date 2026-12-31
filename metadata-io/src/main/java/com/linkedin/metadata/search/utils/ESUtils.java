@@ -1181,6 +1181,9 @@ public class ESUtils {
       @Nullable final Object opContext,
       @Nonnull final String filterField,
       @Nullable final AspectRetriever aspectRetriever) {
+    if (opContext instanceof OperationContext searchContext && usesIndexFieldNames(searchContext)) {
+      return filterField;
+    }
     // Only structured-property filters need definition lookup to sanitize/version the ES field
     // name. Non-SP fields pass through unchanged aside from stripping known subfield suffixes.
     String fieldName =
@@ -1194,6 +1197,12 @@ public class ESUtils {
             .orElse(filterField);
 
     return replaceSuffix(fieldName);
+  }
+
+  private static boolean usesIndexFieldNames(@Nonnull final OperationContext opContext) {
+    return opContext.isSystemAuth()
+        && Boolean.TRUE.equals(
+            opContext.getSearchContext().getSearchFlags().isFilterOnIndexFieldNames());
   }
 
   /**

@@ -18,6 +18,7 @@ import static org.testng.Assert.fail;
 
 import com.datahub.authorization.config.ViewAuthorizationConfiguration;
 import com.datahub.context.OperationFingerprint;
+import com.datahub.plugins.auth.authorization.Authorizer;
 import com.google.common.collect.ImmutableList;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.SetMode;
@@ -56,6 +57,7 @@ import com.linkedin.r2.RemoteInvocationException;
 import com.linkedin.structured.StructuredPropertyDefinition;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.OperationContextConfig;
+import io.datahubproject.metadata.context.RequestContext;
 import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.metadata.context.SearchContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
@@ -65,6 +67,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
+import java.util.function.UnaryOperator;
 import java.util.stream.Collectors;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
@@ -1684,6 +1687,25 @@ public class ESUtilsTest {
             false,
             missingRetriever),
         "structuredProperties.transientMiss");
+  }
+
+  @Test
+  public void testToParentFieldKeepsIndexFieldNamesOnlyForSystemSearches() {
+    final String field = "structuredProperties.ab.fgh.ten";
+    final OperationContext system = TestOperationContexts.systemContextNoSearchAuthorization();
+    final OperationContext caller =
+        system.asSession(
+            RequestContext.TEST, Authorizer.EMPTY, TestOperationContexts.TEST_USER_AUTH);
+    final UnaryOperator<OperationContext> asIndexFields =
+        context -> context.withSearchFlags(flags -> flags.setFilterOnIndexFieldNames(true));
+
+    assertEquals(
+        ESUtils.toParentField(asIndexFields.apply(system), field, aspectRetrieverV1), field);
+    for (OperationContext rewritten : List.of(system, asIndexFields.apply(caller))) {
+      assertEquals(
+          ESUtils.toParentField(rewritten, field, aspectRetrieverV1),
+          "structuredProperties._versioned.ab_fgh_ten.00000000000001.string");
+    }
   }
 
   @Test

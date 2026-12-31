@@ -169,4 +169,11 @@ record SearchFlags {
    * and engine lookup. The resolved template is not written back onto this field.
    */
   searchTemplate: optional Urn
+
+  /**
+   * Exists filters on structured properties name the index field itself, so it is searched as
+   * written instead of being resolved to the property's current version. Only for system searches;
+   * ignored for any other caller.
+   */
+  filterOnIndexFieldNames: optional boolean = false
 }

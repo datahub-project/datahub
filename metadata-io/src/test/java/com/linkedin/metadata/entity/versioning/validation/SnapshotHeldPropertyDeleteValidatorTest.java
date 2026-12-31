@@ -8,6 +8,7 @@ import static com.linkedin.metadata.Constants.STRUCTURED_PROPERTY_KEY_ASPECT_NAM
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.mock;
@@ -28,6 +29,7 @@ import com.linkedin.metadata.aspect.batch.BatchItem;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.entity.SearchRetriever;
+import com.linkedin.metadata.query.filter.ConjunctiveCriterion;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
@@ -36,6 +38,7 @@ import com.linkedin.structured.StructuredPropertyDefinition;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ValidationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import org.mockito.ArgumentCaptor;
@@ -89,7 +92,7 @@ public class SnapshotHeldPropertyDeleteValidatorTest {
   }
 
   @Test
-  public void searchesSnapshotsOnly() {
+  public void searchesSnapshotsOnlyAndEveryVersionOfTheDefinition() {
     mockSnapshotHolders();
 
     validate(STRUCTURED_PROPERTY_KEY_ASPECT_NAME);
@@ -102,10 +105,17 @@ public class SnapshotHeldPropertyDeleteValidatorTest {
             isNull(),
             eq(1),
             anyList(),
-            eq(SearchRetriever.RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS_INCLUDE_SOFT_DELETED));
-    assertTrue(
-        filter.getValue().getOr().get(0).getAnd().stream()
-            .anyMatch(c -> IS_SNAPSHOT_FIELD_NAME.equals(c.getField()) && !c.isNegated()));
+            argThat(flags -> flags.isFilterOnIndexFieldNames() && flags.isIncludeSoftDeleted()));
+    List<String> searchedFields = new ArrayList<>();
+    for (ConjunctiveCriterion branch : filter.getValue().getOr()) {
+      searchedFields.add(branch.getAnd().get(0).getField());
+      assertTrue(
+          branch.getAnd().stream()
+              .anyMatch(c -> IS_SNAPSHOT_FIELD_NAME.equals(c.getField()) && !c.isNegated()));
+    }
+    assertEquals(
+        searchedFields,
+        List.of("structuredProperties.my_prop", "structuredProperties._versioned.my_prop"));
   }
 
   @Test

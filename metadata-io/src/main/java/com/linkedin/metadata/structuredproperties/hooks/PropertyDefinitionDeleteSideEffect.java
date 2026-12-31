@@ -17,7 +17,6 @@ import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.patch.PatchOperationType;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect;
-import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.structuredproperties.util.EntityWithPropertyIterator;
@@ -124,13 +123,8 @@ public class PropertyDefinitionDeleteSideEffect extends MCPSideEffect {
             .propertyUrn(propertyUrn)
             .definition(definition)
             .searchRetriever(retrieverContext.getSearchRetriever())
-            // The property is soft-deleted before a hard delete of its definition alone, and stays
-            // so; search refuses a filter on it unless the search includes soft-deleted content.
-            // That also clears values from soft-deleted entities, so a restore doesn't bring them
-            // back.
-            .searchFlags(
-                SearchRetriever.RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS_INCLUDE_SOFT_DELETED)
-            // A search over every version returns snapshots too, and those must never be patched.
+            // Soft-deleted entities are cleared too, so a restore doesn't bring the value back.
+            // Snapshots must never be patched.
             .narrowFilter(FilterUtils::excludeVersionSnapshots)
             // Without a registry (strict handling) every listed entity type is searched.
             .entityRegistry(

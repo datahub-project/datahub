@@ -7,7 +7,7 @@ snapshot's status can still change (soft delete).
 
 from __future__ import annotations
 
-from typing import Iterator
+from typing import Iterator, Optional
 
 import pytest
 
@@ -109,24 +109,31 @@ def test_caller_cannot_move_latest_of_a_snapshot_set(
     assert after["latest"] == before["latest"]
 
 
-@pytest.fixture
-def structured_property(auth_session: TestSessionWrapper) -> Iterator[str]:
-    # No dot in the name: search checks filters on such a property against its status.
-    name = f"snapretention{sh.unique_suffix()}"
-    urn = f"urn:li:structuredProperty:{name}"
+def _define_property(
+    auth_session: TestSessionWrapper, urn: str, **changes: str
+) -> None:
     response = sh.upsert(
         auth_session,
         "structuredProperty",
         urn,
         {
             "propertyDefinition": {
-                "qualifiedName": name,
+                "qualifiedName": urn.rsplit(":", 1)[1],
                 "valueType": "urn:li:dataType:datahub.string",
                 "entityTypes": ["urn:li:entityType:datahub.dataset"],
+                **changes,
             }
         },
     )
     assert response.status_code == 200, response.text
+
+
+@pytest.fixture
+def structured_property(auth_session: TestSessionWrapper) -> Iterator[str]:
+    # No dot in the name: search looks up the property behind a filter on such a name, to check its
+    # status and to use the field of its current version.
+    urn = f"urn:li:structuredProperty:snapretention{sh.unique_suffix()}"
+    _define_property(auth_session, urn)
     # A value indexed before the property's search mapping exists can't be found by search.
     wait_for_writes_to_sync()
     yield urn
@@ -140,9 +147,24 @@ def _soft_delete_property(auth_session: TestSessionWrapper, urn: str) -> None:
     assert response.status_code == 200, response.text
 
 
+@pytest.mark.parametrize(
+    "held_version,new_version",
+    [
+        (None, None),
+        (None, "20240614080000"),
+        ("20240614080000", "20240615080000"),
+    ],
+)
 def test_property_held_by_a_snapshot_can_only_be_soft_deleted(
-    auth_session: TestSessionWrapper, orders: str, structured_property: str
+    auth_session: TestSessionWrapper,
+    orders: str,
+    structured_property: str,
+    held_version: Optional[str],
+    new_version: Optional[str],
 ) -> None:
+    if held_version:
+        _define_property(auth_session, structured_property, version=held_version)
+        wait_for_writes_to_sync()
     assigned = sh.upsert(
         auth_session,
         "dataset",
@@ -161,6 +183,10 @@ def test_property_held_by_a_snapshot_can_only_be_soft_deleted(
     assert assigned.status_code == 200, assigned.text
     sh.snapshot_ok(auth_session, orders, expected_latest="HEAD")
     wait_for_writes_to_sync()
+    if new_version:
+        # The snapshot's value stays in the search field of the version it was indexed under.
+        _define_property(auth_session, structured_property, version=new_version)
+        wait_for_writes_to_sync()
 
     _soft_delete_property(auth_session, structured_property)
     code, text = sh.hard_delete(auth_session, "structuredProperty", structured_property)

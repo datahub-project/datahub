@@ -12,7 +12,6 @@ import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectPayloadValidator;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
-import com.linkedin.metadata.entity.SearchRetriever;
 import com.linkedin.metadata.structuredproperties.util.EntityWithPropertyIterator;
 import com.linkedin.metadata.utils.elasticsearch.FilterUtils;
 import com.linkedin.structured.StructuredPropertyDefinition;
@@ -39,7 +38,9 @@ import lombok.experimental.Accessors;
  *
  * <p>Holders are found through search, which lags behind commits by the index refresh interval plus
  * any consumer lag. A snapshot that copied the value just before the property was soft-deleted can
- * be missed by a hard delete that follows within that window.
+ * be missed by a hard delete that follows within that window. So can a snapshot taken before the
+ * definition's version last changed, once system update has rebuilt the index: the rebuilt mapping
+ * has only the current version's field.
  */
 @Setter
 @Getter
@@ -100,16 +101,13 @@ public class SnapshotHeldPropertyDeleteValidator extends AspectPayloadValidator 
     if (definition == null) {
       return false;
     }
-    // All versions and soft-deleted documents: a snapshot is never the latest version, and a
-    // soft-deleted snapshot still holds its value.
     final EntityWithPropertyIterator holders =
         EntityWithPropertyIterator.builder()
             .propertyUrn(propertyUrn)
             .definition(new StructuredPropertyDefinition(definition.data()))
             .searchRetriever(retrieverContext.getSearchRetriever())
             .entityRegistry(retrieverContext.getAspectRetriever().getEntityRegistry())
-            .searchFlags(
-                SearchRetriever.RETRIEVER_SEARCH_FLAGS_NO_CACHE_ALL_VERSIONS_INCLUDE_SOFT_DELETED)
+            .anyDefinitionVersion(true)
             .narrowFilter(FilterUtils::onlyVersionSnapshots)
             .count(1)
             .build();
