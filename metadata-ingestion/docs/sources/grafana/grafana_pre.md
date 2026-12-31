@@ -36,6 +36,7 @@ For full metadata extraction including lineage, containers, and detailed panel i
    - View user information
    - Access detailed dashboard metadata
    - Read panel configurations and transformations
+3. When using stateful stale-metadata removal (`stateful_ingestion.remove_stale_metadata: true`), automatically clearing a stale parent link after a previously nested folder moves to the top level requires a `datahub-rest` sink targeting the same GMS server as the DataHub graph connection and a DataHub token permitted to delete aspects. Without those, the folder's `browsePathsV2` still updates to root, while the prior `container` aspect remains until cleared and the run reports an info or warning entry.
 
 #### Basic Mode (Limited Permissions)
 

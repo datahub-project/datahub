@@ -4,6 +4,7 @@ from pydantic import ValidationError
 from datahub.configuration.common import AllowDenyPattern
 from datahub.ingestion.source.grafana.constants import FolderPlacement
 from datahub.ingestion.source.grafana.folder_hierarchy import (
+    FolderHierarchy,
     FolderParentOutcome,
     OrderedFolder,
     ParentResolutionStatus,
@@ -48,10 +49,65 @@ def test_ordered_folder_model_invariants():
     for outcome in (
         FolderParentOutcome.ROOT,
         FolderParentOutcome.PARENT_MISSING,
+        FolderParentOutcome.PARENT_UID_MISMATCH,
         FolderParentOutcome.CYCLE_BROKEN,
     ):
         with pytest.raises(ValidationError):
             OrderedFolder(folder=folder, outcome=outcome, parent_folder_id="9")
+
+
+def test_folder_hierarchy_model_invariants():
+    parent = Folder(id="1", title="Parent")
+    child = Folder(id="2", title="Child")
+    valid = FolderHierarchy(
+        ordered_folders=(
+            OrderedFolder(folder=parent, outcome=FolderParentOutcome.ROOT),
+            OrderedFolder(
+                folder=child,
+                outcome=FolderParentOutcome.NESTED,
+                parent_folder_id="1",
+            ),
+        ),
+        filtered_ids=frozenset({"3"}),
+    )
+    assert valid.placements() == {
+        "1": FolderPlacement.PLACED,
+        "2": FolderPlacement.PLACED,
+        "3": FolderPlacement.FILTERED,
+    }
+
+    # Cannot be both ordered and filtered.
+    with pytest.raises(ValidationError):
+        FolderHierarchy(
+            ordered_folders=(
+                OrderedFolder(folder=parent, outcome=FolderParentOutcome.ROOT),
+            ),
+            filtered_ids=frozenset({"1"}),
+        )
+
+    # Duplicate ids in ordered_folders are rejected.
+    with pytest.raises(ValidationError):
+        FolderHierarchy(
+            ordered_folders=(
+                OrderedFolder(folder=parent, outcome=FolderParentOutcome.ROOT),
+                OrderedFolder(folder=parent, outcome=FolderParentOutcome.ROOT),
+            ),
+            filtered_ids=frozenset(),
+        )
+
+    # Child cannot precede its parent.
+    with pytest.raises(ValidationError):
+        FolderHierarchy(
+            ordered_folders=(
+                OrderedFolder(
+                    folder=child,
+                    outcome=FolderParentOutcome.NESTED,
+                    parent_folder_id="1",
+                ),
+                OrderedFolder(folder=parent, outcome=FolderParentOutcome.ROOT),
+            ),
+            filtered_ids=frozenset(),
+        )
 
 
 @pytest.mark.parametrize(
@@ -149,7 +205,7 @@ def test_order_folders_three_levels_out_of_order():
         ("2", FolderParentOutcome.NESTED, "1"),
         ("3", FolderParentOutcome.NESTED, "2"),
     ]
-    assert hierarchy.placements == {
+    assert hierarchy.placements() == {
         "1": FolderPlacement.PLACED,
         "2": FolderPlacement.PLACED,
         "3": FolderPlacement.PLACED,
@@ -174,7 +230,7 @@ def test_order_folders_excludes_entire_subtree_of_denied_parent():
         (item.folder.id, item.outcome, item.parent_folder_id)
         for item in hierarchy.ordered_folders
     ] == [("4", FolderParentOutcome.ROOT, None)]
-    assert hierarchy.placements == {
+    assert hierarchy.placements() == {
         "1": FolderPlacement.FILTERED,
         "2": FolderPlacement.FILTERED,
         "3": FolderPlacement.FILTERED,
@@ -199,7 +255,7 @@ def test_order_folders_excludes_descendants_of_denied_middle_folder():
         (item.folder.id, item.outcome, item.parent_folder_id)
         for item in hierarchy.ordered_folders
     ] == [("1", FolderParentOutcome.ROOT, None)]
-    assert hierarchy.placements == {
+    assert hierarchy.placements() == {
         "1": FolderPlacement.PLACED,
         "2": FolderPlacement.FILTERED,
         "3": FolderPlacement.FILTERED,
@@ -225,7 +281,7 @@ def test_order_folders_allow_pattern_excludes_non_matching_subfolders():
         (item.folder.id, item.outcome, item.parent_folder_id)
         for item in hierarchy.ordered_folders
     ] == [("1", FolderParentOutcome.ROOT, None)]
-    assert hierarchy.placements == {
+    assert hierarchy.placements() == {
         "1": FolderPlacement.PLACED,
         "2": FolderPlacement.FILTERED,
         "3": FolderPlacement.FILTERED,
@@ -247,8 +303,8 @@ def test_order_folders_cycle_with_filtered_member_excludes_cycle_and_descendants
         [folder_c, folder_b, folder_a], AllowDenyPattern(deny=["^Denied$"])
     )
 
-    assert hierarchy.ordered_folders == []
-    assert hierarchy.placements == {
+    assert hierarchy.ordered_folders == ()
+    assert hierarchy.placements() == {
         "1": FolderPlacement.FILTERED,
         "2": FolderPlacement.FILTERED,
         "3": FolderPlacement.FILTERED,
@@ -322,4 +378,71 @@ def test_order_folders_missing_parent_keeps_descendant_nested():
     ] == [
         ("2", FolderParentOutcome.PARENT_MISSING, None),
         ("3", FolderParentOutcome.NESTED, "2"),
+    ]
+
+
+def test_order_folders_excludes_subtree_when_unlisted_parent_title_is_filtered():
+    # Parent "Team A" is not in the listing (e.g. "Shared with me"), but child
+    # carries folderTitle="Team A", so child and its descendant stay filtered.
+    child = Folder.model_validate(
+        {
+            "id": "2",
+            "uid": "c2",
+            "title": "Shared Sub",
+            "folderUid": "unlisted-parent",
+            "folderTitle": "Team A",
+        }
+    )
+    grandchild = Folder.model_validate(
+        {"id": "3", "uid": "g3", "title": "Deep", "folderUid": "c2"}
+    )
+    allowed = Folder.model_validate({"id": "4", "uid": "a4", "title": "Team B"})
+
+    hierarchy = order_folders(
+        [grandchild, child, allowed], AllowDenyPattern(deny=["^Team A$"])
+    )
+
+    assert [
+        (item.folder.id, item.outcome, item.parent_folder_id)
+        for item in hierarchy.ordered_folders
+    ] == [("4", FolderParentOutcome.ROOT, None)]
+    assert hierarchy.placements() == {
+        "2": FolderPlacement.FILTERED,
+        "3": FolderPlacement.FILTERED,
+        "4": FolderPlacement.PLACED,
+    }
+
+
+def test_order_folders_distinguishes_uid_mismatch_from_missing_parent():
+    other = Folder.model_validate({"id": "1", "uid": "other", "title": "Other"})
+    uid_mismatch = Folder.model_validate(
+        {
+            "id": "2",
+            "uid": "c2",
+            "title": "Mismatch",
+            "folderUid": "wrong-uid",
+            "folderId": "1",
+        }
+    )
+    missing = Folder.model_validate(
+        {
+            "id": "3",
+            "uid": "c3",
+            "title": "Missing",
+            "folderUid": "missing-uid",
+            "folderId": "99",
+        }
+    )
+
+    hierarchy = order_folders(
+        [other, uid_mismatch, missing], AllowDenyPattern.allow_all()
+    )
+
+    assert [
+        (item.folder.id, item.outcome, item.parent_folder_id)
+        for item in hierarchy.ordered_folders
+    ] == [
+        ("1", FolderParentOutcome.ROOT, None),
+        ("2", FolderParentOutcome.PARENT_UID_MISMATCH, None),
+        ("3", FolderParentOutcome.PARENT_MISSING, None),
     ]

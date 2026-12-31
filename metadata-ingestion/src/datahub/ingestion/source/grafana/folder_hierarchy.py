@@ -1,4 +1,4 @@
-from typing import Dict, List, Literal, Optional, Sequence, Set
+from typing import Dict, FrozenSet, List, Optional, Sequence, Set, Tuple
 
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -7,6 +7,7 @@ from datahub.ingestion.source.grafana.constants import (
     GRAFANA_GENERAL_FOLDER_ID,
     GRAFANA_GENERAL_FOLDER_UID,
     FolderPlacement,
+    RecordedFolderPlacement,
 )
 from datahub.ingestion.source.grafana.models import Folder
 from datahub.utilities.str_enum import StrEnum
@@ -40,6 +41,7 @@ class FolderParentOutcome(StrEnum):
     ROOT = "root"
     NESTED = "nested"
     PARENT_MISSING = "parent_missing"
+    PARENT_UID_MISMATCH = "parent_uid_mismatch"
     CYCLE_BROKEN = "cycle_broken"
 
 
@@ -65,8 +67,39 @@ class OrderedFolder(BaseModel):
 class FolderHierarchy(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    ordered_folders: List[OrderedFolder]
-    placements: Dict[str, Literal[FolderPlacement.PLACED, FolderPlacement.FILTERED]]
+    ordered_folders: Tuple[OrderedFolder, ...]
+    filtered_ids: FrozenSet[str]
+
+    @model_validator(mode="after")
+    def _validate_hierarchy(self) -> "FolderHierarchy":
+        seen_ids: Set[str] = set()
+        for item in self.ordered_folders:
+            folder_id = item.folder.id
+            if folder_id in self.filtered_ids:
+                raise ValueError(
+                    f"folder {folder_id!r} cannot be both ordered and filtered"
+                )
+            if folder_id in seen_ids:
+                raise ValueError(
+                    f"duplicate folder id {folder_id!r} in ordered_folders"
+                )
+            if (
+                item.parent_folder_id is not None
+                and item.parent_folder_id not in seen_ids
+            ):
+                raise ValueError(
+                    f"folder {folder_id!r} precedes its parent {item.parent_folder_id!r}"
+                )
+            seen_ids.add(folder_id)
+        return self
+
+    def placements(self) -> Dict[str, RecordedFolderPlacement]:
+        result: Dict[str, RecordedFolderPlacement] = {
+            folder_id: FolderPlacement.FILTERED for folder_id in self.filtered_ids
+        }
+        for item in self.ordered_folders:
+            result[item.folder.id] = FolderPlacement.PLACED
+        return result
 
 
 def resolve_folder_parent(
@@ -110,14 +143,37 @@ def _find_cycle_member(
     return current
 
 
+def _is_unlisted_parent_filtered(
+    folder: Folder,
+    resolved: ResolvedFolderParent,
+    by_id: Dict[str, Folder],
+    folder_pattern: AllowDenyPattern,
+) -> bool:
+    if not folder.folder_title:
+        return False
+    parent_unlisted = resolved.status == ParentResolutionStatus.UNRESOLVED or (
+        resolved.status == ParentResolutionStatus.RESOLVED
+        and resolved.parent_id not in by_id
+    )
+    return parent_unlisted and not folder_pattern.allowed(folder.folder_title)
+
+
 def _collect_filtered_ids(
     folders: Sequence[Folder],
+    by_id: Dict[str, Folder],
+    resolved_parents: Dict[str, ResolvedFolderParent],
     children_by_parent: Dict[str, List[Folder]],
     folder_pattern: AllowDenyPattern,
 ) -> Set[str]:
-    """Return IDs of folders failing folder_pattern and all of their descendants."""
+    """Return IDs of folders failing folder_pattern (including unlisted direct
+    parents via folderTitle) and all of their descendants."""
     filtered_ids: Set[str] = {
-        folder.id for folder in folders if not folder_pattern.allowed(folder.title)
+        folder.id
+        for folder in folders
+        if not folder_pattern.allowed(folder.title)
+        or _is_unlisted_parent_filtered(
+            folder, resolved_parents[folder.id], by_id, folder_pattern
+        )
     }
     queue: List[str] = list(filtered_ids)
     while queue:
@@ -138,6 +194,12 @@ def _initial_root_outcome(
     if resolved.status == ParentResolutionStatus.ROOT:
         return FolderParentOutcome.ROOT
     if resolved.status == ParentResolutionStatus.UNRESOLVED:
+        if (
+            folder.folder_id
+            and folder.folder_id != GRAFANA_GENERAL_FOLDER_ID
+            and folder.folder_id in by_id
+        ):
+            return FolderParentOutcome.PARENT_UID_MISMATCH
         return FolderParentOutcome.PARENT_MISSING
     if resolved.parent_id == folder.id:
         return FolderParentOutcome.CYCLE_BROKEN
@@ -171,10 +233,9 @@ def order_folders(
         ):
             children_by_parent.setdefault(resolved.parent_id, []).append(folder)
 
-    filtered_ids = _collect_filtered_ids(folders, children_by_parent, folder_pattern)
-    placements: Dict[str, Literal[FolderPlacement.PLACED, FolderPlacement.FILTERED]] = {
-        folder_id: FolderPlacement.FILTERED for folder_id in filtered_ids
-    }
+    filtered_ids = _collect_filtered_ids(
+        folders, by_id, resolved_parents, children_by_parent, folder_pattern
+    )
     ordered: List[OrderedFolder] = []
     emitted_ids: Set[str] = set()
 
@@ -185,7 +246,6 @@ def order_folders(
             if current.folder.id in emitted_ids:
                 continue
             emitted_ids.add(current.folder.id)
-            placements[current.folder.id] = FolderPlacement.PLACED
             ordered.append(current)
             for child in reversed(children_by_parent.get(current.folder.id, [])):
                 if child.id not in filtered_ids and child.id not in emitted_ids:
@@ -211,4 +271,7 @@ def order_folders(
         cycle_breaker = _find_cycle_member(folder, by_id, resolved_parents)
         emit_subtree(cycle_breaker, FolderParentOutcome.CYCLE_BROKEN)
 
-    return FolderHierarchy(ordered_folders=ordered, placements=placements)
+    return FolderHierarchy(
+        ordered_folders=tuple(ordered),
+        filtered_ids=frozenset(filtered_ids),
+    )

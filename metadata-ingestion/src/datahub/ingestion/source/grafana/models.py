@@ -394,7 +394,9 @@ class DashboardListing:
 
 @dataclass
 class FolderListing:
-    """The folders /api/search returned, and how many could not be parsed."""
+    """The folders /api/search returned, how many could not be parsed, and whether
+    any listing errors (fetch, non-list, repeated page, or cross-page duplicate) occurred."""
 
     folders: List[Folder] = field(default_factory=list)
     unparseable: int = 0
+    had_errors: bool = False

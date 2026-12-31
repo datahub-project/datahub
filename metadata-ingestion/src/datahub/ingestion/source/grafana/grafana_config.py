@@ -8,6 +8,7 @@ from datahub.configuration.source_common import (
     EnvConfigMixin,
     PlatformInstanceConfigMixin,
 )
+from datahub.ingestion.source.grafana.constants import GRAFANA_FOLDER_SEARCH_PAGE_SIZE
 from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StatefulStaleMetadataRemovalConfig,
 )
@@ -56,8 +57,15 @@ class GrafanaSourceConfig(
     page_size: int = Field(
         default=100,
         description="Number of dashboards to fetch per API call when paginating through /api/search. "
-        "Folders are fetched separately with Grafana's max /api/search page size (5000) to avoid "
-        "page-boundary drift on duplicate subfolder titles.",
+        "See folder_page_size for folder pagination.",
+    )
+    folder_page_size: int = Field(
+        default=GRAFANA_FOLDER_SEARCH_PAGE_SIZE,
+        ge=1,
+        le=GRAFANA_FOLDER_SEARCH_PAGE_SIZE,
+        description="Number of folders to fetch per API call from /api/search?type=dash-folder "
+        "(default 5000, Grafana's /api/search limit, to avoid page-boundary drift on duplicate "
+        "subfolder titles). Lower this if a reverse proxy enforces smaller response-size or timeout limits.",
     )
 
     # Extraction mode configuration
@@ -78,7 +86,9 @@ class GrafanaSourceConfig(
         description="Regex pattern to filter folders for ingestion. Patterns match each folder's title "
         "(including nested subfolders on Grafana 11+). Excluding a folder also excludes its entire "
         "descendant subtree; dashboards inside excluded folders are still ingested without a folder "
-        "container and counted in dashboards_in_filtered_folders.",
+        "container and counted in dashboards_in_filtered_folders. When a folder's parent is absent from "
+        "Grafana's listing, exclusion also checks the direct parent's folderTitle when present, but "
+        "deeper unlisted ancestors are not visible to the connector.",
     )
 
     # Feature toggles

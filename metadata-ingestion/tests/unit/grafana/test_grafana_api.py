@@ -146,6 +146,7 @@ def test_get_folders_deduplicates_within_page_and_preserves_parent_fields(
     ]
     assert listing.folders[0].title == "Parent"
     assert listing.unparseable == 1
+    assert listing.had_errors is False
     assert api_client.report.folders_unparseable == 1
     assert log_titles(api_client.report.warnings) == {FOLDER_PARSE_ERROR_TITLE}
     assert not api_client.report.failures
@@ -177,6 +178,7 @@ def test_get_folders_fails_on_duplicate_folder_id_across_pages(
     listing = api_client.get_folders()
 
     assert [f.id for f in listing.folders] == ["1", "2", "3"]
+    assert listing.had_errors is True
     assert log_titles(api_client.report.failures) == {
         FOLDER_DUPLICATE_ACROSS_PAGES_TITLE
     }
@@ -187,7 +189,9 @@ def test_get_folders_fails_on_duplicate_folder_id_across_pages(
 def test_get_folders_error(api_client, mock_session):
     mock_session.get.side_effect = requests.exceptions.RequestException("API Error")
 
-    assert api_client.get_folders().folders == []
+    listing = api_client.get_folders()
+    assert listing.folders == []
+    assert listing.had_errors is True
     assert len(api_client.report.failures) == 1
     # A network error is not a permission problem.
     assert api_client.report.permission_warnings == 0
@@ -335,7 +339,9 @@ def test_get_folders_fails_when_full_page_repeats(api_client, mock_session, repe
         AssertionError("get_folders kept paging"),
     ]
 
-    assert [f.id for f in api_client.get_folders().folders] == ["1", "2"]
+    listing = api_client.get_folders()
+    assert [f.id for f in listing.folders] == ["1", "2"]
+    assert listing.had_errors is True
     # A failure, so stale-entity removal does not delete what was not listed.
     assert log_titles(api_client.report.failures) == {REPEATED_PAGE_TITLE}
 
@@ -544,7 +550,9 @@ def test_get_folders_stops_on_non_list_page(api_client, mock_session, body):
         AssertionError("get_folders requested another page"),
     ]
 
-    assert api_client.get_folders().folders == []
+    listing = api_client.get_folders()
+    assert listing.folders == []
+    assert listing.had_errors is True
     assert log_titles(api_client.report.failures) == {FOLDER_FETCH_ERROR_TITLE}
 
 

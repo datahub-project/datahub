@@ -1,26 +1,31 @@
 from typing import Dict, Iterator, List, Optional, Set, Tuple, Union
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, create_autospec, patch
 
 import pytest
 import requests
+from pydantic import ValidationError
 
 from datahub.configuration.common import AllowDenyPattern
 from datahub.emitter.mce_builder import make_dataplatform_instance_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.graph.config import DatahubClientConfig
+from datahub.ingestion.run.pipeline_config import PipelineConfig
 from datahub.ingestion.source.common.subtypes import BIContainerSubTypes
 from datahub.ingestion.source.grafana.constants import (
     DASHBOARD_FOLDER_NOT_INGESTED_TITLE,
     DASHBOARD_SEARCH_ERROR_TITLE,
     DASHBOARD_WITHOUT_FOLDER_ID_TITLE,
     DASHBOARDS_SKIPPED_TITLE,
-    FOLDER_FETCH_ERROR_TITLE,
     FOLDER_PARENT_CYCLE_TITLE,
     FOLDER_PARENT_NOT_INGESTED_MESSAGE,
     FOLDER_PARENT_NOT_INGESTED_TITLE,
     FOLDER_PARENT_NOT_INGESTED_WITH_ERRORS_MESSAGE,
+    FOLDER_PARENT_UID_MISMATCH_TITLE,
+    FOLDER_STALE_PARENT_CLEANUP_SKIPPED_TITLE,
+    FOLDER_STALE_PARENT_CLEANUP_UNAVAILABLE_TITLE,
     FOLDER_STALE_PARENT_CLEAR_ERROR_TITLE,
     FOLDERS_UNPARSEABLE_TITLE,
     PANEL_SKIPPED_TITLE,
@@ -715,17 +720,6 @@ def test_subfolder_with_filtered_middle_folder_excludes_descendants(
             ["id 2", "parent_uid missing-uid", "parent_id none"],
             id="unresolved-folder-uid-empty-id",
         ),
-        pytest.param(
-            {
-                "id": "2",
-                "uid": "c",
-                "title": "Orphan",
-                "folderUid": "missing-uid",
-                "folderId": 1,
-            },
-            ["id 2", "parent_uid missing-uid", "parent_id 1"],
-            id="unresolved-folder-uid-does-not-fall-back-to-visible-folder-id",
-        ),
     ],
 )
 def test_subfolder_with_missing_parent_emitted_at_root_with_warning(
@@ -756,27 +750,80 @@ def test_subfolder_with_missing_parent_emitted_at_root_with_warning(
         assert any(token in c for c in contexts), f"missing {token!r} in {contexts}"
 
 
+def test_subfolder_with_unresolved_uid_and_visible_folder_id_warns_uid_mismatch(
+    mock_api, mock_config, mock_context
+):
+    other_visible = Folder.model_validate(
+        {"id": "1", "uid": "other", "title": "Other Visible"}
+    )
+    child = Folder.model_validate(
+        {
+            "id": "2",
+            "uid": "c",
+            "title": "Mismatch",
+            "folderUid": "missing-uid",
+            "folderId": 1,
+        }
+    )
+
+    source, workunits = _run(
+        mock_config,
+        mock_context,
+        mock_api,
+        folders=[other_visible, child],
+        dashboards=[],
+    )
+
+    assert _folder_urn("2") in _emitted_container_urns(workunits)
+    assert _parents(workunits, _folder_urn("2")) == []
+    assert log_titles(source.report.warnings) == {FOLDER_PARENT_UID_MISMATCH_TITLE}
+    contexts = log_contexts(source.report.warnings)
+    assert any("parent_uid missing-uid" in c and "parent_id 1" in c for c in contexts)
+
+
+def test_dashboard_in_parent_missing_folder_is_still_placed_in_that_folder(
+    mock_api, mock_config, mock_context
+):
+    orphan_folder = Folder.model_validate(
+        {
+            "id": "2",
+            "uid": "c",
+            "title": "Shared Subfolder",
+            "folderUid": "invisible-parent",
+            "folderTitle": "Invisible Parent",
+        }
+    )
+
+    source, workunits = _run(
+        mock_config,
+        mock_context,
+        mock_api,
+        folders=[orphan_folder],
+        dashboards=[_make_dashboard(folder_id="2")],
+    )
+
+    assert _parents(workunits, _folder_urn("2")) == []
+    assert _parents(workunits, _dashboard_container_urn("2")) == [_folder_urn("2")]
+    assert source.report.dashboards_without_folder_container == 0
+    assert log_titles(source.report.warnings) == {FOLDER_PARENT_NOT_INGESTED_TITLE}
+
+
 @pytest.mark.parametrize(
-    "unparseable, pre_record_fetch_failure",
+    "unparseable, had_errors",
     [
         pytest.param(1, False, id="unparseable-folders"),
-        pytest.param(0, True, id="folder-fetch-failure"),
+        pytest.param(0, True, id="folder-listing-had-errors"),
     ],
 )
 def test_missing_parent_warning_mentions_listing_errors_when_errors_occurred(
-    mock_api, mock_config, mock_context, unparseable, pre_record_fetch_failure
+    mock_api, mock_config, mock_context, unparseable, had_errors
 ):
     child = Folder.model_validate(
         {"id": "2", "uid": "c", "title": "Orphan", "folderUid": "missing-uid"}
     )
     source = GrafanaSource(mock_config, mock_context)
-    if pre_record_fetch_failure:
-        source.report.failure(
-            title=FOLDER_FETCH_ERROR_TITLE,
-            message="Failed to fetch page 2",
-        )
     mock_api.get_folders.return_value = FolderListing(
-        folders=[child], unparseable=unparseable
+        folders=[child], unparseable=unparseable, had_errors=had_errors
     )
     mock_api.get_dashboards.return_value = DashboardListing()
 
@@ -786,6 +833,31 @@ def test_missing_parent_warning_mentions_listing_errors_when_errors_occurred(
         w for w in source.report.warnings if w.title == FOLDER_PARENT_NOT_INGESTED_TITLE
     ]
     assert warning.message == FOLDER_PARENT_NOT_INGESTED_WITH_ERRORS_MESSAGE
+
+
+def test_folder_page_size_config_forwarded_and_validated(mock_context):
+    with patch(GRAFANA_API_CLIENT) as mock_api_class:
+        config = GrafanaSourceConfig(
+            url="http://grafana.test",
+            service_account_token="test-token",
+            folder_page_size=250,
+        )
+        GrafanaSource(config, mock_context)
+
+    assert mock_api_class.call_args.kwargs["folder_page_size"] == 250
+
+    with pytest.raises(ValidationError):
+        GrafanaSourceConfig(
+            url="http://grafana.test",
+            service_account_token="test-token",
+            folder_page_size=0,
+        )
+    with pytest.raises(ValidationError):
+        GrafanaSourceConfig(
+            url="http://grafana.test",
+            service_account_token="test-token",
+            folder_page_size=5001,
+        )
 
 
 @pytest.mark.parametrize(
@@ -920,19 +992,30 @@ def test_nested_subfolders_emit_browse_paths_v2_chain(
     assert not source.report.warnings
 
 
-class _FakeGmsGraph:
-    """In-memory GMS container-aspect store for two-run stale-parent tests."""
+class _FakeGmsStore:
+    """In-memory GMS container-aspect store backed by an autospecced DataHubGraph."""
 
-    def __init__(self, server: str = "http://gms.test/") -> None:
-        self.config = DatahubClientConfig(server=server)
+    def __init__(
+        self,
+        resolved_server: str = "http://gms.test",
+        config_server: Optional[str] = None,
+    ) -> None:
+        self.resolved_server = resolved_server.rstrip("/")
         self.containers: Dict[str, ContainerClass] = {}
         self.get_entities_calls: List[Tuple[str, List[str], Optional[List[str]]]] = []
         self.deleted_urls: List[str] = []
-        self.session = MagicMock()
-        self.session.delete.side_effect = self._handle_delete
 
-    def get_config(self) -> Dict[str, object]:
-        return {}
+        self.graph: MagicMock = create_autospec(DataHubGraph, instance=True)
+        self.graph._gms_server = self.resolved_server
+        self.graph.config = DatahubClientConfig(
+            server=config_server if config_server is not None else resolved_server
+        )
+        self.graph.get_config.return_value = {"statefulIngestionCapable": True}
+        self.graph.get_latest_timeseries_value.return_value = None
+        self.graph.get_entities.side_effect = self._get_entities
+        session = create_autospec(requests.Session, instance=True)
+        session.delete.side_effect = self._handle_delete
+        self.graph.session = session
 
     def record_workunits(self, workunits: List[MetadataWorkUnit]) -> None:
         for wu in workunits:
@@ -940,7 +1023,7 @@ class _FakeGmsGraph:
             if aspect is not None:
                 self.containers[wu.get_urn()] = aspect
 
-    def get_entities(
+    def _get_entities(
         self,
         entity_name: str,
         urns: List[str],
@@ -957,7 +1040,7 @@ class _FakeGmsGraph:
         self, url: str, headers: Optional[Dict[str, str]] = None
     ) -> MagicMock:
         self.deleted_urls.append(url)
-        prefix = "http://gms.test/openapi/v3/entity/container/"
+        prefix = f"{self.resolved_server}/openapi/v3/entity/container/"
         suffix = "/container"
         assert url.startswith(prefix) and url.endswith(suffix)
         urn = url[len(prefix) : -len(suffix)]
@@ -967,46 +1050,112 @@ class _FakeGmsGraph:
         return response
 
 
-def test_two_run_nested_folder_moved_to_root_clears_stale_parent_container(
-    mock_api, mock_config
-):
-    fake_graph = _FakeGmsGraph()
-
-    # Run 1: child is nested under parent.
-    parent = Folder.model_validate({"id": "1", "uid": "p1", "title": "Parent"})
-    child_nested = Folder.model_validate(
-        {"id": "2", "uid": "c2", "title": "Child", "folderUid": "p1", "folderId": "1"}
+def _stateful_config(
+    *,
+    remove_stale_metadata: bool = True,
+    enabled: bool = True,
+) -> GrafanaSourceConfig:
+    return GrafanaSourceConfig(
+        url="http://grafana.test",
+        service_account_token="test-token",
+        platform_instance=PLATFORM_INSTANCE,
+        stateful_ingestion=StatefulStaleMetadataRemovalConfig(
+            enabled=enabled,
+            remove_stale_metadata=remove_stale_metadata,
+            ignore_old_state=True,
+            ignore_new_state=True,
+        ),
     )
-    mock_api.get_folders.return_value = FolderListing(folders=[parent, child_nested])
+
+
+def _pipeline_config(
+    *,
+    sink: Optional[Dict[str, object]] = None,
+    datahub_api: Optional[Dict[str, object]] = None,
+) -> PipelineConfig:
+    raw: Dict[str, object] = {
+        "pipeline_name": "grafana-test",
+        "source": {
+            "type": "grafana",
+            "config": {
+                "url": "http://grafana.test",
+                "service_account_token": "test-token",
+            },
+        },
+    }
+    if sink is not None:
+        raw["sink"] = sink
+    if datahub_api is not None:
+        raw["datahub_api"] = datahub_api
+    return PipelineConfig.from_dict(raw)
+
+
+def _rest_sink_context(
+    store: _FakeGmsStore,
+    *,
+    run_id: str = "test",
+    sink_server: str = "http://gms.test",
+    dry_run: bool = False,
+    preview_mode: bool = False,
+) -> PipelineContext:
+    return PipelineContext(
+        run_id=run_id,
+        pipeline_name="grafana-test",
+        graph=store.graph,
+        dry_run=dry_run,
+        preview_mode=preview_mode,
+        pipeline_config=_pipeline_config(
+            sink={"type": "datahub-rest", "config": {"server": sink_server}}
+        ),
+    )
+
+
+def test_two_run_nested_folder_moved_to_root_clears_only_moved_folder(mock_api):
+    store = _FakeGmsStore()
+    config = _stateful_config()
+
+    # Run 1: child 2 and child 4 are both nested under parent 1.
+    parent = Folder.model_validate({"id": "1", "uid": "p1", "title": "Parent"})
+    child_2_nested = Folder.model_validate(
+        {"id": "2", "uid": "c2", "title": "Child 2", "folderUid": "p1", "folderId": "1"}
+    )
+    child_4_nested = Folder.model_validate(
+        {"id": "4", "uid": "c4", "title": "Child 4", "folderUid": "p1", "folderId": "1"}
+    )
+    mock_api.get_folders.return_value = FolderListing(
+        folders=[parent, child_2_nested, child_4_nested]
+    )
     mock_api.get_dashboards.return_value = DashboardListing()
-    ctx1 = PipelineContext(run_id="run-1", graph=fake_graph)  # type: ignore[arg-type]
-    source1 = GrafanaSource(mock_config, ctx1)
+    source1 = GrafanaSource(config, _rest_sink_context(store, run_id="run-1"))
     run1_wus = list(source1.get_workunits())
-    fake_graph.record_workunits(run1_wus)
+    store.record_workunits(run1_wus)
 
-    assert _folder_urn("2") in fake_graph.containers
-    assert fake_graph.containers[_folder_urn("2")].container == _folder_urn("1")
-    assert fake_graph.deleted_urls == []
+    assert store.containers[_folder_urn("2")].container == _folder_urn("1")
+    assert store.containers[_folder_urn("4")].container == _folder_urn("1")
+    assert store.deleted_urls == []
 
-    # Run 2: child is moved to root alongside a brand-new root folder.
-    child_at_root = Folder.model_validate({"id": "2", "uid": "c2", "title": "Child"})
+    # Run 2: child 2 moves to root, fresh root 3 appears, while child 4 stays nested under parent 1.
+    child_2_at_root = Folder.model_validate(
+        {"id": "2", "uid": "c2", "title": "Child 2"}
+    )
     fresh_root = Folder.model_validate({"id": "3", "uid": "r3", "title": "Fresh Root"})
     mock_api.get_folders.return_value = FolderListing(
-        folders=[child_at_root, fresh_root]
+        folders=[parent, child_2_at_root, fresh_root, child_4_nested]
     )
-    ctx2 = PipelineContext(run_id="run-2", graph=fake_graph)  # type: ignore[arg-type]
-    source2 = GrafanaSource(mock_config, ctx2)
+    source2 = GrafanaSource(config, _rest_sink_context(store, run_id="run-2"))
     run2_wus = list(source2.get_workunits())
 
-    assert fake_graph.get_entities_calls[-1] == (
+    # Only root folders (1, 2, 3) are checked; nested child 4 is excluded from batchGet and delete.
+    assert store.get_entities_calls[-1] == (
         "container",
-        [_folder_urn("2"), _folder_urn("3")],
+        [_folder_urn("1"), _folder_urn("2"), _folder_urn("3")],
         ["container"],
     )
-    assert fake_graph.deleted_urls == [
+    assert store.deleted_urls == [
         f"http://gms.test/openapi/v3/entity/container/{_folder_urn('2')}/container"
     ]
-    assert _folder_urn("2") not in fake_graph.containers
+    assert _folder_urn("2") not in store.containers
+    assert store.containers[_folder_urn("4")].container == _folder_urn("1")
     instance_urn = make_dataplatform_instance_urn("grafana", PLATFORM_INSTANCE)
     assert _browse_path_ids(run2_wus, _folder_urn("2")) == [instance_urn]
     assert not source2.report.warnings
@@ -1014,17 +1163,109 @@ def test_two_run_nested_folder_moved_to_root_clears_stale_parent_container(
 
 
 @pytest.mark.parametrize(
-    "dry_run, preview_mode",
+    "had_errors, unparseable",
     [
-        pytest.param(True, False, id="dry-run"),
-        pytest.param(False, True, id="preview-mode"),
+        pytest.param(True, 0, id="listing-had-errors"),
+        pytest.param(False, 1, id="unparseable-folder"),
     ],
 )
-def test_stale_parent_cleanup_skipped_in_dry_run_and_preview_mode(
-    mock_api, mock_config, dry_run, preview_mode
+def test_two_run_listing_errors_skip_stale_parent_cleanup(
+    mock_api, had_errors, unparseable
 ):
-    fake_graph = _FakeGmsGraph()
-    fake_graph.containers[_folder_urn("2")] = ContainerClass(container=_folder_urn("1"))
+    store = _FakeGmsStore()
+    config = _stateful_config()
+
+    # Run 1: child 2 is nested under parent 1.
+    parent = Folder.model_validate({"id": "1", "uid": "p1", "title": "Parent"})
+    child_nested = Folder.model_validate(
+        {"id": "2", "uid": "c2", "title": "Child", "folderUid": "p1", "folderId": "1"}
+    )
+    mock_api.get_folders.return_value = FolderListing(folders=[parent, child_nested])
+    mock_api.get_dashboards.return_value = DashboardListing()
+    source1 = GrafanaSource(config, _rest_sink_context(store, run_id="run-1"))
+    store.record_workunits(list(source1.get_workunits()))
+
+    # Run 2: parent 1 is lost due to a folder listing error -> child 2 lands at root,
+    # but cleanup must skip deleting its real container link in GMS.
+    mock_api.get_folders.return_value = FolderListing(
+        folders=[child_nested], had_errors=had_errors, unparseable=unparseable
+    )
+    source2 = GrafanaSource(config, _rest_sink_context(store, run_id="run-2"))
+    list(source2.get_workunits_internal())
+
+    assert store.deleted_urls == []
+    assert store.containers[_folder_urn("2")].container == _folder_urn("1")
+    assert FOLDER_STALE_PARENT_CLEANUP_SKIPPED_TITLE in log_titles(
+        source2.report.warnings
+    )
+
+
+@pytest.mark.parametrize(
+    "stateful_enabled, remove_stale_metadata, dry_run, preview_mode",
+    [
+        pytest.param(False, True, False, False, id="stateful-disabled"),
+        pytest.param(True, False, False, False, id="stale-removal-off"),
+        pytest.param(True, True, True, False, id="dry-run"),
+        pytest.param(True, True, False, True, id="preview-mode"),
+    ],
+)
+def test_stale_parent_cleanup_skipped_by_mode_and_stateful_config(
+    mock_api, stateful_enabled, remove_stale_metadata, dry_run, preview_mode
+):
+    store = _FakeGmsStore()
+    store.containers[_folder_urn("2")] = ContainerClass(container=_folder_urn("1"))
+    mock_api.get_folders.return_value = FolderListing(
+        folders=[Folder.model_validate({"id": "2", "uid": "c2", "title": "Child"})]
+    )
+    mock_api.get_dashboards.return_value = DashboardListing()
+
+    config = _stateful_config(
+        enabled=stateful_enabled, remove_stale_metadata=remove_stale_metadata
+    )
+    ctx = _rest_sink_context(store, dry_run=dry_run, preview_mode=preview_mode)
+    source = GrafanaSource(config, ctx)
+    list(source.get_workunits_internal())
+
+    assert store.get_entities_calls == []
+    assert store.deleted_urls == []
+    assert _folder_urn("2") in store.containers
+
+
+@pytest.mark.parametrize(
+    "use_graph, sink_config",
+    [
+        pytest.param(
+            True,
+            {"type": "file", "config": {"filename": "out.json"}},
+            id="file-sink-with-datahub-api",
+        ),
+        pytest.param(
+            True,
+            {"type": "console", "config": {"server": "http://gms.test"}},
+            id="non-rest-sink-with-matching-server",
+        ),
+        pytest.param(
+            True,
+            {"type": "datahub-rest", "config": {"server": "http://other-gms.test"}},
+            id="mismatched-rest-sink-server",
+        ),
+        pytest.param(
+            True,
+            {"type": "datahub-kafka", "config": {}},
+            id="kafka-sink-with-datahub-api",
+        ),
+        pytest.param(
+            False,
+            {"type": "datahub-kafka", "config": {}},
+            id="kafka-sink-without-graph",
+        ),
+    ],
+)
+def test_stale_parent_cleanup_reports_info_and_skips_for_non_matching_sink(
+    mock_api, use_graph, sink_config
+):
+    store = _FakeGmsStore(resolved_server="http://gms.test")
+    store.containers[_folder_urn("2")] = ContainerClass(container=_folder_urn("1"))
     mock_api.get_folders.return_value = FolderListing(
         folders=[Folder.model_validate({"id": "2", "uid": "c2", "title": "Child"})]
     )
@@ -1032,39 +1273,185 @@ def test_stale_parent_cleanup_skipped_in_dry_run_and_preview_mode(
 
     ctx = PipelineContext(
         run_id="test",
-        graph=fake_graph,  # type: ignore[arg-type]
-        dry_run=dry_run,
-        preview_mode=preview_mode,
+        pipeline_name="grafana-test",
+        graph=store.graph if use_graph else None,
+        pipeline_config=_pipeline_config(sink=sink_config),
     )
-    source = GrafanaSource(mock_config, ctx)
+    if use_graph:
+        source = GrafanaSource(_stateful_config(), ctx)
+    else:
+        source = GrafanaSource(_stateful_config(enabled=False), ctx)
+        source.config.stateful_ingestion = _stateful_config().stateful_ingestion
     list(source.get_workunits_internal())
 
-    assert fake_graph.get_entities_calls == []
-    assert fake_graph.deleted_urls == []
-    assert _folder_urn("2") in fake_graph.containers
+    assert store.get_entities_calls == []
+    assert store.deleted_urls == []
+    assert _folder_urn("2") in store.containers
+    assert log_titles(source.report.infos) == {
+        FOLDER_STALE_PARENT_CLEANUP_UNAVAILABLE_TITLE
+    }
 
 
-@pytest.mark.parametrize("fail_stage", ["batch_get", "delete"])
-def test_stale_parent_cleanup_warns_without_failing_on_gms_error(
-    mock_api, mock_config, fail_stage
+@pytest.mark.parametrize(
+    "default_sink_env, include_pipeline_config, expect_deleted",
+    [
+        pytest.param(None, True, True, id="default-rest-sink"),
+        pytest.param("datahub-kafka", True, False, id="default-kafka-sink"),
+        pytest.param(None, False, False, id="missing-pipeline-config"),
+    ],
+)
+def test_stale_parent_cleanup_default_sink_and_missing_pipeline_config(
+    mock_api, monkeypatch, default_sink_env, include_pipeline_config, expect_deleted
 ):
-    fake_graph = _FakeGmsGraph()
-    fake_graph.containers[_folder_urn("2")] = ContainerClass(container=_folder_urn("1"))
-    if fail_stage == "batch_get":
-        fake_graph.get_entities = MagicMock(  # type: ignore[method-assign]
-            side_effect=requests.exceptions.ConnectionError("GMS unreachable")
-        )
+    if default_sink_env is not None:
+        monkeypatch.setenv("DATAHUB_INGESTION_DEFAULT_SINK", default_sink_env)
     else:
-        fake_graph.session.delete.side_effect = requests.exceptions.HTTPError(
-            "403 Forbidden"
-        )
+        monkeypatch.delenv("DATAHUB_INGESTION_DEFAULT_SINK", raising=False)
+
+    store = _FakeGmsStore(resolved_server="http://gms.test")
+    store.containers[_folder_urn("2")] = ContainerClass(container=_folder_urn("1"))
+    mock_api.get_folders.return_value = FolderListing(
+        folders=[Folder.model_validate({"id": "2", "uid": "c2", "title": "Child"})]
+    )
+    mock_api.get_dashboards.return_value = DashboardListing()
+
+    ctx = PipelineContext(
+        run_id="test",
+        pipeline_name="grafana-test",
+        graph=store.graph,
+        pipeline_config=_pipeline_config() if include_pipeline_config else None,
+    )
+    source = GrafanaSource(_stateful_config(), ctx)
+    list(source.get_workunits_internal())
+
+    if expect_deleted:
+        assert store.deleted_urls == [
+            f"http://gms.test/openapi/v3/entity/container/{_folder_urn('2')}/container"
+        ]
+        assert not source.report.infos
+    else:
+        assert store.deleted_urls == []
+        assert _folder_urn("2") in store.containers
+        assert log_titles(source.report.infos) == {
+            FOLDER_STALE_PARENT_CLEANUP_UNAVAILABLE_TITLE
+        }
+
+
+def test_stale_parent_cleanup_uses_resolved_gms_server_for_from_env_sentinel(
+    mock_api, monkeypatch
+):
+    monkeypatch.setenv("DATAHUB_GMS_URL", "http://env-gms.test")
+    store = _FakeGmsStore(
+        resolved_server="http://env-gms.test",
+        config_server="__from_env__",
+    )
+    store.containers[_folder_urn("2")] = ContainerClass(container=_folder_urn("1"))
+    mock_api.get_folders.return_value = FolderListing(
+        folders=[Folder.model_validate({"id": "2", "uid": "c2", "title": "Child"})]
+    )
+    mock_api.get_dashboards.return_value = DashboardListing()
+
+    ctx = _rest_sink_context(store, sink_server="__from_env__")
+    source = GrafanaSource(_stateful_config(), ctx)
+    list(source.get_workunits_internal())
+
+    assert store.deleted_urls == [
+        f"http://env-gms.test/openapi/v3/entity/container/{_folder_urn('2')}/container"
+    ]
+    assert _folder_urn("2") not in store.containers
+    assert not source.report.warnings
+
+
+def test_stale_parent_cleanup_chunks_batch_get_requests(mock_api, monkeypatch):
+    monkeypatch.setattr(
+        "datahub.ingestion.source.grafana.grafana_source.STALE_CONTAINER_BATCH_SIZE", 2
+    )
+    store = _FakeGmsStore()
+    folders = [
+        Folder.model_validate({"id": str(i), "uid": f"r{i}", "title": f"Root {i}"})
+        for i in range(1, 6)
+    ]
+    store.containers[_folder_urn("3")] = ContainerClass(container=_folder_urn("99"))
+    mock_api.get_folders.return_value = FolderListing(folders=folders)
+    mock_api.get_dashboards.return_value = DashboardListing()
+
+    source = GrafanaSource(_stateful_config(), _rest_sink_context(store))
+    list(source.get_workunits_internal())
+
+    assert [len(urns) for _, urns, _ in store.get_entities_calls] == [2, 2, 1]
+    assert store.deleted_urls == [
+        f"http://gms.test/openapi/v3/entity/container/{_folder_urn('3')}/container"
+    ]
+
+
+def test_stale_parent_cleanup_continues_after_single_delete_failure(mock_api):
+    store = _FakeGmsStore()
+    store.containers[_folder_urn("1")] = ContainerClass(container=_folder_urn("99"))
+    store.containers[_folder_urn("2")] = ContainerClass(container=_folder_urn("99"))
+
+    def flaky_delete(url: str, headers: Optional[Dict[str, str]] = None) -> MagicMock:
+        if _folder_urn("1") in url:
+            raise requests.exceptions.HTTPError("403 Forbidden")
+        return store._handle_delete(url, headers=headers)
+
+    store.graph.session.delete.side_effect = flaky_delete
+    mock_api.get_folders.return_value = FolderListing(
+        folders=[
+            Folder.model_validate({"id": "1", "uid": "r1", "title": "Root 1"}),
+            Folder.model_validate({"id": "2", "uid": "r2", "title": "Root 2"}),
+        ]
+    )
+    mock_api.get_dashboards.return_value = DashboardListing()
+
+    source = GrafanaSource(_stateful_config(), _rest_sink_context(store))
+    list(source.get_workunits_internal())
+
+    assert _folder_urn("1") in store.containers
+    assert _folder_urn("2") not in store.containers
+    assert log_titles(source.report.warnings) == {FOLDER_STALE_PARENT_CLEAR_ERROR_TITLE}
+    assert not source.report.failures
+
+
+@pytest.mark.parametrize(
+    "fail_stage, exc",
+    [
+        pytest.param(
+            "batch_get",
+            requests.exceptions.ConnectionError("GMS unreachable"),
+            id="batch-get-network-error",
+        ),
+        pytest.param(
+            "batch_get",
+            ValueError("unexpected non-JSON response"),
+            id="batch-get-bad-json",
+        ),
+        pytest.param(
+            "batch_get",
+            KeyError("urn"),
+            id="batch-get-unexpected-shape",
+        ),
+        pytest.param(
+            "delete",
+            requests.exceptions.HTTPError("403 Forbidden"),
+            id="delete-http-error",
+        ),
+    ],
+)
+def test_stale_parent_cleanup_warns_without_failing_on_gms_error(
+    mock_api, fail_stage, exc
+):
+    store = _FakeGmsStore()
+    store.containers[_folder_urn("2")] = ContainerClass(container=_folder_urn("1"))
+    if fail_stage == "batch_get":
+        store.graph.get_entities.side_effect = exc
+    else:
+        store.graph.session.delete.side_effect = exc
 
     mock_api.get_folders.return_value = FolderListing(
         folders=[Folder.model_validate({"id": "2", "uid": "c2", "title": "Child"})]
     )
     mock_api.get_dashboards.return_value = DashboardListing()
-    ctx = PipelineContext(run_id="test", graph=fake_graph)  # type: ignore[arg-type]
-    source = GrafanaSource(mock_config, ctx)
+    source = GrafanaSource(_stateful_config(), _rest_sink_context(store))
     workunits = list(source.get_workunits_internal())
 
     assert _folder_urn("2") in _emitted_container_urns(workunits)

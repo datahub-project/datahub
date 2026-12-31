@@ -26,11 +26,13 @@ the one you are on and the one you are moving to, not just the target.
 - Folders are listed from `/api/search?type=dash-folder`, so nested subfolders are ingested as nested `Folder` containers with parent-child `container` and `browsePathsV2` relationships. Container URNs for existing top-level folders and dashboards do not change.
 - `folder_pattern` matches each folder's own title at every nesting depth, and excluding any folder excludes its entire descendant subtree. Dashboards inside excluded folders are still ingested without a folder container and counted in `dashboards_in_filtered_folders`.
 - Subfolders whose parent folder is not visible to the Grafana service account (for example under "Shared with me") are emitted at the root level with a warning.
+- When `stateful_ingestion.remove_stale_metadata` is enabled and the pipeline uses a `datahub-rest` sink targeting the same GMS server as the DataHub graph connection, root folders are checked on clean folder listings and stale parent `container` aspects are deleted via GMS's OpenAPI v3 `deleteAspect` endpoint.
 
 **What to do:**
 
 - If your recipe uses `folder_pattern.allow` written only for top-level folder titles, update the regex to also match any nested subfolder titles you want ingested; otherwise those subfolders are filtered out and their dashboards are counted in `dashboards_in_filtered_folders`.
 - Ensure the Grafana service account has at least View permission on parent folders if you want the full nested hierarchy without missing-parent warnings.
+- If you rely on automatic cleanup of stale parent links when nested folders move to top level, ensure your DataHub ingestion token has permission to delete aspects on container entities and your pipeline uses a matching `datahub-rest` sink; otherwise stale `container` aspects remain until cleared and each run logs an info or warning entry.
 
 ### Docker images: the JVM serial filter rejects relocated library copies ([#22699](https://github.com/datahub-project/datahub/pull/22699))
 
