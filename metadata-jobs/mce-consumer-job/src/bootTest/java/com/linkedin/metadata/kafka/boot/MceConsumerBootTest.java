@@ -74,8 +74,7 @@ public class MceConsumerBootTest {
             // The MCE consumer serves the rest.li ingest endpoints.
             .requires(RestliHandlerServlet.class)
             .check(HttpRoutes.mounted("/gms", "GET /gms/aspects?action=getCount"))
-            // Patches it ingests upgrade old stored values through the migration mutators.
-            .check(AspectMigrationMutators.allRegistered())
+            .check(AspectMigrationMutators.allRegistered(false))
             // GMS-only: telemetry scheduler, GraphQL, ingestion scheduler.
             .forbids(ScheduledAnalyticsFactory.class, DailyReport.class)
             .forbidsBeans("graphQLEngine", "rateLimitEngine", "ingestionScheduler");

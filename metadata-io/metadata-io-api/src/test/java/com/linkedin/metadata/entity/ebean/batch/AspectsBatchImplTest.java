@@ -1048,7 +1048,7 @@ public class AspectsBatchImplTest {
 
   @Test
   public void patchOnAStoredV1RowAppliesToTheUpgradedValue() {
-    BackfillDomainAssociations mutator = registerDomainsMigration(true);
+    BackfillDomainAssociations mutator = registerDomainsMigration();
     TestSystemAspect stored = storedDomains(null);
 
     ChangeMCP upsert = patchDomains(stored, addDomainB(null));
@@ -1061,17 +1061,8 @@ public class AspectsBatchImplTest {
   }
 
   @Test
-  public void patchUpgradesTheStoredValueWhileMigrationIsOff() {
-    registerDomainsMigration(false);
-
-    ChangeMCP upsert = patchDomains(storedDomains(null), addDomainB(null));
-
-    assertEquals(associatedDomains(upsert), List.of(DOMAIN_A, DOMAIN_B));
-  }
-
-  @Test
   public void patchLabelledBelowTheUpgradedVersionIsRelabelled() {
-    registerDomainsMigration(true);
+    registerDomainsMigration();
 
     ChangeMCP upsert =
         patchDomains(storedDomains(null), addDomainB(new SystemMetadata().setSchemaVersion(1L)));
@@ -1081,7 +1072,7 @@ public class AspectsBatchImplTest {
 
   @Test
   public void patchOnACurrentRowIsNotUpgraded() {
-    BackfillDomainAssociations mutator = registerDomainsMigration(true);
+    BackfillDomainAssociations mutator = registerDomainsMigration();
 
     ChangeMCP upsert = patchDomains(storedDomains(2L), addDomainB(null));
 
@@ -1098,10 +1089,9 @@ public class AspectsBatchImplTest {
     assertEquals(associatedDomains(upsert), List.of(DOMAIN_B));
   }
 
-  private BackfillDomainAssociations registerDomainsMigration(boolean migrationEnabled) {
+  private BackfillDomainAssociations registerDomainsMigration() {
     BackfillDomainAssociations mutator = new BackfillDomainAssociations();
-    AspectMigrationMutatorChain chain =
-        new AspectMigrationMutatorChain(List.of(mutator), migrationEnabled);
+    AspectMigrationMutatorChain chain = new AspectMigrationMutatorChain(List.of(mutator));
     chain.setConfig(
         AspectPluginConfig.builder()
             .className(AspectMigrationMutatorChain.class.getName())

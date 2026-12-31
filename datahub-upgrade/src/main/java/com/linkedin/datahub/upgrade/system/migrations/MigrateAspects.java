@@ -25,8 +25,7 @@ import lombok.extern.slf4j.Slf4j;
  * upsert), so least-recently-written aspects are migrated first.
  *
  * <p>The job is gated on the {@code systemUpdate.migrateAspects.enabled} flag. When the flag is
- * off, or the chain is disabled or has no registered mutators, {@link #steps()} returns an empty
- * list.
+ * off, or the chain has no registered mutators, {@link #steps()} returns an empty list.
  */
 @Slf4j
 public class MigrateAspects implements NonBlockingSystemUpgrade {
@@ -51,9 +50,8 @@ public class MigrateAspects implements NonBlockingSystemUpgrade {
     }
 
     Map<String, List<AspectMigrationMutator>> chainByAspect = chain.getChainByAspect();
-    if (!chain.isEnabled() || chainByAspect.isEmpty()) {
-      log.info(
-          "MigrateAspects: migration mutators disabled or none registered — nothing to migrate.");
+    if (chainByAspect.isEmpty()) {
+      log.info("MigrateAspects: no mutators registered — nothing to migrate.");
       _steps = ImmutableList.of();
       return;
     }

@@ -71,12 +71,8 @@ public class AspectMigrationMutatorChain extends MutationHook {
    * v3→v4) are bridged at runtime by advancing the version marker without transforming the payload.
    * Each gap is logged once at INFO level here, at construction time, since the set of registered
    * mutators is fixed for the lifetime of the chain.
-   *
-   * @param enabled whether the read and write paths migrate. {@link #upgrade} uses the mutators
-   *     either way, so a patch never lands on a stored value it can't read correctly.
    */
-  public AspectMigrationMutatorChain(
-      @Nonnull List<AspectMigrationMutator> mutators, boolean enabled) {
+  public AspectMigrationMutatorChain(@Nonnull List<AspectMigrationMutator> mutators) {
     Map<String, List<AspectMigrationMutator>> byAspect = new HashMap<>();
     for (AspectMigrationMutator m : mutators) {
       byAspect.computeIfAbsent(m.getAspectName(), k -> new ArrayList<>()).add(m);
@@ -88,13 +84,10 @@ public class AspectMigrationMutatorChain extends MutationHook {
 
     this.chainByAspect = Collections.unmodifiableMap(byAspect);
 
-    if (byAspect.isEmpty() || !enabled) {
-      this.enabled.set(false);
-      log.info(
-          "AspectMigrationMutatorChain: read/write migration disabled ({} aspect(s) registered).",
-          byAspect.size());
-    }
-    if (!byAspect.isEmpty()) {
+    if (byAspect.isEmpty()) {
+      enabled.set(false);
+      log.info("AspectMigrationMutatorChain: no mutators registered, chain disabled.");
+    } else {
       log.info(
           "AspectMigrationMutatorChain initialised with {} aspect(s): {}",
           byAspect.size(),
@@ -239,11 +232,11 @@ public class AspectMigrationMutatorChain extends MutationHook {
 
   /**
    * Runs a copy of a stored aspect value through this aspect's migration mutators, starting at its
-   * stored schema version, without touching {@code value} or {@code systemMetadata}. Runs whether
-   * or not the chain is enabled.
+   * stored schema version, without touching {@code value} or {@code systemMetadata}.
    *
-   * @return the upgraded copy and the version it reached, or {@code null} when the value is already
-   *     at or above {@code currentSchemaVersion} or no mutators are registered for the aspect
+   * @return the upgraded copy and the version it reached, or {@code null} when the chain is
+   *     disabled, the value is already at or above {@code currentSchemaVersion}, or no mutators are
+   *     registered for the aspect
    */
   @Nullable
   public Upgrade upgrade(
@@ -252,6 +245,9 @@ public class AspectMigrationMutatorChain extends MutationHook {
       @Nullable SystemMetadata systemMetadata,
       long currentSchemaVersion,
       @Nonnull RetrieverContext retrieverContext) {
+    if (!enabled.get()) {
+      return null;
+    }
     long version =
         systemMetadata != null && systemMetadata.hasSchemaVersion()
             ? systemMetadata.getSchemaVersion()

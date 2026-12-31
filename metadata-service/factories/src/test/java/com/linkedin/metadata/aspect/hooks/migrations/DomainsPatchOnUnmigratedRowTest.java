@@ -75,9 +75,9 @@ public class DomainsPatchOnUnmigratedRowTest {
     return new Object[][] {{true}, {false}};
   }
 
-  @Test(dataProvider = "migrationEnabled")
-  public void patchAddingADomainKeepsTheOneAlreadyStored(boolean migrationEnabled) {
-    setUp(migrationEnabled, "add");
+  @Test
+  public void patchAddingADomainKeepsTheOneAlreadyStored() {
+    setUp(true, "add");
     storeUnmigratedDomains(DOMAIN_A);
 
     ingest(new DomainsPatchBuilder().urn(DATASET).addDomain(DOMAIN_B, null, PROPAGATOR).build());
@@ -186,7 +186,8 @@ public class DomainsPatchOnUnmigratedRowTest {
     entityService.setUpdateIndicesService(mock(UpdateIndicesService.class));
 
     AspectMigrationMutatorChain chain =
-        new AspectMigrationMutatorChain(List.of(new DomainsMigrationMutator()), migrationEnabled);
+        new AspectMigrationMutatorChain(
+            migrationEnabled ? List.of(new DomainsMigrationMutator()) : List.of());
     chain.setConfig(
         AspectPluginConfig.builder()
             .className(AspectMigrationMutatorChain.class.getName())

@@ -431,22 +431,6 @@ public class AspectMigrationMutatorChainTest {
         "Disabled chain should not update schema version");
   }
 
-  @Test
-  public void testConstructedDisabled_readWriteNoOp() {
-    AspectMigrationMutatorChain chain =
-        new AspectMigrationMutatorChain(List.of(mutator(1L, 2L)), false);
-    assertFalse(chain.isEnabled());
-    assertEquals(chain.getChainByAspect().get(OWNERSHIP_ASPECT_NAME).size(), 1);
-
-    ChangeMCP item = ownershipItem();
-    List<Pair<ChangeMCP, Boolean>> results =
-        chain
-            .writeMutation(OperationFingerprint.EMPTY, List.of(item), retrieverContext)
-            .collect(Collectors.toList());
-    assertFalse(results.get(0).getSecond());
-    assertFalse(item.getSystemMetadata().hasSchemaVersion());
-  }
-
   // ── upgrade ────────────────────────────────────────────────────────────────
 
   @Test
@@ -556,20 +540,17 @@ public class AspectMigrationMutatorChainTest {
   }
 
   @Test
-  public void testUpgrade_runsWhenReadWriteDisabled() {
-    AspectMigrationMutatorChain chain =
-        new AspectMigrationMutatorChain(List.of(markingMutator(1L, 2L)), false);
+  public void testUpgrade_nullWhenDisabled() {
+    AspectMigrationMutatorChain chain = chain(List.of(markingMutator(1L, 2L)));
+    chain.disable();
 
-    AspectMigrationMutatorChain.Upgrade upgrade =
+    assertNull(
         chain.upgrade(
             OWNERSHIP_ASPECT_NAME,
             new Ownership().setOwners(new OwnerArray()),
             null,
             2L,
-            retrieverContext);
-
-    assertEquals(ownerIds(upgrade.getValue()), List.of("v1"));
-    assertEquals(upgrade.getSchemaVersion(), 2L);
+            retrieverContext));
   }
 
   // ── Priority ───────────────────────────────────────────────────────────────
@@ -583,7 +564,7 @@ public class AspectMigrationMutatorChainTest {
   // ── Helpers ────────────────────────────────────────────────────────────────
 
   private AspectMigrationMutatorChain chain(List<AspectMigrationMutator> mutators) {
-    AspectMigrationMutatorChain c = new AspectMigrationMutatorChain(mutators, true);
+    AspectMigrationMutatorChain c = new AspectMigrationMutatorChain(mutators);
     c.setConfig(
         AspectPluginConfig.builder()
             .className(AspectMigrationMutatorChain.class.getName())
