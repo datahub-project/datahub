@@ -215,7 +215,9 @@ query getTermRelationshipPages(
 ) {
     glossaryTerm(urn: $urn) {
         urn
-        isRelatedTerms: relationships(input: { types: ["IsA"], direction: OUTGOING, start: 0, count: $isRelatedTermsCount }) {
+        isRelatedTerms: relationships(
+            input: { types: ["IsA"], direction: OUTGOING, start: 0, count: $isRelatedTermsCount }
+        ) {
             total
             relationships {
                 entity {
@@ -223,7 +225,9 @@ query getTermRelationshipPages(
                 }
             }
         }
-        hasRelatedTerms: relationships(input: { types: ["HasA"], direction: OUTGOING, start: 0, count: $hasRelatedTermsCount }) {
+        hasRelatedTerms: relationships(
+            input: { types: ["HasA"], direction: OUTGOING, start: 0, count: $hasRelatedTermsCount }
+        ) {
             total
             relationships {
                 entity {
@@ -239,7 +243,9 @@ query getTermRelationshipPages(
                 }
             }
         }
-        containedBy: relationships(input: { types: ["HasA"], direction: INCOMING, start: 0, count: $containedByCount }) {
+        containedBy: relationships(
+            input: { types: ["HasA"], direction: INCOMING, start: 0, count: $containedByCount }
+        ) {
             total
             relationships {
                 entity {
@@ -247,7 +253,9 @@ query getTermRelationshipPages(
                 }
             }
         }
-        relatedTo: relationships(input: { types: ["IsRelatedTo"], direction: OUTGOING, start: 0, count: $relatedToCount }) {
+        relatedTo: relationships(
+            input: { types: ["IsRelatedTo"], direction: OUTGOING, start: 0, count: $relatedToCount }
+        ) {
             total
             relationships {
                 entity {
@@ -255,7 +263,9 @@ query getTermRelationshipPages(
                 }
             }
         }
-        relatedFrom: relationships(input: { types: ["IsRelatedTo"], direction: INCOMING, start: 0, count: $relatedFromCount }) {
+        relatedFrom: relationships(
+            input: { types: ["IsRelatedTo"], direction: INCOMING, start: 0, count: $relatedFromCount }
+        ) {
             total
             relationships {
                 entity {
@@ -263,7 +273,9 @@ query getTermRelationshipPages(
                 }
             }
         }
-        synonymOf: relationships(input: { types: ["IsSynonymOf"], direction: OUTGOING, start: 0, count: $synonymOfCount }) {
+        synonymOf: relationships(
+            input: { types: ["IsSynonymOf"], direction: OUTGOING, start: 0, count: $synonymOfCount }
+        ) {
             total
             relationships {
                 entity {
@@ -271,7 +283,9 @@ query getTermRelationshipPages(
                 }
             }
         }
-        synonymWith: relationships(input: { types: ["IsSynonymOf"], direction: INCOMING, start: 0, count: $synonymWithCount }) {
+        synonymWith: relationships(
+            input: { types: ["IsSynonymOf"], direction: INCOMING, start: 0, count: $synonymWithCount }
+        ) {
             total
             relationships {
                 entity {
@@ -279,7 +293,9 @@ query getTermRelationshipPages(
                 }
             }
         }
-        antonymOf: relationships(input: { types: ["IsAntonymOf"], direction: OUTGOING, start: 0, count: $antonymOfCount }) {
+        antonymOf: relationships(
+            input: { types: ["IsAntonymOf"], direction: OUTGOING, start: 0, count: $antonymOfCount }
+        ) {
             total
             relationships {
                 entity {
@@ -287,7 +303,9 @@ query getTermRelationshipPages(
                 }
             }
         }
-        antonymWith: relationships(input: { types: ["IsAntonymOf"], direction: INCOMING, start: 0, count: $antonymWithCount }) {
+        antonymWith: relationships(
+            input: { types: ["IsAntonymOf"], direction: INCOMING, start: 0, count: $antonymWithCount }
+        ) {
             total
             relationships {
                 entity {
@@ -295,7 +313,9 @@ query getTermRelationshipPages(
                 }
             }
         }
-        translatesTo: relationships(input: { types: ["TranslatesTo"], direction: OUTGOING, start: 0, count: $translatesToCount }) {
+        translatesTo: relationships(
+            input: { types: ["TranslatesTo"], direction: OUTGOING, start: 0, count: $translatesToCount }
+        ) {
             total
             relationships {
                 entity {
@@ -303,7 +323,9 @@ query getTermRelationshipPages(
                 }
             }
         }
-        translatedFrom: relationships(input: { types: ["TranslatesTo"], direction: INCOMING, start: 0, count: $translatedFromCount }) {
+        translatedFrom: relationships(
+            input: { types: ["TranslatesTo"], direction: INCOMING, start: 0, count: $translatedFromCount }
+        ) {
             total
             relationships {
                 entity {
@@ -319,7 +341,9 @@ query getTermRelationshipPages(
                 }
             }
         }
-        isValueOf: relationships(input: { types: ["HasValue"], direction: INCOMING, start: 0, count: $isValueOfCount }) {
+        isValueOf: relationships(
+            input: { types: ["HasValue"], direction: INCOMING, start: 0, count: $isValueOfCount }
+        ) {
             total
             relationships {
                 entity {
