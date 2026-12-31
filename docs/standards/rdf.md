@@ -170,10 +170,9 @@ A pass prints `Conforms: True` and exits `0`. A failure prints `Conforms: False`
 
 ## How do I import the glossary into DataHub?
 
-Install the [`rdf` source](../generated/ingestion/sources/rdf.md) extra in its own virtual environment, not the one you used for pySHACL: it needs RDFLib 6.3.2, and pySHACL 0.40.2 needs 7.3 or later. If the glossary is in git, add both environment folders to `.gitignore`.
+Install the [`rdf` source](../generated/ingestion/sources/rdf.md) extra in its own virtual environment, not the one you used for pySHACL: it needs RDFLib 6.3.2, and pySHACL 0.40.2 needs 7.3 or later. If the glossary is in git, add both environment folders to `.gitignore`. If `rdf-check` is still active, run `deactivate` first.
 
 ```bash
-deactivate
 python -m venv datahub-rdf
 source datahub-rdf/bin/activate
 python -m pip install 'acryl-datahub[rdf]'
