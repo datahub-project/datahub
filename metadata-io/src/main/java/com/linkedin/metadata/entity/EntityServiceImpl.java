@@ -124,6 +124,7 @@ import io.opentelemetry.api.trace.StatusCode;
 import io.opentelemetry.instrumentation.annotations.WithSpan;
 import io.opentelemetry.sdk.trace.SpanProcessor;
 import jakarta.persistence.EntityNotFoundException;
+import jakarta.persistence.PersistenceException;
 import java.net.URISyntaxException;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -2594,6 +2595,10 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                                     AspectsBatch.toAbbreviatedString(changeMCPs, 2048));
                               }
 
+                              final Map<Pair<String, String>, Integer> maxVersionsToKeep =
+                                  resolveMaxVersionsToKeep(
+                                      opContext, exceptions.streamSuccessful(changeMCPs.stream()));
+
                               List<UpdateAspectResult> upsertResults =
                                   exceptions
                                       .streamSuccessful(changeMCPs.stream())
@@ -2635,7 +2640,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                                                             opContext,
                                                             txContext,
                                                             writeItem,
-                                                            latestAspect))
+                                                            latestAspect,
+                                                            maxVersionsToKeep.get(
+                                                                retentionKey(writeItem))))
                                                     .map(
                                                         optResult ->
                                                             optResult.toBuilder()
@@ -5799,6 +5806,9 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                 .collect(Collectors.toSet())
             : Set.of();
 
+    final Map<Pair<String, String>, Integer> maxVersionsByRetentionKey =
+        resolveMaxVersionsToKeep(opContext, exceptions.streamSuccessful(changeMCPs.stream()));
+
     for (ChangeMCP writeItem :
         exceptions.streamSuccessful(changeMCPs.stream()).collect(Collectors.toList())) {
 
@@ -5837,6 +5847,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       if (overwrite || latestAspect == null || latestAspect.getDatabaseAspect().isEmpty()) {
         try {
           final Pair<Urn, String> key = Pair.of(writeItem.getUrn(), writeItem.getAspectName());
+          final int maxVersionsToKeep = maxVersionsByRetentionKey.get(retentionKey(writeItem));
           if (casBatchActive
               && latestAspect != null
               && latestAspect.getDatabaseAspect().isPresent()
@@ -5853,7 +5864,6 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
                     aspectDao.getValidationConfig(),
                     opContext,
                     semanticNoOpComparator);
-            int maxVersionsToKeep = resolveMaxVersionsToKeep(opContext, writeItem);
             ConditionalWritePlan plan =
                 aspectDao.planConditionalWrite(
                     opContext, latestAspect, upsertAspect, maxVersionsToKeep);
@@ -5884,7 +5894,8 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
             // (urn, aspect) whose earlier write must advance in-memory state before this one's CAS.
             orderedItems.add(writeItem);
             orderedResults.add(
-                ingestAspectToLocalDBScoped(opContext, txContext, writeItem, latestAspect));
+                ingestAspectToLocalDBScoped(
+                    opContext, txContext, writeItem, latestAspect, maxVersionsToKeep));
           }
         } catch (com.linkedin.metadata.entity.validation.AspectSizeExceededException e) {
           // Convert to AspectValidationException for uniform batch handling
@@ -6095,6 +6106,7 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
    * @param writeItem The aspect being written
    * @param latestAspect The aspect as it exists in the database or was created/updated as part of
    *     the batch.
+   * @param maxVersionsToKeep retention-driven max version count for this aspect
    * @return result object
    */
   @Nonnull
@@ -6102,7 +6114,8 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
       @Nonnull OperationContext opContext,
       @Nullable TransactionContext txContext,
       @Nonnull final ChangeMCP writeItem,
-      @Nullable SystemAspect latestAspect) {
+      @Nullable SystemAspect latestAspect,
+      int maxVersionsToKeep) {
 
     SystemAspect upsertAspect =
         applyUpsert(
@@ -6112,8 +6125,6 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
             aspectDao.getValidationConfig(),
             opContext,
             semanticNoOpComparator);
-
-    int maxVersionsToKeep = resolveMaxVersionsToKeep(opContext, writeItem);
 
     // save to database
     if (aspectDao.isOptimisticLockingEnabled()) {
@@ -6131,34 +6142,57 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
   }
 
   /**
-   * Resolve the retention-driven max version count for a write (per aspect): {@code <= 1} means do
-   * not write a new history row (version != 0); the version-0 row is still updated. When retention
-   * service is not enabled, retain only the current version (1).
+   * Resolve the retention-driven max version count once per distinct (entity type, aspect). Call
+   * this before queuing the batch's writes: a retention cache miss runs a query in the open
+   * transaction, and that query flushes any queued writes.
+   */
+  @Nonnull
+  private Map<Pair<String, String>, Integer> resolveMaxVersionsToKeep(
+      @Nonnull OperationContext opContext, @Nonnull Stream<ChangeMCP> writeItems) {
+    final Map<Pair<String, String>, Integer> maxVersions = new HashMap<>();
+    writeItems
+        .map(EntityServiceImpl::retentionKey)
+        .distinct()
+        .forEach(
+            key ->
+                maxVersions.put(
+                    key, resolveMaxVersionsToKeep(opContext, key.getFirst(), key.getSecond())));
+    return maxVersions;
+  }
+
+  @Nonnull
+  private static Pair<String, String> retentionKey(@Nonnull ChangeMCP writeItem) {
+    return Pair.of(writeItem.getUrn().getEntityType(), writeItem.getAspectName());
+  }
+
+  /**
+   * {@code <= 1} means do not write a new history row (version != 0); the version-0 row is still
+   * updated. When retention service is not enabled, retain only the current version (1).
    */
   private int resolveMaxVersionsToKeep(
-      @Nonnull OperationContext opContext, @Nonnull ChangeMCP writeItem) {
-    int maxVersionsToKeep;
+      @Nonnull OperationContext opContext, @Nonnull String entityType, @Nonnull String aspectName) {
+    int maxVersionsToKeep = 1;
     if (retentionService != null) {
       try {
         maxVersionsToKeep =
-            retentionService.getMaxVersionsToKeepForWrite(
-                opContext, writeItem.getUrn().getEntityType(), writeItem.getAspectName());
+            retentionService.getMaxVersionsToKeepForWrite(opContext, entityType, aspectName);
+      } catch (PersistenceException e) {
+        // The lookup shares the write transaction, so this can be a failed flush of queued writes.
+        // Let runInTransactionWithRetry roll back and retry rather than commit without them.
+        throw e;
       } catch (Exception e) {
         log.warn(
-            "Failed to resolve retention for urn={} aspect={}, retaining only current version",
-            writeItem.getUrn(),
-            writeItem.getAspectName(),
+            "Failed to resolve retention for entityType={} aspect={}, retaining only current version",
+            entityType,
+            aspectName,
             e);
-        maxVersionsToKeep = 1;
       }
-    } else {
-      maxVersionsToKeep = 1;
     }
     if (maxVersionsToKeep <= 1) {
       log.debug(
-          "No version history for urn={} aspect={} (maxVersions={})",
-          writeItem.getUrn(),
-          writeItem.getAspectName(),
+          "No version history for entityType={} aspect={} (maxVersions={})",
+          entityType,
+          aspectName,
           maxVersionsToKeep);
     }
     return maxVersionsToKeep;
@@ -6268,13 +6302,15 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
    * @param writeItem The aspect being written
    * @param latestAspect The aspect as it exists in the database or was created/updated as part of
    *     the batch.
+   * @param maxVersionsToKeep retention-driven max version count for this aspect
    * @return result object, or {@code null} for a no-op
    */
   private UpdateAspectResult ingestAspectToLocalDB(
       @Nonnull OperationContext opContext,
       @Nullable TransactionContext txContext,
       @Nonnull final ChangeMCP writeItem,
-      @Nullable SystemAspect latestAspect) {
+      @Nullable SystemAspect latestAspect,
+      int maxVersionsToKeep) {
 
     SystemAspect upsertAspect =
         applyUpsert(
@@ -6284,34 +6320,6 @@ public class EntityServiceImpl implements EntityService<ChangeItemImpl> {
             aspectDao.getValidationConfig(),
             opContext,
             semanticNoOpComparator);
-
-    // Resolve maxVersionsToKeep from retention policy (per aspect): <= 1 means do not write a new
-    // history row (version != 0); we still update the existing version 0 row. When retention
-    // service is not enabled, we retain only the current version (1).
-    int maxVersionsToKeep;
-    if (retentionService != null) {
-      try {
-        maxVersionsToKeep =
-            retentionService.getMaxVersionsToKeepForWrite(
-                opContext, writeItem.getUrn().getEntityType(), writeItem.getAspectName());
-      } catch (Exception e) {
-        log.warn(
-            "Failed to resolve retention for urn={} aspect={}, retaining only current version",
-            writeItem.getUrn(),
-            writeItem.getAspectName(),
-            e);
-        maxVersionsToKeep = 1;
-      }
-    } else {
-      maxVersionsToKeep = 1;
-    }
-    if (maxVersionsToKeep <= 1) {
-      log.debug(
-          "No version history for urn={} aspect={} (maxVersions={})",
-          writeItem.getUrn(),
-          writeItem.getAspectName(),
-          maxVersionsToKeep);
-    }
 
     // save to database
     final Optional<EntityAspect> versionN;

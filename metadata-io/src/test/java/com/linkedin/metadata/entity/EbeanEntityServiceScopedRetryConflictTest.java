@@ -1,13 +1,16 @@
 package com.linkedin.metadata.entity;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNotNull;
 import static org.testng.Assert.assertTrue;
@@ -47,6 +50,7 @@ import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.metadata.context.SystemTelemetryContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.ebean.Database;
+import io.ebean.DuplicateKeyException;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.List;
 import java.util.Optional;
@@ -336,5 +340,37 @@ public class EbeanEntityServiceScopedRetryConflictTest {
         statusMeta.getVersion(),
         "2",
         "committed sibling must land exactly once — no double-commit on the scoped retry");
+  }
+
+  @Test
+  public void persistenceExceptionDuringRetentionLookupRetriesWholeTransaction() {
+    Urn urn = UrnUtils.getUrn("urn:li:corpuser:olRetentionLookupDuplicateKey");
+    @SuppressWarnings("unchecked")
+    RetentionService<ChangeItemImpl> retentionService = mock(RetentionService.class);
+    when(retentionService.getMaxVersionsToKeepForWrite(any(), anyString(), anyString()))
+        .thenReturn(1);
+    when(retentionService.getMaxVersionsToKeepForWrite(any(), anyString(), eq(STATUS_ASPECT)))
+        .thenThrow(new DuplicateKeyException("flush failed", null))
+        .thenReturn(1);
+    entityService.setRetentionService(retentionService);
+
+    CorpUserInfo info = AspectGenerationUtils.createCorpUserInfo("retry@test.com");
+    entityService.ingestAspects(
+        opContext,
+        urn,
+        List.of(
+            com.linkedin.util.Pair.of(CORP_USER_INFO_ASPECT, (RecordTemplate) info),
+            com.linkedin.util.Pair.of(
+                STATUS_ASPECT, (RecordTemplate) new Status().setRemoved(true))),
+        TEST_AUDIT_STAMP,
+        AspectGenerationUtils.createSystemMetadata(1, TEST_AUDIT_STAMP));
+
+    verify(retentionService, times(2))
+        .getMaxVersionsToKeepForWrite(any(), anyString(), eq(STATUS_ASPECT));
+    assertEquals(entityService.getLatestAspect(opContext, urn, CORP_USER_INFO_ASPECT), info);
+    assertEquals(
+        entityService.getLatestAspect(opContext, urn, STATUS_ASPECT),
+        new Status().setRemoved(true));
+    assertNotNull(entityService.getLatestAspect(opContext, urn, opContext.getKeyAspectName(urn)));
   }
 }

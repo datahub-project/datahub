@@ -17,6 +17,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.reset;
 import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
@@ -49,6 +50,7 @@ import com.linkedin.metadata.config.EbeanConfiguration;
 import com.linkedin.metadata.config.EntityServiceConfiguration;
 import com.linkedin.metadata.config.PreProcessHooks;
 import com.linkedin.metadata.entity.ebean.EbeanAspectDao;
+import com.linkedin.metadata.entity.ebean.EbeanAspectV2;
 import com.linkedin.metadata.entity.ebean.EbeanRetentionService;
 import com.linkedin.metadata.entity.ebean.PassThroughScopedTransactionFactory;
 import com.linkedin.metadata.entity.ebean.PlainAspectTableResolver;
@@ -81,6 +83,7 @@ import io.datahubproject.metadata.context.RetrieverContext;
 import io.datahubproject.test.DataGenerator;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import io.ebean.Database;
+import io.ebean.DuplicateKeyException;
 import io.ebean.Transaction;
 import io.ebean.TxScope;
 import jakarta.persistence.EntityNotFoundException;
@@ -96,6 +99,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Function;
 import java.util.stream.Collectors;
@@ -647,6 +651,137 @@ public class EbeanEntityServiceTest
         envelopedAspect2.getSystemMetadata().getVersion(),
         "3",
         "Expected version 0 with systemMeta version 3 accounting for the the collision");
+  }
+
+  /**
+   * A retention cache miss queries the database inside the write transaction, which flushes the
+   * queued inserts. If a concurrent writer already inserted one of those rows, the flush fails, and
+   * the write must be retried instead of committing without the failed inserts.
+   */
+  @Test
+  public void testConcurrentInsertDuringRetentionLookupDoesNotLoseWrites() {
+    Urn entityUrn = UrnUtils.getUrn("urn:li:corpuser:retentionLookupConcurrentInsert");
+    String infoName = AspectGenerationUtils.getAspectName(new CorpUserInfo());
+    CorpUserInfo info = AspectGenerationUtils.createCorpUserInfo("retention@test.com");
+    Database server = _aspectDao.getServer();
+
+    AtomicInteger lookups = new AtomicInteger();
+    doAnswer(
+            invocation -> {
+              // By the second lookup, resolving retention per write has queued the status insert
+              if (lookups.incrementAndGet() == 2) {
+                insertCompetingStatus(entityUrn, new Status().setRemoved(false));
+              }
+              server
+                  .find(EbeanAspectV2.class)
+                  .where()
+                  .eq(EbeanAspectV2.URN_COLUMN, "urn:li:dataHubRetention:none")
+                  .findList();
+              return 1;
+            })
+        .when(_retentionService)
+        .getMaxVersionsToKeepForWrite(any(), anyString(), anyString());
+
+    _entityServiceImpl.ingestAspects(
+        opContext,
+        corpUserBatch(Pair.of(entityUrn, new Status().setRemoved(true)), Pair.of(entityUrn, info)),
+        true,
+        true);
+
+    assertTrue(lookups.get() >= 2, "The competing insert must have run");
+    assertEquals(
+        _entityServiceImpl.getLatestAspect(opContext, entityUrn, STATUS_ASPECT_NAME),
+        new Status().setRemoved(true),
+        "The status write must not be lost to the concurrent insert");
+    assertEquals(_entityServiceImpl.getLatestAspect(opContext, entityUrn, infoName), info);
+    assertNotNull(
+        _entityServiceImpl.getLatestAspect(
+            opContext, entityUrn, opContext.getKeyAspectName(entityUrn)));
+  }
+
+  @Test
+  public void testPersistenceExceptionDuringRetentionLookupRetriesTransaction() {
+    Urn entityUrn = UrnUtils.getUrn("urn:li:corpuser:retentionLookupDuplicateKey");
+    CorpUserInfo info = AspectGenerationUtils.createCorpUserInfo("retry@test.com");
+    doThrow(new DuplicateKeyException("flush failed", null))
+        .doReturn(1)
+        .when(_retentionService)
+        .getMaxVersionsToKeepForWrite(any(), eq(CORP_USER_ENTITY_NAME), eq(STATUS_ASPECT_NAME));
+
+    _entityServiceImpl.ingestAspects(
+        opContext,
+        corpUserBatch(Pair.of(entityUrn, new Status().setRemoved(true)), Pair.of(entityUrn, info)),
+        true,
+        true);
+
+    verify(_retentionService, times(2))
+        .getMaxVersionsToKeepForWrite(any(), eq(CORP_USER_ENTITY_NAME), eq(STATUS_ASPECT_NAME));
+    assertEquals(
+        _entityServiceImpl.getLatestAspect(opContext, entityUrn, STATUS_ASPECT_NAME),
+        new Status().setRemoved(true));
+    assertEquals(
+        _entityServiceImpl.getLatestAspect(
+            opContext, entityUrn, AspectGenerationUtils.getAspectName(info)),
+        info);
+    assertNotNull(
+        _entityServiceImpl.getLatestAspect(
+            opContext, entityUrn, opContext.getKeyAspectName(entityUrn)));
+  }
+
+  @Test
+  public void testRetentionResolvedOncePerEntityTypeAndAspect() {
+    _entityServiceImpl.ingestAspects(
+        opContext,
+        corpUserBatch(
+            Pair.of(UrnUtils.getUrn("urn:li:corpuser:retentionOnce1"), new Status()),
+            Pair.of(UrnUtils.getUrn("urn:li:corpuser:retentionOnce2"), new Status()),
+            Pair.of(UrnUtils.getUrn("urn:li:corpuser:retentionOnce3"), new Status())),
+        true,
+        true);
+
+    verify(_retentionService, times(1))
+        .getMaxVersionsToKeepForWrite(any(), eq(CORP_USER_ENTITY_NAME), eq(STATUS_ASPECT_NAME));
+  }
+
+  @SafeVarargs
+  private AspectsBatch corpUserBatch(Pair<Urn, ? extends RecordTemplate>... aspects) {
+    return AspectsBatchImpl.builder()
+        .retrieverContext(opContext.getRetrieverContext())
+        .items(
+            Stream.of(aspects)
+                .map(
+                    aspect ->
+                        ChangeItemImpl.builder()
+                            .urn(aspect.getFirst())
+                            .aspectName(AspectGenerationUtils.getAspectName(aspect.getSecond()))
+                            .recordTemplate(aspect.getSecond())
+                            .systemMetadata(AspectGenerationUtils.createSystemMetadata())
+                            .auditStamp(TEST_AUDIT_STAMP)
+                            .build(opContext.getAspectRetriever()))
+                .collect(Collectors.toList()))
+        .build(opContext);
+  }
+
+  private void insertCompetingStatus(Urn urn, Status status) {
+    try (Transaction transaction = _aspectDao.getServer().beginTransaction(TxScope.requiresNew())) {
+      _aspectDao.insertAspect(
+          opContext,
+          TransactionContext.empty(transaction, 3),
+          EntityAspect.EntitySystemAspect.builder()
+              .forInsert(
+                  EntityAspect.builder()
+                      .urn(urn.toString())
+                      .aspect(STATUS_ASPECT_NAME)
+                      .metadata(RecordUtils.toJsonString(status))
+                      .createdBy(TEST_AUDIT_STAMP.getActor().toString())
+                      .createdOn(new Timestamp(TEST_AUDIT_STAMP.getTime()))
+                      .systemMetadata(
+                          RecordUtils.toJsonString(AspectGenerationUtils.createSystemMetadata()))
+                      .build(),
+                  opContext.getEntityRegistry()),
+          ASPECT_LATEST_VERSION);
+      transaction.commit();
+    }
   }
 
   // NOTE: This is not currently super useful because H2 always treats spaces as significant

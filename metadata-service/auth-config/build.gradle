@@ -8,7 +8,10 @@ dependencies {
   implementation project(path: ':metadata-models')
   implementation project(path: ':metadata-auth:auth-api', configuration: 'shadow')
   implementation externalDependency.guava
+  implementation externalDependency.jacksonDataBind
   implementation externalDependency.slf4jApi
   compileOnly externalDependency.lombok
   annotationProcessor externalDependency.lombok
+
+  testImplementation externalDependency.testng
 }
