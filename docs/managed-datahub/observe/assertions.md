@@ -2,6 +2,8 @@
 
 An assertion is **a data quality test that finds data that violates a specified rule.**
 
+In DataHub Core, you run tests in a tool such as dbt or Great Expectations, and [DataHub shows the results](#reporting-from-3rd-party-tools). DataHub Cloud can also run the assertions for you, as described below.
+
 DataHub Cloud Observe supports assertions on any platform that ingests the required metadata into DataHub. There are two ways an assertion can be evaluated:
 
 - **Active query** — DataHub Cloud issues a SQL query directly against the source on a schedule. This is available for Snowflake, Redshift, BigQuery, and Databricks.
