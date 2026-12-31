@@ -93,8 +93,13 @@ class Caller:
     )
 
     def deploy(
-        self, config: Dict[str, Any], stop_after: Optional[int] = None
+        self,
+        config: Dict[str, Any],
+        stop_after: Optional[int] = None,
+        unknown: str = "",
     ) -> Deploy:
+        """`unknown` is what can't be read before the run: "urns", "targets" or
+        "both". It can again after it, when the run's own are added."""
         previous = json.loads(self.checkpoint)
         ctx = PipelineContext(run_id="run", pipeline_name="caller")
         ctx.graph = self.graph
@@ -108,10 +113,10 @@ class Caller:
             ctx,
         )
         source.use_caller_state(
-            previous_urns=previous["urns"],
-            previous_written_targets=[
-                TermTarget.model_validate(t) for t in previous["targets"]
-            ],
+            previous_urns=None if unknown in ("urns", "both") else previous["urns"],
+            previous_written_targets=None
+            if unknown in ("targets", "both")
+            else [TermTarget.model_validate(t) for t in previous["targets"]],
         )
         written: Set[str] = set()
         not_owned: Set[str] = set()
@@ -329,7 +334,12 @@ class Governed:
     def __post_init__(self) -> None:
         self.caller = Caller(self.datahub.graph)
 
-    def deploy(self, files: Dict[str, str], stop_after: Optional[int] = None) -> Deploy:
+    def deploy(
+        self,
+        files: Dict[str, str],
+        stop_after: Optional[int] = None,
+        unknown: str = "",
+    ) -> Deploy:
         for old in self.tmp_path.glob("*.yaml"):
             old.unlink()
         for name, body in files.items():
@@ -342,6 +352,7 @@ class Governed:
                 **self.config,
             },
             stop_after,
+            unknown,
         )
         self.count += 1
         output = self.tmp_path / f"run{self.count}.json"
@@ -496,47 +507,15 @@ def _bare() -> str:
     return _contract().replace("v3.1.0", "v3.2.0")
 
 
-def _with_unknown_state(governed: Governed, body: str, unknown: str) -> Deploy:
-    """A run over `body` whose caller couldn't read some of its checkpoint."""
-    (governed.tmp_path / "c.yaml").write_text(body, encoding="utf-8")
-    ctx = PipelineContext(run_id="run", pipeline_name="caller")
-    ctx.graph = governed.datahub.graph
-    source = ODCSSource.create(
-        {
-            "path": str(governed.tmp_path / "c.yaml"),
-            "data_contract_urn": "id",
-            "bind_to_physical_dataset": True,
-            **OWN_STATE_OFF,
-        },
-        ctx,
-    )
-    saved = json.loads(governed.caller.checkpoint)
-    source.use_caller_state(
-        previous_urns=None if unknown != "targets" else saved["urns"],
-        previous_written_targets=None
-        if unknown != "urns"
-        else [TermTarget.model_validate(t) for t in saved["targets"]],
-    )
-    workunits = list(source.get_workunits())
-    governed.datahub.receive(workunits)
-    output = governed.tmp_path / "unknown.json"
-    write_metadata_file(output, [wu.metadata for wu in workunits])
-    removed = governed.datahub.apply(output)
-    return Deploy(
-        source, workunits, source.kept_urns(), source.written_targets(), removed
-    )
-
-
 @pytest.mark.parametrize("unknown", ["urns", "targets", "both"])
 def test_an_unknown_previous_run_is_reported_and_cleans_nothing_up(
     tmp_path: pathlib.Path, unknown: str
 ) -> None:
     governed = Governed(tmp_path)
     governed.deploy({"c.yaml": _governed()})
-    done = _with_unknown_state(governed, _OTHER["other.yaml"], unknown)
+    done = governed.deploy(_OTHER, unknown=unknown)
 
     assert done.failures == [UNKNOWN]
-    assert done.targets is None
     assert governed.datahub.given_to_table() == _EVERYTHING
     assert governed.datahub.live_on_table() == [OURS]
 
@@ -549,7 +528,7 @@ def test_an_unknown_previous_run_replaces_no_contract(
     governed = Governed(tmp_path)
     governed.deploy({"c.yaml": _governed()})
     renamed = _governed().replace("name: orders\n", "name: orders\n    id: ord\n")
-    done = _with_unknown_state(governed, renamed, unknown)
+    done = governed.deploy({"c.yaml": renamed}, unknown=unknown)
 
     assert done.failures == [UNKNOWN]
     assert done.removed == []
@@ -564,7 +543,7 @@ def test_a_contract_that_is_read_still_clears_what_it_dropped_when_unknown(
     any state. Column terms it dropped wait for a run that knows of them."""
     governed = Governed(tmp_path)
     governed.deploy({"c.yaml": _governed()})
-    done = _with_unknown_state(governed, _bare(), unknown)
+    done = governed.deploy({"c.yaml": _bare()}, unknown=unknown)
 
     assert done.failures == [UNKNOWN]
     assert f"documentation {TABLE}" not in governed.datahub.given_to_table()
@@ -572,6 +551,61 @@ def test_a_contract_that_is_read_still_clears_what_it_dropped_when_unknown(
 
     governed.deploy({"c.yaml": _bare()})
     assert governed.datahub.given_to_table() == set()
+
+
+def _given_by_c1(governed: Governed) -> Set[Tuple[str, str, str]]:
+    return {g for g in governed.datahub.given if "dataContract:c1" in g[2]}
+
+
+@pytest.mark.parametrize("bind", [True, False])
+@pytest.mark.parametrize("unknown", ["urns", "targets", "both"])
+def test_what_a_run_wrote_goes_with_its_contract_even_if_it_knew_nothing(
+    tmp_path: pathlib.Path, unknown: str, bind: bool
+) -> None:
+    """The contract is only ever read by the run that had no checkpoint."""
+    governed = Governed(tmp_path, config={"bind_to_physical_dataset": bind})
+    governed.deploy(_OTHER)
+    done = governed.deploy({"c.yaml": _governed()}, unknown=unknown)
+    assert done.failures == [UNKNOWN]
+    assert _given_by_c1(governed)
+    wrote = {
+        wu.get_urn()
+        for wu in done.workunits
+        if wu.is_primary_source
+        and guess_entity_type(wu.get_urn()) in ("dataset", "assertion", "dataContract")
+    }
+    assert wrote
+
+    assert set(governed.deploy(_OTHER).removed) == wrote
+    # What a soft-deleted logical dataset carries goes with it.
+    assert {g for g in _given_by_c1(governed) if g[1] not in wrote} == set()
+    assert governed.datahub.live_on_table() == []
+
+
+@pytest.mark.parametrize("bind", [True, False])
+@pytest.mark.parametrize(
+    "first",
+    [
+        pytest.param(None, id="read-by-the-first-run"),
+        # Its file is broken when the caller first saves targets.
+        pytest.param({**_OTHER, "c.yaml": "id: ["}, id="read-by-a-later-run"),
+    ],
+)
+def test_a_checkpoint_from_before_targets_were_saved_still_clears_ai_context(
+    tmp_path: pathlib.Path, first: Optional[Dict[str, str]], bind: bool
+) -> None:
+    governed = Governed(tmp_path, config={"bind_to_physical_dataset": bind})
+    governed.deploy({**_OTHER, "c.yaml": _governed()})
+    given = {g for g in _given_by_c1(governed) if g[0] == "aiContext"}
+    assert given
+    saved = json.loads(governed.caller.checkpoint)
+    governed.caller.checkpoint = json.dumps({**saved, "targets": []})
+
+    if first:
+        governed.deploy(first)
+        assert given <= governed.datahub.given
+    governed.deploy({**_OTHER, "c.yaml": _bare()})
+    assert not given & governed.datahub.given
 
 
 _NEXT = {
@@ -724,22 +758,3 @@ def test_without_a_callers_state_there_are_no_written_targets(
     list(source.get_workunits())
     assert source.written_targets() is None
     assert source.kept_urns() == set()
-
-
-@pytest.mark.parametrize("known", [True, False])
-def test_ai_context_is_only_looked_up_when_the_previous_run_is_unknown(
-    tmp_path: pathlib.Path, known: bool
-) -> None:
-    """A contract without context: the state says whether an earlier run wrote
-    any, so DataHub is only asked when there's none to go by."""
-    datahub = GovernedDataHub()
-    (tmp_path / "c.yaml").write_text(_contract(), encoding="utf-8")
-    ctx = PipelineContext(run_id="run", pipeline_name="caller")
-    ctx.graph = datahub.graph
-    source = ODCSSource.create({"path": str(tmp_path), **OWN_STATE_OFF}, ctx)
-    source.use_caller_state(
-        previous_urns=[], previous_written_targets=[] if known else None
-    )
-    list(source.get_workunits())
-    asked = [c for c in datahub.graph.get_aspect.mock_calls if AiContextClass in c.args]
-    assert bool(asked) is not known

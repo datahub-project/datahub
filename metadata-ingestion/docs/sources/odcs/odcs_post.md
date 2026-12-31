@@ -661,9 +661,11 @@ targets = source.written_targets()
 | `previous_urns`            | Every dataset, assertion and data contract urn your last run of this source wrote or kept. Leave out what other sources wrote.                          |
 | `previous_written_targets` | The `TermTarget` list your last run got from `written_targets()`. They are pydantic models: save `model_dump()`, load with `TermTarget.model_validate`. |
 
-Pass an empty list when there was nothing, as on the first run or when your last checkpoint is
-from before you saved targets. Pass `None` only when you couldn't read your checkpoint: the run
-then reports a failure, and only removes what a contract it reads no longer gives.
+Pass an empty list when there was nothing, as on the first run. Pass one for the targets too when
+your last checkpoint is from before you saved them: what earlier runs gave a column, table or
+contract that is no longer read then stays, as it does without stateful ingestion. Pass `None`
+only when you couldn't read your checkpoint: the run then reports a failure, and only removes
+what a contract it reads no longer gives.
 
 After the run:
 
@@ -674,11 +676,12 @@ After the run:
   warnings, so an empty failure list doesn't mean there are none.
 - **Save `written_targets()`.** It lists the tables, columns and logical datasets that carry a
   contract's terms, description or AI context.
-- **After a run that wasn't complete, stale-remove nothing, and save both lists together with
-  the ones you passed in.** That is a run that reported a failure or raised, or that you stopped
-  before its last workunit. The source works ahead of the workunits you have received, so its
-  lists alone can leave out something that is still in DataHub. If you passed `None`, leave your
-  checkpoint as it is.
+- **After a run that wasn't complete, stale-remove nothing, and add both lists to your
+  checkpoint instead of replacing it.** That is a run that reported a failure or raised, or that
+  you stopped before its last workunit. The source works ahead of the workunits you have
+  received, so its lists alone can leave out something that is still in DataHub. The same goes
+  after you passed `None`: read your checkpoint again and add to it. If you still can't, keep the
+  lists until you can, since nothing else records what that run wrote.
 - **Guard against an empty run yourself.** A run that finds no contract has nothing unread, so
   `kept_urns()` is empty.
 

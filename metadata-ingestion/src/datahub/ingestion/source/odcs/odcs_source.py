@@ -951,8 +951,8 @@ class ODCSSource(StatefulIngestionSourceBase):
 
         After the run, save `kept_urns()` and `written_targets()`. The source
         works ahead of the workunits a caller has received, so after a failure,
-        or a run that stopped part way, save them together with the previous
-        ones, and stale-remove nothing."""
+        or a run that stopped part way, add them to the previous ones instead of
+        replacing those, and stale-remove nothing."""
         # Asked of the provider: a pipeline with a name and a DataHub connection
         # turns it on when the config doesn't mention it.
         if self.state_provider.is_stateful_ingestion_configured():
@@ -986,8 +986,7 @@ class ODCSSource(StatefulIngestionSourceBase):
     def written_targets(self) -> Optional[List[TermTarget]]:
         """The entities that carry glossary terms, a description or AI context
         from a contract after this run, for the next run's
-        `previous_written_targets`. None without a caller's state, or when the
-        previous run is unknown: the caller then keeps what it has saved."""
+        `previous_written_targets`. None without a caller's state."""
         return self._term_state.caller_targets()
 
     def get_excluded_workunit_processors(self):
@@ -1903,10 +1902,13 @@ class ODCSSource(StatefulIngestionSourceBase):
     def _clears_ai_context_without_state(self) -> bool:
         """Whether AI context a contract stops giving is looked up to clear it,
         since no run state says where an earlier run wrote it: without stateful
-        ingestion, or when its state couldn't be read. Only on a server this
-        run found stores AI context on datasets."""
-        if self._term_state.tracks_targets() and not (
-            self._term_state.previous_unknown()
+        ingestion, or when its state couldn't be read. Always for a caller, whose
+        checkpoint may be older than the targets in it. Only on a server this run
+        found stores AI context on datasets."""
+        self._term_state.previous_targets()  # Sets read_error when it fails.
+        if (
+            self._term_state.is_checkpointing_enabled()
+            and self._term_state.read_error is None
         ):
             return False
         return bool(self._server_has_dataset_ai_context())

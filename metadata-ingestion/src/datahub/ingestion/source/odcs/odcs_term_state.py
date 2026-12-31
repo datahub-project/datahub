@@ -49,7 +49,6 @@ class ODCSTermStateHandler(
         self.read_error: Optional[Exception] = None
         # What this run recorded, when a caller keeps the state (`use_caller_state`).
         self._caller_recorded: Optional[List[TermTarget]] = None
-        self._caller_previous_unknown = False
         self.state_provider.register_stateful_ingestion_usecase_handler(self)
 
     @property
@@ -77,17 +76,11 @@ class ODCSTermStateHandler(
         """Tracks targets for a caller that keeps them in its own checkpoint.
         `previous` is None when the caller couldn't read them."""
         self._caller_recorded = []
-        self._caller_previous_unknown = previous is None
         self._previous = list(previous or [])
 
     def tracks_targets(self) -> bool:
         """Whether an earlier run's targets are remembered, here or by a caller."""
         return self._caller_recorded is not None or self.is_checkpointing_enabled()
-
-    def previous_unknown(self) -> bool:
-        """Whether the earlier targets couldn't be read, here or by a caller."""
-        self.previous_targets()  # Sets read_error when it fails.
-        return self._caller_previous_unknown or self.read_error is not None
 
     def record(self, target: TermTarget) -> None:
         current = self._current()
@@ -96,7 +89,7 @@ class ODCSTermStateHandler(
 
     def previous_targets(self) -> List[TermTarget]:
         """The targets the previous run recorded. Empty when they can't be read
-        (see `previous_unknown`), so nothing is carried over or removed."""
+        (see `read_error`), so nothing is carried over or removed."""
         if not self.tracks_targets():
             return []
         if self._previous is None:
@@ -138,11 +131,8 @@ class ODCSTermStateHandler(
         return set(self._current() or [])
 
     def caller_targets(self) -> Optional[List[TermTarget]]:
-        """What this run recorded for a caller; None without one, or when the
-        earlier targets are unknown: this run's alone would replace them."""
-        if self._caller_recorded is None or self._caller_previous_unknown:
-            return None
-        return list(self._caller_recorded)
+        """What this run recorded for a caller; None without one."""
+        return None if self._caller_recorded is None else list(self._caller_recorded)
 
     def _current(self) -> Optional[List[TermTarget]]:
         if self._caller_recorded is not None:
