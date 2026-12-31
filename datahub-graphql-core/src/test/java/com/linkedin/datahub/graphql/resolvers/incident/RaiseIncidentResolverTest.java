@@ -30,6 +30,7 @@ import com.linkedin.incident.IncidentType;
 import com.linkedin.metadata.aspect.validation.CreateIfNotExistsValidator;
 import com.linkedin.metadata.authorization.PoliciesConfig;
 import com.linkedin.metadata.entity.AspectUtils;
+import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.key.IncidentKey;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.SchemaFieldUtils;
@@ -122,6 +123,32 @@ public class RaiseIncidentResolverTest {
                     AspectUtils.buildMetadataChangeProposal(
                         TEST_INCIDENT_URN, INCIDENT_INFO_ASPECT_NAME, expectedInfo))),
             Mockito.anyBoolean());
+  }
+
+  /** A write the validators refuse keeps its reason, for the GraphQL error handler to report. */
+  @Test
+  public void testRefusedWriteKeepsItsReason() throws Exception {
+    EntityClient mockClient = Mockito.mock(EntityClient.class);
+    ValidationException refusal = new ValidationException("NOT_LIVE: use the live entity");
+    Mockito.when(
+            mockClient.ingestProposal(
+                any(OperationContext.class),
+                any(MetadataChangeProposal.class),
+                Mockito.anyBoolean()))
+        .thenThrow(refusal);
+    QueryContext mockContext = getMockAllowContext();
+    DataFetchingEnvironment mockEnv = Mockito.mock(DataFetchingEnvironment.class);
+    Mockito.when(mockEnv.getContext()).thenReturn(mockContext);
+    RaiseIncidentInput testInput = new RaiseIncidentInput();
+    testInput.setType(com.linkedin.datahub.graphql.generated.IncidentType.OPERATIONAL);
+    testInput.setResourceUrn(TEST_DATASET_URN.toString());
+    Mockito.when(mockEnv.getArgument(Mockito.eq("input"))).thenReturn(testInput);
+
+    ExecutionException e =
+        Assert.expectThrows(
+            ExecutionException.class,
+            () -> new RaiseIncidentResolver(mockClient).get(mockEnv).get());
+    Assert.assertSame(e.getCause().getCause(), refusal);
   }
 
   @Test

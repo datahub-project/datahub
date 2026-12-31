@@ -120,7 +120,8 @@ public class RaiseIncidentResolver implements DataFetcher<CompletableFuture<Stri
             throw e;
           } catch (Exception e) {
             log.error("Failed to create incident. {}", e.getMessage());
-            throw new RuntimeException(e.getMessage());
+            // Chained so the GraphQL error handler can report a validator's refusal as such
+            throw new RuntimeException(e.getMessage(), e);
           }
         },
         this.getClass().getSimpleName(),
