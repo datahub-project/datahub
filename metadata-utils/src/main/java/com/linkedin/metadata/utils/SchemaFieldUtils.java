@@ -85,7 +85,11 @@ public class SchemaFieldUtils {
       if (field instanceof DataMap map && map.getString("fieldPath") != null) {
         final SchemaField schemaField = new SchemaField(map);
         urns.add(generateSchemaFieldUrn(datasetUrn, schemaField));
-        urns.add(generateSchemaFieldUrn(datasetUrn, downgradeFieldPath(schemaField)));
+        final String v1Path = downgradeFieldPath(schemaField);
+        // Empty for an Avro union root, whose path has only [version=...] and [type=...] parts.
+        if (!v1Path.isEmpty()) {
+          urns.add(generateSchemaFieldUrn(datasetUrn, v1Path));
+        }
       }
     }
     return urns;
