@@ -755,6 +755,8 @@ def test_vector_search_reads_a_share_of_a_large_index(
     # The number of partitions is approximate, so these are too.
     assert share_found(0.0) < 0.2
     assert 0.3 < share_found(0.5) < 0.9
+    monkeypatch.setattr(lancedb_lite, "_MAX_VECTOR_PARTITIONS_READ", 2)
+    assert share_found(0.5) < 0.2
 
 
 def test_reindex_builds_the_indexes_without_a_close(store: Open) -> None:
