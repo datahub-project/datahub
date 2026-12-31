@@ -188,6 +188,11 @@ class SqlmeshSource(
         # Gateways we've already warned about resolving via fallback config, so
         # a multi-gateway project warns once per unknown gateway, not per model.
         self._warned_missing_gateways: set = set()
+        # Per-Context cache for ``sqlmesh_ctx.snapshots`` (cleared at start/end
+        # of ``_ingest_resolved_project`` so snapshots aren't retained across runs).
+        self._snapshots_cache: Optional[Dict[str, Any]] = None
+        self._snapshots_cache_ctx_id: Optional[int] = None
+        self._snapshots_cache_error: Optional[Exception] = None
         # Set True only after a project load completes; post-ingest emitters
         # (audit run events) are gated on it so a failed setup doesn't write
         # partial, unlinkable metadata.
@@ -352,6 +357,7 @@ class SqlmeshSource(
                 return
 
             try:
+                self._clear_snapshots_cache()
                 # Probe capabilities once. The result drives which optional
                 # signals (operation aspects, row-count profiles) can be emitted.
                 self._capabilities = _probe_capabilities(
@@ -513,6 +519,7 @@ class SqlmeshSource(
                 )
                 return
             finally:
+                self._clear_snapshots_cache()
                 # Always release state-sync/evaluator resources — even on the
                 # failure path — so repeated Context() calls in the same process
                 # (e.g. multi-project recipes) don't leak connections/file handles.
