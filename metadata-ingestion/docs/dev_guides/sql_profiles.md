@@ -25,8 +25,29 @@ Extracts:
 - For each column, if applicable:
   - null counts and proportions
   - distinct counts and proportions
-  - minimum, maximum, mean, median, standard deviation, some quantile values
-  - histograms or frequencies of unique values
+  - minimum and maximum, for numeric and date or time columns
+  - mean, median, and standard deviation, for numeric columns
+  - sample values
+
+Most SQL sources collect these column statistics by default. On BigQuery and Snowflake, statistics for tables with more than 10,000 rows (`sample_size`) come from a [sample](#sampling). For partitioned BigQuery tables, they come from the latest partition, which is sampled only if it has more than 10,000 rows. By default, tables over 5 GB or 5 million rows on those two sources get only table-level statistics. To collect column statistics for them, raise `profile_table_size_limit` and `profile_table_row_limit`, or set them to `null`.
+
+Sample values, minimums, and maximums are real values from your tables, and a median can be one too. If they shouldn't be stored in DataHub, set `include_field_sample_values`, `include_field_min_value`, `include_field_max_value`, and `include_field_median_value` to `false`. Also leave `include_field_quantiles`, `include_field_histogram`, and `include_field_distinct_value_frequencies` off, because they can store real values as well. Databricks profiling with `method: analyze` doesn't have these settings; set `profile_table_level_only: true` there instead.
+
+Three more are off by default because they add queries for each column. Turn on the ones you need:
+
+```yaml
+source:
+  config:
+    profiling:
+      enabled: true
+      include_field_quantiles: true # numeric columns with 20 or more distinct values
+      include_field_histogram: true # numeric columns with 20 or more distinct values
+      include_field_distinct_value_frequencies: true # fewer than 20 distinct values (numeric) or 60 (other types)
+```
+
+These three need `include_field_distinct_count`, which is on by default, and most sources skip them for columns where every value is unique.
+
+Not every source supports every statistic. For example, MySQL doesn't return quantiles; Dremio doesn't collect sample values and leaves the median off by default; Iceberg's only column statistics are null counts, minimums, and maximums; and Informix collects only row counts.
 
 ## Supported Sources
 
