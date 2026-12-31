@@ -72,11 +72,11 @@ class ODCSTermStateHandler(
             state=ODCSTermCheckpointState(),
         )
 
-    def use_caller_state(self, previous: Optional[Iterable[TermTarget]]) -> None:
-        """Tracks targets for a caller that keeps them in its own checkpoint.
-        `previous` is None when the caller couldn't read them."""
+    def use_caller_state(self, previous: Iterable[TermTarget]) -> None:
+        """Tracks targets for a caller that keeps them in its own checkpoint."""
+        # A caller adds lists together after an incomplete run, so some repeat.
+        self._previous = list(dict.fromkeys(previous))
         self._caller_recorded = []
-        self._previous = list(previous or [])
 
     def tracks_targets(self) -> bool:
         """Whether an earlier run's targets are remembered, here or by a caller."""
@@ -130,9 +130,9 @@ class ODCSTermStateHandler(
     def recorded_targets(self) -> Set[TermTarget]:
         return set(self._current() or [])
 
-    def caller_targets(self) -> Optional[List[TermTarget]]:
-        """What this run recorded for a caller; None without one."""
-        return None if self._caller_recorded is None else list(self._caller_recorded)
+    def caller_targets(self) -> List[TermTarget]:
+        """What this run recorded for a caller."""
+        return list(self._caller_recorded or [])
 
     def _current(self) -> Optional[List[TermTarget]]:
         if self._caller_recorded is not None:

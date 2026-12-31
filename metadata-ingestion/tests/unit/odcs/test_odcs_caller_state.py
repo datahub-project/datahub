@@ -6,16 +6,21 @@
 import json
 import pathlib
 from dataclasses import dataclass, field
-from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from itertools import islice
+from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Tuple
 from unittest.mock import patch
 
 import pytest
+import time_machine
+from pydantic import ValidationError
 
 from datahub.configuration.common import ConfigurationError
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.sink.file import write_metadata_file
+from datahub.ingestion.source.odcs.odcs_caller_state import ODCSCallerState
+from datahub.ingestion.source.odcs.odcs_constants import LIFECYCLE_STAGE_ARCHIVED
 from datahub.ingestion.source.odcs.odcs_source import ODCSSource
 from datahub.ingestion.source.odcs.odcs_term_state import TermTarget
 from datahub.metadata.schema_classes import (
@@ -55,7 +60,7 @@ class Deploy:
     source: ODCSSource
     workunits: List[MetadataWorkUnit]
     kept: Set[str]
-    targets: Optional[List[TermTarget]]
+    targets: List[TermTarget]
     removed: List[str]
 
     @property
@@ -83,43 +88,44 @@ class Deploy:
         return found
 
 
+def _source(graph: Any, config: Dict[str, Any]) -> ODCSSource:
+    ctx = PipelineContext(run_id="run", pipeline_name="caller")
+    ctx.graph = graph
+    return ODCSSource.create(
+        {
+            "data_contract_urn": "id",
+            "bind_to_physical_dataset": True,
+            **OWN_STATE_OFF,
+            **config,
+        },
+        ctx,
+    )
+
+
+NOTHING = ODCSCallerState(urns=[], written_targets=[])
+
+
 @dataclass
 class Caller:
-    """Runs the source and keeps, as JSON, what the next run needs."""
+    """Runs the source and keeps, as JSON, what the next run needs, as the
+    source's docs say to."""
 
     graph: Any
-    checkpoint: str = field(
-        default_factory=lambda: json.dumps({"urns": [], "targets": []})
-    )
+    checkpoint: str = field(default_factory=NOTHING.model_dump_json)
 
     def deploy(
         self,
         config: Dict[str, Any],
         stop_after: Optional[int] = None,
-        unknown: str = "",
+        unknown: bool = False,
     ) -> Deploy:
-        """`unknown` is what can't be read before the run: "urns", "targets" or
-        "both". It can again after it, when the run's own are added."""
-        previous = json.loads(self.checkpoint)
-        ctx = PipelineContext(run_id="run", pipeline_name="caller")
-        ctx.graph = self.graph
-        source = ODCSSource.create(
-            {
-                "data_contract_urn": "id",
-                "bind_to_physical_dataset": True,
-                **OWN_STATE_OFF,
-                **config,
-            },
-            ctx,
-        )
-        source.use_caller_state(
-            previous_urns=None if unknown in ("urns", "both") else previous["urns"],
-            previous_written_targets=None
-            if unknown in ("targets", "both")
-            else [TermTarget.model_validate(t) for t in previous["targets"]],
-        )
-        written: Set[str] = set()
-        not_owned: Set[str] = set()
+        """With `unknown`, the checkpoint can't be read before the run, but can
+        after it."""
+        saved = ODCSCallerState.model_validate_json(self.checkpoint)
+        source = _source(self.graph, config)
+        source.use_caller_state(None if unknown else saved)
+        urns: Set[str] = set()
+        not_primary: Set[str] = set()
         workunits: List[MetadataWorkUnit] = []
         for wu in source.get_workunits():
             workunits.append(wu)
@@ -128,24 +134,24 @@ class Caller:
                 "assertion",
                 "dataContract",
             ):
-                (written if wu.is_primary_source else not_owned).add(wu.get_urn())
+                (urns if wu.is_primary_source else not_primary).add(wu.get_urn())
             if len(workunits) == stop_after:
                 break
-        kept = source.kept_urns()
-        targets = source.written_targets()
-        current = written | kept
-        saved_targets = [t.model_dump() for t in targets or []]
+        run = source.caller_result()
+        urns.update(run.kept_urns)
+        targets = run.written_targets
         removed: List[str] = []
-        if stop_after is None and not source.report.failures:
-            removed = sorted(set(previous["urns"]) - current - not_owned)
+        if run.complete:
+            removed = sorted(set(saved.urns) - urns - not_primary)
         else:
-            # Not a complete run: nothing is stale-removed or forgotten.
-            current |= set(previous["urns"])
-            saved_targets += [t for t in previous["targets"] if t not in saved_targets]
-        self.checkpoint = json.dumps(
-            {"urns": sorted(current), "targets": saved_targets}
+            urns.update(saved.urns)
+            targets = targets + saved.written_targets
+        self.checkpoint = ODCSCallerState(
+            urns=sorted(urns), written_targets=targets
+        ).model_dump_json()
+        return Deploy(
+            source, workunits, set(run.kept_urns), run.written_targets, removed
         )
-        return Deploy(source, workunits, kept, targets, removed)
 
 
 def _run_for_a_caller(
@@ -334,26 +340,25 @@ class Governed:
     def __post_init__(self) -> None:
         self.caller = Caller(self.datahub.graph)
 
+    def source_config(self) -> Dict[str, Any]:
+        return {
+            "path": str(self.tmp_path),
+            "classification_glossary_term_mapping": {"confidential": _CONFIDENTIAL},
+            "retention_glossary_terms": [{"min_days": 365, "term": _ONE_YEAR}],
+            **self.config,
+        }
+
     def deploy(
         self,
         files: Dict[str, str],
         stop_after: Optional[int] = None,
-        unknown: str = "",
+        unknown: bool = False,
     ) -> Deploy:
         for old in self.tmp_path.glob("*.yaml"):
             old.unlink()
         for name, body in files.items():
             (self.tmp_path / name).write_text(body, encoding="utf-8")
-        done = self.caller.deploy(
-            {
-                "path": str(self.tmp_path),
-                "classification_glossary_term_mapping": {"confidential": _CONFIDENTIAL},
-                "retention_glossary_terms": [{"min_days": 365, "term": _ONE_YEAR}],
-                **self.config,
-            },
-            stop_after,
-            unknown,
-        )
+        done = self.caller.deploy(self.source_config(), stop_after, unknown)
         self.count += 1
         output = self.tmp_path / f"run{self.count}.json"
         write_metadata_file(output, [wu.metadata for wu in done.workunits])
@@ -365,8 +370,7 @@ class Governed:
         return done
 
 
-def _on_table(targets: Optional[List[TermTarget]]) -> Set[str]:
-    assert targets is not None
+def _on_table(targets: List[TermTarget]) -> Set[str]:
     return {f"{t.aspect} {t.entity_urn}" for t in targets if TABLE in t.entity_urn}
 
 
@@ -424,7 +428,7 @@ def test_an_id_change_moves_everything_to_the_new_contract(
     for expected in (_EVERYTHING - {f"aiContext {TABLE}"}, _EVERYTHING):
         done = governed.deploy(renamed)
         assert governed.datahub.live_on_table() == [new]
-        assert {t.attribution for t in done.targets or []} == {new}
+        assert {t.attribution for t in done.targets} == {new}
         assert _on_table(done.targets) == expected
 
 
@@ -443,7 +447,7 @@ def test_unread_input_keeps_everything_the_previous_run_wrote(
     assert set(before["urns"]) <= done.kept
     assert done.removed == []
     assert PAUSED in done.warnings
-    assert set(first.targets or []) == set(done.targets or [])
+    assert set(first.targets) == set(done.targets)
     assert not done.cleared() & _EVERYTHING
 
     # Once it can be read again, what it no longer holds is removed.
@@ -467,23 +471,44 @@ def test_a_failed_lookup_of_a_tables_contracts_keeps_everything(
     # Only a warning, so the caller can't tell from the report's failures.
     assert not done.failures
     assert governed.datahub.live_on_table() == [OURS]
+    assert _on_table(done.targets) == _EVERYTHING
+
+
+@pytest.mark.parametrize("bind", [True, False], ids=["bound", "unbound"])
+def test_a_run_that_reads_no_contract_keeps_everything(
+    tmp_path: pathlib.Path, bind: bool
+) -> None:
+    """More likely a wrong path than the last contract being deleted."""
+    governed = Governed(tmp_path, config={"bind_to_physical_dataset": bind})
+    first = governed.deploy({"c.yaml": _governed()})
+    before = governed.caller.checkpoint
+
+    done = governed.deploy({})
+    assert done.kept == set(json.loads(before)["urns"])
+    assert done.removed == []
+    assert PAUSED in done.warnings
+    assert set(done.targets) == set(first.targets)
+
+    assert OURS in governed.deploy(_OTHER).removed
 
 
 def test_an_archived_contract_is_kept_on_every_run(tmp_path: pathlib.Path) -> None:
     """Archived once, then found archived: the later runs write nothing to it."""
     governed = Governed(tmp_path)
+    governed.datahub.graph.execute_graphql.return_value = {
+        "listLifecycleStages": [
+            {"urn": LIFECYCLE_STAGE_ARCHIVED, "entityTypes": ["dataContract"]}
+        ]
+    }
     governed.deploy({"c.yaml": _governed()})
-    with (
-        patch.object(ODCSSource, "_contract_stages_unknown", return_value=False),
-        patch.object(ODCSSource, "_stage_usable", return_value=True),
-    ):
-        for _ in range(3):
-            done = governed.deploy({"c.yaml": _governed(status="retired")})
-            assert OURS in done.kept
-            assert OURS not in done.removed
-        assert not [wu for wu in done.workunits if wu.get_urn() == OURS]
-        gone = governed.deploy(_OTHER)
-    assert OURS in gone.removed
+    for _ in range(3):
+        done = governed.deploy({"c.yaml": _governed(status="retired")})
+        assert OURS in done.kept
+        assert OURS not in done.removed
+        status = governed.datahub.contracts[OURS]["status"]
+        assert status.lifecycleStage == LIFECYCLE_STAGE_ARCHIVED
+    assert not [wu for wu in done.workunits if wu.get_urn() == OURS]
+    assert OURS in governed.deploy(_OTHER).removed
 
 
 def test_an_unreadable_retired_contract_is_kept(tmp_path: pathlib.Path) -> None:
@@ -507,49 +532,59 @@ def _bare() -> str:
     return _contract().replace("v3.1.0", "v3.2.0")
 
 
-@pytest.mark.parametrize("unknown", ["urns", "targets", "both"])
 def test_an_unknown_previous_run_is_reported_and_cleans_nothing_up(
-    tmp_path: pathlib.Path, unknown: str
+    tmp_path: pathlib.Path,
 ) -> None:
     governed = Governed(tmp_path)
     governed.deploy({"c.yaml": _governed()})
-    done = governed.deploy(_OTHER, unknown=unknown)
+    done = governed.deploy(_OTHER, unknown=True)
 
     assert done.failures == [UNKNOWN]
     assert governed.datahub.given_to_table() == _EVERYTHING
     assert governed.datahub.live_on_table() == [OURS]
 
 
-@pytest.mark.parametrize("unknown", ["urns", "targets", "both"])
 def test_an_unknown_previous_run_replaces_no_contract(
-    tmp_path: pathlib.Path, unknown: str
+    tmp_path: pathlib.Path,
 ) -> None:
-    """Not even with the urns known: one unknown list makes the run unknown."""
     governed = Governed(tmp_path)
     governed.deploy({"c.yaml": _governed()})
     renamed = _governed().replace("name: orders\n", "name: orders\n    id: ord\n")
-    done = governed.deploy({"c.yaml": renamed}, unknown=unknown)
+    done = governed.deploy({"c.yaml": renamed}, unknown=True)
 
     assert done.failures == [UNKNOWN]
     assert done.removed == []
     assert governed.datahub.live_on_table() == [OURS]
 
 
-@pytest.mark.parametrize("unknown", ["urns", "targets", "both"])
 def test_a_contract_that_is_read_still_clears_what_it_dropped_when_unknown(
-    tmp_path: pathlib.Path, unknown: str
+    tmp_path: pathlib.Path,
 ) -> None:
     """The contract itself says so, whatever the previous run did, as without
     any state. Column terms it dropped wait for a run that knows of them."""
     governed = Governed(tmp_path)
     governed.deploy({"c.yaml": _governed()})
-    done = governed.deploy({"c.yaml": _bare()}, unknown=unknown)
+    done = governed.deploy({"c.yaml": _bare()}, unknown=True)
 
     assert done.failures == [UNKNOWN]
-    assert f"documentation {TABLE}" not in governed.datahub.given_to_table()
-    assert f"aiContext {TABLE}" not in governed.datahub.given_to_table()
+    assert governed.datahub.given_to_table() == {f"glossaryTerms {_COLUMN}"}
 
     governed.deploy({"c.yaml": _bare()})
+    assert governed.datahub.given_to_table() == set()
+
+
+def test_a_retired_contract_is_kept_when_the_previous_run_is_unknown(
+    tmp_path: pathlib.Path,
+) -> None:
+    governed = Governed(tmp_path)
+    governed.deploy({"c.yaml": _governed()})
+    retired = {"c.yaml": _governed(status="retired")}
+    done = governed.deploy(retired, unknown=True)
+    assert OURS in done.kept
+    assert governed.datahub.live_on_table() == [OURS]
+
+    governed.deploy(retired)
+    assert governed.datahub.live_on_table() == []
     assert governed.datahub.given_to_table() == set()
 
 
@@ -558,14 +593,13 @@ def _given_by_c1(governed: Governed) -> Set[Tuple[str, str, str]]:
 
 
 @pytest.mark.parametrize("bind", [True, False])
-@pytest.mark.parametrize("unknown", ["urns", "targets", "both"])
 def test_what_a_run_wrote_goes_with_its_contract_even_if_it_knew_nothing(
-    tmp_path: pathlib.Path, unknown: str, bind: bool
+    tmp_path: pathlib.Path, bind: bool
 ) -> None:
     """The contract is only ever read by the run that had no checkpoint."""
     governed = Governed(tmp_path, config={"bind_to_physical_dataset": bind})
     governed.deploy(_OTHER)
-    done = governed.deploy({"c.yaml": _governed()}, unknown=unknown)
+    done = governed.deploy({"c.yaml": _governed()}, unknown=True)
     assert done.failures == [UNKNOWN]
     assert _given_by_c1(governed)
     wrote = {
@@ -599,13 +633,76 @@ def test_a_checkpoint_from_before_targets_were_saved_still_clears_ai_context(
     given = {g for g in _given_by_c1(governed) if g[0] == "aiContext"}
     assert given
     saved = json.loads(governed.caller.checkpoint)
-    governed.caller.checkpoint = json.dumps({**saved, "targets": []})
+    governed.caller.checkpoint = json.dumps({**saved, "written_targets": []})
 
     if first:
         governed.deploy(first)
         assert given <= governed.datahub.given
     governed.deploy({**_OTHER, "c.yaml": _bare()})
     assert not given & governed.datahub.given
+
+
+def _fail_to_read_ai_context(governed: Governed) -> Callable[[], None]:
+    """Until the function it returns is called."""
+    graph = governed.datahub.graph
+    read = graph.get_aspect.side_effect
+
+    def fail(urn: str, aspect_cls: type) -> Any:
+        if aspect_cls is AiContextClass:
+            raise RuntimeError("gms hiccup")
+        return read(urn, aspect_cls)
+
+    graph.get_aspect.side_effect = fail
+    return lambda: setattr(graph.get_aspect, "side_effect", read)
+
+
+def test_ai_context_that_cant_be_looked_up_isnt_claimed(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Nothing says a contract wrote the table's, so failing to read it doesn't
+    either. A later run would report someone else's as the contract's."""
+    governed = Governed(tmp_path)
+    recover = _fail_to_read_ai_context(governed)
+    done = governed.deploy({"c.yaml": _bare()})
+    assert done.source.report.ai_context_unread_to_clear
+    assert [t for t in done.targets if t.aspect == "aiContext"] == []
+
+    recover()
+    governed.datahub.ai_context[TABLE] = AiContextClass(instructions="Someone's.")
+    done = governed.deploy({"c.yaml": _bare()})
+    assert not [w for w in done.warnings if "AI context" in w]
+    assert governed.datahub.ai_context[TABLE].instructions == "Someone's."
+
+
+def test_ai_context_that_cant_be_read_to_clear_it_is_cleared_later(
+    tmp_path: pathlib.Path,
+) -> None:
+    governed = Governed(tmp_path)
+    governed.deploy({"c.yaml": _governed()})
+    recover = _fail_to_read_ai_context(governed)
+    done = governed.deploy({"c.yaml": _bare()})
+    assert f"aiContext {TABLE}" in _on_table(done.targets)
+    assert f"aiContext {TABLE}" in governed.datahub.given_to_table()
+
+    # The contract is gone, so only the saved target can lead to it.
+    recover()
+    governed.deploy(_OTHER)
+    assert governed.datahub.given_to_table() == set()
+
+
+def test_ai_context_is_kept_when_the_server_cant_say_it_has_any(
+    tmp_path: pathlib.Path,
+) -> None:
+    governed = Governed(tmp_path)
+    governed.deploy({"c.yaml": _governed()})
+    governed.datahub.graph.execute_graphql.side_effect = RuntimeError("gms hiccup")
+    done = governed.deploy({"c.yaml": _governed()})
+    assert f"aiContext {TABLE}" in _on_table(done.targets)
+    assert f"aiContext {TABLE}" in governed.datahub.given_to_table()
+
+    governed.datahub.graph.execute_graphql.side_effect = None
+    governed.deploy(_OTHER)
+    assert governed.datahub.given_to_table() == set()
 
 
 _NEXT = {
@@ -686,12 +783,16 @@ def test_a_target_saved_again_after_it_was_removed_is_forgotten_later(
 ) -> None:
     """A run stopped just after a removal keeps the removed target. A run that
     reads no contract carries it along, and the next one that reads any drops it."""
+    counted = Governed(tmp_path)
+    counted.deploy({"c.yaml": _governed()})
+    last = len(counted.deploy(_OTHER).workunits)
+
     governed = Governed(tmp_path)
     governed.deploy({"c.yaml": _governed()})
-    stopped = governed.deploy(_OTHER, stop_after=10_000)
+    stopped = governed.deploy(_OTHER, stop_after=last)
     assert stopped.cleared() >= _EVERYTHING
-    saved = json.loads(governed.caller.checkpoint)["targets"]
-    assert _on_table([TermTarget.model_validate(t) for t in saved]) == _EVERYTHING
+    saved = ODCSCallerState.model_validate_json(governed.caller.checkpoint)
+    assert _on_table(saved.written_targets) == _EVERYTHING
 
     assert _on_table(governed.deploy({}).targets) == _EVERYTHING
     assert governed.datahub.given_to_table() == set()
@@ -700,30 +801,108 @@ def test_a_target_saved_again_after_it_was_removed_is_forgotten_later(
     assert governed.datahub.given_to_table() == set()
 
 
-def test_both_outputs_can_be_read_after_the_source_raises(
+def test_the_result_can_be_read_after_the_source_raises(
     tmp_path: pathlib.Path,
 ) -> None:
     governed = Governed(tmp_path)
-    (tmp_path / "c.yaml").write_text(_governed(), encoding="utf-8")
-    ctx = PipelineContext(run_id="run", pipeline_name="caller")
-    ctx.graph = governed.datahub.graph
-    source = ODCSSource.create(
-        {
-            "path": str(tmp_path / "c.yaml"),
-            "data_contract_urn": "id",
-            "bind_to_physical_dataset": True,
-            **OWN_STATE_OFF,
-        },
-        ctx,
-    )
-    source.use_caller_state(previous_urns=[], previous_written_targets=[])
+    first = governed.deploy({**_OTHER, "c.yaml": _governed()})
+    before = ODCSCallerState.model_validate_json(governed.caller.checkpoint)
+    (tmp_path / "other.yaml").write_text("id: [unclosed\n", encoding="utf-8")
+    source = _source(governed.datahub.graph, governed.source_config())
+    source.use_caller_state(before)
     with (
         patch.object(source, "_finish_retired_contracts", side_effect=RuntimeError),
         pytest.raises(RuntimeError),
     ):
         list(source.get_workunits())
-    assert source.kept_urns() == set()
-    assert f"documentation {TABLE}" in _on_table(source.written_targets())
+    run = source.caller_result()
+    assert not run.complete
+    assert set(run.kept_urns) == set(before.urns)
+    assert _on_table(run.written_targets) == _on_table(first.targets) == _EVERYTHING
+
+
+# The second is how a source runs this one inside its own.
+_RUN_BY = pytest.mark.parametrize("run_by", ["get_workunits", "get_workunits_internal"])
+
+
+@_RUN_BY
+def test_a_run_is_complete_once_its_last_workunit_is_taken(
+    tmp_path: pathlib.Path, run_by: str
+) -> None:
+    (tmp_path / "c.yaml").write_text(_governed(), encoding="utf-8")
+    config = {"path": str(tmp_path)}
+
+    def run(previous: Optional[ODCSCallerState], take: Optional[int] = None) -> bool:
+        source = _source(GovernedDataHub().graph, config)
+        source.use_caller_state(previous)
+        assert not source.caller_result().complete
+        taken = list(islice(getattr(source, run_by)(), take))
+        assert take is None or len(taken) == take
+        return source.caller_result().complete
+
+    source = _source(GovernedDataHub().graph, config)
+    source.use_caller_state(NOTHING)
+    count = len(list(getattr(source, run_by)()))
+    assert run(NOTHING)
+    # The source is done by now, but its processors still hold some back.
+    assert not run(NOTHING, count - 1)
+    assert not run(None)
+
+
+@_RUN_BY
+@pytest.mark.parametrize("started", [False, True])
+def test_a_callers_state_is_given_once_and_before_the_run(
+    tmp_path: pathlib.Path, started: bool, run_by: str
+) -> None:
+    """A second one would change what the run decides by, or empty its result."""
+    (tmp_path / "c.yaml").write_text(_governed(), encoding="utf-8")
+    source = _source(GovernedDataHub().graph, {"path": str(tmp_path)})
+    if started:
+        next(iter(getattr(source, run_by)()))
+    else:
+        source.use_caller_state(None)
+    with pytest.raises(RuntimeError, match="once, before"):
+        source.use_caller_state(NOTHING)
+
+
+def test_a_callers_result_needs_its_state(tmp_path: pathlib.Path) -> None:
+    source = _source(GovernedDataHub().graph, {"path": str(tmp_path)})
+    list(source.get_workunits())
+    with pytest.raises(RuntimeError, match="use_caller_state"):
+        source.caller_result()
+
+
+@pytest.mark.parametrize(
+    "saved",
+    [
+        pytest.param({"urns": OURS, "written_targets": []}, id="one-urn-not-a-list"),
+        pytest.param({"urns": [OURS]}, id="targets-left-out"),
+        pytest.param({"written_targets": []}, id="urns-left-out"),
+        pytest.param({"urns": [], "written_targets": [], "targets": []}, id="misnamed"),
+        pytest.param(
+            {"urns": [], "written_targets": [{"entity_urn": TABLE}]}, id="not-a-target"
+        ),
+    ],
+)
+def test_a_malformed_state_is_refused(saved: Dict[str, Any]) -> None:
+    with pytest.raises(ValidationError):
+        ODCSCallerState(**saved)
+
+
+def test_repeated_targets_are_removed_once(tmp_path: pathlib.Path) -> None:
+    """Adding lists together after an incomplete run repeats some of them. Saved
+    ones may also come back as the dicts they were dumped to."""
+    governed = Governed(tmp_path)
+    governed.deploy({"c.yaml": _governed()})
+    saved = json.loads(governed.caller.checkpoint)
+    once = governed.deploy(_OTHER).source.report
+    governed.caller.checkpoint = json.dumps(
+        {**saved, "written_targets": saved["written_targets"] * 2}
+    )
+    twice = governed.deploy(_OTHER).source.report
+    assert once.governance_terms_removed and once.physical_descriptions_removed
+    assert twice.governance_terms_removed == once.governance_terms_removed
+    assert twice.physical_descriptions_removed == once.physical_descriptions_removed
 
 
 @pytest.mark.parametrize(
@@ -732,29 +911,43 @@ def test_both_outputs_can_be_read_after_the_source_raises(
         ({"enabled": True}, "stateful_ingestion is on"),
         # On by default, with a pipeline name and a DataHub connection.
         (None, "stateful_ingestion is on"),
-        (
-            {"enabled": False, "remove_stale_metadata": False},
-            "remove_stale_metadata is off",
+        *(
+            ({"enabled": False, name: value}, f"sets {name}, which does nothing")
+            for name, value in {
+                "remove_stale_metadata": False,
+                "fail_safe_threshold": 20.0,
+                "ignore_old_state": True,
+                "ignore_new_state": True,
+            }.items()
         ),
     ],
 )
 def test_a_callers_state_conflicts_with_the_sources_own(
     tmp_path: pathlib.Path, stateful: Optional[Dict[str, Any]], message: str
 ) -> None:
-    ctx = PipelineContext(run_id="run", pipeline_name="caller")
-    ctx.graph = FakeDataHub().graph
-    source = ODCSSource.create(
-        {"path": str(tmp_path), "stateful_ingestion": stateful}, ctx
+    source = _source(
+        FakeDataHub().graph, {"path": str(tmp_path), "stateful_ingestion": stateful}
     )
     with pytest.raises(ConfigurationError, match=message):
-        source.use_caller_state(previous_urns=[], previous_written_targets=[])
+        source.use_caller_state(NOTHING)
 
 
-def test_without_a_callers_state_there_are_no_written_targets(
+def test_a_first_run_writes_the_same_with_or_without_a_callers_state(
     tmp_path: pathlib.Path,
 ) -> None:
-    (tmp_path / "c.yaml").write_text(_governed(), encoding="utf-8")
-    source = ODCSSource.create({"path": str(tmp_path)}, PipelineContext(run_id="run"))
-    list(source.get_workunits())
-    assert source.written_targets() is None
-    assert source.kept_urns() == set()
+    """That recipes, which never call it, are unchanged is up to the source's
+    other tests and golden files."""
+    for name, body in {**_OTHER, "c.yaml": _governed()}.items():
+        (tmp_path / name).write_text(body, encoding="utf-8")
+
+    def written(previous: Optional[ODCSCallerState]) -> List[Any]:
+        source = _source(GovernedDataHub().graph, {"path": str(tmp_path)})
+        if previous:
+            source.use_caller_state(previous)
+        records = [wu.metadata.to_obj() for wu in source.get_workunits()]
+        for record in records:
+            record.pop("systemMetadata", None)
+        return records
+
+    with time_machine.travel("2026-01-01", tick=False):
+        assert written(NOTHING) == written(None) != []

@@ -639,51 +639,75 @@ This is for code that runs `ODCSSource` as a library and keeps one checkpoint, w
 stale removal, for everything it publishes. A recipe doesn't need it: use `stateful_ingestion`.
 
 Turn the source's own `stateful_ingestion` off (a pipeline with a name and a DataHub connection
-has it on by default), and give the source what your last run saved:
+has it on by default), give the source what your last run saved, and save what this one returns:
 
 ```python
+from datahub.ingestion.source.odcs.odcs_caller_state import ODCSCallerState
+from datahub.ingestion.source.odcs.odcs_source import ODCSSource
+from datahub.utilities.urns.urn import guess_entity_type
+
+# On the first run: ODCSCallerState(urns=[], written_targets=[])
+saved = ODCSCallerState.model_validate_json(checkpoint)
+
 source = ODCSSource.create(
     {"path": "contracts/", "stateful_ingestion": {"enabled": False}}, ctx
 )
-source.use_caller_state(
-    previous_urns=saved.urns,
-    previous_written_targets=saved.targets,
-)
-for workunit in source.get_workunits():
-    ...  # emit it, and record the urns of the primary ones
+source.use_caller_state(saved)
 
-kept = source.kept_urns()
-targets = source.written_targets()
+urns, only_patched = set(), set()
+for workunit in source.get_workunits():
+    urn = workunit.get_urn()
+    if guess_entity_type(urn) in ("dataset", "assertion", "dataContract"):
+        (urns if workunit.is_primary_source else only_patched).add(urn)
+    ...  # emit it
+
+run = source.caller_result()
+urns.update(run.kept_urns)
+targets = run.written_targets
+if run.complete:
+    stale = set(saved.urns) - urns - only_patched
+    ...  # soft-delete these
+else:
+    # Nothing is stale yet: add to what was saved.
+    urns.update(saved.urns)
+    targets = targets + saved.written_targets
+checkpoint = ODCSCallerState(
+    urns=sorted(urns), written_targets=targets
+).model_dump_json()
 ```
 
-| You pass                   | What it is                                                                                                                                              |
-| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `previous_urns`            | Every dataset, assertion and data contract urn your last run of this source wrote or kept. Leave out what other sources wrote.                          |
-| `previous_written_targets` | The `TermTarget` list your last run got from `written_targets()`. They are pydantic models: save `model_dump()`, load with `TermTarget.model_validate`. |
+If another source runs this one inside its own `get_workunits_internal()`, take the workunits from
+this source's `get_workunits_internal()` too: the outer pipeline applies the workunit processors.
 
-Pass an empty list when there was nothing, as on the first run. Pass one for the targets too when
-your last checkpoint is from before you saved them: what earlier runs gave a column, table or
-contract that is no longer read then stays, as it does without stateful ingestion. Pass `None`
-only when you couldn't read your checkpoint: the run then reports a failure, and only removes
-what a contract it reads no longer gives.
-
-After the run:
-
-- **Save the urns you recorded together with `kept_urns()`, and don't stale-remove any of
-  them.** `kept_urns()` holds what the source left in place without writing it: a data contract
-  whose table couldn't be checked, a retired one that is archived, or everything in
-  `previous_urns` when a file, path or table's contracts couldn't be read. Most of these are
-  warnings, so an empty failure list doesn't mean there are none.
-- **Save `written_targets()`.** It lists the tables, columns and logical datasets that carry a
-  contract's terms, description or AI context.
-- **After a run that wasn't complete, stale-remove nothing, and add both lists to your
-  checkpoint instead of replacing it.** That is a run that reported a failure or raised, or that
-  you stopped before its last workunit. The source works ahead of the workunits you have
-  received, so its lists alone can leave out something that is still in DataHub. The same goes
-  after you passed `None`: read your checkpoint again and add to it. If you still can't, keep the
-  lists until you can, since nothing else records what that run wrote.
-- **Guard against an empty run yourself.** A run that finds no contract has nothing unread, so
-  `kept_urns()` is empty.
+- **Save only what this source wrote or kept.** It soft-deletes data contracts in `urns` itself
+  when a contract replaces them, for example after a schema entry's `id` changed, so a data
+  contract from another source could be deleted. Leave out the other entity types it writes,
+  such as tags and structured properties: other sources use them too.
+- **Don't stale-remove what the run only patched.** A workunit that isn't primary adds a
+  contract's terms or description to a table that another source owns.
+- **Use `run.complete`, not the failure list.** It is true only once you have taken the last
+  workunit and nothing failed. The source works ahead of the workunits you have received, so
+  after a run that raised, or that you stopped, its lists alone can leave out something that is
+  still in DataHub. Save the result of those runs too.
+- **`run.kept_urns` can hold everything.** It lists what the source left in place without writing
+  it: a data contract whose table couldn't be checked, a retired one that is archived, or all of
+  `urns` when a file, a path or a table's contracts couldn't be read. Most of these are warnings,
+  so the run can still be complete.
+- **A run that reads no contract keeps everything,** since a wrong path looks the same as an
+  empty one. When the last contract really is gone, stale-remove the saved `urns` yourself. The
+  terms, descriptions and AI context it gave physical tables stay, as they do with
+  `stateful_ingestion`.
+- **Pass `None` only when you couldn't read your checkpoint.** The run reports a failure, so it
+  isn't complete. It keeps retired contracts, and doesn't replace one whose `id` changed. It
+  still removes the table terms, descriptions and AI context that a contract it reads no longer
+  gives. Afterwards read your checkpoint again and add to it. If you still can't, keep the
+  result until you can, since nothing else records what that run wrote.
+- **If your checkpoint is from before you saved the targets,** pass an empty list for them. What
+  earlier runs gave a column, table or contract that is no longer read then stays, as it does
+  without `stateful_ingestion`.
+- **Expect one extra read per table.** On every run, the source reads the AI context of each
+  table and logical dataset whose contract has no context, in case an earlier run wrote some
+  before you saved the targets.
 
 ### Limitations
 
