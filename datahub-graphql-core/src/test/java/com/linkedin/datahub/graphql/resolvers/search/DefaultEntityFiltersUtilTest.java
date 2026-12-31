@@ -2,8 +2,11 @@ package com.linkedin.datahub.graphql.resolvers.search;
 
 import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DOCUMENT_ENTITY_NAME;
+import static com.linkedin.metadata.Constants.METRIC_ENTITY_NAME;
 import static com.linkedin.metadata.utils.CriterionUtils.buildCriterion;
+import static com.linkedin.metadata.utils.SearchUtil.INDEX_VIRTUAL_FIELD;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.mockStatic;
 import static org.testng.Assert.*;
 
 import com.google.common.collect.ImmutableList;
@@ -22,11 +25,32 @@ import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntityArray;
 import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.search.SearchResultMetadata;
+import com.linkedin.metadata.search.utils.ESUtils;
 import com.linkedin.metadata.utils.elasticsearch.FilterUtils;
 import java.util.List;
+import java.util.Set;
+import org.mockito.MockedStatic;
 import org.testng.annotations.Test;
 
 public class DefaultEntityFiltersUtilTest {
+
+  static Filter mixedSearchFilter(List<String> types, Filter documentDefaults) {
+    for (ConjunctiveCriterion clause : documentDefaults.getOr()) {
+      clause
+          .getAnd()
+          .add(buildCriterion(INDEX_VIRTUAL_FIELD, Condition.EQUAL, DOCUMENT_ENTITY_NAME));
+    }
+    List<String> others =
+        types.stream().filter(type -> !DOCUMENT_ENTITY_NAME.equals(type)).toList();
+    documentDefaults
+        .getOr()
+        .add(
+            new ConjunctiveCriterion()
+                .setAnd(
+                    new CriterionArray(
+                        buildCriterion(INDEX_VIRTUAL_FIELD, Condition.EQUAL, others))));
+    return documentDefaults;
+  }
 
   @Test
   public void testAddDefaultEntityFilters_NoDocument() {
@@ -52,8 +76,38 @@ public class DefaultEntityFiltersUtilTest {
   }
 
   @Test
+  public void testMixedSearchKeepsMetricStagesSeparateFromDocumentVisibility() {
+    String hidden = "urn:li:lifecycleStageType:ARCHIVED";
+    List<String> others = List.of(METRIC_ENTITY_NAME, DATASET_ENTITY_NAME);
+    try (MockedStatic<ESUtils> es = mockStatic(ESUtils.class)) {
+      es.when(() -> ESUtils.resolveHiddenStageUrns(others)).thenReturn(Set.of(hidden));
+      Filter result =
+          DefaultEntityFiltersUtil.addDefaultEntityFilters(
+              null,
+              List.of(DOCUMENT_ENTITY_NAME, METRIC_ENTITY_NAME, DATASET_ENTITY_NAME),
+              true,
+              false);
+
+      assertEquals(result.getOr().size(), 3);
+      for (ConjunctiveCriterion doc : result.getOr().subList(0, 2)) {
+        assertEquals(
+            findCriterion(doc, INDEX_VIRTUAL_FIELD),
+            buildCriterion(INDEX_VIRTUAL_FIELD, Condition.EQUAL, DOCUMENT_ENTITY_NAME));
+      }
+      ConjunctiveCriterion nonDocuments = result.getOr().get(2);
+      assertEquals(nonDocuments.getAnd().size(), 2);
+      assertEquals(
+          findCriterion(nonDocuments, INDEX_VIRTUAL_FIELD),
+          buildCriterion(INDEX_VIRTUAL_FIELD, Condition.EQUAL, others));
+      assertEquals(
+          findCriterion(nonDocuments, "lifecycleStage"),
+          buildCriterion("lifecycleStage", Condition.EQUAL, true, hidden));
+    }
+  }
+
+  @Test
   public void testAddDefaultEntityFilters_WithDocumentAndShowInGlobalContext() {
-    // Should produce two OR clauses: lifecycleStage = PUBLISHED, legacy fallback
+    // Both publication clauses are scoped to documents, with a separate dataset branch.
     List<String> entityTypes = ImmutableList.of(DATASET_ENTITY_NAME, DOCUMENT_ENTITY_NAME);
 
     Filter result =
@@ -61,18 +115,21 @@ public class DefaultEntityFiltersUtilTest {
 
     assertNotNull(result);
     assertNotNull(result.getOr());
-    assertEquals(result.getOr().size(), 2);
+    assertEquals(result.getOr().size(), 3);
+    assertEquals(
+        findCriterion(result.getOr().get(2), INDEX_VIRTUAL_FIELD),
+        buildCriterion(INDEX_VIRTUAL_FIELD, Condition.EQUAL, DATASET_ENTITY_NAME));
 
     // Clause 1: lifecycleStage = PUBLISHED AND showInGlobalContext != false
     ConjunctiveCriterion publishedClause = result.getOr().get(0);
-    assertEquals(publishedClause.getAnd().size(), 2);
+    assertEquals(publishedClause.getAnd().size(), 3);
     assertTrue(hasFieldWithCondition(publishedClause, "lifecycleStage", Condition.EQUAL));
     assertTrue(
         hasNegatedFieldWithCondition(publishedClause, "showInGlobalContext", Condition.EQUAL));
 
     // Clause 2: lifecycleStage IS_NULL AND state != UNPUBLISHED AND showInGlobalContext != false
     ConjunctiveCriterion legacyClause = result.getOr().get(1);
-    assertEquals(legacyClause.getAnd().size(), 3);
+    assertEquals(legacyClause.getAnd().size(), 4);
     assertTrue(hasFieldWithCondition(legacyClause, "lifecycleStage", Condition.IS_NULL));
     assertTrue(hasNegatedFieldWithCondition(legacyClause, "state", Condition.EQUAL));
     assertTrue(hasNegatedFieldWithCondition(legacyClause, "showInGlobalContext", Condition.EQUAL));

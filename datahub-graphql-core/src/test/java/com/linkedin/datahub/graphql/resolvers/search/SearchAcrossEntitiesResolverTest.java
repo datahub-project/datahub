@@ -589,15 +589,14 @@ public class SearchAcrossEntitiesResolverTest {
   @Test
   public static void testApplyViewViewDoesNotExist() throws Exception {
     // When a view does not exist, the endpoint should WARN and not apply the view.
-    // Note: Since DOCUMENT is in the default search entity types, document default filters
-    // (state=PUBLISHED, showInGlobalContext=true) are automatically applied.
 
     ViewService mockService = initMockViewService(TEST_VIEW_URN, null);
 
     List<String> searchEntityTypes = parseCsv(DEFAULT_SEARCH_ENTITY_TYPES);
 
-    // Create the expected document filter that gets applied when DOCUMENT is in entity types
-    Filter expectedDocumentFilter = buildDocumentDefaultFilter();
+    Filter expectedDocumentFilter =
+        DefaultEntityFiltersUtilTest.mixedSearchFilter(
+            searchEntityTypes, buildDocumentDefaultFilter());
 
     EntityClient mockClient =
         initMockEntityClient(
