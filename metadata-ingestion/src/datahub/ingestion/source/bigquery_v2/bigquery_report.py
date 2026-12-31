@@ -146,6 +146,7 @@ class BigQueryV2Report(
     operation_dropped: LossyList[str] = field(default_factory=LossyList)
     usage_failed_extraction: LossyList[str] = field(default_factory=LossyList)
     num_project_datasets_to_scan: Dict[str, int] = field(default_factory=TopKDict)
+    num_deleted_datasets_skipped: int = 0
     metadata_extraction_sec: Dict[str, float] = field(default_factory=TopKDict)
     include_table_lineage: Optional[bool] = None
     use_date_sharded_audit_log_tables: Optional[bool] = None

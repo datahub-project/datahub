@@ -16,6 +16,7 @@ from typing import (
     cast,
 )
 
+from google.api_core.exceptions import Forbidden, NotFound
 from google.cloud.bigquery.table import TableListItem
 
 from datahub.api.entities.platformresource.platform_resource import PlatformResource
@@ -501,12 +502,16 @@ class BigQuerySchemaGenerator:
                     "was ingested before. Add the project to `project_id_pattern.deny` "
                     "to retire it, or enable the BigQuery API again."
                 )
-            else:
+            elif isinstance(e, Forbidden):
                 action_mesage = (
                     "Does your service account have `bigquery.datasets.get` and "
                     "INFORMATION_SCHEMA query permissions? "
                     "Assign predefined role `roles/bigquery.metadataViewer` and ensure "
                     "`bigquery.jobs.create` permission is granted."
+                )
+            else:
+                action_mesage = (
+                    "An error occurred while listing datasets for this project."
                 )
 
             self.report.failure(
@@ -570,31 +575,61 @@ class BigQuerySchemaGenerator:
         def _process_schema_worker(
             bigquery_dataset: BigqueryDataset,
         ) -> Iterable[MetadataWorkUnit]:
-            if not is_schema_allowed(
-                self.config.dataset_pattern,
-                bigquery_dataset.name,
-                project_id,
-                self.config.match_fully_qualified_names,
-            ):
-                self.report.report_dropped(f"{bigquery_dataset.name}.*")
-                return
+            dataset_name = bigquery_dataset.name
+            context = f"{project_id}.{dataset_name}"
             try:
-                for wu in self._process_schema(
-                    project_id, bigquery_dataset, db_tables, db_views, db_snapshots
+                if not is_schema_allowed(
+                    self.config.dataset_pattern,
+                    dataset_name,
+                    project_id,
+                    self.config.match_fully_qualified_names,
                 ):
-                    yield wu
+                    self.report.report_dropped(f"{dataset_name}.*")
+                    return
+                yield from self._process_schema(
+                    project_id, bigquery_dataset, db_tables, db_views, db_snapshots
+                )
             except Exception as e:
-                # If configuration indicates we need table data access (for profiling or use_tables_list_query_v2),
-                # include bigquery.tables.getData in the error message since that's likely the missing permission
-                if self.config.have_table_data_read_permission:
-                    action_mesage = "Does your service account have bigquery.tables.list, bigquery.routines.get, bigquery.routines.list, bigquery.tables.getData permissions?"
-                else:
-                    action_mesage = "Does your service account have bigquery.tables.list, bigquery.routines.get, bigquery.routines.list permissions?"
+                if isinstance(e, NotFound):
+                    try:
+                        exists = self.schema_api.dataset_exists(
+                            project_id, dataset_name
+                        )
+                    except Exception:
+                        logger.debug(
+                            "Could not check whether dataset %s exists",
+                            context,
+                            exc_info=True,
+                        )
+                    else:
+                        if not exists:
+                            self.report.num_deleted_datasets_skipped += 1
+                            self.report.warning(
+                                title="Deleted BigQuery dataset skipped",
+                                message="The dataset no longer exists.",
+                                context=context,
+                                exc=e,
+                            )
+                            return
+
+                message = "An error occurred while processing this dataset."
+                if isinstance(e, Forbidden):
+                    if self.config.have_table_data_read_permission:
+                        message = (
+                            "Does your service account have bigquery.tables.list, "
+                            "bigquery.routines.get, bigquery.routines.list, "
+                            "bigquery.tables.getData permissions?"
+                        )
+                    else:
+                        message = (
+                            "Does your service account have bigquery.tables.list, "
+                            "bigquery.routines.get, bigquery.routines.list permissions?"
+                        )
 
                 self.report.failure(
                     title="Unable to get tables for dataset",
-                    message=action_mesage,
-                    context=f"{project_id}.{bigquery_dataset.name}",
+                    message=message,
+                    context=context,
                     exc=e,
                 )
 
@@ -670,27 +705,6 @@ class BigQuerySchemaGenerator:
                 self.report.num_biglake_datasets_skipped_for_region_autodetect += 1
             else:
                 self.discovered_locations.add(bigquery_dataset.location)
-
-        if self.config.include_schema_metadata:
-            yield from self.gen_dataset_containers(
-                dataset=dataset_name,
-                project_id=project_id,
-                tags=bigquery_dataset.labels,
-                extra_properties=self._dataset_container_properties(
-                    project_id, dataset_name, bigquery_dataset
-                ),
-                is_linked_dataset=(
-                    self.config.include_linked_dataset_lineage
-                    and bigquery_dataset.is_linked_dataset()
-                ),
-                description=bigquery_dataset.comment,
-                created=make_ts_millis(bigquery_dataset.created)
-                if bigquery_dataset.created
-                else None,
-                last_modified=make_ts_millis(bigquery_dataset.last_altered)
-                if bigquery_dataset.last_altered
-                else None,
-            )
 
         columns = None
         constraints: Optional[Dict[str, List[BigqueryTableConstraint]]] = None
@@ -777,12 +791,61 @@ class BigQuerySchemaGenerator:
                         report=self.report,
                     )
 
-            if self.config.include_tables:
-                db_tables[dataset_name] = list(
-                    self.get_tables_for_dataset(project_id, bigquery_dataset)
+            # Complete the dataset reads before emitting its container or children.
+            # A confirmed deletion must not put the container back in the checkpoint.
+            tables = (
+                list(self.get_tables_for_dataset(project_id, bigquery_dataset))
+                if self.config.include_tables
+                else []
+            )
+            # PARTITIONS does not cover views or snapshots; their stats still use the legacy opt-in.
+            fetch_legacy_table_stats = self.config.use_legacy_table_stats
+            views = (
+                list(
+                    self.schema_api.get_views_for_dataset(
+                        project_id,
+                        dataset_name,
+                        fetch_legacy_table_stats,
+                        self.report,
+                    )
+                )
+                if self.config.include_views
+                else []
+            )
+            snapshots = (
+                list(
+                    self.schema_api.get_snapshots_for_dataset(
+                        project_id,
+                        dataset_name,
+                        fetch_legacy_table_stats,
+                        self.report,
+                    )
+                )
+                if self.config.include_table_snapshots
+                else []
+            )
+
+            if self.config.include_schema_metadata:
+                yield from self.gen_dataset_containers(
+                    dataset=dataset_name,
+                    project_id=project_id,
+                    tags=bigquery_dataset.labels,
+                    extra_properties=self._dataset_container_properties(
+                        project_id, dataset_name, bigquery_dataset
+                    ),
+                    is_linked_dataset=(
+                        self.config.include_linked_dataset_lineage
+                        and bigquery_dataset.is_linked_dataset()
+                    ),
+                    description=bigquery_dataset.comment,
+                    created=make_ts_millis(bigquery_dataset.created),
+                    last_modified=make_ts_millis(bigquery_dataset.last_altered),
                 )
 
-                for table in db_tables[dataset_name]:
+            if self.config.include_tables:
+                db_tables[dataset_name] = tables
+
+                for table in tables:
                     table_columns = (
                         columns.get(table.name, []) if columns is not None else []
                     )
@@ -813,38 +876,19 @@ class BigQuerySchemaGenerator:
                         ),
                     )
 
-            # Views/snapshots get last_altered/row/size only from the undocumented __TABLES__
-            # (PARTITIONS does not cover them), so gate that solely on the legacy opt-in.
-            fetch_legacy_table_stats = self.config.use_legacy_table_stats
-
             if self.config.include_views:
-                db_views[dataset_name] = list(
-                    self.schema_api.get_views_for_dataset(
-                        project_id,
-                        dataset_name,
-                        fetch_legacy_table_stats,
-                        self.report,
-                    )
-                )
+                db_views[dataset_name] = views
                 yield from self._process_views_for_dataset(
                     project_id=project_id,
                     dataset_name=dataset_name,
-                    views=db_views[dataset_name],
+                    views=views,
                     columns=columns,
                     rate_limiter=rate_limiter,
                 )
 
             if self.config.include_table_snapshots:
-                db_snapshots[dataset_name] = list(
-                    self.schema_api.get_snapshots_for_dataset(
-                        project_id,
-                        dataset_name,
-                        fetch_legacy_table_stats,
-                        self.report,
-                    )
-                )
-
-                for snapshot in db_snapshots[dataset_name]:
+                db_snapshots[dataset_name] = snapshots
+                for snapshot in snapshots:
                     snapshot_columns = (
                         columns.get(snapshot.name, []) if columns is not None else []
                     )
