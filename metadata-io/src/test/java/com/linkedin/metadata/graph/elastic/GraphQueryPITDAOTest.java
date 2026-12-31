@@ -82,6 +82,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.Collectors;
 import org.apache.lucene.search.TotalHits;
 import org.mockito.ArgumentCaptor;
 import org.opensearch.action.search.ClearScrollRequest;
@@ -100,6 +101,7 @@ import org.opensearch.search.builder.SearchSourceBuilder;
 import org.skyscreamer.jsonassert.JSONAssert;
 import org.testng.Assert;
 import org.testng.annotations.AfterMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class GraphQueryPITDAOTest {
@@ -155,6 +157,10 @@ public class GraphQueryPITDAOTest {
       }
     }
     createdDAOs.clear();
+    // shutdown() restores the interrupt flag when awaitTermination is interrupted, as
+    // testShutdownWithInterruptedException stubs it to be. Left set on this TestNG runner thread,
+    // it aborts the next test that has a timeOut.
+    Thread.interrupted();
   }
 
   private static final String TEST_QUERY_FILE_FULL_EMPTY_FILTERS =
@@ -1713,7 +1719,8 @@ public class GraphQueryPITDAOTest {
                     .build())
             .build();
 
-    GraphQueryPITDAO dao = createTrackedDAO(mockClient, TEST_GRAPH_SERVICE_CONFIG, testConfig);
+    // Page size 2 makes the 2-hit first page a full page, so the slice asks for the next one.
+    GraphQueryPITDAO dao = createTrackedDAO(mockClient, graphConfigWithPageSize(2), testConfig);
 
     CreatePitResponse mockPitResponse = mock(CreatePitResponse.class);
     when(mockPitResponse.getId()).thenReturn("test_pit_id");
@@ -2523,6 +2530,197 @@ public class GraphQueryPITDAOTest {
         response.isPartial(),
         "A server-side timeout must mark the hop partial so truncated lineage is not reported as"
             + " complete");
+  }
+
+  private static final String SLICE_TEST_SOURCE =
+      "urn:li:dataset:(urn:li:dataPlatform:test,test_dataset,PROD)";
+
+  private static SearchResponse lineagePage(String destinationPrefix, int hits) {
+    return createFakeSearchResponse(
+        createFakeLineageHits(hits, SLICE_TEST_SOURCE, destinationPrefix, "DownstreamOf"), hits);
+  }
+
+  /**
+   * Runs a one-hop impact walk with {@code slices} configured. {@code pagesBySlice} holds the pages
+   * each slice returns in order, then empty pages; a request without a slice reads the first entry.
+   * Every search request is added to {@code requests}.
+   */
+  private LineageResponse impactWalkWithSlices(
+      SearchClientShim<?> mockClient,
+      int slices,
+      int pageSize,
+      int maxRelations,
+      boolean partialResults,
+      List<List<SearchResponse>> pagesBySlice,
+      List<SearchSourceBuilder> requests)
+      throws Exception {
+    when(mockClient.getEngineType()).thenReturn(SearchClientShim.SearchEngineType.OPENSEARCH_2);
+    CreatePitResponse pitResponse = mock(CreatePitResponse.class);
+    when(pitResponse.getId()).thenReturn("test_pit_id");
+    when(mockClient.createPit(
+            any(OperationContext.class), any(CreatePitRequest.class), any(RequestOptions.class)))
+        .thenReturn(pitResponse);
+
+    Map<Integer, Integer> callsBySlice = new ConcurrentHashMap<>();
+    when(mockClient.search(
+            any(OperationContext.class), any(SearchRequest.class), any(RequestOptions.class)))
+        .thenAnswer(
+            invocation -> {
+              SearchSourceBuilder source = invocation.<SearchRequest>getArgument(1).source();
+              requests.add(source);
+              int sliceId = source.slice() == null ? 0 : source.slice().getId();
+              int page = callsBySlice.merge(sliceId, 1, Integer::sum) - 1;
+              List<SearchResponse> pages = pagesBySlice.get(sliceId);
+              return page < pages.size() ? pages.get(page) : createEmptySearchResponse(0);
+            });
+
+    ElasticSearchConfiguration testConfig =
+        TEST_OS_SEARCH_CONFIG.toBuilder()
+            .search(
+                TEST_OS_SEARCH_CONFIG.getSearch().toBuilder()
+                    .graph(
+                        TEST_OS_SEARCH_CONFIG.getSearch().getGraph().toBuilder()
+                            .timeoutSeconds(30)
+                            .impact(
+                                TEST_OS_SEARCH_CONFIG.getSearch().getGraph().getImpact().toBuilder()
+                                    .slices(slices)
+                                    .maxRelations(maxRelations)
+                                    .partialResults(partialResults)
+                                    .build())
+                            .build())
+                    .build())
+            .build();
+    GraphQueryPITDAO dao =
+        createTrackedDAO(mockClient, graphConfigWithPageSize(pageSize), testConfig);
+    LineageGraphFilters filters =
+        LineageGraphFilters.forEntityType(
+            operationContext.getLineageRegistry(), DATASET_ENTITY_NAME, LineageDirection.UPSTREAM);
+    return dao.getImpactLineage(
+        operationContext, Urn.createFromString(SLICE_TEST_SOURCE), filters, 1);
+  }
+
+  @DataProvider(name = "configuredSlices")
+  public Object[][] configuredSlices() {
+    return new Object[][] {{0}, {1}, {2}};
+  }
+
+  @Test(timeOut = 10000, dataProvider = "configuredSlices")
+  public void testImpactLineageSlicesOnlyWithMoreThanOneSlice(int slices) throws Exception {
+    SearchClientShim<?> mockClient = mock(SearchClientShim.class);
+    List<SearchSourceBuilder> requests = Collections.synchronizedList(new ArrayList<>());
+    List<List<SearchResponse>> pagesBySlice =
+        List.of(
+            List.of(lineagePage("a", 3), lineagePage("b", 3), lineagePage("c", 1)),
+            List.of(lineagePage("d", 3), lineagePage("e", 1)));
+
+    LineageResponse response =
+        impactWalkWithSlices(mockClient, slices, 3, -1, false, pagesBySlice, requests);
+
+    Assert.assertFalse(response.isPartial());
+    if (slices > 1) {
+      Assert.assertEquals(response.getTotal(), 11);
+      Assert.assertEquals(requests.size(), 5);
+      Assert.assertTrue(
+          requests.stream().allMatch(r -> r.slice() != null && r.slice().getMax() == slices));
+      Assert.assertEquals(
+          requests.stream().map(r -> r.slice().getId()).collect(Collectors.toSet()), Set.of(0, 1));
+    } else {
+      Assert.assertEquals(response.getTotal(), 7);
+      Assert.assertEquals(requests.size(), 3, "one search per page");
+      Assert.assertTrue(requests.stream().allMatch(r -> r.slice() == null));
+    }
+
+    Set<Integer> startedSlices = new HashSet<>();
+    for (SearchSourceBuilder request : List.copyOf(requests)) {
+      Assert.assertEquals(request.pointInTimeBuilder().getId(), "test_pit_id");
+      Assert.assertFalse(request.sorts().isEmpty());
+      Assert.assertNotNull(request.timeout());
+      boolean firstPage = startedSlices.add(request.slice() == null ? 0 : request.slice().getId());
+      if (firstPage) {
+        Assert.assertNull(request.searchAfter());
+      } else {
+        Assert.assertEquals(request.searchAfter(), new Object[] {"sort_2"});
+      }
+    }
+
+    verify(mockClient, times(1))
+        .createPit(
+            any(OperationContext.class), any(CreatePitRequest.class), any(RequestOptions.class));
+    verify(mockClient, times(1))
+        .deletePit(
+            any(OperationContext.class),
+            argThat(req -> req.getPitIds().contains("test_pit_id")),
+            any(RequestOptions.class));
+  }
+
+  @Test(timeOut = 10000)
+  public void testImpactLineageReturnsSameRelationshipsWithOneAndTwoSlices() throws Exception {
+    SearchResponse pageA = lineagePage("a", 3);
+    SearchResponse pageB = lineagePage("b", 3);
+    SearchResponse pageC = lineagePage("c", 2);
+
+    LineageResponse oneSlice =
+        impactWalkWithSlices(
+            mock(SearchClientShim.class),
+            1,
+            3,
+            -1,
+            false,
+            List.of(List.of(pageA, pageB, pageC)),
+            Collections.synchronizedList(new ArrayList<>()));
+    LineageResponse twoSlices =
+        impactWalkWithSlices(
+            mock(SearchClientShim.class),
+            2,
+            3,
+            -1,
+            false,
+            List.of(List.of(pageA, pageC), List.of(pageB)),
+            Collections.synchronizedList(new ArrayList<>()));
+
+    Assert.assertEquals(oneSlice.getTotal(), 8);
+    Assert.assertEquals(
+        Set.copyOf(oneSlice.getLineageRelationships()),
+        Set.copyOf(twoSlices.getLineageRelationships()));
+  }
+
+  @Test(timeOut = 10000)
+  public void testSingleSliceStopsAtMaxRelations() throws Exception {
+    // The page size of 10 is capped at maxRelations, so 5 hits are a full page.
+    List<List<SearchResponse>> pages = List.of(List.of(lineagePage("a", 5), lineagePage("b", 5)));
+
+    LineageResponse partial =
+        impactWalkWithSlices(
+            mock(SearchClientShim.class), 1, 10, 5, true, pages, new ArrayList<>());
+    Assert.assertEquals(partial.getTotal(), 5);
+    Assert.assertEquals(partial.getPartialReason(), LineagePartialReason.MAX_RELATIONS);
+
+    RuntimeException thrown =
+        expectThrows(
+            RuntimeException.class,
+            () ->
+                impactWalkWithSlices(
+                    mock(SearchClientShim.class), 1, 10, 5, false, pages, new ArrayList<>()));
+    Assert.assertTrue(hasMessageInChain(thrown, "maxRelations limit"), thrown.getMessage());
+  }
+
+  @Test(timeOut = 10000)
+  public void testSingleSliceServerSideTimeout() throws Exception {
+    SearchResponse timedOutPage = lineagePage("late", 2);
+    when(timedOutPage.isTimedOut()).thenReturn(true);
+    List<List<SearchResponse>> pages = List.of(List.of(lineagePage("a", 3), timedOutPage));
+
+    LineageResponse partial =
+        impactWalkWithSlices(
+            mock(SearchClientShim.class), 1, 3, -1, true, pages, new ArrayList<>());
+    Assert.assertEquals(partial.getTotal(), 5, "hits of both pages are kept");
+    Assert.assertEquals(partial.getPartialReason(), LineagePartialReason.INCOMPLETE_FETCH);
+
+    expectThrows(
+        LineageTimeoutException.class,
+        () ->
+            impactWalkWithSlices(
+                mock(SearchClientShim.class), 1, 3, -1, false, pages, new ArrayList<>()));
   }
 
   @Test

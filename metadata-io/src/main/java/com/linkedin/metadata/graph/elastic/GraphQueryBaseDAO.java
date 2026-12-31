@@ -2095,7 +2095,7 @@ public abstract class GraphQueryBaseDAO implements GraphQueryDAO {
       boolean allowPartialResults) {
 
     int defaultPageSize = graphServiceConfig.getLimit().getResults().getApiDefault();
-    int slices = Math.max(2, config.getSearch().getGraph().getImpact().getSlices());
+    int slices = Math.max(1, config.getSearch().getGraph().getImpact().getSlices());
 
     return searchWithSlices(
         opContext,
