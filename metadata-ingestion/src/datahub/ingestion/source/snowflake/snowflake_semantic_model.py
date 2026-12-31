@@ -438,7 +438,7 @@ class SnowflakeSemanticModelMapper:
                     from_=from_table,
                     # A relationship key names the base-table column, while the
                     # logical dataset's field is named after the dimension defined
-                    # over it, and the two can differ in casing. Resolve to the
+                    # over it, and the names can differ. Resolve to the
                     # dimension name first, then apply the field-path rule.
                     fromColumns=[
                         self.identifiers.logical_dataset_field_path(
@@ -515,9 +515,8 @@ class SnowflakeSemanticModelMapper:
                 title="Semantic view join key does not match any field",
                 message="A relationship's join column could not be matched to a "
                 "field on the logical dataset it references, so the join will not "
-                "resolve. This happens when the dimension over the base-table "
-                "column is renamed, or when Snowflake reports the column with "
-                "different casing than the dimension that covers it.",
+                "resolve. This can happen when no dimension directly references "
+                "the join column or multiple dimensions reference it.",
                 context=f"{semantic_view.name}: {sorted(dangling)}",
             )
 
