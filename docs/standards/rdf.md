@@ -5,9 +5,9 @@ description: "RDF (Resource Description Framework) is the W3C standard for recor
 
 # What is RDF? Turtle, SKOS and OWL for data teams
 
-RDF (Resource Description Framework) is a W3C standard for recording facts as subject-predicate-object statements, called triples: “Completed order” (subject) “has the broader term” (predicate) “Order” (object) ([RDF 1.1 Concepts](https://www.w3.org/TR/rdf11-concepts/#section-triples)). Turtle is a readable text format for RDF. SKOS (Simple Knowledge Organization System) is the RDF vocabulary for glossaries and taxonomies ([SKOS primer](https://www.w3.org/TR/skos-primer/)). Write RDF 1.1 Turtle today: RDF 1.2 isn't a finished W3C standard yet ([status](#rdf-12-should-i-use-it-yet)).
+RDF (Resource Description Framework) is a W3C standard for recording facts as triples. Each triple has a subject, a predicate, and an object: “Completed order” (subject) “has the broader term” (predicate) “Order” (object) ([RDF 1.1 Concepts](https://www.w3.org/TR/rdf11-concepts/#section-triples)). Turtle is a readable text format for RDF. SKOS (Simple Knowledge Organization System) is the RDF vocabulary for glossaries and taxonomies ([SKOS primer](https://www.w3.org/TR/skos-primer/)). Write RDF 1.1 Turtle today: RDF 1.2 isn't a finished W3C standard yet ([status](#rdf-12-should-i-use-it-yet)).
 
-**When someone says your AI agents need an ontology, they usually mean a business glossary: shared names, synonyms, definitions, and hierarchy. In RDF, that's SKOS, written in Turtle.** This page shows how to write one, check it, import it into DataHub, and attach its terms to your tables so agents can use them.
+**If you've been told your AI agents need an ontology, a business glossary is a practical place to start: shared names, synonyms, definitions, and hierarchy. In RDF, that's SKOS, written in Turtle.** This page shows how to write one, check it, import it into DataHub, and attach its terms to your tables so agents can use them.
 
 If your glossary only needs to live in DataHub, DataHub's [YAML business glossary](../generated/ingestion/sources/business-glossary.md) is simpler. Use RDF when the glossary is shared with other tools, or already exists as SKOS.
 
