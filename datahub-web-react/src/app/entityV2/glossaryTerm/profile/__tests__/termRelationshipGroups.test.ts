@@ -1,84 +1,88 @@
 import { describe, expect, it } from 'vitest';
 
+import { getDirectionLabel, getGroupLabel } from '@app/entityV2/glossaryTerm/profile/relationshipGroupDisplay';
 import {
-    getDirectionLabel,
-    getGroupLabel,
-    toTermRelationships,
+    ServerFacet,
+    ServerRelationship,
+    buildTermRelationshipGroups,
+    toRelatedTermItems,
 } from '@app/entityV2/glossaryTerm/profile/termRelationshipGroups';
 
-import { EntityType } from '@types';
+import { EntityType, RelationshipDirection } from '@types';
 
-const term = (id: string) => ({ urn: `urn:li:glossaryTerm:${id}`, type: EntityType.GlossaryTerm });
-const page = (ids: string[], total = ids.length) => ({
-    total,
-    relationships: ids.map((id) => ({ entity: term(id) })),
+const OTHER = 'urn:li:glossaryTerm:other';
+const THIRD = 'urn:li:glossaryTerm:third';
+const OUT = RelationshipDirection.Outgoing;
+const IN = RelationshipDirection.Incoming;
+
+const facet = (...aggregations: ServerFacet['aggregations']): ServerFacet => ({
+    field: 'relationshipType',
+    aggregations,
 });
 
-describe('toTermRelationships', () => {
-    it('groups both directions of a type and keeps only the types the term has', () => {
-        const { groups, items } = toTermRelationships({
-            urn: 'urn:li:glossaryTerm:this',
-            hasRelatedTerms: page(['zip']),
-            containedBy: page(['address']),
-            isRelatedTerms: page([]),
-        } as any);
+const relationship = (relationshipType: string, direction: RelationshipDirection, urn: string) =>
+    ({ relationshipType, direction, entity: { urn, type: EntityType.GlossaryTerm } }) as ServerRelationship;
 
-        expect(groups).toEqual([{ key: 'HasA', count: 2, hasMore: false }]);
-        expect(items.map((item) => [item.urn, item.isIncoming])).toEqual([
-            ['urn:li:glossaryTerm:zip', false],
-            ['urn:li:glossaryTerm:address', true],
+const groups = buildTermRelationshipGroups([
+    facet(
+        { value: 'HasA', count: 5 },
+        { value: 'IsSynonymOf', count: 3 },
+        { value: 'TranslatesTo', count: 2 },
+        { value: 'Gone', count: 1 },
+    ),
+]);
+
+describe('buildTermRelationshipGroups', () => {
+    it('makes one group per relationship type, in the order the server counts them', () => {
+        expect(groups.map(({ key, count }) => [key, count])).toEqual([
+            ['HasA', 5],
+            ['IsSynonymOf', 3],
+            ['TranslatesTo', 2],
+            ['Gone', 1],
         ]);
     });
 
-    it('lists a Related to pair stored on both terms once, as mutual', () => {
-        const { groups, items } = toTermRelationships({
-            urn: 'urn:li:glossaryTerm:this',
-            relatedTerms: page(['profit', 'margin']),
-            relatedTermsIncoming: page(['profit']),
-        } as any);
-
-        expect(groups).toEqual([{ key: 'IsRelatedTo', count: 2, hasMore: false }]);
-        expect(items).toHaveLength(2);
-        expect(items[0]).toMatchObject({ urn: 'urn:li:glossaryTerm:profit', isIncoming: false, isMutual: true });
-    });
-
-    it('lists a synonym pair stored on both terms once, and translations by direction', () => {
-        const { groups, items } = toTermRelationships({
-            urn: 'urn:li:glossaryTerm:this',
-            synonymOf: page(['turnover']),
-            synonymWith: page(['turnover']),
-            translatesTo: page(['umsatz']),
-            translatedFrom: page(['ingresos']),
-        } as any);
-
-        expect(groups).toEqual([
-            { key: 'IsSynonymOf', count: 1, hasMore: false },
-            { key: 'TranslatesTo', count: 2, hasMore: false },
+    it('labels a group with both of its names when it reads differently from the other side', () => {
+        expect(groups.map(getGroupLabel)).toEqual([
+            'Contains / Contained by',
+            'Synonyms',
+            'Translates to / Translated from',
+            'Gone',
         ]);
-        expect(items.map((item) => [item.urn.split(':').pop(), item.isIncoming])).toEqual([
-            ['turnover', false],
-            ['umsatz', false],
-            ['ingresos', true],
-        ]);
-    });
-
-    it('counts unloaded relationships and says more can be loaded', () => {
-        const { groups } = toTermRelationships({
-            urn: 'urn:li:glossaryTerm:this',
-            hasValue: page(['red', 'green'], 25),
-        } as any);
-
-        expect(groups).toEqual([{ key: 'HasValue', count: 25, hasMore: true }]);
+        expect(getDirectionLabel(groups[0], true)).toBe('Contained by');
+        expect(getDirectionLabel(groups[2], false)).toBe('Translates to');
     });
 });
 
-describe('relationship labels', () => {
-    it('names each direction, and both on the pill when they differ', () => {
-        expect(getDirectionLabel('HasValue', false)).toBe('Valid values');
-        expect(getDirectionLabel('HasValue', true)).toBe('Valid value for');
-        expect(getGroupLabel('IsA')).toBe('Inherits / Inherited by');
-        expect(getGroupLabel('IsRelatedTo')).toBe('Related to');
-        expect(getGroupLabel('IsAntonymOf')).toBe('Antonyms');
-        expect(getGroupLabel('TranslatesTo')).toBe('Translates to / Translated from');
+describe('toRelatedTermItems', () => {
+    it('puts each relationship under its type, marking the ones stored on the other term', () => {
+        const items = toRelatedTermItems(
+            [relationship('HasA', OUT, OTHER), relationship('TranslatesTo', IN, THIRD)],
+            groups,
+        );
+
+        expect(items.map(({ urn, groupKey, isIncoming }) => [urn, groupKey, isIncoming])).toEqual([
+            [OTHER, 'HasA', false],
+            [THIRD, 'TranslatesTo', true],
+        ]);
+    });
+
+    it('lists a term once in an undirected group, and once per direction in a directed one', () => {
+        const items = toRelatedTermItems(
+            [
+                relationship('IsSynonymOf', OUT, OTHER),
+                relationship('IsSynonymOf', IN, OTHER),
+                relationship('TranslatesTo', OUT, OTHER),
+                relationship('TranslatesTo', IN, OTHER),
+                relationship('Unknown', OUT, THIRD),
+            ],
+            groups,
+        );
+
+        expect(items.map(({ groupKey, isIncoming }) => [groupKey, isIncoming])).toEqual([
+            ['IsSynonymOf', false],
+            ['TranslatesTo', false],
+            ['TranslatesTo', true],
+        ]);
     });
 });

@@ -8,33 +8,34 @@ import TestPageContainer from '@utils/test-utils/TestPageContainer';
 
 import { EntityType } from '@types';
 
-const THIS_URN = 'urn:li:glossaryTerm:current';
+const TERM = 'urn:li:glossaryTerm:current';
 
-const { entityState, relatedTermsQuery } = vi.hoisted(() => ({
+const { relationshipsQuery, entityState } = vi.hoisted(() => ({
+    relationshipsQuery: vi.fn(),
     entityState: { canManageEntity: true },
-    relatedTermsQuery: vi.fn(),
 }));
 
 vi.mock('@app/entityV2/shared/EntityContext', () => ({
-    useEntityData: () => ({
-        urn: THIS_URN,
-        entityData: { privileges: { canManageEntity: entityState.canManageEntity } },
-    }),
+    useEntityData: () => ({ urn: TERM, entityData: { privileges: { canManageEntity: entityState.canManageEntity } } }),
+    useRefetch: () => vi.fn(),
     useRouteToTab: () => vi.fn(),
 }));
-vi.mock('@graphql/glossary.generated', () => ({
-    useGetRelatedTermsQuery: (...args: unknown[]) => relatedTermsQuery(...args),
-}));
-vi.mock('@app/entityV2/glossaryTerm/profile/useRemoveTermRelationship', () => ({
-    default: () => ({ requestRemove: vi.fn(), removeConfirmationModal: null }),
+
+vi.mock('@graphql/glossary.generated', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    useGetTermRelationshipPagesQuery: relationshipsQuery,
 }));
 
-const term = (id: string) => ({
-    entity: { urn: `urn:li:glossaryTerm:${id}`, type: EntityType.GlossaryTerm, name: id, properties: { name: id } },
+const term = (name: string) => ({
+    entity: { urn: `urn:li:glossaryTerm:${name}`, type: EntityType.GlossaryTerm, name, properties: { name } },
 });
 
-function renderSection(relationships: Record<string, unknown>) {
-    relatedTermsQuery.mockReturnValue({ data: { glossaryTerm: { urn: THIS_URN, ...relationships } }, loading: false });
+/** Serves the term's relationships, as the pages of each type and direction. */
+function serve(pages: Record<string, { total: number; relationships: ReturnType<typeof term>[] }>) {
+    relationshipsQuery.mockReturnValue({ data: { glossaryTerm: { urn: TERM, ...pages } }, error: undefined });
+}
+
+function renderSection() {
     return render(
         <MockedProvider mocks={[]} addTypename={false}>
             <TestPageContainer>
@@ -46,34 +47,50 @@ function renderSection(relationships: Record<string, unknown>) {
 
 describe('SidebarRelatedTermsSection', () => {
     beforeEach(() => {
+        relationshipsQuery.mockReset();
         entityState.canManageEntity = true;
-        relatedTermsQuery.mockReset();
     });
 
     it('is hidden for a term with no relationships', () => {
-        renderSection({});
-        expect(screen.queryByText('Related Terms')).not.toBeInTheDocument();
+        serve({});
+        renderSection();
+        expect(screen.queryByTestId(/^sidebar-relationship-group-/)).not.toBeInTheDocument();
     });
 
     it('lists each direction of a type under its own name when the type is opened', () => {
-        renderSection({
+        serve({
             hasValue: { total: 1, relationships: [term('red')] },
             isValueOf: { total: 1, relationships: [term('color')] },
         });
+        renderSection();
 
-        fireEvent.click(screen.getByTestId('sidebar-relationship-group-HasValue'));
+        fireEvent.click(screen.getByTestId('sidebar-relationship-group-Valid values / Valid value for'));
 
-        expect(screen.getByText('Valid values')).toBeInTheDocument();
-        expect(screen.getByText('Valid value for')).toBeInTheDocument();
+        expect(screen.getAllByTestId('sidebar-relationship-direction').map((label) => label.textContent)).toEqual([
+            'Valid values',
+            'Valid value for',
+        ]);
         expect(screen.getByTestId('sidebar-related-term-red')).toBeInTheDocument();
         expect(screen.getByTestId('sidebar-related-term-color')).toBeInTheDocument();
     });
 
+    it('shows how many relationships there are when some are not listed', () => {
+        serve({ relatedTo: { total: 12, relationships: [term('profit')] } });
+        const { container } = renderSection();
+
+        fireEvent.click(screen.getByTestId('sidebar-relationship-group-Related to'));
+
+        expect(container).toHaveTextContent('View all 12');
+    });
+
     it('offers no add to a viewer who cannot manage the term', () => {
         entityState.canManageEntity = false;
-        renderSection({ relatedTerms: { total: 1, relationships: [term('profit')] } });
+        serve({ relatedTo: { total: 1, relationships: [term('profit')] } });
+        renderSection();
 
-        expect(screen.getByText('Related Terms')).toBeInTheDocument();
-        expect(screen.queryByTestId('sidebar-add-related-terms')).not.toBeInTheDocument();
+        // The only buttons left are the ones that open a relationship type.
+        screen
+            .getAllByRole('button')
+            .forEach((button) => expect(button.dataset.testid).toMatch(/^sidebar-relationship-group-/));
     });
 });

@@ -70,7 +70,8 @@ interface Props {
     refreshBrowser?: boolean;
     nodeUrnToHide?: string;
     termUrnToHide?: string;
-    selectTerm?: (urn: string, displayName: string) => void;
+    /** Called with the term's color as the browser shows it, inherited from its node when it has none. */
+    selectTerm?: (urn: string, displayName: string, color: string) => void;
     selectNode?: (urn: string, displayName: string) => void;
     selectedUrns?: string[];
 }
@@ -370,6 +371,7 @@ function GlossaryBrowserInner(props: Props) {
                                 selectTerm={selectTerm}
                                 depth={0}
                                 termUrnToHide={termUrnToHide}
+                                selectedUrns={selectedUrns}
                             />
                         ))}
                     {useServerSortedRoots && <div ref={serverRootsScrollRef} />}

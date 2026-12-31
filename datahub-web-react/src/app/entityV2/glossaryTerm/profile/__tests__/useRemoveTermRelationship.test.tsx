@@ -1,38 +1,44 @@
+import { MockedProvider } from '@apollo/client/testing';
+import { toast } from '@components';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { RelatedTermItem } from '@app/entityV2/glossaryTerm/profile/termRelationshipGroups';
+import { RelatedTermItem, TermRelationshipGroup } from '@app/entityV2/glossaryTerm/profile/termRelationshipGroups';
 import useRemoveTermRelationship from '@app/entityV2/glossaryTerm/profile/useRemoveTermRelationship';
-import CustomThemeProvider from '@src/CustomThemeProvider';
+import TestPageContainer from '@utils/test-utils/TestPageContainer';
 
 import { EntityType, TermRelationshipType } from '@types';
 
-const PAGE_TERM_URN = 'urn:li:glossaryTerm:page_term';
-const OTHER_TERM_URN = 'urn:li:glossaryTerm:other_term';
+const THIS = 'urn:li:glossaryTerm:this';
+const OTHER = 'urn:li:glossaryTerm:other';
 
-const { removeRelatedTerms, refresh, toast } = vi.hoisted(() => ({
-    removeRelatedTerms: vi.fn(() => Promise.resolve({})),
-    refresh: vi.fn(),
-    toast: { success: vi.fn(), error: vi.fn(), destroy: vi.fn() },
+const { removeRelatedTerms, refreshTermRelationships } = vi.hoisted(() => ({
+    removeRelatedTerms: vi.fn(),
+    refreshTermRelationships: vi.fn(),
 }));
 
-vi.mock('@components', async (importOriginal) => ({ ...(await importOriginal<object>()), toast }));
-vi.mock('@graphql/glossaryTerm.generated', () => ({ useRemoveRelatedTermsMutation: () => [removeRelatedTerms] }));
-vi.mock('@app/entityV2/glossaryTerm/profile/useRefreshTermRelationships', () => ({ default: () => refresh }));
-vi.mock('@app/entityV2/shared/EntityContext', () => ({
+vi.mock('@app/entityV2/shared/EntityContext', async () => ({
+    ...(await vi.importActual<object>('@app/entityV2/shared/EntityContext')),
     useEntityData: () => ({
-        urn: PAGE_TERM_URN,
+        urn: THIS,
         entityType: EntityType.GlossaryTerm,
-        entityData: { urn: PAGE_TERM_URN, properties: { name: 'Page Term' } },
+        entityData: { urn: THIS, properties: { name: 'This Term' } },
     }),
+    useRefetch: () => vi.fn(),
 }));
 
-function Harness({ item }: { item: RelatedTermItem }) {
+vi.mock('@graphql/glossaryTerm.generated', async (importOriginal) => ({
+    ...(await importOriginal<object>()),
+    useRemoveRelatedTermsMutation: () => [removeRelatedTerms],
+}));
+
+vi.mock('@app/entityV2/glossaryTerm/profile/refreshTermRelationships', () => ({ default: refreshTermRelationships }));
+function Remover({ group, item }: { group: TermRelationshipGroup; item: RelatedTermItem }) {
     const { requestRemove, removeConfirmationModal } = useRemoveTermRelationship();
     return (
         <>
-            <button type="button" onClick={() => requestRemove({ item, displayName: 'Other Term' })}>
+            <button type="button" onClick={() => requestRemove({ group, item, displayName: 'Other' })}>
                 remove
             </button>
             {removeConfirmationModal}
@@ -40,71 +46,93 @@ function Harness({ item }: { item: RelatedTermItem }) {
     );
 }
 
-function removeWithConfirmation(item: RelatedTermItem) {
+const askToRemove = (group: TermRelationshipGroup, item: RelatedTermItem) => {
     render(
-        <CustomThemeProvider>
-            <Harness item={item} />
-        </CustomThemeProvider>,
+        <MockedProvider mocks={[]}>
+            <TestPageContainer>
+                <Remover group={group} item={item} />
+            </TestPageContainer>
+        </MockedProvider>,
     );
     fireEvent.click(screen.getByText('remove'));
-    fireEvent.click(screen.getByTestId('modal-confirm-button'));
-}
+};
 
-const item = (overrides: Partial<RelatedTermItem>): RelatedTermItem => ({
-    urn: OTHER_TERM_URN,
-    entity: { urn: OTHER_TERM_URN, type: EntityType.GlossaryTerm } as RelatedTermItem['entity'],
-    isIncoming: false,
-    groupKey: 'HasA',
-    ...overrides,
-});
+const removeAndConfirm = async (group: TermRelationshipGroup, item: RelatedTermItem) => {
+    askToRemove(group, item);
+    fireEvent.click(await screen.findByText('Yes'));
+};
 
-const removal = (urn: string, termUrn: string, relationshipType: TermRelationshipType) => ({
-    variables: { input: { urn, termUrns: [termUrn], relationshipType } },
-});
+const CONTAINS_ITEM = { urn: OTHER, isIncoming: false, groupKey: 'HasA' };
+const CONTAINS: TermRelationshipGroup = { key: 'HasA', count: 1 };
 
 describe('useRemoveTermRelationship', () => {
     beforeEach(() => {
-        vi.clearAllMocks();
+        removeRelatedTerms.mockReset().mockResolvedValue({});
+        refreshTermRelationships.mockReset().mockResolvedValue(undefined);
     });
 
-    it('removes a relationship this term stores from this term', async () => {
-        removeWithConfirmation(item({}));
+    it.each([
+        ['stored on this term', false, { urn: THIS, termUrns: [OTHER] }],
+        ['stored on the other term', true, { urn: OTHER, termUrns: [THIS] }],
+    ])('removes a built-in relationship %s from the term that stores it', async (_, isIncoming, expected) => {
+        await removeAndConfirm(CONTAINS, { urn: OTHER, isIncoming, groupKey: 'HasA' });
 
-        await waitFor(() => expect(refresh).toHaveBeenCalled());
-        expect(removeRelatedTerms).toHaveBeenCalledTimes(1);
-        expect(removeRelatedTerms).toHaveBeenCalledWith(
-            removal(PAGE_TERM_URN, OTHER_TERM_URN, TermRelationshipType.HasA),
+        await waitFor(() =>
+            expect(removeRelatedTerms).toHaveBeenCalledWith({
+                variables: {
+                    input: { ...expected, relationshipType: TermRelationshipType.HasA },
+                },
+            }),
         );
+        await waitFor(() => expect(refreshTermRelationships).toHaveBeenCalledWith(expect.anything(), THIS, [OTHER]));
     });
 
-    it('removes an incoming relationship from the other term, where it is stored', async () => {
-        removeWithConfirmation(item({ isIncoming: true, groupKey: 'HasValue' }));
-
-        await waitFor(() => expect(refresh).toHaveBeenCalled());
-        expect(removeRelatedTerms).toHaveBeenCalledWith(
-            removal(OTHER_TERM_URN, PAGE_TERM_URN, TermRelationshipType.HasValue),
+    it('removes an undirected relationship from both terms, as either can store it', async () => {
+        await removeAndConfirm(
+            { key: 'IsSynonymOf', count: 1 },
+            { urn: OTHER, isIncoming: false, groupKey: 'IsSynonymOf' },
         );
+
+        await waitFor(() => expect(refreshTermRelationships).toHaveBeenCalled());
+        expect(removeRelatedTerms.mock.calls.map(([{ variables }]) => variables.input)).toEqual([
+            { urn: THIS, termUrns: [OTHER], relationshipType: TermRelationshipType.SynonymOf },
+            { urn: OTHER, termUrns: [THIS], relationshipType: TermRelationshipType.SynonymOf },
+        ]);
     });
 
-    it('removes a Related to pair from both terms when both store it', async () => {
-        removeWithConfirmation(item({ isMutual: true, groupKey: 'IsRelatedTo' }));
+    it('removes an undirected relationship even when the other term does not store it', async () => {
+        const success = vi.spyOn(toast, 'success');
+        removeRelatedTerms.mockResolvedValueOnce({}).mockRejectedValueOnce(new Error('not stored'));
 
-        await waitFor(() => expect(refresh).toHaveBeenCalled());
-        expect(removeRelatedTerms).toHaveBeenCalledTimes(2);
-        expect(removeRelatedTerms).toHaveBeenCalledWith(
-            removal(PAGE_TERM_URN, OTHER_TERM_URN, TermRelationshipType.IsRelatedTo),
+        await removeAndConfirm(
+            { key: 'IsSynonymOf', count: 1 },
+            { urn: OTHER, isIncoming: false, groupKey: 'IsSynonymOf' },
         );
-        expect(removeRelatedTerms).toHaveBeenCalledWith(
-            removal(OTHER_TERM_URN, PAGE_TERM_URN, TermRelationshipType.IsRelatedTo),
-        );
+
+        await waitFor(() => expect(success).toHaveBeenCalled());
+        expect(refreshTermRelationships).toHaveBeenCalled();
     });
 
-    it('reports a failed removal without claiming it worked', async () => {
-        removeRelatedTerms.mockImplementationOnce(() => Promise.reject(new Error('denied')));
-        removeWithConfirmation(item({ isIncoming: true }));
+    it('names the relationship and both terms before removing, and says both are kept', async () => {
+        askToRemove(CONTAINS, CONTAINS_ITEM);
 
-        await waitFor(() => expect(toast.error).toHaveBeenCalled());
-        expect(toast.success).not.toHaveBeenCalled();
-        expect(refresh).not.toHaveBeenCalled();
+        const dialog = await screen.findByRole('dialog');
+        expect(dialog).toHaveTextContent('Contains');
+        expect(dialog).toHaveTextContent('This Term');
+        expect(dialog).toHaveTextContent('Other');
+        expect(dialog).toHaveTextContent('Both glossary terms are kept');
+        expect(removeRelatedTerms).not.toHaveBeenCalled();
+    });
+
+    it('reports a failed removal without claiming the relationship was removed', async () => {
+        removeRelatedTerms.mockRejectedValue(new Error('denied'));
+        const success = vi.spyOn(toast, 'success');
+        const error = vi.spyOn(toast, 'error');
+
+        await removeAndConfirm(CONTAINS, CONTAINS_ITEM);
+
+        await waitFor(() => expect(error).toHaveBeenCalled());
+        expect(success).not.toHaveBeenCalled();
+        expect(refreshTermRelationships).not.toHaveBeenCalled();
     });
 });

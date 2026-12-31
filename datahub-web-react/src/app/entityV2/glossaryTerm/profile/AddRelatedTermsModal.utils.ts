@@ -1,37 +1,25 @@
-import { RelatedTermKey } from '@app/entityV2/glossaryTerm/profile/relatedTermsQuery';
-import { TERM_RELATIONSHIPS } from '@app/entityV2/glossaryTerm/profile/termRelationshipGroups';
+import { BUILT_IN_RELATIONSHIPS } from '@app/entityV2/glossaryTerm/profile/termRelationshipGroups';
 
-import { RelatedTermsInput } from '@types';
+import { TermRelationshipType } from '@types';
 
-/** The relationships a term can be given, in each direction, in the order the picker lists them. */
-export const ADDABLE_RELATIONSHIP_KEYS: RelatedTermKey[] = [
-    'isRelatedTerms',
-    'isAChildren',
-    'hasRelatedTerms',
-    'containedBy',
-    'relatedTerms',
-    'synonymOf',
-    'antonymOf',
-    'translatesTo',
-    'translatedFrom',
-    'hasValue',
-    'isValueOf',
-];
+type BuiltInOption = {
+    relationshipType: TermRelationshipType;
+    /** The name the graph index and the ontology graph key the relationship type by. */
+    graphType: string;
+    isIncoming: boolean;
+};
 
-/**
- * The writes that relate the picked terms to this term. A relationship is stored on its source, so
- * a reverse one ("Contained by") is written on each picked term, pointing back at this term.
- */
-export function buildAddRelatedTermsInputs(
-    termUrn: string,
-    pickedUrns: string[],
-    key: RelatedTermKey,
-): RelatedTermsInput[] {
-    const relationship = TERM_RELATIONSHIPS.find((r) => r.outgoing === key || r.incoming === key);
-    if (!relationship || !pickedUrns.length) return [];
-    const { relationshipType } = relationship;
-    if (relationship.outgoing === key) {
-        return [{ urn: termUrn, termUrns: pickedUrns, relationshipType }];
-    }
-    return pickedUrns.map((pickedUrn) => ({ urn: pickedUrn, termUrns: [termUrn], relationshipType }));
+/** The built-in relationship an option adds. Its value is what one direction is listed as. */
+export function getBuiltInOption(optionValue: string): BuiltInOption | undefined {
+    const match = Object.entries(BUILT_IN_RELATIONSHIPS).find(
+        ([, builtIn]) => builtIn.outgoing === optionValue || builtIn.incoming === optionValue,
+    );
+    if (!match) return undefined;
+    const [graphType, builtIn] = match;
+    return { relationshipType: builtIn.relationshipType, graphType, isIncoming: builtIn.incoming === optionValue };
+}
+
+/** Whether the option adds a relationship stored on each picked term, pointing back at this one. */
+export function isIncomingOption(optionValue: string): boolean {
+    return !!getBuiltInOption(optionValue)?.isIncoming;
 }

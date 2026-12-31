@@ -1,3 +1,4 @@
+import { Checkbox } from '@components';
 import React from 'react';
 import { useHistory } from 'react-router-dom';
 import styled from 'styled-components/macro';
@@ -34,10 +35,16 @@ const DeprecationSlot = styled.span`
     }
 `;
 
+const CheckboxSlot = styled.div`
+    display: flex;
+    pointer-events: none;
+`;
+
 interface Props {
     term: ChildGlossaryTermFragment;
     isSelecting?: boolean;
-    selectTerm?: (urn: string, displayName: string) => void;
+    /** Called with the term's color as the browser shows it, inherited from its node when it has none. */
+    selectTerm?: (urn: string, displayName: string, color: string) => void;
     includeActiveTabPath?: boolean;
     depth: number;
     selectedUrns?: string[];
@@ -78,10 +85,23 @@ function TermItem(props: Props) {
 
     const isActivelyEditing = activeTabPath.includes(EDITING_DOCUMENTATION_URL_PARAM);
 
+    // A picker that tracks a multi-term selection shows a checkbox per term, like the app's other
+    // multi-selects; the row's own click toggles it, so the checkbox only reflects the state.
+    let trailing: React.ReactNode;
+    if (isSelecting && selectedUrns) {
+        trailing = (
+            <CheckboxSlot>
+                <Checkbox isChecked={!!isMultiSelected} size="sm" />
+            </CheckboxSlot>
+        );
+    } else if (isMultiSelected) {
+        trailing = <SelectedMark />;
+    }
+
     function handleSelectTerm() {
         if (selectTerm) {
             const displayName = entityRegistry.getDisplayName(term.type, term);
-            selectTerm(term.urn, displayName);
+            selectTerm(term.urn, displayName, resolvedIconColor);
         }
     }
 
@@ -137,7 +157,7 @@ function TermItem(props: Props) {
             }
             label={displayName}
             afterLabel={resolvedAfterLabel}
-            trailing={isMultiSelected ? <SelectedMark /> : undefined}
+            trailing={trailing}
             onSelect={handleRowClick}
             data-testid={`glossary-sidebar-term-${term.urn}`}
         />

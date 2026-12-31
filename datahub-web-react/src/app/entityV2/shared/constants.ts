@@ -173,12 +173,36 @@ export const EMPTY_MESSAGES = {
             return i18next.t('entity.shared.emptyStates:emptyMessages.application.description');
         },
     },
-    relatedTerms: {
+    contains: {
         get title() {
-            return i18next.t('entity.shared.emptyStates:emptyMessages.relatedTerms.title');
+            return i18next.t('entity.shared.emptyStates:emptyMessages.contains.title');
         },
         get description() {
-            return i18next.t('entity.shared.emptyStates:emptyMessages.relatedTerms.description');
+            return i18next.t('entity.shared.emptyStates:emptyMessages.contains.description');
+        },
+    },
+    inherits: {
+        get title() {
+            return i18next.t('entity.shared.emptyStates:emptyMessages.inherits.title');
+        },
+        get description() {
+            return i18next.t('entity.shared.emptyStates:emptyMessages.inherits.description');
+        },
+    },
+    'contained by': {
+        get title() {
+            return i18next.t('entity.shared.emptyStates:emptyMessages.containedBy.title');
+        },
+        get description() {
+            return i18next.t('entity.shared.emptyStates:emptyMessages.containedBy.description');
+        },
+    },
+    'inherited by': {
+        get title() {
+            return i18next.t('entity.shared.emptyStates:emptyMessages.inheritedBy.title');
+        },
+        get description() {
+            return i18next.t('entity.shared.emptyStates:emptyMessages.inheritedBy.description');
         },
     },
     structuredProps: {

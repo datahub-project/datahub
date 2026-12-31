@@ -85,6 +85,7 @@
         "mermaid": "^11.16.0",
         "monaco-editor": "^0.28.1",
         "node-sql-parser": "^5.3.0",
+        "polished": "^4.3.1",
         "prosemirror-autocomplete": "^0.4.3",
         "query-string": "^6.13.8",
         "rc-resize-observer": "^1.4.3",

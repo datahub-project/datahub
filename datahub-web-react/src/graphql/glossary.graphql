@@ -27,16 +27,6 @@ query getRelatedTerms(
     $hasRelatedTermsCount: Int = 10
     $isAChildrenCount: Int = 10
     $containedByCount: Int = 10
-    $relatedTermsCount: Int = 10
-    $relatedTermsIncomingCount: Int = 10
-    $hasValueCount: Int = 10
-    $isValueOfCount: Int = 10
-    $synonymOfCount: Int = 10
-    $synonymWithCount: Int = 10
-    $antonymOfCount: Int = 10
-    $antonymWithCount: Int = 10
-    $translatesToCount: Int = 10
-    $translatedFromCount: Int = 10
 ) {
     glossaryTerm(urn: $urn) {
         urn
@@ -90,11 +80,7 @@ query getRelatedTerms(
                 }
             }
         }
-        relatedTerms: relationships(
-            input: { types: ["IsRelatedTo"], direction: OUTGOING, start: 0, count: $relatedTermsCount }
-        ) {
-            start
-            count
+        relatedTo: relationships(input: { types: ["IsRelatedTo"], direction: OUTGOING, start: 0, count: 10 }) {
             total
             relationships {
                 entity {
@@ -102,11 +88,7 @@ query getRelatedTerms(
                 }
             }
         }
-        relatedTermsIncoming: relationships(
-            input: { types: ["IsRelatedTo"], direction: INCOMING, start: 0, count: $relatedTermsIncomingCount }
-        ) {
-            start
-            count
+        relatedFrom: relationships(input: { types: ["IsRelatedTo"], direction: INCOMING, start: 0, count: 10 }) {
             total
             relationships {
                 entity {
@@ -114,9 +96,7 @@ query getRelatedTerms(
                 }
             }
         }
-        hasValue: relationships(input: { types: ["HasValue"], direction: OUTGOING, start: 0, count: $hasValueCount }) {
-            start
-            count
+        synonymOf: relationships(input: { types: ["IsSynonymOf"], direction: OUTGOING, start: 0, count: 10 }) {
             total
             relationships {
                 entity {
@@ -124,11 +104,7 @@ query getRelatedTerms(
                 }
             }
         }
-        isValueOf: relationships(
-            input: { types: ["HasValue"], direction: INCOMING, start: 0, count: $isValueOfCount }
-        ) {
-            start
-            count
+        synonymWith: relationships(input: { types: ["IsSynonymOf"], direction: INCOMING, start: 0, count: 10 }) {
             total
             relationships {
                 entity {
@@ -136,11 +112,7 @@ query getRelatedTerms(
                 }
             }
         }
-        synonymOf: relationships(
-            input: { types: ["IsSynonymOf"], direction: OUTGOING, start: 0, count: $synonymOfCount }
-        ) {
-            start
-            count
+        antonymOf: relationships(input: { types: ["IsAntonymOf"], direction: OUTGOING, start: 0, count: 10 }) {
             total
             relationships {
                 entity {
@@ -148,11 +120,7 @@ query getRelatedTerms(
                 }
             }
         }
-        synonymWith: relationships(
-            input: { types: ["IsSynonymOf"], direction: INCOMING, start: 0, count: $synonymWithCount }
-        ) {
-            start
-            count
+        antonymWith: relationships(input: { types: ["IsAntonymOf"], direction: INCOMING, start: 0, count: 10 }) {
             total
             relationships {
                 entity {
@@ -160,11 +128,7 @@ query getRelatedTerms(
                 }
             }
         }
-        antonymOf: relationships(
-            input: { types: ["IsAntonymOf"], direction: OUTGOING, start: 0, count: $antonymOfCount }
-        ) {
-            start
-            count
+        translatesTo: relationships(input: { types: ["TranslatesTo"], direction: OUTGOING, start: 0, count: 10 }) {
             total
             relationships {
                 entity {
@@ -172,11 +136,7 @@ query getRelatedTerms(
                 }
             }
         }
-        antonymWith: relationships(
-            input: { types: ["IsAntonymOf"], direction: INCOMING, start: 0, count: $antonymWithCount }
-        ) {
-            start
-            count
+        translatedFrom: relationships(input: { types: ["TranslatesTo"], direction: INCOMING, start: 0, count: 10 }) {
             total
             relationships {
                 entity {
@@ -184,11 +144,7 @@ query getRelatedTerms(
                 }
             }
         }
-        translatesTo: relationships(
-            input: { types: ["TranslatesTo"], direction: OUTGOING, start: 0, count: $translatesToCount }
-        ) {
-            start
-            count
+        hasValue: relationships(input: { types: ["HasValue"], direction: OUTGOING, start: 0, count: 10 }) {
             total
             relationships {
                 entity {
@@ -196,11 +152,7 @@ query getRelatedTerms(
                 }
             }
         }
-        translatedFrom: relationships(
-            input: { types: ["TranslatesTo"], direction: INCOMING, start: 0, count: $translatedFromCount }
-        ) {
-            start
-            count
+        isValueOf: relationships(input: { types: ["HasValue"], direction: INCOMING, start: 0, count: 10 }) {
             total
             relationships {
                 entity {
@@ -217,4 +169,163 @@ mutation updateParentNode($input: UpdateParentNodeInput!) {
 
 mutation deleteGlossaryEntity($urn: String!) {
     deleteGlossaryEntity(urn: $urn)
+}
+
+# What a related term's card and relationship pill show.
+fragment termRelationshipEntityFields on Entity {
+    ...autoCompleteFields
+    ...entityDisplayNameFields
+    ... on GlossaryTerm {
+        displayProperties {
+            ...displayPropertiesFields
+        }
+        parentNodes {
+            ...parentNodesFields
+        }
+        ownership {
+            ...ownershipFields
+        }
+        domain {
+            ...entityDomain
+        }
+        deprecation {
+            ...deprecationFields
+        }
+    }
+}
+
+# A term's relationships of every built-in type, in each direction, with how many there are of each.
+query getTermRelationshipPages(
+    $urn: String!
+    $skipSiblingsSearch: Boolean = false
+    $isRelatedTermsCount: Int = 20
+    $hasRelatedTermsCount: Int = 20
+    $isAChildrenCount: Int = 20
+    $containedByCount: Int = 20
+    $relatedToCount: Int = 20
+    $relatedFromCount: Int = 20
+    $synonymOfCount: Int = 20
+    $synonymWithCount: Int = 20
+    $antonymOfCount: Int = 20
+    $antonymWithCount: Int = 20
+    $translatesToCount: Int = 20
+    $translatedFromCount: Int = 20
+    $hasValueCount: Int = 20
+    $isValueOfCount: Int = 20
+) {
+    glossaryTerm(urn: $urn) {
+        urn
+        isRelatedTerms: relationships(input: { types: ["IsA"], direction: OUTGOING, start: 0, count: $isRelatedTermsCount }) {
+            total
+            relationships {
+                entity {
+                    ...termRelationshipEntityFields
+                }
+            }
+        }
+        hasRelatedTerms: relationships(input: { types: ["HasA"], direction: OUTGOING, start: 0, count: $hasRelatedTermsCount }) {
+            total
+            relationships {
+                entity {
+                    ...termRelationshipEntityFields
+                }
+            }
+        }
+        isAChildren: relationships(input: { types: ["IsA"], direction: INCOMING, start: 0, count: $isAChildrenCount }) {
+            total
+            relationships {
+                entity {
+                    ...termRelationshipEntityFields
+                }
+            }
+        }
+        containedBy: relationships(input: { types: ["HasA"], direction: INCOMING, start: 0, count: $containedByCount }) {
+            total
+            relationships {
+                entity {
+                    ...termRelationshipEntityFields
+                }
+            }
+        }
+        relatedTo: relationships(input: { types: ["IsRelatedTo"], direction: OUTGOING, start: 0, count: $relatedToCount }) {
+            total
+            relationships {
+                entity {
+                    ...termRelationshipEntityFields
+                }
+            }
+        }
+        relatedFrom: relationships(input: { types: ["IsRelatedTo"], direction: INCOMING, start: 0, count: $relatedFromCount }) {
+            total
+            relationships {
+                entity {
+                    ...termRelationshipEntityFields
+                }
+            }
+        }
+        synonymOf: relationships(input: { types: ["IsSynonymOf"], direction: OUTGOING, start: 0, count: $synonymOfCount }) {
+            total
+            relationships {
+                entity {
+                    ...termRelationshipEntityFields
+                }
+            }
+        }
+        synonymWith: relationships(input: { types: ["IsSynonymOf"], direction: INCOMING, start: 0, count: $synonymWithCount }) {
+            total
+            relationships {
+                entity {
+                    ...termRelationshipEntityFields
+                }
+            }
+        }
+        antonymOf: relationships(input: { types: ["IsAntonymOf"], direction: OUTGOING, start: 0, count: $antonymOfCount }) {
+            total
+            relationships {
+                entity {
+                    ...termRelationshipEntityFields
+                }
+            }
+        }
+        antonymWith: relationships(input: { types: ["IsAntonymOf"], direction: INCOMING, start: 0, count: $antonymWithCount }) {
+            total
+            relationships {
+                entity {
+                    ...termRelationshipEntityFields
+                }
+            }
+        }
+        translatesTo: relationships(input: { types: ["TranslatesTo"], direction: OUTGOING, start: 0, count: $translatesToCount }) {
+            total
+            relationships {
+                entity {
+                    ...termRelationshipEntityFields
+                }
+            }
+        }
+        translatedFrom: relationships(input: { types: ["TranslatesTo"], direction: INCOMING, start: 0, count: $translatedFromCount }) {
+            total
+            relationships {
+                entity {
+                    ...termRelationshipEntityFields
+                }
+            }
+        }
+        hasValue: relationships(input: { types: ["HasValue"], direction: OUTGOING, start: 0, count: $hasValueCount }) {
+            total
+            relationships {
+                entity {
+                    ...termRelationshipEntityFields
+                }
+            }
+        }
+        isValueOf: relationships(input: { types: ["HasValue"], direction: INCOMING, start: 0, count: $isValueOfCount }) {
+            total
+            relationships {
+                entity {
+                    ...termRelationshipEntityFields
+                }
+            }
+        }
+    }
 }

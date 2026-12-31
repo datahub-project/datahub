@@ -1,11 +1,28 @@
+import { TermRelationshipGroup, isCustomGroup } from '@app/entityV2/glossaryTerm/profile/termRelationshipGroups';
 import { useEntityData } from '@app/entityV2/shared/EntityContext';
 
-/**
- * Whether the viewer may add and remove this term's relationships. Managing the term is what the
- * add and remove mutations check; a relationship stored on the other term also needs that term's
- * permission, which the mutation checks when it is removed.
- */
-export default function useTermRelationshipPrivileges(): { canEdit: boolean } {
+import { EntityPrivileges } from '@types';
+
+export type TermRelationshipPrivileges = {
+    canEditBuiltIn: boolean;
+    canAdd: boolean;
+};
+
+/** Built-in relationships are written as the term's related terms, which managing the term allows. */
+function getBuiltInRelationshipPrivileges(termPrivileges: Partial<EntityPrivileges> | null | undefined) {
+    return { canEdit: !!termPrivileges?.canManageEntity };
+}
+
+export function canEditGroup(privileges: TermRelationshipPrivileges, group: TermRelationshipGroup): boolean {
+    return !isCustomGroup(group) && privileges.canEditBuiltIn;
+}
+
+/** What the viewer may change about the profiled term's relationships. Every relationship view asks this. */
+export default function useTermRelationshipPrivileges(): TermRelationshipPrivileges {
     const { entityData } = useEntityData();
-    return { canEdit: !!entityData?.privileges?.canManageEntity };
+    const builtIn = getBuiltInRelationshipPrivileges(entityData?.privileges);
+    return {
+        canEditBuiltIn: builtIn.canEdit,
+        canAdd: builtIn.canEdit,
+    };
 }
