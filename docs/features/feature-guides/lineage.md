@@ -72,10 +72,10 @@ DataHub joins the lineage from each tool into one graph, so you can follow a col
 
 To make sure the three connect:
 
-- **Give DataHub compiled dbt SQL.** Use a `manifest.json` from `dbt build`, `dbt compile`, or `dbt docs generate`. Without compiled SQL, there's no column-level lineage between your models.
+- **Give DataHub compiled dbt SQL.** For dbt Core, use a `manifest.json` from `dbt build`, `dbt compile`, or `dbt docs generate`. For dbt Cloud, use a job that builds all or most of your models and has **Generate docs on run** turned on. Without compiled SQL, there's no column-level lineage between your models.
 - **Keep dbt's lineage when Snowflake runs.** Set `incremental_lineage: true` in the Snowflake recipe. Otherwise, a Snowflake run can remove the links dbt added. With this setting, links that no longer exist in Snowflake aren't removed either.
 - **Name Snowflake the same way everywhere.** If your Snowflake recipe sets a `platform_instance`, set the same value as `target_platform_instance` in the dbt recipe and as `platform_instance_map: { snowflake: <value> }` in the Tableau recipe. If Tableau reads from several Snowflake accounts, use `database_hostname_to_platform_instance_map` instead. Use the same `env` in all three. Otherwise, the same table can appear twice, with the lineage split between the copies.
-- **Keep column names consistent.** The defaults match. If you set `preserve_column_case: true` for Snowflake, also set `convert_column_urns_to_lowercase: false` for dbt.
+- **Keep column names consistent.** The defaults match. If you set `preserve_column_case: true` for Snowflake, also set `convert_column_urns_to_lowercase: false` for dbt, and ingest Snowflake before Tableau so Tableau can match the names.
 - **Give Tableau enough access.** Turn on the Tableau Metadata API (it's always on in Tableau Cloud) and use an account with at least the Site Administrator Explorer role. If Tableau returns no columns for a table, DataHub shows table-level lineage for that table instead.
 
 Tableau dashboards connect to their sheets, but not column by column. To check the result, open a Snowflake table and go to the **Lineage** tab. In the Explorer view, expand the table's columns and click one, then expand the downstream assets until you reach the Tableau sheets.
