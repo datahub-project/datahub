@@ -1,5 +1,6 @@
 package com.linkedin.datahub.graphql.resolvers.ingest.execution;
 
+import static com.datahub.authorization.AuthUtil.isAuthorized;
 import static com.linkedin.datahub.graphql.resolvers.ResolverUtils.*;
 import static com.linkedin.datahub.graphql.resolvers.mutate.MutationUtils.*;
 import static com.linkedin.metadata.Constants.*;
@@ -8,13 +9,13 @@ import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.StringMap;
 import com.linkedin.datahub.graphql.QueryContext;
-import com.linkedin.datahub.graphql.authorization.AuthorizationUtils;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
 import com.linkedin.datahub.graphql.exception.AuthorizationException;
 import com.linkedin.datahub.graphql.generated.CreateTestConnectionRequestInput;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.execution.ExecutionRequestInput;
 import com.linkedin.execution.ExecutionRequestSource;
+import com.linkedin.metadata.authorization.PoliciesConfig;
 import com.linkedin.metadata.config.IngestionConfiguration;
 import com.linkedin.metadata.ingestion.IngestionCliVersionMatrixService;
 import com.linkedin.metadata.ingestion.IngestionCliVersionResolutionHelper;
@@ -80,7 +81,8 @@ public class CreateTestConnectionRequestResolver implements DataFetcher<Completa
 
     return GraphQLConcurrencyUtils.supplyAsync(
         () -> {
-          if (!AuthorizationUtils.canManageIngestion(context)) {
+          if (!isAuthorized(
+              context.getOperationContext(), PoliciesConfig.MANAGE_INGESTION_PRIVILEGE)) {
             throw new AuthorizationException(
                 "Unauthorized to perform this action. Please contact your DataHub administrator.");
           }
@@ -89,14 +91,14 @@ public class CreateTestConnectionRequestResolver implements DataFetcher<Completa
               bindArgument(
                   environment.getArgument("input"), CreateTestConnectionRequestInput.class);
 
-          try {
-            final ExecutionRequestKey key = new ExecutionRequestKey();
-            final UUID uuid = UUID.randomUUID();
-            final String uuidStr = uuid.toString();
-            key.setId(uuidStr);
-            final Urn executionRequestUrn =
-                EntityKeyUtils.convertEntityKeyToUrn(key, EXECUTION_REQUEST_ENTITY_NAME);
+          final ExecutionRequestKey key = new ExecutionRequestKey();
+          final UUID uuid = UUID.randomUUID();
+          final String uuidStr = uuid.toString();
+          key.setId(uuidStr);
+          final Urn executionRequestUrn =
+              EntityKeyUtils.convertEntityKeyToUrn(key, EXECUTION_REQUEST_ENTITY_NAME);
 
+          try {
             final ExecutionRequestInput execInput = new ExecutionRequestInput();
             execInput.setTask(TEST_CONNECTION_TASK_NAME);
             execInput.setSource(new ExecutionRequestSource().setType(TEST_CONNECTION_SOURCE_NAME));
@@ -146,7 +148,8 @@ public class CreateTestConnectionRequestResolver implements DataFetcher<Completa
           } catch (Exception e) {
             throw new RuntimeException(
                 String.format(
-                    "Failed to create new test ingestion connection request %s", input.toString()),
+                    "Failed to create new test ingestion connection request %s",
+                    executionRequestUrn),
                 e);
           }
         },

@@ -8,6 +8,7 @@ import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertSame;
 import static org.testng.AssertJUnit.assertTrue;
 
 import com.datahub.authorization.AuthorizationResult;
@@ -17,7 +18,6 @@ import com.datahub.context.OperationFingerprint;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.template.StringMap;
-import com.linkedin.entity.Aspect;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.execution.ExecutionRequestInput;
 import com.linkedin.execution.ExecutionRequestSource;
@@ -28,6 +28,7 @@ import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
+import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.ProposedItem;
 import com.linkedin.metadata.ingestion.validation.ExecuteIngestionAuthValidator;
@@ -38,6 +39,7 @@ import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.test.metadata.aspect.TestEntityRegistry;
 import com.linkedin.test.metadata.aspect.batch.TestMCP;
 import java.net.URISyntaxException;
+import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Map;
@@ -81,7 +83,7 @@ public class ExecuteIngestionAuthValidatorTest {
       AspectPluginConfig.builder()
           .className(ExecuteIngestionAuthValidator.class.getName())
           .enabled(true)
-          .supportedOperations(List.of("CREATE", "PATCH", "UPSERT", "CREATE_ENTITY"))
+          .supportedOperations(List.of("CREATE", "PATCH", "UPSERT", "UPDATE", "CREATE_ENTITY"))
           .supportedEntityAspectNames(
               List.of(
                   AspectPluginConfig.EntityAspectName.builder()
@@ -99,90 +101,92 @@ public class ExecuteIngestionAuthValidatorTest {
     }
   }
 
-  // A forceGenericPatch PATCH can create executionRequestInput from scratch; the source it names
-  // must still be checked, whether the PATCH arrives as a PatchItemImpl or a ProposedItem.
+  // A PATCH arrives as a PatchItemImpl or a ProposedItem.
   @DataProvider(name = "patchItemShapes")
   public Object[][] patchItemShapes() {
     return new Object[][] {{true}, {false}};
   }
 
   @Test(dataProvider = "patchItemShapes")
-  public void testPatchCreatingRequestIsDeniedWithoutExecute(boolean alternateValidation) {
-    AuthorizationResult deny = Mockito.mock(AuthorizationResult.class);
-    Mockito.when(deny.getType()).thenReturn(AuthorizationResult.Type.DENY);
-    when(mockSession.authorize(any(), any(), anyCollection())).thenReturn(deny);
+  public void testPatchRejectedWithEveryPrivilege(boolean alternateValidation) {
+    grantAll();
 
-    BatchItem item =
-        patchItem(
-            alternateValidation,
-            addOp("/task", "RUN_INGEST"),
-            addOp("/args", Map.of()),
-            addOp("/executorId", "default"),
-            addOp("/requestedAt", 0),
-            addOp(
-                "/source",
-                Map.of(
-                    "type",
-                    "MANUAL_INGESTION_SOURCE",
-                    "ingestionSource",
-                    INGESTION_SOURCE_URN_STRING)));
-
-    assertEquals(
-        validator
-            .validateProposed(
-                OperationFingerprint.EMPTY, Set.of(item), mockRetrieverContext, mockSession)
-            .count(),
-        1);
-    // The denial must come from checking the source the patch names, not from failing to resolve.
-    Mockito.verify(mockSession, Mockito.atLeastOnce())
-        .authorize(
-            any(),
-            eq(new EntitySpec("dataHubIngestionSource", INGESTION_SOURCE_URN_STRING)),
-            anyCollection());
+    assertOnlyPatchRejected(
+        List.of(), patchItem(alternateValidation, addOp("/args", Map.of("recipe", "{}"))));
   }
 
-  // executionRequestInput has fields besides source, so a PATCH of one of them on an existing
-  // request must still authorize the source the stored aspect names. Dropping the stored read
-  // would leave the proposal sourceless and skip the check entirely.
+  @DataProvider(name = "fullWriteBeforePatch")
+  public Object[][] fullWriteBeforePatch() {
+    return new Object[][] {
+      {ChangeType.UPSERT, true},
+      {ChangeType.UPSERT, false},
+      {ChangeType.CREATE, true},
+      {ChangeType.CREATE, false}
+    };
+  }
+
+  @Test(dataProvider = "fullWriteBeforePatch")
+  public void testPatchRejectedAfterFullWriteInSameBatch(
+      ChangeType fullWrite, boolean alternateValidation) {
+    grantAll();
+
+    assertOnlyPatchRejected(
+        List.of(inputItem(fullWrite, sourcelessInput("RUN_INGEST", "default"))),
+        patchItem(alternateValidation, addOp("/args", Map.of("recipe", "{}"))));
+  }
+
   @Test(dataProvider = "patchItemShapes")
-  public void testPatchOnStoredRequestChecksStoredSource(boolean alternateValidation) {
-    AuthorizationResult deny = Mockito.mock(AuthorizationResult.class);
-    Mockito.when(deny.getType()).thenReturn(AuthorizationResult.Type.DENY);
-    when(mockSession.authorize(any(), any(), anyCollection())).thenReturn(deny);
+  public void testPatchAllowedForSystem(boolean alternateValidation) {
+    OperationFingerprint system = Mockito.mock(OperationFingerprint.class);
+    when(system.isSystemAuth()).thenReturn(true);
 
-    ExecutionRequestInput stored = new ExecutionRequestInput();
-    stored.setTask("RUN_INGEST");
-    stored.setArgs(new StringMap());
-    stored.setExecutorId("default");
-    stored.setRequestedAt(0L);
-    stored.setSource(
-        new ExecutionRequestSource()
-            .setType("MANUAL_INGESTION_SOURCE")
-            .setIngestionSource(INGESTION_SOURCE_URN));
-    when(mockAspectRetriever.getLatestAspectObjects(
-            any(),
-            eq(Set.of(EXECUTION_REQUEST_URN)),
-            eq(Set.of(EXECUTION_REQUEST_INPUT_ASPECT_NAME))))
-        .thenReturn(
-            Map.of(
-                EXECUTION_REQUEST_URN,
-                Map.of(EXECUTION_REQUEST_INPUT_ASPECT_NAME, new Aspect(stored.data()))));
+    assertEquals(
+        validator
+            .validateProposed(
+                system,
+                Set.of(patchItem(alternateValidation, addOp("/args", Map.of()))),
+                mockRetrieverContext,
+                mockSession)
+            .count(),
+        0);
+  }
 
-    // Patches args only; source comes from the stored aspect.
-    BatchItem item =
-        patchItem(alternateValidation, addOp("/args", Map.of("recipe", "{\"source\":{}}")));
+  private void assertOnlyPatchRejected(List<BatchItem> accepted, BatchItem patch) {
+    List<BatchItem> batch = new ArrayList<>(accepted);
+    batch.add(patch);
 
+    List<AspectValidationException> exceptions =
+        validator
+            .validateProposed(OperationFingerprint.EMPTY, batch, mockRetrieverContext, mockSession)
+            .collect(Collectors.toList());
+
+    assertEquals(exceptions.size(), 1);
+    assertSame(exceptions.get(0).getItem(), patch);
+    assertEquals(exceptions.get(0).getSubType(), ValidationSubType.VALIDATION);
+    assertTrue(exceptions.get(0).getMessage().contains("PATCH is not supported"));
+  }
+
+  @Test
+  public void testUpdateChecksExecuteOnNamedSource() {
+    ExecutionRequestInput input = sourcelessInput("RUN_INGEST", "default");
+    input.getSource().setIngestionSource(INGESTION_SOURCE_URN);
+    BatchItem item = inputItem(ChangeType.UPDATE, input);
+
+    grant("EXECUTE_ENTITY");
+    assertEquals(
+        validator
+            .validateProposed(
+                OperationFingerprint.EMPTY, Set.of(item), mockRetrieverContext, mockSession)
+            .count(),
+        0);
+
+    grant("EDIT_ENTITY");
     assertEquals(
         validator
             .validateProposed(
                 OperationFingerprint.EMPTY, Set.of(item), mockRetrieverContext, mockSession)
             .count(),
         1);
-    Mockito.verify(mockSession, Mockito.atLeastOnce())
-        .authorize(
-            any(),
-            eq(new EntitySpec("dataHubIngestionSource", INGESTION_SOURCE_URN_STRING)),
-            anyCollection());
   }
 
   private BatchItem patchItem(boolean alternateValidation, GenericJsonPatch.PatchOp... ops) {
@@ -211,19 +215,8 @@ public class ExecuteIngestionAuthValidatorTest {
     return op;
   }
 
-  private static GenericJsonPatch.PatchOp removeOp(String path) {
-    GenericJsonPatch.PatchOp op = new GenericJsonPatch.PatchOp();
-    op.setOp("remove");
-    op.setPath(path);
-    return op;
-  }
-
-  private static GenericJsonPatch.PatchOp replaceOp(String path, Object value) {
-    GenericJsonPatch.PatchOp op = new GenericJsonPatch.PatchOp();
-    op.setOp("replace");
-    op.setPath(path);
-    op.setValue(value);
-    return op;
+  private void grantAll() {
+    grant("MANAGE_INGESTION", "EXECUTE_ENTITY", "CREATE_ENTITY", "EDIT_ENTITY", "DELETE_ENTITY");
   }
 
   private void grant(String... privileges) {
@@ -262,17 +255,6 @@ public class ExecuteIngestionAuthValidatorTest {
     input.setRequestedAt(0L);
     input.setSource(new ExecutionRequestSource().setType("MANUAL_INGESTION_SOURCE"));
     return input;
-  }
-
-  private void stubStoredInput(ExecutionRequestInput stored) {
-    when(mockAspectRetriever.getLatestAspectObjects(
-            any(),
-            eq(Set.of(EXECUTION_REQUEST_URN)),
-            eq(Set.of(EXECUTION_REQUEST_INPUT_ASPECT_NAME))))
-        .thenReturn(
-            Map.of(
-                EXECUTION_REQUEST_URN,
-                Map.of(EXECUTION_REQUEST_INPUT_ASPECT_NAME, new Aspect(stored.data()))));
   }
 
   @DataProvider(name = "recipeTaskNames")
@@ -365,112 +347,6 @@ public class ExecuteIngestionAuthValidatorTest {
             .contains("Ingestion source must be a dataHubIngestionSource URN"));
   }
 
-  @Test(dataProvider = "patchItemShapes")
-  public void testPatchCreatingSourcelessRecipeRequestDenied(boolean alternateValidation) {
-    grant("CREATE_ENTITY", "EDIT_ENTITY");
-
-    BatchItem item =
-        patchItem(
-            alternateValidation,
-            addOp("/task", "RUN_INGEST"),
-            addOp("/args", Map.of()),
-            addOp("/executorId", "default"),
-            addOp("/requestedAt", 0),
-            addOp("/source", Map.of("type", "MANUAL_INGESTION_SOURCE")));
-
-    List<AspectValidationException> exceptions =
-        validator
-            .validateProposed(
-                OperationFingerprint.EMPTY, Set.of(item), mockRetrieverContext, mockSession)
-            .collect(Collectors.toList());
-
-    assertEquals(exceptions.size(), 1);
-    assertTrue(
-        exceptions
-            .get(0)
-            .getMessage()
-            .contains("Doesn't have permissions to run ingestion without an Ingestion source"));
-  }
-
-  @Test(dataProvider = "patchItemShapes")
-  public void testPatchRemovingIngestionSourceFromStoredRunIngestDenied(
-      boolean alternateValidation) {
-    grant("EXECUTE_ENTITY");
-
-    ExecutionRequestInput stored = sourcelessInput("RUN_INGEST", "default");
-    stored.getSource().setIngestionSource(INGESTION_SOURCE_URN);
-    stubStoredInput(stored);
-
-    BatchItem item = patchItem(alternateValidation, removeOp("/source/ingestionSource"));
-
-    List<AspectValidationException> exceptions =
-        validator
-            .validateProposed(
-                OperationFingerprint.EMPTY, Set.of(item), mockRetrieverContext, mockSession)
-            .collect(Collectors.toList());
-
-    assertEquals(exceptions.size(), 1);
-    assertTrue(
-        exceptions
-            .get(0)
-            .getMessage()
-            .contains("Doesn't have permissions to run ingestion without an Ingestion source"));
-  }
-
-  @Test(dataProvider = "patchItemShapes")
-  public void testPatchChangingStoredSourcelessTaskToRunIngestDenied(boolean alternateValidation) {
-    grant("CREATE_ENTITY", "EDIT_ENTITY");
-
-    stubStoredInput(sourcelessInput("RUN_TASK", "default"));
-
-    BatchItem item = patchItem(alternateValidation, replaceOp("/task", "RUN_INGEST"));
-
-    List<AspectValidationException> exceptions =
-        validator
-            .validateProposed(
-                OperationFingerprint.EMPTY, Set.of(item), mockRetrieverContext, mockSession)
-            .collect(Collectors.toList());
-
-    assertEquals(exceptions.size(), 1);
-    assertTrue(
-        exceptions
-            .get(0)
-            .getMessage()
-            .contains("Doesn't have permissions to run ingestion without an Ingestion source"));
-  }
-
-  @Test(dataProvider = "patchItemShapes")
-  public void testSameBatchUpsertThenPatchRemovingSourceDenied(boolean alternateValidation) {
-    grant("EXECUTE_ENTITY");
-
-    // Pre-existing DB aspect has a non-recipe task; if the validator does not update its stored
-    // map after the UPSERT, the PATCH resolves against the stale RUN_TASK aspect and passes.
-    ExecutionRequestInput stored = sourcelessInput("RUN_TASK", "default");
-    stored.getSource().setIngestionSource(INGESTION_SOURCE_URN);
-    stubStoredInput(stored);
-
-    ExecutionRequestInput upsertInput = sourcelessInput("RUN_INGEST", "default");
-    upsertInput.getSource().setIngestionSource(INGESTION_SOURCE_URN);
-
-    List<AspectValidationException> exceptions =
-        validator
-            .validateProposed(
-                OperationFingerprint.EMPTY,
-                List.of(
-                    inputItem(ChangeType.UPSERT, upsertInput),
-                    patchItem(alternateValidation, removeOp("/source/ingestionSource"))),
-                mockRetrieverContext,
-                mockSession)
-            .collect(Collectors.toList());
-
-    assertEquals(exceptions.size(), 1);
-    assertTrue(
-        exceptions
-            .get(0)
-            .getMessage()
-            .contains("Doesn't have permissions to run ingestion without an Ingestion source"));
-  }
-
   @Test
   public void testPreCommitSourcelessRecipeAuthorization() {
     ChangeMCP item = inputItem(ChangeType.UPSERT, sourcelessInput("RUN_INGEST", "default"));
@@ -502,6 +378,26 @@ public class ExecuteIngestionAuthValidatorTest {
                 OperationFingerprint.EMPTY, List.of(item), mockRetrieverContext, null)
             .count(),
         0);
+  }
+
+  @Test
+  public void testPreCommitDeniedWithoutExecuteOnNamedSource() {
+    ExecutionRequestInput input = sourcelessInput("RUN_INGEST", "default");
+    input.getSource().setIngestionSource(INGESTION_SOURCE_URN);
+    grant("EDIT_ENTITY");
+
+    List<AspectValidationException> denied =
+        validator
+            .validatePreCommit(
+                OperationFingerprint.EMPTY,
+                List.of(inputItem(ChangeType.UPSERT, input)),
+                mockRetrieverContext,
+                mockSession)
+            .collect(Collectors.toList());
+
+    assertEquals(denied.size(), 1);
+    assertTrue(
+        denied.get(0).getMessage().contains("Doesn't have permissions to execute this Ingestion"));
   }
 
   @Test

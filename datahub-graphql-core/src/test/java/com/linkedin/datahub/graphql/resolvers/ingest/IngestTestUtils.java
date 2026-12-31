@@ -18,6 +18,7 @@ import com.linkedin.ingestion.DataHubIngestionSourceSchedule;
 import com.linkedin.metadata.Constants;
 import com.linkedin.secret.DataHubSecretValue;
 import io.datahubproject.metadata.context.OperationContext;
+import java.util.Set;
 import org.mockito.Mockito;
 
 public class IngestTestUtils {
@@ -37,6 +38,22 @@ public class IngestTestUtils {
     when(mockContext.getOperationContext().authorize(any(), nullable(EntitySpec.class), any()))
         .thenReturn(new AuthorizationResult(null, AuthorizationResult.Type.ALLOW, ""));
     when(mockContext.getOperationContext().getObjectMapper()).thenReturn(new ObjectMapper());
+    return mockContext;
+  }
+
+  /** Allows exactly the given privileges, on any resource, and denies the rest. */
+  public static QueryContext getMockContextWithPrivileges(String... privileges) {
+    Set<String> allowed = Set.of(privileges);
+    QueryContext mockContext = getMockAllowContext();
+    when(mockContext.getOperationContext().authorize(any(), nullable(EntitySpec.class), any()))
+        .thenAnswer(
+            invocation ->
+                new AuthorizationResult(
+                    null,
+                    allowed.contains(invocation.<String>getArgument(0))
+                        ? AuthorizationResult.Type.ALLOW
+                        : AuthorizationResult.Type.DENY,
+                    ""));
     return mockContext;
   }
 
