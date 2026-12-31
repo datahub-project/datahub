@@ -26,6 +26,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.function.Function;
+import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 
 @Slf4j
@@ -339,8 +340,7 @@ public class SendMAEStep implements UpgradeStep {
               context.report().addLine("End of data.");
               break;
             } else {
-              context.report().addLine("Exception while processing batch", e);
-              context.report().addLine(describeUrnPaginationFailure(args));
+              context.report().addLine(describeUrnPaginationFailure(args), e);
               executor.shutdown();
               return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.FAILED);
             }
@@ -384,16 +384,35 @@ public class SendMAEStep implements UpgradeStep {
     };
   }
 
-  private static String describeUrnPaginationFailure(final RestoreIndicesArgs args) {
-    final String position =
-        args.lastUrn == null || args.lastUrn.isEmpty()
-            ? "The first batch failed, so there is no cursor to resume from."
-            : String.format(
-                "The failed batch starts after lastUrn=%s, lastAspect=%s. Pass both to resume.",
-                args.lastUrn, args.lastAspect);
+  /** For text placed inside single quotes: an embedded quote becomes '\''. */
+  @VisibleForTesting
+  static String shellQuoteBody(@Nullable String value) {
+    return value == null ? "" : value.replace("'", "'\\''");
+  }
+
+  @VisibleForTesting
+  static String describeUrnPaginationFailure(final RestoreIndicesArgs args) {
+    final String timeoutHint =
+        String.format(
+            " The next run repeats the same query: if it timed out, raise %s (currently %d).",
+            RestoreIndices.QUERY_TIMEOUT_SECONDS_ARG_NAME, args.queryTimeoutSeconds);
+    if (args.lastUrn == null || args.lastUrn.isEmpty()) {
+      return "Exception while processing batch. The first batch failed, so there is no cursor to"
+          + " resume from. Rerun with the original args."
+          + timeoutHint;
+    }
     return String.format(
-        "%s The next run repeats the same query: if it timed out, raise %s (currently %d).",
-        position, RestoreIndices.QUERY_TIMEOUT_SECONDS_ARG_NAME, args.queryTimeoutSeconds);
+        "Exception while processing batch. Rerun with the original args, set only the cursor"
+            + " -a %s=true -a '%s=%s' -a '%s=%s', and drop -a %s (clean would drop the rows"
+            + " already sent). The cursor is the start of the failed batch, so a row that always"
+            + " fails fails again.%s",
+        RestoreIndices.URN_BASED_PAGINATION_ARG_NAME,
+        RestoreIndices.LAST_URN_ARG_NAME,
+        shellQuoteBody(args.lastUrn),
+        RestoreIndices.LAST_ASPECT_ARG_NAME,
+        shellQuoteBody(args.lastAspect),
+        com.linkedin.datahub.upgrade.common.Constants.CLEAN_ARG_NAME,
+        timeoutHint);
   }
 
   private static void reportStats(
