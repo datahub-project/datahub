@@ -64,11 +64,11 @@ vi.mock('@app/previewV2/ContextPath', () => ({
     GenericPropertiesContextPath: () => null,
 }));
 
-function renderCard() {
+function renderCard(isIncoming = false) {
     return render(
         <MockedProvider mocks={[]} addTypename={false}>
             <TestPageContainer>
-                <RelatedTerm urn={CARD_TERM_URN} relationshipType={TermRelationshipType.HasA} isEditable />
+                <RelatedTerm urn={CARD_TERM_URN} relationshipType={TermRelationshipType.HasA} isIncoming={isIncoming} />
             </TestPageContainer>
         </MockedProvider>,
     );
@@ -115,6 +115,24 @@ describe('RelatedTerm', () => {
             await vi.advanceTimersByTimeAsync(2000);
         });
         expect(toast.success).toHaveBeenCalledWith('Relationship removed!', expect.anything());
+    });
+
+    it('removes an incoming relationship from the other term, where it is stored', async () => {
+        renderCard(true);
+
+        confirmRemoval();
+
+        await waitFor(() =>
+            expect(removeRelatedTerms).toHaveBeenCalledWith({
+                variables: {
+                    input: {
+                        urn: CARD_TERM_URN,
+                        termUrns: [PAGE_TERM_URN],
+                        relationshipType: TermRelationshipType.HasA,
+                    },
+                },
+            }),
+        );
     });
 
     it('reports a failed removal without claiming the relationship was removed', async () => {

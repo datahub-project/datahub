@@ -60,9 +60,10 @@ export default function GlossaryRelatedTermsResult({ glossaryRelatedTermType, gl
         glossaryRelatedTermType === RelatedTermTypes.containedBy
             ? TermRelationshipType.HasA
             : TermRelationshipType.IsA;
-    const canEditRelatedTerms =
-        glossaryRelatedTermType === RelatedTermTypes.isRelatedTerms ||
-        glossaryRelatedTermType === RelatedTermTypes.hasRelatedTerms;
+    // Contained by and Inherited by are stored on the other term; terms are added to them from that term.
+    const isIncoming =
+        glossaryRelatedTermType === RelatedTermTypes.containedBy ||
+        glossaryRelatedTermType === RelatedTermTypes.isAChildren;
 
     return (
         <>
@@ -74,7 +75,7 @@ export default function GlossaryRelatedTermsResult({ glossaryRelatedTermType, gl
                         <Typography.Title style={{ margin: '0' }} level={3}>
                             {getRelatedTermTypeLabel(glossaryRelatedTermType)}
                         </Typography.Title>
-                        {canEditRelatedTerms && (
+                        {!isIncoming && (
                             <Button
                                 variant="text"
                                 onClick={() => setIsShowingAddModal(true)}
@@ -90,7 +91,7 @@ export default function GlossaryRelatedTermsResult({ glossaryRelatedTermType, gl
                                 key={urn}
                                 urn={urn}
                                 relationshipType={relationshipType}
-                                isEditable={canEditRelatedTerms}
+                                isIncoming={isIncoming}
                             />
                         ))}
                     </ListContainer>

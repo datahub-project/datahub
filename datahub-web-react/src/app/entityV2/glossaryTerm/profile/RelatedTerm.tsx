@@ -35,11 +35,12 @@ const Profile = styled.div`
 interface Props {
     urn: string;
     relationshipType: TermRelationshipType;
-    isEditable: boolean;
+    // The relationship is stored on the other term (Contained by, Inherited by).
+    isIncoming: boolean;
 }
 
 function RelatedTerm(props: Props) {
-    const { urn, relationshipType, isEditable } = props;
+    const { urn, relationshipType, isIncoming } = props;
 
     const { t } = useTranslation('entity.types');
     const entityRegistry = useEntityRegistry();
@@ -55,7 +56,7 @@ function RelatedTerm(props: Props) {
     if (data) {
         displayName = entityRegistry.getDisplayName(EntityType.GlossaryTerm, data.glossaryTerm);
     }
-    const { onRemove, removeConfirmationModal } = useRemoveRelatedTerms(urn, relationshipType, displayName);
+    const { onRemove, removeConfirmationModal } = useRemoveRelatedTerms(urn, relationshipType, displayName, isIncoming);
 
     if (loading) return null;
 
@@ -63,7 +64,7 @@ function RelatedTerm(props: Props) {
         <ListItem>
             <SearchCardContext.Provider
                 value={{
-                    showRemovalFromList: isEditable,
+                    showRemovalFromList: true,
                     removeText: t('glossaryTerm.removeRelationship'),
                     onRemove,
                     hiddenMenuItems: HIDDEN_MENU_ITEMS,
