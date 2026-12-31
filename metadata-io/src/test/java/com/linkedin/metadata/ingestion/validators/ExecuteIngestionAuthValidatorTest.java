@@ -5,6 +5,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyCollection;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
 import static org.testng.AssertJUnit.assertTrue;
@@ -23,6 +24,7 @@ import com.linkedin.execution.ExecutionRequestSource;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.BatchItem;
+import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
@@ -207,6 +209,336 @@ public class ExecuteIngestionAuthValidatorTest {
     op.setPath(path);
     op.setValue(value);
     return op;
+  }
+
+  private static GenericJsonPatch.PatchOp removeOp(String path) {
+    GenericJsonPatch.PatchOp op = new GenericJsonPatch.PatchOp();
+    op.setOp("remove");
+    op.setPath(path);
+    return op;
+  }
+
+  private static GenericJsonPatch.PatchOp replaceOp(String path, Object value) {
+    GenericJsonPatch.PatchOp op = new GenericJsonPatch.PatchOp();
+    op.setOp("replace");
+    op.setPath(path);
+    op.setValue(value);
+    return op;
+  }
+
+  private void grant(String... privileges) {
+    Set<String> allowed = Set.of(privileges);
+    AuthorizationResult allowResult = Mockito.mock(AuthorizationResult.class);
+    when(allowResult.getType()).thenReturn(AuthorizationResult.Type.ALLOW);
+    AuthorizationResult denyResult = Mockito.mock(AuthorizationResult.class);
+    when(denyResult.getType()).thenReturn(AuthorizationResult.Type.DENY);
+    Mockito.doAnswer(
+            inv -> {
+              String privilege = inv.getArgument(0, String.class);
+              return privilege != null && allowed.contains(privilege) ? allowResult : denyResult;
+            })
+        .when(mockSession)
+        .authorize(any(), any(), anyCollection());
+  }
+
+  private ChangeMCP inputItem(ChangeType changeType, ExecutionRequestInput input) {
+    return TestMCP.builder()
+        .changeType(changeType)
+        .urn(EXECUTION_REQUEST_URN)
+        .entitySpec(entityRegistry.getEntitySpec(EXECUTION_REQUEST_URN.getEntityType()))
+        .aspectSpec(
+            entityRegistry
+                .getEntitySpec(EXECUTION_REQUEST_URN.getEntityType())
+                .getAspectSpec(EXECUTION_REQUEST_INPUT_ASPECT_NAME))
+        .recordTemplate(input)
+        .build();
+  }
+
+  private static ExecutionRequestInput sourcelessInput(String task, String executorId) {
+    ExecutionRequestInput input = new ExecutionRequestInput();
+    input.setTask(task);
+    input.setArgs(new StringMap());
+    input.setExecutorId(executorId);
+    input.setRequestedAt(0L);
+    input.setSource(new ExecutionRequestSource().setType("MANUAL_INGESTION_SOURCE"));
+    return input;
+  }
+
+  private void stubStoredInput(ExecutionRequestInput stored) {
+    when(mockAspectRetriever.getLatestAspectObjects(
+            any(),
+            eq(Set.of(EXECUTION_REQUEST_URN)),
+            eq(Set.of(EXECUTION_REQUEST_INPUT_ASPECT_NAME))))
+        .thenReturn(
+            Map.of(
+                EXECUTION_REQUEST_URN,
+                Map.of(EXECUTION_REQUEST_INPUT_ASPECT_NAME, new Aspect(stored.data()))));
+  }
+
+  @DataProvider(name = "recipeTaskNames")
+  public Object[][] recipeTaskNames() {
+    return new Object[][] {{"RUN_INGEST"}, {"TEST_CONNECTION"}, {"PROBE_SOURCE"}};
+  }
+
+  @Test(dataProvider = "recipeTaskNames")
+  public void testSourcelessRecipeTaskDeniedWithCreateAndEdit(String task) {
+    grant("CREATE_ENTITY", "EDIT_ENTITY");
+
+    List<AspectValidationException> exceptions =
+        validator
+            .validateProposed(
+                OperationFingerprint.EMPTY,
+                Set.of(inputItem(ChangeType.UPSERT, sourcelessInput(task, "default"))),
+                mockRetrieverContext,
+                mockSession)
+            .collect(Collectors.toList());
+
+    assertEquals(exceptions.size(), 1);
+    assertTrue(
+        exceptions
+            .get(0)
+            .getMessage()
+            .contains("Doesn't have permissions to run ingestion without an Ingestion source"));
+  }
+
+  @Test(dataProvider = "recipeTaskNames")
+  public void testSourcelessRecipeTaskDeniedWithEditAndDelete(String task) {
+    grant("EDIT_ENTITY", "DELETE_ENTITY");
+
+    List<AspectValidationException> exceptions =
+        validator
+            .validateProposed(
+                OperationFingerprint.EMPTY,
+                Set.of(inputItem(ChangeType.UPSERT, sourcelessInput(task, "default"))),
+                mockRetrieverContext,
+                mockSession)
+            .collect(Collectors.toList());
+
+    assertEquals(exceptions.size(), 1);
+    assertTrue(
+        exceptions
+            .get(0)
+            .getMessage()
+            .contains("Doesn't have permissions to run ingestion without an Ingestion source"));
+  }
+
+  @Test(dataProvider = "recipeTaskNames")
+  public void testSourcelessRecipeTaskAllowedWithManageIngestion(String task) {
+    grant("MANAGE_INGESTION");
+
+    assertEquals(
+        validator
+            .validateProposed(
+                OperationFingerprint.EMPTY,
+                Set.of(inputItem(ChangeType.UPSERT, sourcelessInput(task, "default"))),
+                mockRetrieverContext,
+                mockSession)
+            .count(),
+        0);
+    Mockito.verify(mockSession).authorize(eq("MANAGE_INGESTION"), isNull(), anyCollection());
+  }
+
+  @Test
+  public void testNonIngestionSourceUrnDenied() throws URISyntaxException {
+    grant("EXECUTE_ENTITY", "MANAGE_STRUCTURED_PROPERTIES");
+
+    ExecutionRequestInput input = sourcelessInput("RUN_INGEST", "default");
+    input.setSource(
+        new ExecutionRequestSource()
+            .setType("MANUAL_INGESTION_SOURCE")
+            .setIngestionSource(Urn.createFromString("urn:li:structuredProperty:test")));
+
+    List<AspectValidationException> exceptions =
+        validator
+            .validateProposed(
+                OperationFingerprint.EMPTY,
+                Set.of(inputItem(ChangeType.UPSERT, input)),
+                mockRetrieverContext,
+                mockSession)
+            .collect(Collectors.toList());
+
+    assertEquals(exceptions.size(), 1);
+    assertTrue(
+        exceptions
+            .get(0)
+            .getMessage()
+            .contains("Ingestion source must be a dataHubIngestionSource URN"));
+  }
+
+  @Test(dataProvider = "patchItemShapes")
+  public void testPatchCreatingSourcelessRecipeRequestDenied(boolean alternateValidation) {
+    grant("CREATE_ENTITY", "EDIT_ENTITY");
+
+    BatchItem item =
+        patchItem(
+            alternateValidation,
+            addOp("/task", "RUN_INGEST"),
+            addOp("/args", Map.of()),
+            addOp("/executorId", "default"),
+            addOp("/requestedAt", 0),
+            addOp("/source", Map.of("type", "MANUAL_INGESTION_SOURCE")));
+
+    List<AspectValidationException> exceptions =
+        validator
+            .validateProposed(
+                OperationFingerprint.EMPTY, Set.of(item), mockRetrieverContext, mockSession)
+            .collect(Collectors.toList());
+
+    assertEquals(exceptions.size(), 1);
+    assertTrue(
+        exceptions
+            .get(0)
+            .getMessage()
+            .contains("Doesn't have permissions to run ingestion without an Ingestion source"));
+  }
+
+  @Test(dataProvider = "patchItemShapes")
+  public void testPatchRemovingIngestionSourceFromStoredRunIngestDenied(
+      boolean alternateValidation) {
+    grant("EXECUTE_ENTITY");
+
+    ExecutionRequestInput stored = sourcelessInput("RUN_INGEST", "default");
+    stored.getSource().setIngestionSource(INGESTION_SOURCE_URN);
+    stubStoredInput(stored);
+
+    BatchItem item = patchItem(alternateValidation, removeOp("/source/ingestionSource"));
+
+    List<AspectValidationException> exceptions =
+        validator
+            .validateProposed(
+                OperationFingerprint.EMPTY, Set.of(item), mockRetrieverContext, mockSession)
+            .collect(Collectors.toList());
+
+    assertEquals(exceptions.size(), 1);
+    assertTrue(
+        exceptions
+            .get(0)
+            .getMessage()
+            .contains("Doesn't have permissions to run ingestion without an Ingestion source"));
+  }
+
+  @Test(dataProvider = "patchItemShapes")
+  public void testPatchChangingStoredSourcelessTaskToRunIngestDenied(boolean alternateValidation) {
+    grant("CREATE_ENTITY", "EDIT_ENTITY");
+
+    stubStoredInput(sourcelessInput("RUN_TASK", "default"));
+
+    BatchItem item = patchItem(alternateValidation, replaceOp("/task", "RUN_INGEST"));
+
+    List<AspectValidationException> exceptions =
+        validator
+            .validateProposed(
+                OperationFingerprint.EMPTY, Set.of(item), mockRetrieverContext, mockSession)
+            .collect(Collectors.toList());
+
+    assertEquals(exceptions.size(), 1);
+    assertTrue(
+        exceptions
+            .get(0)
+            .getMessage()
+            .contains("Doesn't have permissions to run ingestion without an Ingestion source"));
+  }
+
+  @Test(dataProvider = "patchItemShapes")
+  public void testSameBatchUpsertThenPatchRemovingSourceDenied(boolean alternateValidation) {
+    grant("EXECUTE_ENTITY");
+
+    // Pre-existing DB aspect has a non-recipe task; if the validator does not update its stored
+    // map after the UPSERT, the PATCH resolves against the stale RUN_TASK aspect and passes.
+    ExecutionRequestInput stored = sourcelessInput("RUN_TASK", "default");
+    stored.getSource().setIngestionSource(INGESTION_SOURCE_URN);
+    stubStoredInput(stored);
+
+    ExecutionRequestInput upsertInput = sourcelessInput("RUN_INGEST", "default");
+    upsertInput.getSource().setIngestionSource(INGESTION_SOURCE_URN);
+
+    List<AspectValidationException> exceptions =
+        validator
+            .validateProposed(
+                OperationFingerprint.EMPTY,
+                List.of(
+                    inputItem(ChangeType.UPSERT, upsertInput),
+                    patchItem(alternateValidation, removeOp("/source/ingestionSource"))),
+                mockRetrieverContext,
+                mockSession)
+            .collect(Collectors.toList());
+
+    assertEquals(exceptions.size(), 1);
+    assertTrue(
+        exceptions
+            .get(0)
+            .getMessage()
+            .contains("Doesn't have permissions to run ingestion without an Ingestion source"));
+  }
+
+  @Test
+  public void testPreCommitSourcelessRecipeAuthorization() {
+    ChangeMCP item = inputItem(ChangeType.UPSERT, sourcelessInput("RUN_INGEST", "default"));
+
+    grant("EDIT_ENTITY", "DELETE_ENTITY");
+    List<AspectValidationException> denied =
+        validator
+            .validatePreCommit(
+                OperationFingerprint.EMPTY, List.of(item), mockRetrieverContext, mockSession)
+            .collect(Collectors.toList());
+    assertEquals(denied.size(), 1);
+    assertTrue(
+        denied
+            .get(0)
+            .getMessage()
+            .contains("Doesn't have permissions to run ingestion without an Ingestion source"));
+
+    grant("MANAGE_INGESTION");
+    assertEquals(
+        validator
+            .validatePreCommit(
+                OperationFingerprint.EMPTY, List.of(item), mockRetrieverContext, mockSession)
+            .count(),
+        0);
+
+    assertEquals(
+        validator
+            .validatePreCommit(
+                OperationFingerprint.EMPTY, List.of(item), mockRetrieverContext, null)
+            .count(),
+        0);
+  }
+
+  @Test
+  public void testCliExecutorIdDoesNotBypassSourcelessRecipeRule() {
+    grant("CREATE_ENTITY", "EDIT_ENTITY");
+
+    List<AspectValidationException> exceptions =
+        validator
+            .validateProposed(
+                OperationFingerprint.EMPTY,
+                Set.of(
+                    inputItem(ChangeType.UPSERT, sourcelessInput("RUN_INGEST", "__datahub_cli_"))),
+                mockRetrieverContext,
+                mockSession)
+            .collect(Collectors.toList());
+
+    assertEquals(exceptions.size(), 1);
+    assertTrue(
+        exceptions
+            .get(0)
+            .getMessage()
+            .contains("Doesn't have permissions to run ingestion without an Ingestion source"));
+  }
+
+  @Test
+  public void testSourcelessNonRecipeTaskUnaffected() {
+    grant("CREATE_ENTITY", "EDIT_ENTITY");
+
+    assertEquals(
+        validator
+            .validateProposed(
+                OperationFingerprint.EMPTY,
+                Set.of(inputItem(ChangeType.UPSERT, sourcelessInput("RUN_TASK", "default"))),
+                mockRetrieverContext,
+                mockSession)
+            .count(),
+        0);
   }
 
   @Test

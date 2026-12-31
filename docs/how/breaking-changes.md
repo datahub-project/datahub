@@ -15,6 +15,19 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Ingestion: execution requests without an ingestion source now require Manage Metadata Ingestion
+
+**Affected:** API clients that submit `RUN_INGEST`, `TEST_CONNECTION`, or `PROBE_SOURCE` `dataHubExecutionRequestInput` aspects without a `source.ingestionSource` URN, and users who run GraphQL test-connection, probe, or recipe execution requests using `EDIT_ENTITY` + `DELETE_ENTITY` on ingestion sources without the `Manage Metadata Ingestion` (`MANAGE_INGESTION`) platform privilege. Standard UI ingestion runs, scheduled runs, and CLI reporting are unchanged.
+
+**Before:** `ExecuteIngestionAuthValidator` only checked execution permissions when `source.ingestionSource` was set, and did not verify that `source.ingestionSource` named a `dataHubIngestionSource` entity.
+
+**Now:**
+
+- Submitting a `RUN_INGEST`, `TEST_CONNECTION`, or `PROBE_SOURCE` execution request without `source.ingestionSource` requires the `Manage Metadata Ingestion` (`MANAGE_INGESTION`) platform privilege.
+- When `source.ingestionSource` is set, it must be a `dataHubIngestionSource` URN.
+
+**What to do:** grant the `Manage Metadata Ingestion` platform privilege to any user or service account that submits ad-hoc recipe, test-connection, or probe execution requests without an ingestion source, or reference a `dataHubIngestionSource` URN that the caller is authorized to execute.
+
 ### Upgrade jobs: silent database reads and slow RestoreIndices queries now fail ([#22659](https://github.com/datahub-project/datahub/pull/22659))
 
 **Affected:** `datahub-upgrade` jobs with a database statement that runs for over an hour, and `RestoreIndices` runs with a batch query that takes over 30 minutes. SqlSetup is not affected. New database connections on GMS, the MCE consumer and upgrade jobs are also affected if they take more than 10 seconds to open.

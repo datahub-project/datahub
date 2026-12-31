@@ -135,6 +135,73 @@ public class ExecutionIngestionAuthSystemUserTest extends AbstractTestNGSpringCo
         "Expected Execution Request to be allowed when the system user has execute permission on the Ingestion source");
   }
 
+  @Test
+  public void testSourcelessRunIngestSystemUserAllowedAndRegularUserDenied() {
+    final MetadataChangeProposal mcp = createSourcelessRunIngestExecutionRequest();
+    final ChangeMCP item =
+        ChangeItemImpl.builder()
+            .build(
+                mcp,
+                AuditStampUtils.createAuditStamp(SYSTEM_ACTOR),
+                systemOperationContext.getAspectRetriever());
+
+    assertEquals(
+        validator
+            .validateProposed(
+                systemOperationContext,
+                Set.of(item),
+                systemOperationContext.getRetrieverContext(),
+                systemOperationContext.asSession(
+                    RequestContext.TEST,
+                    authorizerChain,
+                    new Authentication(
+                        new Actor(ActorType.USER, UrnUtils.getUrn(SYSTEM_ACTOR).getId()), "creds")))
+            .count(),
+        0,
+        "Expected sourceless RUN_INGEST Execution Request to be allowed for the system user");
+
+    assertEquals(
+        validator
+            .validateProposed(
+                systemOperationContext,
+                Set.of(item),
+                systemOperationContext.getRetrieverContext(),
+                systemOperationContext)
+            .count(),
+        0,
+        "Expected sourceless RUN_INGEST Execution Request to be allowed for the system operation context");
+
+    assertEquals(
+        validator
+            .validateProposed(
+                systemOperationContext,
+                Set.of(item),
+                systemOperationContext.getRetrieverContext(),
+                systemOperationContext.asSession(
+                    RequestContext.TEST,
+                    authorizerChain,
+                    new Authentication(new Actor(ActorType.USER, "regularUser"), "creds")))
+            .count(),
+        1,
+        "Expected sourceless RUN_INGEST Execution Request to be denied for a user without Manage Metadata Ingestion");
+  }
+
+  private static MetadataChangeProposal createSourcelessRunIngestExecutionRequest() {
+    final ExecutionRequestInput execInput = new ExecutionRequestInput();
+    execInput.setTask("RUN_INGEST");
+    execInput.setSource(new ExecutionRequestSource().setType("MANUAL_INGESTION_SOURCE"));
+    execInput.setRequestedAt(System.currentTimeMillis());
+    execInput.setActorUrn(UrnUtils.getUrn(SYSTEM_ACTOR));
+    execInput.setExecutorId("default");
+    execInput.setArgs(new StringMap(Map.of("recipe", "{}")));
+
+    final ExecutionRequestKey key = new ExecutionRequestKey();
+    key.setId(UUID.randomUUID().toString());
+
+    return MutationUtils.buildMetadataChangeProposalWithKey(
+        key, EXECUTION_REQUEST_ENTITY_NAME, EXECUTION_REQUEST_INPUT_ASPECT_NAME, execInput);
+  }
+
   private static MetadataChangeProposal createFormNotificationsExecutionRequest(
       @Nonnull String formUrn) {
     final ExecutionRequestInput execInput = new ExecutionRequestInput();
