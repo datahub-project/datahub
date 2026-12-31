@@ -483,6 +483,9 @@ hardDelete:
   # (SKIP: delete the entity and leave the dependents for the consistency check; REFUSE: reject the
   # delete).
   dependents-in-request-limit: ${DATAHUB_HARD_DELETE_DEPENDENTS_IN_REQUEST_LIMIT:100}
+  # Opt-in. When true, hard-deleting a dataset also deletes its column (schemaField) entities, and
+  # with them what users added to the columns; see HardDeleteService#deleteColumnsOf.
+  delete-columns-enabled: ${DATAHUB_HARD_DELETE_DELETE_COLUMNS_ENABLED:false}
 
 entityService:
   impl: ${ENTITY_SERVICE_IMPL:ebean}

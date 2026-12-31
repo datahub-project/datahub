@@ -88,6 +88,7 @@ public class DeleteEntityService {
   private final int _conditionalWriteLimit;
   private final int _dependentDeleteLimit;
   private final boolean _deleteDependentsEnabled;
+  private final boolean _deleteColumnsEnabled;
   @Nullable private final FormReferenceWriter _formReferenceWriter;
 
   /** Per target entity type, the relationships whose source is deleted with the target. */
@@ -102,12 +103,14 @@ public class DeleteEntityService {
   /**
    * Builds the service. Unset, {@code conditionalReferenceWrites} is off, {@code
    * conditionalWriteLimit} is 3, {@code dependentDeleteLimit} is 100 and {@code
-   * deleteDependentsEnabled} is on: the defaults of the configuration keys.
+   * deleteDependentsEnabled} is on and {@code deleteColumnsEnabled} is off: the defaults of the
+   * configuration keys.
    */
   public static class DeleteEntityServiceBuilder {
     private int conditionalWriteLimit = 3;
     private int dependentDeleteLimit = 100;
     private boolean deleteDependentsEnabled = true;
+    private boolean deleteColumnsEnabled = false;
   }
 
   /**
@@ -120,6 +123,8 @@ public class DeleteEntityService {
    *     depend on the deleted entity ({@code hardDelete.dependents-in-request-limit}); at least 0
    * @param deleteDependentsEnabled {@code hardDelete.delete-dependents-enabled}; when false, an
    *     entity is never deleted because the entity it depends on was deleted
+   * @param deleteColumnsEnabled {@code hardDelete.delete-columns-enabled}; when true, a
+   *     hard-deleted dataset's column entities are deleted with it
    * @param formReferenceWriter writes the patches removing a deleted form from assets; required
    *     with {@code conditionalReferenceWrites}
    */
@@ -134,6 +139,7 @@ public class DeleteEntityService {
       final int conditionalWriteLimit,
       final int dependentDeleteLimit,
       final boolean deleteDependentsEnabled,
+      final boolean deleteColumnsEnabled,
       @Nullable final FormReferenceWriter formReferenceWriter) {
     if (conditionalWriteLimit < 1) {
       throw new IllegalArgumentException(
@@ -156,8 +162,12 @@ public class DeleteEntityService {
     _conditionalWriteLimit = conditionalWriteLimit;
     _dependentDeleteLimit = dependentDeleteLimit;
     _deleteDependentsEnabled = deleteDependentsEnabled;
+    _deleteColumnsEnabled = deleteColumnsEnabled;
     _formReferenceWriter = formReferenceWriter;
-    log.info("Hard delete dependents enabled={}", deleteDependentsEnabled);
+    log.info(
+        "Hard delete dependents enabled={}, columns enabled={}",
+        deleteDependentsEnabled,
+        deleteColumnsEnabled);
   }
 
   /**
@@ -313,6 +323,11 @@ public class DeleteEntityService {
   /** {@code hardDelete.delete-dependents-enabled}. */
   public boolean isDeleteDependentsEnabled() {
     return _deleteDependentsEnabled;
+  }
+
+  /** {@code hardDelete.delete-columns-enabled}. */
+  public boolean isDeleteColumnsEnabled() {
+    return _deleteColumnsEnabled;
   }
 
   /** {@code hardDelete.dependents-in-request-limit}. */

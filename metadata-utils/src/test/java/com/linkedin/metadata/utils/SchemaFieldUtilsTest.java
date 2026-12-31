@@ -46,6 +46,25 @@ public class SchemaFieldUtilsTest {
   }
 
   @Test
+  public void testNamedSchemaFieldUrnsSkipsTheV1NameAUnionRootDoesNotHave() {
+    String unionRoot = "[version=2.0].[type=union]";
+    String member = "[version=2.0].[type=union].[type=A].a";
+    SchemaMetadata schema =
+        new SchemaMetadata()
+            .setFields(
+                new SchemaFieldArray(
+                    new SchemaField().setFieldPath(unionRoot),
+                    new SchemaField().setFieldPath(member)));
+
+    assertEquals(
+        SchemaFieldUtils.namedSchemaFieldUrns(TEST_DATASET_URN, schema.data()),
+        Set.of(
+            SchemaFieldUtils.generateSchemaFieldUrn(TEST_DATASET_URN, unionRoot),
+            SchemaFieldUtils.generateSchemaFieldUrn(TEST_DATASET_URN, member),
+            SchemaFieldUtils.generateSchemaFieldUrn(TEST_DATASET_URN, "a")));
+  }
+
+  @Test
   public void testDowngradeSchemaFieldUrn() {
     assertEquals(
         SchemaFieldUtils.downgradeSchemaFieldUrn(
