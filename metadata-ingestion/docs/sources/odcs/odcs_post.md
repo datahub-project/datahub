@@ -663,7 +663,7 @@ targets = source.written_targets()
 
 Pass an empty list when there was nothing, as on the first run or when your last checkpoint is
 from before you saved targets. Pass `None` only when you couldn't read your checkpoint: the run
-then reports a failure, and doesn't clean up after earlier runs.
+then reports a failure, and only removes what a contract it reads no longer gives.
 
 After the run:
 
@@ -673,10 +673,12 @@ After the run:
   `previous_urns` when a file, path or table's contracts couldn't be read. Most of these are
   warnings, so an empty failure list doesn't mean there are none.
 - **Save `written_targets()`.** It lists the tables, columns and logical datasets that carry a
-  contract's terms, description or AI context. When it is `None`, the previous targets were
-  unknown: keep the ones you have saved.
-- **Skip your stale removal when the run reports a failure, or stops part way.** Both outputs
-  can still be read and saved then: they include everything the last run left.
+  contract's terms, description or AI context.
+- **After a run that wasn't complete, stale-remove nothing, and save both lists together with
+  the ones you passed in.** That is a run that reported a failure or raised, or that you stopped
+  before its last workunit. The source works ahead of the workunits you have received, so its
+  lists alone can leave out something that is still in DataHub. If you passed `None`, leave your
+  checkpoint as it is.
 - **Guard against an empty run yourself.** A run that finds no contract has nothing unread, so
   `kept_urns()` is empty.
 

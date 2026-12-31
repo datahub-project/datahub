@@ -884,10 +884,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         # given by a caller that keeps the state (`use_caller_state`).
         self._previous_run_urns: Optional[Set[str]] = None
         self._caller_keeps_state = False
-        self._caller_state_unknown: List[str] = []
+        self._caller_state_unknown = False
         # Every urn kept in the stale-removal state without being written.
         self._stale_removal_keeps: Set[str] = set()
-        self._run_finished = False
         # Every contract id read this run, to report contract-scoped
         # server_overrides that name none of them.
         self._contract_ids_read: Set[str] = set()
@@ -945,11 +944,15 @@ class ODCSSource(StatefulIngestionSourceBase):
 
         `previous_urns` is every urn the previous run wrote or kept (datasets,
         assertions and data contracts), and `previous_written_targets` what its
-        `written_targets()` returned. Pass an empty list when there was nothing,
-        and None when the caller's checkpoint couldn't be read: the run then
-        reports a failure, and removes nothing an earlier run wrote.
+        `written_targets()` returned. Pass an empty list when there was nothing.
+        None for either means the caller couldn't read its checkpoint: the run
+        reports a failure, and only removes what a contract it reads no longer
+        gives.
 
-        After the run, save `kept_urns()` and `written_targets()`."""
+        After the run, save `kept_urns()` and `written_targets()`. The source
+        works ahead of the workunits a caller has received, so after a failure,
+        or a run that stopped part way, save them together with the previous
+        ones, and stale-remove nothing."""
         # Asked of the provider: a pipeline with a name and a DataHub connection
         # turns it on when the config doesn't mention it.
         if self.state_provider.is_stateful_ingestion_configured():
@@ -967,14 +970,9 @@ class ODCSSource(StatefulIngestionSourceBase):
                 "Leave the setting out, or don't call use_caller_state()."
             )
         self._caller_keeps_state = True
-        self._caller_state_unknown = [
-            name
-            for name, given in (
-                ("previous_urns", previous_urns),
-                ("previous_written_targets", previous_written_targets),
-            )
-            if given is None
-        ]
+        if previous_urns is None or previous_written_targets is None:
+            self._caller_state_unknown = True
+            previous_urns = previous_written_targets = None
         self._previous_run_urns = set(previous_urns or [])
         self._term_state.use_caller_state(previous_written_targets)
 
@@ -982,26 +980,15 @@ class ODCSSource(StatefulIngestionSourceBase):
         """Urns this run kept without writing them, such as a data contract whose
         table couldn't be checked, or everything the previous run wrote when part
         of this one couldn't be read. A caller leaves them out of its stale
-        removal and saves them for the next run. Until the run has finished, or
-        if it stopped part way, every previous urn is among them."""
-        if self._run_finished:
-            return set(self._stale_removal_keeps)
-        return self._stale_removal_keeps | (self._previous_run_urns or set())
+        removal and saves them for the next run."""
+        return set(self._stale_removal_keeps)
 
     def written_targets(self) -> Optional[List[TermTarget]]:
         """The entities that carry glossary terms, a description or AI context
         from a contract after this run, for the next run's
         `previous_written_targets`. None without a caller's state, or when the
-        previous targets are unknown: the caller then keeps what it has saved.
-        Until the run has finished, or if it stopped part way, the previous
-        targets it didn't clear are among them."""
-        targets = self._term_state.caller_targets()
-        if targets is None or self._run_finished:
-            return targets
-        known = {*targets, *self._cleared_targets}
-        return targets + [
-            t for t in self._term_state.previous_targets() if t not in known
-        ]
+        previous run is unknown: the caller then keeps what it has saved."""
+        return self._term_state.caller_targets()
 
     def get_excluded_workunit_processors(self):
         # Stale removal is wired manually below so the handler instance is
@@ -3308,8 +3295,6 @@ class ODCSSource(StatefulIngestionSourceBase):
                 )
             return
         previous = self._term_state.previous_targets()
-        if self._caller_keeps_state and self._term_state.previous_unknown():
-            return  # Reported at the start of the run.
         if self._term_state.read_error is not None:
             # What an earlier run wrote is unknown, so none of it is removed.
             self.report.failure(
@@ -5495,10 +5480,10 @@ class ODCSSource(StatefulIngestionSourceBase):
             self.report.failure(
                 title="The previous ODCS run's state is unknown",
                 message="The pipeline running this source couldn't say what the "
-                "previous run wrote, so no data contract an earlier run wrote is "
-                "replaced or moved, and no glossary term, description or AI context "
-                "is cleaned up at the end of this run.",
-                context=f"unknown={', '.join(self._caller_state_unknown)}",
+                "previous run wrote, so nothing it wrote is cleaned up for a "
+                "contract, table or column this run doesn't write, or for a schema "
+                "entry whose id changed. What a contract read in this run no longer "
+                "gives is still removed.",
             )
         with contextlib.ExitStack() as stack:
             checkout_dir: Optional[pathlib.Path] = None
@@ -5548,7 +5533,6 @@ class ODCSSource(StatefulIngestionSourceBase):
         yield from self._finish_retired_contracts()
         yield from self._clear_odcs_deprecations()
         yield from self._remove_dropped_terms()
-        self._run_finished = True
 
         # Surface the silent-by-default case: logical datasets were emitted but
         # nothing bound to a physical dataset. Assertions are unaffected (they
