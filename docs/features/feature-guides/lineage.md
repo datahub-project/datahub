@@ -60,6 +60,28 @@ you can visualize lineage focused on a single column by clicking on the breadcru
 <img width="80%" src="https://raw.githubusercontent.com/datahub-project/static-assets/main/imgs/lineage/schema-field-level-lineage.png" />
 </p>
 
+### Column-Level Lineage Across Snowflake, dbt, and Tableau
+
+DataHub joins the lineage from each tool into one graph, so you can follow a column from a Snowflake table, through your dbt models, to the Tableau sheets that use it. Ingest all three sources:
+
+| Source                                                      | Column-level lineage it adds                                                                                                          | Setting (on by default)        |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------ |
+| [Snowflake](/docs/generated/ingestion/sources/snowflake.md) | Between tables and views, from view definitions and query history. Query history lineage needs Snowflake Enterprise Edition or above. | `include_column_lineage`       |
+| [dbt](/docs/generated/ingestion/sources/dbt.md)             | Between dbt sources and models, and between dbt and the Snowflake tables it reads and builds                                          | `include_column_lineage`       |
+| [Tableau](/docs/generated/ingestion/sources/tableau.md)     | From warehouse columns to data source fields, including calculated fields, and on to the sheets that use them                         | `extract_column_level_lineage` |
+
+To make sure the three connect:
+
+- **Give DataHub compiled dbt SQL.** Use a `manifest.json` from `dbt build`, `dbt compile`, or `dbt docs generate`. Without compiled SQL, there's no column-level lineage between your models.
+- **Keep dbt's lineage when Snowflake runs.** Set `incremental_lineage: true` in the Snowflake recipe. Otherwise, a Snowflake run can remove the links dbt added. With this setting, links that no longer exist in Snowflake aren't removed either.
+- **Name Snowflake the same way everywhere.** If your Snowflake recipe sets a `platform_instance`, set the same value as `target_platform_instance` in the dbt recipe and as `platform_instance_map: { snowflake: <value> }` in the Tableau recipe. If Tableau reads from several Snowflake accounts, use `database_hostname_to_platform_instance_map` instead. Use the same `env` in all three. Otherwise, the same table can appear twice, with the lineage split between the copies.
+- **Keep column names consistent.** The defaults match. If you set `preserve_column_case: true` for Snowflake, also set `convert_column_urns_to_lowercase: false` for dbt.
+- **Give Tableau enough access.** Turn on the Tableau Metadata API (it's always on in Tableau Cloud) and use an account with at least the Site Administrator Explorer role. If Tableau returns no columns for a table, DataHub shows table-level lineage for that table instead.
+
+Tableau dashboards connect to their sheets, but not column by column. To check the result, open a Snowflake table and go to the **Lineage** tab. In the Explorer view, expand the table's columns and click one, then expand the downstream assets until you reach the Tableau sheets.
+
+The same approach works for other tools. See which sources support [automatic lineage extraction](../../generated/lineage/automatic-lineage-extraction.md).
+
 ### Data Pipeline Lineage
 
 DataHub also supports visualizing your data pipelines' task relationships, alongside data lineage. On a data pipeline's
