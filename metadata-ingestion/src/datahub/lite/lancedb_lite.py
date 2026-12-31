@@ -149,7 +149,12 @@ _VECTOR_INDEX_ABOVE_ROWS = 10_000
 # index. With 5 bits per dimension the index ranks well enough on its own; fewer
 # bits would need the full vectors to rank again, at one request for each.
 _ROWS_PER_VECTOR_PARTITION = 1000
-_VECTOR_PARTITIONS_READ = 20
+# The nearest vectors are spread over more partitions as the index grows, so read a
+# share of them. Of 650 partitions, a tenth held 85% of the 10 nearest documents, and
+# 20 held 72%. Reading more hardly helped to find the right document, and took longer
+# from an object store.
+_MIN_VECTOR_PARTITIONS_READ = 20
+_VECTOR_PARTITIONS_READ_SHARE = 0.1
 _VECTOR_INDEX_BITS = 5
 # Every fifth result of a semantic search is the next best keyword hit.
 _PLACES_PER_KEYWORD_HIT = 5
@@ -191,6 +196,10 @@ def _split_text(text: str) -> List[str]:
                 current = ""
             current += f"\n\n{piece}" if current else str(piece)
     return [*chunks, current] if current else chunks
+
+
+def _vector_partitions(table: lance.LanceDataset) -> int:
+    return max(1, table.count_rows() // _ROWS_PER_VECTOR_PARTITION)
 
 
 def _display_name(aspects: Dict[str, dict]) -> Optional[str]:
@@ -917,7 +926,10 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
                 "q": vector[0],
                 "k": self._hit_limit,
                 "metric": "cosine",
-                "nprobes": _VECTOR_PARTITIONS_READ,
+                "nprobes": max(
+                    _MIN_VECTOR_PARTITIONS_READ,
+                    round(_vector_partitions(table) * _VECTOR_PARTITIONS_READ_SHARE),
+                ),
             },
             with_row_id=True,
         ).to_pylist()
@@ -1108,15 +1120,17 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
 
     def _chunk_entity(self, urn: str, aspects: Dict[str, dict]) -> List[Dict[str, Any]]:
         name = _display_name(aspects) or urn
-        texts: List[Tuple[str, str, Optional[List[float]]]] = []
+        chunks: List[Tuple[str, str, Optional[List[float]]]] = []
         semantic_content = self._semantic_content_chunks(aspects)
         for aspect_name, aspect in aspects.items():
             if aspect_name == "documentInfo" and semantic_content:
                 continue
             for chunk in _split_text(_aspect_text(aspect_name, aspect)):
-                # Embedding models limit the input, and an urn as the name can be long.
-                texts.append((aspect_name, f"{name[:200]}\n{chunk}", None))
-        texts.extend(semantic_content)
+                chunks.append((aspect_name, chunk, None))
+        chunks.extend(semantic_content)
+        # With the name in every chunk, its words count in keyword search too.
+        # Embedding models limit the input, and an urn as the name can be long.
+        texts = [(a, f"{name[:200]}\n{chunk}", vector) for a, chunk, vector in chunks]
         rows: List[Dict[str, Any]] = []
         # Every entity gets at least one row, so that it can be found by name.
         for position, (aspect_name, text, vector) in enumerate(
@@ -1223,7 +1237,7 @@ class LanceDBLite(SqlBackedLite[LanceDBLiteConfig]):
                 "vector",
                 index_type="IVF_RQ",
                 metric="cosine",
-                num_partitions=max(1, rows // _ROWS_PER_VECTOR_PARTITION),
+                num_partitions=_vector_partitions(table),
                 num_bits=_VECTOR_INDEX_BITS,
             )
 

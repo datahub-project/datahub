@@ -15,6 +15,7 @@ from unittest.mock import Mock
 
 import lance
 import pytest
+from lance.query import FullTextOperator
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext, RecordEnvelope
@@ -596,7 +597,7 @@ def test_vectors_that_datahub_already_computed_are_reused(store: Open) -> None:
     embedder = CountingEmbedder(lite)
 
     def semantic_content(model: str) -> SemanticContentClass:
-        chunk = EmbeddingChunkClass(position=0, vector=[1.0] * 256, text="Some text")
+        chunk = EmbeddingChunkClass(position=0, vector=[1.0] * 256, text="One chunk")
         return SemanticContentClass(
             embeddings={
                 "any_key": EmbeddingModelDataClass(
@@ -605,15 +606,21 @@ def test_vectors_that_datahub_already_computed_are_reused(store: Open) -> None:
             }
         )
 
-    _write(lite, DOCUMENT_URN, _document("Refund policy", "Some text"))
+    _write(lite, DOCUMENT_URN, _document("Refund policy", "The whole text"))
     _write(lite, DOCUMENT_URN, semantic_content(f"classical/{MODEL}"))
     lite._sync_chunks()
     assert embedder.documents == []
-    assert _table(lite, "chunks").to_table()["vector"].to_pylist() == [[1.0] * 256]
+    [row] = _table(lite, "chunks").to_table().to_pylist()
+    assert row["vector"] == [1.0] * 256
+    table = lite._open_table("chunks")
+    assert table
+    for query in ("refund policy", "one chunk"):
+        [hit] = lite._keyword_hits(table, query, FullTextOperator.AND)
+        assert hit["urn"] == DOCUMENT_URN
 
     _write(lite, DOCUMENT_URN, semantic_content("another/model"))
     lite._sync_chunks()
-    assert embedder.documents == ["Refund policy\nSome text"]
+    assert embedder.documents == ["Refund policy\nThe whole text"]
 
 
 def test_failed_embedding_keeps_the_metadata_and_is_tried_again(
@@ -718,6 +725,36 @@ def test_vector_index(store: Open, monkeypatch: pytest.MonkeyPatch) -> None:
     assert (
         reader._vector_hits(table, "money back for customers")[0]["urn"] == DOCUMENT_URN
     )
+
+
+def test_vector_search_reads_a_share_of_a_large_index(
+    store: Open, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(lancedb_lite, "_VECTOR_INDEX_ABOVE_ROWS", 300)
+    monkeypatch.setattr(lancedb_lite, "_ROWS_PER_VECTOR_PARTITION", 10)
+    monkeypatch.setattr(lancedb_lite, "_MIN_VECTOR_PARTITIONS_READ", 2)
+    lite = store(semantic=True)
+    lite.write_batch(
+        [
+            MetadataChangeProposalWrapper(
+                entityUrn=f"urn:li:document:{i}",
+                aspect=_document(f"Report {i}", f"Numbers for region {i * 7919}."),
+            )
+            for i in range(400)
+        ]
+    )
+    lite.close()
+
+    def share_found(share: float) -> float:
+        monkeypatch.setattr(lancedb_lite, "_VECTOR_PARTITIONS_READ_SHARE", share)
+        reader = store(semantic=True, read_only=True, search_limit=100)
+        table = reader._open_table("chunks")
+        assert table
+        return len(reader._vector_hits(table, "numbers for a region")) / 400
+
+    # The number of partitions is approximate, so these are too.
+    assert share_found(0.0) < 0.2
+    assert 0.3 < share_found(0.5) < 0.9
 
 
 def test_reindex_builds_the_indexes_without_a_close(store: Open) -> None:
