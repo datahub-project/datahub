@@ -1,6 +1,6 @@
 import { GenericEntityProperties } from '@app/entityV2/shared/types';
 import { getFirstSubType } from '@app/entityV2/shared/utils';
-import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import { EntityRegistry } from '@src/entityRegistryContext';
 
 import { EntityType, StructuredPropertiesEntry } from '@types';
@@ -12,7 +12,7 @@ export function getDisplayedEntityType(
 ) {
     return (
         entityData?.entityTypeOverride ||
-        capitalizeFirstLetterOnly(getFirstSubType(entityData)) ||
+        getSubTypeDisplayName(getFirstSubType(entityData)) ||
         entityRegistry.getEntityName(entityType) ||
         ''
     );

@@ -50,6 +50,7 @@ import { useShowAssetSummaryPage } from '@app/entityV2/summary/useShowAssetSumma
 import { LOOKER_URN, MODE, MODE_URN } from '@app/ingest/source/builder/constants';
 import { MatchedFieldList } from '@app/searchV2/matches/MatchedFieldList';
 import { matchedInputFieldRenderer } from '@app/searchV2/matches/matchedInputFieldRenderer';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
 
 import { GetChartQuery, useGetChartQuery, useUpdateChartMutation } from '@graphql/chart.generated';
@@ -302,7 +303,7 @@ export class ChartEntity implements Entity<Chart> {
         return {
             name,
             externalUrl,
-            entityTypeOverride: subTypes ? capitalizeFirstLetterOnly(subTypes.typeNames?.[0]) : '',
+            entityTypeOverride: subTypes ? getSubTypeDisplayName(subTypes.typeNames?.[0]) : '',
         };
     };
 

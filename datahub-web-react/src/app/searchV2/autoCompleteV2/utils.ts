@@ -1,5 +1,5 @@
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import EntityRegistry from '@src/app/entityV2/EntityRegistry';
-import { capitalizeFirstLetterOnly } from '@src/app/sharedV2/textUtil';
 import { Entity } from '@src/types.generated';
 
 export function getEntityDisplayType(entity: Entity, registry: EntityRegistry) {
@@ -8,5 +8,5 @@ export function getEntityDisplayType(entity: Entity, registry: EntityRegistry) {
     const subtype = registry.getFirstSubType(properties);
     const entityName = registry.getEntityName(entity.type);
 
-    return subtype ? capitalizeFirstLetterOnly(subtype) : entityName;
+    return subtype ? getSubTypeDisplayName(subtype) : entityName;
 }

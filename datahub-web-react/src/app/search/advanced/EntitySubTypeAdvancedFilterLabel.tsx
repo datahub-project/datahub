@@ -5,7 +5,7 @@ import styled from 'styled-components';
 import AdvancedFilterCloseButton from '@app/search/advanced/AdvancedFilterCloseButton';
 import { FilterContainer } from '@app/search/advanced/styles';
 import { FILTER_DELIMITER } from '@app/search/utils/constants';
-import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { EntityType, FacetFilterInput } from '@types';
@@ -97,7 +97,7 @@ export default function EntitySubTypeAdvancedFilterLabel({ filter, isCompact, di
                         <FilterValuesWrapper>
                             {subTypes.map((v, index) => (
                                 <>
-                                    {capitalizeFirstLetterOnly(v)}
+                                    {getSubTypeDisplayName(v)}
                                     {index !== subTypes.length - 1 && LIST_SEPARATOR}
                                 </>
                             ))}

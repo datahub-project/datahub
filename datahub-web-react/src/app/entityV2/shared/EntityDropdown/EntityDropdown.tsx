@@ -62,6 +62,7 @@ import { useIsSeparateSiblingsMode } from '@app/entityV2/shared/useIsSeparateSib
 import { getFirstSubType } from '@app/entityV2/shared/utils';
 import useGlossaryCreatePrivileges from '@app/glossaryV2/useGlossaryCreatePrivileges';
 import { getEntityProfileDeleteRedirectPath } from '@app/sharedV2/deleteUtils';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import { useAppConfig, useIsNestedDomainsEnabled } from '@app/useAppConfig';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 import { resolveRuntimePath } from '@utils/runtimeBasePath';
@@ -502,7 +503,9 @@ const EntityDropdown = (props: Props) => {
             onClick: () => {
                 const displayName = entityData ? entityRegistry.getDisplayName(entityType, entityData) : urn;
                 const displayType =
-                    getFirstSubType(entityData) || entityRegistry.getEntityName(entityType) || entityType;
+                    getSubTypeDisplayName(getFirstSubType(entityData)) ||
+                    entityRegistry.getEntityName(entityType) ||
+                    entityType;
                 const linkText = window.location.href;
                 const link = qs.stringifyUrl({
                     url: 'mailto:',

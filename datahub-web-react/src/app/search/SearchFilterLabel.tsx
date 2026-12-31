@@ -14,6 +14,7 @@ import useGetBrowseV2LabelOverride from '@app/search/filters/useGetBrowseV2Label
 import { getParentEntities } from '@app/search/filters/utils';
 import { BROWSE_PATH_V2_FILTER_NAME, ENTITY_FILTER_NAME, MAX_COUNT_VAL } from '@app/search/utils/constants';
 import { formatNumber } from '@app/sharedV2/formatNumber';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import { StyledTag } from '@app/sharedV2/tags/tag/StyledTag';
 import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
 import { useEntityRegistry } from '@app/useEntityRegistry';
@@ -217,7 +218,7 @@ export const SearchFilterLabel = ({ field, value, entity, count, hideCount }: Pr
 
     // Warning: Special casing for Sub-Types
     if (field === 'typeNames') {
-        const displayName = capitalizeFirstLetterOnly(value) || '';
+        const displayName = getSubTypeDisplayName(value) || '';
         const truncatedDomainName = displayName.length > 25 ? `${displayName.slice(0, 25)}...` : displayName;
         return (
             <Tooltip title={displayName}>

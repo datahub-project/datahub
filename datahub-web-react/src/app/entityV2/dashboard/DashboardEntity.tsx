@@ -53,6 +53,7 @@ import { LOOKER_URN, MODE_URN } from '@app/ingest/source/builder/constants';
 import { matchedInputFieldRenderer } from '@app/search/matches/matchedInputFieldRenderer';
 import { MatchedFieldList } from '@app/searchV2/matches/MatchedFieldList';
 import { MatchContext } from '@app/searchV2/matches/utils';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
 import { useAppConfig } from '@app/useAppConfig';
 
@@ -311,7 +312,7 @@ export class DashboardEntity implements Entity<Dashboard> {
         return {
             name,
             externalUrl,
-            entityTypeOverride: subTypes ? capitalizeFirstLetterOnly(subTypes.typeNames?.[0]) : '',
+            entityTypeOverride: subTypes ? getSubTypeDisplayName(subTypes.typeNames?.[0]) : '',
         };
     };
 

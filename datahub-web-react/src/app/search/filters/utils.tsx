@@ -19,7 +19,7 @@ import {
     UNIT_SEPARATOR,
 } from '@app/search/utils/constants';
 import { stripMarkdown } from '@app/sharedV2/stripMarkdown';
-import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import { DATE_TYPE_URN } from '@src/app/sharedV2/constants';
 import dayjs from '@utils/dayjs';
 
@@ -86,7 +86,7 @@ function getEntitySubtypeFilterIconAndLabel(filterValue: string, entityRegistry:
     // If this includes a delimiter, it is a subType
     if (filterValue.includes(FILTER_DELIMITER)) {
         const subType = filterValue.split(FILTER_DELIMITER)[1];
-        label = capitalizeFirstLetterOnly(subType);
+        label = getSubTypeDisplayName(subType);
     } else {
         icon = entityRegistry.getIcon(filterValue as EntityType, size || 12, IconStyleType.ACCENT, ANTD_GRAY[9]);
         label = entityRegistry.getCollectionName(filterValue.toUpperCase() as EntityType);

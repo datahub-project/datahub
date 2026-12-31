@@ -27,7 +27,7 @@ export class SearchPage extends BasePage {
     super(page, logger, logDir);
     this.searchInput = page.getByTestId('search-input');
     this.searchBar = page.getByTestId('search-bar');
-    this.searchResults = page.getByTestId('search-results');
+    this.searchResults = page.getByTestId('search-result-item');
     this.filtersV1 = page.getByTestId('search-filters-v1');
     this.filtersV2 = page.getByTestId('search-filters-v2');
     this.advancedButton = page.getByText('Advanced Filters');
@@ -107,6 +107,11 @@ export class SearchPage extends BasePage {
     await loaded;
     // Facets render with the results; callers probe them with instant isVisible()/count() checks.
     await expect(this.page.getByText(/of [\d,]+\+? results?/)).toBeVisible({ timeout: TIMEOUTS.LONG });
+  }
+
+  async expectResultVisible(name: string): Promise<void> {
+    // Applying a filter re-runs the search, which can outlast the default expect timeout
+    await expect(this.searchResults.getByText(name)).toBeVisible({ timeout: TIMEOUTS.LONG });
   }
 
   async expectResultsCount(pattern: RegExp): Promise<void> {

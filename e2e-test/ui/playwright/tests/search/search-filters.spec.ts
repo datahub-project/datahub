@@ -52,6 +52,14 @@ test.describe('Search Filters V2', () => {
     await searchPage.expectActiveFilterNotVisible('HDFS');
   });
 
+  test('shows a readable label for a constant-style subtype', { tag: [DomainTag.Catalog] }, async () => {
+    // The seeded user's subtype is stored as SERVICE_ACCOUNT.
+    await searchPage.search('Playwright Search Service Account');
+    await searchPage.selectFilterOption('Type', 'Service Accounts');
+    await searchPage.expectActiveFilter('Service Account');
+    await searchPage.expectResultVisible('Playwright Search Service Account');
+  });
+
   test('should filter by type and verify results', { tag: [DomainTag.Catalog] }, async () => {
     await searchPage.search('*');
     await searchPage.selectFilterOption('Type', 'Datasets');

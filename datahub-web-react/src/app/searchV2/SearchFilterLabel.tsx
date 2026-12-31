@@ -10,6 +10,7 @@ import { getGlossaryTermColor, useGenerateGlossaryColorFromPalette } from '@app/
 import useGetBrowseV2LabelOverride from '@app/searchV2/filters/useGetBrowseV2LabelOverride';
 import { BROWSE_PATH_V2_FILTER_NAME, ENTITY_FILTER_NAME, MAX_COUNT_VAL } from '@app/searchV2/utils/constants';
 import { formatNumber } from '@app/sharedV2/formatNumber';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import { DomainLink } from '@app/sharedV2/tags/DomainLink';
 import TagPill from '@app/sharedV2/tags/TagPill';
 import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
@@ -191,7 +192,7 @@ export const SearchFilterLabel = ({ field, value, entity, count, hideCount }: Pr
 
     // Warning: Special casing for Sub-Types
     if (field === 'typeNames') {
-        const displayName = capitalizeFirstLetterOnly(value) || '';
+        const displayName = getSubTypeDisplayName(value) || '';
         const truncatedDomainName = displayName.length > 25 ? `${displayName.slice(0, 25)}...` : displayName;
         return (
             <Tooltip title={displayName}>

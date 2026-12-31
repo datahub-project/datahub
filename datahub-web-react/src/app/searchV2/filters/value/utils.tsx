@@ -17,7 +17,7 @@ import {
     PARENT_DOCUMENT_FILTER_NAME,
 } from '@app/searchV2/utils/constants';
 import { combineOrFilters } from '@app/searchV2/utils/filterUtils';
-import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 import useGetSearchQueryInputs from '@src/app/search/useGetSearchQueryInputs';
 import { ENTITY_FILTER_NAME } from '@src/app/search/utils/constants';
@@ -252,7 +252,7 @@ export const useFilterOptionsBySearchQuery = (
 export const getEntityTypeFilterValueDisplayName = (value: string, entityRegistry: EntityRegistry) => {
     if (value.includes(FILTER_DELIMITER)) {
         const subType = value.split(FILTER_DELIMITER)[1];
-        return capitalizeFirstLetterOnly(subType);
+        return getSubTypeDisplayName(subType);
     }
     return entityRegistry.getCollectionName(value.toUpperCase() as EntityType);
 };

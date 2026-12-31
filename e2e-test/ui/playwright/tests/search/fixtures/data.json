@@ -585,5 +585,30 @@
         ]
       }
     }
+  },
+  {
+    "entityType": "corpuser",
+    "entityUrn": "urn:li:corpuser:playwright-search-service-account",
+    "changeType": "UPSERT",
+    "aspectName": "corpUserInfo",
+    "aspect": {
+      "json": {
+        "active": true,
+        "displayName": "Playwright Search Service Account"
+      }
+    }
+  },
+  {
+    "entityType": "corpuser",
+    "entityUrn": "urn:li:corpuser:playwright-search-service-account",
+    "changeType": "UPSERT",
+    "aspectName": "subTypes",
+    "aspect": {
+      "json": {
+        "typeNames": [
+          "SERVICE_ACCOUNT"
+        ]
+      }
+    }
   }
 ]

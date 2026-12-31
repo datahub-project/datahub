@@ -13,7 +13,7 @@ import YAML from 'yamljs';
 import EntityRegistry from '@app/entityV2/EntityRegistry';
 import { SourceConfig } from '@app/ingest/source/builder/types';
 import { StructuredReport, StructuredReportItemLevel, StructuredReportLogEntry } from '@app/ingest/source/types';
-import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 
 import { ListIngestionSourcesDocument, ListIngestionSourcesQuery } from '@graphql/ingestion.generated';
 import { EntityType, ExecutionRequestResult, FacetMetadata } from '@types';
@@ -451,7 +451,7 @@ export const extractEntityTypeCountsFromFacets = (
                     count: agg.count,
                     displayName: i18next.t('ingestion:source.entityTypeNameCount', {
                         count: agg.count,
-                        type: capitalizeFirstLetterOnly(agg.value) || '',
+                        type: getSubTypeDisplayName(agg.value) || '',
                     }),
                 }),
             );

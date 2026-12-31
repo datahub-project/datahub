@@ -10,7 +10,7 @@ import { GenericEntityProperties } from '@app/entityV2/shared/types';
 import BrowsePaths from '@app/previewV2/BrowsePaths';
 import { isDefaultBrowsePath } from '@app/previewV2/utils';
 import ParentEntities from '@app/searchV2/filters/ParentEntities';
-import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
 import { BrowsePathV2, Entity, EntityType } from '@types';
@@ -109,10 +109,10 @@ export default function ContextPath(props: Props) {
                 <PlatformText
                     $maxWidth={entityTitleWidth}
                     $isCompactView={isCompactView}
-                    title={capitalizeFirstLetterOnly(displayedEntityType)}
+                    title={getSubTypeDisplayName(displayedEntityType)}
                 >
                     {!hideTypeIcons && entityTypeIcon && <TypeIconWrapper>{entityTypeIcon}</TypeIconWrapper>}
-                    <PlatFormTitle>{capitalizeFirstLetterOnly(displayedEntityType)}</PlatFormTitle>
+                    <PlatFormTitle>{getSubTypeDisplayName(displayedEntityType)}</PlatFormTitle>
                     {showEntityTypeDivider && <PlatformDivider />}
                 </PlatformText>
             )}

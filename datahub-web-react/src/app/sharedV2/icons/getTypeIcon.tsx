@@ -4,7 +4,7 @@ import styled from 'styled-components';
 
 import { IconStyleType } from '@app/entityV2/Entity';
 import { getSubTypeIcon } from '@app/entityV2/shared/components/subtypes';
-import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import { EntityRegistry } from '@src/entityRegistryContext';
 
 import { EntityType } from '@types';
@@ -28,7 +28,7 @@ export default function getTypeIcon(
     if (includeTitle) {
         return (
             <StyledTooltip
-                title={capitalizeFirstLetterOnly(subtype) || entityRegistry.getEntityName(type)}
+                title={getSubTypeDisplayName(subtype) || entityRegistry.getEntityName(type)}
                 mouseEnterDelay={0.3}
                 showArrow={false}
             >

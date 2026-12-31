@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next';
 import { ItemType } from '@components/components/Menu/types';
 
 import { useEntityData } from '@app/entityV2/shared/EntityContext';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 import { resolveRuntimePath } from '@utils/runtimeBasePath';
 
@@ -30,7 +31,7 @@ export function useShareMenuItems(): ItemType[] {
     const name = entityData?.name;
     const qualifiedName = entityData?.properties?.qualifiedName;
     const displayName = name || urn;
-    const displayType = subType || entityRegistry.getEntityName(entityType) || entityType;
+    const displayType = getSubTypeDisplayName(subType) || entityRegistry.getEntityName(entityType) || entityType;
 
     const copyToClipboard = useCallback((value: string, confirmation: string) => {
         navigator.clipboard.writeText(value);

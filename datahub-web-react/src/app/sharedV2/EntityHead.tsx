@@ -3,7 +3,7 @@ import { Helmet } from 'react-helmet-async';
 import { useTranslation } from 'react-i18next';
 
 import { useEntityData } from '@app/entityV2/shared/EntityContext';
-import { capitalizeFirstLetterOnly } from '@app/sharedV2/textUtil';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import { useEntityRegistry } from '@app/useEntityRegistry';
 
 export const EntityHead = () => {
@@ -17,7 +17,7 @@ export const EntityHead = () => {
 
     const entityDisplayName = entityRegistry.getDisplayName(entityType, entityData);
     const type =
-        capitalizeFirstLetterOnly(entityData?.subTypes?.typeNames?.[0]) || entityRegistry.getEntityName(entityType);
+        getSubTypeDisplayName(entityData?.subTypes?.typeNames?.[0]) || entityRegistry.getEntityName(entityType);
 
     return (
         <Helmet>

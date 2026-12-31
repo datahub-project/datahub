@@ -12,6 +12,7 @@ import {
     SummaryTabWrapper,
 } from '@app/entityV2/shared/summary/HeaderComponents';
 import SummaryAboutSection from '@app/entityV2/shared/summary/SummaryAboutSection';
+import { getSubTypeDisplayName } from '@app/sharedV2/subTypeDisplayName';
 import { safeUrl } from '@utils/urlUtils';
 
 import { GetApiQuery } from '@graphql/api.generated';
@@ -72,7 +73,7 @@ export const ApiSummaryTab = () => {
     return (
         <SummaryTabWrapper>
             <FactsStrip data-testid="api-summary-facts">
-                {subType && <Fact>{subType}</Fact>}
+                {subType && <Fact>{getSubTypeDisplayName(subType)}</Fact>}
                 {restProps?.method && <Fact>{restProps.method}</Fact>}
                 {restProps?.path && <Fact>{restProps.path}</Fact>}
                 {platformName && <Fact>{platformName}</Fact>}
