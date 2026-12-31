@@ -1,7 +1,10 @@
 import json
 from unittest.mock import Mock
 
+import pytest
+
 from datahub.ingestion.reporting.file_reporter import FileReporter, FileReporterConfig
+from datahub.ingestion.run.pipeline import Pipeline
 from datahub.masking.secret_registry import SecretRegistry
 
 
@@ -61,3 +64,32 @@ def test_flag_disables_report_masking(tmp_path, monkeypatch):
 
     assert json.loads(content) == {"failures": ["pw=hunter2secret"]}
     SecretRegistry.reset_instance()
+
+
+# These sinks override close(), which is what triggers the final report.
+@pytest.mark.parametrize("sink_type", ["file", "datahub-lite"])
+def test_pipeline_writes_report_when_sink_closes(tmp_path, sink_type):
+    source_file = tmp_path / "source.json"
+    source_file.write_text("[]")
+    report_file = tmp_path / "report.json"
+    sink_configs = {
+        "file": {"filename": str(tmp_path / "out.json")},
+        "datahub-lite": {
+            "type": "sqlite",
+            "config": {"file": str(tmp_path / "lite.db")},
+        },
+    }
+
+    pipeline = Pipeline.create(
+        {
+            "source": {"type": "file", "config": {"path": str(source_file)}},
+            "sink": {"type": sink_type, "config": sink_configs[sink_type]},
+        },
+        report_to=str(report_file),
+    )
+    pipeline.run()
+    pipeline.raise_from_status()
+
+    report = json.loads(report_file.read_text())
+    assert report["source"]["type"] == "file"
+    assert report["sink"]["type"] == sink_type

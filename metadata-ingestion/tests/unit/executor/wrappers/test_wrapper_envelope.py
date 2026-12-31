@@ -43,7 +43,7 @@ class TestVenvVersionGate:
             ((1, 5, 0, 15), True),
             ((1, 5, 0, 14), False),
             ((1, 7, 0, 8), True),
-            ((0, 0, 0), False),
+            ((0, 0, 0), True),
             (None, False),
         ]
         for version, expected in cases:

@@ -95,6 +95,8 @@ class FileSink(Sink[FileSinkConfig, SinkReport]):
 
     def close(self):
         """Write all records to the file system as a JSON array."""
+        super().close()
+
         if not self.records:
             # Write empty array if no records
             content = "[]"
