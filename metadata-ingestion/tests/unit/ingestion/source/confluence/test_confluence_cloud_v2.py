@@ -19,7 +19,13 @@ from datahub.ingestion.source.state.stale_entity_removal_handler import (
     StaleEntityRemovalHandler,
     StatefulStaleMetadataRemovalConfig,
 )
-from tests.unit.conftest import aspects_by_urn, log_contexts, log_titles
+from datahub.metadata.schema_classes import StatusClass
+from tests.unit.conftest import (
+    aspects_by_urn,
+    aspects_of_type,
+    log_contexts,
+    log_titles,
+)
 from tests.unit.ingestion.source.confluence.conftest import (
     cloud_config_dict,
     datacenter_config_dict,
@@ -161,6 +167,32 @@ def test_cloud_space_and_page_cursors(cloud: _CloudApi) -> None:
     assert not source.report.failures
 
 
+def test_cloud_space_listing_skips_malformed_page_and_keeps_reading(
+    cloud: _CloudApi,
+) -> None:
+    cloud.add("api/v2/spaces", _batch([_SPACE]), limit="1", keys="TEAM")
+    path = "api/v2/spaces/99/pages"
+    cloud.add(
+        path,
+        _batch(
+            [_v2_page("11"), {"id": "10"}, _v2_page("12")], f"/wiki/{path}?cursor=next"
+        ),
+        limit="100",
+        **{"body-format": "storage"},
+    )
+    cloud.add(
+        path,
+        _batch([_v2_page("13")]),
+        limit="98",
+        cursor="next",
+        **{"body-format": "storage"},
+    )
+    source = cloud.source(spaces={"allow": ["TEAM"]}, max_pages_per_space=100)
+    assert [page.id for page in source.crawler.iter_pages()] == ["11", "12", "13"]
+    assert log_titles(source.report.failures) == {"Skipped malformed page"}
+    assert log_contexts(source.report.failures) == {"10"}
+
+
 @time_machine.travel("2026-01-01T00:00:00Z", tick=False)
 def test_cloud_recursive_folder_tree_matches_v1(cloud: _CloudApi) -> None:
     cloud.add("api/v2/pages/10", _v2_page("10"), **{"body-format": "storage"})
@@ -184,6 +216,7 @@ def test_cloud_recursive_folder_tree_matches_v1(cloud: _CloudApi) -> None:
             [
                 _v2_page("30", parentId="20", parentType="folder", status="archived"),
                 _v2_page("31", parentId="20", parentType="folder", status="archived"),
+                _v2_page("32", parentId="99", parentType="page", status="archived"),
             ]
         ),
         limit="100",
@@ -230,6 +263,95 @@ def test_cloud_recursive_folder_tree_matches_v1(cloud: _CloudApi) -> None:
     assert v2.report.mentions_resolved == v1.report.mentions_resolved == 3
     assert v2.report.folders_ingested == 1
     assert not v2.report.failures
+
+
+@pytest.mark.parametrize(
+    ("kind", "via_folder"),
+    [
+        ("whiteboard", False),
+        ("whiteboard", True),
+        ("database", False),
+        ("embed", False),
+    ],
+)
+def test_cloud_recursive_crawl_through_non_page_content(
+    cloud: _CloudApi, kind: str, via_folder: bool
+) -> None:
+    node = {"id": "21", "type": kind, "title": "Intermediate content"}
+    cloud.add("api/v2/pages/10", _v2_page("10"), **{"body-format": "storage"})
+    cloud.add("api/v2/spaces/99", _SPACE)
+    cloud.add(
+        "api/v2/pages/10/direct-children", _batch([_FOLDER if via_folder else node])
+    )
+    if via_folder:
+        cloud.add("api/v2/folders/20/direct-children", _batch([node]))
+    cloud.add("api/v2/spaces/99/pages", _batch([]), limit="100", status="archived")
+    cloud.add(
+        f"api/v2/{kind}s/21/direct-children", _batch([{"id": "30", "type": "page"}])
+    )
+    cloud.add(
+        "api/v2/pages",
+        _batch([_v2_page("30", parentId="21", parentType=kind)]),
+        id="30",
+        limit="1",
+        **{"body-format": "storage"},
+    )
+    cloud.add("api/v2/pages/30/direct-children", _batch([]))
+    cloud.add(
+        "api/v2/users-bulk", _batch([_USER]), method="POST", accountIds=["acct-1"]
+    )
+    source = cloud.source(pages={"allow": ["10"]}, recursive=True)
+    documents = aspects_by_urn(source.get_workunits_internal())
+    assert set(documents) == {
+        source.documents.page_urn(page_id)
+        for page_id in (["10", "20", "30"] if via_folder else ["10", "30"])
+    }
+    assert not source.report.failures
+    assert not source.report.warnings
+
+
+def test_cloud_non_page_child_listing_failure_is_reported(cloud: _CloudApi) -> None:
+    cloud.add("api/v2/pages/10", _v2_page("10"), **{"body-format": "storage"})
+    cloud.add("api/v2/spaces/99", _SPACE)
+    cloud.add("api/v2/spaces/99/pages", _batch([]), limit="100", status="archived")
+    cloud.add(
+        "api/v2/pages/10/direct-children", _batch([{"id": "21", "type": "whiteboard"}])
+    )
+    cloud.add(
+        "api/v2/whiteboards/21/direct-children", (403, {"message": "Listing denied"})
+    )
+    source = cloud.source(pages={"allow": ["10"]}, recursive=True)
+    assert [page.id for page in source.crawler.iter_pages()] == ["10"]
+    assert log_titles(source.report.failures) == {"Failed to list child pages"}
+
+
+def test_cloud_unknown_child_type_is_reported(cloud: _CloudApi) -> None:
+    cloud.add(
+        "api/v2/pages/10/direct-children", _batch([{"id": "21", "type": "other"}])
+    )
+    source = cloud.source()
+    assert list(source.client.iter_child_pages("10")) == []
+    assert log_titles(source.report.warnings) == {"Unknown Confluence child type"}
+    assert log_contexts(source.report.warnings) == {"other (21)"}
+
+
+def test_cloud_bulk_child_read_skips_malformed_pages(cloud: _CloudApi) -> None:
+    cloud.add(
+        "api/v2/pages/10/direct-children",
+        _batch([{"id": page_id, "type": "page"} for page_id in ("30", "31", "32")]),
+    )
+    cloud.add(
+        "api/v2/pages",
+        _batch([_v2_page("32"), {"id": "31"}, {}, _v2_page("30")]),
+        id="30,31,32",
+        limit="3",
+        **{"body-format": "storage"},
+    )
+    cloud.add("api/v2/spaces/99", _SPACE)
+    source = cloud.source()
+    assert [page.id for page in source.client.iter_child_pages("10")] == ["30", "32"]
+    assert log_titles(source.report.failures) == {"Skipped malformed page"}
+    assert log_contexts(source.report.failures) == {"None", "31"}
 
 
 def test_cloud_page_by_id_resolves_uncached_ancestors_and_view(
@@ -301,6 +423,70 @@ def test_cloud_inaccessible_seed_blocks_stale_removal(
     assert not source.report.soft_deleted_stale_entities
 
 
+def test_cloud_unreadable_folders_block_stale_removal(cloud: _CloudApi) -> None:
+    job_id = StaleEntityRemovalHandler.compute_job_id("confluence")
+    sources: List[ConfluenceSource] = []
+    for folder_error in (None, (403, {"message": "Folder unavailable"})):
+        cloud.add("api/v2/spaces", _batch([_SPACE]), limit="1", keys="TEAM")
+        cloud.add(
+            "api/v2/spaces/99/pages",
+            _batch(
+                [
+                    _v2_page("30", parentId="20", parentType="folder"),
+                    _v2_page("31", parentId="21", parentType="folder"),
+                ]
+            ),
+            limit="100",
+            **{"body-format": "storage"},
+        )
+        for folder_id in ("20", "21"):
+            cloud.add(
+                f"api/v2/folders/{folder_id}",
+                folder_error or {**_FOLDER, "id": folder_id},
+            )
+        cloud.add(
+            "api/v2/users-bulk", _batch([_USER]), method="POST", accountIds=["acct-1"]
+        )
+        source = cloud.source(spaces={"allow": ["TEAM"]}, max_pages_per_space=100)
+        source.config.stateful_ingestion = StatefulStaleMetadataRemovalConfig(
+            fail_safe_threshold=100
+        )
+        source.state_provider.last_checkpoints[job_id] = (
+            sources[0].state_provider.cur_checkpoints[job_id] if sources else None
+        )
+        with (
+            patch.object(source.ctx, "pipeline_name", "test-pipeline"),
+            patch.object(
+                source.state_provider,
+                "is_stateful_ingestion_configured",
+                return_value=True,
+            ),
+        ):
+            workunits = list(source.get_workunits())
+        expected_ids = (
+            ("20", "21", "30", "31") if folder_error is None else ("30", "31")
+        )
+        assert {wu.get_urn() for wu in workunits} == {
+            source.documents.page_urn(page_id) for page_id in expected_ids
+        }
+        assert not any(
+            status.removed for status in aspects_of_type(workunits, StatusClass)
+        )
+        if folder_error is None:
+            assert not source.report.failures
+            assert source.state_provider.cur_checkpoints[job_id] is not None
+        sources.append(source)
+
+    assert log_titles(source.report.failures) == {
+        "Could not read Confluence ancestor folder"
+    }
+    assert len(source.report.failures) == 1
+    assert log_contexts(source.report.failures) == {"20", "21"}
+    assert "Skipping stateful ingestion / stale entity removal" in log_titles(
+        source.report.warnings
+    )
+
+
 def test_cloud_missing_seed_connection_probe(cloud: _CloudApi) -> None:
     cloud.add("api/v2/spaces", _batch([_SPACE]), limit="1")
     cloud.add("api/v2/pages/30", (404, {"message": "Not found"}))
@@ -356,11 +542,14 @@ def test_cloud_unreadable_ancestors_keep_pages_with_readable_ancestry(
         "31": ["30"],
         "12": [],
     }
-    assert not source.report.failures
+    assert log_titles(source.report.failures) == {
+        "Could not read Confluence ancestor folder"
+    }
+    assert log_contexts(source.report.failures) == {"20"}
     assert log_titles(source.report.warnings) == {"Could not read Confluence ancestor"}
     assert sorted(
         context for entry in source.report.warnings for context in entry.context
-    ) == ["10", "20"]
+    ) == ["10"]
 
 
 def test_cloud_child_listing_without_cached_space(cloud: _CloudApi) -> None:

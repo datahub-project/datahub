@@ -54,7 +54,7 @@ Supports smart incremental updates via stateful ingestion:
 
 ##### For Confluence Cloud
 
-Create an API token:
+Create a classic (unscoped) API token for the site URL used in the starter recipe:
 
 1. Go to https://id.atlassian.com/manage-profile/security/api-tokens
 2. Click **"Create API token"**
@@ -67,14 +67,14 @@ You'll need:
 - **Username**: Your Atlassian account email
 - **API Token**: The token you just created
 
-Classic (unscoped) API tokens continue to work with the site URL above. The
-Cloud REST v2 calls require the following permissions when using scoped
+The Cloud REST v2 calls require the following permissions when using scoped
 credentials: `read:space:confluence`, `read:page:confluence`,
 `read:hierarchical-content:confluence` for recursive traversal,
-`read:folder:confluence` for folder ancestors, and `read:user:confluence` for
-user mentions. Atlassian requires a separate
-[gateway URL for scoped API tokens](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/);
-use a classic token with the site URL in the recipe above.
+`read:folder:confluence` for folder ancestors,
+`read:whiteboard:confluence`, `read:database:confluence`, and
+`read:embed:confluence` for traversing whiteboards, databases, and embeds,
+and `read:user:confluence` for user mentions. Atlassian requires a separate
+[gateway URL for scoped API tokens](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/).
 
 ##### For Confluence Data Center / Server
 

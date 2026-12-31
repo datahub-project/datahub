@@ -91,7 +91,12 @@ def _check_configured_items(
         except Exception as e:
             inaccessible.append(f"space {space_key}: {e.__class__.__name__}")
             continue
-        accessible_pages += _sample_page_count(client, space_key)
+        try:
+            accessible_pages += _sample_page_count(client, space_key)
+        except Exception as e:
+            inaccessible.append(
+                f"pages in space {space_key}: {e.__class__.__name__}: {e}"
+            )
 
     for page_id in page_ids:
         try:
@@ -147,10 +152,18 @@ def _check_discovery(
             )
         }
 
-    pages_estimate = sum(
-        _sample_page_count(client, space_key)
-        for space_key in spaces[:_MAX_SPACES_SAMPLED]
-    )
+    pages_estimate = 0
+    for space_key in spaces[:_MAX_SPACES_SAMPLED]:
+        try:
+            pages_estimate += _sample_page_count(client, space_key)
+        except Exception as e:
+            return {
+                DISCOVERY_CAPABILITY: CapabilityReport(
+                    capable=False,
+                    failure_reason=f"Failed to list pages in space {space_key}: {e}",
+                    mitigation_message="Check that your account has permission to list Confluence pages.",
+                )
+            }
     limited = (
         "(limited by max_spaces config)" if len(spaces) >= config.max_spaces else ""
     )
@@ -165,14 +178,10 @@ def _check_discovery(
 
 
 def _sample_page_count(client: ConfluenceClient, space_key: str) -> int:
-    # A page count is a hint for the user, so a failure here is not reported.
-    try:
-        return len(
-            client.list_space_pages(
-                space_key,
-                limit=_PAGES_PER_SAMPLE,
-                expand=PAGE_PROBE_EXPAND,
-            ).pages
-        )
-    except Exception:
-        return 0
+    return len(
+        client.list_space_pages(
+            space_key,
+            limit=_PAGES_PER_SAMPLE,
+            expand=PAGE_PROBE_EXPAND,
+        ).pages
+    )

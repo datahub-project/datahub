@@ -1,6 +1,6 @@
 from collections import deque
 from dataclasses import dataclass
-from typing import Any, Dict, Iterator, List, Optional, Set
+from typing import Any, Dict, Iterator, List, Optional, Set, Tuple
 from urllib.parse import parse_qs, urlsplit
 
 from atlassian import Confluence
@@ -183,18 +183,18 @@ class ConfluenceClient:
             try:
                 pages.append(ConfluencePage.model_validate(raw))
             except ValidationError as e:
-                # A failure, not a warning: the page (and in a recursive crawl,
-                # everything under it) was not read, so stale removal must not
-                # soft-delete what was ingested for it before.
-                self.report.failure(
-                    title="Skipped malformed page",
-                    message="The Confluence API returned a page this source "
-                    "could not read, so it and any pages under it were not "
-                    "ingested. Stale removal is skipped for this run.",
-                    context=str(raw.get("id")) if isinstance(raw, dict) else None,
-                    exc=e,
-                )
+                self._report_malformed_page(raw, e)
         return pages
+
+    def _report_malformed_page(self, raw: Any, exc: Optional[Exception] = None) -> None:
+        self.report.failure(
+            title="Skipped malformed page",
+            message="The Confluence API returned a page this source "
+            "could not read, so it and any pages under it were not "
+            "ingested. Stale removal is skipped for this run.",
+            context=str(raw.get("id")) if isinstance(raw, dict) else None,
+            exc=exc,
+        )
 
 
 def _has_next(response: Any) -> bool:
@@ -214,6 +214,15 @@ _NON_PAGE_PATHS = {
     "database": "api/v2/databases",
     "embed": "api/v2/embeds",
 }
+_CHILDREN_PATHS = {PAGE_CONTENT_TYPE: _PAGES_PATH, **_NON_PAGE_PATHS}
+
+
+def _cloud_id(value: Any) -> Optional[str]:
+    if isinstance(value, str) and value:
+        return value
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)
+    return None
 
 
 @dataclass(frozen=True)
@@ -344,22 +353,29 @@ class ConfluenceCloudClient(ConfluenceClient):
         page_ids: List[str] = []
         while parents:
             parent_id, parent_type = parents.popleft()
-            path = _FOLDERS_PATH if parent_type == FOLDER_CONTENT_TYPE else _PAGES_PATH
+            path = _CHILDREN_PATHS[parent_type]
             for child in self._iter_results(f"{path}/{parent_id}/direct-children", {}):
                 child_id = str(child["id"])
                 if child_id in seen:
                     continue
                 seen.add(child_id)
-                if child["type"] == FOLDER_CONTENT_TYPE:
+                child_type = child.get("type")
+                if isinstance(child_type, str) and child_type in _NON_PAGE_PATHS:
                     self._nodes[child_id] = _CloudNode(
                         child.get("title") or "", parent_id, parent_type
                     )
-                    parents.append((child_id, FOLDER_CONTENT_TYPE))
-                elif child["type"] == PAGE_CONTENT_TYPE:
+                    parents.append((child_id, child_type))
+                elif child_type == PAGE_CONTENT_TYPE:
                     page_ids.append(child_id)
                     if len(page_ids) == _ID_BATCH_SIZE:
                         yield from self._read_child_pages(page_ids)
                         page_ids.clear()
+                else:
+                    self.report.warning(
+                        title="Unknown Confluence child type",
+                        message="The connector does not support traversing this child type.",
+                        context=f"{child_type} ({child_id})",
+                    )
             for child_id in self._archived_child_ids(page_id, parent_id):
                 if child_id not in seen:
                     seen.add(child_id)
@@ -381,15 +397,24 @@ class ConfluenceCloudClient(ConfluenceClient):
                 f"{_SPACES_PATH}/{space_id}/pages",
                 {"status": "archived", "limit": _ID_BATCH_SIZE},
             ):
-                if raw.get("parentId") is not None:
-                    by_parent.setdefault(str(raw["parentId"]), []).append(
-                        str(raw["id"])
-                    )
+                child_id = _cloud_id(raw.get("id")) if isinstance(raw, dict) else None
+                if child_id is None:
+                    self._report_malformed_page(raw)
+                    continue
+                archived_parent_id = _cloud_id(raw.get("parentId"))
+                if archived_parent_id is not None:
+                    by_parent.setdefault(archived_parent_id, []).append(child_id)
             self._archived_children_by_space[space_id] = by_parent
         return self._archived_children_by_space[space_id].get(parent_id, [])
 
     def _read_child_pages(self, page_ids: List[str]) -> Iterator[ConfluencePage]:
-        results = {str(raw["id"]): raw for raw in self._pages_by_id(page_ids, True)}
+        results = {}
+        for raw in self._pages_by_id(page_ids, True):
+            child_id = _cloud_id(raw.get("id")) if isinstance(raw, dict) else None
+            if child_id is None:
+                self._report_malformed_page(raw)
+                continue
+            results[child_id] = raw
         for page_id in page_ids:
             if page_id not in results:
                 self.report.failure(
@@ -410,13 +435,16 @@ class ConfluenceCloudClient(ConfluenceClient):
             raise ApiNotFoundError("Confluence Cloud user not found")
         return ConfluenceUser.model_validate(response["results"][0])
 
-    def _cache_node(self, raw: dict) -> None:
-        parent_id = raw.get("parentId")
-        self._nodes[str(raw["id"])] = _CloudNode(
-            raw.get("title") or "",
-            str(parent_id) if parent_id is not None else None,
-            raw.get("parentType"),
-        )
+    def _cache_node(self, raw: Any) -> None:
+        node_id = _cloud_id(raw.get("id")) if isinstance(raw, dict) else None
+        if node_id is not None:
+            title = raw.get("title")
+            parent_type = raw.get("parentType")
+            self._nodes[node_id] = _CloudNode(
+                title if isinstance(title, str) else "",
+                _cloud_id(raw.get("parentId")),
+                parent_type if isinstance(parent_type, str) else None,
+            )
 
     def _ancestor_chain(
         self, page_id: str, missing: Dict[str, Optional[str]]
@@ -476,46 +504,56 @@ class ConfluenceCloudClient(ConfluenceClient):
                             raise
                 if node_id not in self._nodes:
                     self._unreadable_ancestors.add(node_id)
-                    self.report.warning(
-                        title="Could not read Confluence ancestor",
-                        message="Pages below this ancestor are ingested with the ancestors that could be read.",
-                        context=node_id,
-                    )
+                    if kind == FOLDER_CONTENT_TYPE:
+                        self.report.failure(
+                            title="Could not read Confluence ancestor folder",
+                            message="Pages below this folder are still ingested, "
+                            "but the folder is not. Stale removal is skipped for this run.",
+                            context=node_id,
+                        )
+                    else:
+                        self.report.warning(
+                            title="Could not read Confluence ancestor",
+                            message="Pages below this ancestor are ingested with the ancestors that could be read.",
+                            context=node_id,
+                        )
 
     def _read_pages(self, results: List[dict], expand: str) -> List[ConfluencePage]:
-        if expand == PAGE_PROBE_EXPAND:
-            return self._parse_pages(results)
-        page_ids = []
+        pages: List[Tuple[ConfluencePage, str]] = []
         for raw in results:
-            if isinstance(raw, dict) and raw.get("id"):
-                self._cache_node(raw)
-                page_ids.append(str(raw["id"]))
-        chains = self._resolve_ancestors(page_ids)
-        normalized: List[Any] = []
-        for raw in results:
-            if not isinstance(raw, dict) or not raw.get("id"):
-                normalized.append(raw)
+            space_id = _cloud_id(raw.get("spaceId")) if isinstance(raw, dict) else None
+            if space_id is None or _cloud_id(raw.get("id")) is None:
+                self._report_malformed_page(raw)
                 continue
-            space_id = str(raw["spaceId"])
-            self._page_space_ids[str(raw["id"])] = space_id
+            version = raw.get("version")
+            parsed = self._parse_pages(
+                [
+                    {
+                        **raw,
+                        "history": {"createdDate": raw.get("createdAt")},
+                        "version": {"when": version.get("createdAt")}
+                        if isinstance(version, dict)
+                        else {},
+                    }
+                ]
+            )
+            if parsed:
+                pages.append((parsed[0], space_id))
+                if expand != PAGE_PROBE_EXPAND:
+                    self._cache_node(raw)
+
+        if expand == PAGE_PROBE_EXPAND:
+            return [page for page, _ in pages]
+        chains = self._resolve_ancestors([page.id for page, _ in pages])
+        for page, space_id in pages:
+            self._page_space_ids[page.id] = space_id
             if space_id not in self._space_by_id:
                 self._cache_space(self._get_object(f"{_SPACES_PATH}/{space_id}"))
-            webui = (raw.get("_links") or {}).get("webui")
-            if webui and webui.startswith("/wiki/"):
-                webui = webui.removeprefix("/wiki")
-            normalized.append(
-                {
-                    **raw,
-                    "space": self._space_by_id[space_id].model_dump(),
-                    "ancestors": [
-                        ancestor.model_dump() for ancestor in chains[str(raw["id"])]
-                    ],
-                    "_links": {"webui": webui},
-                    "history": {"createdDate": raw.get("createdAt")},
-                    "version": {"when": (raw.get("version") or {}).get("createdAt")},
-                }
-            )
-        return self._parse_pages(normalized)
+            page.space = self._space_by_id[space_id]
+            page.ancestors = chains[page.id]
+            if page.webui and page.webui.startswith("/wiki/"):
+                page.webui = page.webui.removeprefix("/wiki")
+        return [page for page, _ in pages]
 
 
 def create_confluence_client(
