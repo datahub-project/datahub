@@ -1584,10 +1584,8 @@ public class GraphQueryPITDAOTest {
   @Test(timeOut = 10000)
   public void testProcessSliceFuturesTimeoutRemainingTimeCheckWithoutPartialResults()
       throws Exception {
-    // Test that when remainingTime <= 0 during slice processing and allowPartialResults=false,
-    // we log a warning and continue (but may throw later if needed)
-    // Note: When allowPartialResults=false, the code logs a warning but still breaks,
-    // so we should verify the warning is logged and processing stops
+    // With allowPartialResults=false, a hop whose budget runs out during slice processing fails
+    // with LineageTimeoutException instead of returning truncated lineage as complete
     Urn sourceUrn =
         Urn.createFromString("urn:li:dataset:(urn:li:dataPlatform:test,test_dataset,PROD)");
 
@@ -1656,20 +1654,13 @@ public class GraphQueryPITDAOTest {
         .thenReturn(searchResponse2) // Second slice starts
         .thenReturn(emptyResponse); // Second slice completes
 
-    // When partialResults=false and remainingTime <= 0 during slice processing,
-    // the code logs a warning and breaks, but since allowPartialResults=false,
-    // it may throw later if the overall operation times out
-    // However, in this case, since we're just testing the slice processing timeout,
-    // it should break and return whatever results were collected
+    // The first search uses 800 ms of the 1 s budget, so whether the hop finishes in time depends
+    // on how fast the machine is. Both outcomes are correct: a response when every slice finished
+    // in time, otherwise a LineageTimeoutException, whichever slice or check saw the deadline pass.
     try {
       LineageResponse response = dao.getImpactLineage(operationContext, sourceUrn, filters, 1);
-      // If it returns, it should have processed at least some slices before timing out
       Assert.assertNotNull(response, "Response should not be null");
-      // The response may or may not be marked as partial depending on whether
-      // the overall operation also timed out
-    } catch (IllegalStateException e) {
-      // If the overall operation times out (remainingTime < 0 at the loop level),
-      // it will throw IllegalStateException since partialResults=false
+    } catch (LineageTimeoutException e) {
       String message = e.getMessage();
       Assert.assertNotNull(message, "Exception message should not be null");
       Assert.assertTrue(
@@ -3906,9 +3897,9 @@ public class GraphQueryPITDAOTest {
    * <p>Timing contract (must hold on any reasonable CI machine):
    *
    * <ul>
-   *   <li>remainingTime = 800 ms (timeoutSeconds=1 minus 20% reservation)
-   *   <li>futureTimeout for slice 1 = max(1, ~800/1000) = 1 second (outer coordinator timeout)
-   *   <li>Page 2 mock sleeps 900 ms — past the 800 ms deadline but under the 1 s outer timeout
+   *   <li>remainingTime = 1500 ms (timeoutSeconds=2 minus 25% reservation)
+   *   <li>futureTimeout for slice 1 = ceil(~1500/1000) = 2 seconds (outer coordinator timeout)
+   *   <li>Page 2 mock sleeps 1600 ms — past the 1500 ms deadline but under the 2 s outer timeout
    *   <li>With the fix: slice 1 stops after 2 pages; slice1Calls == 2
    *   <li>Without the fix: slice 1 also fetches page 3 and the empty page 4; slice1Calls == 4
    * </ul>
@@ -4012,9 +4003,14 @@ public class GraphQueryPITDAOTest {
   }
 
   /**
-   * Runs a one-hop impact walk with an 800 ms hop budget in which slice 1's second page arrives
-   * after a 900 ms delay. {@code slice1Calls} counts slice 1's search calls. With {@code
+   * Runs a one-hop impact walk with a 1500 ms hop budget in which slice 1's second page arrives
+   * after a 1600 ms delay. {@code slice1Calls} counts slice 1's search calls. With {@code
    * failSecondPage} that page fails with a socket timeout instead of returning hits.
+   *
+   * <p>The coordinator waits ceil(budget) whole seconds for slice 1, and a slice it stops waiting
+   * for loses page 1 too. A 1500 ms budget gives that wait 2 s, so slice 1 finishes about 400 ms
+   * early. With an 800 ms budget and a 900 ms delay it had 100 ms, which a stalled CI runner used
+   * up.
    */
   private LineageResponse impactWalkWithSecondPagePastDeadline(
       java.util.concurrent.atomic.AtomicInteger slice1Calls, boolean failSecondPage)
@@ -4022,7 +4018,7 @@ public class GraphQueryPITDAOTest {
     SearchClientShim<?> mockClient = mock(SearchClientShim.class);
     when(mockClient.getEngineType()).thenReturn(SearchClientShim.SearchEngineType.OPENSEARCH_2);
 
-    // timeoutSeconds=1, partialResults=true (20% reservation) → remainingTime=800ms.
+    // timeoutSeconds=2, partialResults=true (25% reservation) → remainingTime=1500ms.
     // maxThreads=1 makes slices run sequentially on the same worker, so slice 0 completes
     // before slice 1 starts. This ensures the per-slice call count is deterministic.
     ElasticSearchConfiguration testConfig =
@@ -4031,14 +4027,14 @@ public class GraphQueryPITDAOTest {
                 TEST_OS_SEARCH_CONFIG.getSearch().toBuilder()
                     .graph(
                         TEST_OS_SEARCH_CONFIG.getSearch().getGraph().toBuilder()
-                            .timeoutSeconds(1)
+                            .timeoutSeconds(2)
                             .maxThreads(1)
                             .impact(
                                 TEST_OS_SEARCH_CONFIG.getSearch().getGraph().getImpact().toBuilder()
                                     .slices(2)
                                     .maxRelations(-1)
                                     .partialResults(true)
-                                    .searchQueryTimeReservation(0.2)
+                                    .searchQueryTimeReservation(0.25)
                                     .build())
                             .build())
                     .build())
@@ -4054,8 +4050,8 @@ public class GraphQueryPITDAOTest {
         .thenReturn(pitResponse);
 
     // Slice 0: returns empty in one call (fast path, does not affect timing).
-    // Slice 1: page 1 instant, page 2 with 900 ms delay (past the 800 ms deadline,
-    //   under the 1 s outer future timeout), page 3 instant but must NOT be fetched.
+    // Slice 1: page 1 instant, page 2 with 1600 ms delay (past the 1500 ms deadline,
+    //   under the 2 s outer future timeout), page 3 instant but must NOT be fetched.
     String srcUrn = "urn:li:dataset:(urn:li:dataPlatform:test,src,PROD)";
     SearchResponse page1 =
         createFakeSearchResponse(createFakeLineageHits(3, srcUrn, "d1_", "DownstreamOf"), 12);
@@ -4085,7 +4081,7 @@ public class GraphQueryPITDAOTest {
                   return page1;
                 case 2:
                   try {
-                    Thread.sleep(900); // pushes elapsed time past the 800 ms deadline
+                    Thread.sleep(1600); // pushes elapsed time past the 1500 ms deadline
                   } catch (InterruptedException e) {
                     // Restore interrupt flag so searchSingleSliceWithPit's isInterrupted() check
                     // terminates the loop cleanly on the next iteration.

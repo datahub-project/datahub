@@ -329,51 +329,50 @@ public class EbeanAspectDaoLockingPostgresIT {
             new PassThroughScopedTransactionFactory(primaryDatabase));
     dao.setConnectionValidated(true);
 
+    // LoggedSql is JVM-wide and testng-postgresql.xml runs classes in parallel, so other classes'
+    // statements land in the capture. A per-run suffix gives these keys values no other statement
+    // binds, and keeps the order: a before B in en_US.UTF-8, B before a by code point.
+    String suffix = "_" + shortId();
+    String keyA = "urn:li:corpuser:a" + suffix;
+    String keyB = "urn:li:corpuser:B" + suffix;
+    String keyC = "urn:li:corpuser:c" + suffix;
     Map<String, Set<String>> urns = new LinkedHashMap<>();
-    urns.put("urn:li:corpuser:a", Set.of(STATUS_ASPECT_NAME));
-    urns.put("urn:li:corpuser:B", Set.of(STATUS_ASPECT_NAME));
-    urns.put("urn:li:corpuser:c", Set.of(STATUS_ASPECT_NAME));
+    urns.put(keyA, Set.of(STATUS_ASPECT_NAME));
+    urns.put(keyB, Set.of(STATUS_ASPECT_NAME));
+    urns.put(keyC, Set.of(STATUS_ASPECT_NAME));
 
     LoggedSql.start();
     dao.getNextVersions(opContext, urns, true);
-    List<String> sql = LoggedSql.stop();
+    // Ebean logs a query's binds on the statement's own line ("; --bind(...)").
+    List<String> sql = LoggedSql.stop().stream().filter(line -> line.contains(suffix)).toList();
 
     List<String> locks =
         sql.stream().filter(line -> line.toLowerCase().contains("for update")).toList();
     assertEquals(locks.size(), 1, "postgres must lock every key in one statement, got: " + sql);
     String lock = locks.get(0).toLowerCase();
     assertTrue(lock.contains("order by"), "postgres lock must ORDER BY, got: " + locks.get(0));
-    assertTrue(locks.get(0).contains("urn:li:corpuser:a"));
-    assertTrue(locks.get(0).contains("urn:li:corpuser:B"));
-    assertTrue(locks.get(0).contains("urn:li:corpuser:c"));
+    assertTrue(locks.get(0).contains(keyA));
+    assertTrue(locks.get(0).contains(keyB));
+    assertTrue(locks.get(0).contains(keyC));
 
-    // Postgres renders findIds() as "select urn, aspect, version", not max(.
-    // Bind values may be a following line. Count select statements, and append that
-    // bind line so the URN assertions still see the keys.
-    List<String> versionReads = new java.util.ArrayList<>();
-    for (int i = 0; i < sql.size(); i++) {
-      String lower = sql.get(i).toLowerCase();
-      // any( is the paged max read. Point lookups from other tests in this class also
-      // land in LoggedSql (urn=?), and "urn:li:corpuser:a" is a prefix of those URNs.
-      if (!lower.contains("from metadata_aspect_v2")
-          || !lower.contains("any(")
-          || lower.contains("for update")) {
-        continue;
-      }
-      String stmt = sql.get(i);
-      if (i + 1 < sql.size() && sql.get(i + 1).toLowerCase().contains("bind")) {
-        stmt = stmt + " " + sql.get(i + 1);
-      }
-      versionReads.add(stmt);
-    }
+    // Postgres renders findIds() as "select urn, aspect, version", not max(. any( is the paged
+    // version read.
+    List<String> versionReads =
+        sql.stream()
+            .filter(
+                line -> {
+                  String lower = line.toLowerCase();
+                  return lower.contains("from metadata_aspect_v2")
+                      && lower.contains("any(")
+                      && !lower.contains("for update");
+                })
+            .toList();
     assertEquals(versionReads.size(), 2, "version read stays paged at 2, got: " + sql);
     assertTrue(
-        versionReads.get(0).contains("urn:li:corpuser:B")
-            && versionReads.get(0).contains("urn:li:corpuser:a"),
+        versionReads.get(0).contains(keyB) && versionReads.get(0).contains(keyA),
         "first page must be the two-key slice, got: " + versionReads.get(0));
     assertTrue(
-        versionReads.get(1).contains("urn:li:corpuser:c")
-            && !versionReads.get(1).contains("urn:li:corpuser:a"),
+        versionReads.get(1).contains(keyC) && !versionReads.get(1).contains(keyA),
         "second page must be only the remaining key, got: " + versionReads.get(1));
   }
 
