@@ -230,7 +230,12 @@ aws_common = {
 
 path_spec_common = {
     "parse>=1.19.0,<2.0.0",
-    "wcmatch>=10.1,<13.0.0",
+    # wcmatch 13.0 fixes slow matching of patterns with several `**`
+    # (GHSA-5fhc-4v76-7q52). It requires Python 3.11, so 3.10 keeps the
+    # older range. The <14 cap keeps out the next major release until its
+    # changes to glob matching are reviewed.
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
 }
 
 looker_common = {
@@ -844,6 +849,8 @@ plugins: Dict[str, Set[str]] = {
     "odcs": aws_common | {"GitPython>=3.1.58,<4.0.0"},
     "okta": {"okta~=1.7.0,<2.0.0", "nest-asyncio<2.0.0", "flatdict!=4.0.1"},
     "openapi": {"requests<3.0.0"},
+    # Same client and dependencies as the elasticsearch source it extends.
+    "opensearch": {"opensearch-py>=3.0.0,<4.0.0", *aws_common, *cachetools_lib},
     "oracle": sql_common | {"oracledb<4.0.0"},
     "postgres": sql_common | postgres_common | aws_common,
     "presto": sql_common | presto_common | trino,
@@ -1157,6 +1164,7 @@ base_dev_requirements = {
             "odcs",
             "okta",
             "openapi",
+            "opensearch",
             "oracle",
             "postgres",
             "sagemaker",
@@ -1365,6 +1373,7 @@ entry_points = {
         "preset = datahub.ingestion.source.preset:PresetSource",
         "tableau = datahub.ingestion.source.tableau.tableau:TableauSource",
         "openapi = datahub.ingestion.source.openapi:OpenApiSource",
+        "opensearch = datahub.ingestion.source.opensearch:OpenSearchSource",
         "metabase = datahub.ingestion.source.metabase.source:MetabaseSource",
         "microstrategy = datahub.ingestion.source.microstrategy.source:MicroStrategySource",
         "teradata = datahub.ingestion.source.sql.teradata:TeradataSource",

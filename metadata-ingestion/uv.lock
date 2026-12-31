@@ -96,7 +96,8 @@ abs = [
     { name = "tableschema" },
     { name = "tzdata" },
     { name = "ujson" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
 ]
 abs-slim = [
     { name = "azure-core" },
@@ -109,7 +110,8 @@ abs-slim = [
     { name = "smart-open", extra = ["azure"] },
     { name = "tableschema" },
     { name = "ujson" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
 ]
 aerospike = [
     { name = "aerospike" },
@@ -235,7 +237,8 @@ all = [
     { name = "trino", extra = ["sqlalchemy"] },
     { name = "tzdata" },
     { name = "ujson" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
     { name = "websocket-client" },
     { name = "zstd" },
 ]
@@ -289,7 +292,8 @@ bigquery = [
     { name = "sqlalchemy-bigquery" },
     { name = "sqlglot", extra = ["c"] },
     { name = "sqlparse" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
 ]
 bigquery-queries = [
     { name = "cachetools" },
@@ -304,7 +308,8 @@ bigquery-queries = [
     { name = "sqlalchemy-bigquery" },
     { name = "sqlglot", extra = ["c"] },
     { name = "sqlparse" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
 ]
 bigquery-slim = [
     { name = "google-cloud-bigquery" },
@@ -314,7 +319,8 @@ bigquery-slim = [
     { name = "more-itertools" },
     { name = "parse" },
     { name = "sqlalchemy-bigquery" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
 ]
 cassandra = [
     { name = "cachetools" },
@@ -481,7 +487,8 @@ delta-lake = [
     { name = "smart-open", extra = ["azure", "s3"] },
     { name = "tableschema" },
     { name = "ujson" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
 ]
 dev = [
     { name = "aerospike" },
@@ -676,7 +683,8 @@ dev = [
     { name = "unstructured-ingest", extra = ["confluence", "notion"] },
     { name = "urllib3" },
     { name = "uvicorn" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
     { name = "websocket-client" },
     { name = "zstd" },
 ]
@@ -876,7 +884,8 @@ docs = [
     { name = "unstructured-ingest", extra = ["confluence", "notion"] },
     { name = "urllib3" },
     { name = "uvicorn" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
     { name = "websocket-client" },
     { name = "zstd" },
 ]
@@ -935,7 +944,8 @@ excel = [
     { name = "smart-open", extra = ["azure"] },
     { name = "tableschema" },
     { name = "ujson" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
 ]
 fabric-data-factory = [
     { name = "azure-core" },
@@ -982,7 +992,8 @@ fivetran = [
     { name = "sqlglot", extra = ["c"] },
     { name = "tenacity" },
     { name = "tzdata" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
 ]
 flink = [
     { name = "requests" },
@@ -1005,7 +1016,8 @@ gcs = [
     { name = "tableschema" },
     { name = "tzdata" },
     { name = "ujson" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
 ]
 gcs-slim = [
     { name = "boto3" },
@@ -1020,7 +1032,8 @@ gcs-slim = [
     { name = "tableschema" },
     { name = "tzdata" },
     { name = "ujson" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
 ]
 gitlab-documents = [
     { name = "tenacity" },
@@ -1032,7 +1045,8 @@ glue = [
     { name = "parse" },
     { name = "sqlglot", extra = ["c"] },
     { name = "sqlparse" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
 ]
 google-drive = [
     { name = "boto3" },
@@ -1176,7 +1190,8 @@ integration-tests = [
     { name = "thrift-sasl" },
     { name = "ujson" },
     { name = "vcrpy" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
     { name = "zstd" },
 ]
 json-schema = [
@@ -1343,6 +1358,12 @@ onnx-embeddings = [
 openapi = [
     { name = "requests" },
 ]
+opensearch = [
+    { name = "boto3" },
+    { name = "botocore" },
+    { name = "cachetools" },
+    { name = "opensearch-py" },
+]
 oracle = [
     { name = "cachetools" },
     { name = "greenlet" },
@@ -1410,7 +1431,8 @@ qlik-sense = [
     { name = "parse" },
     { name = "requests" },
     { name = "sqlglot", extra = ["c"] },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
     { name = "websocket-client" },
 ]
 quicksight = [
@@ -1439,7 +1461,8 @@ redshift = [
     { name = "sqlglot", extra = ["c"] },
     { name = "sqlparse" },
     { name = "tenacity" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
 ]
 redshift-slim = [
     { name = "cachetools" },
@@ -1451,7 +1474,8 @@ redshift-slim = [
     { name = "sqlglot", extra = ["c"] },
     { name = "sqlparse" },
     { name = "tenacity" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
 ]
 s3 = [
     { name = "boto3" },
@@ -1466,7 +1490,8 @@ s3 = [
     { name = "tableschema" },
     { name = "tzdata" },
     { name = "ujson" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
 ]
 s3-slim = [
     { name = "boto3" },
@@ -1481,7 +1506,8 @@ s3-slim = [
     { name = "tableschema" },
     { name = "tzdata" },
     { name = "ujson" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
 ]
 sac = [
     { name = "authlib" },
@@ -1523,7 +1549,8 @@ snowflake = [
     { name = "sqlglot", extra = ["c"] },
     { name = "sqlparse" },
     { name = "tenacity" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
 ]
 snowflake-queries = [
     { name = "cachetools" },
@@ -1538,7 +1565,8 @@ snowflake-queries = [
     { name = "sqlglot", extra = ["c"] },
     { name = "sqlparse" },
     { name = "tenacity" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
 ]
 snowflake-slim = [
     { name = "cachetools" },
@@ -1549,7 +1577,8 @@ snowflake-slim = [
     { name = "snowflake-connector-python" },
     { name = "snowflake-sqlalchemy" },
     { name = "tenacity" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
 ]
 snowflake-summary = [
     { name = "cachetools" },
@@ -1564,7 +1593,8 @@ snowflake-summary = [
     { name = "sqlglot", extra = ["c"] },
     { name = "sqlparse" },
     { name = "tenacity" },
-    { name = "wcmatch" },
+    { name = "wcmatch", version = "13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11.5' or python_full_version >= '3.14'" },
+    { name = "wcmatch", version = "13.0.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11.5' and python_full_version < '3.14'" },
 ]
 snowplow = [
     { name = "cachetools" },
@@ -1796,6 +1826,7 @@ requires-dist = [
     { name = "boto3", marker = "extra == 'mysql'", specifier = ">=1.35.0,<2.0.0" },
     { name = "boto3", marker = "extra == 'notion'", specifier = ">=1.35.0,<2.0.0" },
     { name = "boto3", marker = "extra == 'odcs'", specifier = ">=1.35.0,<2.0.0" },
+    { name = "boto3", marker = "extra == 'opensearch'", specifier = ">=1.35.0,<2.0.0" },
     { name = "boto3", marker = "extra == 'postgres'", specifier = ">=1.35.0,<2.0.0" },
     { name = "boto3", marker = "extra == 'quicksight'", specifier = ">=1.35.0,<2.0.0" },
     { name = "boto3", marker = "extra == 's3'", specifier = ">=1.35.0,<2.0.0" },
@@ -1835,6 +1866,7 @@ requires-dist = [
     { name = "botocore", marker = "extra == 'mysql'", specifier = "!=1.23.0,<2.0.0" },
     { name = "botocore", marker = "extra == 'notion'", specifier = "!=1.23.0,<2.0.0" },
     { name = "botocore", marker = "extra == 'odcs'", specifier = "!=1.23.0,<2.0.0" },
+    { name = "botocore", marker = "extra == 'opensearch'", specifier = "!=1.23.0,<2.0.0" },
     { name = "botocore", marker = "extra == 'postgres'", specifier = "!=1.23.0,<2.0.0" },
     { name = "botocore", marker = "extra == 'quicksight'", specifier = "!=1.23.0,<2.0.0" },
     { name = "botocore", marker = "extra == 's3'", specifier = "!=1.23.0,<2.0.0" },
@@ -1890,6 +1922,7 @@ requires-dist = [
     { name = "cachetools", marker = "extra == 'mssql'", specifier = "<6.0.0" },
     { name = "cachetools", marker = "extra == 'mssql-odbc'", specifier = "<6.0.0" },
     { name = "cachetools", marker = "extra == 'mysql'", specifier = "<6.0.0" },
+    { name = "cachetools", marker = "extra == 'opensearch'", specifier = "<6.0.0" },
     { name = "cachetools", marker = "extra == 'oracle'", specifier = "<6.0.0" },
     { name = "cachetools", marker = "extra == 'postgres'", specifier = "<6.0.0" },
     { name = "cachetools", marker = "extra == 'presto'", specifier = "<6.0.0" },
@@ -2358,6 +2391,7 @@ requires-dist = [
     { name = "opensearch-py", marker = "extra == 'dev'", specifier = ">=3.0.0,<4.0.0" },
     { name = "opensearch-py", marker = "extra == 'docs'", specifier = ">=3.0.0,<4.0.0" },
     { name = "opensearch-py", marker = "extra == 'elasticsearch'", specifier = ">=3.0.0,<4.0.0" },
+    { name = "opensearch-py", marker = "extra == 'opensearch'", specifier = ">=3.0.0,<4.0.0" },
     { name = "oracledb", marker = "extra == 'all'", specifier = "<4.0.0" },
     { name = "oracledb", marker = "extra == 'dev'", specifier = "<4.0.0" },
     { name = "oracledb", marker = "extra == 'docs'", specifier = "<4.0.0" },
@@ -3039,30 +3073,54 @@ requires-dist = [
     { name = "uvicorn", marker = "extra == 'docs'", specifier = "<0.41.0" },
     { name = "vcrpy", marker = "extra == 'debug-recording'", specifier = ">=8.2.0,<9.0" },
     { name = "vcrpy", marker = "extra == 'integration-tests'", specifier = ">=8.2.0,<9.0" },
-    { name = "wcmatch", marker = "extra == 'abs'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 'abs-slim'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 'all'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 'bigquery'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 'bigquery-queries'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 'bigquery-slim'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 'delta-lake'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 'dev'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 'docs'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 'excel'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 'fivetran'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 'gcs'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 'gcs-slim'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 'glue'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 'integration-tests'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 'qlik-sense'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 'redshift'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 'redshift-slim'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 's3'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 's3-slim'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 'snowflake'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 'snowflake-queries'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 'snowflake-slim'", specifier = ">=10.1,<13.0.0" },
-    { name = "wcmatch", marker = "extra == 'snowflake-summary'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'abs'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'abs-slim'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'all'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'bigquery'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'bigquery-queries'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'bigquery-slim'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'delta-lake'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'dev'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'docs'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'excel'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'fivetran'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'gcs'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'gcs-slim'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'glue'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'integration-tests'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'qlik-sense'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'redshift'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'redshift-slim'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 's3'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 's3-slim'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'snowflake'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'snowflake-queries'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'snowflake-slim'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version >= '3.11' and extra == 'snowflake-summary'", specifier = ">=13.0,<14.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'abs'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'abs-slim'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'all'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'bigquery'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'bigquery-queries'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'bigquery-slim'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'delta-lake'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'dev'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'docs'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'excel'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'fivetran'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'gcs'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'gcs-slim'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'glue'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'integration-tests'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'qlik-sense'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'redshift'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'redshift-slim'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 's3'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 's3-slim'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'snowflake'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'snowflake-queries'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'snowflake-slim'", specifier = ">=10.1,<13.0.0" },
+    { name = "wcmatch", marker = "python_full_version < '3.11' and extra == 'snowflake-summary'", specifier = ">=10.1,<13.0.0" },
     { name = "websocket-client", marker = "extra == 'all'", specifier = "<2.0.0" },
     { name = "websocket-client", marker = "extra == 'dev'", specifier = "<2.0.0" },
     { name = "websocket-client", marker = "extra == 'docs'", specifier = "<2.0.0" },
@@ -3074,7 +3132,7 @@ requires-dist = [
     { name = "zstd", marker = "extra == 'docs'", specifier = "<1.5.6.8" },
     { name = "zstd", marker = "extra == 'integration-tests'", specifier = "<1.5.6.8" },
 ]
-provides-extras = ["base", "abs", "abs-slim", "aerospike", "airbyte", "athena", "aws-secret-manager", "azure-ad", "azure-analysis-services", "azure-auth", "azure-data-factory", "bigid", "bigquery", "bigquery-queries", "bigquery-slim", "cassandra", "circuit-breaker", "clickhouse", "clickhouse-usage", "cockroachdb", "confluence", "csv-enricher", "cube", "databricks", "datahub", "datahub-business-glossary", "datahub-debug", "datahub-documents", "datahub-gc", "datahub-kafka", "datahub-lineage-file", "datahub-lite", "datahub-pg-queue", "datahub-rest", "dataplex", "db2", "dbt", "dbt-cloud", "debug-recording", "delta-lake", "dlt", "doris", "dremio", "druid", "duckdb", "dynamodb", "elasticsearch", "excel", "fabric-data-factory", "fabric-onelake", "feast", "fivetran", "flink", "gcp-secret-manager", "gcs", "gcs-slim", "github-documents", "gitlab-documents", "glue", "google-drive", "grafana", "hana", "hex", "hightouch", "hive", "hive-metastore", "iceberg", "iceberg-catalog", "informatica", "informix", "json-schema", "kafka", "kafka-connect", "kinesis", "langfuse", "ldap", "looker", "lookml", "mariadb", "matillion-dpc", "metabase", "microstrategy", "mlflow", "mode", "mongodb", "montecarlo", "mssql", "mssql-odbc", "mysql", "neo4j", "nifi", "notion", "odcs", "okta", "omni", "onnx-embeddings", "openapi", "oracle", "pinecone", "postgres", "powerbi", "powerbi-report-server", "preset", "presto", "presto-on-hive", "pulsar", "qlik-sense", "quicksight", "rdf", "redash", "redshift", "redshift-slim", "s3", "s3-slim", "sac", "sagemaker", "salesforce", "sap-datasphere", "sigma", "slack", "snaplogic", "snowflake", "snowflake-queries", "snowflake-slim", "snowflake-summary", "snowplow", "sns", "sql-parser", "sql-queries", "sqlalchemy", "sqs", "starburst-trino-usage", "starrocks", "superset", "sync-file-emitter", "tableau", "teradata", "thoughtspot", "tidb", "timescaledb", "trino", "unity-catalog", "unstructured", "vertexai", "vertica", "all", "dev", "docs", "lint", "testing-utils", "integration-tests", "debug"]
+provides-extras = ["base", "abs", "abs-slim", "aerospike", "airbyte", "athena", "aws-secret-manager", "azure-ad", "azure-analysis-services", "azure-auth", "azure-data-factory", "bigid", "bigquery", "bigquery-queries", "bigquery-slim", "cassandra", "circuit-breaker", "clickhouse", "clickhouse-usage", "cockroachdb", "confluence", "csv-enricher", "cube", "databricks", "datahub", "datahub-business-glossary", "datahub-debug", "datahub-documents", "datahub-gc", "datahub-kafka", "datahub-lineage-file", "datahub-lite", "datahub-pg-queue", "datahub-rest", "dataplex", "db2", "dbt", "dbt-cloud", "debug-recording", "delta-lake", "dlt", "doris", "dremio", "druid", "duckdb", "dynamodb", "elasticsearch", "excel", "fabric-data-factory", "fabric-onelake", "feast", "fivetran", "flink", "gcp-secret-manager", "gcs", "gcs-slim", "github-documents", "gitlab-documents", "glue", "google-drive", "grafana", "hana", "hex", "hightouch", "hive", "hive-metastore", "iceberg", "iceberg-catalog", "informatica", "informix", "json-schema", "kafka", "kafka-connect", "kinesis", "langfuse", "ldap", "looker", "lookml", "mariadb", "matillion-dpc", "metabase", "microstrategy", "mlflow", "mode", "mongodb", "montecarlo", "mssql", "mssql-odbc", "mysql", "neo4j", "nifi", "notion", "odcs", "okta", "omni", "onnx-embeddings", "openapi", "opensearch", "oracle", "pinecone", "postgres", "powerbi", "powerbi-report-server", "preset", "presto", "presto-on-hive", "pulsar", "qlik-sense", "quicksight", "rdf", "redash", "redshift", "redshift-slim", "s3", "s3-slim", "sac", "sagemaker", "salesforce", "sap-datasphere", "sigma", "slack", "snaplogic", "snowflake", "snowflake-queries", "snowflake-slim", "snowflake-summary", "snowplow", "sns", "sql-parser", "sql-queries", "sqlalchemy", "sqs", "starburst-trino-usage", "starrocks", "superset", "sync-file-emitter", "tableau", "teradata", "thoughtspot", "tidb", "timescaledb", "trino", "unity-catalog", "unstructured", "vertexai", "vertica", "all", "dev", "docs", "lint", "testing-utils", "integration-tests", "debug"]
 
 [[package]]
 name = "adlfs"
@@ -4036,11 +4094,32 @@ wheels = [
 
 [[package]]
 name = "bracex"
-version = "2.6"
+version = "3.2.4"
 source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/63/9a/fec38644694abfaaeca2798b58e276a8e61de49e2e37494ace423395febc/bracex-2.6.tar.gz", hash = "sha256:98f1347cd77e22ee8d967a30ad4e310b233f7754dbf31ff3fceb76145ba47dc7", size = 26642, upload-time = "2025-06-22T19:12:31.254Z" }
+resolution-markers = [
+    "python_full_version >= '3.11' and python_full_version < '3.11.5' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "python_full_version >= '3.11' and python_full_version < '3.11.5' and platform_machine == 'arm64' and sys_platform == 'darwin'",
+]
+sdist = { url = "https://files.pythonhosted.org/packages/66/6f/95a6fcb1c430007cda4122c77aace4541fba297f08e2be791ab235a4c548/bracex-3.2.4.tar.gz", hash = "sha256:c1e67eb59f81445dee15b2c588b7c81352b697cfbd6c4931a2943ea6b71eb5ea", size = 35456, upload-time = "2026-11-20T13:05:37.452Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/9d/2a/9186535ce58db529927f6cf5990a849aa9e052eea3e2cfefe20b9e1802da/bracex-2.6-py3-none-any.whl", hash = "sha256:0b0049264e7340b3ec782b5cb99beb325f36c3782a32e36e876452fd49a09952", size = 11508, upload-time = "2025-06-22T19:12:29.781Z" },
+    { url = "https://files.pythonhosted.org/packages/a1/5b/7b404360cc0946686cae68ee564d859a7c57379d190c88edec18fcdc9396/bracex-3.2.4-py3-none-any.whl", hash = "sha256:82e9e738b63fca213c33211d30b0b1ca330896a1091736e78da2c1bcda93ab30", size = 14207, upload-time = "2026-11-20T13:05:35.996Z" },
+]
+
+[[package]]
+name = "bracex"
+version = "3.4"
+source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "python_full_version == '3.13.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "python_full_version == '3.13.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
+    "python_full_version == '3.12.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "python_full_version == '3.12.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
+    "python_full_version >= '3.11.5' and python_full_version < '3.12' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine == 'arm64' and sys_platform == 'darwin'",
+]
+sdist = { url = "https://files.pythonhosted.org/packages/e5/26/46723beea0b22496e0f7aa45652d931ee6fcbe4b50b48b9ce5a5eeb30914/bracex-3.4.tar.gz", hash = "sha256:97b698bd66691da354db9b8886070376ca7d42b104de2b520c67d251eeffbff8", size = 38851, upload-time = "2026-12-19T21:08:06.596Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e4/4b/b322c5385edcae83de32f8a00cbf573c4d01f300cd45d05f9372fd0da86a/bracex-3.4-py3-none-any.whl", hash = "sha256:75f1957b8ce1f673f3d39adcf2706436a8e8a380b631fdf3f4485fe25623f86f", size = 15320, upload-time = "2026-12-19T21:08:05.517Z" },
 ]
 
 [[package]]
@@ -13208,14 +13287,38 @@ wheels = [
 
 [[package]]
 name = "wcmatch"
-version = "10.1"
+version = "13.0"
 source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "bracex" },
+resolution-markers = [
+    "python_full_version >= '3.11' and python_full_version < '3.11.5' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "python_full_version >= '3.11' and python_full_version < '3.11.5' and platform_machine == 'arm64' and sys_platform == 'darwin'",
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/79/3e/c0bdc27cf06f4e47680bd5803a07cb3dfd17de84cde92dd217dcb9e05253/wcmatch-10.1.tar.gz", hash = "sha256:f11f94208c8c8484a16f4f48638a85d771d9513f4ab3f37595978801cb9465af", size = 117421, upload-time = "2025-06-22T19:14:02.49Z" }
+dependencies = [
+    { name = "bracex", version = "3.2.4", source = { registry = "https://pypi.org/simple" } },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/5c/95/a3da8f664ecc0700479de06a9e32178e53bd2c1166e77bf7d19fd43c4c89/wcmatch-13.0.tar.gz", hash = "sha256:ca57423a80aed39b7fb7f8b5def379df1eeab7b7a9c413e34f5a45c8a119e70c", size = 189360, upload-time = "2026-12-01T15:24:00.979Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/eb/d8/0d1d2e9d3fabcf5d6840362adcf05f8cf3cd06a73358140c3a97189238ae/wcmatch-10.1-py3-none-any.whl", hash = "sha256:5848ace7dbb0476e5e55ab63c6bbd529745089343427caa5537f230cc01beb8a", size = 39854, upload-time = "2025-06-22T19:14:00.978Z" },
+    { url = "https://files.pythonhosted.org/packages/71/05/d987383e0da4b35e9c17010d616ef8fd978c462874cbed0c6795e198b6a6/wcmatch-13.0-py3-none-any.whl", hash = "sha256:361b2da2edc9bc70dc0ca2ac4b7c5b7d2739f922b6e340e711a53dfdd3f89822", size = 57413, upload-time = "2026-12-01T15:23:59.885Z" },
+]
+
+[[package]]
+name = "wcmatch"
+version = "13.0.2"
+source = { registry = "https://pypi.org/simple" }
+resolution-markers = [
+    "python_full_version == '3.13.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "python_full_version == '3.13.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
+    "python_full_version == '3.12.*' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "python_full_version == '3.12.*' and platform_machine == 'arm64' and sys_platform == 'darwin'",
+    "python_full_version >= '3.11.5' and python_full_version < '3.12' and (platform_machine != 'arm64' or sys_platform != 'darwin')",
+    "python_full_version >= '3.11.5' and python_full_version < '3.12' and platform_machine == 'arm64' and sys_platform == 'darwin'",
+]
+dependencies = [
+    { name = "bracex", version = "3.4", source = { registry = "https://pypi.org/simple" } },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/73/4d/175fe4afa45e3dbdfdb7fb261f46b8061233e11f0251c09a3d08f14a0cf2/wcmatch-13.0.2.tar.gz", hash = "sha256:d11f6f1990fdd1e789228af4149ad7967ba9cd8a1c94a2aba9fa7d68afdb12c2", size = 202211, upload-time = "2026-12-19T21:28:30.018Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/53/7c/f87a69260483dc5a871cc95fbd2f07feb0e65ece3901d2daf2c9a88e882c/wcmatch-13.0.2-py3-none-any.whl", hash = "sha256:e1ec0c2dd63ac766fdc8cedcc20786cb76593bdb7f6051665e756a07ef6d5cf9", size = 59556, upload-time = "2026-12-19T21:28:28.625Z" },
 ]
 
 [[package]]

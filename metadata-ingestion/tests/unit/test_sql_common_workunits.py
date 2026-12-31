@@ -115,6 +115,7 @@ def test_table_and_view_aspect_values(tmp_path: Path) -> None:
     assert _aspect(rows, TABLE, "datasetProperties") == {
         "customProperties": {},
         "name": "t",
+        "qualifiedName": "main.t",
         "tags": [],
     }
     table_schema = _aspect(rows, TABLE, "schemaMetadata")
@@ -129,6 +130,7 @@ def test_table_and_view_aspect_values(tmp_path: Path) -> None:
     assert _aspect(rows, VIEW, "status") == {"removed": False}
     view_properties = _aspect(rows, VIEW, "datasetProperties")
     assert view_properties["name"] == "v"
+    assert view_properties["qualifiedName"] == "main.v"
     assert view_properties["customProperties"] == {
         "is_view": "True",
         "view_definition": "CREATE VIEW v AS SELECT a, b FROM t",

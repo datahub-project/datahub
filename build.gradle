@@ -353,7 +353,7 @@ project.ext.externalDependency = [
     'jgrapht': 'org.jgrapht:jgrapht-core:1.5.3',
     'jna': 'net.java.dev.jna:jna:5.12.1',
     'jsonPatch': 'jakarta.json:jakarta.json-api:2.1.3',
-    'jsonPathImpl': 'org.eclipse.parsson:parsson:1.1.6',
+    'jsonPathImpl': 'org.eclipse.parsson:parsson:1.1.9',
     'jsonSimple': 'com.googlecode.json-simple:json-simple:1.1.1',
     'jsonSmart': 'net.minidev:json-smart:2.6.1', // CVE-2026-113602
     'json': 'org.json:json:20260814',
@@ -1267,6 +1267,7 @@ tasks.register('lintCheck') {
   dependsOn(':datahub-web-react:docusaurusMarkdownLint')
   dependsOn('agentDocsLint')
   dependsOn(':docs-website:yarnLint')
+  dependsOn(':datahub-upgrade:checkTestDuplicates')
   dependsOn { spotlessTaskPaths('spotlessCheck') }
 }
 

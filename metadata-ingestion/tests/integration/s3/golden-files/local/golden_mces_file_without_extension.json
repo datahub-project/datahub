@@ -29,6 +29,7 @@
                 "size_in_bytes": "172"
             },
             "name": "small",
+            "qualifiedName": "tests/integration/s3/test_data/local_system/folder_a/folder_aa/folder_aaa/no_extension/small",
             "description": "",
             "tags": []
         }

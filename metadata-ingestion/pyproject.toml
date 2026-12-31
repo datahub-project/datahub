@@ -103,7 +103,8 @@ abs = [
     "tableschema>=1.20.2,<2.0.0",
     "tzdata>=2022.7,<2030",
     "ujson>=5.12.1,<6.0.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
 ]
 
 abs-slim = [
@@ -117,7 +118,8 @@ abs-slim = [
     "smart-open[azure]>=5.2.1,<8.0.0",
     "tableschema>=1.20.2,<2.0.0",
     "ujson>=5.12.1,<6.0.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
 ]
 
 aerospike = [
@@ -186,7 +188,8 @@ bigquery = [
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
     "sqlparse>=0.6.1,<1.0.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
 ]
 
 bigquery-queries = [
@@ -202,7 +205,8 @@ bigquery-queries = [
     "sqlalchemy>=2.0.0,<2.1",
     "sqlglot[c]==30.22.0",
     "sqlparse>=0.6.1,<1.0.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
 ]
 
 bigquery-slim = [
@@ -213,7 +217,8 @@ bigquery-slim = [
     "more-itertools>=8.12.0,<11.0.0",
     "parse>=1.19.0,<2.0.0",
     "sqlalchemy-bigquery>=1.5.0,<2.0.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
 ]
 
 cassandra = [
@@ -406,7 +411,8 @@ delta-lake = [
     "smart-open[azure,s3]>=5.2.1,<8.0.0",
     "tableschema>=1.20.2,<2.0.0",
     "ujson>=5.12.1,<6.0.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
 ]
 
 dlt = [
@@ -474,7 +480,8 @@ excel = [
     "smart-open[azure]>=5.2.1,<8.0.0",
     "tableschema>=1.20.2,<2.0.0",
     "ujson>=5.12.1,<6.0.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
 ]
 
 fabric-data-factory = [
@@ -524,7 +531,8 @@ fivetran = [
     "sqlglot[c]==30.22.0",
     "tenacity>=8.0.1,<9.0.0",
     "tzdata>=2022.7,<2030",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
 ]
 
 flink = [
@@ -550,7 +558,8 @@ gcs = [
     "tableschema>=1.20.2,<2.0.0",
     "tzdata>=2022.7,<2030",
     "ujson>=5.12.1,<6.0.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
 ]
 
 gcs-slim = [
@@ -566,7 +575,8 @@ gcs-slim = [
     "tableschema>=1.20.2,<2.0.0",
     "tzdata>=2022.7,<2030",
     "ujson>=5.12.1,<6.0.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
 ]
 
 github-documents = []
@@ -582,7 +592,8 @@ glue = [
     "parse>=1.19.0,<2.0.0",
     "sqlglot[c]==30.22.0",
     "sqlparse>=0.6.1,<1.0.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
 ]
 
 google-drive = [
@@ -860,6 +871,13 @@ openapi = [
     "requests<3.0.0",
 ]
 
+opensearch = [
+    "boto3>=1.35.0,<2.0.0",
+    "botocore!=1.23.0,<2.0.0",
+    "cachetools<6.0.0",
+    "opensearch-py>=3.0.0,<4.0.0",
+]
+
 oracle = [
     "cachetools<6.0.0",
     "greenlet<4.0.0",
@@ -936,7 +954,8 @@ qlik-sense = [
     "parse>=1.19.0,<2.0.0",
     "requests<3.0.0",
     "sqlglot[c]==30.22.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
     "websocket-client<2.0.0",
 ]
 
@@ -969,7 +988,8 @@ redshift = [
     "sqlglot[c]==30.22.0",
     "sqlparse>=0.6.1,<1.0.0",
     "tenacity>=8.0.1,<9.0.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
 ]
 
 redshift-slim = [
@@ -982,7 +1002,8 @@ redshift-slim = [
     "sqlglot[c]==30.22.0",
     "sqlparse>=0.6.1,<1.0.0",
     "tenacity>=8.0.1,<9.0.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
 ]
 
 s3 = [
@@ -998,7 +1019,8 @@ s3 = [
     "tableschema>=1.20.2,<2.0.0",
     "tzdata>=2022.7,<2030",
     "ujson>=5.12.1,<6.0.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
 ]
 
 s3-slim = [
@@ -1014,7 +1036,8 @@ s3-slim = [
     "tableschema>=1.20.2,<2.0.0",
     "tzdata>=2022.7,<2030",
     "ujson>=5.12.1,<6.0.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
 ]
 
 sac = [
@@ -1065,7 +1088,8 @@ snowflake = [
     "sqlglot[c]==30.22.0",
     "sqlparse>=0.6.1,<1.0.0",
     "tenacity>=8.0.1,<9.0.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
 ]
 
 snowflake-queries = [
@@ -1081,7 +1105,8 @@ snowflake-queries = [
     "sqlglot[c]==30.22.0",
     "sqlparse>=0.6.1,<1.0.0",
     "tenacity>=8.0.1,<9.0.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
 ]
 
 snowflake-slim = [
@@ -1093,7 +1118,8 @@ snowflake-slim = [
     "snowflake-connector-python>=4.7.3,<5.0.0",
     "snowflake-sqlalchemy>=1.11.0,<2.0.0",
     "tenacity>=8.0.1,<9.0.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
 ]
 
 snowflake-summary = [
@@ -1109,7 +1135,8 @@ snowflake-summary = [
     "sqlglot[c]==30.22.0",
     "sqlparse>=0.6.1,<1.0.0",
     "tenacity>=8.0.1,<9.0.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
 ]
 
 snowplow = [
@@ -1380,7 +1407,8 @@ all = [
     "trino[sqlalchemy]>=0.308,<=0.336.0",
     "tzdata>=2022.7,<2030",
     "ujson>=5.12.1,<6.0.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
     "websocket-client<2.0.0",
     "zstd<1.5.6.8",
 ]
@@ -1578,7 +1606,8 @@ dev = [
     "unstructured[md]==0.27.37",
     "urllib3>=2.5.0,<3.0",
     "uvicorn<0.41.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
     "websocket-client<2.0.0",
     "zstd<1.5.6.8",
 ]
@@ -1776,7 +1805,8 @@ docs = [
     "unstructured[md]==0.27.37",
     "urllib3>=2.5.0,<3.0",
     "uvicorn<0.41.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
     "websocket-client<2.0.0",
     "zstd<1.5.6.8",
 ]
@@ -1860,7 +1890,8 @@ integration-tests = [
     "thrift-sasl>=0.4.3,<1.0.0",
     "ujson>=5.12.1,<6.0.0",
     "vcrpy>=8.2.0,<9.0",
-    "wcmatch>=10.1,<13.0.0",
+    "wcmatch>=10.1,<13.0.0; python_version < '3.11'",
+    "wcmatch>=13.0,<14.0.0; python_version >= '3.11'",
     "zstd<1.5.6.8",
 ]
 
@@ -1966,6 +1997,7 @@ superset = "datahub.ingestion.source.superset:SupersetSource"
 preset = "datahub.ingestion.source.preset:PresetSource"
 tableau = "datahub.ingestion.source.tableau.tableau:TableauSource"
 openapi = "datahub.ingestion.source.openapi:OpenApiSource"
+opensearch = "datahub.ingestion.source.opensearch:OpenSearchSource"
 metabase = "datahub.ingestion.source.metabase.source:MetabaseSource"
 microstrategy = "datahub.ingestion.source.microstrategy.source:MicroStrategySource"
 teradata = "datahub.ingestion.source.sql.teradata:TeradataSource"

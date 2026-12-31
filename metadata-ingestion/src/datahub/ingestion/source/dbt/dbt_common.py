@@ -1052,7 +1052,7 @@ class DBTCommonConfig(
                 "For PATCH semantics consider using the datahub-rest sink or "
                 "provide a datahub_api: configuration on your ingestion recipe"
             )
-        return write_semantics
+        return write_semantics.upper()
 
     @field_validator("meta_mapping", mode="after")
     @classmethod
@@ -2215,6 +2215,14 @@ class DBTNode:
         if is_dremio_platform(target_platform) and self.schema == DBT_DREMIO_NO_SCHEMA:
             return None
         return self.schema
+
+    def get_target_qualified_name(self, target_platform: str) -> str:
+        if self.is_semantic_model():
+            return self.dbt_name
+        fqn = self._join_parts(
+            [self.database, self._target_platform_schema(target_platform), self.name]
+        )
+        return fqn.replace('"', "")
 
     def get_target_platform_fqn(self, target_platform: str) -> str:
         """The name the target platform's own source gives this node's dataset.
@@ -5181,11 +5189,23 @@ class DBTSourceBase(StatefulIngestionSourceBase):
 
                     if self.config.incremental_lineage:
                         # We only generate incremental lineage for non-dbt nodes.
-                        yield from upstream_lineage_patch_builder(
+                        patch = upstream_lineage_patch_builder(
                             urn=node_datahub_urn,
                             aspect=upstreams_lineage_class,
                             system_metadata=None,
-                        ).as_workunits(is_primary_source=False)
+                        )
+                        if patch.skipped:
+                            self.report.warning(
+                                title="Dropped part of a dataset's lineage",
+                                message=(
+                                    "Some column lineage could not be expressed "
+                                    "as a patch and was omitted."
+                                ),
+                                context=(
+                                    f"{node_datahub_urn}: {', '.join(patch.skipped)}"
+                                ),
+                            )
+                        yield from patch.builder.as_workunits(is_primary_source=False)
                     else:
                         yield MetadataChangeProposalWrapper(
                             entityUrn=node_datahub_urn,
@@ -5493,22 +5513,33 @@ class DBTSourceBase(StatefulIngestionSourceBase):
         node_datahub_urn: str,
         existing_properties: Optional[DatasetPropertiesClass],
     ) -> Iterable[MetadataWorkUnit]:
-        """Set datasetProperties.name on a target entity the warehouse has not ingested.
+        """Name a target entity the warehouse has not ingested.
+
+        Fills datasetProperties.name and qualifiedName independently.
 
         node.name is the warehouse-side table name (identifier and alias already
         applied) and is the last segment of the entity's urn, so it matches what
         the warehouse connector would write for the same table.
 
-        An existing name is never replaced: the patch only fills a gap. That also
-        keeps re-runs quiet, since the name written by an earlier run is read back
+        Existing values are never replaced: the patch only fills gaps. That also
+        keeps re-runs quiet, since the values written by an earlier run are read back
         (from the prefetch) here rather than proposed again.
         """
-        if existing_properties is not None and existing_properties.name:
+        needs_name = existing_properties is None or not existing_properties.name
+        needs_qualified_name = (
+            existing_properties is None or not existing_properties.qualifiedName
+        )
+        if not needs_name and not needs_qualified_name:
             return
 
-        self.report.num_target_display_names_set += 1
         patch = DatasetPatchBuilder(node_datahub_urn)
-        patch.set_display_name(node.name)
+        if needs_name:
+            self.report.num_target_display_names_set += 1
+            patch.set_display_name(node.name)
+        if needs_qualified_name:
+            patch.set_qualified_name(
+                node.get_target_qualified_name(self.config.target_platform)
+            )
         yield from patch.as_workunits(is_primary_source=False)
 
     def _resolve_container_browse_path_entries(
@@ -5624,6 +5655,7 @@ class DBTSourceBase(StatefulIngestionSourceBase):
             customProperties=custom_props,
             tags=node.tags,
             name=node.name,
+            qualifiedName=node.get_db_fqn(),
         )
         dbt_properties.externalUrl = self.get_external_url(node)
 

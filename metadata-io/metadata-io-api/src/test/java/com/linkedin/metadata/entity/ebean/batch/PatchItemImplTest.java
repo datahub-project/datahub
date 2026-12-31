@@ -3,6 +3,7 @@ package com.linkedin.metadata.entity.ebean.batch;
 import static com.linkedin.metadata.Constants.CONTAINER_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.DATASET_ENTITY_NAME;
 import static com.linkedin.metadata.Constants.DATASET_PROPERTIES_ASPECT_NAME;
+import static com.linkedin.metadata.Constants.FORMS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.GLOBAL_TAGS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.GLOSSARY_TERMS_ASPECT_NAME;
 import static com.linkedin.metadata.Constants.IF_ENTITY_EXISTS_HEADER_NAME;
@@ -17,6 +18,11 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableList;
 import com.linkedin.common.AuditStamp;
+import com.linkedin.common.FormAssociation;
+import com.linkedin.common.FormAssociationArray;
+import com.linkedin.common.FormPromptAssociation;
+import com.linkedin.common.FormPromptAssociationArray;
+import com.linkedin.common.Forms;
 import com.linkedin.common.GlossaryTerms;
 import com.linkedin.common.SubTypes;
 import com.linkedin.common.urn.Urn;
@@ -28,6 +34,7 @@ import com.linkedin.dataset.DatasetProperties;
 import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.patch.GenericJsonPatch;
+import com.linkedin.metadata.aspect.patch.builder.FormsPatchBuilder;
 import com.linkedin.metadata.aspect.patch.template.AspectTemplateEngine;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.models.registry.EntityRegistry;
@@ -887,6 +894,86 @@ public class PatchItemImplTest {
                         new SubTypes().setTypeNames(new StringArray("storedValue")),
                         aspectRetriever));
     assertFalse(e.getMessage().contains("storedValue"), e.getMessage());
+  }
+
+  /**
+   * A prompt patched under a form the asset does not have leaves that form without its urn. Record
+   * validation rejects that patch.
+   */
+  @Test
+  public void testCompletePromptUnderFormNotOnAssetIsRejected() {
+    Urn formOnAsset = UrnUtils.getUrn("urn:li:form:onAsset");
+    Urn formNotOnAsset = UrnUtils.getUrn("urn:li:form:notOnAsset");
+    Forms stored =
+        new Forms()
+            .setIncompleteForms(
+                new FormAssociationArray(
+                    new FormAssociation()
+                        .setUrn(formOnAsset)
+                        .setIncompletePrompts(new FormPromptAssociationArray())
+                        .setCompletedPrompts(new FormPromptAssociationArray())))
+            .setCompletedForms(new FormAssociationArray());
+    FormPromptAssociation prompt =
+        new FormPromptAssociation().setId("prompt-1").setLastModified(auditStamp);
+
+    PatchItemImpl underAbsentForm = completePromptPatch(formNotOnAsset, prompt);
+    assertThrows(
+        ValidationException.class, () -> underAbsentForm.applyPatch(stored, aspectRetriever));
+
+    // The same prompt under the form the asset has is written.
+    Forms written =
+        completePromptPatch(formOnAsset, prompt)
+            .applyPatch(stored, aspectRetriever)
+            .getAspect(Forms.class);
+    assertEquals(written.getIncompleteForms().size(), 1);
+    FormAssociation form = written.getIncompleteForms().get(0);
+    assertEquals(form.getUrn(), formOnAsset);
+    assertEquals(form.getCompletedPrompts().size(), 1);
+    assertEquals(form.getCompletedPrompts().get(0).getId(), "prompt-1");
+  }
+
+  /** forceGenericPatch skips the forms template, so an index path into the arrays still applies. */
+  @Test
+  public void testForcedGenericFormsPatchAppliesIndexPath() {
+    Urn storedForm = UrnUtils.getUrn("urn:li:form:stored");
+    Urn addedForm = UrnUtils.getUrn("urn:li:form:added");
+    Forms stored =
+        new Forms()
+            .setIncompleteForms(new FormAssociationArray(new FormAssociation().setUrn(storedForm)))
+            .setCompletedForms(new FormAssociationArray());
+
+    GenericJsonPatch.PatchOp patchOp = new GenericJsonPatch.PatchOp();
+    patchOp.setOp("add");
+    patchOp.setPath("/incompleteForms/0");
+    patchOp.setValue(
+        objectMapper.convertValue(Map.of("urn", addedForm.toString()), JsonNode.class));
+    GenericJsonPatch genericJsonPatch =
+        GenericJsonPatch.builder().patch(List.of(patchOp)).forceGenericPatch(true).build();
+
+    MetadataChangeProposal mcp = new MetadataChangeProposal();
+    mcp.setEntityUrn(urn);
+    mcp.setEntityType(DATASET_ENTITY_NAME);
+    mcp.setAspectName(FORMS_ASPECT_NAME);
+    mcp.setChangeType(ChangeType.PATCH);
+    mcp.setAspect(GenericRecordUtils.serializePatch(genericJsonPatch, objectMapper));
+
+    Forms written =
+        PatchItemImpl.builder()
+            .build(mcp, auditStamp, entityRegistry)
+            .applyPatch(stored, aspectRetriever)
+            .getAspect(Forms.class);
+
+    assertEquals(written.getIncompleteForms().size(), 2);
+    assertEquals(written.getIncompleteForms().get(0).getUrn(), addedForm);
+    assertEquals(written.getIncompleteForms().get(1).getUrn(), storedForm);
+  }
+
+  private PatchItemImpl completePromptPatch(Urn formUrn, FormPromptAssociation prompt) {
+    return PatchItemImpl.builder()
+        .build(
+            new FormsPatchBuilder().urn(urn).completePrompt(formUrn, prompt).build(),
+            auditStamp,
+            entityRegistry);
   }
 
   private PatchItemImpl patchFor(String aspectName, String ops) {

@@ -594,9 +594,10 @@ class SnowflakeSchemaGenerator(SnowflakeStructuredReportMixin):
             )
 
         try:
-            for schema in self.data_dictionary.get_schemas_for_database(
+            listed_schemas = self.data_dictionary.get_schemas_for_database(
                 db_name, schema_filter
-            ):
+            )
+            for schema in listed_schemas:
                 self.report.report_entity_scanned(schema.name, "schema")
 
                 if self.config.push_down_metadata_patterns:
@@ -623,13 +624,14 @@ class SnowflakeSchemaGenerator(SnowflakeStructuredReportMixin):
                     db_name,
                     exc=e,
                 )
-
-        if not schemas:
-            self.structured_reporter.warning(
-                "No schemas found in database. If schemas exist, please grant USAGE permissions on them.",
-                db_name,
-            )
         else:
+            if not listed_schemas:
+                self.structured_reporter.warning(
+                    "No schemas found in database. If schemas exist, please grant USAGE permissions on them.",
+                    db_name,
+                )
+
+        if schemas:
             snowflake_db.schemas = schemas
 
     def _process_schema(

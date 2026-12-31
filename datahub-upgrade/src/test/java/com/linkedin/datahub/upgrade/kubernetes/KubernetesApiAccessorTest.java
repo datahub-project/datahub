@@ -24,6 +24,7 @@ import io.fabric8.kubernetes.api.model.apps.Deployment;
 import io.fabric8.kubernetes.api.model.apps.DeploymentBuilder;
 import io.fabric8.kubernetes.api.model.apps.DeploymentList;
 import io.fabric8.kubernetes.client.KubernetesClient;
+import io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL;
 import io.fabric8.kubernetes.client.dsl.MixedOperation;
 import io.fabric8.kubernetes.client.dsl.Resource;
 import io.fabric8.kubernetes.client.dsl.RollableScalableResource;
@@ -205,27 +206,11 @@ public class KubernetesApiAccessorTest {
 
   @Test
   public void testGetDeploymentNameByLabelReturnsNameWhenMatch() {
-    Deployment deployment =
-        new DeploymentBuilder()
-            .withNewMetadata()
-            .withName("gms-deployment")
-            .withNamespace(NAMESPACE)
-            .endMetadata()
-            .withNewSpec()
-            .endSpec()
-            .build();
+    Deployment deployment = namedDeployment("gms-deployment");
     DeploymentList list = new DeploymentList();
     list.setItems(List.of(deployment));
 
-    KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.list(any())).thenReturn(list);
+    KubernetesClient client = mockLabelLookup(list);
 
     KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
     assertEquals(accessor.getDeploymentNameByLabel("app=gms", NAMESPACE), "gms-deployment");
@@ -236,15 +221,7 @@ public class KubernetesApiAccessorTest {
     DeploymentList list = new DeploymentList();
     list.setItems(List.of());
 
-    KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.list(any())).thenReturn(list);
+    KubernetesClient client = mockLabelLookup(list);
 
     KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
     assertNull(accessor.getDeploymentNameByLabel("app=gms", NAMESPACE));
@@ -266,27 +243,11 @@ public class KubernetesApiAccessorTest {
 
   @Test
   public void testGetDeploymentByNamePatternReturnsNameWhenMatch() {
-    Deployment deployment =
-        new DeploymentBuilder()
-            .withNewMetadata()
-            .withName("datahub-mae-consumer")
-            .withNamespace(NAMESPACE)
-            .endMetadata()
-            .withNewSpec()
-            .endSpec()
-            .build();
+    Deployment deployment = namedDeployment("datahub-mae-consumer");
     DeploymentList list = new DeploymentList();
     list.setItems(List.of(deployment));
 
-    KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.list()).thenReturn(list);
+    KubernetesClient client = mockDeploymentList(list);
 
     KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
     assertEquals(accessor.getDeploymentByNamePattern("mae", NAMESPACE), "datahub-mae-consumer");
@@ -305,34 +266,14 @@ public class KubernetesApiAccessorTest {
             .endSpec()
             .build();
 
-    KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.withName("gms")).thenReturn(resource);
-    when(resource.get()).thenReturn(deployment);
-
-    KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
+    KubernetesApiAccessor accessor = accessorForDeployment(deployment);
     assertEquals(accessor.getDeploymentReplicas("gms", NAMESPACE), 3);
   }
 
   @Test
   public void testGetDeploymentReplicasReturnsZeroWhenDeploymentNull() {
     KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.withName(anyString())).thenReturn(resource);
+    var resource = mockAnyResource(client);
     when(resource.get()).thenReturn(null);
 
     KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
@@ -342,36 +283,9 @@ public class KubernetesApiAccessorTest {
   @Test
   public void testGetDeploymentEnvReturnsEnvMapFromDeployment() {
     Deployment deployment =
-        new DeploymentBuilder()
-            .withNewMetadata()
-            .withName("gms")
-            .withNamespace(NAMESPACE)
-            .endMetadata()
-            .withNewSpec()
-            .withNewTemplate()
-            .withNewSpec()
-            .addNewContainer()
-            .withName("main")
-            .withEnv(new EnvVar("VAR1", "value1", null), new EnvVar("VAR2", "value2", null))
-            .endContainer()
-            .endSpec()
-            .endTemplate()
-            .endSpec()
-            .build();
+        deploymentWithEnv(new EnvVar("VAR1", "value1", null), new EnvVar("VAR2", "value2", null));
 
-    KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.withName("gms")).thenReturn(resource);
-    when(resource.get()).thenReturn(deployment);
-
-    KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
+    KubernetesApiAccessor accessor = accessorForDeployment(deployment);
     Map<String, String> env = accessor.getDeploymentEnv("gms", NAMESPACE);
     assertEquals(env.get("VAR1"), "value1");
     assertEquals(env.get("VAR2"), "value2");
@@ -380,15 +294,7 @@ public class KubernetesApiAccessorTest {
   @Test
   public void testScaleDeploymentCallsScale() {
     KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.withName("gms")).thenReturn(resource);
+    var resource = mockGmsResource(client);
 
     KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
     accessor.scaleDeployment("gms", NAMESPACE, 0);
@@ -415,21 +321,10 @@ public class KubernetesApiAccessorTest {
             .build();
 
     KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.withName("gms")).thenReturn(resource);
-    when(resource.get()).thenReturn(deployment);
+    var resource = mockGmsDeployment(client, deployment);
     when(resource.edit(any(UnaryOperator.class))).thenReturn(deployment);
 
-    KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
-    accessor.setDeploymentEnv("gms", NAMESPACE, Map.of("KEY", "value"));
-    verify(resource).edit(any(UnaryOperator.class));
+    setAndVerifyDeploymentEnv(client, resource);
   }
 
   @Test
@@ -632,13 +527,7 @@ public class KubernetesApiAccessorTest {
   @Test
   public void testGetDeploymentNameByLabelReturnsNullWhenListThrows() {
     KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
+    var deploymentsOp = mockDeployments(client);
     when(deploymentsOp.list(any())).thenThrow(new RuntimeException("API error"));
     KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
     assertNull(accessor.getDeploymentNameByLabel("app=gms", NAMESPACE));
@@ -650,15 +539,7 @@ public class KubernetesApiAccessorTest {
     deployment.setMetadata(null);
     DeploymentList list = new DeploymentList();
     list.setItems(List.of(deployment));
-    KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.list(any())).thenReturn(list);
+    KubernetesClient client = mockLabelLookup(list);
     KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
     assertNull(accessor.getDeploymentNameByLabel("app=gms", NAMESPACE));
   }
@@ -667,15 +548,7 @@ public class KubernetesApiAccessorTest {
   public void testGetDeploymentByNamePatternReturnsNullWhenListNull() {
     DeploymentList list = new DeploymentList();
     list.setItems(null);
-    KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.list()).thenReturn(list);
+    KubernetesClient client = mockDeploymentList(list);
     KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
     assertNull(accessor.getDeploymentByNamePattern("mae", NAMESPACE));
   }
@@ -683,13 +556,7 @@ public class KubernetesApiAccessorTest {
   @Test
   public void testGetDeploymentByNamePatternReturnsNullWhenListThrows() {
     KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
+    var deploymentsOp = mockDeployments(client);
     when(deploymentsOp.list()).thenThrow(new RuntimeException("API error"));
     KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
     assertNull(accessor.getDeploymentByNamePattern("mae", NAMESPACE));
@@ -697,26 +564,10 @@ public class KubernetesApiAccessorTest {
 
   @Test
   public void testGetDeploymentByNamePatternReturnsNullWhenNoMatch() {
-    Deployment deployment =
-        new DeploymentBuilder()
-            .withNewMetadata()
-            .withName("other-app")
-            .withNamespace(NAMESPACE)
-            .endMetadata()
-            .withNewSpec()
-            .endSpec()
-            .build();
+    Deployment deployment = namedDeployment("other-app");
     DeploymentList list = new DeploymentList();
     list.setItems(List.of(deployment));
-    KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.list()).thenReturn(list);
+    KubernetesClient client = mockDeploymentList(list);
     KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
     assertNull(accessor.getDeploymentByNamePattern("mae", NAMESPACE));
   }
@@ -726,60 +577,22 @@ public class KubernetesApiAccessorTest {
     Deployment deployment =
         new DeploymentBuilder().withNewMetadata().withName("gms").endMetadata().build();
     deployment.setSpec(null);
-    KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.withName("gms")).thenReturn(resource);
-    when(resource.get()).thenReturn(deployment);
-    KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
+    KubernetesApiAccessor accessor = accessorForDeployment(deployment);
     assertEquals(accessor.getDeploymentReplicas("gms", NAMESPACE), 0);
   }
 
   @Test
   public void testGetDeploymentReplicasReturnsZeroWhenReplicasNull() {
-    Deployment deployment =
-        new DeploymentBuilder()
-            .withNewMetadata()
-            .withName("gms")
-            .withNamespace(NAMESPACE)
-            .endMetadata()
-            .withNewSpec()
-            .endSpec()
-            .build();
+    Deployment deployment = namedDeployment("gms");
     deployment.getSpec().setReplicas(null);
-    KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.withName("gms")).thenReturn(resource);
-    when(resource.get()).thenReturn(deployment);
-    KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
+    KubernetesApiAccessor accessor = accessorForDeployment(deployment);
     assertEquals(accessor.getDeploymentReplicas("gms", NAMESPACE), 0);
   }
 
   @Test
   public void testGetDeploymentReplicasReturnsZeroWhenException() {
     KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.withName(anyString())).thenReturn(resource);
+    var resource = mockAnyResource(client);
     when(resource.get()).thenThrow(new RuntimeException("API error"));
     KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
     assertEquals(accessor.getDeploymentReplicas("gms", NAMESPACE), 0);
@@ -787,82 +600,21 @@ public class KubernetesApiAccessorTest {
 
   @Test
   public void testGetDeploymentEnvReturnsEmptyWhenDeploymentNull() {
-    KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.withName("gms")).thenReturn(resource);
-    when(resource.get()).thenReturn(null);
-    KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
+    KubernetesApiAccessor accessor = accessorForDeployment(null);
     assertTrue(accessor.getDeploymentEnv("gms", NAMESPACE).isEmpty());
   }
 
   @Test
   public void testGetDeploymentEnvReturnsEmptyWhenNoContainers() {
-    Deployment deployment =
-        new DeploymentBuilder()
-            .withNewMetadata()
-            .withName("gms")
-            .withNamespace(NAMESPACE)
-            .endMetadata()
-            .withNewSpec()
-            .withNewTemplate()
-            .withNewSpec()
-            .endSpec()
-            .endTemplate()
-            .endSpec()
-            .build();
-    KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.withName("gms")).thenReturn(resource);
-    when(resource.get()).thenReturn(deployment);
-    KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
+    Deployment deployment = deploymentWithoutContainers();
+    KubernetesApiAccessor accessor = accessorForDeployment(deployment);
     assertTrue(accessor.getDeploymentEnv("gms", NAMESPACE).isEmpty());
   }
 
   @Test
   public void testGetDeploymentEnvTreatsNullValueAsEmptyString() {
-    Deployment deployment =
-        new DeploymentBuilder()
-            .withNewMetadata()
-            .withName("gms")
-            .withNamespace(NAMESPACE)
-            .endMetadata()
-            .withNewSpec()
-            .withNewTemplate()
-            .withNewSpec()
-            .addNewContainer()
-            .withName("main")
-            .withEnv(new EnvVar("VAR1", null, null))
-            .endContainer()
-            .endSpec()
-            .endTemplate()
-            .endSpec()
-            .build();
-    KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.withName("gms")).thenReturn(resource);
-    when(resource.get()).thenReturn(deployment);
-    KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
+    Deployment deployment = deploymentWithEnv(new EnvVar("VAR1", null, null));
+    KubernetesApiAccessor accessor = accessorForDeployment(deployment);
     Map<String, String> env = accessor.getDeploymentEnv("gms", NAMESPACE);
     assertEquals(env.get("VAR1"), "");
   }
@@ -870,15 +622,7 @@ public class KubernetesApiAccessorTest {
   @Test
   public void testGetDeploymentEnvReturnsEmptyWhenException() {
     KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.withName("gms")).thenReturn(resource);
+    var resource = mockGmsResource(client);
     when(resource.get()).thenThrow(new RuntimeException("API error"));
     KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
     assertTrue(accessor.getDeploymentEnv("gms", NAMESPACE).isEmpty());
@@ -886,35 +630,10 @@ public class KubernetesApiAccessorTest {
 
   @Test
   public void testSetDeploymentEnvNoOpWhenNoContainers() {
-    Deployment deployment =
-        new DeploymentBuilder()
-            .withNewMetadata()
-            .withName("gms")
-            .withNamespace(NAMESPACE)
-            .endMetadata()
-            .withNewSpec()
-            .withNewTemplate()
-            .withNewSpec()
-            .endSpec()
-            .endTemplate()
-            .endSpec()
-            .build();
+    Deployment deployment = deploymentWithoutContainers();
     KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.withName("gms")).thenReturn(resource);
-    when(resource.get()).thenReturn(deployment);
-    when(resource.edit(any(UnaryOperator.class)))
-        .thenAnswer(inv -> ((UnaryOperator<Deployment>) inv.getArgument(0)).apply(deployment));
-    KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
-    accessor.setDeploymentEnv("gms", NAMESPACE, Map.of("KEY", "value"));
-    verify(resource).edit(any(UnaryOperator.class));
+    var resource = mockEditableDeployment(client, deployment);
+    setAndVerifyDeploymentEnv(client, resource);
   }
 
   @Test
@@ -937,18 +656,7 @@ public class KubernetesApiAccessorTest {
             .endSpec()
             .build();
     KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.withName("gms")).thenReturn(resource);
-    when(resource.get()).thenReturn(deployment);
-    when(resource.edit(any(UnaryOperator.class)))
-        .thenAnswer(inv -> ((UnaryOperator<Deployment>) inv.getArgument(0)).apply(deployment));
+    var resource = mockEditableDeployment(client, deployment);
     KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
     accessor.setDeploymentEnv("gms", NAMESPACE, Map.of("NEW_KEY", "newVal"));
     verify(resource).edit(any(UnaryOperator.class));
@@ -979,16 +687,7 @@ public class KubernetesApiAccessorTest {
     config.setRolloutPollSeconds(1);
     config.setRolloutMaxWaitSeconds(10);
     KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.withName("gms")).thenReturn(resource);
-    when(resource.get()).thenReturn(deployment);
+    var resource = mockGmsDeployment(client, deployment);
     KubernetesApiAccessor accessor = new KubernetesApiAccessor(client, config);
     accessor.waitForRollout("gms", NAMESPACE);
   }
@@ -1095,15 +794,7 @@ public class KubernetesApiAccessorTest {
     config.setRolloutMaxWaitSeconds(30);
     config.setRolloutProgressLogIntervalSeconds(1);
     KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.withName("gms")).thenReturn(resource);
+    var resource = mockGmsResource(client);
     when(resource.get()).thenReturn(stuck, stuck, complete);
     KubernetesApiAccessor accessor = new KubernetesApiAccessor(client, config);
     accessor.waitForRollout("gms", NAMESPACE);
@@ -1281,15 +972,7 @@ public class KubernetesApiAccessorTest {
     config.setRolloutPollSeconds(1);
     config.setRolloutMaxWaitSeconds(2);
     KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.withName("gms")).thenReturn(resource);
+    var resource = mockGmsResource(client);
     when(resource.get()).thenReturn(stuck);
     KubernetesApiAccessor accessor = new KubernetesApiAccessor(client, config);
     assertThrows(RuntimeException.class, () -> accessor.waitForRollout("gms", NAMESPACE));
@@ -1393,14 +1076,8 @@ public class KubernetesApiAccessorTest {
     config.setRolloutPollSeconds(1);
     config.setRolloutMaxWaitSeconds(10);
     KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
+    var deploymentsOp = mockDeployments(client);
     RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
     when(deploymentsOp.withName("missing")).thenReturn(resource);
     when(resource.get()).thenReturn(null);
     KubernetesApiAccessor accessor = new KubernetesApiAccessor(client, config);
@@ -1417,15 +1094,7 @@ public class KubernetesApiAccessorTest {
     noSpec.setMetadata(new ObjectMetaBuilder().withName("gms").build());
     noSpec.setSpec(null);
     KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.withName("gms")).thenReturn(resource);
+    var resource = mockGmsResource(client);
     when(resource.get()).thenReturn(noSpec);
     KubernetesApiAccessor accessor = new KubernetesApiAccessor(client, config);
     accessor.waitForRollout("gms", NAMESPACE);
@@ -1471,15 +1140,7 @@ public class KubernetesApiAccessorTest {
     config.setRolloutPollSeconds(1);
     config.setRolloutMaxWaitSeconds(30);
     KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.withName("gms")).thenReturn(resource);
+    var resource = mockGmsResource(client);
     when(resource.get()).thenReturn(incomplete, complete);
     KubernetesApiAccessor accessor = new KubernetesApiAccessor(client, config);
     accessor.waitForRollout("gms", NAMESPACE);
@@ -1504,15 +1165,7 @@ public class KubernetesApiAccessorTest {
     config.setRolloutPollSeconds(10);
     config.setRolloutMaxWaitSeconds(120);
     KubernetesClient client = mock(KubernetesClient.class);
-    io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL apps =
-        mock(io.fabric8.kubernetes.client.dsl.AppsAPIGroupDSL.class);
-    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
-        mock(MixedOperation.class);
-    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
-    when(client.apps()).thenReturn(apps);
-    when(apps.deployments()).thenReturn(deploymentsOp);
-    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
-    when(deploymentsOp.withName("gms")).thenReturn(resource);
+    var resource = mockGmsResource(client);
     when(resource.get()).thenReturn(stuck);
     KubernetesApiAccessor accessor = new KubernetesApiAccessor(client, config);
     AtomicReference<Throwable> caught = new AtomicReference<>();
@@ -1793,5 +1446,118 @@ public class KubernetesApiAccessorTest {
                   KubernetesApiAccessor.resolveStateConfigMapName(config, NAMESPACE),
                   "my-release-system-update-scale-down-state");
             });
+  }
+
+  @SuppressWarnings("unchecked")
+  private static MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>>
+      mockDeployments(KubernetesClient client) {
+    AppsAPIGroupDSL apps = mock(AppsAPIGroupDSL.class);
+    MixedOperation<Deployment, DeploymentList, RollableScalableResource<Deployment>> deploymentsOp =
+        mock(MixedOperation.class);
+    when(client.apps()).thenReturn(apps);
+    when(apps.deployments()).thenReturn(deploymentsOp);
+    when(deploymentsOp.inNamespace(anyString())).thenReturn(deploymentsOp);
+    return deploymentsOp;
+  }
+
+  private static RollableScalableResource<Deployment> mockGmsResource(KubernetesClient client) {
+    var deploymentsOp = mockDeployments(client);
+    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
+    when(deploymentsOp.withName("gms")).thenReturn(resource);
+    return resource;
+  }
+
+  private static KubernetesClient mockLabelLookup(DeploymentList list) {
+    KubernetesClient client = mock(KubernetesClient.class);
+    var deploymentsOp = mockDeployments(client);
+    when(deploymentsOp.list(any())).thenReturn(list);
+    return client;
+  }
+
+  private static KubernetesClient mockDeploymentList(DeploymentList list) {
+    KubernetesClient client = mock(KubernetesClient.class);
+    var deploymentsOp = mockDeployments(client);
+    when(deploymentsOp.list()).thenReturn(list);
+    return client;
+  }
+
+  private static Deployment namedDeployment(String name) {
+    return new DeploymentBuilder()
+        .withNewMetadata()
+        .withName(name)
+        .withNamespace(NAMESPACE)
+        .endMetadata()
+        .withNewSpec()
+        .endSpec()
+        .build();
+  }
+
+  private static KubernetesApiAccessor accessorForDeployment(Deployment deployment) {
+    KubernetesClient client = mock(KubernetesClient.class);
+    mockGmsDeployment(client, deployment);
+    return new KubernetesApiAccessor(client);
+  }
+
+  private static RollableScalableResource<Deployment> mockGmsDeployment(
+      KubernetesClient client, Deployment deployment) {
+    var resource = mockGmsResource(client);
+    when(resource.get()).thenReturn(deployment);
+    return resource;
+  }
+
+  private static RollableScalableResource<Deployment> mockAnyResource(KubernetesClient client) {
+    var deploymentsOp = mockDeployments(client);
+    RollableScalableResource<Deployment> resource = mock(RollableScalableResource.class);
+    when(deploymentsOp.withName(anyString())).thenReturn(resource);
+    return resource;
+  }
+
+  private static Deployment deploymentWithoutContainers() {
+    return new DeploymentBuilder()
+        .withNewMetadata()
+        .withName("gms")
+        .withNamespace(NAMESPACE)
+        .endMetadata()
+        .withNewSpec()
+        .withNewTemplate()
+        .withNewSpec()
+        .endSpec()
+        .endTemplate()
+        .endSpec()
+        .build();
+  }
+
+  private static Deployment deploymentWithEnv(EnvVar... env) {
+    return new DeploymentBuilder()
+        .withNewMetadata()
+        .withName("gms")
+        .withNamespace(NAMESPACE)
+        .endMetadata()
+        .withNewSpec()
+        .withNewTemplate()
+        .withNewSpec()
+        .addNewContainer()
+        .withName("main")
+        .withEnv(env)
+        .endContainer()
+        .endSpec()
+        .endTemplate()
+        .endSpec()
+        .build();
+  }
+
+  private static RollableScalableResource<Deployment> mockEditableDeployment(
+      KubernetesClient client, Deployment deployment) {
+    var resource = mockGmsDeployment(client, deployment);
+    when(resource.edit(any(UnaryOperator.class)))
+        .thenAnswer(inv -> ((UnaryOperator<Deployment>) inv.getArgument(0)).apply(deployment));
+    return resource;
+  }
+
+  private static void setAndVerifyDeploymentEnv(
+      KubernetesClient client, RollableScalableResource<Deployment> resource) {
+    KubernetesApiAccessor accessor = new KubernetesApiAccessor(client);
+    accessor.setDeploymentEnv("gms", NAMESPACE, Map.of("KEY", "value"));
+    verify(resource).edit(any(UnaryOperator.class));
   }
 }

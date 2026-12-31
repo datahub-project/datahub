@@ -65,6 +65,10 @@ Note that these utilities are not officially part of the DataHub SDK and hence d
 - We do not consider columns referenced in filtering or organizational clauses such as `WHERE`, `GROUP BY`, `ORDER BY`, `JOIN`, `HAVING`, or `PARTITION BY` to be part of lineage. For example, `SELECT col1, col2 FROM upstream_table WHERE col3 = 3` will not generate any lineage related to `col3`.
 - We generally only analyze static table references. For example, this Snowflake query will not generate any lineage: `SELECT * FROM identifier('my_db.my_schema.my_table')`, since the `identifier` function is resolved at SQL runtime.
 
+### Deeply nested queries
+
+Queries nested more than 200 levels deep are not parsed. Nested brackets, subqueries and `CASE` expressions count towards the limit, and so do chains such as `NOT NOT NOT a` and joins that are still waiting for their `ON`. They are reported as a parse failure, because parsing them can overflow the stack and crash the ingestion process. Set `DATAHUB_SQL_PARSE_MAX_NESTING_DEPTH` to change the limit, or to `0` to remove it.
+
 ### Disabling the native sqlglot extensions
 
 By default DataHub ships sqlglot with its mypyc-compiled C extensions (`sqlglot[c]`) for faster parsing. If you hit memory or stability issues that you suspect are caused by these compiled extensions, set `DATAHUB_SQLGLOT_DISABLE_C=1` to force sqlglot to load its pure-Python implementation instead. This is applied per process and takes effect without changing any installed packages; DataHub logs a warning when the toggle is active so it's visible in your logs.

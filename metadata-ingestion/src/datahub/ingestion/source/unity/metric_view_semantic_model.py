@@ -1009,6 +1009,9 @@ class UnityMetricViewSemanticModelMapper:
         dataset = SemanticModelDataset(
             platform=PLATFORM,
             name=name,
+            # Qualified by the view, because the root alias is always `source`.
+            display_name=f"{view_ref.table}.{logical_table.alias}",
+            qualified_name=name,
             semantic_model=model_urn,
             alias=logical_table.alias,
             schema=list(logical_table.fields.values()),

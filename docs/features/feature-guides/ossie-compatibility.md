@@ -1,9 +1,9 @@
 ---
-title: Apache Ossie Compatibility
-description: Map an Ossie semantic model to DataHub entities, understand the gaps, and load it with the Python SDK.
+title: Load an Apache Ossie model into DataHub
+description: Map an Ossie semantic model to DataHub entities, work around the gaps, and load it with the Python SDK.
 ---
 
-# Apache Ossie compatibility
+# Load an Apache Ossie model into DataHub
 
 To catalog an Ossie YAML model, use the Python loader below. DataHub has no Ossie YAML importer or exporter.
 DataHub catalogs definitions; it does not execute their SQL or create warehouse tables.

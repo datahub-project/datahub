@@ -565,10 +565,12 @@ class S3Source(StatefulIngestionSourceBase):
         aspects: List[Optional[_Aspect]] = []
 
         # remove protocol and any leading or trailing slashes
-        browse_path = re.sub(URI_SCHEME_REGEX, "", table_data.table_path).strip("/")
-
-        if self.source_config.convert_urns_to_lowercase:
-            browse_path = browse_path.lower()
+        qualified_name = re.sub(URI_SCHEME_REGEX, "", table_data.table_path).strip("/")
+        browse_path = (
+            qualified_name.lower()
+            if self.source_config.convert_urns_to_lowercase
+            else qualified_name
+        )
 
         data_platform_urn = make_data_platform_urn(self.source_config.platform)
         logger.info(f"Creating dataset urn with name: {browse_path}")
@@ -626,6 +628,7 @@ class S3Source(StatefulIngestionSourceBase):
         dataset_properties = DatasetPropertiesClass(
             description="",
             name=table_data.display_name,
+            qualifiedName=qualified_name,
             customProperties=customProperties,
             created=(
                 TimeStamp(time=int(min_partition.creation_time.timestamp() * 1000))

@@ -128,6 +128,12 @@ def test_malformed_xml_raises(client: XmlaClient) -> None:
         client._parse_rowset("<not-valid-xml")
 
 
+def test_dtd_response_raises(client: XmlaClient) -> None:
+    dtd = "<!DOCTYPE x [<!ATTLIST soap:Envelope a CDATA #IMPLIED>]>\n<soap:Envelope "
+    with pytest.raises(XmlaClientError, match="DTDForbidden"):
+        client._parse_rowset(_ROWSET.replace("<soap:Envelope ", dtd, 1))
+
+
 def test_extract_metadata_definition(client: XmlaClient) -> None:
     assert client._extract_metadata_definition(_METADATA) == '{"name":"Sales Model"}'
 

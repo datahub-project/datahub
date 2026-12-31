@@ -322,6 +322,94 @@ public class SearchTemplateRenderTest {
     }
   }
 
+  /** Every spelling of the same words gives the same forms, and one word has no other form. */
+  @Test
+  public void testSeparatorFormsSpellTheWordsWithEachSeparator() {
+    List<String> forms =
+        List.of("adopted pet", "adopted_pet", "adopted-pet", "adopted.pet", "adopted/pet");
+    for (String query :
+        List.of("adopted pet", "Adopted_Pet", "adopted-pet", "adopted.pet", " adopted / pet_")) {
+      assertEquals(
+          elements(
+              SearchTemplateQueryShape.of(query).separatorForms,
+              SearchTemplateContextVariables.FORM),
+          forms,
+          query);
+    }
+    for (String query : List.of("", "pet", "_pet_", "--")) {
+      assertTrue(SearchTemplateQueryShape.of(query).separatorForms.isEmpty(), query);
+    }
+  }
+
+  @Test
+  public void testQueryWordsAreTheWordsATextFieldIndexes() {
+    Map<String, List<String>> words = new LinkedHashMap<>();
+    words.put("Pet_Adopted the pet", List.of("pet", "adopted"));
+    words.put("café.orders-2017", List.of("cafe", "orders", "2017"));
+    // x is too short for the index, so a clause on it would miss every name that has it
+    words.put("vat_db_x", List.of("vat", "db"));
+    // The index keeps an identifier whole when all of its parts are too short
+    words.put("a_b", List.of("a_b"));
+    // No word is indexed: the typed words still match the start of a longer one
+    words.put("A b", List.of("a", "b"));
+    words.put("--", List.of("--"));
+    words.put("", List.of());
+    words.forEach((query, expected) -> assertEquals(queryWords(query), expected, query));
+  }
+
+  @Test
+  public void testQueryWordsStopAtTheLimit() {
+    List<String> typed = new ArrayList<>();
+    for (int i = 100; i <= 100 + SearchTemplateQueryShape.MAX_QUERY_WORDS; i++) {
+      typed.add("word" + i);
+    }
+    assertEquals(
+        queryWords(String.join(" ", typed)),
+        typed.subList(0, SearchTemplateQueryShape.MAX_QUERY_WORDS));
+  }
+
+  /**
+   * A path reads the same with dots, with spaces and in any case. A word or a sentence is not one.
+   */
+  @Test
+  public void testTypedPathJoinsTheWordsWithDots() {
+    for (String query :
+        List.of("Sales_db.public.orders", " Sales_db  public orders ", "sales_db.public órders")) {
+      assertEquals(SearchTemplateQueryShape.of(query).typedPath, "sales_db.public.orders", query);
+    }
+    String sentence = "word ".repeat(SearchTemplateQueryShape.MAX_QUERY_WORDS + 1);
+    for (String query :
+        List.of("", "orders", "sales_db", sentence, sentence.trim().replace(' ', '.'))) {
+      assertNull(SearchTemplateQueryShape.of(query).typedPath, query);
+    }
+  }
+
+  /** A write counts both lists at their longest, whatever the query of the write-time sample. */
+  @Test
+  public void testABodyCanLoopSeparatorFormsAndQueryWords() {
+    SearchTemplateProperties properties =
+        template(
+            "QueryWords",
+            "{ \"bool\": { \"should\": [ { \"term\": { \"urn\": \"{{unquoted}}\" } }"
+                + "{{#separatorForms}}, { \"term\": { \"name\": \"{{form}}\" } }{{/separatorForms}}"
+                + "{{#queryWords}}, { \"prefix\": { \"name.text\": \"{{word}}\" } }{{/queryWords}}"
+                + " ] } }");
+    harness.store("urn:li:searchTemplate:queryWords", properties);
+    String twoWords = render("urn:li:searchTemplate:queryWords", "adopted_pet", true);
+    assertEquals(twoWords.split("\"term\"", -1).length - 1, 6, twoWords);
+    assertEquals(twoWords.split("\"prefix\"", -1).length - 1, 2, twoWords);
+    assertTrue(twoWords.contains("\"adopted/pet\""), twoWords);
+    String oneWord = render("urn:li:searchTemplate:queryWords", "pet", true);
+    assertEquals(oneWord.split("\"term\"", -1).length - 1, 1, oneWord);
+    assertEquals(oneWord.split("\"prefix\"", -1).length - 1, 1, oneWord);
+
+    int leaves =
+        1 + SearchTemplateQueryShape.SEPARATORS.size() + SearchTemplateQueryShape.MAX_QUERY_WORDS;
+    SearchTemplateChecks.check(properties, leaves);
+    assertThrows(
+        SearchTemplateException.class, () -> SearchTemplateChecks.check(properties, leaves - 1));
+  }
+
   @Test
   public void testNameOnlySectionFollowsTheTypedWords() {
     SearchTemplateProperties properties =
@@ -2345,6 +2433,15 @@ public class SearchTemplateRenderTest {
                 query,
                 true);
     return rendered.toString();
+  }
+
+  private static List<String> queryWords(String query) {
+    return elements(
+        SearchTemplateQueryShape.of(query).queryWords, SearchTemplateContextVariables.WORD);
+  }
+
+  private static List<String> elements(List<Map<String, String>> elements, String key) {
+    return elements.stream().map(element -> element.get(key)).toList();
   }
 
   private RenderedSearchTemplate rendered(String urn, String query) {

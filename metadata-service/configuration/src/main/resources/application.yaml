@@ -544,6 +544,9 @@ searchService:
   cache:
     hazelcast:
       serviceName: ${SEARCH_SERVICE_HAZELCAST_SERVICE_NAME:hazelcast-service}
+      # Member address when Hazelcast starts as a single node (quickstart, CI). Not used with Kubernetes join.
+      # Set to empty to let Hazelcast pick an address from the host's network interfaces.
+      singleNodeLocalAddress: ${SEARCH_SERVICE_HAZELCAST_SINGLE_NODE_LOCAL_ADDRESS:127.0.0.1}
       kubernetes-api-retries: ${SEARCH_SERVICE_HAZELCAST_KUBERNETES_API_RETRIES:5} # Hazelcast defaults: 3 attempts.
       service-dns-timeout: ${SEARCH_SERVICE_HAZELCAST_SERVICE_DNS_TIMEOUT:10} # Hazelcast default: 5 seconds.
       resolve-not-ready-addresses: ${SEARCH_SERVICE_HAZELCAST_RESOLVE_NOT_READY_ADDRESSES:true} # Hazelcast default: true.
@@ -695,6 +698,8 @@ ebean:
   maxAgeMinutes: ${EBEAN_MAX_AGE_MINUTES:120}
   leakTimeMinutes: ${EBEAN_LEAK_TIME_MINUTES:15}
   waitTimeoutMillis: ${EBEAN_WAIT_TIMEOUT_MILLIS:1000}
+  connectTimeoutSeconds: ${EBEAN_CONNECT_TIMEOUT_SECONDS:10} # MySQL/MariaDB/PostgreSQL connect timeout. 0 keeps the driver default; a value in the JDBC URL wins.
+  socketTimeoutSeconds: ${EBEAN_SOCKET_TIMEOUT_SECONDS:0} # Fail a statement whose connection is silent this long. 0 keeps the driver default (no limit); application-upgrade.yaml enables it for upgrade jobs.
   autoCommit: ${EBEAN_DATASOURCE_AUTOCOMMIT:true}
   autoCreateDdl: ${EBEAN_AUTOCREATE:false}
   postgresUseIamAuth: ${EBEAN_POSTGRES_USE_AWS_IAM_AUTH:false}
@@ -1131,6 +1136,9 @@ elasticsearch:
       hybridReadEnabled: ${ELASTICSEARCH_ENTITY_INDEX_V3_HYBRID_READ_ENABLED:false}
       analyzerConfig: ${ELASTICSEARCH_ENTITY_INDEX_V3_ANALYZER_CONFIG:search_entity_analyzer_config.yaml}
       mappingConfig: ${ELASTICSEARCH_ENTITY_INDEX_V3_MAPPING_CONFIG:search_entity_mapping_config.yaml}
+      # Shortest word the V3 analyzers keep. ELASTICSEARCH_MIN_SEARCH_FILTER_LENGTH applies to V2
+      # only. Changing it reindexes the V3 indices.
+      minTokenLength: ${ELASTICSEARCH_ENTITY_INDEX_V3_MIN_TOKEN_LENGTH:2}
       maxFieldsLimit: ${ELASTICSEARCH_ENTITY_INDEX_V3_MAX_FIELDS_LIMIT:5000}
     semanticSearch:
       enabled: ${ELASTICSEARCH_SEMANTIC_SEARCH_ENABLED:false}
@@ -1344,6 +1352,10 @@ elasticsearch:
       entities: ${ELASTICSEARCH_INDEX_REFRESH_INTERVAL_ENTITIES:#{null}}
       aspects: ${ELASTICSEARCH_INDEX_REFRESH_INTERVAL_ASPECTS:#{null}}
     maxArrayLength: ${SEARCH_DOCUMENT_MAX_ARRAY_LENGTH:1000}
+    # Distinct clean full column paths indexed per v3.fieldPath aspect (schemaMetadata,
+    # apiSignature, inputFields) on Search V3. fieldPaths holds up to maxColumns of them, copied
+    # into qualifiedName_1. Their leaf names go to fieldPaths__leaf_name, copied into name_1.
+    maxColumns: ${SEARCH_DOCUMENT_MAX_COLUMNS:${SEARCH_DOCUMENT_MAX_ARRAY_LENGTH:1000}}
     maxObjectKeys: ${SEARCH_DOCUMENT_MAX_OBJECT_KEYS:1000}
     maxValueLength: ${SEARCH_DOCUMENT_MAX_VALUE_LENGTH:4096} # i.e. customProperty values
     # A structuredProperties RESTATE with no previous value nulls mapped fields the aspect does not
@@ -1596,12 +1608,12 @@ elasticsearch:
           keepAlive: ${SEARCH_V3_TEMPLATES_CONCURRENCY_KEEP_ALIVE_SECONDS:60}
         defaults:
           fulltext:
-            default: urn:li:searchTemplate:search
+            default: ${SEARCH_V3_TEMPLATES_DEFAULT_FULLTEXT:urn:li:searchTemplate:search}
             # elasticsearch8: urn:li:searchTemplate:searchEs8
             # opensearch3: urn:li:searchTemplate:searchOs3
             # postgres: urn:li:searchTemplate:searchPostgres
           structured:
-            default: urn:li:searchTemplate:structured
+            default: ${SEARCH_V3_TEMPLATES_DEFAULT_STRUCTURED:urn:li:searchTemplate:structured}
           # The typeahead template autocomplete renders. It is read even when templates are off,
           # so it must be set; startup fails on a blank default. Engine slots work as above.
           autocomplete:
@@ -1614,18 +1626,18 @@ elasticsearch:
           # incoming surface so it does not keep searchLight.
           searchEntities:
             fulltext:
-              default: urn:li:searchTemplate:searchLight
+              default: ${SEARCH_V3_TEMPLATES_DEFAULT_SEARCH_ENTITIES:urn:li:searchTemplate:searchLight}
           scrollEntities:
             fulltext:
-              default: urn:li:searchTemplate:search
+              default: ${SEARCH_V3_TEMPLATES_DEFAULT_SCROLL_ENTITIES:urn:li:searchTemplate:search}
           aggregateEntities:
             fulltext:
-              default: urn:li:searchTemplate:search
+              default: ${SEARCH_V3_TEMPLATES_DEFAULT_AGGREGATE_ENTITIES:urn:li:searchTemplate:search}
           # Semantic search, when its rollout above serves it. Only a vector rung may serve this
           # surface: a slot that selects a keyword template fails the search.
           semanticSearch:
             fulltext:
-              default: urn:li:searchTemplate:semantic
+              default: ${SEARCH_V3_TEMPLATES_DEFAULT_SEMANTIC_SEARCH:urn:li:searchTemplate:semantic}
 
 
 # TODO: Kafka topic convention

@@ -227,6 +227,7 @@ def _assert_view(rows: List[Row]) -> None:
     assert _aspect(rows, VIEW_URN, "datasetProperties") == {
         "customProperties": {"is_view": "True"},
         "name": "orders_view",
+        "qualifiedName": "db1.orders_view",
         "tags": [],
     }
     assert _aspect(rows, VIEW_URN, "viewProperties") == VIEW_PROPERTIES
@@ -251,6 +252,7 @@ def test_default_config_rows_in_order() -> None:
     assert _aspect(rows, TABLE_URN, "schemaMetadata") == TABLE_SCHEMA
     assert _aspect(rows, TABLE_URN, "datasetProperties") == [
         {"op": "add", "path": "/name", "value": "orders"},
+        {"op": "add", "path": "/qualifiedName", "value": "db1.orders"},
         {"op": "add", "path": "/description", "value": "orders table"},
     ] + [
         {"op": "add", "path": f"/customProperties/{k}", "value": v}
@@ -274,6 +276,7 @@ def test_properties_merge_off_emits_upsert_after_schema() -> None:
     assert _aspect(rows, TABLE_URN, "datasetProperties") == {
         "customProperties": TABLE_CUSTOM_PROPERTIES,
         "name": "orders",
+        "qualifiedName": "db1.orders",
         "description": "orders table",
         "tags": [],
     }

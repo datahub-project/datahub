@@ -12,6 +12,8 @@ import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableSet;
 import com.linkedin.common.AuditStamp;
@@ -59,6 +61,7 @@ import com.linkedin.mxe.SystemMetadata;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.ReadPreference;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
@@ -104,6 +107,7 @@ public class DeleteEntityServiceConditionalReferenceTest {
   private GraphService graphService;
   private EntitySearchService searchService;
   private MetricUtils metricUtils;
+  private FormReferenceWriter formReferenceWriter;
   private ValidationException versionMismatch;
 
   private Urn storedUrn;
@@ -127,6 +131,14 @@ public class DeleteEntityServiceConditionalReferenceTest {
     graphService = mock(GraphService.class);
     searchService = mock(EntitySearchService.class);
     metricUtils = mock(MetricUtils.class);
+    formReferenceWriter = mock(FormReferenceWriter.class);
+    when(formReferenceWriter.write(
+            any(OperationContext.class),
+            any(Urn.class),
+            any(MetadataChangeProposal.class),
+            any(AuditStamp.class),
+            anyBoolean()))
+        .thenReturn(FormReferenceWriter.Outcome.WRITTEN);
     storedUrn = DATASET;
     storedVersion = VERSION_READ;
     versionInSystemMetadata = true;
@@ -269,8 +281,8 @@ public class DeleteEntityServiceConditionalReferenceTest {
                 .graphService(graphService)
                 .searchService(searchService)
                 .conditionalReferenceWrites(true)
-                .formReferenceRejections(mock(FormReferenceRejections.class))
                 .conditionalWriteLimit(0)
+                .formReferenceWriter(formReferenceWriter)
                 .build());
   }
 
@@ -354,21 +366,22 @@ public class DeleteEntityServiceConditionalReferenceTest {
   }
 
   /**
-   * A concurrent edit to an asset's forms must survive, and the deleted form must still be removed.
+   * A concurrent edit of another form survives because removal is a patch applied to the aspect as
+   * stored, not a version-checked rewrite of the whole document.
    */
   @Test
-  public void aConcurrentFormsEditIsKeptAndTheDeletedFormIsStillRemoved() {
+  public void aConcurrentFormsEditIsKeptAndTheDeletedFormIsStillRemoved() throws Exception {
     storeForms(DELETED_FORM, KEPT_FORM);
     searchFinds(DeleteEntityUtils.getEntityNamesForFormDeletion(), DATASET);
+    when(entityService.getLatestAspect(
+            any(OperationContext.class), eq(DATASET), eq(Constants.FORMS_ASPECT_NAME)))
+        .thenReturn(storedAspect);
     pendingConcurrentEdits = 1;
 
     deleteWithoutGraphReferences(DELETED_FORM, true, WRITE_LIMIT);
 
-    assertEquals(writes.size(), 2);
-    assertEquals(ifVersionMatch(writes.get(0)), String.valueOf(VERSION_READ));
-    assertEquals(ifVersionMatch(writes.get(1)), String.valueOf(VERSION_READ + 1));
-    assertEquals(storedFormUrns(), List.of(KEPT_FORM, concurrentForm(VERSION_READ)));
-    verifyNoAsyncWrites();
+    assertTrue(writes.isEmpty());
+    assertFormRemovalPatch(writtenFormsPatch(), DELETED_FORM);
   }
 
   /** One form keeps changing past the write limit: reported, and the next form is still cleaned. */
@@ -420,7 +433,7 @@ public class DeleteEntityServiceConditionalReferenceTest {
   }
 
   @Test
-  public void withTheFlagOffFormsAreRewrittenAsynchronouslyWithoutAVersionCheck() {
+  public void withTheFlagOffFormsAreRewrittenAsynchronouslyWithoutAVersionCheck() throws Exception {
     storeForms(DELETED_FORM, KEPT_FORM);
     searchFinds(DeleteEntityUtils.getEntityNamesForFormDeletion(), DATASET);
     when(entityService.getLatestAspect(
@@ -430,15 +443,7 @@ public class DeleteEntityServiceConditionalReferenceTest {
     deleteWithoutGraphReferences(DELETED_FORM, false, WRITE_LIMIT);
 
     assertTrue(writes.isEmpty());
-    final ArgumentCaptor<MetadataChangeProposal> asyncWrite =
-        ArgumentCaptor.forClass(MetadataChangeProposal.class);
-    verify(entityService)
-        .ingestProposal(
-            any(OperationContext.class), asyncWrite.capture(), any(AuditStamp.class), eq(true));
-    assertFalse(
-        asyncWrite.getValue().hasHeaders()
-            && asyncWrite.getValue().getHeaders().containsKey(HTTP_HEADER_IF_VERSION_MATCH));
-    assertEquals(formUrns(writtenForms(asyncWrite.getValue())), List.of(KEPT_FORM));
+    assertFormRemovalPatch(capturedAsyncProposal(), DELETED_FORM);
   }
 
   @Test
@@ -571,8 +576,8 @@ public class DeleteEntityServiceConditionalReferenceTest {
         .searchService(searchService)
         .metricUtils(metricUtils)
         .conditionalReferenceWrites(conditional)
-        .formReferenceRejections(mock(FormReferenceRejections.class))
         .conditionalWriteLimit(writeLimit)
+        .formReferenceWriter(formReferenceWriter)
         .build()
         .deleteReferencesTo(opContext, deleted, false);
   }
@@ -689,23 +694,52 @@ public class DeleteEntityServiceConditionalReferenceTest {
     return new FormAssociation().setUrn(form);
   }
 
+  private MetadataChangeProposal capturedAsyncProposal() {
+    final ArgumentCaptor<MetadataChangeProposal> asyncWrite =
+        ArgumentCaptor.forClass(MetadataChangeProposal.class);
+    verify(entityService)
+        .ingestProposal(
+            any(OperationContext.class), asyncWrite.capture(), any(AuditStamp.class), eq(true));
+    return asyncWrite.getValue();
+  }
+
+  /** The forms patch the cleanup handed to the writer, with conditional reference writes on. */
+  private MetadataChangeProposal writtenFormsPatch() {
+    final ArgumentCaptor<MetadataChangeProposal> patch =
+        ArgumentCaptor.forClass(MetadataChangeProposal.class);
+    verify(formReferenceWriter)
+        .write(
+            any(OperationContext.class),
+            eq(DELETED_FORM),
+            patch.capture(),
+            any(AuditStamp.class),
+            anyBoolean());
+    return patch.getValue();
+  }
+
+  private static void assertFormRemovalPatch(
+      final MetadataChangeProposal proposal, final Urn deletedForm) throws Exception {
+    assertEquals(proposal.getChangeType(), ChangeType.PATCH);
+    assertEquals(proposal.getAspect().getContentType(), "application/json-patch+json");
+    assertFalse(
+        proposal.hasHeaders() && proposal.getHeaders().containsKey(HTTP_HEADER_IF_VERSION_MATCH));
+    final JsonNode patch =
+        new ObjectMapper()
+            .readTree(proposal.getAspect().getValue().asString(StandardCharsets.UTF_8));
+    assertTrue(patch.isArray());
+    assertEquals(patch.size(), 2);
+    final String encodedForm = deletedForm.toString().replace("~", "~0").replace("/", "~1");
+    assertRemove(patch.get(0), "/forms/" + encodedForm);
+    assertRemove(patch.get(1), "/verifications/" + encodedForm);
+  }
+
+  private static void assertRemove(final JsonNode operation, final String path) {
+    assertEquals(operation.get("op").asText(), "remove");
+    assertEquals(operation.get("path").asText(), path);
+  }
+
   private static Urn concurrentForm(final long version) {
     return UrnUtils.getUrn("urn:li:form:concurrent" + version);
-  }
-
-  private List<Urn> storedFormUrns() {
-    return formUrns(new Forms(storedAspect.data()));
-  }
-
-  private static List<Urn> formUrns(final Forms forms) {
-    return forms.getIncompleteForms().stream()
-        .map(FormAssociation::getUrn)
-        .collect(Collectors.toList());
-  }
-
-  private static Forms writtenForms(final MetadataChangeProposal proposal) {
-    return GenericRecordUtils.deserializeAspect(
-        proposal.getAspect().getValue(), proposal.getAspect().getContentType(), Forms.class);
   }
 
   private static EntityResponse versionedResponse(
@@ -766,8 +800,8 @@ public class DeleteEntityServiceConditionalReferenceTest {
         .graphService(graphService)
         .searchService(searchService)
         .conditionalReferenceWrites(conditional)
-        .formReferenceRejections(mock(FormReferenceRejections.class))
         .conditionalWriteLimit(writeLimit)
+        .formReferenceWriter(formReferenceWriter)
         .build()
         .deleteReferencesTo(opContext, deleted, false);
   }

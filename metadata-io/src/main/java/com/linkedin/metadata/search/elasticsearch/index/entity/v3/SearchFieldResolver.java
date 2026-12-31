@@ -43,6 +43,7 @@ public final class SearchFieldResolver {
   private final Map<String, Field> fields;
   private final Map<String, Field> exactSourceFields;
   private final Set<String> sharedHasValues;
+  private final Set<String> fieldPathFields;
 
   /**
    * For each label, whether a source is a URN. A key equal to the label is every source of that
@@ -58,7 +59,10 @@ public final class SearchFieldResolver {
     Map<String, MutableField> sources = new LinkedHashMap<>();
     Map<String, List<SearchableFieldSpec>> byLabel = new LinkedHashMap<>();
     Map<String, List<String>> labelContributors = new LinkedHashMap<>();
+    Map<String, List<SearchableFieldSpec>> leafLabels = new LinkedHashMap<>();
+    Map<String, List<String>> leafLabelContributors = new LinkedHashMap<>();
     Set<String> sharedHasValuesNames = new LinkedHashSet<>();
+    Set<String> fieldPathFieldNames = new LinkedHashSet<>();
     Map<String, String> directHasValues = new LinkedHashMap<>();
     Set<String> splitSourceNames = new LinkedHashSet<>();
     Map<String, MutableField> aliasedTo = new LinkedHashMap<>();
@@ -76,7 +80,10 @@ public final class SearchFieldResolver {
               sources,
               byLabel,
               labelContributors,
+              leafLabels,
+              leafLabelContributors,
               sharedHasValuesNames,
+              fieldPathFieldNames,
               directHasValues);
         }
       } else {
@@ -90,7 +97,10 @@ public final class SearchFieldResolver {
                 sources,
                 byLabel,
                 labelContributors,
+                leafLabels,
+                leafLabelContributors,
                 sharedHasValuesNames,
+                fieldPathFieldNames,
                 directHasValues);
           }
         }
@@ -150,6 +160,42 @@ public final class SearchFieldResolver {
                                     alias,
                                     field));
                   });
+        });
+
+    leafLabels.forEach(
+        (leafLabel, contributors) -> {
+          List<List<FieldMapping>> mappings =
+              contributors.stream().map(V3SearchFields::labelMappings).toList();
+          FieldMapping.Resolved resolved = FieldMapping.union(leafLabel, mappings);
+          MutableField existing = byName.get(leafLabel);
+          MutableField field =
+              existing != null && leafLabel.equals(existing.path)
+                  ? existing
+                  : new MutableField(leafLabel);
+          byName.put(leafLabel, field);
+          field.addRoot(
+              resolved.getRoot(),
+              "indexedField="
+                  + leafLabel
+                  + " "
+                  + resolved.getRoot().getType()
+                  + " index="
+                  + resolved.getRoot().isIndex()
+                  + " docValues="
+                  + resolved.getRoot().isDocValues()
+                  + " ["
+                  + String.join("; ", leafLabelContributors.getOrDefault(leafLabel, List.of()))
+                  + "]");
+          resolved.getSubfields().forEach(field::addSubfield);
+          contributors.stream()
+              .map(SearchableFieldSpec::getSearchableAnnotation)
+              .map(SearchableAnnotation::resolvedForV3)
+              .filter(SearchableAnnotation::isV3Lowercase)
+              .forEach(
+                  annotation ->
+                      field.setLowercase(
+                          true,
+                          "fieldPath leaf " + annotation.getFieldName() + " -> " + leafLabel));
         });
 
     for (String field : MappingConstants.SYSTEM_KEYWORD_FIELDS) {
@@ -223,6 +269,7 @@ public final class SearchFieldResolver {
                       + " name cannot be both.");
             });
     sharedHasValues = Set.copyOf(sharedHasValuesNames);
+    fieldPathFields = Set.copyOf(fieldPathFieldNames);
     labelSourceIsUrn = labelSourceIsUrn(this.entitySpecs);
   }
 
@@ -232,6 +279,11 @@ public final class SearchFieldResolver {
    */
   public boolean falseIsMissing(@Nonnull String fieldName) {
     return sharedHasValues.contains(parent(fieldName));
+  }
+
+  /** True when V3 normalizes this field as schema field paths (typed {@code SchemaFieldPath}). */
+  public boolean isFieldPathField(@Nonnull String fieldName) {
+    return fieldPathFields.contains(parent(fieldName));
   }
 
   /**
@@ -673,7 +725,10 @@ public final class SearchFieldResolver {
       Map<String, MutableField> sources,
       Map<String, List<SearchableFieldSpec>> byLabel,
       Map<String, List<String>> labelContributors,
+      Map<String, List<SearchableFieldSpec>> leafLabels,
+      Map<String, List<String>> leafLabelContributors,
       Set<String> sharedHasValuesNames,
+      Set<String> fieldPathFieldNames,
       Map<String, String> directHasValues) {
     if (!spec.getSearchableAnnotation().isV3Searchable()) {
       return;
@@ -681,6 +736,21 @@ public final class SearchFieldResolver {
     SearchableAnnotation annotation = spec.getSearchableAnnotation().resolvedForV3();
     FieldMapping root = FieldMapping.rootOf(FieldMapping.of(annotation));
     String described = contributor(entity, aspect, spec, annotation, root);
+    if (annotation.isV3FieldPath()) {
+      fieldPathFieldNames.add(annotation.getFieldName());
+      Optional.ofNullable(annotation.getFieldNameAliases())
+          .orElse(List.of())
+          .forEach(fieldPathFieldNames::add);
+      annotation.indexedFieldName().ifPresent(fieldPathFieldNames::add);
+    }
+    V3SearchFields.fieldPathLeafDestination(annotation)
+        .ifPresent(
+            leafLabel -> {
+              leafLabels.computeIfAbsent(leafLabel, ignored -> new ArrayList<>()).add(spec);
+              leafLabelContributors
+                  .computeIfAbsent(leafLabel, ignored -> new ArrayList<>())
+                  .add(described);
+            });
     MutableField source =
         byName.computeIfAbsent(
             annotation.getFieldName(), ignored -> new MutableField(annotation.getFieldName()));

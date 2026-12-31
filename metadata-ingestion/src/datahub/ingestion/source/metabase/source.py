@@ -1780,6 +1780,7 @@ class MetabaseSource(StatefulIngestionSourceBase):
             entityUrn=model_urn,
             aspect=DatasetPropertiesClass(
                 name=card.name,
+                qualifiedName=f"{card.name} ({card.id})",
                 description=card.description or "",
                 customProperties=custom_properties,
             ),

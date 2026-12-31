@@ -10,6 +10,7 @@ import static utils.FrontendConstants.SIGN_UP_LINK_LOGIN;
 
 import auth.AuthUtils;
 import auth.CookieConfigs;
+import auth.FallbackAuthenticationConfigs;
 import auth.GuestAuthenticationConfigs;
 import auth.JAASConfigs;
 import auth.NativeAuthenticationConfigs;
@@ -62,9 +63,13 @@ public class AuthenticationController extends Controller {
   private static final String SSO_NO_REDIRECT_MESSAGE =
       "SSO is configured, however missing redirect from idp";
 
+  private static final String NO_AUTH_ERROR_MESSAGE =
+      "No authentication mechanism is enabled on the server";
+
   private static final Logger logger =
       LoggerFactory.getLogger(AuthenticationController.class.getName());
   private final CookieConfigs cookieConfigs;
+  private final FallbackAuthenticationConfigs fallbackAuthenticationConfigs;
   private final JAASConfigs jaasConfigs;
   private final NativeAuthenticationConfigs nativeAuthenticationConfigs;
   private final GuestAuthenticationConfigs guestAuthenticationConfigs;
@@ -88,6 +93,7 @@ public class AuthenticationController extends Controller {
   public AuthenticationController(@Nonnull Config configs) {
     this.config = configs;
     cookieConfigs = new CookieConfigs(configs);
+    fallbackAuthenticationConfigs = new FallbackAuthenticationConfigs(configs);
     jaasConfigs = new JAASConfigs(configs);
     nativeAuthenticationConfigs = new NativeAuthenticationConfigs(configs);
     guestAuthenticationConfigs = new GuestAuthenticationConfigs(configs);
@@ -199,7 +205,21 @@ public class AuthenticationController extends Controller {
               + String.format("?%s=%s", AUTH_REDIRECT_URI_PARAM, encodeRedirectUri(redirectPath)));
     }
 
-    // 3. If no auth enabled, fallback to using default user account & redirect.
+    // 3. No authentication mechanism is enabled. Fail closed unless the operator has
+    // explicitly opted in to the no-auth fallback (see auth.fallback.enabled): minting a
+    // default-user session here would silently grant root admin to anyone who can reach
+    // the site whenever SSO/JAAS/native auth are all misconfigured or disabled.
+    if (!fallbackAuthenticationConfigs.isFallbackEnabled()) {
+      logger.error(
+          "No authentication mechanism is enabled (SSO, JAAS, and native auth are all off) and"
+              + " auth.fallback.enabled is not set; refusing to fall back to the default user.");
+      return Results.redirect(
+          getLoginUrl() + String.format("?%s=%s", ERROR_MESSAGE_URI_PARAM, NO_AUTH_ERROR_MESSAGE));
+    }
+    logger.warn(
+        "No authentication mechanism is enabled; logging in as the default user because"
+            + " auth.fallback.enabled is set. Anyone who can reach this site is root admin.");
+    // Fallback to using default user account & redirect.
     // Generate GMS session token, TODO:
     final String accessToken =
         authClient.generateSessionTokenForUser(DEFAULT_ACTOR_URN.getId(), FALLBACK_LOGIN);

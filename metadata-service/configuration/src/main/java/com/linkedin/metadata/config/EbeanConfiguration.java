@@ -24,6 +24,9 @@ public class EbeanConfiguration {
   private long maxAgeMinutes;
   private long leakTimeMinutes;
   private long waitTimeoutMillis;
+  // JDBC driver timeouts; 0 leaves the driver default in place.
+  private int connectTimeoutSeconds;
+  private int socketTimeoutSeconds;
   private boolean autoCreateDdl;
   private boolean postgresUseIamAuth;
   private String batchGetMethod;

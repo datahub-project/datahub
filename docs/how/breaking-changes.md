@@ -15,13 +15,141 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Upgrade jobs: silent database reads and slow RestoreIndices queries now fail ([#22659](https://github.com/datahub-project/datahub/pull/22659))
+
+**Affected:** `datahub-upgrade` jobs with a database statement that runs for over an hour, and `RestoreIndices` runs with a batch query that takes over 30 minutes. SqlSetup is not affected. New database connections on GMS, the MCE consumer and upgrade jobs are also affected if they take more than 10 seconds to open.
+
+**Before:** there was no limit on how long a job waited, so a dropped connection could hang it forever.
+
+**Now:**
+
+- In upgrade jobs, a database read fails after 3600 seconds without data (`EBEAN_SOCKET_TIMEOUT_SECONDS`). On GMS and the MCE consumer this stays off unless you set it.
+- `RestoreIndices` cancels a batch query after 1800 seconds (`queryTimeoutSeconds`) and ends with FAILED.
+- Opening a connection fails after 10 seconds (`EBEAN_CONNECT_TIMEOUT_SECONDS`).
+
+**What to do:** nothing in most cases. If you have slower statements, raise the matching setting, or set it to `0` to remove the limit. `connectTimeout` and `socketTimeout` in your JDBC URL still take precedence. To resume a failed restore, see [Search and Graph Reindexing](./restore-indices.md#timeouts).
+
+### SQL parsing: queries nested more than 200 levels deep are no longer parsed ([#22568](https://github.com/datahub-project/datahub/pull/22568))
+
+- **Affected:** ingestion of queries or views nested more than 200 levels deep. Brackets, subqueries, `CASE` expressions, chained prefix operators such as `NOT`, and joins still waiting for their `ON` all count.
+- **Before:** these queries could crash the ingestion process, depending on how deep they were and on the platform. Some were parsed and got lineage.
+- **Now:** they are reported as a parse failure and get no lineage. The rest of the run continues.
+- **Action:** if you lose lineage you need from such a query, set the `DATAHUB_SQL_PARSE_MAX_NESTING_DEPTH` environment variable to a higher limit. `0` removes the limit, and with it the protection from crashes.
+
+### Frontend: disabling every login method no longer logs visitors in as admin ([#22613](https://github.com/datahub-project/datahub/pull/22613))
+
+**Affected:** deployments that set both `AUTH_JAAS_ENABLED=false` and `AUTH_NATIVE_ENABLED=false` on the frontend and do not have OIDC SSO enabled. Deployments with at least one of these login methods enabled are unchanged.
+
+**Before:** when all of them were off, every visitor was automatically logged in as the default `datahub` admin user.
+
+**Now:** visitors without a session are sent to the login page with the error `No authentication mechanism is enabled on the server`, and are not logged in.
+
+**What to do:**
+
+- Enable a login method: configure OIDC SSO, or stop disabling JAAS or native authentication.
+- For local development only, set `AUTH_FALLBACK_ENABLED=true` on the frontend to restore the automatic admin login. Do not set it on a shared deployment: anyone who can reach the site becomes an admin.
+
+### Search V3: split column names (`qualifiedName_1` / `name_1`) and opt-in column search ([#22469](https://github.com/datahub-project/datahub/pull/22469))
+
+**Affected:** deployments running Search V3 that filter, facet, or search on `fieldPaths`, or have wide schemas. Search V2/V2.5 mappings, documents, queries, and graph edges are unchanged.
+
+**Before:** Search V3 indexed raw schema field paths (including v2 `[version=2.0].[type=...].[key=...]` wrappers) in `fieldPaths`, capped at `SEARCH_DOCUMENT_MAX_ARRAY_LENGTH`, and copied them into `name_1`. Columns were not in the default Search V3 query (`v3.queryByDefault` was unset), and still are not.
+
+**Now:**
+
+- On Search V3, column names are split into `qualifiedName_1` (full clean column paths such as `address.city`, with v1 paths kept as written) and `name_1` (deduplicated leaf column names such as `city` projected into `_aspects.<aspect>.fieldPaths__leaf_name`, plus `fieldLabels`). Top-level columns appear in both fields. Both `fieldPaths` and `fieldDescriptions` leave `v3.queryByDefault` unset, so default interactive search (`searchLight`) does not search columns; opt in with `searchFlags.searchTemplate = urn:li:searchTemplate:searchColumns` (which matches both `name_1` and `qualifiedName_1`, including for `/q` queries via `structured-columns` and `structuredExact-columns`).
+- `SEARCH_DOCUMENT_MAX_COLUMNS` (defaulting to `SEARCH_DOCUMENT_MAX_ARRAY_LENGTH`, `1000`) caps the number of distinct clean full paths indexed per `SchemaFieldPath` aspect (`schemaMetadata`, `apiSignature`, `inputFields`); leaf names are deduplicated separately in `_aspects.<aspect>.fieldPaths__leaf_name`.
+- `fieldPaths` resolves to `qualifiedName_1` for filters, facets, and `/q`. Filtering on `"city"` no longer matches `"address.city"` (use `name_1` for leaf matching). V3 `EQUAL`, `IEQUAL`, and `IN` filters on `fieldPaths` still accept both raw v2 paths and clean paths so saved filters keep working before and after the reindex; `CONTAIN`, `START_WITH`, `END_WITH`, and regex filters are not rewritten and need clean paths. Facets on `fieldPaths` return clean full paths only.
+- **Existing Search V3 indexes must be reindexed. This release does not do it for you.** Moving `fieldPaths` to `qualifiedName_1` and adding `_aspects.<aspect>.fieldPaths__leaf_name` is a mapping change, and leaf names only exist once a document is written again from its source aspect. Until then, existing documents keep raw paths and have no leaf names.
+
+**What to do:**
+
+- Upgrade all MAE consumers first, so an old consumer does not write documents without leaf names.
+- Rebuild existing Search V3 indexes with `ELASTICSEARCH_INDEX_BUILDER_MAPPINGS_REINDEX=true`, which rebuilds **every index with a pending mapping change**, then re-index `schemaMetadata`, `apiSignature`, and `inputFields` from the database (see [Search and Graph Reindexing](./restore-indices.md)). A mapping rebuild alone copies the old documents and cannot create leaf names.
+- Rewrite any saved `fieldPaths` substring, prefix, suffix, or regex filters that matched raw v2 path markers (`[version=2.0]`, `[type=...]`, `[key=...]`) to use clean paths, and use `name_1` if you want leaf-only filtering on nested columns.
+
+### Search V3: a dataset's key no longer counts as its name ([#22493](https://github.com/datahub-project/datahub/pull/22493))
+
+**Affected:** deployments that read from Search V3 and have datasets without
+`datasetProperties.name`. Search V2 does not change.
+
+**Before:** the name in the dataset URN was indexed as both the dataset's id and its name.
+
+**Now:** it is indexed as the id only. A dataset without `datasetProperties.name` has no name in
+search, so:
+
+- Search and autocomplete find it by its key only, so it can rank below a dataset whose name has just
+  some of the words. With `SEARCH_V3_TEMPLATES_ENABLED=false`, search does not match the start of a
+  word in the key.
+- Sorting by name puts it last in both directions.
+
+Datasets that have a name can also rank lower than before against other entity types, because a word
+in both the name and the key no longer counts twice.
+
+**Action:** have ingestion send `datasetProperties.name`. Existing Search V3 indices need a reindex to
+pick up this change.
+
 ### Hard delete: deleting a form can fail on assets that keep it ([#22465](https://github.com/datahub-project/datahub/pull/22465))
 
 - **Affected:** deployments with `RELIABLE_HARD_DELETE_ENABLED` (`featureFlags.reliableHardDelete`) on, for form deletes; deployments on pgQueue, for async writes; and every deployment, for post-commit side effects.
-- **Form deletes:** hard-deleting a form can now fail where it used to succeed. If some assets reject the removal of the form, the delete still cleans the other assets and then fails with a validation error (422 on Rest.li). A failed precondition (412) on an asset is counted the same way. An asset that kept changing until the conflict retries (`ENTITY_SERVICE_DELETE_REFERENCE_WRITE_LIMIT`) ran out is tried once more after the other assets, and counted only if it runs out again. A missing privilege (403) on an asset ends the cleanup at once. Before, those assets were logged and kept the deleted form while the delete reported success. Deleting a form in the UI runs this cleanup in the background and only logs the failure.
+- **Form deletes:** hard-deleting a form can now fail where it used to succeed. Each asset's `forms` aspect gets a patch that removes only the deleted form and its verification, applied to the aspect as stored, so a form completed or assigned to that asset meanwhile is kept; an asset with no `forms` aspect is skipped. If some assets reject the patch, the delete still cleans the other assets and then fails with a validation error (422 on Rest.li). A missing privilege (403) on an asset ends the cleanup at once. Before, those assets were logged and kept the deleted form while the delete reported success. A failed precondition (412) on an asset now also ends the cleanup at once, instead of being counted with the assets that rejected the patch. If the form is created again while its cleanup runs, each asset checks the primary database for the form just before its patch; once the form is found, that asset and all remaining ones keep it and the search for assets stops. Deleting a form in the UI runs this cleanup in the background and only logs the failure.
 - **pgQueue:** an async write that could not be enqueued now fails the call instead of being dropped.
 - **Post-commit side effects:** when the async write of a side effect (an aspect that another write causes) cannot be produced, the call still succeeds, because the write that caused it is already committed. Before, the call failed and the remaining side effects were skipped. The failure is logged at ERROR with the urn and aspect of every side effect in the failed batch, and counted per side effect in the `post_commit_side_effect_produce_failed` metric. A failed side-effect delete is counted in `post_commit_side_effect_delete_failed`.
 - **Action:** to remove a deleted form from the assets that kept it, run `datahub delete references --urn <form-urn>` once they accept the change. It finds those assets by search, so it works after the form itself is gone, including after a delete from the UI. Side effects that were not produced are not replayed: the ERROR log names each urn and aspect to check.
+
+### Forms: a PATCH to `forms` addresses entries by form urn
+
+**Affected:** any client that sends a PATCH to the `forms` aspect. This applies to every deployment, whatever `RELIABLE_HARD_DELETE_ENABLED` is set to.
+
+**Before:** `forms` had no patch template, so a PATCH was applied as a plain JSON patch and addressed entries by their index in `incompleteForms`/`completedForms`.
+
+**Now:** `forms` has a patch template. A PATCH addresses entries by form urn (`/forms/<urn>`, `/verifications/<urn>`), not by array index. A patch sent in the generic envelope with `"forceGenericPatch": true` (or with `arrayPrimaryKeys`) still skips the template and is applied as a plain JSON patch. Any other patch that addresses `/incompleteForms` or `/completedForms` is rejected with an error instead of being applied.
+
+**Action:** clients that send index-path patches to `forms` should send the whole aspect, use `FormsPatchBuilder` (Java only), or wrap the patch as `{"patch": [...], "forceGenericPatch": true}`.
+
+### Search V3: two-character words are searchable ([#22492](https://github.com/datahub-project/datahub/pull/22492))
+
+**Affected:** deployments using Search V3. Search V2 is unchanged.
+
+**Now:**
+
+- **Two-character words:** every Search V3 field keeps words of at least 2 characters, so `Q4` or `db` finds names, descriptions and document bodies that contain them. The new `ELASTICSEARCH_ENTITY_INDEX_V3_MIN_TOKEN_LENGTH` (default 2) sets this, and `ELASTICSEARCH_MIN_SEARCH_FILTER_LENGTH` now applies to Search V2 only. Set it to 3 to keep dropping two-character words. Single characters and stop words, such as `IT`, are still dropped.
+- **Identifiers:** a two-character part of an identifier now matches like a longer part does. `customer_id` still ranks a table of that name first, but its results and facet counts now also include other tables with an `id` part, such as `glue_id`.
+- **Advanced (`/q`) queries:** a two-character word is now required or excluded like any other word. `revenue AND q4` no longer matches a table that lacks `q4`, and `revenue AND NOT q4` no longer returns one that has it.
+- **Quoted phrases:** a phrase in a `/q` query ignores synonyms, so `"db.sales.orders_daily"` does not match `database.sales.orders_daily` or `db.sales.orders_hourly`.
+
+**Action:** Search V3 indices must be reindexed, which system-update does on upgrade. An index keeps its previous behavior until then.
+
+### Search V3: reconciled `@Searchable` annotations and field mappings
+
+**Affected:** deployments using Search V3, and any custom entity models that reuse the field names listed below. Search V2 mappings, filters, and default search fields are unchanged.
+
+**Now:**
+
+- **Aspect-level `copy_to`:** Search V3 copies opted-in fields into `other` from `_aspects.<aspect>.<field>` instead of the shared document root, so opting one entity's field into free text no longer exposes fields of the same name on other entities.
+- **Enums, types, states, and statuses removed from unqualified free text:** `AssertionResult.type`, `IncidentInfo.type`, `DataHubConnectionDetails.type`, `DataHubViewInfo.type`, `PostInfo.type`, `IncidentStatus.state`, `IncidentStatus.stage`, `DataContractStatus.state`, `DataProcessInstanceRunEvent.status`, `DatasetAssertionInfo.scope`, `DatasetAssertionInfo.aggregation`, `FreshnessAssertionInfo.scheduleType`, `IncidentSource.type`, `MLModelDeploymentProperties.status`, and `QueryProperties.source` are no longer matched by unqualified Search V3 queries. Explicit filters and fielded queries on those fields continue to work. `MLModelProperties.type` and `ERModelRelationshipProperties.source` remain searchable in free text via `copyToOther`.
+- **Glossary relationships filter independently:** `isRelatedTerms`, `hasRelatedTerms`, `values`, and `relatedTerms` on `GlossaryRelatedTerms` now use their own Search V3 URN fields instead of sharing `glossaryTerms` and setting `hasGlossaryTerms`.
+- **URN and date mappings corrected:**
+  - `MetricInfo.semanticModel`, `StructuredPropertyDefinition.allowedPlatforms`, and `ERModelRelationshipProperties.destination` copy their parsed entity or platform name into `other` instead of indexing raw URNs as text.
+  - `StructuredPropertyDefinition.entityTypes`, `InviteToken.role`, `PostInfo.target`, `VersionSetProperties.latest`, `DataProcessInstanceRelationships.parentTemplate`, `DataProcessInstanceRelationships.parentInstance`, `DataHubActorFilter.roles`, `IncidentInfo.entities`, and `SchemaFieldInfo.schemaFieldAliases` are mapped as exact URN fields (`<field>_urn`) and are no longer matched in unqualified free text.
+  - `IncidentInfo.startedAt` is mapped as a `date` field on Search V3 so date range filters and sorts work.
+- **Document curated text and write-time stamps:** `SemanticText.text` (`semanticText`) now feeds the `text` shared label (weight 1.0) instead of `other` (weight 0.5). `lastModifiedSettings` on `StructuredPropertySettings` and `DocumentSettings` is disabled on Search V3 (use `_system.modified.time`).
+
+**Custom models:** The following field names changed their Search V3 root type: `entity`, `entityTypes`, `allowedPlatforms`, `role`, `target`, `latest`, `parentTemplate`, `parentInstance`, `destination` (now URN via `v3.mappings`), `startedAt` (now `DATETIME`), and `isRelatedTerms`, `hasRelatedTerms`, `values`, `relatedTerms` (now `"fieldType": "URN"` without explicit `v3.mappings`). If a custom entity model declares any of these `fieldName`s with a different Search V3 root type — for example, `"fieldType": "URN"` alone where OSS uses `"v3": { "mappings": [{ "type": "URN" }] }`, or vice versa — Search V3 mapping or `SearchFieldResolver` startup will fail until the custom model's annotation is aligned.
+
+**Action:** Search V3 indices must be reindexed (and `restore-indices` run for existing documents that need newly projected `__urn_name` fields such as `allowedPlatforms` or `destination`).
+
+### Search V3: a typed path or ID finds its asset ([#22537](https://github.com/datahub-project/datahub/pull/22537))
+
+**Affected:** deployments that read from Search V3. Search V2 does not change. With `SEARCH_V3_TEMPLATES_ENABLED=false`, only autocomplete changes.
+
+**Now:** the shipped search templates match the ID of an asset, such as the path of a dataset, for every asset type.
+
+- **A path, or part of one, finds its dataset.** `adopted_db.pet_area.tbl_7` finds that dataset first, with dots or with spaces. The start of a path, such as `adopted_db.pet_ar`, and a quoted path work too. A few letters from the middle of a word in the path do not.
+- **Default ranking changes.** An exact name counts twice as much as before. A match on an ID counts less than one on a name, except when you type a whole path. The words of a longer query that are split between a name and a path count together, so `pet_area orders` finds the table `orders` of the schema `pet_area`.
+- **Autocomplete suggests an exact name first, and suggests assets of every type by their ID**, below those whose name starts with the typed text. It uses the ID when the typed text has several words or looks like an ID, with a `.`, `_`, `-` or `/`, or a letter next to a digit. One plain word suggests an asset by its ID only when the asset has no name.
+
+**What to do:** nothing, unless you store a search template with its own copy of a shipped query. Then copy the new clauses on `id` from the shipped `fulltext`, `light`, `exact`, `structured`, and `autocomplete` templates. Without them, a quoted path finds nothing through your template.
 
 ### dbt: runs that can't read part of the project now fail ([#21994](https://github.com/datahub-project/datahub/pull/21994))
 
@@ -1305,6 +1433,8 @@ Requirements:
 - [#21356](https://github.com/datahub-project/datahub/pull/21356) **(Ingestion / file source)** The `file` source now turns each `MetadataChangeEvent` it reads into one MCP per aspect, so transformers and sinks receive MCPs only. A `file` sink fed from it writes MCPs, and a custom transformer that handles only MCEs no longer sees these records. `datahub check metadata-file --rewrite` therefore rewrites an MCE file as MCPs, and its `--unpack-mces` flag has no effect. `datahub check metadata-file` now counts MCPs (one per aspect) instead of MCEs in its summary and lists the report warnings under it. An MCE with no aspects is skipped with a warning. An MCE that cannot be converted, such as one with an invalid URN, is reported as a failure for that record and the rest of the file is still read. The `aspect` option now applies to these MCPs too, so it ingests only the matching aspect from an MCE instead of the whole MCE; without it, the stored aspects are the same. With the `datahub-rest` sink in `SYNC` or `ASYNC` mode, each of those MCPs is its own request, so the timeline shows one change per aspect instead of one per MCE. **Action:** none, unless a custom transformer expects MCEs from a file or a recipe sets `aspect` over an MCE file and relies on the whole MCE being ingested.
 
 - [#21356](https://github.com/datahub-project/datahub/pull/21356) **(Ingestion / REST emitter)** `DatahubRestEmitter` and `DataHubGraph` now send a `MetadataChangeEvent` as its MCPs in one batch request, through the same endpoint the emitter uses for MCP batches, instead of posting it to `/entities?action=ingest`. The `datahub-rest` sink does the same in `SYNC` and `ASYNC` mode; the default `ASYNC_BATCH` mode already sent MCPs. The stored aspects are the same. MCEs now follow the emit mode like MCPs do: `emit_mce`, and `emit` without `emit_mode`, use the emitter's `default_emit_mode` or the `DATAHUB_EMIT_MODE` environment variable (default `SYNC_PRIMARY`) instead of always writing synchronously. In the sink's `ASYNC` mode, GMS writes MCE aspects asynchronously, so a validation or database error for them no longer shows in the run report. An MCE is no longer written all-or-nothing: if GMS rejects one aspect, others from the same MCE may already be stored. An MCE with no aspects is no longer sent at all. **Action:** none, unless you rely on an MCE being written atomically.
+
+- [#22524](https://github.com/datahub-project/datahub/pull/22524) **(Ingestion / REST sink)** An ingestion whose last requests DataHub refuses now shows as failed, with the failures in its report. Before, it showed as succeeded, although the exit code was already an error. **Action:** none. If an ingestion starts to show as failed, look at the sink failures in its report.
 
 ### Environment Variables
 

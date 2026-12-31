@@ -560,6 +560,22 @@ def get_sql_parse_cache_size() -> int:
     return int(os.getenv("DATAHUB_SQL_PARSE_CACHE_SIZE", "1000"))
 
 
+def get_sql_parse_max_nesting_depth() -> int:
+    """Deepest nesting (brackets, CASE, chained NOTs, ...) we hand to the SQL parser.
+
+    Queries nested deeper fail to parse with a normal, handled error. Compiled sqlglot
+    has no recursion limit of its own, so without this they can overflow the C stack
+    and kill the process. 0 turns the check off.
+    """
+    var = "DATAHUB_SQL_PARSE_MAX_NESTING_DEPTH"
+    limit = _get_int_env(var, 200)
+    if limit < 0:
+        raise ValueError(
+            f"Environment variable {var}={limit} must be 0 (no limit) or more."
+        )
+    return limit
+
+
 def get_sql_lineage_timeout_seconds() -> int:
     """Budget for generating column-level lineage for one query, in seconds.
 
@@ -579,6 +595,24 @@ def get_max_transform_operation_length() -> Optional[int]:
     if length < 1:
         raise ValueError(f"Environment variable {var}={length} must be at least 1.")
     return length
+
+
+def get_ingestion_gc_threshold() -> int:
+    """Gen0 garbage collection threshold for `datahub ingest run`; 0 keeps Python's own.
+
+    Python's default (700 up to 3.12, 2,000 from 3.13) makes collections a large share
+    of the runtime when a source parses a lot of SQL, because syntax trees are made of
+    very many small objects. A higher value trades a little peak memory for fewer
+    collections.
+    """
+    var = "DATAHUB_INGESTION_GC_THRESHOLD"
+    threshold = _get_int_env(var, 50_000)
+    # gc.set_threshold takes a C int.
+    if not 0 <= threshold < 2**31:
+        raise ValueError(
+            f"Environment variable {var}={threshold} must be between 0 (off) and {2**31 - 1}."
+        )
+    return threshold
 
 
 def get_dataset_urn_to_lower() -> str:

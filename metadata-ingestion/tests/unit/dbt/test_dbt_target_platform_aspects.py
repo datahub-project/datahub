@@ -454,10 +454,18 @@ def test_target_platform_aspects_are_prefetched_in_one_batch() -> None:
 DISPLAY_NAME_ENABLED = {"emit_target_platform_display_name": True}
 
 
+def _name_ops(table: str) -> list:
+    qualified_name = f"warehouse_db.warehouse_schema.{table}"
+    return [
+        {"op": "add", "path": "/name", "value": table},
+        {"op": "add", "path": "/qualifiedName", "value": qualified_name},
+    ]
+
+
 def test_sets_display_name_by_default() -> None:
     source = create_dbt_source()
     assert dataset_properties_patch_ops(source, create_dbt_node()) == [
-        {"op": "add", "path": "/name", "value": "my_table"}
+        *_name_ops("my_table")
     ]
 
 
@@ -467,7 +475,20 @@ def test_sets_display_name_on_stub_entity_when_enabled() -> None:
     source = create_dbt_source(config_overrides=DISPLAY_NAME_ENABLED)
     ops = dataset_properties_patch_ops(source, create_dbt_node())
 
-    assert ops == [{"op": "add", "path": "/name", "value": "my_table"}]
+    assert ops == [*_name_ops("my_table")]
+
+
+def test_dremio_no_schema_placeholder_stripped_from_qualified_name() -> None:
+    source = create_dbt_source(
+        config_overrides={**DISPLAY_NAME_ENABLED, "target_platform": "dremio"}
+    )
+    node = create_dbt_node(database="my_space", schema="no_schema", name="orders")
+    ops = dataset_properties_patch_ops(source, node)
+
+    assert ops == [
+        {"op": "add", "path": "/name", "value": "orders"},
+        {"op": "add", "path": "/qualifiedName", "value": "my_space.orders"},
+    ]
 
 
 def test_no_display_name_when_warehouse_owns_the_entity() -> None:
@@ -509,9 +530,7 @@ def test_sets_display_name_when_stub_already_has_instance_only_path() -> None:
     )
     node = create_dbt_node()
 
-    assert dataset_properties_patch_ops(source, node) == [
-        {"op": "add", "path": "/name", "value": "my_table"}
-    ]
+    assert dataset_properties_patch_ops(source, node) == [*_name_ops("my_table")]
     # ...and the unchanged path is not proposed again.
     assert (
         get_aspect(target_platform_workunit_aspects(source, node), BrowsePathsV2Class)
@@ -519,12 +538,25 @@ def test_sets_display_name_when_stub_already_has_instance_only_path() -> None:
     )
 
 
-def test_no_display_name_when_one_is_already_set() -> None:
+@pytest.mark.parametrize(
+    "existing, expected_paths",
+    [
+        (DatasetPropertiesClass(name="existing"), ["/qualifiedName"]),
+        (DatasetPropertiesClass(qualifiedName="a.b.existing"), ["/name"]),
+        (DatasetPropertiesClass(name="existing", qualifiedName="a.b.existing"), []),
+    ],
+)
+def test_only_missing_names_are_filled(
+    existing: DatasetPropertiesClass, expected_paths: List[str]
+) -> None:
     source = create_dbt_source(
         config_overrides=DISPLAY_NAME_ENABLED,
-        graph=make_graph(dataset_properties=DatasetPropertiesClass(name="my_table")),
+        graph=make_graph(dataset_properties=existing),
     )
-    assert dataset_properties_patch_ops(source, create_dbt_node()) == []
+    ops = dataset_properties_patch_ops(source, create_dbt_node())
+
+    assert ops == [op for op in _name_ops("my_table") if op["path"] in expected_paths]
+    assert source.report.num_target_display_names_set == expected_paths.count("/name")
 
 
 def test_upgrades_instance_only_path_once_containers_exist() -> None:
@@ -630,7 +662,7 @@ def test_inherited_stub_still_gets_a_display_name() -> None:
             assert mcp.aspect is not None
             ops.extend(json.loads(mcp.aspect.value))
 
-    assert ops == [{"op": "add", "path": "/name", "value": "stub_table"}]
+    assert ops == [*_name_ops("stub_table")]
 
 
 def test_stub_stays_at_root_when_only_a_sibling_schema_was_ingested() -> None:
@@ -770,7 +802,7 @@ def test_placed_stub_can_still_gain_a_display_name_later() -> None:
             assert mcp.aspect is not None
             ops.extend(json.loads(mcp.aspect.value))
 
-    assert ops == [{"op": "add", "path": "/name", "value": "stub_table"}]
+    assert ops == [*_name_ops("stub_table")]
 
 
 def test_conflicting_containers_are_ambiguous_not_arbitrary() -> None:

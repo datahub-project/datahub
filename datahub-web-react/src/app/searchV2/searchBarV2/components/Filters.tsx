@@ -10,6 +10,7 @@ import {
     FiltersRendererProps,
 } from '@app/searchV2/filtersV2/types';
 import { convertFacetsToFieldToFacetStateMap } from '@app/searchV2/filtersV2/utils';
+import { getFieldMaxAggValues } from '@app/searchV2/searchBarV2/components/Filters.utils';
 import {
     DOMAINS_FILTER_NAME,
     ENTITY_SUB_TYPE_FILTER_NAME,
@@ -61,6 +62,7 @@ export default function Filters({ query, appliedFilters, updateFieldAppliedFilte
     const userContext = useUserContext();
     const resolvedViewUrn = viewUrn === undefined ? userContext.localState?.selectedViewUrn : viewUrn;
     const fieldToFacetStateMap = useMemo(() => convertFacetsToFieldToFacetStateMap(facets), [facets]);
+    const fieldMaxAggValues = useMemo(() => getFieldMaxAggValues(facets, appliedFilters), [facets, appliedFilters]);
 
     return (
         <SearchFilters
@@ -73,8 +75,7 @@ export default function Filters({ query, appliedFilters, updateFieldAppliedFilte
             fieldToFacetStateMap={fieldToFacetStateMap}
             shouldUpdateFacetsForFieldsWithAppliedFilters
             shouldUpdateFacetsForFieldsWithoutAppliedFilters={fieldToFacetStateMap === undefined}
-            // An empty facets list means the search bar is hiding filters (e.g. for a short query).
-            shouldUpdateEntityTypeFacets={facets === undefined || facets.length > 0}
+            fieldMaxAggValues={fieldMaxAggValues}
         />
     );
 }

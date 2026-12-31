@@ -112,6 +112,7 @@ Production ships a reference **PARTIAL** multi-entity graph for glossary hierarc
 | Scope        | `PARTIAL`, `maxDepth: 25`                                                                                          |
 | Edges        | `glossaryNode → glossaryNode`, `glossaryTerm → glossaryNode`                                                       |
 | Population   | `LAZY`, `intervalSeconds: 1200` (20 minutes)                                                                       |
+| Rebuild      | `SYNC` (default) — a stale or superseded component rebuilds on the request thread that first reads it              |
 | Bounds       | `maxVertices: 30000`, `maxEdges: 45000` (per WCC component — raise via `ENTITY_GRAPH_CACHE_CONFIG_JSON` if larger) |
 | Near cache   | Off — inherits global `eviction.nearCache.partial` (hot reads use Tier 1 `eviction.local` instead)                 |
 
@@ -126,6 +127,32 @@ Glossary call sites use [`BoundHierarchyAccess`](../../metadata-io/src/main/java
 | GraphQL `updateParentNode` cycle guard (glossary node moves)                      | **Core**                                | `isDescendant`                           | Aspect parent walk            |
 
 PARTIAL graphs cache one snapshot per weakly connected component (WCC). Sync invalidation on `glossaryNodeInfo` / `glossaryTermInfo` updates drops all partial keys for the graph (`DROP_PARTIAL`), or records a visibility watermark instead when the graph sets [`invalidation.visibility`](#invalidation-visibility) (bundled `glossary` does). **`scope.maxDepth`** is **required** in config (no default) and limits per-direction BFS during build **and** in-memory reads; **`bounds`** cap induced component size at build time (bundled **30000** vertices / **45000** edges). See [PARTIAL components](#partial-components).
+
+#### Rebuild stall after structural edits (default `SYNC`)
+
+The bundled `glossary` graph keeps the default `population.rebuildExecution: SYNC`. When a component snapshot is missing, past `intervalSeconds`, or superseded by a sync write, the first read that needs the component rebuilds it on the request thread. That keeps glossary hierarchy reads — including ancestor expansion for the `GLOSSARY` policy field — from serving a pre-edit topology beyond the short [`SUBMIT_BOUND`](#invalidation-visibility) window (the previous snapshot is served only until the write is searchable in the graph index). Writes that do not pass the sync gate still rely on the `intervalSeconds` TTL, as for every graph (see [Async ingestion staleness window](#async-ingestion-staleness-window)).
+
+The cost is a rebuild stall on large glossaries, and invalidation is graph-wide rather than component-scoped:
+
+- Visibility watermarks are recorded per `graphId`, not per component. A single structural edit — creating, reparenting, moving, or deleting a glossary node or term so that `IsPartOf` edges change — therefore supersedes **every** cached glossary component, not only the component that changed. The next read in each unrelated component also pays a synchronous rebuild. Non-structural edits (for example a description change) do not invalidate the graph.
+- Components also rebuild synchronously on their next read once they pass the 1200-second TTL, whether or not anything changed.
+- On small glossaries this is negligible. On glossaries with well over 100,000 nodes and terms, the first searches after a structural edit have been measured at 15–20 seconds each while the requested component rebuilds. Schedule bulk reparenting off-peak on deployments of that size, and expect the first read in each previously cached component to be slow.
+
+`STALE_WHILE_REVALIDATE` (used by the bundled `container` graph) removes that stall by serving the previous component while it rebuilds in the background, but for `glossary` it trades the stall for a stale authorization window: a term moved out of a granted subtree stays visible to that scope, and a term moved into it stays hidden, until the background rebuild publishes. The window is not bounded by a single rebuild — the rebuild is read-triggered, a failed refresh keeps serving the previous snapshot and suppresses the next attempt for `intervalSeconds` after a transient failure, and `OVER_LIMIT` / `INVALID` failures wait for invalidation. For that reason `SYNC` remains the bundled default for `glossary`.
+
+An operator that accepts that stale window — for example when glossary hierarchy reads are display-only — can opt a single deployment in by overlaying:
+
+```json
+{
+  "graphs": {
+    "glossary": {
+      "population": { "rebuildExecution": "STALE_WHILE_REVALIDATE" }
+    }
+  }
+}
+```
+
+Monitor `entity.graph.cache.read` with `outcome=stale_hit` and `graphId=glossary` to see how often reads are served from the previous component; `entity.graph.cache.rebuild.duration` with `execution=sync` shows the synchronous rebuild cost under the default. Where the same access boundary can be expressed on a low-cardinality property such as domain, prefer a domain-scoped policy over enumerating a large glossary subtree: the bundled `domain` graph is a single `FULL` snapshot rebuilt on a schedule, so per-edit rebuilds do not land on the search request thread. Component-scoped invalidation for PARTIAL graphs is not currently implemented.
 
 ### Bundled container graph (`container@graph`)
 
@@ -409,6 +436,8 @@ When `SearchFlags.skipCache=true`, `EntityGraphCacheClients` uses **`ReadMode.EP
 When `entityGraphCache.enabled=true`, GMS **automatically bootstraps** the shared `HazelcastInstance` — you do **not** need `searchService.cacheImplementation=hazelcast` or `SEARCH_SERVICE_ENABLE_CACHE`. GMS joins the cluster via `searchService.cache.hazelcast.serviceName` (default `hazelcast-service`, env `SEARCH_SERVICE_HAZELCAST_SERVICE_NAME`).
 
 Quickstart and CI, which are not running in Kubernetes, start a single member when the default discovery name `hazelcast-service` does not resolve. The lookup is retried before that choice. A failure inside Kubernetes keeps Kubernetes join so discovery can recover. A name that resolves only to loopback is a single node. A custom name that fails DNS outside Kubernetes also keeps Kubernetes join.
+
+A single member uses the address in `searchService.cache.hazelcast.singleNodeLocalAddress` (default `127.0.0.1`, env `SEARCH_SERVICE_HAZELCAST_SINGLE_NODE_LOCAL_ADDRESS`), so Hazelcast does not scan the host's network interfaces at startup. Set it to empty to restore the scan. It has no effect with Kubernetes join.
 
 GMS also starts that instance for access-token revocation when the graph cache is off.
 

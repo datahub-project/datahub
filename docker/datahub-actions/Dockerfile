@@ -103,7 +103,7 @@ USER 0
 # OpenSSL 3 must be declared here; it otherwise arrives only via libldap and rpm-sequoia.
 RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \
     apk add --no-cache --update-cache \
-    openldap-2.6-dev \
+    openldap-2.7-dev \
     cyrus-sasl-mit-dev \
     cyrus-sasl-mit-libs \
     glibc-iconv \
@@ -114,7 +114,7 @@ RUN --mount=type=cache,target=/var/cache/apk,sharing=locked \
     libaio-dev \
     libaio \
     librdkafka-dev \
-    openldap-2.6-clients \
+    openldap-2.7-clients \
     unixodbc \
     unixodbc-dev
 USER datahub

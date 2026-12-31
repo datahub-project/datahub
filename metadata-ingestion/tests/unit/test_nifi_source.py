@@ -86,6 +86,7 @@ def test_nifi_s3_provenance_event():
 
         assert workunits[1].metadata.entityType == "dataset"
         assert workunits[2].metadata.entityType == "dataset"
+        assert workunits[2].metadata.aspect.name == "tropical_data"
         assert workunits[3].metadata.entityType == "dataJob"
         assert workunits[4].metadata.entityType == "dataJob"
         assert workunits[5].metadata.entityType == "dataJob"
@@ -160,6 +161,7 @@ def test_nifi_s3_provenance_event():
 
         assert workunits[1].metadata.entityType == "dataset"
         assert workunits[2].metadata.entityType == "dataset"
+        assert workunits[2].metadata.aspect.name == "enriched-topical-chat"
         assert workunits[3].metadata.entityType == "dataJob"
         assert workunits[4].metadata.entityType == "dataJob"
         assert workunits[5].metadata.entityType == "dataJob"
@@ -453,3 +455,20 @@ def test_incorrect_site_urls():
     for url in unsupported_urls:
         with pytest.raises(ValidationError, match="site_url must start with http"):
             NifiSourceConfig(site_url=url)
+
+
+@pytest.mark.parametrize(
+    "path, expected",
+    [
+        ("bucket/dir/file.csv", "file.csv"),
+        ("bucket/dir/", "dir"),
+        ("bucket/dir///", "dir"),
+        ("file.csv", "file.csv"),
+        ("/", ""),
+        ("", ""),
+    ],
+)
+def test_last_path_segment(path: str, expected: str) -> None:
+    from datahub.ingestion.source.nifi import _last_path_segment
+
+    assert _last_path_segment(path) == expected

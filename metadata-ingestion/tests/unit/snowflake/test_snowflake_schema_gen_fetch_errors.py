@@ -202,6 +202,40 @@ def test_non_permission_schema_failure_warns_and_leaves_database_empty() -> None
     assert "Failed to get schemas for database" in log_keys(gen.report.warnings)
 
 
+def test_unavailable_shared_database_does_not_suggest_granting_usage() -> None:
+    gen = make_gen()
+    as_mock(gen.data_dictionary).get_schemas_for_database.side_effect = RuntimeError(
+        "SQL compilation error: Shared database is no longer available for use."
+    )
+
+    gen.fetch_schemas_for_database(database(DB), DB)
+
+    assert log_keys(gen.report.warnings) == {"Failed to get schemas for database"}
+
+
+def test_empty_database_schema_listing_suggests_granting_usage() -> None:
+    gen = make_gen()
+    as_mock(gen.data_dictionary).get_schemas_for_database.return_value = []
+
+    gen.fetch_schemas_for_database(database(DB), DB)
+
+    assert log_keys(gen.report.warnings) == {
+        "No schemas found in database. If schemas exist, please grant USAGE permissions on them."
+    }
+
+
+def test_locally_filtered_schemas_do_not_suggest_granting_usage() -> None:
+    gen = make_gen(schema_pattern={"deny": [SCHEMA]})
+    as_mock(gen.data_dictionary).get_schemas_for_database.return_value = [
+        schema(SCHEMA)
+    ]
+
+    gen.fetch_schemas_for_database(database(DB), DB)
+
+    assert not gen.report.warnings
+    assert f"{DB}.{SCHEMA}.*" in gen.report.filtered
+
+
 def test_empty_schema_is_reported_as_info() -> None:
     gen = make_gen()
     dd = as_mock(gen.data_dictionary)

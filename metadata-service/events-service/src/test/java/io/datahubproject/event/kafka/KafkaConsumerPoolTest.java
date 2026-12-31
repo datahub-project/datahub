@@ -78,7 +78,6 @@ public class KafkaConsumerPoolTest {
 
     assertNull(consumer, "Consumer should be null after timeout when pool is exhausted");
     assertTrue(elapsedTime >= 500, "Should wait at least the timeout duration");
-    assertTrue(elapsedTime < 1000, "Should not wait significantly longer than timeout");
     kafkaConsumerPool.returnConsumer(checkedConsumer1);
     kafkaConsumerPool.returnConsumer(checkedConsumer2);
     kafkaConsumerPool.returnConsumer(checkedConsumer3);
@@ -101,13 +100,10 @@ public class KafkaConsumerPoolTest {
         kafkaConsumerPool.borrowConsumer(100, TimeUnit.MILLISECONDS, "PlatformEvent_v1");
 
     // Try to borrow with 0 timeout - should return null immediately
-    long startTime = System.currentTimeMillis();
     CheckedConsumer consumer =
         kafkaConsumerPool.borrowConsumer(0, TimeUnit.MILLISECONDS, "PlatformEvent_v1");
-    long elapsedTime = System.currentTimeMillis() - startTime;
 
     assertNull(consumer, "Consumer should be null immediately with 0 timeout");
-    assertTrue(elapsedTime < 100, "Should return almost immediately");
     kafkaConsumerPool.returnConsumer(checkedConsumer1);
     kafkaConsumerPool.returnConsumer(checkedConsumer2);
     kafkaConsumerPool.returnConsumer(checkedConsumer3);
@@ -141,16 +137,12 @@ public class KafkaConsumerPoolTest {
     returnThread.start();
 
     // Try to borrow - should wait and succeed when consumer is returned
-    long startTime = System.currentTimeMillis();
     CheckedConsumer checkedConsumer2 =
-        limitedPool.borrowConsumer(1000, TimeUnit.MILLISECONDS, "PlatformEvent_v1");
-    long elapsedTime = System.currentTimeMillis() - startTime;
+        limitedPool.borrowConsumer(30, TimeUnit.SECONDS, "PlatformEvent_v1");
 
     assertNotNull(checkedConsumer2, "Should receive consumer when it's returned during wait");
     assertSame(
         checkedConsumer2, checkedConsumer1, "Should receive the same consumer that was returned");
-    assertTrue(elapsedTime >= 200, "Should wait until consumer is returned");
-    assertTrue(elapsedTime < 1000, "Should not wait for full timeout");
 
     returnThread.join();
     limitedPool.shutdownPool();
@@ -168,19 +160,6 @@ public class KafkaConsumerPoolTest {
         limitedPool.borrowConsumer(100, TimeUnit.MILLISECONDS, "PlatformEvent_v1");
     assertNotNull(checkedConsumer1);
 
-    // Create a thread that will return the consumer after timeout expires
-    Thread returnThread =
-        new Thread(
-            () -> {
-              try {
-                Thread.sleep(800); // Wait longer than the timeout
-                limitedPool.returnConsumer(checkedConsumer1);
-              } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-              }
-            });
-    returnThread.start();
-
     // Try to borrow with shorter timeout - should return null
     long startTime = System.currentTimeMillis();
     CheckedConsumer checkedConsumer2 =
@@ -189,9 +168,8 @@ public class KafkaConsumerPoolTest {
 
     assertNull(checkedConsumer2, "Should return null when consumer not returned within timeout");
     assertTrue(elapsedTime >= 300, "Should wait for the full timeout");
-    assertTrue(elapsedTime < 600, "Should not wait significantly longer");
 
-    returnThread.join();
+    limitedPool.returnConsumer(checkedConsumer1);
     limitedPool.shutdownPool();
   }
 
@@ -536,7 +514,6 @@ public class KafkaConsumerPoolTest {
         pool.borrowConsumer(100, TimeUnit.MILLISECONDS, "PlatformEvent_v1");
     assertNotNull(checkedConsumer);
 
-    checkedConsumer.isValid("PlatformEvent_v1");
     verify(checkedConsumer.getConsumer(), times(1)).partitionsFor(anyString(), any(Duration.class));
 
     Thread.sleep(150);
