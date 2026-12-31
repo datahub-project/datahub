@@ -10,6 +10,8 @@ import json
 from pathlib import Path
 from typing import Dict, List, Optional
 
+import pytest
+
 import datahub.metadata.schema_classes as models
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
@@ -348,3 +350,62 @@ class TestDirectoryWithMixedSchemas:
         assert len(names) == 2
         assert "https://example.com/schemas/domain/1.0" in names
         assert "no-id" in names  # fallback to basename
+
+
+def test_single_schema_with_relative_path(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.chdir(tmp_path)
+    folder = Path("schemas")
+    folder.mkdir()
+    path = _write_schema(folder, "order.json", {"type": "string"})
+
+    workunits = _run_source(path)
+
+    assert _get_dataset_urn(workunits) == (
+        "urn:li:dataset:(urn:li:dataPlatform:test_platform,order,PROD)"
+    )
+
+
+@pytest.mark.parametrize("folder", ["schemas", "schemas #1", "schemas%2Fv2"])
+@pytest.mark.parametrize("use_id_as_base_uri", [False, True])
+def test_relative_ref_in_local_schema(
+    tmp_path: Path, folder: str, use_id_as_base_uri: bool
+) -> None:
+    root = tmp_path / folder
+    root.mkdir()
+    _write_schema(
+        root,
+        "common.json",
+        {
+            "definitions": {
+                "Address": {
+                    "type": "object",
+                    "properties": {"city": {"type": "string"}},
+                }
+            }
+        },
+    )
+    path = _write_schema(
+        root,
+        "order.json",
+        {
+            "$id": "order.json",
+            "type": "object",
+            "properties": {"id": {"type": "integer"}},
+            "allOf": [{"$ref": "common.json#/definitions/Address"}],
+        },
+    )
+
+    workunits = _run_source(path, {"use_id_as_base_uri": use_id_as_base_uri})
+
+    (schema,) = [
+        wu.metadata.aspect
+        for wu in workunits
+        if isinstance(wu.metadata, MetadataChangeProposalWrapper)
+        and isinstance(wu.metadata.aspect, models.SchemaMetadataClass)
+    ]
+    assert {field.fieldPath.rsplit(".", 1)[-1] for field in schema.fields} == {
+        "id",
+        "city",
+    }
