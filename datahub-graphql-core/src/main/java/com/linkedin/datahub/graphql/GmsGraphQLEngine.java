@@ -2377,6 +2377,7 @@ public class GmsGraphQLEngine {
                         "datasetProfiles",
                         new TimeSeriesAspectResolver(
                             this.entityClient,
+                            this.entityVersioningService,
                             "dataset",
                             "datasetProfile",
                             DatasetProfileMapper::map,
@@ -2386,6 +2387,7 @@ public class GmsGraphQLEngine {
                         "operations",
                         new TimeSeriesAspectResolver(
                             this.entityClient,
+                            this.entityVersioningService,
                             "dataset",
                             "operation",
                             OperationMapper::map,
@@ -4347,6 +4349,7 @@ public class GmsGraphQLEngine {
                     "state",
                     new TimeSeriesAspectResolver(
                         this.entityClient,
+                        this.entityVersioningService,
                         "dataProcessInstance",
                         DATA_PROCESS_INSTANCE_RUN_EVENT_ASPECT_NAME,
                         DataProcessInstanceRunEventMapper::map,

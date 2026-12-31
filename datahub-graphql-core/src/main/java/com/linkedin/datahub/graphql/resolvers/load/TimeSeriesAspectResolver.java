@@ -12,6 +12,7 @@ import com.linkedin.datahub.graphql.resolvers.ResolverUtils;
 import com.linkedin.entity.client.EntityClient;
 import com.linkedin.metadata.aspect.EnvelopedAspect;
 import com.linkedin.metadata.authorization.TimeseriesAuthUtil;
+import com.linkedin.metadata.entity.versioning.EntityVersioningService;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterion;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterionArray;
 import com.linkedin.metadata.query.filter.CriterionArray;
@@ -46,37 +47,27 @@ public class TimeSeriesAspectResolver
     implements DataFetcher<CompletableFuture<List<TimeSeriesAspect>>> {
 
   private final EntityClient _client;
+  private final EntityVersioningService _versioningService;
   private final String _entityName;
   private final String _aspectName;
   private final BiFunction<QueryContext, EnvelopedAspect, TimeSeriesAspect> _aspectMapper;
   private final SortCriterion _sort;
   private final boolean _batchLoadEnabled;
 
+  /**
+   * @param versioningService gives the time a snapshot was taken
+   * @param sort order of the returned aspects, or null for the default (newest first)
+   */
   public TimeSeriesAspectResolver(
       final EntityClient client,
-      final String entityName,
-      final String aspectName,
-      final BiFunction<QueryContext, EnvelopedAspect, TimeSeriesAspect> aspectMapper) {
-    this(client, entityName, aspectName, aspectMapper, null, true);
-  }
-
-  public TimeSeriesAspectResolver(
-      final EntityClient client,
+      final EntityVersioningService versioningService,
       final String entityName,
       final String aspectName,
       final BiFunction<QueryContext, EnvelopedAspect, TimeSeriesAspect> aspectMapper,
-      final SortCriterion sort) {
-    this(client, entityName, aspectName, aspectMapper, sort, true);
-  }
-
-  public TimeSeriesAspectResolver(
-      final EntityClient client,
-      final String entityName,
-      final String aspectName,
-      final BiFunction<QueryContext, EnvelopedAspect, TimeSeriesAspect> aspectMapper,
-      final SortCriterion sort,
+      @Nullable final SortCriterion sort,
       final boolean batchLoadEnabled) {
     _client = client;
+    _versioningService = versioningService;
     _entityName = entityName;
     _aspectName = aspectName;
     _aspectMapper = aspectMapper;
@@ -93,7 +84,14 @@ public class TimeSeriesAspectResolver
   @Override
   public CompletableFuture<List<TimeSeriesAspect>> get(DataFetchingEnvironment environment) {
     final QueryContext context = environment.getContext();
-    final String urn = ((Entity) environment.getSource()).getUrn();
+    final String sourceUrn = ((Entity) environment.getSource()).getUrn();
+
+    final Long requestedEndTimeMillis = environment.getArgumentOrDefault("endTimeMillis", null);
+    final SnapshotAsOf asOf =
+        SnapshotAsOf.of(
+            context.getOperationContext(), _versioningService, sourceUrn, requestedEndTimeMillis);
+    final String urn = asOf.urn();
+    final Long maybeEndTimeMillis = asOf.endTimeMillis();
 
     // Auth is checked eagerly per-URN before DataLoader dispatch. Unauthorized URNs never
     // submit a key to the loader, so they cannot receive or leak data from authorized URNs
@@ -103,7 +101,6 @@ public class TimeSeriesAspectResolver
     }
 
     final Long maybeStartTimeMillis = environment.getArgumentOrDefault("startTimeMillis", null);
-    final Long maybeEndTimeMillis = environment.getArgumentOrDefault("endTimeMillis", null);
     final Integer maybeLimit = environment.getArgumentOrDefault("limit", null);
     final FilterInput maybeFilters =
         environment.getArgument("filter") != null
