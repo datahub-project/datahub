@@ -515,7 +515,8 @@ only the terms that contract gave, so terms from people or other sources stay.
   removing the contract's terms from any column, table or contract it no longer writes to (a
   dropped column, a retired or deleted contract, a table no longer bound). Each removal is
   reported with the entity and attribution. Without stateful ingestion this cleanup doesn't
-  happen, and that's reported.
+  happen, and that's reported, unless
+  [your own pipeline keeps the state](#running-the-source-from-your-own-pipeline).
 - Nothing is removed when a file, path or contract couldn't be read, the run reported a
   failure, no contract was read, the run keeps no new state (`ignore_new_state`), or
   `remove_stale_metadata` is off. While a table's columns can't be read, or a property matches
@@ -631,6 +632,53 @@ changes.
 | Assertions on physical tables                          | Data products and domains, including ones ODCS created  |
 
 Glossary terms are removed separately, see [Glossary terms](#glossary-terms).
+
+#### Running the source from your own pipeline
+
+This is for code that runs `ODCSSource` as a library and keeps one checkpoint, with its own
+stale removal, for everything it publishes. A recipe doesn't need it: use `stateful_ingestion`.
+
+Turn the source's own `stateful_ingestion` off (a pipeline with a name and a DataHub connection
+has it on by default), and give the source what your last run saved:
+
+```python
+source = ODCSSource.create(
+    {"path": "contracts/", "stateful_ingestion": {"enabled": False}}, ctx
+)
+source.use_caller_state(
+    previous_urns=saved.urns,
+    previous_written_targets=saved.targets,
+)
+for workunit in source.get_workunits():
+    ...  # emit it, and record the urns of the primary ones
+
+kept = source.kept_urns()
+targets = source.written_targets()
+```
+
+| You pass                   | What it is                                                                                                                                              |
+| -------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `previous_urns`            | Every dataset, assertion and data contract urn your last run of this source wrote or kept. Leave out what other sources wrote.                          |
+| `previous_written_targets` | The `TermTarget` list your last run got from `written_targets()`. They are pydantic models: save `model_dump()`, load with `TermTarget.model_validate`. |
+
+Pass an empty list when there was nothing, as on the first run or when your last checkpoint is
+from before you saved targets. Pass `None` only when you couldn't read your checkpoint: the run
+then reports a failure, and doesn't clean up after earlier runs.
+
+After the run:
+
+- **Save the urns you recorded together with `kept_urns()`, and don't stale-remove any of
+  them.** `kept_urns()` holds what the source left in place without writing it: a data contract
+  whose table couldn't be checked, a retired one that is archived, or everything in
+  `previous_urns` when a file, path or table's contracts couldn't be read. Most of these are
+  warnings, so an empty failure list doesn't mean there are none.
+- **Save `written_targets()`.** It lists the tables, columns and logical datasets that carry a
+  contract's terms, description or AI context. When it is `None`, the previous targets were
+  unknown: keep the ones you have saved.
+- **Skip your stale removal when the run reports a failure, or stops part way.** Both outputs
+  can still be read and saved then: they include everything the last run left.
+- **Guard against an empty run yourself.** A run that finds no contract has nothing unread, so
+  `kept_urns()` is empty.
 
 ### Limitations
 
