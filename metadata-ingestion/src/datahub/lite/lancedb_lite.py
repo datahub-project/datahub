@@ -151,9 +151,10 @@ _VECTOR_INDEX_ABOVE_ROWS = 10_000
 _ROWS_PER_VECTOR_PARTITION = 1000
 # The nearest vectors are spread over more partitions as the index grows, so read a
 # share of them. Of 650 partitions, a tenth held 85% of the 10 nearest documents, and
-# 20 held 72%. Reading more hardly helped to find the right document, and took longer
-# from an object store. The maximum keeps an uncached search of any store to about
-# 130 MB, at the price of missing more in stores of over 2 million chunks.
+# 20 held 72%. Reading all of them put the right document in the top 10 for only 8
+# more of 300 questions, and is much slower from an object store. The maximum keeps
+# an uncached search of any store to about 130 MB, at the price of missing more in
+# stores of over 2 million chunks.
 _MIN_VECTOR_PARTITIONS_READ = 20
 _MAX_VECTOR_PARTITIONS_READ = 200
 _VECTOR_PARTITIONS_READ_SHARE = 0.1
