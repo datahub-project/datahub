@@ -1801,14 +1801,11 @@ class SQLServerSource(SQLAlchemySource):
     def _get_procedure_code(
         conn: Connection, procedure: StoredProcedure
     ) -> Tuple[Optional[str], Optional[str]]:
-        # procedure.db and escape_full_name from sys.procedures (database metadata)
-        query = (
-            "EXEC ["
-            + procedure.db
-            + "].dbo.sp_helptext '"
-            + procedure.escape_full_name
-            + "'"
+        # The EXEC target already sets the database for sp_helptext.
+        object_name = f"[{procedure.schema}].[{procedure.formatted_name}]".replace(
+            "'", "''"
         )
+        query = "EXEC [" + procedure.db + "].dbo.sp_helptext '" + object_name + "'"
         try:
             code_data = conn.execute(text(query)).mappings()
         except ProgrammingError:
