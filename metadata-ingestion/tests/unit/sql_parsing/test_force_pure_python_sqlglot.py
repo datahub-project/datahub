@@ -11,6 +11,7 @@ in-process, against synthetic packages — no sqlglot install required.
 
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -24,17 +25,18 @@ SRC = ROOT / "src"
 
 
 def _run(code: str, *, disable_c: bool) -> subprocess.CompletedProcess[str]:
-    env_setup = (
-        'import os; os.environ["DATAHUB_SQLGLOT_DISABLE_C"] = "1"\n'
-        if disable_c
-        else 'import os; os.environ.pop("DATAHUB_SQLGLOT_DISABLE_C", None)\n'
-    )
-    preamble = f"import sys; sys.path.insert(0, {SRC.as_posix()!r})\n{env_setup}"
+    env = os.environ.copy()
+    if disable_c:
+        env["DATAHUB_SQLGLOT_DISABLE_C"] = "1"
+    else:
+        env.pop("DATAHUB_SQLGLOT_DISABLE_C", None)
+    preamble = f"import sys; sys.path.insert(0, {SRC.as_posix()!r})\n"
     return subprocess.run(
         [sys.executable, "-c", preamble + code],
         capture_output=True,
         text=True,
         cwd=ROOT,
+        env=env,
     )
 
 
