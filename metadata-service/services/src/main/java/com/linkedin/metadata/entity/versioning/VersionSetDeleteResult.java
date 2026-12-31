@@ -10,8 +10,7 @@ import javax.annotation.Nonnull;
  * @param versionSetUrn the deleted set
  * @param headUrn the live entity (HEAD) the set recorded, which may have been gone already
  * @param deletedSnapshots snapshots hard-deleted
- * @param deletedColumnCopies number of column-copy entities hard-deleted; 0 unless {@code
- *     hardDelete.delete-columns-enabled} is on
+ * @param deletedColumnCopies number of column-copy entities hard-deleted
  * @param queued true when a hard delete dispatcher took the whole cascade to run it later, so there
  *     are no snapshots or copies to report yet
  */

@@ -629,8 +629,7 @@ public class EntityController
   @Operation(
       summary = "Permanently delete a version set with all its snapshots",
       description =
-          "Also deletes the assertion snapshots taken of the snapshots, and their column copies"
-              + " when column deletes are enabled (DATAHUB_HARD_DELETE_DELETE_COLUMNS_ENABLED)."
+          "Also deletes the snapshots' column copies and the assertion snapshots taken of them."
               + " Other assertions or incidents that target a snapshot stay."
               + " The live entity (HEAD) stays, as an ordinary unversioned entity."
               + " A snapshot with a caller-supplied label is found through the search index or the"

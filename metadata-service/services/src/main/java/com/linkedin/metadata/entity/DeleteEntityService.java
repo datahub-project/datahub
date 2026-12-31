@@ -327,9 +327,13 @@ public class DeleteEntityService {
     return _deleteDependentsEnabled;
   }
 
-  /** {@code hardDelete.delete-columns-enabled}. */
-  public boolean isDeleteColumnsEnabled() {
-    return _deleteColumnsEnabled;
+  /**
+   * True when a hard delete of {@code urn} deletes its column entities too: with {@code
+   * hardDelete.delete-columns-enabled} on, and always for a version snapshot. The switch protects
+   * what users add to a dataset's columns; a snapshot's column copies are read-only.
+   */
+  public boolean deletesColumnsOf(@Nonnull OperationContext opContext, @Nonnull final Urn urn) {
+    return _deleteColumnsEnabled || isVersionSnapshot(opContext, urn);
   }
 
   /** {@code hardDelete.dependents-in-request-limit}. */

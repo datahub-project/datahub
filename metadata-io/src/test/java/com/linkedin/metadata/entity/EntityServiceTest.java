@@ -3931,10 +3931,15 @@ public abstract class EntityServiceTest<T_AD extends AspectDao, T_RS extends Ret
     return datasetUrn;
   }
 
-  /** Hard deletes as the APIs run them with column deletes on, against this test's storage. */
-  private static HardDeleteService hardDeletes(EntityService<?> entityService, boolean reliable) {
-    DeleteEntityService deleteEntityService = mock(DeleteEntityService.class);
-    when(deleteEntityService.isDeleteColumnsEnabled()).thenReturn(true);
+  /** Hard deletes as the APIs run them, against this test's storage. */
+  private static HardDeleteService hardDeletes(
+      EntityService<?> entityService, boolean reliable, boolean deleteColumns) {
+    DeleteEntityService deleteEntityService =
+        DeleteEntityService.builder()
+            .entityService(entityService)
+            .deleteDependentsEnabled(false)
+            .deleteColumnsEnabled(deleteColumns)
+            .build();
     return new HardDeleteService(
         entityService,
         deleteEntityService,
@@ -3955,7 +3960,7 @@ public abstract class EntityServiceTest<T_AD extends AspectDao, T_RS extends Ret
     Urn otherColA = SchemaFieldUtils.generateSchemaFieldUrn(otherDataset, "col_a");
     assertTrue(_entityServiceImpl.exists(opContext, colA, true));
 
-    hardDeletes(_entityServiceImpl, false).deleteEntity(opContext, datasetUrn);
+    hardDeletes(_entityServiceImpl, false, true).deleteEntity(opContext, datasetUrn);
 
     assertFalse(_entityServiceImpl.exists(opContext, datasetUrn, true));
     assertFalse(_entityServiceImpl.exists(opContext, colA, true));
@@ -3974,7 +3979,7 @@ public abstract class EntityServiceTest<T_AD extends AspectDao, T_RS extends Ret
     ingestOne(v2Column, new Status().setRemoved(false), Status.class);
     ingestOne(v1Column, new Status().setRemoved(true), Status.class);
 
-    hardDeletes(_entityServiceImpl, false).deleteEntity(opContext, datasetUrn);
+    hardDeletes(_entityServiceImpl, false, true).deleteEntity(opContext, datasetUrn);
 
     assertEquals(
         _entityServiceImpl.exists(opContext, List.of(datasetUrn, v2Column, v1Column), true),
@@ -4002,11 +4007,11 @@ public abstract class EntityServiceTest<T_AD extends AspectDao, T_RS extends Ret
 
     assertThrows(
         IllegalStateException.class,
-        () -> hardDeletes(failing, reliable).deleteEntity(opContext, datasetUrn));
+        () -> hardDeletes(failing, reliable, true).deleteEntity(opContext, datasetUrn));
     assertTrue(
         _entityServiceImpl.exists(opContext, all, true).containsAll(Set.of(datasetUrn, colB)));
 
-    hardDeletes(_entityServiceImpl, reliable).deleteEntity(opContext, datasetUrn);
+    hardDeletes(_entityServiceImpl, reliable, true).deleteEntity(opContext, datasetUrn);
     assertEquals(_entityServiceImpl.exists(opContext, all, true), Set.of());
   }
 
@@ -4041,7 +4046,9 @@ public abstract class EntityServiceTest<T_AD extends AspectDao, T_RS extends Ret
   }
 
   @Test
-  public void testHardDeleteOfADatasetSnapshotRemovesItsColumnCopiesAndForgetsItsMarker() {
+  public void testWithColumnDeletesOffOnlyASnapshotsColumnCopiesAreDeleted() throws Exception {
+    Urn live = ingestDatasetWithSchemaFieldEntities("schemaFieldLive", "col_a");
+    Urn liveColumn = SchemaFieldUtils.generateSchemaFieldUrn(live, "col_a");
     Urn snapshotUrn =
         UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hive,schemaFieldSnapshot~1,PROD)");
     Urn columnCopy = SchemaFieldUtils.generateSchemaFieldUrn(snapshotUrn, "col_a");
@@ -4050,10 +4057,14 @@ public abstract class EntityServiceTest<T_AD extends AspectDao, T_RS extends Ret
     ingestSnapshotAspect(columnCopy, STATUS_ASPECT_NAME, new Status().setRemoved(false));
     assertTrue(VersionSnapshotMarkers.isSnapshot(opContext, snapshotUrn));
 
-    hardDeletes(_entityServiceImpl, true).deleteEntity(opContext, snapshotUrn);
+    HardDeleteService service = hardDeletes(_entityServiceImpl, true, false);
+    service.deleteEntity(opContext, snapshotUrn);
+    service.deleteEntity(opContext, live);
 
     assertEquals(
-        _entityServiceImpl.exists(opContext, List.of(snapshotUrn, columnCopy), true), Set.of());
+        _entityServiceImpl.exists(
+            opContext, List.of(snapshotUrn, columnCopy, live, liveColumn), true),
+        Set.of(liveColumn));
     assertFalse(VersionSnapshotMarkers.isSnapshot(opContext, snapshotUrn));
   }
 

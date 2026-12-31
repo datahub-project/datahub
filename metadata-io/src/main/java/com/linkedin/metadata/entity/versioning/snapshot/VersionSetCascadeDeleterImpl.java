@@ -48,10 +48,9 @@ import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
 /**
- * Deletes a version set, its snapshots and the assertion snapshots taken of them, with the
- * snapshots' column copies when {@code hardDelete.delete-columns-enabled} is on, and unversions
- * HEAD. Only HEAD and snapshots are touched: the caller was authorized on the set and its HEAD, not
- * on any other entity that names the set.
+ * Deletes a version set, its snapshots with their column copies and the assertion snapshots taken
+ * of them, and unversions HEAD. Only HEAD and snapshots are touched: the caller was authorized on
+ * the set and its HEAD, not on any other entity that names the set.
  *
  * <p>No member list is stored, and the graph and the search index are both written asynchronously,
  * so members are looked for in every place that can name them, again and again until a pass finds
@@ -292,8 +291,10 @@ public final class VersionSetCascadeDeleterImpl implements VersionSetCascadeDele
     // Only a dataset snapshot has column copies; the others skip the read of their versions.
     final int columnCopies =
         DATASET_ENTITY_NAME.equals(snapshot.getEntityType())
-            ? hardDeleteService.deleteColumnsOf(
-                caller, snapshot, entityService.captureDeleteCeiling(primary, snapshot))
+            ? hardDeleteService
+                .deleteColumnsOf(
+                    caller, snapshot, entityService.captureDeleteCeiling(primary, snapshot))
+                .deleted()
             : 0;
     entityService.deleteUrn(deleterOf(snapshot, caller), snapshot);
     return columnCopies;

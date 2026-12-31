@@ -15,7 +15,6 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doAnswer;
-import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -178,14 +177,13 @@ public class VersionSetCascadeDeleterImplTest {
             UrnUtils.getUrn("urn:li:corpuser:caller"));
     final EntityService<?> entityService = entityService();
     hardDeleteService = mock(HardDeleteService.class);
-    // As with hardDelete.delete-columns-enabled on.
     when(hardDeleteService.deleteColumnsOf(any(), any(), any()))
         .thenAnswer(
             inv -> {
               final Set<Urn> columns =
                   DatasetColumns.existing(entityService, inv.getArgument(0), inv.getArgument(1));
               columns.forEach(column -> entityService.deleteUrn(inv.getArgument(0), column));
-              return columns.size();
+              return new HardDeleteService.ColumnDelete(columns.size(), inv.getArgument(2));
             });
     deleter =
         new VersionSetCascadeDeleterImpl(entityService, graphService(), hardDeleteService, system);
@@ -387,17 +385,6 @@ public class VersionSetCascadeDeleterImplTest {
       verify(hardDeleteService)
           .deleteColumnsOf(any(), eq(snapshot), argThat(versions -> versions.isPresent()));
     }
-  }
-
-  /** With column deletes off, deleteColumnsOf deletes nothing and the copies stay. */
-  @Test
-  public void theColumnCopiesStayWhenColumnDeletesAreOff() {
-    doReturn(0).when(hardDeleteService).deleteColumnsOf(any(), any(), any());
-
-    final VersionSetDeleteResult result = deleter.delete(caller, SET);
-
-    assertEquals(stored.keySet(), Set.of(HEAD, COLUMN_COPY));
-    assertEquals(result.deletedColumnCopies(), 0);
   }
 
   @Test

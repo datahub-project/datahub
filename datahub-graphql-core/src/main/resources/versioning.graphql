@@ -400,7 +400,7 @@ type DeleteVersionSetResult {
   deletedSnapshots: [String!]!
 
   """
-  How many column copies of those snapshots were deleted; 0 unless column deletes are enabled
+  How many column copies of those snapshots were deleted
   """
   deletedColumnCopies: Int!
 
@@ -413,9 +413,8 @@ type DeleteVersionSetResult {
 
 extend type Mutation {
   """
-  Permanently delete a version set with all its snapshots and the assertion snapshots taken of them,
-  and the snapshots' column copies when column deletes are enabled
-  (DATAHUB_HARD_DELETE_DELETE_COLUMNS_ENABLED). Other assertions or incidents that target a snapshot
+  Permanently delete a version set with all its snapshots, their column copies and the assertion
+  snapshots taken of them. Other assertions or incidents that target a snapshot
   stay. HEAD stays, as an ordinary unversioned entity. Needs delete rights on the version set and,
   while HEAD exists, on HEAD. A version set without a HEAD is refused; delete it like any other
   entity. Works even when version snapshots are disabled. If the call fails

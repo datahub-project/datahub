@@ -132,6 +132,8 @@ Controls how a hard delete handles the graph relationships that point at the ent
 | `DATAHUB_HARD_DELETE_DEPENDENTS_IN_REQUEST_LIMIT`   | `100`   | Most dependents one hard delete removes inside the request. Above it, `DATAHUB_HARD_DELETE_GRAPH_REFERENCE_OVER_LIMIT` decides.                                                                                                                                                                                                                                                                                                       | GMS        |
 | `DATAHUB_HARD_DELETE_DELETE_COLUMNS_ENABLED`        | `false` | Opt-in. Whether hard-deleting a dataset also deletes its column (`schemaField`) entities, with the tags, descriptions and other metadata stored on them. If the dataset comes back later, for example when ingestion finds the table again, that column metadata is gone. Other datasets' fine-grained lineage still names the deleted columns, but column-level lineage into them stops showing until that lineage is written again. | GMS        |
 
+A version snapshot's column copies are always deleted with it, whatever `DATAHUB_HARD_DELETE_DELETE_COLUMNS_ENABLED` says.
+
 After a `SKIP`, the entities that pointed at the deleted one keep pointers to it. To repair them, restore the indices of those entities, then run `datahub delete references`. See [Breaking Changes](../how/breaking-changes.md) for the full behavior.
 
 ### Aspect Size Validation

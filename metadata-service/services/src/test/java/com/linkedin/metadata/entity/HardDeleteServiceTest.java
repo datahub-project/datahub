@@ -1164,7 +1164,7 @@ public class HardDeleteServiceTest {
   /** The dataset names one column that has an entity. */
   private void storeColumn(final int limit) {
     when(deleteEntityService.isDeleteDependentsEnabled()).thenReturn(true);
-    when(deleteEntityService.isDeleteColumnsEnabled()).thenReturn(true);
+    when(deleteEntityService.deletesColumnsOf(any(), eq(URN))).thenReturn(true);
     when(deleteEntityService.getDependentDeleteLimit()).thenReturn(limit);
     final SchemaMetadata schema =
         new SchemaMetadata().setFields(new SchemaFieldArray(new SchemaField().setFieldPath("id")));
@@ -1177,16 +1177,17 @@ public class HardDeleteServiceTest {
         .thenReturn(keyDeleted(COLUMN, 1));
   }
 
+  private final List<Consumer<HardDeleteService>> everyEntityDelete =
+      List.of(
+          service -> service.deleteEntity(opContext, URN),
+          service -> service.deleteReferencesThenEntity(opContext, URN, Supplier::get),
+          service ->
+              service.deleteEntityAndTimeseries(opContext, opContext, URN, ASPECTS, START, END));
+
   /** The dataset's schema names the columns, so it goes last and a stopped delete can be rerun. */
   @Test
   public void everyEntityDeleteRemovesTheColumnsBeforeTheDataset() {
-    final List<Consumer<HardDeleteService>> deletes =
-        List.of(
-            service -> service.deleteEntity(opContext, URN),
-            service -> service.deleteReferencesThenEntity(opContext, URN, Supplier::get),
-            service ->
-                service.deleteEntityAndTimeseries(opContext, opContext, URN, ASPECTS, START, END));
-    for (Consumer<HardDeleteService> delete : deletes) {
+    for (Consumer<HardDeleteService> delete : everyEntityDelete) {
       setup();
       storeColumn(LIMIT);
 
@@ -1286,6 +1287,26 @@ public class HardDeleteServiceTest {
         .deleteUrn(any(), eq(COLUMN), any(DeleteCeiling.class));
   }
 
+  /** A bounded delete that keeps the dataset still removes the aspects it is given. */
+  @Test
+  public void aDatasetKeptWithItsColumnsKeepsTheSchemaThatNamesThem() {
+    for (Consumer<HardDeleteService> delete : everyEntityDelete) {
+      setup();
+      storeColumn(LIMIT);
+      when(entityService.captureDeleteCeiling(any(), eq(URN)))
+          .thenReturn(
+              Optional.of(new DeleteCeiling(Map.of("datasetKey", 1L, "schemaMetadata", 2L), 7L)),
+              Optional.of(
+                  new DeleteCeiling(
+                      Map.of("datasetKey", 1L, "schemaMetadata", 2L, "ownership", 1L), 7L)));
+
+      delete.accept(service(true, null));
+
+      verify(entityService)
+          .deleteUrn(any(), eq(URN), eq(new DeleteCeiling(Map.of("datasetKey", 1L), 7L)));
+    }
+  }
+
   /** Nothing could find a column that is left behind, so the dependents' limit is not for them. */
   @Test
   public void columnsAreDeletedWhateverTheLimitOnDependents() {
@@ -1303,7 +1324,7 @@ public class HardDeleteServiceTest {
   @Test
   public void columnsStayWhenColumnDeletesAreOff() {
     storeColumn(LIMIT);
-    when(deleteEntityService.isDeleteColumnsEnabled()).thenReturn(false);
+    when(deleteEntityService.deletesColumnsOf(any(), eq(URN))).thenReturn(false);
 
     service(true, null).deleteEntity(opContext, URN);
 

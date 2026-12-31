@@ -5,9 +5,9 @@ import io.datahubproject.metadata.context.OperationContext;
 import javax.annotation.Nonnull;
 
 /**
- * Deletes a version set together with its snapshots, the assertion snapshots taken of them, and
- * their column copies when {@code hardDelete.delete-columns-enabled} is on. Implemented in
- * metadata-io; {@code EntityVersioningService.deleteVersionSet} delegates here.
+ * Deletes a version set together with its snapshots, their column copies and the assertion
+ * snapshots taken of them. Implemented in metadata-io; {@code
+ * EntityVersioningService.deleteVersionSet} delegates here.
  *
  * <p>Contract: the snapshots are removed first; then HEAD's {@code versionProperties} is stripped,
  * so HEAD becomes an ordinary entity again; the set goes last, and only if no snapshot was added to

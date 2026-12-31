@@ -108,11 +108,10 @@ public interface EntityVersioningService {
       @Nullable String scrollId);
 
   /**
-   * Deletes a version set, its snapshots and the assertion snapshots taken of them, with the
-   * snapshots' column copies when {@code hardDelete.delete-columns-enabled} is on. HEAD becomes an
-   * ordinary unversioned entity. The caller must be authorized to delete the set and its HEAD. Safe
-   * to call again after a failure part-way. Works whatever the version snapshot flags say: a set
-   * with a HEAD can't be deleted any other way.
+   * Deletes a version set, its snapshots with their column copies, and the assertion snapshots
+   * taken of them. HEAD becomes an ordinary unversioned entity. The caller must be authorized to
+   * delete the set and its HEAD. Safe to call again after a failure part-way. Works whatever the
+   * version snapshot flags say: a set with a HEAD can't be deleted any other way.
    *
    * <p>A deployment may run it later in another process; the result then says {@code queued}.
    *
