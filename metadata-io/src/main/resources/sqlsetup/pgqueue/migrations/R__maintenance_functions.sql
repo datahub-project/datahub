@@ -324,36 +324,36 @@ DECLARE
     queue_owner oid;
     owned record;
 BEGIN
-    SELECT relowner INTO queue_owner FROM pg_class WHERE oid = '__PGQUEUE_PREFIX___message'::regclass;
+    SELECT relowner INTO queue_owner FROM pg_class WHERE oid = '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___message'::regclass;
 
     FOR owned IN
         SELECT 'TABLE' AS kind, c.oid::regclass::text AS name
         FROM pg_class c
         WHERE c.relowner <> queue_owner
             AND (
-                c.oid IN (SELECT relid FROM pg_partition_tree('__PGQUEUE_PREFIX___message'::regclass))
+                c.oid IN (SELECT relid FROM pg_partition_tree('__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___message'::regclass))
                 OR c.oid IN (
-                    '__PGQUEUE_PREFIX___message_sequence'::regclass,
-                    '__PGQUEUE_PREFIX___offset_skew'::regclass,
-                    '__PGQUEUE_PREFIX___maintenance_status'::regclass
+                    '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___message_sequence'::regclass,
+                    '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___offset_skew'::regclass,
+                    '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___maintenance_status'::regclass
                 )
             )
         UNION ALL
         SELECT 'FUNCTION', p.oid::regprocedure::text
         FROM pg_proc p
         WHERE p.proowner <> queue_owner
-            AND p.pronamespace = (SELECT relnamespace FROM pg_class WHERE oid = '__PGQUEUE_PREFIX___message'::regclass)
-            AND p.proname IN (
-                '__PGQUEUE_PREFIX___lock_for_maintenance',
-                '__PGQUEUE_PREFIX___assign_enqueue_seq',
-                '__PGQUEUE_PREFIX___record_offset_skew',
-                '__PGQUEUE_PREFIX___clear_offset_skew',
-                '__PGQUEUE_PREFIX___record_maintenance_failure',
-                '__PGQUEUE_PREFIX___drain_default_partition',
-                '__PGQUEUE_PREFIX___sync_partition_retention',
-                '__PGQUEUE_PREFIX___skip_deleted_messages',
-                '__PGQUEUE_PREFIX___last_partman_run',
-                '__PGQUEUE_PREFIX___apply_retention'
+            -- Exact signatures, because others may have created overloads
+            AND p.oid IN (
+                '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___lock_for_maintenance(int)'::regprocedure,
+                '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___assign_enqueue_seq()'::regprocedure,
+                '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___record_offset_skew()'::regprocedure,
+                '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___clear_offset_skew()'::regprocedure,
+                '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___record_maintenance_failure(text, text)'::regprocedure,
+                '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___drain_default_partition()'::regprocedure,
+                '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___sync_partition_retention()'::regprocedure,
+                '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___skip_deleted_messages()'::regprocedure,
+                '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___last_partman_run()'::regprocedure,
+                '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___apply_retention()'::regprocedure
             )
     LOOP
         BEGIN

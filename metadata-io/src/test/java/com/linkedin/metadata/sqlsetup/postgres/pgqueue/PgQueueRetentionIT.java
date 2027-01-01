@@ -634,6 +634,27 @@ public class PgQueueRetentionIT {
     }
   }
 
+  @Test
+  public void setupLeavesFunctionsOfOthersAlone() throws Exception {
+    String role = databaseName + "_other";
+    execute("CREATE ROLE " + role);
+    try {
+      makeLikeFirstRelease();
+      for (String function :
+          List.of("apply_retention(integer)", "lock_for_maintenance(text)", "other()")) {
+        String name = "queue.metadata_queue_" + function;
+        execute("CREATE FUNCTION " + name + " RETURNS int LANGUAGE sql AS 'SELECT 1'");
+        execute("ALTER FUNCTION " + name + " OWNER TO " + role);
+      }
+
+      migrate();
+
+      assertEquals(count("pg_proc WHERE proowner = '" + role + "'::regrole"), 3L);
+    } finally {
+      execute("DROP OWNED BY " + role + "; DROP ROLE " + role);
+    }
+  }
+
   /** PostgreSQL only lets a role own tables in a schema where it may create them. */
   @Test
   public void queueOwnerGetsPrivilegesIfItCannotOwnNewTables() throws Exception {
