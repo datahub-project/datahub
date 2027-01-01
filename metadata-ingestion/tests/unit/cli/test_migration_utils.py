@@ -1,5 +1,6 @@
 """Tests for datahub.cli.migration_utils — relationship-to-aspect mapping and URN rewriting."""
 
+import json
 import logging
 from typing import Callable, Dict
 from unittest.mock import MagicMock, patch
@@ -17,6 +18,7 @@ from datahub.cli.migration_utils import (
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.metadata.schema_classes import (
+    AttributedPropertyValueClass,
     AuditStampClass,
     ContainerClass,
     ContainerPropertiesClass,
@@ -27,6 +29,7 @@ from datahub.metadata.schema_classes import (
     GlossaryNodeInfoClass,
     GlossaryTermAssociationClass,
     GlossaryTermsClass,
+    MetadataAttributionClass,
     OtherSchemaClass,
     OwnerClass,
     OwnershipClass,
@@ -866,6 +869,51 @@ class TestMergeGenericEntity:
         emitted = _emitted_patch_values(graph)
         assert [name for name, _ in emitted] == ["structuredProperties"]
         assert "arrayPrimaryKeys" in emitted[0][1]
+
+    @patch("datahub.cli.migration_utils.cli_utils.get_aspects_for_entity")
+    def test_structured_property_values_keep_their_sources(
+        self, mock_get_aspects: MagicMock
+    ) -> None:
+        """Every value lands under the source that assigned it, applied or not."""
+        ingestion = MetadataAttributionClass(
+            time=1,
+            actor="urn:li:corpuser:datahub",
+            source="urn:li:dataHubIngestionSource:source",
+        )
+        prop = "urn:li:structuredProperty:tier"
+        mock_get_aspects.return_value = {
+            "structuredProperties": StructuredPropertiesClass(
+                properties=[
+                    StructuredPropertyValueAssignmentClass(
+                        propertyUrn=prop,
+                        values=["gold"],
+                        allAttributedValues=[
+                            AttributedPropertyValueClass(value="gold"),
+                            AttributedPropertyValueClass(
+                                value="silver", attribution=ingestion
+                            ),
+                        ],
+                    )
+                ]
+            )
+        }
+        graph = MagicMock()
+        graph.get_aspect.return_value = None
+
+        merge_entity(
+            self.SF_SRC, self.SF_DST, ConflictStrategy.PATCH, graph, dry_run=False
+        )
+
+        ops = [
+            op
+            for _, body in _emitted_patch_values(graph)
+            for op in json.loads(body)["patch"]
+        ]
+        base = f"/properties/{prop}/allAttributedValues"
+        assert [(op["path"], op["value"].get("attribution")) for op in ops] == [
+            (f"{base}//gold", None),
+            (f"{base}/{ingestion.source}/silver", ingestion.to_obj()),
+        ]
 
     @pytest.mark.parametrize(
         "src_urn,dst_urn",
