@@ -73,7 +73,8 @@ def _insert_match_value(original_value: str, match_value: str) -> str:
     If the original value is something like "foo{{ $match }}bar", then we insert the match value
     e.g. "foo<match_value>bar". Otherwise, it will leave the original value unchanged.
     """
-    return _match_regexp.sub(match_value, original_value)
+    # re.sub() processes backslash escapes in the replacement string.
+    return _match_regexp.sub(match_value.replace("\\", r"\\"), original_value)
 
 
 def _coerce_structured_property_value(value: Any) -> Optional[Union[str, float]]:

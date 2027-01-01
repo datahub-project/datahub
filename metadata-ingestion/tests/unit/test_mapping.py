@@ -833,6 +833,46 @@ def test_operation_processor_add_structured_property_match_substitution():
     assert list(assignment.values) == ["aws-us-east-1"]
 
 
+def test_operation_processor_match_substitution_keeps_backslashes():
+    """A backslash in the matched value is kept as is and later mappings still apply."""
+    raw_props = {
+        "data_owner": r"CORP\sales",
+        "source_path": r"landing\new",
+        "has_pii": True,
+    }
+    processor = OperationProcessor(
+        operation_defs={
+            "data_owner": {
+                "match": ".*",
+                "operation": "add_tag",
+                "config": {"tag": "owner:{{ $match }}"},
+            },
+            "source_path": {
+                "match": ".*",
+                "operation": "add_structured_property",
+                "config": {
+                    "structured_property_urn": "io.acme.sourcePath",
+                    "value": "{{ $match }}",
+                },
+            },
+            "has_pii": {
+                "match": True,
+                "operation": "add_tag",
+                "config": {"tag": "has_pii"},
+            },
+        },
+    )
+
+    aspect_map = processor.process(raw_props)
+
+    assert [t.tag for t in aspect_map["add_tag"].tags] == [
+        "urn:li:tag:has_pii",
+        r"urn:li:tag:owner:CORP\sales",
+    ]
+    assignment = aspect_map["add_structured_property"].properties[0]
+    assert list(assignment.values) == [r"landing\new"]
+
+
 def test_operation_processor_add_structured_property_numeric_coercion():
     """Numeric meta values should be coerced to double for PrimitivePropertyValue."""
     raw_props = {"retention_days": 30}
