@@ -225,7 +225,7 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
         # entities; otherwise ``searchAcrossLineage`` filters them out.
         self._stubbed_external_dataset_urns: Set[str] = set()
         self._external_dataset_status: Dict[str, ExternalDatasetStatus] = {}
-        # Owned so entities that could not be re-read can be kept in state.
+        # Owned to look up the last run's entities, for those that can't be re-read.
         self.stale_entity_removal_handler = StaleEntityRemovalHandler(
             state_provider=self.state_provider,
             report=self.report,
