@@ -31,13 +31,20 @@ A run with `bind_to_physical_dataset` on in which contracts were found but none 
 
 ### Ingestion: stale entity removal no longer runs on what only profiling emits ([#22712](https://github.com/datahub-project/datahub/pull/22712))
 
-**Affected:** recipes with `stateful_ingestion` and profiling on, in which a dataset is profiled but not ingested, for example SQL sources with `include_tables: false`.
+**Affected:** recipes with stale entity removal (`stateful_ingestion.remove_stale_metadata`) and profiling on, in which a dataset is profiled but not ingested, for example SQL sources with `include_tables: false`.
 
 **Before:** these datasets were soft-deleted and re-created in every run, and soft-deleted for good once they were gone from the source.
 
 **Now:** they are left alone. A dataset that only profiling emits stays in DataHub after it is dropped at the source.
 
 **Action:** none if the tables are ingested too. Otherwise, set `include_tables: true`, or delete dropped datasets with `datahub delete`.
+
+### Docker images: the JVM serial filter rejects relocated library copies ([#22699](https://github.com/datahub-project/datahub/pull/22699))
+
+- **Affected:** code that Java-deserializes (`ObjectInputStream`) a Jackson `JsonNode` (through `NodeSerialization`), a protobuf-java message (through `GeneratedMessageLite$SerializedForm`), or a class under one of the relocated-library prefixes listed below, in a JVM that has no serial filter of its own. DataHub itself does not Java-serialize any of these.
+- **Before:** the `jdk.serialFilter` that `docker/snippets/java_serial_filter.sh` writes into the GMS, MAE consumer, MCE consumer, upgrade and frontend images set size limits (`maxdepth`, `maxrefs`, `maxarray`), and its class rules rejected only shaded Guava copies and known gadget-chain packages.
+- **Now:** it also rejects `com.hazelcast.shaded.**`, `com.datastax.oss.driver.shaded.**`, `shaded.parquet.**`, `org.apache.parquet.format.**`, `org.apache.kafka.shaded.**`, `org.apache.hadoop.thirdparty.**`, `io.prometheus.metrics.shaded.**`, `org.apache.curator.shaded.**`, `com.ctc.wstx.shaded.**` and `software.amazon.awssdk.thirdparty.**`, plus the class `com.fasterxml.jackson.databind.node.NodeSerialization` and `com.google.protobuf.GeneratedMessageLite` with its nested classes (`GeneratedMessageLite$*`).
+- **What to do:** nothing for a standard deployment. To override the filter at run time, pass `-Djdk.serialFilter=<value>` as the snippet header describes.
 
 ### Ingestion: execution requests without an ingestion source now require Manage Metadata Ingestion ([#22692](https://github.com/datahub-project/datahub/pull/22692))
 

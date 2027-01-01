@@ -1686,7 +1686,7 @@ tzlocal==5.3.1 ; python_full_version >= '3.11' and python_full_version < '3.14'
     #   trino
 uc-micro-py==2.0.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via linkify-it-py
-ujson==5.12.1 ; python_full_version >= '3.11' and python_full_version < '3.14'
+ujson==6.1.0 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via acryl-datahub
 unicodecsv==0.14.1 ; python_full_version >= '3.11' and python_full_version < '3.14'
     # via

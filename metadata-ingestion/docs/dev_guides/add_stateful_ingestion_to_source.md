@@ -143,12 +143,12 @@ def _is_unchanged(self, urn: str) -> bool:
     return project is None or project in self.unchanged_projects
 ```
 
-- Kept entities count as present for `fail_safe_threshold`, and the report counts them in
-  `stale_removal_kept_entities` and `stale_removal_force_kept`, and by `reason` in
-  `stale_removal_keep_reasons`. Give a reason, so a user can see why nothing was removed.
+- Kept entities count as present for `fail_safe_threshold`. The report counts what
+  `StaleRemovalKeepPrevious` selected in `stale_removal_kept_entities`, what `StaleRemovalForceKeep`
+  named in `stale_removal_force_kept`, and both by `reason` in `stale_removal_keep_reasons`. Give a reason, so a user can see why nothing was removed.
 - If `where` raises, the run fails and nothing is soft-deleted.
 - `where` also gets URNs that don't say what they belong to, such as containers, and the tags and
-  glossary terms your metadata refers to, which the framework adds. Return true for those, as above,
+  glossary terms your metadata refers to, which the framework adds unless your source turns that off. Return true for those, as above,
   unless you know they are gone. The cost is that a removed project's container stays until a run
   in which no keep selects it.
 - `where` gets URNs as they were stored. With `convert_urns_to_lowercase` in the recipe, dataset URNs

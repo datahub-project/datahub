@@ -260,6 +260,15 @@ def test_every_keep_previous_counts(runner: _Runner) -> None:
     assert runner.run(*keeps) == [_urn("gone")]
 
 
+@pytest.mark.parametrize("name", ["DB.a(1)", "DB.a,b"])
+def test_a_force_keep_that_cannot_be_lowercased_is_kept_as_it_is(
+    runner: _Runner, name: str
+) -> None:
+    runner.run(_emit("DB.a"), _emit(name), _emit("DB.gone"), lowercase=True)
+    keep = StaleRemovalForceKeep(urns=[_urn(name)])
+    assert runner.run(_emit("DB.a"), keep, lowercase=True) == [_urn("db.gone")]
+
+
 def test_a_force_keep_is_lowercased_as_the_metadata_is(runner: _Runner) -> None:
     runner.run(_emit("DB.a"), _emit("DB.b"), lowercase=True)
     keep = StaleRemovalForceKeep(urns=[_urn("DB.b")])
