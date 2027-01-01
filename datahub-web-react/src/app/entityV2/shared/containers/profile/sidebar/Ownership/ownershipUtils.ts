@@ -59,13 +59,17 @@ export const getNameFromType = (type: OwnershipType) => {
     return ownershipTypeToDetails.get(type)?.name || type;
 };
 
+export function isSystemOwnershipType(urn?: string | null) {
+    return !!urn?.startsWith(SYSTEM_OWNERSHIP_TYPE_URN_PREFIX);
+}
+
 export function getOwnershipTypeName(ownershipType?: OwnershipTypeEntity | null) {
     const name = ownershipType?.info?.name;
     if (!name) {
         return i18next.t('entity.shared.containers:sidebar.ownership.type.otherName');
     }
     // Only the built-in system types get a pluralized label; custom types are shown as-is.
-    if (ownershipType?.urn?.startsWith(SYSTEM_OWNERSHIP_TYPE_URN_PREFIX)) {
+    if (isSystemOwnershipType(ownershipType?.urn)) {
         return i18next.t('entity.shared.containers:sidebar.ownership.type.pluralName', { name });
     }
     return name;
