@@ -22,6 +22,17 @@ The capability area is organized around three jobs:
 [**See the feature-by-feature breakdown**](/docs/managed-datahub/managed-datahub-overview.md#data-observability).
 :::
 
+## What you get in DataHub Core
+
+The open source edition brings your data quality results together, next to the lineage, owners, and documentation of each asset:
+
+- **Profile your data.** [SQL Profiling](/metadata-ingestion/docs/dev_guides/sql_profiles.md) runs during ingestion and records row counts, plus null counts, distinct counts, and sample values for each column, with ranges and averages where they apply. It's off by default. To turn it on, add `profiling` under `source.config` in your ingestion recipe and set `enabled: true` inside it. Histograms and quantiles are separate options.
+- **See test results on the asset.** Results from dbt tests, Great Expectations, Snowflake Data Metric Functions, and [other tools](#bring-your-own-quality-signals--integrations) appear on the dataset's **Quality** tab with their history. Some sources need this turned on in the recipe, and some bring in only the rules, not results, so check the page for each integration.
+- **Report your own checks.** Send results from any script or tool with the [Custom Assertions API](/docs/api/tutorials/custom-assertions.md).
+- **Track problems.** Raise and resolve [incidents](/docs/incidents/incidents.md) on affected assets.
+
+DataHub Core doesn't run the tests itself: your existing tool runs them and DataHub shows the results. To have DataHub schedule and run checks for you, or learn what's normal and flag anomalies, use DataHub Cloud.
+
 ## Detection
 
 Catch issues as close to the source as possible.
@@ -35,7 +46,7 @@ Active query runs on the major cloud warehouses; ingestion-driven assertions wor
 ### Capabilities
 
 - **[Data Observability Agent](/docs/managed-datahub/observe/data-health-dashboard.md#data-observability-agent-private-beta)** — an AI assistant that scans your data landscape and provisions the right assertions for the right tables in minutes, not weeks. Tell it which slice of your data matters most (or let it figure that out from usage and ownership signals), and it creates Freshness, Volume, Field, and other checks automatically — closing coverage gaps without manual setup per table. _DataHub Cloud only. Private Beta._
-- **[Assertions](/docs/managed-datahub/observe/assertions.md)** — the core data-quality test primitive in DataHub. Assertions can be **active** (DataHub Cloud issues queries against your warehouse on a schedule) or **ingestion-driven** (DataHub Cloud evaluates the assertion against profiles and operations already reported during ingestion, on any platform). Active, ingestion-driven, and anomaly-detection assertions are all DataHub Cloud features. DataHub Core can ingest and display assertion results that you self-report — via ingestion sources like dbt or any custom source pushed via the SDK.
+- **[Assertions](/docs/managed-datahub/observe/assertions.md)** — the core data-quality test primitive in DataHub. Assertions can be **active** (DataHub Cloud issues queries against your warehouse on a schedule) or **ingestion-driven** (DataHub Cloud evaluates the assertion against profiles and operations already reported during ingestion, on any platform). Active, ingestion-driven, and anomaly-detection assertions are all DataHub Cloud features. For DataHub Core, see [what you get](#what-you-get-in-datahub-core).
   - [Freshness](/docs/managed-datahub/observe/freshness-assertions.md) — has the table updated recently?
   - [Volume](/docs/managed-datahub/observe/volume-assertions.md) — is row count in the expected range?
   - [Column](/docs/managed-datahub/observe/column-assertions.md) — column-level metrics and value constraints (e.g. `status` must be in `active`, `pending`, or `closed`; or null rate stays below 5%).

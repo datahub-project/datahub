@@ -151,12 +151,12 @@ The quickstart turns authentication off so you can start fast, so keep it on you
 
 ## DataHub Core or DataHub Cloud
 
-|          | DataHub Core                                      | DataHub Cloud                                                                                                                                  |
-| -------- | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
-| Run it   | Self-hosted, Apache 2.0                           | Managed, SLA-backed                                                                                                                            |
-| MCP      | Built in at `/mcp` (v1.10+)                       | Built in, OAuth sign-in, plugins for Claude, ChatGPT, and Codex                                                                                |
-| Includes | Lineage, discovery, governance, 150+ integrations | Everything in Core, plus observability, AI-generated context, and scoped MCP servers for domain agents                                         |
-| Start    | [Quickstart](#quick-start)                        | [Free trial →](https://datahub.com/free-trial/?utm_source=github&utm_medium=readme&utm_campaign=github_readme&utm_content=core-vs-cloud-trial) |
+|          | DataHub Core                                                                                                    | DataHub Cloud                                                                                                                                  |
+| -------- | --------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| Run it   | Self-hosted, Apache 2.0                                                                                         | Managed, SLA-backed                                                                                                                            |
+| MCP      | Built in at `/mcp` (v1.10+)                                                                                     | Built in, OAuth sign-in, plugins for Claude, ChatGPT, and Codex                                                                                |
+| Includes | Lineage, discovery, governance, data profiling, test results from dbt and Great Expectations, 150+ integrations | Everything in Core, plus scheduled data quality checks and anomaly detection, AI-generated context, and scoped MCP servers for domain agents   |
+| Start    | [Quickstart](#quick-start)                                                                                      | [Free trial →](https://datahub.com/free-trial/?utm_source=github&utm_medium=readme&utm_campaign=github_readme&utm_content=core-vs-cloud-trial) |
 
 [Compare in detail →](https://datahub.com/products/cloud-vs-core/?utm_source=github&utm_medium=readme&utm_campaign=github_readme&utm_content=core-vs-cloud-compare)
 
