@@ -797,6 +797,18 @@ applied, it undid the source's changes from that run.
 **Now:** for such a dataset or container, the transformer adds its own terms and keeps all others,
 with either `semantics` setting. `replace_existing: true` and `semantics: OVERWRITE` have no effect on them, so the source's terms stay; if your recipe sets either explicitly, the run logs a warning once. Entities whose source writes the full term list are not affected.
 
+### `extract_ownership_from_tags` no longer clears owners when no tag matches ([#22610](https://github.com/datahub-project/datahub/pull/22610))
+
+**Affected:** recipes that use the `extract_ownership_from_tags` transformer.
+
+**Before:** when no owner could be extracted from a dataset's tags, the transformer sent an empty list
+of owners for it, after any owners the source had sent.
+
+**Now:** it sends owners only when it extracted at least one. If you remove the last matching tag from
+a dataset, the owner that came from it stays.
+
+**Action:** remove such owners yourself if you no longer want them.
+
 ### dbt Ingestion column lineage keeps the model's column casing ([#20242](https://github.com/datahub-project/datahub/pull/20242))
 
 **(Ingestion / dbt)** On target platforms with case-insensitive column names (such as BigQuery
