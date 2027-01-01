@@ -89,6 +89,9 @@ interface Props {
     width?: string;
     onCompositionStart?: React.CompositionEventHandler<HTMLInputElement>;
     onCompositionEnd?: React.CompositionEventHandler<HTMLInputElement>;
+    // Injected by rc-select. Its Selector prevents the default of any mousedown not reported through this handler,
+    // which blocks selecting text with the mouse.
+    onMouseDown?: React.MouseEventHandler<HTMLInputElement>;
 }
 
 const SearchBarInput = forwardRef<InputRef, Props>(
@@ -110,6 +113,7 @@ const SearchBarInput = forwardRef<InputRef, Props>(
             setIsViewsSelectOpened,
             onCompositionStart,
             onCompositionEnd,
+            onMouseDown,
         },
         ref,
     ) => {
@@ -163,6 +167,7 @@ const SearchBarInput = forwardRef<InputRef, Props>(
                     ref={ref}
                     onCompositionStart={onCompositionStart}
                     onCompositionEnd={onCompositionEnd}
+                    onMouseDown={onMouseDown}
                     forceUncontrolled
                     suffix={
                         <SuffixWrapper>
