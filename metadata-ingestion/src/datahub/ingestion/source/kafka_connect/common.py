@@ -1123,7 +1123,9 @@ class BaseConnector:
         """Apply field-level SMT transforms to a column mapping (source → target name).
 
         Handles ReplaceField (include/exclude/rename), ExtractField (unwrap a nested
-        struct), and HoistField (wrap all fields under a new struct field).
+        struct), HoistField (wrap all fields under a new struct field), and Flatten
+        (delimited nested paths). Only $Value variants apply: $Key transforms act on
+        the record key, so they must not rewrite value columns.
         Returns a dict mapping each source column to its target name, or None if dropped.
         """
         transforms_config = self.connector_manifest.config.get("transforms", "")
@@ -1151,22 +1153,18 @@ class BaseConnector:
                 column_mapping = self._apply_replace_field(
                     column_mapping, transform_cfg
                 )
-            elif transform_type in (
-                "org.apache.kafka.connect.transforms.ExtractField$Value",
-                "org.apache.kafka.connect.transforms.ExtractField$Key",
+            elif (
+                transform_type
+                == "org.apache.kafka.connect.transforms.ExtractField$Value"
             ):
                 column_mapping = self._apply_extract_field(
                     column_mapping, transform_cfg
                 )
-            elif transform_type in (
-                "org.apache.kafka.connect.transforms.HoistField$Value",
-                "org.apache.kafka.connect.transforms.HoistField$Key",
+            elif (
+                transform_type == "org.apache.kafka.connect.transforms.HoistField$Value"
             ):
                 column_mapping = self._apply_hoist_field(column_mapping, transform_cfg)
-            elif transform_type in (
-                "org.apache.kafka.connect.transforms.Flatten$Value",
-                "org.apache.kafka.connect.transforms.Flatten$Key",
-            ):
+            elif transform_type == "org.apache.kafka.connect.transforms.Flatten$Value":
                 column_mapping = self._apply_flatten(column_mapping, transform_cfg)
 
         return column_mapping
