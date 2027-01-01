@@ -47,12 +47,6 @@ BEGIN
     partman_schema
   ) USING parent_qual;
 
-  EXECUTE format(
-    'UPDATE __PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___maintenance_status SET overdue_after = 2 * c.partition_interval::interval '
-      || 'FROM %I.part_config c WHERE c.parent_table = $1',
-    partman_schema
-  ) USING parent_qual;
-
   IF already_registered THEN
     RETURN;
   END IF;

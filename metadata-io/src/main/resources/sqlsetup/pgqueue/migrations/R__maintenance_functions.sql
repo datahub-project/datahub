@@ -244,7 +244,6 @@ DECLARE
     batch int := __BATCH_DELETE_LIMIT__;
     maintenance_start timestamptz;
     moved bigint;
-    rows_left boolean := false;
 BEGIN
     -- Leases of messages that an earlier run deleted; no foreign key cascades to them. A lease is only inserted after its
     -- message is committed, so a statement that sees the lease also sees the message if it still exists. Not those of
@@ -481,24 +480,21 @@ BEGIN
             PERFORM __PGQUEUE_PREFIX___lock_for_maintenance(10);
             -- Again: a topic may have changed before the lock
             PERFORM __PGQUEUE_PREFIX___sync_partition_retention();
-            -- A few intervals per run, because the queue is locked meanwhile. More than one, so that a daily run catches up.
+            -- A few intervals per run, because the queue is locked meanwhile. The newest ones first: the rows that are
+            -- left are then older than every partition that maintenance creates, so they do not stop it, and new
+            -- messages no longer land in the default partition.
             moved := __PGQUEUE_PREFIX___drain_default_partition(3);
-            rows_left := moved > 0 AND __PGQUEUE_PREFIX___default_partition_has_rows();
-            IF NOT rows_left THEN
-                maintenance_start := clock_timestamp();
+            maintenance_start := clock_timestamp();
 __PGQUEUE_APPLY_RETENTION_PARTMAN_TAIL__
-                IF COALESCE(__PGQUEUE_PREFIX___last_partman_run() < maintenance_start, true) THEN
-                    RAISE EXCEPTION 'pg_partman returned without maintaining the message table';
-                END IF;
+            IF COALESCE(__PGQUEUE_PREFIX___last_partman_run() < maintenance_start, true) THEN
+                RAISE EXCEPTION 'pg_partman returned without maintaining the message table';
+            END IF;
+            IF moved > 0 AND __PGQUEUE_PREFIX___default_partition_has_rows() THEN
+                RAISE NOTICE 'pgQueue: moved % rows out of the default partition; the next retention run continues', moved;
             END IF;
         END IF;
-        IF rows_left THEN
-            -- Neither a success nor a skip: it goes on with the next run
-            RAISE NOTICE 'pgQueue: moved % rows out of the default partition; the next retention run continues', moved;
-        ELSE
-            UPDATE __PGQUEUE_PREFIX___maintenance_status
-            SET last_success_at = clock_timestamp(), consecutive_failures = 0, consecutive_skips = 0;
-        END IF;
+        UPDATE __PGQUEUE_PREFIX___maintenance_status
+        SET last_success_at = clock_timestamp(), consecutive_failures = 0, consecutive_skips = 0;
     EXCEPTION WHEN lock_not_available THEN
         UPDATE __PGQUEUE_PREFIX___maintenance_status
         SET last_skip_at = clock_timestamp(), last_skip_message = SQLERRM, consecutive_skips = consecutive_skips + 1;

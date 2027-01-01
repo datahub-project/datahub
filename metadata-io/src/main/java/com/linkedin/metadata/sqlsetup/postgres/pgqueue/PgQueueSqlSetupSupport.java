@@ -94,6 +94,37 @@ public final class PgQueueSqlSetupSupport {
   }
 
   /**
+   * Sets how long retention may go without a success before that is reported: two runs of the
+   * built-in job plus some time for the run itself. The schedule of another scheduler is unknown,
+   * but it must run before the partitions that are created ahead run out.
+   */
+  public static void updateOverdueAfter(
+      @Nonnull Connection connection, @Nonnull PgQueueSetupOptions options) throws SQLException {
+    String status =
+        qualifiedTable(options.getSchema(), options.getTablePrefix() + "_maintenance_status");
+    String partmanSchema = resolvePgPartmanExtensionSchema(connection);
+    if (options.isMaintenanceCronEnabled()) {
+      try (PreparedStatement ps =
+          connection.prepareStatement(
+              "UPDATE " + status + " SET overdue_after = make_interval(secs => ?)")) {
+        ps.setInt(1, 2 * options.getMaintenanceIntervalSeconds() + 900);
+        ps.executeUpdate();
+      }
+    } else if (partmanSchema != null) {
+      try (PreparedStatement ps =
+          connection.prepareStatement(
+              "UPDATE "
+                  + status
+                  + " SET overdue_after = c.premake * c.partition_interval::interval FROM "
+                  + qualifiedTable(partmanSchema, "part_config")
+                  + " c WHERE c.parent_table = ?")) {
+        ps.setString(1, options.getSchema() + "." + options.getTablePrefix() + "_message");
+        ps.executeUpdate();
+      }
+    }
+  }
+
+  /**
    * Describes what an upgrade has to do with messages in the default partition, where they land
    * when partition maintenance fails. Moving them locks the queue, so operators should know
    * beforehand. Once the upgrade is done, only retention moves them.
@@ -170,8 +201,16 @@ public final class PgQueueSqlSetupSupport {
       @Nonnull Connection connection, @Nonnull String schema, @Nonnull String tablePrefix)
       throws SQLException {
     String message = qualifiedTable(schema, tablePrefix + "_message");
+    String sequence = qualifiedTable(schema, tablePrefix + "_message_sequence");
     List<String> lines = new ArrayList<>();
     try (Statement st = connection.createStatement()) {
+      // Retention can delete all messages of a partition, so the stored sequence tells more
+      boolean hasSequence;
+      try (ResultSet rs =
+          st.executeQuery(
+              "SELECT to_regclass('" + sequence.replace("'", "''") + "') IS NOT NULL")) {
+        hasSequence = rs.next() && rs.getBoolean(1);
+      }
       try (ResultSet rs =
           st.executeQuery(
               "SELECT 1 WHERE to_regclass('" + message.replace("'", "''") + "') IS NOT NULL")) {
@@ -185,10 +224,12 @@ public final class PgQueueSqlSetupSupport {
                   + qualifiedTable(schema, tablePrefix + "_consumer_offset")
                   + " o JOIN "
                   + qualifiedTable(schema, tablePrefix + "_topic")
-                  + " t ON t.id = o.topic_id CROSS JOIN LATERAL (SELECT enqueue_seq AS newest FROM "
-                  + message
+                  + " t ON t.id = o.topic_id CROSS JOIN LATERAL (SELECT "
+                  + (hasSequence
+                      ? "last_seq AS newest FROM " + sequence
+                      : "enqueue_seq AS newest FROM " + message)
                   + " WHERE topic_id = o.topic_id AND partition_id = o.partition_id"
-                  + " ORDER BY enqueue_seq DESC LIMIT 1) m WHERE o.offset_value > m.newest"
+                  + " ORDER BY 1 DESC LIMIT 1) m WHERE o.offset_value > m.newest"
                   + " ORDER BY 1, 2, 3")) {
         while (rs.next()) {
           lines.add(

@@ -2,6 +2,7 @@ package com.linkedin.metadata.config.postgres;
 
 import com.linkedin.metadata.config.kafka.KafkaConfiguration;
 import com.linkedin.metadata.config.kafka.TopicsConfiguration;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
@@ -31,6 +32,16 @@ public class PostgresSqlSetupProperties {
    */
   public static final Set<String> PGQUEUE_PARTMAN_PARTITION_INTERVALS =
       Set.of("1 hour", "6 hours", "12 hours", "1 day", "1 week", "1 month");
+
+  /** Same keys; the shortest possible duration of each. */
+  private static final Map<String, Duration> PGQUEUE_PARTITION_DURATIONS =
+      Map.of(
+          "1 hour", Duration.ofHours(1),
+          "6 hours", Duration.ofHours(6),
+          "12 hours", Duration.ofHours(12),
+          "1 day", Duration.ofDays(1),
+          "1 week", Duration.ofDays(7),
+          "1 month", Duration.ofDays(28));
 
   /** Default same-JVM pgQueue consumer threads per topic when unset or non-positive in config. */
   public static final int PGQUEUE_TOPIC_DEFAULT_CONSUMER_CONCURRENCY = 1;
@@ -557,6 +568,18 @@ public class PostgresSqlSetupProperties {
                 + " schedule: "
                 + e.getMessage(),
             e);
+      }
+      // Only this job creates partitions. If it runs too rarely, they run out between two runs.
+      long coveredSeconds =
+          PGQUEUE_PARTITION_DURATIONS.get(piQueue).toSeconds() * r.getPartmanPremake();
+      if (m.getIntervalSeconds() >= coveredSeconds) {
+        throw new IllegalStateException(
+            "postgres.pgQueue.maintenance.intervalSeconds ("
+                + m.getIntervalSeconds()
+                + ") must be less than retention.partmanPremake * retention.partmanPartitionInterval ("
+                + coveredSeconds
+                + " seconds), because each run only creates partitions for that time. Run it more"
+                + " often or increase partmanPremake.");
       }
     }
     if (m.getBatchDeleteLimit() < 1 || m.getBatchDeleteLimit() > 100_000) {

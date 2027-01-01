@@ -53,12 +53,12 @@ public final class PgQueueMaintenanceMonitor {
         f ->
             log.error(
                 "pgQueue partition maintenance is not working: {} failures and {} skipped runs in a"
-                    + " row, since {} (SQLSTATE {}): {}. Last success: {}. Expired partitions are not"
+                    + " row, since {}{}: {}. Last success: {}. Expired partitions are not"
                     + " dropped and new ones are not created (see docs/pgqueue-design.md).",
                 f.consecutiveFailures(),
                 f.consecutiveSkips(),
                 f.occurredAt(),
-                f.sqlState(),
+                f.sqlState() == null ? "" : " (SQLSTATE " + f.sqlState() + ")",
                 f.message(),
                 f.lastSuccessAt()));
   }

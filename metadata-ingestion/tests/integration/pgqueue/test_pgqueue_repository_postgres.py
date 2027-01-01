@@ -283,3 +283,74 @@ def test_commit_does_not_undo_a_concurrent_reset(conn: PGConnection, dsn: str) -
         other.close()
 
     assert repo.get_committed_offset(conn, "group", topic[0], 0) == 4
+
+
+def test_reader_that_starts_during_the_upgrade_uses_the_stored_sequence(
+    conn: PGConnection, dsn: str
+) -> None:
+    repo = PgQueueRepository("queue", "metadata_queue")
+    _enqueue(conn, repo, 3)
+    topic_id = _execute(conn, "SELECT id FROM queue.metadata_queue_topic")[0][0]
+    sequence = "queue.metadata_queue_message_sequence"
+    _execute(conn, f"ALTER TABLE {sequence} RENAME TO not_created_yet")
+
+    upgrade = psycopg2.connect(dsn)
+    reader = psycopg2.connect(dsn)
+    reader.autocommit = True
+    with upgrade.cursor() as cur, ThreadPoolExecutor(1) as executor:
+        cur.execute("LOCK TABLE queue.metadata_queue_message IN ACCESS EXCLUSIVE MODE")
+        result = executor.submit(
+            PgQueueRepository("queue", "metadata_queue").partition_max_enqueue_seqs,
+            reader,
+            topic_id,
+            1,
+        )
+        for _ in range(100):
+            if _execute(
+                conn,
+                "SELECT 1 FROM pg_stat_activity WHERE wait_event_type = 'Lock' "
+                "AND datname = current_database()",
+            ):
+                break
+            time.sleep(0.1)
+        cur.execute(
+            "ALTER TABLE queue.not_created_yet RENAME TO metadata_queue_message_sequence"
+        )
+        cur.execute("DELETE FROM queue.metadata_queue_message")
+        upgrade.commit()
+        assert result.result(timeout=10) == {0: 3}
+    assert reader.autocommit
+    assert reader.info.transaction_status == TRANSACTION_STATUS_IDLE
+    upgrade.close()
+    reader.close()
+
+
+def test_documented_producer_privileges_are_sufficient_and_needed(
+    conn: PGConnection, dsn: str
+) -> None:
+    role = "pgqueue_test_producer"
+    prefix = "queue.metadata_queue"
+    repo = PgQueueRepository("queue", "metadata_queue")
+    _enqueue(conn, repo, 1)
+    _execute(conn, f"CREATE ROLE {role}")
+    producer = psycopg2.connect(dsn)
+    try:
+        _execute(conn, f"GRANT USAGE ON SCHEMA queue TO {role}")
+        _execute(
+            conn,
+            f"GRANT SELECT, INSERT ON {prefix}_topic, {prefix}_content_type, "
+            f"{prefix}_message TO {role}",
+        )
+        _execute(producer, f"SET ROLE {role}")
+        with pytest.raises(psycopg2.errors.InsufficientPrivilege):
+            _enqueue(producer, PgQueueRepository("queue", "metadata_queue"), 1)
+        producer.rollback()
+
+        _execute(conn, f"GRANT UPDATE ON {prefix}_topic TO {role}")
+        assert _enqueue(producer, PgQueueRepository("queue", "metadata_queue"), 1) == [
+            2
+        ]
+    finally:
+        producer.close()
+        _execute(conn, f"DROP OWNED BY {role}")
+        _execute(conn, f"DROP ROLE {role}")

@@ -560,13 +560,21 @@ class PgQueueRepository:
     def _last_sequences(self, conn: PGConnection) -> str:
         """Table with the highest ``enqueue_seq`` ever used per topic partition.
 
-        Before the setup step of this release has run there is only the message table.
+        Before the setup step of this release has run there is only the message table. Call it in
+        a transaction.
         """
         if not self._has_message_sequence:
             with conn.cursor() as cur:
                 cur.execute("SELECT to_regclass(%s) IS NOT NULL", (self._sequence,))
                 row = cur.fetchone()
                 self._has_message_sequence = row is not None and bool(row[0])
+                if not self._has_message_sequence:
+                    # Waits for a setup step that is running, and makes one that starts now wait
+                    # until this transaction ends
+                    cur.execute(f"LOCK TABLE {self._message} IN ACCESS SHARE MODE")
+                    cur.execute("SELECT to_regclass(%s) IS NOT NULL", (self._sequence,))
+                    row = cur.fetchone()
+                    self._has_message_sequence = row is not None and bool(row[0])
         if self._has_message_sequence:
             return self._sequence
         return (
@@ -594,16 +602,25 @@ class PgQueueRepository:
         self, conn: PGConnection, topic_id: int, partition_count: int
     ) -> Dict[int, int]:
         out: Dict[int, int] = {p: 0 for p in range(partition_count)}
-        with conn.cursor() as cur:
-            cur.execute(
-                f"""
-                SELECT partition_id, last_seq FROM {self._last_sequences(conn)}
-                WHERE topic_id = %s
-                """,
-                (topic_id,),
-            )
-            for row in cur.fetchall():
-                out[int(row[0])] = int(row[1])
+        old_autocommit = conn.autocommit
+        if old_autocommit:
+            conn.autocommit = False
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    SELECT partition_id, last_seq FROM {self._last_sequences(conn)}
+                    WHERE topic_id = %s
+                    """,
+                    (topic_id,),
+                )
+                for row in cur.fetchall():
+                    out[int(row[0])] = int(row[1])
+            if old_autocommit:
+                conn.commit()
+        finally:
+            if old_autocommit:
+                restore_pg_connection_autocommit(conn, old_autocommit)
         return out
 
     def get_committed_offset(

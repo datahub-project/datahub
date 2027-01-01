@@ -77,6 +77,7 @@ public class PgQueueRetentionIT {
 
   private PostgreSQLContainer<?> postgres;
   private String databaseName;
+  private int cronIntervalSeconds;
   private Database database;
   private MetadataQueueStore store;
   private long topicId;
@@ -84,6 +85,7 @@ public class PgQueueRetentionIT {
 
   @BeforeMethod
   public void setUp() throws Exception {
+    cronIntervalSeconds = 0;
     executor = Executors.newFixedThreadPool(8);
     postgres = PostgresTestUtils.startPostgres();
     databaseName = "pgqueue_" + UUID.randomUUID().toString().replace("-", "");
@@ -251,19 +253,21 @@ public class PgQueueRetentionIT {
     execute("SELECT queue.metadata_queue_drain_default_partition(1)");
     assertEquals(count(MESSAGE + "_default"), 7L);
 
-    setTopicRetention(Duration.ofDays(30));
-    for (long left : List.of(4L, 1L)) {
+    for (long left : List.of(4L, 1L, 0L)) {
+      // Enqueueing sets the default again
+      setTopicRetention(Duration.ofDays(30));
+      execute("UPDATE " + status + " SET last_success_at = NULL");
       store.applyRetention();
       assertEquals(count(MESSAGE + "_default"), left);
-      assertEquals(count(status + " WHERE last_success_at IS NULL AND consecutive_skips = 0"), 1L);
-      assertTrue(store.partitionMaintenanceFailure().isEmpty());
-    }
-    store.applyRetention();
+      assertMaintainedWithoutSkips();
+      assertTrue(partitionDays().containsAll(List.of(0L, 1L, 2L, 3L, 4L)), "" + partitionDays());
 
-    assertEquals(count(MESSAGE + "_default"), 0L);
-    assertMaintainedWithoutSkips();
-    assertTrue(partitionDays().containsAll(List.of(0L, 1L, 2L, 3L, 4L)), "" + partitionDays());
-    assertEquals(consume(), sequence(1, 8));
+      // So messages that arrive meanwhile do not add to what is left, now or in the next days
+      enqueue(1);
+      insertMessages(3, store.partitionMaxEnqueueSeqs(topicId, 1).get(0).intValue() + 1, 1);
+      assertEquals(count(MESSAGE + "_default"), left);
+    }
+    assertEquals(consume(), sequence(1, 14));
   }
 
   /** Waiting for the lock would stop all producers and consumers. */
@@ -659,6 +663,15 @@ public class PgQueueRetentionIT {
 
     assertEquals(sequences(), sequence(1, 100));
     assertEquals(store.detectOffsetAheadOfLog(GROUP, topicId, 1).get(0).getAheadBy(), 50L);
+    execute("DELETE FROM " + MESSAGE);
+    try (Connection connection = database.dataSource().getConnection()) {
+      assertEquals(
+          PgQueueSqlSetupSupport.describeOffsetsAheadOfLog(connection, "queue", "metadata_queue")
+              .size(),
+          1,
+          "also without messages");
+      connection.commit();
+    }
     assertEquals(
         store
             .resetConsumerOffsets(ConsumerOffsetResetSpec.builder().onlyStuckAhead(true).build())
@@ -855,6 +868,8 @@ public class PgQueueRetentionIT {
     assertTrue(store.partitionMaintenanceFailure().isEmpty(), "just installed");
     String update = "UPDATE queue.metadata_queue_maintenance_status SET ";
     execute(update + "created_at = now() - interval '3 days'");
+    assertTrue(store.partitionMaintenanceFailure().isEmpty(), "partitions suffice for 4 days");
+    execute(update + "created_at = now() - interval '5 days'");
 
     PartitionMaintenanceFailure failure = store.partitionMaintenanceFailure().orElseThrow();
     assertNull(failure.sqlState());
@@ -864,10 +879,18 @@ public class PgQueueRetentionIT {
     store.applyRetention();
     assertTrue(store.partitionMaintenanceFailure().isEmpty());
 
-    execute(update + "last_success_at = now() - interval '3 days'");
+    execute(update + "last_success_at = now() - interval '5 days'");
     assertEquals(
         store.partitionMaintenanceFailure().orElseThrow().occurredAt(),
         store.partitionMaintenanceFailure().orElseThrow().lastSuccessAt());
+
+    // The schedule of the built-in job is known
+    cronIntervalSeconds = 6 * 3600;
+    migrate();
+    execute(update + "last_success_at = now() - interval '11 hours'");
+    assertTrue(store.partitionMaintenanceFailure().isEmpty(), "one run was missed");
+    execute(update + "last_success_at = now() - interval '13 hours'");
+    assertTrue(store.partitionMaintenanceFailure().isPresent());
   }
 
   @Test
@@ -1164,6 +1187,8 @@ public class PgQueueRetentionIT {
     properties.getPgQueue().setTablePrefix("metadata_queue");
     properties.getPgQueue().getRetention().setPartmanPartitionInterval("1 day");
     properties.getPgQueue().getRetention().setPartmanPremake(4);
+    properties.getPgQueue().getMaintenance().setCronEnabled(cronIntervalSeconds > 0);
+    properties.getPgQueue().getMaintenance().setIntervalSeconds(cronIntervalSeconds);
     PgQueueSetupOptions options = properties.buildPgQueueOptions();
     try (Connection connection = database.dataSource().getConnection()) {
       connection.setAutoCommit(true);

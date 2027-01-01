@@ -2,6 +2,7 @@ package com.linkedin.metadata.config.postgres;
 
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNull;
+import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
@@ -167,6 +168,20 @@ public class PostgresSqlSetupPropertiesTest {
     props.getPgQueue().getMaintenance().setIntervalSeconds(3600);
     props.getPgCron().getAdmin().setJdbcUrl("jdbc:postgresql://localhost:5432/datahub");
     props.validateForUse(DatabaseType.POSTGRES);
+  }
+
+  @Test
+  public void validateForUse_rejectsCronThatRunsLessOftenThanPartitionsAreCreated() {
+    PostgresSqlSetupProperties props = basePgQueueProps();
+    props.getPgQueue().getMaintenance().setCronEnabled(true);
+    props.getPgCron().getAdmin().setJdbcUrl("jdbc:postgresql://localhost:5432/datahub");
+    props.getPgQueue().getRetention().setPartmanPartitionInterval("1 hour");
+
+    props.getPgQueue().getMaintenance().setIntervalSeconds(3 * 3600);
+    props.validateForUse(DatabaseType.POSTGRES);
+
+    props.getPgQueue().getMaintenance().setIntervalSeconds(4 * 3600);
+    assertThrows(IllegalStateException.class, () -> props.validateForUse(DatabaseType.POSTGRES));
   }
 
   private static PostgresSqlSetupProperties basePgQueueProps() {

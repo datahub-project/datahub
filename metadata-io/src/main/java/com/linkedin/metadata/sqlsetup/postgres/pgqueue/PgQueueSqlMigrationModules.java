@@ -47,6 +47,7 @@ public final class PgQueueSqlMigrationModules {
                       + "."
                       + tokens.getTablePrefix()
                       + "_sync_partition_retention()");
+              PgQueueSqlSetupSupport.updateOverdueAfter(connection, options);
             })
         .build();
   }

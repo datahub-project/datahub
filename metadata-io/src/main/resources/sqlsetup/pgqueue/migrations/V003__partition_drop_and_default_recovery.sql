@@ -16,7 +16,7 @@ CREATE TABLE IF NOT EXISTS __PGQUEUE_PREFIX___maintenance_status (
     consecutive_skips int NOT NULL DEFAULT 0,
     created_at timestamptz NOT NULL DEFAULT now(),
     -- Without a success for this long, retention is not scheduled, or its runs are cancelled before they can record
-    -- anything. R__partman_register sets it to two partition intervals.
+    -- anything. Every setup run sets it, depending on the schedule.
     overdue_after interval NOT NULL DEFAULT '2 days'
 );
 
@@ -67,7 +67,7 @@ BEGIN
 END
 $grants$;
 
--- Moves rows of the default partition into regular partitions, oldest first, for up to max_intervals partition intervals
+-- Moves rows of the default partition into regular partitions, newest first, for up to max_intervals partition intervals
 -- (NULL: all); returns how many rows moved. pg_partman cannot create a partition for a range that still has rows in the
 -- default partition, so such rows stop maintenance.
 -- Call lock_for_maintenance first: a row inserted between the move and the ATTACH would make the ATTACH fail.
@@ -123,7 +123,7 @@ BEGIN
     WHILE max_intervals IS NULL OR intervals < max_intervals LOOP
         intervals := intervals + 1;
         EXECUTE format(
-            'SELECT %I.partition_data_time(p_parent_table := $1, p_batch_count := 1, p_analyze := false, '
+            'SELECT %I.partition_data_time(p_parent_table := $1, p_batch_count := 1, p_analyze := false, p_order := ''DESC'', '
                 || 'p_ignored_columns := ARRAY[''payload_bytes'']%s)',
             partman_schema,
             override_arg
