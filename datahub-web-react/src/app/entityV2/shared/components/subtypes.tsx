@@ -2,6 +2,7 @@ import { ChartLine } from '@phosphor-icons/react/dist/csr/ChartLine';
 import { Database as DatabaseIcon } from '@phosphor-icons/react/dist/csr/Database';
 import { Funnel } from '@phosphor-icons/react/dist/csr/Funnel';
 import { Graph } from '@phosphor-icons/react/dist/csr/Graph';
+import { Notebook as NotebookIcon } from '@phosphor-icons/react/dist/csr/Notebook';
 import { Stack } from '@phosphor-icons/react/dist/csr/Stack';
 import { Table as TableIcon } from '@phosphor-icons/react/dist/csr/Table';
 import React from 'react';
@@ -17,6 +18,7 @@ export enum SubType {
     Dataset = 'Dataset',
     Project = 'Project',
     View = 'View',
+    Notebook = 'Notebook',
     TableauWorksheet = 'Worksheet',
     TableauWorkbook = 'Workbook',
     TableauPublishedDataSource = 'Published Data Source',
@@ -46,6 +48,9 @@ export function getSubTypeIcon(subType?: string, size?: number | string): JSX.El
     }
     if (lowerSubType === SubType.View.toLowerCase()) {
         return <Funnel className={TYPE_ICON_CLASS_NAME} size={iconSize} color="currentColor" />;
+    }
+    if (lowerSubType === SubType.Notebook.toLowerCase()) {
+        return <NotebookIcon className={TYPE_ICON_CLASS_NAME} size={iconSize} color="currentColor" />;
     }
     if (lowerSubType === SubType.TableauWorkbook.toLowerCase()) {
         return <TableauWorkbookLogo className={TYPE_ICON_CLASS_NAME} />;
