@@ -798,7 +798,9 @@ def _shortcut_schema_client(
     return schema_client
 
 
-def _shortcut_tables(workspace_id: str, lakehouse_id: str) -> list[FabricTable]:
+def _shortcut_tables(
+    workspace_id: str, lakehouse_id: str, **_: object
+) -> list[FabricTable]:
     if lakehouse_id == "lh-origin":
         return [
             FabricTable(

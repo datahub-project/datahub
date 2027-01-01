@@ -273,6 +273,42 @@ def test_failed_listing_keeps_only_that_items_previous_urns() -> None:
     assert current_state.urns == [kept, schema_urn]
 
 
+def test_refused_schema_keeps_only_that_schemas_previous_urns() -> None:
+    def urn(name: str) -> str:
+        return f"urn:li:dataset:(urn:li:dataPlatform:fabric-onelake,{name},PROD)"
+
+    kept = urn("ws-1.lh-1.shortcut.events")
+    same_item_other_schema = urn("ws-1.lh-1.dbo.orders")
+    prefix_lookalike = urn("ws-1.lh-1.shortcutx.events")
+    handler, current_state = _checkpoint_handler(
+        [kept, same_item_other_schema, prefix_lookalike]
+    )
+
+    src = MagicMock()
+    src._stale_handler = handler
+    src.config.platform_instance = None
+    src.config.extract_schemas = True
+    src.config.env = "PROD"
+    src._make_schema_key = lambda workspace_id, item_id, item_type, schema_name: (
+        FabricOneLakeSource._make_schema_key(
+            src, workspace_id, item_id, item_type, schema_name
+        )
+    )
+
+    FabricOneLakeSource._preserve_item_urns_from_last_checkpoint(
+        src, "ws-1", "lh-1", "Lakehouse", schema_name="shortcut"
+    )
+
+    schema_urn = LakehouseSchemaKey(
+        platform=PLATFORM,
+        env="PROD",
+        workspace_id="ws-1",
+        lakehouse_id="lh-1",
+        schema_name="shortcut",
+    ).as_urn()
+    assert current_state.urns == [kept, schema_urn]
+
+
 def test_warehouse_without_catalog_is_reported_as_info() -> None:
     source = FabricOneLakeSource.create({}, PipelineContext(run_id="wh-404"))
 
