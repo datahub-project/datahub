@@ -1,0 +1,39 @@
+namespace com.linkedin.upgrade
+
+/**
+ * Where the retired-entity cleanup of one tombstone stands after a run.
+ */
+enum RetiredCleanupStatus {
+  /**
+   * The release history doesn't let a run delete the tombstone's data yet.
+   */
+  WAITING
+
+  /**
+   * References stop the delete; an admin must remove them first.
+   */
+  NEEDS_ADMIN
+
+  /**
+   * The history, or the immediate-delete override, lets the data be deleted, but this run didn't:
+   * the cleanup is off or paused, the run only reports, its job doesn't delete, or a check or
+   * handler stopped it.
+   */
+  READY
+
+  /**
+   * A run is deleting the tombstone's data: its references are handled and the delete of the
+   * type's own data has started. A report that keeps it means that run stopped while deleting.
+   */
+  DELETING
+
+  /**
+   * This run deleted the tombstone's data.
+   */
+  DELETED
+
+  /**
+   * A full scan after the delete found nothing left; later runs skip the tombstone.
+   */
+  SETTLED
+}

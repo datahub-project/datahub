@@ -20,11 +20,15 @@ import com.linkedin.datahub.upgrade.Upgrade;
 import com.linkedin.datahub.upgrade.UpgradeContext;
 import com.linkedin.datahub.upgrade.UpgradeStepResult;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.aspect.batch.AspectsBatch;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.upgrade.DataHubUpgradeResult;
 import com.linkedin.upgrade.DataHubUpgradeState;
+import com.linkedin.upgrade.RetiredCleanupReport;
+import com.linkedin.upgrade.RetiredCleanupStatus;
+import com.linkedin.upgrade.RetiredTombstoneCleanupState;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
 import java.util.ArrayList;
@@ -53,6 +57,7 @@ public class DeleteRetiredEntitiesStepTest {
   private Upgrade upgrade;
   private InMemoryRetiredCleanupHistoryStore history;
   private final Map<Urn, DataHubUpgradeResult> records = new LinkedHashMap<>();
+  private final Map<Urn, RetiredCleanupReport> reports = new LinkedHashMap<>();
   private final List<String> calls = new ArrayList<>();
 
   @BeforeMethod
@@ -62,6 +67,7 @@ public class DeleteRetiredEntitiesStepTest {
     context = mock(UpgradeContext.class);
     upgrade = mock(Upgrade.class);
     records.clear();
+    reports.clear();
     calls.clear();
     // The deployment came from a release that had every tombstone, so the step may delete them.
     history =
@@ -88,6 +94,64 @@ public class DeleteRetiredEntitiesStepTest {
                       DataHubUpgradeResult.class));
               return null;
             });
+    when(entityService.ingestProposal(
+            any(OperationContext.class), any(AspectsBatch.class), anyBoolean()))
+        .thenAnswer(
+            invocation -> {
+              AspectsBatch batch = invocation.getArgument(1);
+              batch.getMCPItems().stream()
+                  .filter(
+                      item ->
+                          DeleteRetiredEntitiesStep.REPORT_ASPECT_NAME.equals(item.getAspectName()))
+                  .forEach(
+                      item ->
+                          reports.put(
+                              item.getUrn(),
+                              new RetiredCleanupReport(item.getRecordTemplate().data())));
+              return List.of();
+            });
+  }
+
+  @Test
+  public void testAReportThatCantBeSavedIsNotRememberedAsReported() {
+    when(upgrade.id()).thenReturn("SystemUpdate");
+    when(entityService.ingestProposal(
+            any(OperationContext.class), any(AspectsBatch.class), anyBoolean()))
+        .thenThrow(new IllegalStateException("write failed"));
+
+    step(opContext -> List.of(CONSTRAINT), List.of(), List.of(recordingHandler("delete")), false)
+        .executable()
+        .apply(context);
+
+    RetiredTombstoneCleanupState state = history.history().getTombstones().get(CONSTRAINT.key());
+    assertFalse(state != null && state.hasReportedInRelease());
+  }
+
+  @Test
+  public void testAReportThatIsSavedIsRememberedAsReported() {
+    when(upgrade.id()).thenReturn("SystemUpdate");
+
+    step(opContext -> List.of(CONSTRAINT), List.of(), List.of(recordingHandler("delete")), false)
+        .executable()
+        .apply(context);
+
+    assertEquals(
+        history.history().getTombstones().get(CONSTRAINT.key()).getReportedInRelease(), "1.1");
+  }
+
+  @Test
+  public void testSavesTheTypedReportNextToTheRecord() {
+    step(opContext -> List.of(CONSTRAINT), List.of(), List.of(recordingHandler("delete")), false)
+        .executable()
+        .apply(context);
+
+    RetiredCleanupReport report =
+        reports.get(DeleteRetiredEntitiesStep.recordUrn(CONSTRAINT, false));
+    assertEquals(report.getTombstone(), "constraint");
+    assertEquals(report.getStatus(), RetiredCleanupStatus.DELETED);
+    assertEquals(report.getRunResult(), DeleteRetiredEntitiesStep.STATUS_DONE);
+    assertEquals(report.getRelease(), "1.1");
+    assertFalse(report.isReportOnly());
   }
 
   @Test
@@ -799,6 +863,13 @@ public class DeleteRetiredEntitiesStepTest {
     assertEquals(
         record(CONSTRAINT, true).getResult().get("relationships.pending.0"),
         "urn:li:dataset:a ownership");
+    // The typed report says so too, under both urns, instead of keeping the last run's report.
+    for (boolean reportOnlyUrn : List.of(false, true)) {
+      RetiredCleanupReport report =
+          reports.get(DeleteRetiredEntitiesStep.recordUrn(CONSTRAINT, reportOnlyUrn));
+      assertEquals(report.getStatus(), RetiredCleanupStatus.DELETING);
+      assertEquals(report.getRunResult(), DeleteRetiredEntitiesStep.STATUS_DELETING);
+    }
   }
 
   @Test

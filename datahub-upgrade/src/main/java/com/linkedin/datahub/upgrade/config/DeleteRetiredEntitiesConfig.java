@@ -1,6 +1,6 @@
 package com.linkedin.datahub.upgrade.config;
 
-import com.linkedin.datahub.upgrade.conditions.SystemUpdateCondition;
+import com.linkedin.datahub.upgrade.conditions.PreUpgradeCleanupAnalysisCondition;
 import com.linkedin.datahub.upgrade.kubernetes.KubernetesApiAccessor;
 import com.linkedin.datahub.upgrade.system.NonBlockingSystemUpgrade;
 import com.linkedin.datahub.upgrade.system.retired.AssertionRecordLookup;
@@ -93,7 +93,7 @@ import org.springframework.core.annotation.Order;
  */
 @Slf4j
 @Configuration
-@Conditional(SystemUpdateCondition.NonBlockingSystemUpdateCondition.class)
+@Conditional(PreUpgradeCleanupAnalysisCondition.RetiredCleanupBeansCondition.class)
 public class DeleteRetiredEntitiesConfig {
 
   /** The pause between two reference writes of one writer, so the consumers aren't flooded. */

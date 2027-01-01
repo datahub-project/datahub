@@ -231,8 +231,19 @@ public class DeleteRetiredEntitiesReportOnlyTest {
             .sum(),
         2.0);
 
+    // Each tombstone's typed report says the run only reported.
+    List<JsonNode> all = lines();
+    List<JsonNode> reportLines =
+        all.stream()
+            .filter(line -> RetiredRunTelemetry.REPORT_EVENT.equals(line.get("event").asText()))
+            .toList();
+    assertEquals(reportLines.size(), 2);
+    for (JsonNode line : reportLines) {
+      assertTrue(line.get("reportOnly").asBoolean(), line.toString());
+    }
+
     // Both log lines hold the found counts and nothing deleted.
-    List<JsonNode> lines = lines();
+    List<JsonNode> lines = all.stream().filter(line -> !reportLines.contains(line)).toList();
     assertEquals(lines.size(), 3);
     JsonNode constraintLine = lines.get(0);
     assertEquals(constraintLine.get("event").asText(), RetiredRunTelemetry.TOMBSTONE_EVENT);

@@ -7,11 +7,13 @@ import com.linkedin.datahub.upgrade.UpgradeStepResult;
 import com.linkedin.datahub.upgrade.impl.DefaultUpgradeStepResult;
 import com.linkedin.datahub.upgrade.system.SystemUpdate;
 import com.linkedin.datahub.upgrade.system.SystemUpdateNonBlocking;
+import com.linkedin.events.metadata.ChangeType;
 import com.linkedin.metadata.boot.BootstrapStep;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.upgrade.DataHubUpgradeResult;
 import com.linkedin.upgrade.DataHubUpgradeState;
 import com.linkedin.upgrade.RetiredCleanupHistory;
+import com.linkedin.upgrade.RetiredCleanupReport;
 import com.linkedin.upgrade.RetiredTombstoneCleanupState;
 import com.linkedin.upgrade.RetiredTombstoneCleanupStateMap;
 import io.datahubproject.metadata.context.OperationContext;
@@ -95,6 +97,10 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
   static final String ERROR_KEY = "error";
   static final String REPORT_ONLY_KEY = "reportOnly";
   static final String CLEANUP_STATUS_KEY = "cleanupStatus";
+
+  /** The typed report saved next to each tombstone's record. */
+  static final String REPORT_ASPECT_NAME = "retiredCleanupReport";
+
   static final String RELEASE_KEY = "release";
   static final String CAME_FROM_RELEASE_KEY = "cameFromRelease";
   static final String DELETE_AFTER_RELEASE_KEY = "deleteAfterRelease";
@@ -181,8 +187,7 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
 
   private final EntityService<?> entityService;
   private final RetiredTombstoneSource tombstoneSource;
-  private final List<RetiredTombstoneCheck> checks;
-  private final List<RetiredTombstoneHandler> handlers;
+  private final RetiredTombstoneProcessor processor;
   private final DeleteRetiredEntitiesLock lock;
   private final RetiredCleanupHistoryStore historyStore;
   private final String version;
@@ -220,8 +225,7 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
       @Nonnull final Supplier<String> runIdSupplier) {
     this.entityService = Objects.requireNonNull(entityService, "entityService");
     this.tombstoneSource = Objects.requireNonNull(tombstoneSource, "tombstoneSource");
-    this.checks = List.copyOf(checks);
-    this.handlers = List.copyOf(handlers);
+    this.processor = new RetiredTombstoneProcessor(checks, handlers, this::saveBeforeDeleting);
     this.lock = Objects.requireNonNull(lock, "lock");
     this.historyStore = Objects.requireNonNull(historyStore, "historyStore");
     this.version = Objects.requireNonNull(version, "version");
@@ -274,12 +278,14 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
    * How one tombstone ended in this run.
    *
    * @param recordSaved whether its record was written, so the report it holds can be kept
+   * @param report the typed report saved with the record
    */
   private record Outcome(
       @Nonnull DataHubUpgradeState state,
       boolean foundNothing,
       boolean settles,
-      boolean recordSaved) {}
+      boolean recordSaved,
+      @Nonnull RetiredCleanupReport report) {}
 
   /** Returns true if a check or handler failed for any tombstone, or the run lost the lock. */
   private boolean run(@Nonnull final UpgradeContext context) {
@@ -351,7 +357,7 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
       for (Plan plan : plans) {
         final Map<String, String> previous;
         try {
-          previous = previousRecord(opContext, plan.tombstone());
+          previous = previousRecord(opContext, entityService, plan.tombstone());
         } catch (RuntimeException e) {
           log.warn(
               "{}: couldn't read the record of tombstone {}; skipping it without saving a record,"
@@ -373,7 +379,7 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
         try {
           run.renewLock();
           final Outcome outcome = process(run, plan);
-          telemetry.tombstoneFinished(run);
+          telemetry.tombstoneFinished(run, outcome.report());
           anyFailed |= outcome.state() == DataHubUpgradeState.FAILED;
           if (historyRead) {
             saveState(run, plan, outcome);
@@ -467,7 +473,7 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
     if (plan.notDeletedReason() != null) {
       run.recordOutcome(NOT_DELETED_REASON_KEY, plan.notDeletedReason());
     }
-    final DataHubUpgradeState state = runChecksAndHandlers(run);
+    final DataHubUpgradeState state = processor.process(run);
     final List<RetiredRecordStore> stores =
         RetiredRecordStore.readAll(run.getReport(), plan.tombstone().key());
     final boolean foundNothing = RetiredRecordStore.foundNothing(stores);
@@ -488,8 +494,10 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
       status = STATUS_WAITING;
     }
     run.recordOutcome(CLEANUP_STATUS_KEY, status);
-    final boolean recordSaved = saveRecord(run, state);
-    return new Outcome(state, foundNothing, settles, recordSaved);
+    final RetiredCleanupReport report =
+        RetiredCleanupReports.of(run.getTombstone(), run.getReport(), stores, run.isReportOnly());
+    final boolean recordSaved = saveRecord(run, state, report);
+    return new Outcome(state, foundNothing, settles, recordSaved, report);
   }
 
   /**
@@ -562,85 +570,18 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
     }
   }
 
-  @Nonnull
-  private DataHubUpgradeState runChecksAndHandlers(@Nonnull final RetiredTombstoneRun run) {
-    for (RetiredTombstoneCheck check : checks) {
-      final Optional<String> skipReason;
-      try {
-        skipReason = check.skipReason(run);
-      } catch (RetiredEntitiesLockLostException e) {
-        throw e;
-      } catch (RuntimeException e) {
-        // A failure, not a skip: a check that can't answer, for example because search is down,
-        // must show up in the step's result, not pass as a deliberate skip.
-        log.warn(
-            "{}: check {} failed for tombstone {}; the next run tries again",
-            id(),
-            check.id(),
-            run.getTombstone().key(),
-            e);
-        run.recordOutcome(STATUS_KEY, STATUS_FAILED);
-        run.recordOutcome(FAILED_CHECK_KEY, check.id());
-        run.recordOutcome(ERROR_KEY, describe(e));
-        return DataHubUpgradeState.FAILED;
-      }
-      if (skipReason.isPresent()) {
-        run.recordOutcome(STATUS_KEY, STATUS_SKIPPED);
-        run.recordOutcome(REASON_KEY, check.id() + ": " + skipReason.get());
-        return DataHubUpgradeState.ABORTED;
-      }
-    }
-    for (RetiredTombstoneHandler handler : handlers) {
-      try {
-        handler.handle(run);
-        if (handler instanceof RetiredReferenceRemovingHandler && !run.isReportOnly()) {
-          // The pending referrers are found only through the type's graph edges and its other
-          // data, which the handlers after this one delete; once that's gone, only this record
-          // holds them, so it must be stored before.
-          run.recordOutcome(STATUS_KEY, STATUS_DELETING);
-          if (!saveRecord(run, DataHubUpgradeState.IN_PROGRESS) && run.hasPending()) {
-            run.recordOutcome(STATUS_KEY, STATUS_FAILED);
-            run.recordOutcome(FAILED_HANDLER_KEY, handler.id());
-            run.recordOutcome(ERROR_KEY, PENDING_NOT_SAVED_ERROR);
-            return DataHubUpgradeState.FAILED;
-          }
-        }
-      } catch (RetiredEntitiesLockLostException e) {
-        throw e;
-      } catch (RetiredTombstoneSkippedException e) {
-        run.recordOutcome(STATUS_KEY, STATUS_SKIPPED);
-        run.recordOutcome(REASON_KEY, handler.id() + ": " + e.getReason());
-        return DataHubUpgradeState.ABORTED;
-      } catch (RuntimeException e) {
-        log.warn(
-            "{}: handler {} failed for tombstone {}; the next run tries again",
-            id(),
-            handler.id(),
-            run.getTombstone().key(),
-            e);
-        run.recordOutcome(STATUS_KEY, STATUS_FAILED);
-        run.recordOutcome(FAILED_HANDLER_KEY, handler.id());
-        run.recordOutcome(ERROR_KEY, describe(e));
-        return DataHubUpgradeState.FAILED;
-      }
-    }
-    if (!run.isReportOnly() && run.hasPending()) {
-      run.recordOutcome(STATUS_KEY, STATUS_REFERENCES_LEFT);
-      return DataHubUpgradeState.IN_PROGRESS;
-    }
-    run.recordOutcome(STATUS_KEY, run.isReportOnly() ? STATUS_REPORTED : STATUS_DONE);
-    return DataHubUpgradeState.SUCCEEDED;
-  }
-
   /**
    * The record the last run that deleted saved for {@code tombstone}, or an empty map when there is
-   * none. A report-only run reads it too, so it reports the same pending referrers.
+   * none. A report-only run reads it too, so it reports the same pending referrers, and so does the
+   * pre-upgrade analysis.
    *
    * @throws RuntimeException if the record can't be read
    */
   @Nonnull
-  private Map<String, String> previousRecord(
-      @Nonnull OperationContext opContext, @Nonnull final RetiredTombstone tombstone) {
+  public static Map<String, String> previousRecord(
+      @Nonnull final OperationContext opContext,
+      @Nonnull final EntityService<?> entityService,
+      @Nonnull final RetiredTombstone tombstone) {
     return BootstrapStep.getUpgradeResult(opContext, recordUrn(tombstone, false), entityService)
         .filter(DataHubUpgradeResult::hasResult)
         .<Map<String, String>>map(result -> Map.copyOf(result.getResult()))
@@ -653,14 +594,11 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
    * replaces a deleting run's record. Returns whether the run's own record was written.
    */
   private boolean saveRecord(
-      @Nonnull final RetiredTombstoneRun run, @Nonnull final DataHubUpgradeState state) {
+      @Nonnull final RetiredTombstoneRun run,
+      @Nonnull final DataHubUpgradeState state,
+      @Nonnull final RetiredCleanupReport report) {
     try {
-      BootstrapStep.setUpgradeResult(
-          run.getOpContext(),
-          recordUrn(run.getTombstone(), run.isReportOnly()),
-          entityService,
-          state,
-          run.getReport());
+      writeRecord(run, recordUrn(run.getTombstone(), run.isReportOnly()), state, report);
     } catch (RuntimeException e) {
       log.warn("{}: failed to save the record for tombstone {}", id(), run.getTombstone().key(), e);
       return false;
@@ -669,20 +607,90 @@ public class DeleteRetiredEntitiesStep implements UpgradeStep {
       return true;
     }
     try {
-      BootstrapStep.setUpgradeResult(
-          run.getOpContext(),
-          recordUrn(run.getTombstone(), true),
-          entityService,
-          state,
-          run.getReport());
-      return true;
+      writeRecord(run, recordUrn(run.getTombstone(), true), state, report);
     } catch (RuntimeException e) {
       log.warn(
           "{}: failed to save the latest-run copy of the record for tombstone {}",
           id(),
           run.getTombstone().key(),
           e);
+    }
+    return true;
+  }
+
+  /** Writes the run's record and its typed report to {@code urn}, throwing if either fails. */
+  private void writeRecord(
+      @Nonnull final RetiredTombstoneRun run,
+      @Nonnull final Urn urn,
+      @Nonnull final DataHubUpgradeState state,
+      @Nonnull final RetiredCleanupReport report) {
+    BootstrapStep.setUpgradeResult(run.getOpContext(), urn, entityService, state, run.getReport());
+    final RuntimeException failed =
+        RetiredUpgradeAspects.write(
+            entityService,
+            run.getOpContext(),
+            urn,
+            REPORT_ASPECT_NAME,
+            report,
+            ChangeType.UPSERT,
+            null,
+            System.currentTimeMillis());
+    if (failed != null) {
+      throw failed;
+    }
+  }
+
+  /**
+   * Saves the record of a deleting run as in progress, under both urns, before the handlers that
+   * delete the type's own data run, so its pending referrers outlive them. The record and the typed
+   * report say {@value #STATUS_DELETING} until the final save replaces them, so a run that stops
+   * while deleting doesn't leave the previous run's report in place. Returns whether the run's own
+   * record was written; a report that can't be written is only logged.
+   */
+  private boolean saveBeforeDeleting(@Nonnull final RetiredTombstoneRun run) {
+    // The cleanup status shares the run status's value: both say the delete has started.
+    run.recordOutcome(CLEANUP_STATUS_KEY, STATUS_DELETING);
+    final RetiredCleanupReport report =
+        RetiredCleanupReports.of(
+            run.getTombstone(),
+            run.getReport(),
+            RetiredRecordStore.readAll(run.getReport(), run.getTombstone().key()),
+            false);
+    try {
+      for (boolean reportOnlyUrn : List.of(false, true)) {
+        final Urn urn = recordUrn(run.getTombstone(), reportOnlyUrn);
+        BootstrapStep.setUpgradeResult(
+            run.getOpContext(),
+            urn,
+            entityService,
+            DataHubUpgradeState.IN_PROGRESS,
+            run.getReport());
+        final RuntimeException failed =
+            RetiredUpgradeAspects.write(
+                entityService,
+                run.getOpContext(),
+                urn,
+                REPORT_ASPECT_NAME,
+                report,
+                ChangeType.UPSERT,
+                null,
+                System.currentTimeMillis());
+        if (failed != null) {
+          log.warn(
+              "{}: failed to save the in-progress report for tombstone {}",
+              id(),
+              run.getTombstone().key(),
+              failed);
+        }
+      }
       return true;
+    } catch (RuntimeException e) {
+      log.warn(
+          "{}: failed to save the in-progress record for tombstone {}",
+          id(),
+          run.getTombstone().key(),
+          e);
+      return false;
     }
   }
 

@@ -4,6 +4,7 @@ import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.linkedin.datahub.upgrade.system.retired.RetiredRecordKeys.Outcome;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
+import com.linkedin.upgrade.RetiredCleanupReport;
 import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.LinkedHashMap;
@@ -25,7 +26,8 @@ import lombok.extern.slf4j.Slf4j;
  *   <li>{@value #ITEMS_METRIC}, a counter: each {@code count.<store>.<outcome>} of each record is
  *       added to it, tagged {@code tombstone}, {@code store}, {@code outcome} and {@code mode}.
  *   <li>{@value #TOMBSTONES_METRIC}, a counter: one per tombstone processed, tagged {@code
- *       tombstone}, {@code status} (the record's status) and {@code mode}.
+ *       tombstone}, {@code status} (the record's status), {@code cleanupStatus} (the report's
+ *       status) and {@code mode}.
  *   <li>{@value #FULL_TABLE_SCANS_METRIC}, a counter: one per store whose record says {@code
  *       <store>.urnScan=fullTable}, so every batch read the whole table, tagged {@code tombstone},
  *       {@code store} and {@code mode}.
@@ -39,7 +41,8 @@ import lombok.extern.slf4j.Slf4j;
  *
  * <p>Each line is one JSON object at INFO, so a log pipeline parses it with a JSON parser; values
  * such as reasons and urns hold spaces, commas and {@code =}, which key=value pairs would have to
- * quote. The {@code event} field tells the lines apart: {@value #TOMBSTONE_EVENT} and {@value
+ * quote. The {@code event} field tells the lines apart: {@value #TOMBSTONE_EVENT}, {@value
+ * #REPORT_EVENT} (the tombstone's typed report, as saved next to its record) and {@value
  * #RUN_EVENT}.
  *
  * <p>A tombstone line stays under {@value #MAX_LINE_LENGTH} characters, so a container runtime
@@ -62,6 +65,7 @@ final class RetiredRunTelemetry {
 
   static final String TOMBSTONE_EVENT = "delete-retired-entities.tombstone";
   static final String RUN_EVENT = "delete-retired-entities.run";
+  static final String REPORT_EVENT = "delete-retired-entities.report";
 
   static final String MODE_DELETE = "delete";
   static final String MODE_REPORT_ONLY = "reportOnly";
@@ -107,8 +111,13 @@ final class RetiredRunTelemetry {
     this.startNanos = startNanos;
   }
 
-  /** Reports a tombstone whose record is complete: metrics, its line, and the run's totals. */
-  void tombstoneFinished(@Nonnull final RetiredTombstoneRun run) {
+  /**
+   * Reports a tombstone whose record is complete: metrics, its lines, and the run's totals.
+   *
+   * @param report the typed report the step built from the record
+   */
+  void tombstoneFinished(
+      @Nonnull final RetiredTombstoneRun run, @Nonnull final RetiredCleanupReport report) {
     final String tombstone = run.getTombstone().key();
     // A run that deletes still only reports the tombstones it may not delete yet.
     final String mode = run.isReportOnly() ? MODE_REPORT_ONLY : MODE_DELETE;
@@ -158,9 +167,19 @@ final class RetiredRunTelemetry {
       }
       if (metricUtils != null) {
         metricUtils.incrementMicrometer(
-            TOMBSTONES_METRIC, 1, "tombstone", tombstone, "status", status, "mode", mode);
+            TOMBSTONES_METRIC,
+            1,
+            "tombstone",
+            tombstone,
+            "status",
+            status,
+            "cleanupStatus",
+            report.getStatus().name(),
+            "mode",
+            mode);
       }
       log.info("{}", tombstoneLine(runId, mode, tombstone, record, stores));
+      log.info("{}", reportLine(runId, report));
     } catch (RuntimeException | JsonProcessingException e) {
       // Reporting must never change what the cleanup does or the step's result.
       log.warn(
@@ -201,6 +220,17 @@ final class RetiredRunTelemetry {
           runId,
           e);
     }
+  }
+
+  /** The {@value #REPORT_EVENT} line: the report's fields, after the event and the run id. */
+  @Nonnull
+  static String reportLine(@Nonnull final String runId, @Nonnull final RetiredCleanupReport report)
+      throws JsonProcessingException {
+    final Map<String, Object> payload = new LinkedHashMap<>();
+    payload.put("event", REPORT_EVENT);
+    payload.put("runId", runId);
+    payload.putAll(report.data());
+    return JSON.writeValueAsString(payload);
   }
 
   /**

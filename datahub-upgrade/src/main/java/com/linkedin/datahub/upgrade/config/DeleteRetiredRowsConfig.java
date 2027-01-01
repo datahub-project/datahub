@@ -3,7 +3,7 @@ package com.linkedin.datahub.upgrade.config;
 import static com.linkedin.datahub.upgrade.config.DeleteRetiredEntitiesConfig.SETTINGS;
 import static com.linkedin.datahub.upgrade.config.DeleteRetiredEntitiesConfig.atLeast;
 
-import com.linkedin.datahub.upgrade.conditions.SystemUpdateCondition;
+import com.linkedin.datahub.upgrade.conditions.PreUpgradeCleanupAnalysisCondition;
 import com.linkedin.datahub.upgrade.system.retired.DeleteRetiredRowsHandler;
 import com.linkedin.datahub.upgrade.system.retired.RetiredAspectRows;
 import com.linkedin.datahub.upgrade.system.retired.RetiredTombstoneHandler;
@@ -23,7 +23,7 @@ import org.springframework.core.annotation.Order;
  * retired type's aspect rows, every version, at 200.
  */
 @Configuration
-@Conditional(SystemUpdateCondition.NonBlockingSystemUpdateCondition.class)
+@Conditional(PreUpgradeCleanupAnalysisCondition.RetiredCleanupBeansCondition.class)
 public class DeleteRetiredRowsConfig {
 
   static final String BATCH_SIZE_SETTING = "primaryStorageBatchSize";

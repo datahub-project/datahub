@@ -303,6 +303,16 @@ public class DeleteRetiredEntitiesStepReleasesTest {
   }
 
   @Test
+  public void testSupportReferencesNeedNoAdmin() {
+    extraReport.put("count.supportOnly.found", "3");
+    extraReport.put("supportOnly.level", "SUPPORT");
+
+    job("v1.1.0");
+
+    assertEquals(report().get(DeleteRetiredEntitiesStep.CLEANUP_STATUS_KEY), "WAITING");
+  }
+
+  @Test
   public void testReferencesThatBlockTheDeleteNeedAnAdmin() {
     extraReport.put("count.views.found", "2");
     extraReport.put("views.level", "STOP");
@@ -314,8 +324,8 @@ public class DeleteRetiredEntitiesStepReleasesTest {
 
   @Test
   public void testSupportReferencesNeitherNeedAnAdminNorKeepTheTombstoneFromSettling() {
-    extraReport.put("count.actionWorkflows.found", "3");
-    extraReport.put("actionWorkflows.level", "SUPPORT");
+    extraReport.put("count.supportOnly.found", "3");
+    extraReport.put("supportOnly.level", "SUPPORT");
 
     job("v1.1.0");
     assertEquals(report().get(DeleteRetiredEntitiesStep.CLEANUP_STATUS_KEY), "WAITING");
