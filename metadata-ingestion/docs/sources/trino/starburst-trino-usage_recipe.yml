@@ -1,6 +1,6 @@
 source:
-    type: starburst-trino-usage
-    config:
+  type: starburst-trino-usage
+  config:
     # Coordinates
     host_port: yourtrinohost:port
     # The name of the catalog from getting the usage
@@ -9,10 +9,19 @@ source:
     username: trino_username
     password: trino_password
     email_domain: test.com
-    audit_catalog: audit
-    audit_schema: audit_schema
+    # The catalog and schema that expose the SEP completed_queries table
+    audit_catalog: sepbackendservice
+    audit_schema: public
+
+    # Optional: emit Query entities, query usage and lineage from the query history
+    include_query_history: true
+    # query_history_query_types: ["SELECT", "INSERT", "MERGE", "UPDATE", "DELETE"]
+    # query_history_catalog_pattern:
+    #   allow:
+    #     - "hive"
+    # max_query_history_rows: 100000
 
 sink:
-    type: "datahub-rest"
-    config:
-        server: "http://localhost:8080"
+  type: "datahub-rest"
+  config:
+    server: "http://localhost:8080"

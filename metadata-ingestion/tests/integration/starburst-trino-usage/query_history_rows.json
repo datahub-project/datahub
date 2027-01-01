@@ -1,0 +1,82 @@
+[
+  {
+    "query_id": "20210823_100000_00001_aaaaa",
+    "query": "select column1, column2 from testcatalog.testschema.testtable limit 100",
+    "usr": "test-name",
+    "catalog": null,
+    "schema": null,
+    "query_type": "SELECT",
+    "create_time": "2021-08-23 10:00:00.000000 UTC",
+    "end_time": "2021-08-23 10:00:01.000000 UTC"
+  },
+  {
+    "query_id": "20210823_100100_00002_aaaaa",
+    "query": "insert into testcatalog.testschema.target_table select column1, column2 from testcatalog.testschema.testtable",
+    "usr": "test-name@acryl.io",
+    "catalog": "testcatalog",
+    "schema": "testschema",
+    "query_type": "INSERT",
+    "create_time": "2021-08-23 10:01:00.000000 UTC",
+    "end_time": "2021-08-23 10:01:05.000000 UTC"
+  },
+  {
+    "query_id": "20210823_100200_00003_aaaaa",
+    "query": "create table ctas_table as select column1 from testtable",
+    "usr": "etl-user",
+    "catalog": "testcatalog",
+    "schema": "testschema",
+    "query_type": "INSERT",
+    "create_time": "2021-08-23 10:02:00.000000 UTC",
+    "end_time": "2021-08-23 10:02:03.000000 UTC"
+  },
+  {
+    "query_id": "20210823_100300_00004_aaaaa",
+    "query": "merge into testcatalog.testschema.target_table t using testcatalog.testschema.source_table s on t.column1 = s.column1 when matched then update set column2 = s.column2 when not matched then insert (column1, column2) values (s.column1, s.column2)",
+    "usr": "etl-user",
+    "catalog": "testcatalog",
+    "schema": "testschema",
+    "query_type": "MERGE",
+    "create_time": "2021-08-23 10:03:00.000000 UTC",
+    "end_time": "2021-08-23 10:03:04.000000 UTC"
+  },
+  {
+    "query_id": "20210823_100400_00005_aaaaa",
+    "query": "select * from othercatalog.otherschema.othertable",
+    "usr": "test-name",
+    "catalog": null,
+    "schema": null,
+    "query_type": "SELECT",
+    "create_time": "2021-08-23 10:04:00.000000 UTC",
+    "end_time": "2021-08-23 10:04:01.000000 UTC"
+  },
+  {
+    "query_id": "20210823_100500_00006_aaaaa",
+    "query": "select count(*) from testcatalog.testschema.testtable",
+    "usr": null,
+    "catalog": null,
+    "schema": null,
+    "query_type": "SELECT",
+    "create_time": "2021-08-23 10:05:00.000000 UTC",
+    "end_time": "2021-08-23 10:05:01.000000 UTC"
+  },
+  {
+    "query_id": "20210823_100600_00007_aaaaa",
+    "query": null,
+    "usr": "test-name",
+    "catalog": null,
+    "schema": null,
+    "query_type": "SELECT",
+    "create_time": "2021-08-23 10:06:00.000000 UTC",
+    "end_time": "2021-08-23 10:06:01.000000 UTC"
+  },
+  {
+    "query_id": "20210823_100700_00008_aaaaa",
+    "query": "this is not valid sql at all (((",
+    "usr": "test-name",
+    "catalog": "testcatalog",
+    "schema": "testschema",
+    "query_type": "SELECT",
+    "create_time": "2021-08-23 10:07:00.000000 UTC",
+    "end_time": "2021-08-23 10:07:01.000000 UTC"
+  }
+]
