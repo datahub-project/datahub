@@ -1,6 +1,7 @@
 """Unit tests for GitHubDocumentsSource."""
 
 import json
+from pathlib import Path
 from typing import (
     Any,
     Dict,
@@ -24,7 +25,9 @@ from datahub.ingestion.api.control_workunit import StaleRemovalForceKeep
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.entity_aspect_specs import EntityAspectSpecs
 from datahub.ingestion.graph.filters import RemovedStatusFilter
+from datahub.ingestion.run.pipeline import Pipeline
 from datahub.ingestion.source.documents.document_import_mode import DocumentImportMode
+from datahub.ingestion.source.github_documents.github_api import GitHubApiClient
 from datahub.ingestion.source.github_documents.github_documents_config import (
     GitHubDocumentsSourceConfig,
 )
@@ -3226,3 +3229,70 @@ def test_platform_instance_prefixes_ids_and_sets_the_instance(
     assert instances[urn] == (
         f"urn:li:dataPlatformInstance:(urn:li:dataPlatform:github,{instance})"
     )
+
+
+def _github_file_urn(path: str) -> str:
+    source_id = make_file_source_id("acme/docs", path, source_prefix="github")
+    return f"urn:li:document:{normalize_document_id(source_id)}"
+
+
+def test_files_that_cannot_be_downloaded_survive_stale_removal(tmp_path: Path) -> None:
+    def run(
+        paths: List[str], content: Optional[str]
+    ) -> RepositoryDocumentsSourceReport:
+        with (
+            patch.object(
+                GitHubApiClient,
+                "list_matching_files",
+                return_value=(
+                    [RepositoryFileInfo(path=path, size=12) for path in paths],
+                    False,
+                ),
+            ),
+            patch.object(
+                GitHubApiClient, "get_latest_commit_sha", return_value="abc123"
+            ),
+            patch.object(GitHubApiClient, "fetch_file_content", return_value=content),
+            # Without an API error the file counts as unreadable, not as a failed
+            # download, and is not kept.
+            patch.object(
+                GitHubApiClient, "last_api_error", None if content else "HTTP 502"
+            ),
+        ):
+            pipeline = Pipeline.create(
+                {
+                    "pipeline_name": "github-documents-test",
+                    "source": {
+                        "type": "github-documents",
+                        "config": {
+                            "github_token": "ghp_test",
+                            "repository": "acme/docs",
+                            "stateful_ingestion": {
+                                "enabled": True,
+                                "fail_safe_threshold": 100,
+                                "state_provider": {
+                                    "type": "file",
+                                    "config": {"filename": str(tmp_path / "state")},
+                                },
+                            },
+                        },
+                    },
+                    "sink": {
+                        "type": "file",
+                        "config": {"filename": str(tmp_path / "out.json")},
+                    },
+                }
+            )
+            pipeline.run()
+        pipeline.raise_from_status()
+        report = pipeline.source.get_report()
+        assert isinstance(report, RepositoryDocumentsSourceReport)
+        return report
+
+    run(["docs/a.md", "docs/b.md", "docs/gone.md"], "# Hello")
+    report = run(["docs/a.md", "docs/b.md"], None)
+
+    assert report.files_skipped == 2
+    assert list(report.soft_deleted_stale_entities) == [
+        _github_file_urn("docs/gone.md")
+    ]
