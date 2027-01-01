@@ -11,15 +11,20 @@ from click.testing import CliRunner
 from datahub.cli import lite_cli
 from datahub.cli.lite_cli import DEFAULT_LITE_IMPL, lite
 from datahub.configuration.common import ConfigurationError, DynamicTypedConfig
+from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.run.pipeline import Pipeline
+from datahub.ingestion.sink.file import write_metadata_file
+from datahub.lite import lite_server
 from datahub.lite.lite_registry import lite_registry
 from datahub.lite.lite_util import LiteLocalConfig, get_datahub_lite
+from datahub.lite.sql_backed_lite import SqlBackedLite
+from datahub.metadata.schema_classes import DatasetPropertiesClass
 
 DUCKDB_EXTRA = "duckdb"
 
 
-def test_both_engines_are_registered() -> None:
-    assert set(lite_registry.mapping) == {"sqlite", "duckdb"}
+def test_engines_are_registered() -> None:
+    assert set(lite_registry.mapping) == {"sqlite", "duckdb", "lancedb"}
     assert DEFAULT_LITE_IMPL == "sqlite"
 
 
@@ -58,6 +63,76 @@ def test_init_rejects_an_unknown_engine_before_writing_config() -> None:
     assert result.exit_code != 0
     assert "mystery" in result.output
     assert "sqlite" in result.output and "duckdb" in result.output
+
+
+def test_switching_engines_with_init(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    # The default sqlite config has options that lancedb does not know.
+    config_path = tmp_path / "datahubenv"
+    config_path.write_text("gms: {server: http://gms.invalid:8080}")
+    monkeypatch.setattr(lite_cli, "_lite_config_path", lambda: config_path)
+    urn = "urn:li:dataset:(urn:li:dataPlatform:mysql,my_db.events,PROD)"
+    metadata_file = tmp_path / "metadata.json"
+    write_metadata_file(
+        metadata_file,
+        [
+            MetadataChangeProposalWrapper(
+                entityUrn=urn, aspect=DatasetPropertiesClass(name="events")
+            )
+        ],
+    )
+    store = str(tmp_path / "store")
+    for args, expected in [
+        (["init", "--type", "lancedb", "--file", store], store),
+        (["import", str(metadata_file)], ""),
+        (["search", "events"], urn),
+        (["ls", "/databases/mysql/instances/default/datasets"], "events"),
+        (["init", "--type", "sqlite", "--file", str(tmp_path / "lite.db")], "lite.db"),
+    ]:
+        result = CliRunner().invoke(lite, args, input="y\n")
+        assert result.exit_code == 0, (args, result.output, result.exception)
+        assert expected in result.output
+
+
+def test_server_keeps_one_reader_open_if_threads_can_share_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    configured = {"type": "lancedb", "config": {"file": str(tmp_path / "store")}}
+    monkeypatch.setattr(
+        lite_cli, "get_lite_config", lambda: LiteLocalConfig.model_validate(configured)
+    )
+    monkeypatch.setattr(lite_server.app.state, "lite", None)
+    writer = get_datahub_lite(configured)
+    urns = [
+        f"urn:li:dataset:(urn:li:dataPlatform:mysql,my_db.{name},PROD)"
+        for name in ("events", "orders")
+    ]
+    for urn in urns:
+        writer.write(
+            MetadataChangeProposalWrapper(
+                entityUrn=urn, aspect=DatasetPropertiesClass(name=urn)
+            )
+        )
+        reader = lite_server.lite()
+        # The open reader also sees what was written after it was opened.
+        assert lite_server.entities_get(urn, None, reader)
+    assert lite_server.lite() is reader
+    assert isinstance(reader, SqlBackedLite) and reader.read_only
+    writer.close()
+    reader.close()
+
+
+def test_server_opens_other_engines_for_every_request(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: pathlib.Path
+) -> None:
+    monkeypatch.setattr(
+        lite_cli,
+        "get_lite_config",
+        lambda: LiteLocalConfig(type="sqlite", config={"file": str(tmp_path / "db")}),
+    )
+    monkeypatch.setattr(lite_server.app.state, "lite", None)
+    assert lite_server.lite() is not lite_server.lite()
 
 
 def test_import_writes_to_the_configured_instance(

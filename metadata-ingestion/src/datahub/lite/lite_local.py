@@ -2,7 +2,19 @@ from abc import ABCMeta, abstractmethod
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from enum import Enum
-from typing import Dict, Generic, Iterable, List, Optional, Type, TypeVar, Union, cast
+from typing import (
+    ClassVar,
+    Dict,
+    Generic,
+    Iterable,
+    List,
+    Optional,
+    Sequence,
+    Type,
+    TypeVar,
+    Union,
+    cast,
+)
 
 from datahub.configuration.common import ConfigModel
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -76,7 +88,18 @@ class LiteTransactionError(RuntimeError):
 
 
 class DataHubLiteLocal(Generic[LiteConfig], Closeable, metaclass=ABCMeta):
-    """Embedded DataHub Lite. Instances are single-threaded, including transactions."""
+    """Embedded DataHub Lite.
+
+    Instances are single-threaded, including transactions, unless `thread_safe` is set.
+    """
+
+    # How many records bulk writers should pass to write_batch at once. Engines
+    # where every commit is expensive raise this.
+    write_batch_size: ClassVar[int] = 1
+
+    # Whether threads can share an instance. `lite serve` then keeps one open, which
+    # matters for engines where opening a store is slow.
+    thread_safe: ClassVar[bool] = False
 
     def __init__(self, config: LiteConfig):
         pass
@@ -111,6 +134,17 @@ class DataHubLiteLocal(Generic[LiteConfig], Closeable, metaclass=ABCMeta):
         Versions returned inside a transaction are provisional until it commits.
         """
         pass
+
+    def write_batch(
+        self,
+        records: Sequence[
+            Union[MetadataChangeEventClass, MetadataChangeProposalWrapper]
+        ],
+    ) -> None:
+        """Write all of the records, or none of them."""
+        with self.transaction():
+            for record in records:
+                self.write(record)
 
     @abstractmethod
     def transaction(self) -> AbstractContextManager[None]:

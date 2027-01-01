@@ -1,8 +1,8 @@
 """Behavioral tests run against every DataHub Lite storage engine.
 
-The two engines share all of their logic via SqlBackedLite, so these cover the
+The engines share most of their logic via SqlBackedLite, so these cover the
 dialect-sensitive seams: DDL, the JSON and LIKE expressions in search, and the
-connection/cursor APIs.
+connection/cursor APIs. What only the lancedb engine does is in test_lancedb_lite.py.
 """
 
 import gzip
@@ -20,11 +20,13 @@ from typing import Iterator, Sequence
 from unittest.mock import Mock
 
 import duckdb
+import lance
 import pytest
 from click.testing import CliRunner
 
 from datahub.cli import lite_cli
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
+from datahub.lite.lancedb_lite import LanceDBLite
 from datahub.lite.lite_local import (
     DataHubLiteLocal,
     LiteTransactionError,
@@ -49,7 +51,7 @@ from datahub.metadata.schema_classes import (
 CUSTOMERS_URN = "urn:li:dataset:(urn:li:dataPlatform:mysql,shop.customers,PROD)"
 ORDERS_URN = "urn:li:dataset:(urn:li:dataPlatform:mysql,shop.orders,PROD)"
 
-ENGINES = ["sqlite", "duckdb"]
+ENGINES = ["sqlite", "duckdb", "lancedb"]
 
 
 @pytest.fixture(params=ENGINES)
@@ -365,6 +367,14 @@ def test_add_edge_updates_destination_and_label_together(
 
 def _state(lite: DataHubLiteLocal) -> dict[str, list[tuple]]:
     assert isinstance(lite, SqlBackedLite)
+    if isinstance(lite, LanceDBLite):
+        # Its SQL tables are only a cache, so look at what is stored.
+        state = {}
+        for table in ("aspects", "edges"):
+            path = pathlib.Path(lite.location()) / f"{table}.lance"
+            rows = lance.dataset(path).to_table().to_pylist() if path.exists() else []
+            state[table] = sorted(tuple(row.values()) for row in rows)
+        return state
     return {
         "aspects": lite._execute(
             "SELECT * FROM metadata_aspect_v2 ORDER BY urn, aspect_name, version"
@@ -378,6 +388,8 @@ def _state(lite: DataHubLiteLocal) -> dict[str, list[tuple]]:
 def test_released_database_reads_and_accepts_conditional_writes(
     engine: str, db_file: str
 ) -> None:
+    if engine == "lancedb":
+        pytest.skip("No release has written this format yet")
     fixture = pathlib.Path(__file__).parent / "fixtures" / f"{engine}-1.7.0.19.db.gz"
     path = pathlib.Path(db_file)
     path.parent.mkdir(parents=True)
@@ -879,9 +891,9 @@ import signal
 import sys
 from datahub.lite.lite_util import get_datahub_lite
 lite = get_datahub_lite({"type": sys.argv[1], "config": {"file": sys.argv[2]}})
-def interrupt_rebuild(*args):
+def interrupt_rebuild(*args, **kwargs):
     os.kill(os.getpid(), signal.SIGKILL)
-lite.post_update_hook = interrupt_rebuild
+lite.add_edge = interrupt_rebuild
 lite.reindex()
 """,
             engine,

@@ -639,6 +639,10 @@ plugins: Dict[str, Set[str]] = {
     # The extra is named after the lite implementation key so that the plugin
     # registry's "pip install acryl-datahub[duckdb]" hint is accurate.
     "duckdb": {"duckdb>=1.0.0,<2.0.0"},
+    # DataHub Lite storage engine for object stores, selected with
+    # `lite.type: lancedb`. pylance is the library behind LanceDB; the engine
+    # needs its strict conflict detection, which the lancedb package does not expose.
+    "lancedb": {"pylance>=15.0.0,<16.0.0"},
     # Integrations.
     "airbyte": {"requests"},
     "airflow": {
@@ -1019,6 +1023,8 @@ all_exclude_plugins: Set[str] = {
     # duckdb doesn't have a prebuilt wheel for Linux arm7l or aarch64, so we
     # simply exclude it. DataHub Lite works without it, on sqlite.
     "duckdb",
+    # An optional DataHub Lite engine with a large native library.
+    "lancedb",
     # Feast tends to have overly restrictive dependencies and hence doesn't
     # play nice with the "all" installation.
     "feast",
@@ -1175,6 +1181,7 @@ base_dev_requirements = {
             "datahub-rest",
             "datahub-lite",
             "duckdb",
+            "lancedb",
             "presto",
             "rdf",
             "redash",

@@ -716,6 +716,10 @@ kinesis = [
     "networkx>=2.6.2,<4.0.0",
 ]
 
+lancedb = [
+    "pylance>=15.0.0,<16.0.0",
+]
+
 langfuse = [
     "requests<3.0.0",
 ]
@@ -1288,7 +1292,7 @@ vertica = [
     "sqlparse>=0.6.1,<1.0.0",
 ]
 
-# All plugins (excluding: airflow, confluence, datahub-documents, datahub-lite, debug-recording, duckdb, feast, google-drive, great-expectations, mssql-odbc, notion, onnx-embeddings, sqlmesh, unstructured)
+# All plugins (excluding: airflow, confluence, datahub-documents, datahub-lite, debug-recording, duckdb, feast, google-drive, great-expectations, lancedb, mssql-odbc, notion, onnx-embeddings, sqlmesh, unstructured)
 all = [
     "aerospike>=15.0.0,<20.0.0",
     "Authlib>=1.9.0,<2.0.0",
@@ -1527,6 +1531,7 @@ dev = [
     "pydantic>=2.4.0,<3.0.0",
     "pydruid>=0.6.2,<=0.6.9",
     "pyiceberg[glue,hive,dynamodb,snappy,s3fs,adlfs,pyarrow]>=0.11.0,<0.12.0",
+    "pylance>=15.0.0,<16.0.0",
     "pymetastore>=0.4.2,<1.0.0",
     "pymongo[aws]>=4.8.0,<5.0.0",
     "pymysql[rsa]>=1.0.2,<2.0.0",
@@ -1726,6 +1731,7 @@ docs = [
     "pydantic>=2.4.0,<3.0.0",
     "pydruid>=0.6.2,<=0.6.9",
     "pyiceberg[glue,hive,dynamodb,snappy,s3fs,adlfs,pyarrow]>=0.11.0,<0.12.0",
+    "pylance>=15.0.0,<16.0.0",
     "pymetastore>=0.4.2,<1.0.0",
     "pymongo[aws]>=4.8.0,<5.0.0",
     "pymysql[rsa]>=1.0.2,<2.0.0",

@@ -11,7 +11,7 @@ import TabItem from '@theme/TabItem';
 
 DataHub Lite is a lightweight embeddable version of DataHub with no external dependencies. It is intended to enable local developer tooling use-cases such as simple access to metadata for scripts and other tools.
 DataHub Lite is compatible with the DataHub metadata format and all the ingestion connectors that DataHub supports.
-DataHub Lite stores metadata in an embedded SQL database. Two storage engines are available: **SQLite** (the default, with no extra dependencies) and **DuckDB**. Both are exposed through the same CLI, Python API, and REST API. See [Choosing a storage engine](#choosing-a-storage-engine).
+DataHub Lite stores metadata in an embedded database. Three storage engines are available: **SQLite** (the default, with no extra dependencies), **DuckDB**, and **LanceDB**, which can keep its files in an object store such as S3 and has ranked and semantic search. All are exposed through the same CLI, Python API, and REST API. See [Choosing a storage engine](#choosing-a-storage-engine).
 
 ## Features
 
@@ -33,7 +33,7 @@ DataHub Lite stores metadata in an embedded SQL database. Two storage engines ar
 DataHub Lite is NOT meant to be a replacement for the production Java DataHub server ([datahub-gms](./architecture/metadata-serving.md)). It does not offer the full set of API-s that the DataHub GMS server does.
 The following features are **NOT** supported:
 
-- Full-text search with ranking and relevance features
+- Full-text search with ranking and relevance features (except with the [LanceDB engine](#lancedb))
 - Graph traversal of relationships (e.g. lineage)
 - Metadata change stream over Kafka (only forwarding of writes is supported)
 - GraphQL API
@@ -50,6 +50,12 @@ To use the DuckDB storage engine instead of the default SQLite one, also install
 
 ```shell
 pip install acryl-datahub[datahub-lite,duckdb]
+```
+
+For the LanceDB storage engine, install the `lancedb` extra:
+
+```shell
+pip install acryl-datahub[datahub-lite,lancedb]
 ```
 
 ## Importing Metadata
@@ -419,9 +425,11 @@ You can provide a free form search query like: "customer" and DataHub Lite will 
 {"id": "urn:li:dataset:(urn:li:dataPlatform:looker,long_tail_companions.explore.long_tail_pets,PROD)", "aspect": "datasetProperties", "snippet": "{\"customProperties\": {\"looker.explore.label\": \"Long Tail Pets\", \"looker.explore.file\": \"long_tail_companions.model.lkml\"}, \"externalUrl\": \"https://acryl.cloud.looker.com/explore/long_tail_companions/long_tail_pets\", \"name\": \"Long Tail Pets\", \"tags\": []}"}
 ```
 
+The [LanceDB engine](#lancedb) also searches descriptions, column names and documents, and returns the best matches first.
+
 You can also query the metadata precisely using your storage engine's JSON functions and operators, for [SQLite](https://www.sqlite.org/json1.html) or [DuckDB](https://duckdb.org/docs/extensions/json.html).
 Writing these functions requires that you understand the DataHub metadata model and how the data is laid out in DataHub Lite.
-The `->` and `->>` operators used below work on both engines, so exact-flavor queries are portable. They are the one place a SQLite version floor applies: `->>` arrived in SQLite 3.38, so on an older system library (Ubuntu 22.04 ships 3.37) write these queries with `json_extract(metadata, '$.path')` instead. Free-form search above has no such requirement.
+The `->` and `->>` operators used below work on every engine (LanceDB runs these queries on SQLite), so exact-flavor queries are portable. They are the one place a SQLite version floor applies: `->>` arrived in SQLite 3.38, so on an older system library (Ubuntu 22.04 ships 3.37) write these queries with `json_extract(metadata, '$.path')` instead. Free-form search above has no such requirement.
 
 For example, to find all entities whose _datasetProperties_ aspect includes the _view_definition_ in its _customProperties_ sub-field, we can issue the following command:
 
@@ -598,6 +606,8 @@ threads. SQLite acquires its write lock when the transaction begins, including
 before a conditional write's version check. Another writer may wait or receive a
 database lock-timeout error; keep transactions short and perform network calls
 outside them. DuckDB's normal connection and writer-conflict restrictions apply.
+LanceDB takes no lock: it detects a conflict when the transaction commits, and
+standalone writes are then retried.
 
 `write(mcp, if_version_match=N)` succeeds only if the current aspect version is N.
 Use `-1` to require that the aspect does not exist. A mismatch raises
@@ -659,12 +669,13 @@ DataHub Lite inited at my_local_datahub.db
 ### Choosing a storage engine
 
 DataHub Lite's storage layer is pluggable. The engine is selected by the `type` field of the `lite` config
-section, and both built-in engines share the same table schema, CLI, Python API, and REST API.
+section, and all built-in engines share the same CLI, Python API, and REST API.
 
-| Engine | `type`   | Install                              | Notes                                                                    |
-| ------ | -------- | ------------------------------------ | ------------------------------------------------------------------------ |
-| SQLite | `sqlite` | `acryl-datahub[datahub-lite]`        | Default. Ships with Python, so it works everywhere, including Linux arm. |
-| DuckDB | `duckdb` | `acryl-datahub[datahub-lite,duckdb]` | Columnar; faster for large analytical scans over the aspect table.       |
+| Engine  | `type`    | Install                               | Notes                                                                    |
+| ------- | --------- | ------------------------------------- | ------------------------------------------------------------------------ |
+| SQLite  | `sqlite`  | `acryl-datahub[datahub-lite]`         | Default. Ships with Python, so it works everywhere, including Linux arm. |
+| DuckDB  | `duckdb`  | `acryl-datahub[datahub-lite,duckdb]`  | Columnar; faster for large analytical scans over the aspect table.       |
+| LanceDB | `lancedb` | `acryl-datahub[datahub-lite,lancedb]` | Local directory or object store; ranked and semantic search.             |
 
 Switch engines with `datahub lite init --type <engine>`:
 
@@ -672,8 +683,8 @@ Switch engines with `datahub lite init --type <engine>`:
 > datahub lite init --type duckdb --file my_local_datahub.duckdb
 ```
 
-The two file formats are **not** interchangeable. A DuckDB file cannot be opened with `type: sqlite`, or the
-other way around. To move an existing instance to the other engine, export it first and re-import:
+The file formats are **not** interchangeable. A DuckDB file cannot be opened with `type: sqlite`, or the
+other way around. To move an existing instance to another engine, export it first and re-import:
 
 ```shell
 > datahub lite export --file lite_export.json
@@ -684,6 +695,52 @@ other way around. To move an existing instance to the other engine, export it fi
 The `options` config dictionary is passed through to the engine: SQLite applies each entry as a `PRAGMA`
 (see [the SQLite spec](https://www.sqlite.org/pragma.html)), and DuckDB as a connection config setting
 (see [the DuckDB spec](https://duckdb.org/docs/sql/configuration.html)).
+
+#### LanceDB
+
+The LanceDB engine keeps its tables in a directory, which can be in an object store. Several processes can read
+and write the same store. Set it up with `init`, or in the `lite` section of `~/.datahubenv`:
+
+```yaml
+lite:
+  type: lancedb
+  config:
+    file: s3://my-bucket/datahub-lite # or a local directory
+    storage_options: # optional; credentials come from the environment
+      region: us-west-2
+    embedding: # optional; without it, search is by keyword only
+      provider: bedrock
+      model: cohere.embed-english-v3
+      aws_region: us-west-2
+```
+
+How free-form search works depends on the query:
+
+- A single word is treated as a name. Entities with exactly that name come first, then those that contain it in
+  their name or urn, then those that mention it elsewhere.
+- With an `embedding` model, a longer query finds the text that is closest in meaning, and every fifth result is the
+  next best match for its words, so that a rare word in the query is not missed. Without a model, it finds the text that
+  shares the most relevant words.
+
+Good to know:
+
+- Text is embedded when the store is searched or closed by a process that can write to it. If the model is
+  unavailable or out of quota, the metadata is still stored, and the missing text is embedded the next time.
+- Everyone who writes to a store should configure the same model. Changing the model embeds everything again. A
+  writer without a model leaves existing embeddings alone.
+- Documents that DataHub has already embedded with the same model (the `semanticContent` aspect) are not embedded
+  again.
+- Read-only access, which the CLI uses for `get`, `ls` and `search`, does not update the search index. It finds what
+  the last writer indexed.
+- If two processes change the same aspect at the same time, neither change is lost: the second one is applied on top
+  of the first. A `transaction()` fails with a `LiteTransactionError` instead, and can be run again.
+- Reads fetch only the parts of the indexes and rows that they need, and keep what they read in a cache of up to
+  `cache_size_mb` (256 by default). Exact-flavor search and exports read every current aspect, a part at a time.
+- The first search in a process takes several times longer than the next ones, because it has to load parts of the
+  indexes. For fast searches keep one process running, such as `datahub lite serve`, which holds one read-only instance
+  open.
+- Every write is a commit of several object store requests, so prefer `write_batch` or an ingestion recipe for many
+  records. With `forward_to`, records are written one at a time, which is slow on an object store.
 
 ### Reindex
 
