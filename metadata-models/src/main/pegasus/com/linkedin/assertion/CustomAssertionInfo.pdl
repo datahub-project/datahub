@@ -109,4 +109,10 @@ record CustomAssertionInfo {
     * Logic for the assertion as expressed in the native assertion language. Code fragments, query strings, etc.
     */
     logic: optional string
+
+    /**
+    * Optional default severity. It sets the priority of incidents raised by failures that are reported without a severity.
+    * Only defaultSeverity is supported, rules are not.
+    */
+    failureSeverityConfig: optional AssertionFailureSeverityConfig
 }

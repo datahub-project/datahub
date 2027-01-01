@@ -46,6 +46,9 @@ def test_sync_custom_assertion_works_without_cloud_sdk(
         field_paths=["profileId"],
         scope="DATASET_COLUMN",
         operator="NOT_NULL",
+        default_severity="HIGH",
     )
 
     assert mock_graph.upsert_custom_assertion.call_count == 1
+    kwargs = mock_graph.upsert_custom_assertion.call_args.kwargs
+    assert kwargs["default_severity"] == "HIGH"
