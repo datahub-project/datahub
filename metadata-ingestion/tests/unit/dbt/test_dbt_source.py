@@ -2448,6 +2448,25 @@ def test_make_assertion_from_test_uses_custom_name_as_description() -> None:
     assert generated.aspect.description is None
 
 
+def test_make_assertion_from_test_adds_meta_as_custom_properties() -> None:
+    node = _make_test_node("not_null_orders_id", DBTTest("not_null", "id", {}))
+    node.meta = {"rule_id": "RULE-001", "blocking": True, "dbt_unique_id": "from meta"}
+
+    mcp = make_assertion_from_test(
+        {"dbt_unique_id": node.dbt_name},
+        node,
+        "urn:li:assertion:test",
+        "urn:li:dataset:(urn:li:dataPlatform:postgres,raw.orders,PROD)",
+    )
+
+    assert isinstance(mcp.aspect, AssertionInfoClass)
+    assert mcp.aspect.customProperties == {
+        "rule_id": "RULE-001",
+        "blocking": "True",
+        "dbt_unique_id": node.dbt_name,
+    }
+
+
 def test_make_assertion_note_from_test() -> None:
     test_info = DBTTest("not_null", "id", {"column_name": "id"})
     urn = "urn:li:assertion:test"
