@@ -1,5 +1,7 @@
 package com.linkedin.metadata.models.registry;
 
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 import static org.testng.Assert.*;
 
 import com.linkedin.metadata.models.registry.config.Retired;
@@ -51,6 +53,16 @@ public class RetiredNamesTest {
     assertEquals(CORE.getEntityOrigins("dataset"), List.of());
     // Retired with its entity type, not by a tombstone of its own.
     assertEquals(CORE.getAspectOrigins("constraint", "constraintInfo"), List.of());
+  }
+
+  @Test
+  public void testRegistryWithoutAListRetiresNothing() {
+    // A mocked registry returns null from getRetiredNames().
+    EntityRegistry registry = mock(EntityRegistry.class);
+    assertSame(RetiredNames.ofRegistry(registry), RetiredNames.EMPTY);
+
+    when(registry.getRetiredNames()).thenReturn(CORE);
+    assertSame(RetiredNames.ofRegistry(registry), CORE);
   }
 
   @Test

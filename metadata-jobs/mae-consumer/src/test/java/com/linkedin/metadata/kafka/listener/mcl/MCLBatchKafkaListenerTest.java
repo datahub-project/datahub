@@ -13,8 +13,12 @@ import com.linkedin.metadata.kafka.InboundMetadataEnvelope;
 import com.linkedin.metadata.kafka.context.inbound.DefaultInboundBatchAffinityResolver;
 import com.linkedin.metadata.kafka.context.inbound.InboundContextResolver;
 import com.linkedin.metadata.kafka.hook.MetadataChangeLogHook;
+import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.utils.RetiredNamesForTests;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataGuard;
+import com.linkedin.metadata.utils.UnknownDataHandlingModes;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataChangeLog;
@@ -438,5 +442,67 @@ public class MCLBatchKafkaListenerTest {
     public void invoke(
         @Nonnull io.datahubproject.metadata.context.OperationContext operationContext,
         @Nonnull MetadataChangeLog event) {}
+  }
+
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testConsumeBatchSkipsRetiredNamesBeforeTheHooks(UnknownDataHandlingModes.Mode mode)
+      throws Exception {
+    mode.use();
+    listener.init(
+        retiredNamesContext(),
+        TEST_CONSUMER_GROUP,
+        Arrays.asList(mockHook1, mockHook2),
+        false,
+        Map.of(),
+        new InboundContextResolver(Collections.emptyList()),
+        new DefaultInboundBatchAffinityResolver());
+    MetadataChangeLog kept = createTestMCL("datasetProperties", ChangeType.UPSERT);
+    MetadataChangeLog retiredAspect =
+        createTestMCL(RetiredNamesForTests.RETIRED_ASPECT, ChangeType.UPSERT);
+    MetadataChangeLog retiredEntity = createTestMCL("status", ChangeType.DELETE);
+    retiredEntity.setEntityUrn(Urn.createFromString(RetiredNamesForTests.RETIRED_ENTITY_URN));
+    retiredEntity.setEntityType(RetiredNamesForTests.RETIRED_ENTITY_TYPE);
+
+    List<ConsumerRecord<String, GenericRecord>> records =
+        List.of(
+            createMockConsumerRecord(0), createMockConsumerRecord(1), createMockConsumerRecord(2));
+
+    try (MockedStatic<EventUtils> eventUtils = mockStatic(EventUtils.class)) {
+      eventUtils
+          .when(() -> EventUtils.avroToPegasusMCL(any()))
+          .thenReturn(kept)
+          .thenReturn(retiredAspect)
+          .thenReturn(retiredEntity);
+
+      listener.consumeBatch(records);
+    }
+
+    verify(mockHook1)
+        .invokeBatch(
+            any(OperationContext.class),
+            argThat(events -> events.size() == 1 && events.contains(kept)));
+    verify(mockHook2)
+        .invokeBatch(
+            any(OperationContext.class),
+            argThat(events -> events.size() == 1 && events.contains(kept)));
+    verify(metricUtils, times(2))
+        .increment(MCLKafkaListener.class, UnknownDataGuard.SKIPPED_METRIC, 1);
+  }
+
+  /** A system context whose registry holds the test tombstone, reporting to {@code metricUtils}. */
+  private OperationContext retiredNamesContext() {
+    EntityRegistry registry = spy(TestOperationContexts.defaultEntityRegistry());
+    doReturn(RetiredNamesForTests.TOMBSTONE).when(registry).getRetiredNames();
+    return TestOperationContexts.Builder.builder()
+        .entityRegistrySupplier(() -> registry)
+        .systemTelemetryContextSupplier(
+            () ->
+                SystemTelemetryContext.builder()
+                    .tracer(SystemTelemetryContext.TEST.getTracer())
+                    .metricUtils(metricUtils)
+                    .build())
+        .buildSystemContext();
   }
 }

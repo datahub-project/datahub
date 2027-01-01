@@ -16,6 +16,7 @@ import com.google.common.collect.ImmutableList;
 import com.google.common.collect.MapDifference;
 import com.google.common.collect.Maps;
 import com.linkedin.metadata.search.elasticsearch.index.entity.SemanticEmbeddingMappings;
+import com.linkedin.metadata.search.elasticsearch.index.entity.v3.MappingConstants;
 import com.linkedin.metadata.utils.elasticsearch.EntityIndexVersion;
 import com.linkedin.metadata.utils.elasticsearch.IndexSettingsComparison;
 import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
@@ -498,6 +499,18 @@ public class ReindexConfig {
     @Nonnull
     private IndexSettingsComparison settingsComparison = IndexSettingsComparison.Strict.INSTANCE;
 
+    @Nonnull private RetiredAspectMappings retiredAspectMappings = RetiredAspectMappings.NONE;
+
+    /**
+     * The aspects whose V3 mapping the live index may keep after the entity registry retired them
+     * (see {@link RetiredAspectMappings}). None by default.
+     */
+    public ReindexConfigBuilder retiredAspectMappings(
+        @Nonnull final RetiredAspectMappings retiredAspectMappings) {
+      this.retiredAspectMappings = retiredAspectMappings;
+      return this;
+    }
+
     public ReindexConfigBuilder settingsComparisonShim(
         @Nonnull SearchClientShim<?> settingsComparisonShim) {
       this.settingsComparison = settingsComparisonShim;
@@ -834,6 +847,57 @@ public class ReindexConfig {
     return types;
   }
 
+  /**
+   * Drops the V3 aspect mappings ({@code _aspects.<aspect>}) the live mapping has and the target
+   * doesn't, for aspects the entity registry retired, whatever the unknown-data tolerance says. The
+   * live index keeps them until it is rebuilt for another reason, so they are not a change. Returns
+   * {@code currentProperties} itself when there is nothing to drop.
+   */
+  @SuppressWarnings("unchecked")
+  @VisibleForTesting
+  static Map<String, Object> withoutRetiredAspects(
+      @Nullable String indexName,
+      @Nonnull Map<String, Object> currentProperties,
+      @Nonnull Map<String, Object> targetProperties,
+      @Nonnull RetiredAspectMappings retiredAspectMappings) {
+    if (retiredAspectMappings.isEmpty()
+        || !(currentProperties.get(MappingConstants.ASPECTS_FIELD_NAME)
+            instanceof Map<?, ?> currentAspects)
+        || !(currentAspects.get(PROPERTIES) instanceof Map<?, ?> currentAspectFields)) {
+      return currentProperties;
+    }
+    final Map<String, Object> targetAspectFields =
+        targetProperties.get(MappingConstants.ASPECTS_FIELD_NAME) instanceof Map<?, ?> aspects
+                && aspects.get(PROPERTIES) instanceof Map<?, ?> fields
+            ? (Map<String, Object>) fields
+            : Map.of();
+    final Map<String, Object> keptAspectFields = new TreeMap<>();
+    final Set<String> retiredAspects = new TreeSet<>();
+    for (Map.Entry<String, Object> aspect :
+        ((Map<String, Object>) currentAspectFields).entrySet()) {
+      if (!targetAspectFields.containsKey(aspect.getKey())
+          && retiredAspectMappings.mayKeep(aspect.getKey())) {
+        retiredAspects.add(aspect.getKey());
+      } else {
+        keptAspectFields.put(aspect.getKey(), aspect.getValue());
+      }
+    }
+    if (retiredAspects.isEmpty()) {
+      return currentProperties;
+    }
+    log.info(
+        "Index: {} - Still maps retired aspect(s) {}. The mapping stays until the index is rebuilt"
+            + " for another reason; it is not a mapping change.",
+        indexName,
+        retiredAspects);
+    final Map<String, Object> aspectsWithoutRetired =
+        new TreeMap<>((Map<String, Object>) currentAspects);
+    aspectsWithoutRetired.put(PROPERTIES, keptAspectFields);
+    final Map<String, Object> result = new TreeMap<>(currentProperties);
+    result.put(MappingConstants.ASPECTS_FIELD_NAME, aspectsWithoutRetired);
+    return result;
+  }
+
   private static TreeMap<String, Object> comparableProperties(Map<String, Object> mappings) {
     return ReindexConfigBuilder.normalizeMapForComparison(
         CalculatedBuilder.getOrDefault(
@@ -851,11 +915,14 @@ public class ReindexConfig {
             normalizeMapForComparison(getOrDefault(super.currentMappings, List.of(PROPERTIES)));
         final Map<String, Object> targetProperties =
             normalizeMapForComparison(getOrDefault(super.targetMappings, List.of(PROPERTIES)));
+        final Map<String, Object> comparedProperties =
+            withoutRetiredAspects(
+                super.name, currentProperties, targetProperties, super.retiredAspectMappings);
         MapDifference<String, Object> mappingsDiff =
             calculateMapDifference(
                 handling().toleratesUnknownEntityAspect()
-                    ? withoutFieldsMissingFromTarget(currentProperties, targetProperties)
-                    : currentProperties,
+                    ? withoutFieldsMissingFromTarget(comparedProperties, targetProperties)
+                    : comparedProperties,
                 targetProperties);
 
         super.requiresApplyMappings =

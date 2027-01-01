@@ -49,6 +49,15 @@ public final class UnknownDataHandlingsForTests {
     UnknownDataHandlings.uninstall();
   }
 
+  /**
+   * The handling {@link UnknownDataHandlings#handling} is using, without the wrapper that skips
+   * retired names: the override, else the installed handling, else strict.
+   */
+  @Nonnull
+  public static UnknownDataHandling unwrapped() {
+    return RetiredNameSkippingHandling.unwrap(UnknownDataHandlings.handling());
+  }
+
   /** The TestNG test this thread is running, or null outside a TestNG test. */
   @Nullable
   private static ITestContext currentTestContext() {

@@ -1,5 +1,8 @@
 package com.linkedin.metadata.utils;
 
+import static com.linkedin.metadata.utils.RetiredNamesForTests.RETIRED_ASPECT;
+import static com.linkedin.metadata.utils.RetiredNamesForTests.RETIRED_ASPECT_ENTITY_TYPE;
+import static com.linkedin.metadata.utils.RetiredNamesForTests.RETIRED_ENTITY_TYPE;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -121,14 +124,14 @@ public class TolerantHandlingTest {
     // Strict until the flags are applied, the same as their default, so a process that never
     // applies them behaves as before this tolerance existed.
     UnknownDataHandlingsForTests.reset();
-    assertSame(UnknownDataHandlings.handling(), StrictHandling.INSTANCE);
+    assertSame(UnknownDataHandlingsForTests.unwrapped(), StrictHandling.INSTANCE);
     UnknownDataHandling other = mock(UnknownDataHandling.class);
 
     UnknownDataHandlingsForTests.use(other);
-    assertSame(UnknownDataHandlings.handling(), other);
+    assertSame(UnknownDataHandlingsForTests.unwrapped(), other);
 
     UnknownDataHandlingsForTests.reset();
-    assertSame(UnknownDataHandlings.handling(), StrictHandling.INSTANCE);
+    assertSame(UnknownDataHandlingsForTests.unwrapped(), StrictHandling.INSTANCE);
   }
 
   @Test
@@ -145,6 +148,8 @@ public class TolerantHandlingTest {
         enumsOnly.admit(site, registry, Optional.empty(), "dataset", "aspectFromNewerBuild", "u"));
     assertFalse(enumsOnly.isUnknown(registry, "entityFromNewerBuild", null));
     assertEquals(enumsOnly.stripUnknownReferences(aspect, registry), 0);
+    assertEquals(
+        enumsOnly.stripReporting(aspect, registry), UnknownEntityUrnStripper.StripResult.NONE);
     assertEquals(aspect.getOwners().size(), 1);
     assertFalse(enumsOnly.aspectReferencesUnknownEntityType(aspect, registry));
     assertFalse(enumsOnly.isFromNewerVersion(aspect, null, null, registry));
@@ -155,7 +160,8 @@ public class TolerantHandlingTest {
               throw new AssertionError(
                   "stored aspect read with unknown entities and aspects not tolerated");
             },
-            registry),
+            registry,
+            false),
         UnknownReferenceMerger.MergeResult.NONE);
     assertFalse(enumsOnly.toleratesUnknownEntityAspect());
     assertTrue(enumsOnly.toleratesUnknownEnum());
@@ -176,6 +182,9 @@ public class TolerantHandlingTest {
     final Ownership aspect = ownership("urn:li:entityFromNewerBuild:x");
 
     assertTrue(entityAspectOnly.isFromNewerVersion(aspect, null, null, registry));
+    assertEquals(
+        entityAspectOnly.stripReporting(ownership("urn:li:entityFromNewerBuild:x"), registry),
+        new UnknownEntityUrnStripper.StripResult(1, true));
     assertEquals(entityAspectOnly.stripUnknownReferences(aspect, registry), 1);
     assertTrue(entityAspectOnly.toleratesUnknownEntityAspect());
     assertFalse(entityAspectOnly.toleratesUnknownEnum());
@@ -235,6 +244,24 @@ public class TolerantHandlingTest {
     // Unknown aspects of known types are still tolerated.
     assertFalse(
         rows.admit(site, registry, Optional.empty(), "dataset", "aspectFromNewerBuild", "urn"));
+  }
+
+  @Test
+  public void testToleratesEveryNameWithEntityAspectToleranceAndOtherwiseOnlyRetiredOnes() {
+    when(registry.getRetiredNames()).thenReturn(RetiredNamesForTests.TOMBSTONE);
+    // Installed handlings are always wrapped; the wrapper answers for retired names.
+    final UnknownDataHandling enumsOnly =
+        RetiredNameSkippingHandling.wrap(TolerantHandling.of(false, true, entityType -> true));
+
+    assertTrue(handling.toleratesUnknown(registry, "entityFromNewerBuild", null));
+    assertTrue(handling.toleratesUnknown(registry, "dataset", "status"));
+    assertTrue(handling.toleratesUnknown(registry, null, null));
+
+    assertTrue(enumsOnly.toleratesUnknown(registry, RETIRED_ENTITY_TYPE, null));
+    assertTrue(enumsOnly.toleratesUnknown(registry, RETIRED_ASPECT_ENTITY_TYPE, RETIRED_ASPECT));
+    assertFalse(enumsOnly.toleratesUnknown(registry, "entityFromNewerBuild", null));
+    assertFalse(enumsOnly.toleratesUnknown(registry, "dataset", "status"));
+    assertFalse(enumsOnly.toleratesUnknown(registry, null, null));
   }
 
   private static EntitySpec withKey(EntitySpec entitySpec, RecordDataSchema keySchema) {

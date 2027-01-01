@@ -3,6 +3,10 @@ package io.datahubproject.openapi.config;
 import static org.mockito.Mockito.*;
 import static org.testng.Assert.*;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.datahub.util.exception.DatabaseTransactionConflictException;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.linkedin.metadata.aspect.batch.BatchItem;
@@ -10,6 +14,7 @@ import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
 import com.linkedin.metadata.dao.throttle.APIThrottleException;
+import com.linkedin.metadata.entity.validation.RetiredNameException;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.entity.versioning.VersionSnapshotException;
 import com.linkedin.metadata.throttle.ThrottleMechanismType;
@@ -31,6 +36,7 @@ import java.util.Set;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.MethodParameter;
 import org.springframework.core.convert.ConversionFailedException;
 import org.springframework.http.HttpHeaders;
@@ -375,6 +381,28 @@ public class GlobalControllerExceptionHandlerTest {
     assertNotNull(response.getBody());
     assertEquals(response.getBody().get("error"), "Precondition Error");
     assertEquals(response.getBody().get("message"), "Precondition validation failed");
+  }
+
+  @Test
+  public void testHandleValidationExceptionLogsRetiredNameAtWarn() {
+    when(mockRequest.getRequestURI()).thenReturn("/openapi/v3/entity/dataset");
+    Logger handlerLogger = (Logger) LoggerFactory.getLogger(GlobalControllerExceptionHandler.class);
+    ListAppender<ILoggingEvent> logged = new ListAppender<>();
+    logged.start();
+    handlerLogger.addAppender(logged);
+
+    try {
+      ResponseEntity<Map<String, String>> response =
+          exceptionHandler.handleValidationException(
+              new RetiredNameException("dataset", "status"), mockRequest);
+
+      assertEquals(response.getStatusCode(), HttpStatus.BAD_REQUEST);
+      assertEquals(logged.list.size(), 1);
+      assertEquals(logged.list.get(0).getLevel(), Level.WARN);
+      assertNull(logged.list.get(0).getThrowableProxy());
+    } finally {
+      handlerLogger.detachAppender(logged);
+    }
   }
 
   @Test

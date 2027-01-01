@@ -30,9 +30,11 @@ import com.linkedin.metadata.models.SearchableFieldSpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.BackfillHeaders;
 import com.linkedin.metadata.service.UpdateIndicesService;
+import com.linkedin.metadata.utils.RetiredNamesForTests;
 import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandling;
+import com.linkedin.metadata.utils.UnknownDataHandlingModes;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.mxe.MetadataChangeLog;
 import com.linkedin.upgrade.DataHubUpgradeState;
@@ -623,6 +625,36 @@ public class LoadIndicesStepTest {
     LoadIndicesArgs args = loadArgs(100, 10, "container", "ownership", "futureAspect");
 
     LoadIndicesResult result = load(args);
+
+    assertEquals(result.unknownToRegistrySkipped, 2L);
+    assertEquals(result.conversionErrorsSkipped, 0L);
+  }
+
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testProcessAllDataDirectlySkipsRowsOfRetiredNames(UnknownDataHandlingModes.Mode mode)
+      throws Exception {
+    mode.use();
+    when(mockEntityRegistry.getRetiredNames()).thenReturn(RetiredNamesForTests.TOMBSTONE);
+    // Left for the cleanup step whatever the flags say. Without the skip, neither row converts and
+    // the run fails, since skipConversionErrors is off.
+    insertTestRow(RetiredNamesForTests.DATASET_URN, RetiredNamesForTests.RETIRED_ASPECT);
+    insertTestRow(RetiredNamesForTests.RETIRED_ENTITY_URN, "ownership");
+    doNothing().when(mockUpdateIndicesService).handleChangeEvents(any(), any());
+
+    LoadIndicesArgs args = new LoadIndicesArgs();
+    args.batchSize = 100;
+    args.limit = 10;
+    args.aspectNames = java.util.List.of("ownership", RetiredNamesForTests.RETIRED_ASPECT);
+
+    LoadIndicesResult result =
+        loader.load(
+            mockOperationContext,
+            args,
+            msg -> null,
+            null,
+            mockUpdateIndicesService::handleChangeEvents);
 
     assertEquals(result.unknownToRegistrySkipped, 2L);
     assertEquals(result.conversionErrorsSkipped, 0L);

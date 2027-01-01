@@ -118,12 +118,18 @@ public class OperationContext implements AuthorizationSession, OperationFingerpr
     // RequestContext#REQUEST_ENRICHMENTS_ATTR) into the session-scoped OperationContext, so
     // downstream code can retrieve them via getEnrichment(Class).
     final EnrichmentBundle sessionEnrichmentBundle = builtRequestContext.getEnrichmentBundle();
+    // A request never removes stored retired references, even when the context it starts from may.
+    final ValidationContext systemValidationContext = systemOperationContext.getValidationContext();
     OperationContext sessionContext =
         systemOperationContext.toBuilder()
             .operationContextConfig(sessionConfig)
             .authorizationContext(AuthorizationContext.builder().authorizer(authorizer).build())
             .requestContext(builtRequestContext)
-            .validationContext(systemOperationContext.getValidationContext())
+            .validationContext(
+                systemValidationContext != null
+                        && systemValidationContext.isRemovesRetiredReferences()
+                    ? systemValidationContext.toBuilder().removesRetiredReferences(false).build()
+                    : systemValidationContext)
             .enrichmentBundle(sessionEnrichmentBundle)
             .build(sessionAuthentication, skipCache);
     if (enricher != null) {
@@ -646,6 +652,41 @@ public class OperationContext implements AuthorizationSession, OperationFingerpr
 
   public AuditStamp getAuditStamp() {
     return getAuditStamp(null);
+  }
+
+  /**
+   * This system context, letting its writes remove stored references to entity types the registry
+   * retired. A write normally puts such a reference back when the request leaves it out, since
+   * reads drop it; the cleanup that deletes the data of retired entity types needs it gone. Writes
+   * of other unknown references, and writes that add a retired one, are treated as usual.
+   *
+   * <p>Only that cleanup calls this, in-process: nothing in a request or proposal sets it, and
+   * {@link #asSession} drops it.
+   *
+   * @throws IllegalStateException on a context that is not system-authenticated
+   */
+  @Nonnull
+  public OperationContext withRetiredReferenceRemoval() {
+    if (!isSystemAuth()) {
+      throw new IllegalStateException(
+          "withRetiredReferenceRemoval requires a system-authenticated context");
+    }
+    final ValidationContext.ValidationContextBuilder validation =
+        validationContext != null ? validationContext.toBuilder() : ValidationContext.builder();
+    return toBuilder()
+        .validationContext(validation.removesRetiredReferences(true).build())
+        .build(getSessionActorContext(), false);
+  }
+
+  /**
+   * Whether this context's writes may remove stored references to retired entity types: set by
+   * {@link #withRetiredReferenceRemoval()}, and honoured only while the context is
+   * system-authenticated.
+   */
+  public boolean removesRetiredReferences() {
+    return isSystemAuth()
+        && validationContext != null
+        && validationContext.isRemovesRetiredReferences();
   }
 
   @Nonnull

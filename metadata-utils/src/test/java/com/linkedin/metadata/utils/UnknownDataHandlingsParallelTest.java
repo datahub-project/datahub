@@ -88,7 +88,7 @@ public class UnknownDataHandlingsParallelTest {
       inNestedRun = false;
       UnknownDataHandlingsForTests.reset();
     }
-    assertSame(UnknownDataHandlings.handling(), StrictHandling.INSTANCE);
+    assertSame(UnknownDataHandlingsForTests.unwrapped(), StrictHandling.INSTANCE);
     return testng.getStatus();
   }
 

@@ -44,6 +44,7 @@ import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.ProposedItem;
+import com.linkedin.metadata.entity.validation.ValidationApiUtils;
 import com.linkedin.metadata.entity.versioning.CurrentVersionsPage;
 import com.linkedin.metadata.entity.versioning.EntityVersioningService;
 import com.linkedin.metadata.entity.versioning.ResolvedVersion;
@@ -843,6 +844,7 @@ public class EntityController
       @RequestBody @Nonnull String jsonEntityPatchList)
       throws InvalidUrnException, JsonProcessingException {
 
+    rejectIfRetired(entityName, null, null);
     Authentication authentication = AuthenticationContext.getAuthentication();
     long usageQuantity =
         RequestContext.resolveIngestUsageQuantity(jsonEntityPatchList, objectMapper);
@@ -1437,6 +1439,8 @@ public class EntityController
           if (RequestInputUtil.isEntityDocumentMetadataKey(aspect.getKey())) {
             continue;
           }
+          // Before the aspect is looked up, so the error says the name was retired.
+          ValidationApiUtils.validateNotRetired(entityRegistry, entityUrn, aspect.getKey());
 
           boolean alternateValidation =
               opContext.getValidationContext() != null

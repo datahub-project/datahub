@@ -1,6 +1,8 @@
 package com.linkedin.datahub.upgrade.system.elasticsearch.steps;
 
 import static com.linkedin.datahub.upgrade.UpgradeStepAssertions.runStep;
+import static io.datahubproject.test.search.SearchTestUtils.TEST_ES_SEARCH_CONFIG;
+import static io.datahubproject.test.search.SearchTestUtils.TEST_ES_STRUCT_PROPS_DISABLED;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyInt;
@@ -12,10 +14,12 @@ import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -34,9 +38,17 @@ import com.linkedin.datahub.upgrade.UpgradeStepResult;
 import com.linkedin.datahub.upgrade.system.elasticsearch.util.IndexUtils;
 import com.linkedin.metadata.boot.BootstrapStep;
 import com.linkedin.metadata.config.search.BuildIndicesConfiguration;
+import com.linkedin.metadata.config.search.ElasticSearchConfiguration;
+import com.linkedin.metadata.config.search.IndexConfiguration;
+import com.linkedin.metadata.config.search.RefreshIntervals;
 import com.linkedin.metadata.entity.EntityService;
 import com.linkedin.metadata.entity.IngestResult;
 import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.models.registry.RetiredNames;
+import com.linkedin.metadata.models.registry.TombstoneOrigin;
+import com.linkedin.metadata.models.registry.config.Retired;
+import com.linkedin.metadata.models.registry.config.RetiredEntity;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.Sha256UrnEntityDocumentIdHasher;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v3.V3IndexKeys;
 import com.linkedin.metadata.search.elasticsearch.indexbuilder.ESIndexBuilder;
@@ -51,6 +63,8 @@ import com.linkedin.metadata.shared.ElasticSearchIndexed;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.elasticsearch.EntityIndexVersion;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
+import com.linkedin.metadata.utils.elasticsearch.SearchClientShim;
+import com.linkedin.metadata.version.GitVersion;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.upgrade.DataHubUpgradeResult;
 import com.linkedin.upgrade.DataHubUpgradeState;
@@ -71,6 +85,10 @@ import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.mockito.stubbing.OngoingStubbing;
+import org.opensearch.action.admin.indices.settings.get.GetSettingsResponse;
+import org.opensearch.client.indices.GetMappingsResponse;
+import org.opensearch.cluster.metadata.MappingMetadata;
+import org.opensearch.common.settings.Settings;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
 
@@ -1548,6 +1566,98 @@ public class BuildIndicesIncrementalStepTest {
     verifyNoIndexCreated();
     verifyNoAliasedIndexCreated();
     verifyNoIncrementalBuild();
+  }
+
+  @Test
+  public void testRetiringAnEntityTypeLeavesThePopulatedV3IndexAlone() throws Throwable {
+    // The registry retired an entity type. The live V3 mapping still maps its aspect and the target
+    // doesn't; that mapping stays until the index is rebuilt for another reason.
+    ReindexConfig v3Config =
+        v3StateWithLiveOnlyAspect(
+            RetiredNames.of(
+                new Retired(List.of(RetiredEntity.fromName("legacyEntity")), null),
+                TombstoneOrigin.CORE));
+    when(indexedService.buildReindexConfigs(any(), any())).thenReturn(List.of(v3Config));
+    when(indexBuilder.getCount(any(OperationContext.class), eq(V3_INDEX_NAME))).thenReturn(42L);
+
+    UpgradeStepResult result = step.executable().apply(upgradeContext);
+
+    assertFalse(v3Config.requiresReindex());
+    assertEquals(result.result(), DataHubUpgradeState.SUCCEEDED);
+    verify(indexBuilder, never()).createIndex(any(OperationContext.class), anyString(), any());
+    verify(indexBuilder, never())
+        .createAliasedIndex(any(OperationContext.class), anyString(), anyString(), any(), any());
+    verify(indexBuilder, never())
+        .buildIndexIncremental(any(OperationContext.class), any(), anyString());
+    verify(indexBuilder, never()).buildIndex(any(OperationContext.class), any());
+  }
+
+  @Test
+  public void testLiveOnlyAspectWithoutATombstoneRequiresARebuild() throws IOException {
+    // The same live mapping with nothing retired is a mapping change, as it was before tombstones.
+    assertTrue(v3StateWithLiveOnlyAspect(RetiredNames.EMPTY).requiresReindex());
+  }
+
+  /**
+   * The V3 index state a real index builder computes when the live mapping still maps {@code
+   * legacyEntityInfo}, which no entity type registers, and the target mapping doesn't.
+   */
+  private ReindexConfig v3StateWithLiveOnlyAspect(RetiredNames retiredNames) throws IOException {
+    Map<String, Object> status =
+        Map.of("type", "object", "properties", Map.of("removed", Map.of("type", "boolean")));
+    Map<String, Object> legacyEntityInfo =
+        Map.of("type", "object", "properties", Map.of("name", Map.of("type", "keyword")));
+    Map<String, Object> target = v3Mappings(Map.of("status", status));
+    Map<String, Object> live =
+        v3Mappings(Map.of("status", status, "legacyEntityInfo", legacyEntityInfo));
+
+    SearchClientShim<?> searchClient = mock(SearchClientShim.class);
+    when(searchClient.indexExists(any(), any(), any())).thenReturn(true);
+    GetSettingsResponse settingsResponse = mock(GetSettingsResponse.class);
+    when(settingsResponse.getIndexToSettings())
+        .thenReturn(
+            Map.of(
+                V3_INDEX_NAME,
+                Settings.builder()
+                    .put("index.number_of_shards", "1")
+                    .put("index.number_of_replicas", "1")
+                    .put("index.refresh_interval", "1s")
+                    .build()));
+    when(searchClient.getIndexSettings(any(), any(), any())).thenReturn(settingsResponse);
+    MappingMetadata liveMapping = mock(MappingMetadata.class);
+    when(liveMapping.getSourceAsMap()).thenReturn(live);
+    GetMappingsResponse mappingsResponse = mock(GetMappingsResponse.class);
+    when(mappingsResponse.mappings()).thenReturn(Map.of(V3_INDEX_NAME, liveMapping));
+    when(searchClient.getIndexMapping(any(), any(), any())).thenReturn(mappingsResponse);
+    ElasticSearchConfiguration config =
+        TEST_ES_SEARCH_CONFIG.toBuilder()
+            .index(
+                IndexConfiguration.builder()
+                    .numShards(1)
+                    .numReplicas(1)
+                    .numRetries(1)
+                    .refreshIntervalSeconds(1)
+                    .refreshIntervals(RefreshIntervals.allServices(1))
+                    .enableMappingsReindex(true)
+                    .build())
+            .build();
+    GitVersion gitVersion = mock(GitVersion.class);
+    when(gitVersion.getVersion()).thenReturn("1.0.0");
+
+    EntityRegistry registry = spy(opContext.getEntityRegistry());
+    doReturn(retiredNames).when(registry).getRetiredNames();
+    return new ESIndexBuilder(
+            searchClient, config, TEST_ES_STRUCT_PROPS_DISABLED, Map.of(), gitVersion, searchClient)
+        .buildReindexState(
+            TestOperationContexts.systemContextNoSearchAuthorization(registry),
+            V3_INDEX_NAME,
+            target,
+            Map.of());
+  }
+
+  private Map<String, Object> v3Mappings(Map<String, Object> aspects) {
+    return docIdScheme.stampedMappings(
+        Map.of("properties", Map.of("_aspects", Map.of("type", "object", "properties", aspects))));
   }
 
   @Test

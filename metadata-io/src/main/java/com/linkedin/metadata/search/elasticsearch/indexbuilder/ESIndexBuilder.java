@@ -428,6 +428,8 @@ public class ESIndexBuilder {
       Map<String, Object> settings,
       boolean copyStructuredPropertyMappings)
       throws IOException {
+    final boolean v3EntityIndex =
+        opContext.getSearchContext().getIndexConvention().isV3EntityIndex(opContext, indexName);
     ReindexConfig.ReindexConfigBuilder builder =
         ReindexConfig.builder()
             .name(indexName)
@@ -448,6 +450,12 @@ public class ESIndexBuilder {
                     && structPropConfig.isCopyToMismatchReindexEnabled()
                     && !copyStructuredPropertyMappings)
             .version(gitVersion.getVersion())
+            // Only V3 entity indices map aspects, under _aspects; their shared mapping keeps a
+            // retired aspect's mapping until it is rebuilt for another reason.
+            .retiredAspectMappings(
+                v3EntityIndex
+                    ? RetiredAspectMappings.of(opContext.getEntityRegistry())
+                    : RetiredAspectMappings.NONE)
             .settingsComparisonShim(searchClient);
 
     Map<String, Object> baseSettings = new HashMap<>(settings);

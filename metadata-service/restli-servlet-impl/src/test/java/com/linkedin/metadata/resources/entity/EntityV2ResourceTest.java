@@ -1,7 +1,12 @@
 package com.linkedin.metadata.resources.entity;
 
+import com.linkedin.metadata.utils.UnknownDataHandlingModes;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
+import com.linkedin.metadata.utils.RetiredNamesForTests;
+import com.linkedin.metadata.models.registry.EntityRegistry;
+import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.spy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anySet;
@@ -182,6 +187,35 @@ public class EntityV2ResourceTest {
         .getEntitiesV2(any(), eq("corpuser"), eq(Set.of(USER_URN)), anySet(), anyBoolean());
     verify(entityService, never())
         .getEntitiesV2(any(), eq("entityFromNewerBuild"), anySet(), anySet(), anyBoolean());
+  }
+
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testBatchGetLeavesOutRetiredEntityTypesWhateverTheFlags(
+      UnknownDataHandlingModes.Mode mode) throws Exception {
+    mode.use();
+    EntityService<?> entityService = mock(EntityService.class);
+    Urn retiredUrn = UrnUtils.getUrn(RetiredNamesForTests.RETIRED_ENTITY_URN);
+    when(entityService.getEntitiesV2(any(), eq("corpuser"), anySet(), anySet(), anyBoolean()))
+        .thenReturn(Map.of(USER_URN, corpUserResponseWithCredentials(USER_URN)));
+    EntityV2Resource resource = resourceForUser(entityService);
+    EntityRegistry registry =
+        spy(TestOperationContexts.systemContextNoSearchAuthorization().getEntityRegistry());
+    doReturn(RetiredNamesForTests.TOMBSTONE).when(registry).getRetiredNames();
+    resource.setSystemOperationContext(
+        TestOperationContexts.systemContextNoSearchAuthorization(registry));
+
+    Map<Urn, EntityResponse> responses =
+        awaitTask(resource.batchGet(Set.of(USER_URN.toString(), retiredUrn.toString()), null, null));
+    assertEquals(responses.keySet(), Set.of(USER_URN));
+    verify(entityService)
+        .getEntitiesV2(any(), eq("corpuser"), eq(Set.of(USER_URN)), anySet(), anyBoolean());
+
+    assertTrue(awaitTask(resource.batchGet(Set.of(retiredUrn.toString()), null, null)).isEmpty());
+    verify(entityService, never())
+        .getEntitiesV2(
+            any(), eq(RetiredNamesForTests.RETIRED_ENTITY_TYPE), anySet(), anySet(), anyBoolean());
   }
 
   private static final Urn QUERY_URN = UrnUtils.getUrn("urn:li:query:auth-test");

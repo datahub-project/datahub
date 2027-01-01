@@ -11,6 +11,8 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
+import static org.testng.Assert.assertNotEquals;
 import static org.testng.Assert.assertNull;
 import static org.testng.Assert.assertTrue;
 
@@ -49,6 +51,52 @@ public class OperationContextTest {
     mockSystemTelemetryContext = mock(SystemTelemetryContext.class);
     mockSystemMetadata = mock(SystemMetadata.class);
     mockObjectMapper = mock(ObjectMapper.class);
+  }
+
+  /** Only a system context can let its writes remove stored references to retired types. */
+  @Test
+  public void testRetiredReferenceRemovalIsSystemOnlyAndSessionsDoNotInheritIt() {
+    final OperationContext system = TestOperationContexts.systemContextNoSearchAuthorization();
+    assertFalse(system.removesRetiredReferences());
+
+    final OperationContext cleanup = system.withRetiredReferenceRemoval();
+    assertTrue(cleanup.removesRetiredReferences());
+    assertTrue(cleanup.isSystemAuth());
+    assertFalse(system.removesRetiredReferences(), "the context it was made from is unchanged");
+    assertNotEquals(
+        cleanup.getValidationContext().getCacheKeyComponent(),
+        system.getValidationContext().getCacheKeyComponent(),
+        "a context that removes retired references doesn't share cached results with one that doesn't");
+
+    // A request's session made from it never carries the flag, whoever authenticated.
+    final OperationContext userSession =
+        cleanup.asSession(
+            RequestContext.TEST, Authorizer.EMPTY, TestOperationContexts.TEST_USER_AUTH);
+    assertFalse(userSession.removesRetiredReferences());
+    assertFalse(userSession.getValidationContext().isRemovesRetiredReferences());
+    final OperationContext systemSession =
+        cleanup.asSession(
+            RequestContext.TEST, Authorizer.EMPTY, cleanup.getSessionAuthentication());
+    assertTrue(systemSession.isSystemAuth());
+    assertFalse(systemSession.removesRetiredReferences());
+    assertFalse(systemSession.getValidationContext().isRemovesRetiredReferences());
+  }
+
+  @Test
+  public void testRetiredReferenceRemovalNeedsSystemAuthentication() {
+    final OperationContext userSession =
+        TestOperationContexts.userContextNoSearchAuthorization(
+            UrnUtils.getUrn("urn:li:corpuser:mallory"));
+    org.testng.Assert.expectThrows(
+        IllegalStateException.class, userSession::withRetiredReferenceRemoval);
+
+    // Set on a user session by other means, the flag is not honoured.
+    final OperationContext flagged =
+        userSession.toBuilder()
+            .validationContext(ValidationContext.builder().removesRetiredReferences(true).build())
+            .build(userSession.getSessionActorContext(), false);
+    assertTrue(flagged.getValidationContext().isRemovesRetiredReferences());
+    assertFalse(flagged.removesRetiredReferences());
   }
 
   @Test

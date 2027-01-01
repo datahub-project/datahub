@@ -1,7 +1,6 @@
 package com.linkedin.datahub.graphql.types.incident;
 
 import static com.linkedin.metadata.Constants.GLOBAL_TAGS_ASPECT_NAME;
-import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
 
 import com.linkedin.common.GlobalTags;
 import com.linkedin.common.urn.Urn;
@@ -35,6 +34,7 @@ import com.linkedin.metadata.utils.UnknownDataGuard;
 import java.util.List;
 import java.util.Optional;
 import java.util.stream.Collectors;
+import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 
@@ -45,6 +45,27 @@ public class IncidentMapper {
       UnknownDataGuard.forSite(IncidentMapper.class, "entity of incident");
 
   public static Incident map(@Nullable QueryContext context, final EntityResponse entityResponse) {
+    return toIncident(context, entityResponse, false);
+  }
+
+  /**
+   * As {@link #map}, or null for an incident whose {@code entity} {@link #map} leaves unset because
+   * none of its entities can be represented (e.g. all of an entity type only a newer version knows,
+   * read after a rollback). Incident.entity is non-null, so a loaded incident without one would
+   * fail the query; it is returned as missing instead, as search and an entity's incidents leave it
+   * out.
+   */
+  @Nullable
+  public static Incident mapIfRepresentable(
+      @Nullable final QueryContext context, @Nonnull final EntityResponse entityResponse) {
+    return toIncident(context, entityResponse, true);
+  }
+
+  @Nullable
+  private static Incident toIncident(
+      @Nullable final QueryContext context,
+      @Nonnull final EntityResponse entityResponse,
+      final boolean omitWithoutEntity) {
     final Incident result = new Incident();
     final Urn entityUrn = entityResponse.getUrn();
     final EnvelopedAspectMap aspects = entityResponse.getAspects();
@@ -65,8 +86,9 @@ public class IncidentMapper {
       result.setAssignees(mapAssignees(info.getAssignees(GetMode.NULL)));
       // TODO: Support multiple entities per incident.
       // Use the first linked entity GraphQL can map, skipping entity types the registry doesn't
-      // know (e.g. after a rollback). With none left, `entity` stays unset.
-      if (handling().toleratesUnknownEntityAspect()) {
+      // know (e.g. after a rollback) or retired. Reads can leave none. With none left, `entity`
+      // stays unset.
+      if (KnownEntities.mayOmitReferences(context)) {
         final Entity linkedEntity = KnownEntities.mapFirst(context, info.getEntities());
         if (linkedEntity != null) {
           result.setEntity(linkedEntity);
@@ -78,6 +100,9 @@ public class IncidentMapper {
               "incident entity",
               "none of its entities can be represented",
               entityUrn);
+          if (omitWithoutEntity) {
+            return null;
+          }
         }
       } else {
         result.setEntity(UrnToEntityMapper.map(context, info.getEntities().get(0)));

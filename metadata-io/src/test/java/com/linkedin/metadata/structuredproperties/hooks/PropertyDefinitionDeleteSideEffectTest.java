@@ -8,7 +8,9 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.nullable;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -36,7 +38,9 @@ import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
+import com.linkedin.metadata.utils.RetiredNamesForTests;
 import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataHandlingModes;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.metadata.utils.metrics.CascadeOperationContext;
 import com.linkedin.structured.StructuredPropertyDefinition;
@@ -392,5 +396,44 @@ public class PropertyDefinitionDeleteSideEffectTest {
     propertyFilter.setOr(disjunction);
 
     return propertyFilter;
+  }
+
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testDeletePropertyDefinitionSkipsRetiredEntityTypesWhateverTheFlags(
+      UnknownDataHandlingModes.Mode mode) throws Exception {
+    mode.use();
+    EntityRegistry retiring = spy(TEST_REGISTRY);
+    doReturn(RetiredNamesForTests.TOMBSTONE).when(retiring).getRetiredNames();
+    when(mockAspectRetriever.getEntityRegistry()).thenReturn(retiring);
+    StructuredPropertyDefinition definition =
+        new StructuredPropertyDefinition(TEST_PROPERTY_DEFINITION.data().copy())
+            .setEntityTypes(
+                new UrnArray(
+                    List.of(
+                        UrnUtils.getUrn("urn:li:entityType:datahub.dataset"),
+                        UrnUtils.getUrn(
+                            "urn:li:entityType:datahub."
+                                + RetiredNamesForTests.RETIRED_ENTITY_TYPE))));
+    ScrollResult scrollResult = new ScrollResult();
+    scrollResult.setPageSize(2);
+    scrollResult.setNumEntities(2);
+    scrollResult.setEntities(
+        new SearchEntityArray(
+            List.of(
+                new SearchEntity().setEntity(TEST_DATASET_URN),
+                new SearchEntity()
+                    .setEntity(UrnUtils.getUrn(RetiredNamesForTests.RETIRED_ENTITY_URN)))));
+    when(mockSearchRetriever.scroll(
+            eq(List.of("dataset")), eq(expectedFilter()), nullable(String.class), anyInt()))
+        .thenReturn(scrollResult);
+
+    List<MCPItem> result = runDefinitionDelete(definition);
+
+    verify(mockSearchRetriever, times(1))
+        .scroll(eq(List.of("dataset")), eq(expectedFilter()), nullable(String.class), anyInt());
+    assertEquals(result.size(), 1);
+    assertEquals(result.get(0).getUrn(), TEST_DATASET_URN);
   }
 }

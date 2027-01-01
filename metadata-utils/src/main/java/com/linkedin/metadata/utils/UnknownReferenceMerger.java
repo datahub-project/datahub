@@ -15,6 +15,7 @@ import java.util.HashSet;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Set;
+import java.util.function.Predicate;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -30,8 +31,15 @@ import javax.annotation.Nullable;
  * stored aspect doesn't hold is an addition, which the caller rejects; typos stay client errors.
  * Because kept references go back where they were stored, writing back what was read leaves the
  * aspect as stored.
+ *
+ * <p>A trusted caller that read the aspect as stored can name entity types whose references its
+ * write may remove (the retired ones, for the cleanup that deletes them): a stored reference to one
+ * of them that the request dropped is not put back. Adding one is still reported.
  */
 public final class UnknownReferenceMerger {
+
+  /** For {@link #merge}: a write can remove no stored reference readers didn't see. */
+  public static final Predicate<String> NO_REMOVABLE_ENTITY_TYPE = entityType -> false;
 
   private UnknownReferenceMerger() {}
 
@@ -48,19 +56,29 @@ public final class UnknownReferenceMerger {
    * place. Nothing is put back when the request adds such a reference; the caller rejects it.
    *
    * @param stored the stored aspect as written, before any read dropped references; null if none
+   * @param countsEntityType of the entity types the registry doesn't know, the ones whose
+   *     references are kept and whose additions are reported; {@code entityType -> true} for every
+   *     one (see {@link UnknownEntityUrnStripper})
+   * @param removableEntityType of the counted entity types, the ones whose stored references the
+   *     request may remove: one it dropped isn't put back, though adding one is still reported.
+   *     {@link #NO_REMOVABLE_ENTITY_TYPE} unless the request was built from the aspect as stored.
    */
   @Nonnull
   public static MergeResult merge(
       @Nonnull final RecordTemplate request,
       @Nullable final RecordTemplate stored,
-      @Nonnull final EntityRegistry entityRegistry) {
+      @Nonnull final EntityRegistry entityRegistry,
+      @Nonnull final Predicate<String> countsEntityType,
+      @Nonnull final Predicate<String> removableEntityType) {
     final Set<String> storedUnknown =
         stored == null
             ? Set.of()
-            : UnknownEntityUrnStripper.unknownUrns(stored.data(), stored.schema(), entityRegistry);
+            : UnknownEntityUrnStripper.unknownUrns(
+                stored.data(), stored.schema(), entityRegistry, countsEntityType);
     final Set<String> added =
         new HashSet<>(
-            UnknownEntityUrnStripper.unknownUrns(request.data(), request.schema(), entityRegistry));
+            UnknownEntityUrnStripper.unknownUrns(
+                request.data(), request.schema(), entityRegistry, countsEntityType));
     added.removeAll(storedUnknown);
     if (!added.isEmpty()) {
       return new MergeResult(0, added);
@@ -68,7 +86,11 @@ public final class UnknownReferenceMerger {
     if (storedUnknown.isEmpty()) {
       return MergeResult.NONE;
     }
-    final Merge merge = new Merge(entityRegistry);
+    final Merge merge =
+        new Merge(
+            entityRegistry,
+            countsEntityType.and(removableEntityType.negate()),
+            countsEntityType.and(removableEntityType));
     merge.merge(request.data(), stored.data(), request.schema());
     return new MergeResult(merge.preserved, Set.of());
   }
@@ -149,10 +171,22 @@ public final class UnknownReferenceMerger {
 
   private static final class Merge {
     private final EntityRegistry entityRegistry;
+
+    /** The entity types whose stored references are put back. */
+    private final Predicate<String> countsEntityType;
+
+    /** The entity types whose stored references the request may remove. */
+    private final Predicate<String> removableEntityType;
+
     private int preserved;
 
-    private Merge(@Nonnull final EntityRegistry entityRegistry) {
+    private Merge(
+        @Nonnull final EntityRegistry entityRegistry,
+        @Nonnull final Predicate<String> countsEntityType,
+        @Nonnull final Predicate<String> removableEntityType) {
       this.entityRegistry = entityRegistry;
+      this.countsEntityType = countsEntityType;
+      this.removableEntityType = removableEntityType;
     }
 
     /**
@@ -162,7 +196,8 @@ public final class UnknownReferenceMerger {
     @Nullable
     private Object merge(
         @Nullable final Object request, @Nonnull final Object stored, @Nonnull DataSchema schema) {
-      if (UnknownEntityUrnStripper.unknownUrns(stored, schema, entityRegistry).isEmpty()) {
+      if (UnknownEntityUrnStripper.unknownUrns(stored, schema, entityRegistry, countsEntityType)
+          .isEmpty()) {
         return request;
       }
       while (schema instanceof TyperefDataSchema typeref && !typeref.getName().endsWith("Urn")) {
@@ -180,7 +215,8 @@ public final class UnknownReferenceMerger {
           final DataMap kept = (DataMap) merge(new DataMap(), stored, schema);
           return kept.isEmpty() ? null : kept;
         }
-        if (!UnknownEntityUrnStripper.wouldRemove(stored, schema, entityRegistry)) {
+        if (!UnknownEntityUrnStripper.wouldRemove(
+            stored, schema, entityRegistry, countsEntityType)) {
           return null;
         }
         preserved++;
@@ -236,19 +272,24 @@ public final class UnknownReferenceMerger {
         @Nonnull final DataSchema items) {
       for (int i = 0; i < stored.size(); i++) {
         final Object element = stored.get(i);
-        if (UnknownEntityUrnStripper.unknownUrns(element, items, entityRegistry).isEmpty()) {
+        if (UnknownEntityUrnStripper.unknownUrns(element, items, entityRegistry, countsEntityType)
+            .isEmpty()) {
           continue;
         }
-        if (UnknownEntityUrnStripper.wouldRemove(element, items, entityRegistry)) {
+        if (UnknownEntityUrnStripper.wouldRemove(
+            element, items, entityRegistry, countsEntityType)) {
           // Readers never saw it, so the client can't have meant to remove it: put it back at its
           // stored position.
-          if (indexOfValue(request, element) < 0) {
+          if (indexOfValue(request, element) < 0
+              && !holdsWithoutRemovable(request, element, items)) {
             request.add(Math.min(i, request.size()), UnknownEntityUrnStripper.copyOf(element));
             preserved++;
           }
         } else {
           // Readers saw it without its unknown references; if the client kept it, keep them too.
-          final Object seen = UnknownEntityUrnStripper.strippedCopy(element, items, entityRegistry);
+          final Object seen =
+              UnknownEntityUrnStripper.strippedCopy(
+                  element, items, entityRegistry, countsEntityType);
           int index = indexOfValue(request, seen);
           if (index < 0) {
             // The client may have edited fields of the element it saw (e.g. an owner's type).
@@ -262,6 +303,25 @@ public final class UnknownReferenceMerger {
     }
 
     /**
+     * Whether the request holds a stored element as it is without its references to removable
+     * entity types: a caller that read the element as stored removed only those from it, so it is
+     * the same element and putting the stored one back would hold it twice.
+     */
+    private boolean holdsWithoutRemovable(
+        @Nonnull final DataList request,
+        @Nonnull final Object element,
+        @Nonnull final DataSchema items) {
+      return !UnknownEntityUrnStripper.unknownUrns(
+                  element, items, entityRegistry, removableEntityType)
+              .isEmpty()
+          && indexOfValue(
+                  request,
+                  UnknownEntityUrnStripper.strippedCopy(
+                      element, items, entityRegistry, removableEntityType))
+              >= 0;
+    }
+
+    /**
      * The index of the request element holding exactly the urns readers saw in a stored element, or
      * -1 unless that stored element and that request element are the only ones holding them.
      */
@@ -270,15 +330,17 @@ public final class UnknownReferenceMerger {
         @Nonnull final DataList stored,
         @Nonnull final Object seen,
         @Nonnull final DataSchema items) {
-      final Set<String> seenUrns = UnknownEntityUrnStripper.urns(seen, items, entityRegistry);
+      final Set<String> seenUrns =
+          UnknownEntityUrnStripper.urns(seen, items, entityRegistry, countsEntityType);
       if (seenUrns.isEmpty()) {
         return -1;
       }
       int storedHolding = 0;
       for (Object other : stored) {
         final Object otherSeen =
-            UnknownEntityUrnStripper.strippedCopy(other, items, entityRegistry);
-        if (seenUrns.equals(UnknownEntityUrnStripper.urns(otherSeen, items, entityRegistry))) {
+            UnknownEntityUrnStripper.strippedCopy(other, items, entityRegistry, countsEntityType);
+        if (seenUrns.equals(
+            UnknownEntityUrnStripper.urns(otherSeen, items, entityRegistry, countsEntityType))) {
           storedHolding++;
         }
       }
@@ -287,7 +349,9 @@ public final class UnknownReferenceMerger {
       }
       int index = -1;
       for (int i = 0; i < request.size(); i++) {
-        if (seenUrns.equals(UnknownEntityUrnStripper.urns(request.get(i), items, entityRegistry))) {
+        if (seenUrns.equals(
+            UnknownEntityUrnStripper.urns(
+                request.get(i), items, entityRegistry, countsEntityType))) {
           if (index >= 0) {
             return -1;
           }
@@ -303,10 +367,11 @@ public final class UnknownReferenceMerger {
         @Nonnull final DataSchema values) {
       for (Map.Entry<String, Object> entry : stored.entrySet()) {
         final Object value = entry.getValue();
-        if (UnknownEntityUrnStripper.unknownUrns(value, values, entityRegistry).isEmpty()) {
+        if (UnknownEntityUrnStripper.unknownUrns(value, values, entityRegistry, countsEntityType)
+            .isEmpty()) {
           continue;
         }
-        if (UnknownEntityUrnStripper.wouldRemove(value, values, entityRegistry)) {
+        if (UnknownEntityUrnStripper.wouldRemove(value, values, entityRegistry, countsEntityType)) {
           if (!request.containsKey(entry.getKey())) {
             request.put(entry.getKey(), UnknownEntityUrnStripper.copyOf(value));
             preserved++;

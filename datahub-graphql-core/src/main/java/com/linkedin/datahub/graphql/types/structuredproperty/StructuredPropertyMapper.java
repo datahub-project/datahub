@@ -69,14 +69,17 @@ public class StructuredPropertyMapper
     EnvelopedAspectMap aspectMap = entityResponse.getAspects();
     MappingHelper<StructuredPropertyEntity> mappingHelper = new MappingHelper<>(aspectMap, result);
     mappingHelper.mapToResult(
-        STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME, (this::mapStructuredPropertyDefinition));
+        STRUCTURED_PROPERTY_DEFINITION_ASPECT_NAME,
+        (entity, dataMap) -> mapStructuredPropertyDefinition(queryContext, entity, dataMap));
     mappingHelper.mapToResult(
         STRUCTURED_PROPERTY_SETTINGS_ASPECT_NAME, (this::mapStructuredPropertySettings));
     return mappingHelper.getResult();
   }
 
   private void mapStructuredPropertyDefinition(
-      @Nonnull StructuredPropertyEntity extendedProperty, @Nonnull DataMap dataMap) {
+      @Nullable final QueryContext queryContext,
+      @Nonnull StructuredPropertyEntity extendedProperty,
+      @Nonnull DataMap dataMap) {
     com.linkedin.structured.StructuredPropertyDefinition gmsDefinition =
         new com.linkedin.structured.StructuredPropertyDefinition(dataMap);
     StructuredPropertyDefinition definition = new StructuredPropertyDefinition();
@@ -100,7 +103,7 @@ public class StructuredPropertyMapper
       definition.setAllowedValues(mapAllowedValues(gmsDefinition.getAllowedValues()));
     }
     if (gmsDefinition.hasTypeQualifier()) {
-      definition.setTypeQualifier(mapTypeQualifier(gmsDefinition.getTypeQualifier()));
+      definition.setTypeQualifier(mapTypeQualifier(queryContext, gmsDefinition.getTypeQualifier()));
     }
     if (gmsDefinition.getCreated() != null) {
       definition.setCreated(MapperUtils.createResolvedAuditStamp(gmsDefinition.getCreated()));
@@ -109,8 +112,14 @@ public class StructuredPropertyMapper
       definition.setLastModified(
           MapperUtils.createResolvedAuditStamp(gmsDefinition.getLastModified()));
     }
+    // A retired entity type is left out until the cleanup removes it from the definition. The
+    // update only adds entity types, so a client saving what it was shown can't remove it either.
     definition.setEntityTypes(
         gmsDefinition.getEntityTypes().stream()
+            .filter(
+                entityTypeUrn ->
+                    !EntityTypeUrnMapper.isRetiredEntityType(
+                        queryContext, entityTypeUrn.toString()))
             .map(this::createEntityTypeEntity)
             .collect(Collectors.toList()));
     if (gmsDefinition.hasAllowedPlatforms()) {
@@ -169,10 +178,16 @@ public class StructuredPropertyMapper
     return dataType;
   }
 
-  private TypeQualifier mapTypeQualifier(final StringArrayMap gmsTypeQualifier) {
+  private TypeQualifier mapTypeQualifier(
+      @Nullable final QueryContext queryContext, final StringArrayMap gmsTypeQualifier) {
     final TypeQualifier typeQualifier = new TypeQualifier();
     List<String> allowedTypes = gmsTypeQualifier.get(ALLOWED_TYPES);
     if (allowedTypes != null) {
+      // A retired entity type is left out, like an invalid one, but it isn't an error.
+      allowedTypes =
+          allowedTypes.stream()
+              .filter(type -> !EntityTypeUrnMapper.isRetiredEntityType(queryContext, type))
+              .collect(Collectors.toList());
       // filter out correct allowedTypes
       List<String> validAllowedTypes =
           allowedTypes.stream()

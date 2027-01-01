@@ -28,7 +28,10 @@ import com.linkedin.metadata.entity.IngestResult;
 import com.linkedin.metadata.entity.RollbackRunResult;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
+import com.linkedin.metadata.entity.validation.RetiredNameException;
+import com.linkedin.metadata.entity.validation.ValidationApiUtils;
 import com.linkedin.metadata.entity.validation.ValidationException;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.mxe.GenericAspect;
 import com.linkedin.mxe.SystemMetadata;
@@ -462,6 +465,46 @@ public class MappingUtil {
           .setValue(ByteString.copyString(pretty, UTF_8));
     } catch (JsonProcessingException e) {
       throw new RuntimeException(e);
+    }
+  }
+
+  /**
+   * Rejects proposals that name a retired entity type or aspect, or a urn whose key holds a retired
+   * entity type, with a 400, before authorization, which can't evaluate a retired type: a write
+   * with the {@link RetiredNameException}, a DELETE with the message that names the cleanup
+   * setting, as OpenAPI v3 does. The batch builder skips a DELETE of a retired name, as queue
+   * consumers need, so an API call would otherwise report it done.
+   *
+   * @throws ValidationException for the first proposal that names a retired name
+   */
+  public static void rejectRetired(
+      @Nonnull final EntityRegistry entityRegistry,
+      @Nonnull final Collection<com.linkedin.mxe.MetadataChangeProposal> proposals) {
+    for (com.linkedin.mxe.MetadataChangeProposal proposal : proposals) {
+      final Optional<RetiredNameException> retired =
+          ValidationApiUtils.findRetired(entityRegistry, proposal);
+      if (retired.isPresent()) {
+        throw ChangeType.DELETE.equals(proposal.getChangeType())
+            ? new ValidationException(retired.get().getDeleteMessage())
+            : retired.get();
+      }
+    }
+  }
+
+  /**
+   * Rejects a delete of entities of a retired entity type, or whose urn's key holds one, with a 400
+   * that names the cleanup setting, before authorization.
+   *
+   * @throws ValidationException for the first such urn
+   */
+  public static void rejectRetiredDeletes(
+      @Nonnull final EntityRegistry entityRegistry, @Nonnull final Collection<Urn> urns) {
+    for (Urn urn : urns) {
+      final Optional<RetiredNameException> retired =
+          ValidationApiUtils.findRetiredForUrn(entityRegistry, urn, null);
+      if (retired.isPresent()) {
+        throw new ValidationException(retired.get().getDeleteMessage());
+      }
     }
   }
 

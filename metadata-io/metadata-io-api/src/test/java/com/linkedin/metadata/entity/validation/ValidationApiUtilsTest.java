@@ -17,6 +17,7 @@ import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.utils.GenericRecordUtils;
+import com.linkedin.metadata.utils.RetiredNamesForTests;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.schema.SchemaMetadata;
 import io.datahubproject.metadata.context.OperationContext;
@@ -185,6 +186,55 @@ public class ValidationApiUtilsTest {
     newAspect.getLastModified().setTime(0L);
 
     assertTrue(ValidationApiUtils.normalizedEqual(oldAspect, newAspect));
+  }
+
+  /** A mocked registry returns null from getRetiredNames(): it retires nothing. */
+  @Test
+  public void testFindRetired_RegistryWithoutAListRetiresNothing() {
+    EntityRegistry mocked = mock(EntityRegistry.class);
+
+    assertTrue(
+        ValidationApiUtils.findRetired(mocked, RetiredNamesForTests.RETIRED_ENTITY_TYPE, null)
+            .isEmpty());
+  }
+
+  @Test
+  public void testFindRetired_UrnWhoseKeyHoldsARetiredType() {
+    EntityRegistry retiring = spy(entityRegistry);
+    doReturn(RetiredNamesForTests.TOMBSTONE).when(retiring).getRetiredNames();
+    Urn fieldOfRetired =
+        UrnUtils.getUrn(
+            "urn:li:schemaField:(" + RetiredNamesForTests.RETIRED_ENTITY_URN + ",col_a)");
+    Urn fieldOfDataset = UrnUtils.getUrn("urn:li:schemaField:(" + validUrn + ",col_a)");
+
+    assertEquals(
+        ValidationApiUtils.findRetiredInKey(retiring, fieldOfRetired)
+            .map(RetiredNameException::getRetiredName),
+        java.util.Optional.of(RetiredNamesForTests.RETIRED_ENTITY_TYPE));
+    assertTrue(ValidationApiUtils.findRetiredInKey(retiring, fieldOfDataset).isEmpty());
+
+    MetadataChangeProposal proposal = new MetadataChangeProposal();
+    proposal.setEntityUrn(fieldOfRetired);
+    proposal.setEntityType("schemaField");
+    proposal.setAspectName("documentation");
+    assertTrue(ValidationApiUtils.findRetired(retiring, proposal).isPresent());
+    assertThrows(
+        RetiredNameException.class,
+        () -> ValidationApiUtils.validateNotRetired(retiring, fieldOfRetired, "documentation"));
+    ValidationApiUtils.validateNotRetired(retiring, fieldOfDataset, "documentation");
+  }
+
+  /** The delete message names the tombstone as the immediate-delete setting lists it. */
+  @Test
+  public void testDeleteMessage_NamesTheTombstoneKey() {
+    assertTrue(
+        new RetiredNameException("constraint", null)
+            .getDeleteMessage()
+            .contains("constraint is in SYSTEM_UPDATE_DELETE_RETIRED_ENTITIES_IMMEDIATE_DELETE"));
+    assertTrue(
+        new RetiredNameException("dataset", "oldAspect")
+            .getDeleteMessage()
+            .contains("dataset.oldAspect is in"));
   }
 
   @Test

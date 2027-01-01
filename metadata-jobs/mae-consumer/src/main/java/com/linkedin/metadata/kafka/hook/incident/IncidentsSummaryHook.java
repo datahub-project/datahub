@@ -23,6 +23,7 @@ import com.linkedin.metadata.service.IncidentService;
 import com.linkedin.metadata.service.IncidentsSummaryUtils;
 import com.linkedin.metadata.utils.GenericRecordUtils;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
+import com.linkedin.metadata.utils.UnknownDataGuard;
 import com.linkedin.mxe.MetadataChangeLog;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.List;
@@ -62,6 +63,8 @@ public class IncidentsSummaryHook implements MetadataChangeLogHook {
           ChangeType.UPSERT, ChangeType.CREATE, ChangeType.CREATE_ENTITY, ChangeType.RESTATE);
   private static final Set<String> SUPPORTED_UPDATE_ASPECTS =
       ImmutableSet.of(INCIDENT_INFO_ASPECT_NAME, STATUS_ASPECT_NAME);
+  private static final UnknownDataGuard RETIRED_TARGETS =
+      UnknownDataGuard.forSite(IncidentsSummaryHook.class, "incidents summary update of");
 
   private final IncidentService incidentService;
   private final boolean isEnabled;
@@ -201,6 +204,9 @@ public class IncidentsSummaryHook implements MetadataChangeLogHook {
       @Nonnull OperationContext operationContext,
       @Nonnull final Urn incidentUrn,
       @Nonnull final Urn entityUrn) {
+    if (!HookUtils.admitsTarget(operationContext, RETIRED_TARGETS, entityUrn)) {
+      return;
+    }
     // 1. Fetch the latest incident summary for the entity. With none there is nothing to remove,
     // and writing an empty one would recreate a summary a soft rollback just reverted, owned by
     // no run, which would then keep the entity on a later hard rollback.
@@ -231,6 +237,9 @@ public class IncidentsSummaryHook implements MetadataChangeLogHook {
       @Nonnull final IncidentInfo info,
       final boolean isRestate,
       @Nullable final String eventRunId) {
+    if (!HookUtils.admitsTarget(operationContext, RETIRED_TARGETS, entityUrn)) {
+      return;
+    }
     // 1. Fetch the latest incident summary for the entity
     final IncidentService.IncidentsSummaryWithRun current =
         incidentService.getIncidentsSummaryWithRun(operationContext, entityUrn);

@@ -117,6 +117,9 @@ public class ProposedItem implements MCPItem {
         AuditStamp auditStamp,
         @Nonnull EntityRegistry entityRegistry) {
 
+      // First, whatever unknown-data tolerance says: a retired name is rejected as retired, not as
+      // an unknown or invalid one.
+      ValidationApiUtils.validateNotRetired(entityRegistry, metadataChangeProposal);
       // Validation includes: Urn, Entity, Aspect
       this.metadataChangeProposal =
           ValidationApiUtils.validateMCP(entityRegistry, metadataChangeProposal);

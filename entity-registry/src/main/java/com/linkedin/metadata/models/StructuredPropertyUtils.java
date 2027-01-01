@@ -14,6 +14,8 @@ import com.linkedin.common.Status;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.data.template.GetMode;
+import com.linkedin.data.template.StringArray;
+import com.linkedin.data.template.StringArrayMap;
 import com.linkedin.entity.Aspect;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.query.filter.ConjunctiveCriterion;
@@ -26,6 +28,7 @@ import com.linkedin.structured.StructuredPropertySettings;
 import com.linkedin.structured.StructuredPropertyValueAssignment;
 import com.linkedin.structured.StructuredPropertyValueAssignmentArray;
 import com.linkedin.util.Pair;
+import java.net.URISyntaxException;
 import java.sql.Date;
 import java.time.format.DateTimeParseException;
 import java.util.ArrayList;
@@ -61,6 +64,8 @@ public class StructuredPropertyUtils {
   private static final String NGRAM_SUBFIELD_SUFFIX = ".ngram";
   private static final List<String> ES_SUBFIELD_SUFFIXES =
       List.of(KEYWORD_SUBFIELD_SUFFIX, DELIMITED_SUBFIELD_SUFFIX, NGRAM_SUBFIELD_SUFFIX);
+
+  private static final String ALLOWED_TYPES = "allowedTypes";
 
   public static final String INVALID_SETTINGS_MESSAGE =
       "Cannot have property isHidden = true while other display location settings are also true.";
@@ -147,6 +152,35 @@ public class StructuredPropertyUtils {
       @Nullable final Urn entityTypeUrn, @Nonnull final String entityTypeName) {
     String extractedType = getEntityTypeId(entityTypeUrn);
     return entityTypeName.equals(extractedType);
+  }
+
+  /**
+   * Whether the values of a property so defined hold urns of {@code entityType}: its value type is
+   * urn, and its {@code allowedTypes} is absent, empty or names the type. A value of a property of
+   * any other value type is not a urn, even a string that reads like one.
+   */
+  public static boolean valuesHoldUrnsOf(
+      @Nonnull final StructuredPropertyDefinition definition, @Nonnull final String entityType) {
+    if (getLogicalValueType(definition) != LogicalValueType.URN) {
+      return false;
+    }
+    final StringArrayMap qualifier = definition.getTypeQualifier(GetMode.NULL);
+    final StringArray allowedTypes = qualifier == null ? null : qualifier.get(ALLOWED_TYPES);
+    if (allowedTypes == null || allowedTypes.isEmpty()) {
+      return true;
+    }
+    return allowedTypes.stream()
+        .anyMatch(allowedType -> entityType.equalsIgnoreCase(entityTypeIdOf(allowedType)));
+  }
+
+  /** The entity type an {@code allowedTypes} entry names, or null when it isn't a urn. */
+  @Nullable
+  private static String entityTypeIdOf(@Nonnull final String allowedType) {
+    try {
+      return getEntityTypeId(Urn.createFromString(allowedType));
+    } catch (URISyntaxException e) {
+      return null;
+    }
   }
 
   /**
@@ -484,10 +518,14 @@ public class StructuredPropertyUtils {
       @Nullable OperationFingerprint opContext,
       Set<Urn> urns,
       @Nonnull AspectRetriever aspectRetriever) {
-    return aspectRetriever
-        .getLatestAspectObjects(opContext, urns, ImmutableSet.of(STATUS_ASPECT_NAME))
-        .entrySet()
-        .stream()
+    return getRemovedUrns(
+        aspectRetriever.getLatestAspectObjects(
+            opContext, urns, ImmutableSet.of(STATUS_ASPECT_NAME)));
+  }
+
+  /** The urns whose {@code status} in the read aspects says they are removed. */
+  private static Set<Urn> getRemovedUrns(@Nonnull Map<Urn, Map<String, Aspect>> aspects) {
+    return aspects.entrySet().stream()
         .filter(
             entry ->
                 entry.getValue().containsKey(STATUS_ASPECT_NAME)
@@ -606,26 +644,17 @@ public class StructuredPropertyUtils {
   }
 
   /**
-   * Given a collection of structured properties, return the structured properties with soft deleted
-   * assignments removed
+   * Removes from each of the structured properties the assignments of soft-deleted properties.
    *
-   * @param properties collection of structured properties
-   * @param aspectRetriever typically entity service or entity client + entity registry
-   * @return structured properties object without value assignments for deleted structured
-   *     properties and whether values were filtered
+   * @param properties the structured properties, by entity urn
+   * @param propertyAspects the aspects read for the properties assigned, including their {@code
+   *     status}
+   * @return by entity urn, whether assignments were removed
    */
   public static Map<Urn, Boolean> filterSoftDelete(
-      @Nullable OperationFingerprint opContext,
-      Map<Urn, StructuredProperties> properties,
-      AspectRetriever aspectRetriever) {
-    final Set<Urn> structuredPropertiesUrns =
-        properties.values().stream()
-            .flatMap(structuredProperties -> structuredProperties.getProperties().stream())
-            .map(StructuredPropertyValueAssignment::getPropertyUrn)
-            .collect(Collectors.toSet());
-
-    final Set<Urn> removedUrns =
-        getRemovedUrns(opContext, structuredPropertiesUrns, aspectRetriever);
+      @Nonnull Map<Urn, StructuredProperties> properties,
+      @Nonnull Map<Urn, Map<String, Aspect>> propertyAspects) {
+    final Set<Urn> removedUrns = getRemovedUrns(propertyAspects);
 
     return properties.entrySet().stream()
         .map(

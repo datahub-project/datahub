@@ -19,11 +19,13 @@ import com.linkedin.metadata.aspect.models.graph.Edge;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntities;
 import com.linkedin.metadata.aspect.models.graph.RelatedEntitiesScrollResult;
 import com.linkedin.metadata.graph.GraphService;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.query.filter.Filter;
 import com.linkedin.metadata.query.filter.RelationshipDirection;
 import com.linkedin.metadata.search.EntitySearchService;
 import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntityArray;
+import com.linkedin.metadata.utils.RetiredNamesForTests;
 import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
@@ -165,6 +167,23 @@ public class DeleteEntityServiceUnknownReferrerTest {
             .find("datahub.cascade.outcomes")
             .tag("outcome", DeleteEntityService.UNKNOWN_REFERENCE_LEFT_OUTCOME)
             .counter());
+  }
+
+  @Test
+  public void testRetiredReferrerIsSkippedWithStrictHandling() throws Exception {
+    // A referrer of a retired entity type is skipped whatever the flags say: the cleanup step
+    // removes its data.
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+    givenGraphReferrers(
+        incoming("TaggedWith", UrnUtils.getUrn(RetiredNamesForTests.RETIRED_ENTITY_URN)));
+    EntityRegistry registry = spy(opContext.getEntityRegistry());
+    doReturn(RetiredNamesForTests.TOMBSTONE).when(registry).getRetiredNames();
+
+    deleteEntityService.deleteReferencesTo(
+        TestOperationContexts.systemContextNoSearchAuthorization(registry), TAG, false);
+
+    assertEquals(unknownReferencesLeft(), 1.0);
+    assertEquals(errors(), 0.0);
   }
 
   /** Each entry is one relationship (graph edge) from a referrer to {@link #TAG}. */

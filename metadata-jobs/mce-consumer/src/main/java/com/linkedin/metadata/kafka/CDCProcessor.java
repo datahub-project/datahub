@@ -211,21 +211,24 @@ public class CDCProcessor {
     // Step 5: Deserialize the "metadata" JSON strings to RecordTemplate objects
     Urn entityUrn = Urn.createFromString(urn);
     String entityType = entityUrn.getEntityType();
+    // Skipped before any metadata is deserialized, as the MCL consumers do: a row of an entity type
+    // or aspect the registry retired, whatever the tolerance flags say, including the deletes of
+    // the cleanup step that removes it; and, while unknown data is tolerated, a row of an entity
+    // type or aspect this registry doesn't know, or whose urn key references one (written by a
+    // newer version before a rollback).
+    if (!handling()
+        .admitEvent(
+            UNKNOWN_DATA,
+            systemOperationContext.getEntityRegistry(),
+            systemOperationContext.getMetricUtils(),
+            entityUrn,
+            entityType,
+            aspectName)) {
+      return Optional.empty();
+    }
     final AspectSpec aspectSpec;
-    if (handling().toleratesUnknownEntityAspect()) {
-      // A row of an entity type or aspect this registry doesn't know, or whose urn key references
-      // one (written by a newer version before a rollback), is skipped before any metadata is
-      // deserialized, as the MCL consumers do.
-      if (!handling()
-          .admitEvent(
-              UNKNOWN_DATA,
-              systemOperationContext.getEntityRegistry(),
-              systemOperationContext.getMetricUtils(),
-              entityUrn,
-              entityType,
-              aspectName)) {
-        return Optional.empty();
-      }
+    if (handling()
+        .toleratesUnknown(systemOperationContext.getEntityRegistry(), entityType, aspectName)) {
       aspectSpec =
           handling()
               .aspectSpecForData(systemOperationContext.getEntityRegistry(), entityType, aspectName)

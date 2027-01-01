@@ -15,10 +15,12 @@ import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.nullable;
 import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.eq;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -52,6 +54,7 @@ import com.linkedin.metadata.config.search.EntityIndexVersionConfiguration;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.search.elasticsearch.ElasticSearchService;
 import com.linkedin.metadata.search.elasticsearch.index.MappingsBuilder;
 import com.linkedin.metadata.search.elasticsearch.index.entity.v2.V2MappingsBuilder;
@@ -65,13 +68,16 @@ import com.linkedin.metadata.systemmetadata.SystemMetadataService;
 import com.linkedin.metadata.timeseries.TimeseriesAspectService;
 import com.linkedin.metadata.utils.AuditStampUtils;
 import com.linkedin.metadata.utils.GenericRecordUtils;
+import com.linkedin.metadata.utils.RetiredNamesForTests;
 import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
 import com.linkedin.metadata.utils.TolerantHandling;
 import com.linkedin.metadata.utils.UnknownDataGuard;
+import com.linkedin.metadata.utils.UnknownDataHandlingModes;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import com.linkedin.metadata.utils.elasticsearch.BulkProcessorFlushResult;
 import com.linkedin.metadata.utils.elasticsearch.IndexConvention;
+import com.linkedin.metadata.utils.metrics.MetricUtils;
 import com.linkedin.mxe.MetadataChangeLog;
 import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.test.metadata.context.TestOperationContexts;
@@ -79,6 +85,7 @@ import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -1210,5 +1217,35 @@ public class UpdateIndicesServiceTest {
         .setAspect(GenericRecordUtils.serializeAspect(new DatasetProperties().setDescription(name)))
         .setSystemMetadata(SystemMetadataUtils.createDefaultSystemMetadata())
         .setCreated(AuditStampUtils.createDefaultAuditStamp());
+  }
+
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testHandleChangeEvents_SkipsAndCountsRetiredNames(
+      UnknownDataHandlingModes.Mode mode) {
+    mode.use();
+    EntityRegistry registry = spy(TestOperationContexts.defaultEntityRegistry());
+    doReturn(RetiredNamesForTests.TOMBSTONE).when(registry).getRetiredNames();
+    OperationContext context =
+        spy(TestOperationContexts.systemContextNoSearchAuthorization(registry));
+    MetricUtils metrics = mock(MetricUtils.class);
+    when(context.getMetricUtils()).thenReturn(Optional.of(metrics));
+    MetadataChangeLog known = datasetPropertiesEvent("known");
+    MetadataChangeLog retiredAspect =
+        datasetPropertiesEvent("retired.aspect").setAspectName(RetiredNamesForTests.RETIRED_ASPECT);
+    Urn retiredEntityUrn = UrnUtils.getUrn(RetiredNamesForTests.RETIRED_ENTITY_URN);
+    MetadataChangeLog retiredEntity =
+        datasetPropertiesEvent("retired.entity")
+            .setEntityUrn(retiredEntityUrn)
+            .setEntityType(retiredEntityUrn.getEntityType());
+
+    updateIndicesService.handleChangeEvents(context, List.of(known, retiredAspect, retiredEntity));
+
+    verify(updateGraphIndicesService).handleChangeEvent(context, known);
+    verify(updateGraphIndicesService, never()).handleChangeEvent(context, retiredAspect);
+    verify(updateGraphIndicesService, never()).handleChangeEvent(context, retiredEntity);
+    verify(metrics, times(2))
+        .increment(UpdateIndicesService.class, UnknownDataGuard.SKIPPED_METRIC, 1);
   }
 }

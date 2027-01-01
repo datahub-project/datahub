@@ -16,6 +16,7 @@ import com.linkedin.entity.EntityResponse;
 import com.linkedin.metadata.authorization.SensitiveAspectAuthUtil;
 import com.linkedin.metadata.authorization.EntityAuthorizationUtils;
 import com.linkedin.metadata.entity.EntityService;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.resources.restli.RestliUtils;
 import com.linkedin.parseq.Task;
 import com.linkedin.restli.common.HttpStatus;
@@ -158,15 +159,13 @@ public class EntityV2Resource extends CollectionResourceTaskTemplate<String, Ent
       if (urns.size() <= 0) {
       return Task.value(Collections.emptyMap());
     }
-    // Urns of entity types only a newer version knows (e.g. after a rollback) are left out; the
-    // rest of the batch is fetched as before.
+    // Urns of entity types only a newer version knows (e.g. after a rollback), or retired, are
+    // left out; the rest of the batch is fetched as before.
+    final EntityRegistry registry = opContext.getEntityRegistry();
     final Set<Urn> fetchedUrns =
-        handling().toleratesUnknownEntityAspect()
+        urns.stream().anyMatch(urn -> handling().toleratesUnknown(registry, urn.getEntityType(), null))
             ? urns.stream()
-                .filter(
-                    urn ->
-                        !handling()
-                            .isUnknown(opContext.getEntityRegistry(), urn.getEntityType(), null))
+                .filter(urn -> !handling().isUnknown(registry, urn.getEntityType(), null))
                 .collect(Collectors.toSet())
             : urns;
     if (fetchedUrns.isEmpty()) {

@@ -20,8 +20,11 @@ import com.linkedin.metadata.aspect.plugins.hooks.MutationHook;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationExceptionCollection;
 import com.linkedin.metadata.aspect.plugins.validation.ValidationSubType;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
+import com.linkedin.metadata.entity.validation.RetiredNameException;
+import com.linkedin.metadata.entity.validation.ValidationApiUtils;
 import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.utils.SystemMetadataUtils;
+import com.linkedin.metadata.utils.UnknownDataGuard;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.util.Pair;
@@ -35,6 +38,7 @@ import java.util.LinkedList;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.BiConsumer;
 import java.util.function.BiFunction;
@@ -60,6 +64,9 @@ public class AspectsBatchImpl implements AspectsBatch {
   // Bounds the rejections named in an error message or log line.
   private static final int MAX_DESCRIBED_REJECTIONS = 10;
   private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+
+  private static final UnknownDataGuard RETIRED_DELETES =
+      UnknownDataGuard.forSite(AspectsBatchImpl.class, "DELETE proposal (a no-op)");
 
   /**
    * Proposals left out of the batch, each with its error. Filled by the {@code mcps} builders and
@@ -424,13 +431,16 @@ public class AspectsBatchImpl implements AspectsBatch {
       List<BatchItem> built = new ArrayList<>();
       for (MetadataChangeProposal mcp : mcps) {
         try {
-          built.add(
+          BatchItem item =
               toItem(
                   mcp,
                   callerAuditStamp,
                   retrieverContext,
                   alternateMCPValidation,
-                  trustAttributedActor));
+                  trustAttributedActor);
+          if (item != null) {
+            built.add(item);
+          }
         } catch (IllegalArgumentException | ValidationException e) {
           reject(mcp, e);
         }
@@ -439,13 +449,31 @@ public class AspectsBatchImpl implements AspectsBatch {
       return this;
     }
 
-    /** Every proposal becomes an item here, so each path applies the attributed actor alike. */
+    /**
+     * Every proposal becomes an item here, so each path applies the attributed actor alike. Returns
+     * null for a DELETE of a retired name, which is a no-op: the cleanup step deletes that name's
+     * data, and a write of it is rejected when its item is built.
+     */
+    @Nullable
     private static BatchItem toItem(
         MetadataChangeProposal mcp,
         AuditStamp callerAuditStamp,
         RetrieverContext retrieverContext,
         boolean alternateMCPValidation,
         boolean trustAttributedActor) {
+      if (ChangeType.DELETE.equals(mcp.getChangeType())) {
+        final Optional<RetiredNameException> retired =
+            ValidationApiUtils.findRetired(
+                retrieverContext.getAspectRetriever().getEntityRegistry(), mcp);
+        if (retired.isPresent()) {
+          RETIRED_DELETES.skippedRetired(
+              Optional.empty(),
+              retired.get().getRetiredName(),
+              retired.get().getMessage() + "; the cleanup step deletes its data",
+              UnknownDataGuard.urnOrNull(mcp::getEntityUrn));
+          return null;
+        }
+      }
       AuditStamp auditStamp =
           AttributedActorHeaders.resolve(mcp, callerAuditStamp, trustAttributedActor);
       if (alternateMCPValidation) {

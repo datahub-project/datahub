@@ -119,6 +119,16 @@
                     <exclude name=".*" />
                 </methods>
             </class>
+            <class name="com.linkedin.metadata.entity.RetiredReferenceWriteTest">
+                <methods>
+                    <exclude name=".*" />
+                </methods>
+            </class>
+            <class name="com.linkedin.metadata.entity.RetiredReferenceRemoverTest">
+                <methods>
+                    <exclude name=".*" />
+                </methods>
+            </class>
             <class name="com.linkedin.metadata.entity.EntityUtilsTest">
                 <methods>
                     <exclude name=".*" />

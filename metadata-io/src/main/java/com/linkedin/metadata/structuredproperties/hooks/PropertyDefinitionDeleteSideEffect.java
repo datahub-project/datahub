@@ -19,6 +19,8 @@ import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.hooks.MCPSideEffect;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import com.linkedin.metadata.models.EntitySpec;
+import com.linkedin.metadata.models.StructuredPropertyUtils;
+import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.structuredproperties.util.EntityWithPropertyIterator;
 import com.linkedin.metadata.utils.metrics.CascadeOperationContext;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
@@ -117,16 +119,20 @@ public class PropertyDefinitionDeleteSideEffect extends MCPSideEffect {
       log.debug("Skipping assignment cleanup for {}; no propertyDefinition available", propertyUrn);
       return Stream.empty();
     }
+    final EntityRegistry registry = retrieverContext.getAspectRetriever().getEntityRegistry();
+    final boolean skipsUnknownTypes =
+        definition.getEntityTypes() != null
+            && definition.getEntityTypes().stream()
+                .map(StructuredPropertyUtils::getValueTypeId)
+                .anyMatch(entityType -> handling().toleratesUnknown(registry, entityType, null));
     EntityWithPropertyIterator iterator =
         EntityWithPropertyIterator.builder()
             .propertyUrn(propertyUrn)
             .definition(definition)
             .searchRetriever(retrieverContext.getSearchRetriever())
-            // Without a registry (strict handling) every listed entity type is searched.
-            .entityRegistry(
-                handling().toleratesUnknownEntityAspect()
-                    ? retrieverContext.getAspectRetriever().getEntityRegistry()
-                    : null)
+            // Without a registry (strict handling, no retired type listed) every listed entity
+            // type is searched.
+            .entityRegistry(skipsUnknownTypes ? registry : null)
             .count(SEARCH_SCROLL_SIZE)
             .build();
 

@@ -1656,8 +1656,8 @@ public class ESSearchDAO {
       @Nullable Filter requestParams,
       @Nullable Integer limit) {
     // An entity type this registry doesn't know (e.g. requested by a client built for a newer
-    // version after a rollback) is a bad request, not a query failure.
-    if (handling().toleratesUnknownEntityAspect()
+    // version after a rollback, or retired) is a bad request, not a query failure.
+    if (handling().toleratesUnknown(opContext.getEntityRegistry(), entityName, null)
         && opContext.getEntityRegistry().findEntitySpec(entityName).isEmpty()) {
       throw new IllegalArgumentException(
           String.format("Unknown entity type for autocomplete: %s", entityName));

@@ -25,6 +25,7 @@ import com.linkedin.metadata.entity.UpdateAspectResult;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
 import com.linkedin.metadata.entity.ebean.batch.ChangeItemImpl;
 import com.linkedin.metadata.entity.ebean.batch.ProposedItem;
+import com.linkedin.metadata.entity.validation.ValidationApiUtils;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchEntityArray;
@@ -182,11 +183,14 @@ public class EntityController
         Iterator<Map.Entry<String, JsonNode>> aspectItr = entity.get("aspects").fields();
         while (aspectItr.hasNext()) {
           Map.Entry<String, JsonNode> aspect = aspectItr.next();
+          // Before the aspect is looked up, so the error says the name was retired.
+          ValidationApiUtils.validateNotRetired(entityRegistry, entityUrn, aspect.getKey());
 
           final boolean alternateValidation =
               opContext.getValidationContext().isAlternateValidation();
           final AspectSpec aspectSpec;
-          if (!handling().toleratesUnknownEntityAspect()) {
+          if (!handling()
+              .toleratesUnknown(entityRegistry, entityUrn.getEntityType(), aspect.getKey())) {
             aspectSpec = lookupAspectSpec(entityUrn, aspect.getKey()).get();
           } else if (alternateValidation) {
             // ProposedItem.build validates the aspect against the registry itself.

@@ -14,6 +14,8 @@ import com.linkedin.gms.factory.entityclient.RestliEntityClientFactory;
 import com.linkedin.metadata.EventUtils;
 import com.linkedin.metadata.aspect.versioning.VersionSnapshotMarker;
 import com.linkedin.metadata.dao.throttle.ThrottleSensor;
+import com.linkedin.metadata.entity.validation.RetiredNameException;
+import com.linkedin.metadata.entity.validation.ValidationApiUtils;
 import com.linkedin.metadata.event.EventProducer;
 import com.linkedin.metadata.kafka.InboundRecordProperties;
 import com.linkedin.metadata.kafka.config.batch.BatchMetadataChangeProposalProcessorCondition;
@@ -74,6 +76,10 @@ public class BatchMetadataChangeProposalsProcessor {
 
   private static final UnknownDataGuard MALFORMED =
       UnknownDataGuard.forSite(BatchMetadataChangeProposalsProcessor.class, "MCP (dropped)");
+
+  private static final UnknownDataGuard RETIRED =
+      UnknownDataGuard.forSite(
+          BatchMetadataChangeProposalsProcessor.class, "MCP of a retired name (dropped)");
 
   private static final String AVRO_SYSTEM_METADATA_FIELD = "systemMetadata";
   private static final String AVRO_PROPERTIES_FIELD = "properties";
@@ -251,6 +257,14 @@ public class BatchMetadataChangeProposalsProcessor {
             "Unrecoverable message deserialization error. Cannot forward to failure topic.", e);
         continue;
       }
+      // Checked whatever the tolerance flags say, and before a write's item is built, so that a
+      // DELETE, which the batch drops as a no-op without failing, is counted like a write.
+      final Optional<RetiredNameException> retired =
+          ValidationApiUtils.findRetired(sliceContext.getEntityRegistry(), mcp);
+      if (retired.isPresent()) {
+        skipRetired(sliceContext, mcp, retired.get());
+        continue;
+      }
       // Batch validation rejects the whole batch for one invalid MCP, which sends every valid MCP
       // in it to the failure topic too. When tolerant, fail these individually instead:
       // - after a rollback, MCPs a newer build wrote for entities or aspects this build does not
@@ -334,6 +348,22 @@ public class BatchMetadataChangeProposalsProcessor {
   }
 
   /**
+   * Drops a proposal that names a retired name, without sending it to the failure topic: the
+   * cleanup step deletes that name's data, and writing it again, or replaying it from the failure
+   * topic, could bring that data back.
+   */
+  private static void skipRetired(
+      @Nonnull final OperationContext sliceContext,
+      @Nonnull final MetadataChangeProposal mcp,
+      @Nonnull final RetiredNameException retired) {
+    RETIRED.skippedRetired(
+        sliceContext.getMetricUtils(),
+        retired.getRetiredName(),
+        retired.getMessage(),
+        UnknownDataGuard.urnOrNull(mcp::getEntityUrn));
+  }
+
+  /**
    * Sends one MCP this build can't apply to the failure topic, without failing the rest of the
    * poll. Returns whether it was sent.
    */
@@ -381,6 +411,12 @@ public class BatchMetadataChangeProposalsProcessor {
       try {
         for (Pair<MetadataChangeProposal, Exception> rejected :
             entityClient.ingestValidProposals(sliceContext, group)) {
+          final Optional<RetiredNameException> retired =
+              RetiredNameException.findIn(rejected.getSecond());
+          if (retired.isPresent()) {
+            skipRetired(sliceContext, rejected.getFirst(), retired.get());
+            continue;
+          }
           deadLetter(sliceContext, List.of(rejected.getFirst()), rejected.getSecond());
         }
       } catch (Throwable throwable) {

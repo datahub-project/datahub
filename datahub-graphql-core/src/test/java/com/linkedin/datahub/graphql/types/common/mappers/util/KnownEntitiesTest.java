@@ -11,8 +11,10 @@ import com.linkedin.common.urn.UrnUtils;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.TestUtils;
 import com.linkedin.datahub.graphql.generated.Entity;
+import com.linkedin.metadata.utils.RetiredNamesForTests;
 import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.TolerantHandling;
+import com.linkedin.metadata.utils.UnknownDataHandlingModes;
 import com.linkedin.metadata.utils.UnknownDataHandlingsForTests;
 import java.util.List;
 import org.testng.annotations.AfterMethod;
@@ -101,5 +103,63 @@ public class KnownEntitiesTest {
     assertFalse(KnownEntities.hasRepresentableParent(context, onTelemetry));
     assertTrue(KnownEntities.hasRepresentableParent(context, onDataset));
     assertTrue(KnownEntities.hasRepresentableParent(context, DATASET));
+  }
+
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testRetiredEntityTypesAreLeftOutWhateverTheFlags(UnknownDataHandlingModes.Mode mode) {
+    mode.use();
+    QueryContext retiring =
+        TestUtils.getMockAllowContextWithRetiredNames(RetiredNamesForTests.TOMBSTONE);
+    Urn retired = UrnUtils.getUrn(RetiredNamesForTests.RETIRED_ENTITY_URN);
+    Urn nestsRetired =
+        UrnUtils.getUrn("urn:li:schemaField:(" + RetiredNamesForTests.RETIRED_ENTITY_URN + ",col)");
+
+    assertEquals(
+        urns(KnownEntities.mapAll(retiring, List.of(retired, DATASET, nestsRetired))),
+        List.of(DATASET.toString()));
+    assertEquals(
+        KnownEntities.mapFirst(retiring, List.of(retired, DATASET)).getUrn(), DATASET.toString());
+    assertNull(KnownEntities.mapFirst(retiring, List.of(retired)));
+    // A read may have stripped every reference to a retired type.
+    assertNull(KnownEntities.mapFirst(retiring, List.of()));
+    assertFalse(KnownEntities.isKnown(retiring, retired));
+    assertFalse(KnownEntities.isKnown(retiring, nestsRetired));
+    assertFalse(KnownEntities.isReturnable(retiring, retired));
+    assertFalse(KnownEntities.hasRepresentableParent(retiring, nestsRetired));
+    assertTrue(KnownEntities.isReturnable(retiring, DATASET));
+    assertTrue(KnownEntities.toleratesUnknown(retiring, retired));
+    assertTrue(KnownEntities.mayOmitReferences(retiring));
+  }
+
+  @Test(
+      dataProvider = UnknownDataHandlingModes.MODES,
+      dataProviderClass = UnknownDataHandlingModes.class)
+  public void testUrnsThatAreNotRetiredAreMappedAsWithNothingRetired(
+      UnknownDataHandlingModes.Mode mode) {
+    mode.use();
+    QueryContext retiring =
+        TestUtils.getMockAllowContextWithRetiredNames(RetiredNamesForTests.TOMBSTONE);
+    List<Urn> mixed = List.of(FROM_NEWER_BUILD, DATASET, FROM_NEWER_BUILD);
+
+    assertEquals(
+        urns(KnownEntities.mapAll(retiring, mixed)), urns(KnownEntities.mapAll(context, mixed)));
+    assertEquals(
+        KnownEntities.isKnown(retiring, FROM_NEWER_BUILD),
+        KnownEntities.isKnown(context, FROM_NEWER_BUILD));
+    assertEquals(
+        KnownEntities.isReturnable(retiring, FROM_NEWER_BUILD),
+        KnownEntities.isReturnable(context, FROM_NEWER_BUILD));
+    assertEquals(
+        KnownEntities.toleratesUnknown(retiring, FROM_NEWER_BUILD),
+        mode.toleratesUnknownEntityAspect());
+    // Nothing retired: references are left out only while unknown data is tolerated.
+    assertEquals(KnownEntities.mayOmitReferences(context), mode.toleratesUnknownEntityAspect());
+  }
+
+  /** The urns of the mapped entities, null for an urn mapped to null. */
+  private static List<String> urns(List<Entity> entities) {
+    return entities.stream().map(entity -> entity == null ? null : entity.getUrn()).toList();
   }
 }

@@ -508,7 +508,7 @@ public class CassandraAspectDao implements AspectDao, AspectMigrationsDao {
     // While unknown data is tolerated, rows of aspects this registry doesn't know (written by a
     // newer version before a rollback) must go too, or they come back after re-upgrading. Deleting
     // by registry aspect name can't reach them, so delete by urn instead.
-    if (handling().toleratesUnknownEntityAspect()) {
+    if (handling().toleratesUnknown(opContext.getEntityRegistry(), entityType, null)) {
       return deleteUrnKeeping(urn, keyAspectName, keptAspectNames);
     }
 

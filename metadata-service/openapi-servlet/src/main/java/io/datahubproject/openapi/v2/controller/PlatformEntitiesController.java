@@ -97,6 +97,7 @@ public class PlatformEntitiesController {
         metadataChangeProposals.stream()
             .map(proposal -> MappingUtil.mapToServiceProposal(proposal, _objectMapper))
             .collect(Collectors.toList());
+    MappingUtil.rejectRetired(opContext.getEntityRegistry(), proposals);
 
     /*
       Ingest Authorization Checks

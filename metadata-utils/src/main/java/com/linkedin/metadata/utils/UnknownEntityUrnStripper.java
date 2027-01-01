@@ -22,6 +22,7 @@ import java.util.IdentityHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.function.Predicate;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 
@@ -39,6 +40,11 @@ import javax.annotation.Nullable;
  * unchanged and marks it as written by a newer version ({@link #stripReporting}), and indexing it
  * fails validation, so the event is skipped and counted. Dropping it would make read-modify-write
  * callers treat the aspect as missing and overwrite the newer version's data.
+ *
+ * <p>Every method takes {@code countsEntityType}: of the entity types the registry doesn't know,
+ * the ones whose references count, here and when nested in another urn's key. {@code entityType ->
+ * true} counts every one; a narrower predicate, such as the entity types the registry retired,
+ * leaves references to the others alone.
  *
  * <p>The walk follows the schema and only descends into parts of it that can hold an urn, so
  * aspects without urn fields cost one cached lookup.
@@ -60,8 +66,10 @@ public final class UnknownEntityUrnStripper {
    * @return the number of elements removed
    */
   public static int strip(
-      @Nonnull final RecordTemplate aspect, @Nonnull final EntityRegistry entityRegistry) {
-    final Walk walk = new Walk(entityRegistry, true);
+      @Nonnull final RecordTemplate aspect,
+      @Nonnull final EntityRegistry entityRegistry,
+      @Nonnull final Predicate<String> countsEntityType) {
+    final Walk walk = new Walk(entityRegistry, countsEntityType, true);
     walk.prune(aspect.data(), aspect.schema());
     return walk.removed;
   }
@@ -73,8 +81,10 @@ public final class UnknownEntityUrnStripper {
    */
   @Nonnull
   public static StripResult stripReporting(
-      @Nonnull final RecordTemplate aspect, @Nonnull final EntityRegistry entityRegistry) {
-    final Walk walk = new Walk(entityRegistry, true);
+      @Nonnull final RecordTemplate aspect,
+      @Nonnull final EntityRegistry entityRegistry,
+      @Nonnull final Predicate<String> countsEntityType) {
+    final Walk walk = new Walk(entityRegistry, countsEntityType, true);
     walk.prune(aspect.data(), aspect.schema());
     return new StripResult(walk.removed, walk.found);
   }
@@ -94,8 +104,10 @@ public final class UnknownEntityUrnStripper {
    * not modify the aspect.
    */
   public static boolean referencesUnknownEntityType(
-      @Nonnull final RecordTemplate aspect, @Nonnull final EntityRegistry entityRegistry) {
-    final Walk walk = new Walk(entityRegistry, false);
+      @Nonnull final RecordTemplate aspect,
+      @Nonnull final EntityRegistry entityRegistry,
+      @Nonnull final Predicate<String> countsEntityType) {
+    final Walk walk = new Walk(entityRegistry, countsEntityType, false);
     walk.prune(aspect.data(), aspect.schema());
     return walk.found;
   }
@@ -105,8 +117,9 @@ public final class UnknownEntityUrnStripper {
   static Set<String> unknownUrns(
       @Nullable final Object value,
       @Nonnull final DataSchema schema,
-      @Nonnull final EntityRegistry entityRegistry) {
-    final Walk walk = new Walk(entityRegistry, false);
+      @Nonnull final EntityRegistry entityRegistry,
+      @Nonnull final Predicate<String> countsEntityType) {
+    final Walk walk = new Walk(entityRegistry, countsEntityType, false);
     walk.unknownUrns = new HashSet<>();
     walk.prune(value, schema);
     return walk.unknownUrns;
@@ -117,8 +130,9 @@ public final class UnknownEntityUrnStripper {
   static Set<String> urns(
       @Nullable final Object value,
       @Nonnull final DataSchema schema,
-      @Nonnull final EntityRegistry entityRegistry) {
-    final Walk walk = new Walk(entityRegistry, false);
+      @Nonnull final EntityRegistry entityRegistry,
+      @Nonnull final Predicate<String> countsEntityType) {
+    final Walk walk = new Walk(entityRegistry, countsEntityType, false);
     walk.urns = new HashSet<>();
     walk.prune(value, schema);
     return walk.urns;
@@ -131,8 +145,9 @@ public final class UnknownEntityUrnStripper {
   static boolean wouldRemove(
       @Nonnull final Object value,
       @Nonnull final DataSchema schema,
-      @Nonnull final EntityRegistry entityRegistry) {
-    return new Walk(entityRegistry, true).prune(copyOf(value), schema);
+      @Nonnull final EntityRegistry entityRegistry,
+      @Nonnull final Predicate<String> countsEntityType) {
+    return new Walk(entityRegistry, countsEntityType, true).prune(copyOf(value), schema);
   }
 
   /** {@code value} as a reader sees it: a copy without its references to unknown entity types. */
@@ -140,9 +155,10 @@ public final class UnknownEntityUrnStripper {
   static Object strippedCopy(
       @Nonnull final Object value,
       @Nonnull final DataSchema schema,
-      @Nonnull final EntityRegistry entityRegistry) {
+      @Nonnull final EntityRegistry entityRegistry,
+      @Nonnull final Predicate<String> countsEntityType) {
     final Object copy = copyOf(value);
-    new Walk(entityRegistry, true).prune(copy, schema);
+    new Walk(entityRegistry, countsEntityType, true).prune(copy, schema);
     return copy;
   }
 
@@ -157,17 +173,22 @@ public final class UnknownEntityUrnStripper {
 
   private static final class Walk {
     private final EntityRegistry entityRegistry;
+    private final Predicate<String> countsEntityType;
     private final boolean mutate;
     // Aspects repeat a few entity types many times (e.g. tags on every schema field).
-    private final Map<String, Boolean> unknownByEntityType = new HashMap<>();
+    private final Map<String, Boolean> registeredByEntityType = new HashMap<>();
     private final Map<String, Boolean> unknownByNestedUrn = new HashMap<>();
     private int removed;
     private boolean found;
     @Nullable private Set<String> unknownUrns;
     @Nullable private Set<String> urns;
 
-    private Walk(@Nonnull final EntityRegistry entityRegistry, final boolean mutate) {
+    private Walk(
+        @Nonnull final EntityRegistry entityRegistry,
+        @Nonnull final Predicate<String> countsEntityType,
+        final boolean mutate) {
       this.entityRegistry = entityRegistry;
+      this.countsEntityType = countsEntityType;
       this.mutate = mutate;
     }
 
@@ -246,8 +267,8 @@ public final class UnknownEntityUrnStripper {
       if (entityType == null) {
         return false;
       }
-      if (isUnknownType(entityType)) {
-        return true;
+      if (!isRegisteredType(entityType)) {
+        return countsEntityType.test(entityType);
       }
       // A urn nesting another urn in its key (e.g. a schema field or monitor of an entity type only
       // a newer version has) is parsed and checked whole, so the nested urns are exactly the key
@@ -256,16 +277,16 @@ public final class UnknownEntityUrnStripper {
           && unknownByNestedUrn.computeIfAbsent(urn, this::nestsUnknownEntityType);
     }
 
-    private boolean isUnknownType(@Nonnull final String entityType) {
-      return unknownByEntityType.computeIfAbsent(
-          entityType, type -> entityRegistry.findEntitySpec(type).isEmpty());
+    private boolean isRegisteredType(@Nonnull final String entityType) {
+      return registeredByEntityType.computeIfAbsent(
+          entityType, type -> entityRegistry.findEntitySpec(type).isPresent());
     }
 
     private boolean nestsUnknownEntityType(@Nonnull final String urn) {
       try {
-        // Any type the registry doesn't know, as isUnknownType decides for the reference itself.
+        // The types that count, as isUnknownType decides for the reference itself.
         return RegistryKnowledge.referencesUnknownEntityType(
-            entityRegistry, Urn.createFromString(urn), entityType -> true);
+            entityRegistry, Urn.createFromString(urn), countsEntityType);
       } catch (URISyntaxException e) {
         // Malformed urns are left for validation to reject.
         return false;
@@ -277,7 +298,7 @@ public final class UnknownEntityUrnStripper {
     return typeref.getName().endsWith("Urn");
   }
 
-  private static boolean holdsUrn(@Nonnull final DataSchema schema) {
+  public static boolean holdsUrn(@Nonnull final DataSchema schema) {
     return HOLDS_URN.computeIfAbsent(
         new SchemaKey(schema),
         key -> holdsUrn(schema, Collections.newSetFromMap(new IdentityHashMap<>())));

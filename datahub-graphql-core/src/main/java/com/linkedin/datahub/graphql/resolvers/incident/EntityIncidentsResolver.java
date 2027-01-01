@@ -1,7 +1,5 @@
 package com.linkedin.datahub.graphql.resolvers.incident;
 
-import static com.linkedin.metadata.utils.UnknownDataHandlings.handling;
-
 import com.linkedin.common.urn.Urn;
 import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.concurrency.GraphQLConcurrencyUtils;
@@ -9,6 +7,7 @@ import com.linkedin.datahub.graphql.generated.Entity;
 import com.linkedin.datahub.graphql.generated.EntityIncidentsResult;
 import com.linkedin.datahub.graphql.generated.Incident;
 import com.linkedin.datahub.graphql.generated.IncidentPriority;
+import com.linkedin.datahub.graphql.types.common.mappers.util.KnownEntities;
 import com.linkedin.datahub.graphql.types.incident.IncidentMapper;
 import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.client.EntityClient;
@@ -121,14 +120,15 @@ public class EntityIncidentsResolver
                 entityResult.stream()
                     .filter(Objects::nonNull)
                     .map(i -> IncidentMapper.map(context, i))
-                    // Incident.entity is non-null: while unknown data is tolerated, an incident
-                    // none of whose entities GraphQL can represent (e.g. all of a type only a newer
-                    // version knows) would null itself and this list, so it is left out. Strict
-                    // handling keeps every incident, as before.
+                    // Incident.entity is non-null: while unknown data is tolerated, or an entity
+                    // type is retired, an incident none of whose entities GraphQL can represent
+                    // (e.g. all of a type only a newer version knows, or retired) would null itself
+                    // and this list, so it is left out. Otherwise every incident is kept, as
+                    // before.
                     .filter(
                         incident ->
                             incident.getEntity() != null
-                                || !handling().toleratesUnknownEntityAspect())
+                                || !KnownEntities.mayOmitReferences(context))
                     .collect(Collectors.toList());
 
             // Step 4: Package and return result

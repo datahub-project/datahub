@@ -9,6 +9,7 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
+import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertTrue;
 
@@ -20,6 +21,8 @@ import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -89,6 +92,75 @@ public class UnknownDataGuardTest {
     // One WARN per key within the interval; the other four unknown-aspect skips are only counted.
     verify(log, times(2)).warn(anyString(), any(), any(), any());
     verifyNoMoreInteractions(log);
+  }
+
+  @Test
+  public void testSkipsAreCountedByReasonAlongsideTheLegacyCounter() {
+    SimpleMeterRegistry meters = new SimpleMeterRegistry();
+    Optional<MetricUtils> realMetrics = Optional.of(MetricUtils.builder().registry(meters).build());
+
+    guard.admit(registry, realMetrics, "dataset", "aspectFromNewerBuild", "urn");
+    guard.skippedBecause(realMetrics, "form", "GraphQL can't represent it", "urn");
+    guard.skippedRetired(realMetrics, "retiredType", "retired from the entity registry", "urn");
+    guard.kept(realMetrics, "ownership", 3, "kept stored references", "urn");
+
+    assertEquals(skipped(meters, UnknownDataGuard.REASON_UNKNOWN), 2.0);
+    assertEquals(skipped(meters, UnknownDataGuard.REASON_RETIRED), 1.0);
+    // The kept references aren't a skip.
+    assertEquals(
+        meters.find(UnknownDataGuard.SKIPPED_METRIC).counters().stream()
+            .mapToDouble(Counter::count)
+            .sum(),
+        3.0);
+  }
+
+  @Test
+  public void testAdmitTargetSkipsOnlyEntitiesOfARetiredType() {
+    when(registry.getRetiredNames()).thenReturn(RetiredNamesForTests.TOMBSTONE);
+    SimpleMeterRegistry meters = new SimpleMeterRegistry();
+    Optional<MetricUtils> realMetrics = Optional.of(MetricUtils.builder().registry(meters).build());
+
+    assertFalse(
+        guard.admitTarget(
+            registry, realMetrics, UrnUtils.getUrn(RetiredNamesForTests.RETIRED_ENTITY_URN)));
+    // An entity whose key holds a retired type is part of an entity that is gone.
+    EntitySpec schemaField = withKey(mock(EntitySpec.class), new SchemaFieldKey().schema());
+    when(registry.findEntitySpec("schemaField")).thenReturn(Optional.of(schemaField));
+    assertFalse(
+        guard.admitTarget(
+            registry,
+            realMetrics,
+            UrnUtils.getUrn(
+                "urn:li:schemaField:(" + RetiredNamesForTests.RETIRED_ENTITY_URN + ",col)")));
+    // An aspect retired from datasets doesn't stop writes to a dataset.
+    assertTrue(
+        guard.admitTarget(
+            registry, realMetrics, UrnUtils.getUrn(RetiredNamesForTests.DATASET_URN)));
+
+    assertEquals(skipped(meters, UnknownDataGuard.REASON_RETIRED), 2.0);
+    verify(log, times(2)).warn(anyString(), any(), any(), any());
+    verifyNoMoreInteractions(log);
+  }
+
+  @Test
+  public void testAdmitTargetAdmitsEveryEntityWhenNothingIsRetired() {
+    // A mocked registry has no list of retired names.
+    assertTrue(
+        guard.admitTarget(
+            registry,
+            Optional.of(metricUtils),
+            UrnUtils.getUrn(RetiredNamesForTests.RETIRED_ENTITY_URN)));
+
+    verifyNoMoreInteractions(metricUtils, log);
+  }
+
+  private static double skipped(SimpleMeterRegistry meters, String reason) {
+    return meters
+        .get(UnknownDataGuard.SKIPPED_METRIC)
+        .tag(UnknownDataGuard.SITE_TAG, UnknownDataGuardTest.class.getSimpleName())
+        .tag(UnknownDataGuard.REASON_TAG, reason)
+        .counter()
+        .count();
   }
 
   @Test

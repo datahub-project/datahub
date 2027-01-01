@@ -469,6 +469,10 @@ public class PatchItemImpl implements PatchMCP {
     }
 
     public PatchItemImpl build(EntityRegistry entityRegistry) {
+      // First, whatever unknown-data tolerance says: a retired name is rejected as retired, not as
+      // an unknown or invalid one.
+      ValidationApiUtils.validateNotRetired(entityRegistry, this.urn, this.aspectName);
+
       if (handling().toleratesUnknownEntityAspect()) {
         // Check the entity type before validating the urn: an unknown type (e.g. written by a newer
         // version before a rollback) must fail as a ValidationException, like an unknown aspect,
@@ -511,6 +515,7 @@ public class PatchItemImpl implements PatchMCP {
     public PatchItemImpl build(
         MetadataChangeProposal mcp, AuditStamp auditStamp, EntityRegistry entityRegistry) {
 
+      ValidationApiUtils.validateNotRetired(entityRegistry, mcp);
       // Validation includes: Urn, Entity, Aspect
       this.metadataChangeProposal = ValidationApiUtils.validateMCP(entityRegistry, mcp);
       this.urn = this.metadataChangeProposal.getEntityUrn(); // validation ensures existence

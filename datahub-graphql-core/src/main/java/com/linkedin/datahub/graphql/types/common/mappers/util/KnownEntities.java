@@ -8,6 +8,7 @@ import com.linkedin.datahub.graphql.QueryContext;
 import com.linkedin.datahub.graphql.generated.Entity;
 import com.linkedin.datahub.graphql.types.common.mappers.UrnToEntityMapper;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.models.registry.RetiredNames;
 import com.linkedin.metadata.utils.UnknownDataGuard;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import java.net.URISyntaxException;
@@ -28,9 +29,10 @@ import lombok.extern.slf4j.Slf4j;
  * wherever references become entities in a list or a required field, so one unknown reference drops
  * only itself.
  *
- * <p>When unknown data isn't tolerated, nothing is looked up in the registry and every urn is
- * mapped as before, including to null; only {@link #isReturnable} leaves out a urn GraphQL doesn't
- * model, as regular search does.
+ * <p>When unknown data isn't tolerated, a urn is mapped as before, including to null; only {@link
+ * #isReturnable} leaves out a urn GraphQL doesn't model, as regular search does. A urn whose entity
+ * type, or one in its key, the registry retired is handled as under tolerance whatever the flags
+ * say: it is left out.
  */
 @Slf4j
 public final class KnownEntities {
@@ -45,13 +47,11 @@ public final class KnownEntities {
   public static List<Entity> mapAll(
       @Nullable final QueryContext context, @Nonnull final Collection<Urn> urns) {
     final List<Entity> entities = new ArrayList<>(urns.size());
-    if (!handling().toleratesUnknownEntityAspect()) {
-      for (Urn urn : urns) {
-        entities.add(UrnToEntityMapper.map(context, urn));
-      }
-      return entities;
-    }
     for (Urn urn : urns) {
+      if (!toleratesUnknown(context, urn)) {
+        entities.add(UrnToEntityMapper.map(context, urn));
+        continue;
+      }
       final boolean known = isKnown(context, urn);
       final Entity entity = known ? mapReturnable(context, urn) : null;
       if (entity == null) {
@@ -67,15 +67,21 @@ public final class KnownEntities {
     return entities;
   }
 
-  /** The first of these urns GraphQL can represent, or null if none. */
+  /**
+   * The first of these urns GraphQL can represent, or null if none. A urn that isn't handled as
+   * unknown data may be ({@link #toleratesUnknown}) is mapped as before, including to null.
+   */
   @Nullable
   public static Entity mapFirst(
       @Nullable final QueryContext context, @Nonnull final Collection<Urn> urns) {
-    if (!handling().toleratesUnknownEntityAspect()) {
-      // Throws for no urns, as the callers' get(0) did.
+    if (urns.isEmpty() && !mayOmitReferences(context)) {
+      // Throws, as the callers' get(0) did: only a read that may leave references out empties it.
       return UrnToEntityMapper.map(context, new ArrayList<>(urns).get(0));
     }
     for (Urn urn : urns) {
+      if (!toleratesUnknown(context, urn)) {
+        return UrnToEntityMapper.map(context, urn);
+      }
       final boolean known = isKnown(context, urn);
       final Entity entity = known ? mapReturnable(context, urn) : null;
       if (entity != null) {
@@ -111,18 +117,55 @@ public final class KnownEntities {
 
   /**
    * True unless the urn's entity type, or that of a urn in its key (e.g. the monitored entity in a
-   * monitor urn), is not in the registry. Without a registry in the context everything counts as
-   * known.
+   * monitor urn), is not in the registry, while unknown data is tolerated, or is retired. Without a
+   * registry in the context everything counts as known.
    */
   public static boolean isKnown(@Nullable final QueryContext context, @Nonnull final Urn urn) {
-    if (!handling().toleratesUnknownEntityAspect()) {
+    final EntityRegistry registry = registry(context);
+    return registry == null
+        || !toleratesUnknown(registry, urn)
+        || !handling().referencesUnknownEntityType(registry, urn);
+  }
+
+  /**
+   * Whether the urn is handled as unknown data may be: always while unknown data is tolerated, and
+   * otherwise when its entity type, or one in its key, is retired. Without a registry in the
+   * context, only the tolerance flags decide.
+   */
+  public static boolean toleratesUnknown(
+      @Nullable final QueryContext context, @Nonnull final Urn urn) {
+    final EntityRegistry registry = registry(context);
+    return registry == null
+        ? handling().toleratesUnknownEntityAspect()
+        : toleratesUnknown(registry, urn);
+  }
+
+  private static boolean toleratesUnknown(
+      @Nonnull final EntityRegistry registry, @Nonnull final Urn urn) {
+    // With strict handling the second check is true only for a retired type in the urn's key.
+    return handling().toleratesUnknown(registry, urn.getEntityType(), null)
+        || handling().referencesUnknownEntityType(registry, urn);
+  }
+
+  /**
+   * Whether reads may have left references out of the aspects being mapped: while unknown data is
+   * tolerated, and when the registry retired an entity type, since reads strip references to
+   * retired types whatever the flags say. Use it where a missing reference has no urn left to
+   * check.
+   */
+  public static boolean mayOmitReferences(@Nullable final QueryContext context) {
+    if (handling().toleratesUnknownEntityAspect()) {
       return true;
     }
-    final EntityRegistry registry =
-        context == null || context.getOperationContext() == null
-            ? null
-            : context.getOperationContext().getEntityRegistry();
-    return registry == null || !handling().referencesUnknownEntityType(registry, urn);
+    final EntityRegistry registry = registry(context);
+    return registry != null && !RetiredNames.ofRegistry(registry).getEntities().isEmpty();
+  }
+
+  @Nullable
+  private static EntityRegistry registry(@Nullable final QueryContext context) {
+    return context == null || context.getOperationContext() == null
+        ? null
+        : context.getOperationContext().getEntityRegistry();
   }
 
   /**
@@ -142,8 +185,7 @@ public final class KnownEntities {
    */
   public static boolean hasRepresentableParent(
       @Nullable final QueryContext context, @Nonnull final Urn urn) {
-    if (!handling().toleratesUnknownEntityAspect()
-        || !SCHEMA_FIELD_ENTITY_NAME.equals(urn.getEntityType())) {
+    if (!SCHEMA_FIELD_ENTITY_NAME.equals(urn.getEntityType()) || !toleratesUnknown(context, urn)) {
       return true;
     }
     final Urn parent = schemaFieldParent(urn);
@@ -166,7 +208,7 @@ public final class KnownEntities {
    * model, without a registry check.
    */
   public static boolean isReturnable(@Nullable final QueryContext context, @Nonnull final Urn urn) {
-    if (!handling().toleratesUnknownEntityAspect()) {
+    if (!toleratesUnknown(context, urn)) {
       if (UrnToEntityMapper.map(context, urn) != null) {
         return true;
       }

@@ -137,7 +137,7 @@ public class UrnSearchResultsMapper<T extends RecordTemplate, E extends Entity> 
     // Checked under its own flag: the policy loader returns these policies as missing whenever
     // unknown enum values are tolerated, whether or not unknown entities are.
     final Set<Urn> unrepresentablePolicies = unrepresentablePolicies(context, hits);
-    if (!handling().toleratesUnknownEntityAspect()) {
+    if (!KnownEntities.mayOmitReferences(context)) {
       final List<SearchResult> mappedResults = new ArrayList<>();
       for (SearchEntity searchEntity : hits) {
         final SearchResult mapped = MapperUtils.mapResult(context, searchEntity);

@@ -8,6 +8,7 @@ import com.linkedin.data.template.TemplateOutputCastException;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.models.registry.RegistryFit;
 import com.linkedin.metadata.models.registry.RegistryKnowledge;
+import com.linkedin.metadata.models.registry.RetiredNames;
 import com.linkedin.metadata.utils.metrics.MetricUtils;
 import java.net.URISyntaxException;
 import java.util.Optional;
@@ -38,16 +39,33 @@ import org.slf4j.LoggerFactory;
  * }
  * }</pre>
  *
- * <p>Every skip is counted in {@link #SKIPPED_METRIC} when the caller has metrics. After a rollback
- * a skip can happen for every event in a backlog or every row read, so the WARN is logged at most
- * once per minute per site, kind of data and key, with the number of skips since the last report.
- * Keys come from data, so the windows are kept in a bounded cache that forgets idle keys. Malformed
- * input is admitted, so existing validation still reports it as an error.
+ * <p>Every skip is counted in {@link #SKIPPED_METRIC} when the caller has metrics: once in the
+ * legacy per-site counter, and once in a counter of the same name tagged with {@link #SITE_TAG} and
+ * {@link #REASON_TAG}. After a rollback a skip can happen for every event in a backlog or every row
+ * read, so the WARN is logged at most once per minute per site, kind of data and key, with the
+ * number of skips since the last report. Keys come from data, so the windows are kept in a bounded
+ * cache that forgets idle keys. Malformed input is admitted, so existing validation still reports
+ * it as an error.
  */
 public final class UnknownDataGuard {
 
   public static final String SKIPPED_METRIC = "unknown_to_registry_skipped";
   public static final String KEPT_METRIC = "unknown_references_kept";
+
+  /** The site's simple class name, on the tagged {@link #SKIPPED_METRIC} counter. */
+  public static final String SITE_TAG = "site";
+
+  /**
+   * Why data was skipped, on the tagged {@link #SKIPPED_METRIC} counter: {@link #REASON_RETIRED} or
+   * {@link #REASON_UNKNOWN}.
+   */
+  public static final String REASON_TAG = "reason";
+
+  /** A name the entity registry retired, whose data the cleanup step deletes. */
+  public static final String REASON_RETIRED = "retired";
+
+  /** Every other skip: data this version doesn't know or can't represent, e.g. after a rollback. */
+  public static final String REASON_UNKNOWN = "unknown";
 
   private static final long LOG_INTERVAL_NANOS = TimeUnit.MINUTES.toNanos(1);
 
@@ -187,6 +205,7 @@ public final class UnknownDataGuard {
         metricUtils,
         SKIPPED_METRIC,
         1,
+        REASON_UNKNOWN,
         "Skipping",
         entityType + "/" + aspectName,
         aspectName == null
@@ -201,7 +220,57 @@ public final class UnknownDataGuard {
       @Nonnull final String key,
       @Nonnull final String reason,
       @Nullable final Object subject) {
-    report(metricUtils, SKIPPED_METRIC, 1, "Skipping", key, reason, subject);
+    report(metricUtils, SKIPPED_METRIC, 1, REASON_UNKNOWN, "Skipping", key, reason, subject);
+  }
+
+  /**
+   * Reports a skip of data naming an entity type or aspect the entity registry retired, tagged
+   * {@link #REASON_RETIRED} so it can be told from data a newer version wrote.
+   */
+  public void skippedRetired(
+      @Nonnull final Optional<MetricUtils> metricUtils,
+      @Nonnull final String key,
+      @Nonnull final String reason,
+      @Nullable final Object subject) {
+    report(metricUtils, SKIPPED_METRIC, 1, REASON_RETIRED, "Skipping", key, reason, subject);
+  }
+
+  /**
+   * True when a hook may write to {@code target}, an entity named by the record it handles (e.g. an
+   * entity an incident is raised on). False, after reporting the skip as {@link #skippedRetired},
+   * when the entity registry retired the target's entity type, or one its key holds (e.g. a schema
+   * field of a retired type): the cleanup step deletes that entity's data, and writing to it again
+   * could bring the entity back. The caller skips that target and still handles the record's other
+   * entities.
+   *
+   * <p>This checks only retired entity types, whatever the tolerance flags say.
+   */
+  public boolean admitTarget(
+      @Nonnull final EntityRegistry registry,
+      @Nonnull final Optional<MetricUtils> metricUtils,
+      @Nonnull final Urn target) {
+    // Hooks call this for every entity a record names; this returns at once when nothing retired
+    // an entity type.
+    if (!RetiredNameChecks.referencesRetiredEntityType(registry, target)) {
+      return true;
+    }
+    final String entityType = target.getEntityType();
+    if (RetiredNames.ofRegistry(registry).isRetired(entityType)) {
+      skippedRetired(metricUtils, entityType, retiredEntityTypeReason(entityType), target);
+    } else {
+      skippedRetired(metricUtils, entityType + "/key", RETIRED_KEY_REASON, target);
+    }
+    return false;
+  }
+
+  /** The reason given for skipping a urn whose key holds an entity type the registry retired. */
+  static final String RETIRED_KEY_REASON =
+      "its urn key references an entity type that was retired from the entity registry";
+
+  /** The reason given for skipping data of an entity type the entity registry retired. */
+  @Nonnull
+  static String retiredEntityTypeReason(@Nonnull final String entityType) {
+    return String.format("entity type '%s' was retired from the entity registry", entityType);
   }
 
   /**
@@ -214,7 +283,7 @@ public final class UnknownDataGuard {
       final int count,
       @Nonnull final String reason,
       @Nullable final Object subject) {
-    report(metricUtils, KEPT_METRIC, count, "Keeping", key, reason, subject);
+    report(metricUtils, KEPT_METRIC, count, null, "Keeping", key, reason, subject);
   }
 
   /**
@@ -223,7 +292,7 @@ public final class UnknownDataGuard {
    */
   public void invalid(
       @Nonnull final String key, @Nonnull final String reason, @Nullable final Object subject) {
-    report(Optional.empty(), null, 0, "Failed to validate", key, reason, subject);
+    report(Optional.empty(), null, 0, null, "Failed to validate", key, reason, subject);
   }
 
   private boolean admit(
@@ -243,15 +312,28 @@ public final class UnknownDataGuard {
     return false;
   }
 
+  /**
+   * @param skipReason the {@link #REASON_TAG} of a skip; null for a report that isn't a skip
+   */
   private void report(
       @Nonnull final Optional<MetricUtils> metricUtils,
       @Nullable final String metric,
       final int count,
+      @Nullable final String skipReason,
       @Nonnull final String verb,
       @Nonnull final String key,
       @Nonnull final String reason,
       @Nullable final Object subject) {
-    metricUtils.ifPresent(m -> m.increment(site, metric, count));
+    metricUtils.ifPresent(
+        m -> {
+          m.increment(site, metric, count);
+          if (skipReason != null) {
+            // The legacy counter is exported only through JMX, which drops tags. This one is
+            // exported to Prometheus, where the reason tells retired names from unknown data.
+            m.incrementMicrometer(
+                SKIPPED_METRIC, count, SITE_TAG, site.getSimpleName(), REASON_TAG, skipReason);
+          }
+        });
     final long now = nanoClock.getAsLong();
     final long suppressed =
         WINDOWS

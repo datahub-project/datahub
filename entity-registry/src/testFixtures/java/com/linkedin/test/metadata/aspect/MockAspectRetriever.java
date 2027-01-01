@@ -12,6 +12,7 @@ import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.CachingAspectRetriever;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.models.registry.RetiredNames;
 import com.linkedin.mxe.SystemMetadata;
 import com.linkedin.structured.StructuredPropertyDefinition;
 import com.linkedin.test.metadata.aspect.batch.TestSystemAspect;
@@ -26,6 +27,7 @@ import java.util.stream.Collectors;
 import javax.annotation.Nonnull;
 import lombok.Getter;
 import lombok.Setter;
+import org.mockito.Answers;
 import org.mockito.Mockito;
 
 public class MockAspectRetriever implements CachingAspectRetriever, AspectRetriever {
@@ -71,7 +73,14 @@ public class MockAspectRetriever implements CachingAspectRetriever, AspectRetrie
                         .build());
       }
     }
-    this.entityRegistry = Mockito.mock(EntityRegistry.class);
+    // A default answer, not a stub: tests build this inside when(...).thenReturn(...).
+    this.entityRegistry =
+        Mockito.mock(
+            EntityRegistry.class,
+            invocation ->
+                "getRetiredNames".equals(invocation.getMethod().getName())
+                    ? RetiredNames.EMPTY
+                    : Answers.RETURNS_DEFAULTS.answer(invocation));
   }
 
   public MockAspectRetriever(

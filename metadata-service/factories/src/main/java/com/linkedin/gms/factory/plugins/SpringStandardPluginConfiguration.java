@@ -53,6 +53,8 @@ import com.linkedin.metadata.aspect.validation.MetricUpstreamsValidator;
 import com.linkedin.metadata.aspect.validation.PolicyFieldTypeValidator;
 import com.linkedin.metadata.aspect.validation.PrivilegeGrantAuthorizationValidator;
 import com.linkedin.metadata.aspect.validation.RepositoryLineageDestinationValidator;
+import com.linkedin.metadata.aspect.validation.RetiredEntityReferenceValidator;
+import com.linkedin.metadata.aspect.validation.RetiredEntityTypeNameValidator;
 import com.linkedin.metadata.aspect.validation.SearchTemplateValidator;
 import com.linkedin.metadata.aspect.validation.SemanticContentProfileWriteValidator;
 import com.linkedin.metadata.aspect.validation.ServiceDefinitionLargeStringValidator;
@@ -2034,5 +2036,37 @@ public class SpringStandardPluginConfiguration {
         .setConfig(
             VersionSnapshotMarkerMutator.config(
                 configurationProvider.getFeatureFlags().isEntitySnapshotting()));
+  }
+
+  /**
+   * Retired entity types: a write may keep the references the stored aspect holds, not add one.
+   * RESTATE is not included: it re-emits stored aspects.
+   */
+  @Bean
+  public AspectPayloadValidator retiredEntityReferenceValidator() {
+    return new RetiredEntityReferenceValidator()
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(RetiredEntityReferenceValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(List.of(CREATE, CREATE_ENTITY, UPSERT, UPDATE, PATCH))
+                .supportedEntityAspectNames(List.of(AspectPluginConfig.EntityAspectName.ALL))
+                .build());
+  }
+
+  /**
+   * As {@link #retiredEntityReferenceValidator}, for the reference catalog's fields that name
+   * entity types or hold urns as plain strings.
+   */
+  @Bean
+  public AspectPayloadValidator retiredEntityTypeNameValidator() {
+    return new RetiredEntityTypeNameValidator()
+        .setConfig(
+            AspectPluginConfig.builder()
+                .className(RetiredEntityTypeNameValidator.class.getName())
+                .enabled(true)
+                .supportedOperations(List.of(CREATE, CREATE_ENTITY, UPSERT, UPDATE, PATCH))
+                .supportedEntityAspectNames(List.of(AspectPluginConfig.EntityAspectName.ALL))
+                .build());
   }
 }

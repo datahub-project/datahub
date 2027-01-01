@@ -32,6 +32,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.function.Predicate;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
 import org.testng.annotations.Test;
@@ -42,10 +43,17 @@ import org.testng.annotations.Test;
  */
 public class UnknownReferenceMergerTest {
 
+  private static final Predicate<String> ANY_UNKNOWN_TYPE = entityType -> true;
+
   private static final Urn ALICE = UrnUtils.getUrn("urn:li:corpuser:alice");
   private static final Urn CAROL = UrnUtils.getUrn("urn:li:corpuser:carol");
   private static final Urn BOT = UrnUtils.getUrn("urn:li:entityFromNewerBuild:bot1");
   private static final Urn OTHER_BOT = UrnUtils.getUrn("urn:li:entityFromNewerBuild:bot2");
+
+  /** An entity type whose stored references a write may remove, as the retired ones. */
+  private static final Predicate<String> RETIRED_TYPE = "retiredThing"::equals;
+
+  private static final Urn RETIRED = UrnUtils.getUrn("urn:li:retiredThing:old1");
 
   private final EntityRegistry registry = registry();
 
@@ -65,7 +73,12 @@ public class UnknownReferenceMergerTest {
     final Ownership request = ownership(ALICE);
 
     final UnknownReferenceMerger.MergeResult result =
-        UnknownReferenceMerger.merge(request, stored, registry);
+        UnknownReferenceMerger.merge(
+            request,
+            stored,
+            registry,
+            ANY_UNKNOWN_TYPE,
+            UnknownReferenceMerger.NO_REMOVABLE_ENTITY_TYPE);
 
     assertEquals(result.preserved(), 1);
     assertEquals(request, stored);
@@ -75,7 +88,12 @@ public class UnknownReferenceMergerTest {
   public void testKeptReferencesStayAtTheirStoredPosition() {
     final Ownership request = ownership(ALICE, CAROL);
 
-    UnknownReferenceMerger.merge(request, ownership(ALICE, BOT), registry);
+    UnknownReferenceMerger.merge(
+        request,
+        ownership(ALICE, BOT),
+        registry,
+        ANY_UNKNOWN_TYPE,
+        UnknownReferenceMerger.NO_REMOVABLE_ENTITY_TYPE);
 
     assertEquals(owners(request), List.of(ALICE, BOT, CAROL));
   }
@@ -84,7 +102,12 @@ public class UnknownReferenceMergerTest {
   public void testClearingTheListKeepsWhatTheClientCouldNotSee() {
     final Ownership request = ownership();
 
-    UnknownReferenceMerger.merge(request, ownership(ALICE, BOT), registry);
+    UnknownReferenceMerger.merge(
+        request,
+        ownership(ALICE, BOT),
+        registry,
+        ANY_UNKNOWN_TYPE,
+        UnknownReferenceMerger.NO_REMOVABLE_ENTITY_TYPE);
 
     assertEquals(owners(request), List.of(BOT));
   }
@@ -95,7 +118,12 @@ public class UnknownReferenceMergerTest {
     final IncidentInfo request = incident();
 
     final UnknownReferenceMerger.MergeResult result =
-        UnknownReferenceMerger.merge(request, incident().setSource(source(BOT)), registry);
+        UnknownReferenceMerger.merge(
+            request,
+            incident().setSource(source(BOT)),
+            registry,
+            ANY_UNKNOWN_TYPE,
+            UnknownReferenceMerger.NO_REMOVABLE_ENTITY_TYPE);
 
     assertEquals(result.preserved(), 0);
     assertFalse(request.hasSource());
@@ -105,7 +133,12 @@ public class UnknownReferenceMergerTest {
   public void testUnknownUrnOfARecordTheClientKeptIsKept() {
     final IncidentInfo request = incident().setSource(source(null));
 
-    UnknownReferenceMerger.merge(request, incident().setSource(source(BOT)), registry);
+    UnknownReferenceMerger.merge(
+        request,
+        incident().setSource(source(BOT)),
+        registry,
+        ANY_UNKNOWN_TYPE,
+        UnknownReferenceMerger.NO_REMOVABLE_ENTITY_TYPE);
 
     assertEquals(request.getSource().getSourceUrn(), BOT);
   }
@@ -118,7 +151,12 @@ public class UnknownReferenceMergerTest {
     final Ownership request = ownership(ALICE);
 
     final UnknownReferenceMerger.MergeResult result =
-        UnknownReferenceMerger.merge(request, stored, registry);
+        UnknownReferenceMerger.merge(
+            request,
+            stored,
+            registry,
+            ANY_UNKNOWN_TYPE,
+            UnknownReferenceMerger.NO_REMOVABLE_ENTITY_TYPE);
 
     assertEquals(result.preserved(), 1);
     assertEquals(request, stored);
@@ -132,7 +170,12 @@ public class UnknownReferenceMergerTest {
     request.getOwners().get(0).setType(OwnershipType.TECHNICAL_OWNER);
 
     final UnknownReferenceMerger.MergeResult result =
-        UnknownReferenceMerger.merge(request, stored, registry);
+        UnknownReferenceMerger.merge(
+            request,
+            stored,
+            registry,
+            ANY_UNKNOWN_TYPE,
+            UnknownReferenceMerger.NO_REMOVABLE_ENTITY_TYPE);
 
     assertEquals(result.preserved(), 1);
     final Owner owner = request.getOwners().get(0);
@@ -150,7 +193,12 @@ public class UnknownReferenceMergerTest {
     request.getOwners().get(0).setType(OwnershipType.BUSINESS_OWNER);
     request.getOwners().get(1).setType(OwnershipType.TECHNICAL_OWNER);
 
-    UnknownReferenceMerger.merge(request, stored, registry);
+    UnknownReferenceMerger.merge(
+        request,
+        stored,
+        registry,
+        ANY_UNKNOWN_TYPE,
+        UnknownReferenceMerger.NO_REMOVABLE_ENTITY_TYPE);
 
     assertFalse(request.getOwners().get(0).hasAttribution());
     assertFalse(request.getOwners().get(1).hasAttribution());
@@ -161,7 +209,11 @@ public class UnknownReferenceMergerTest {
     final IncidentInfo request = incident();
 
     UnknownReferenceMerger.merge(
-        request, incident().setAssignees(assignees(assignee(ALICE, BOT))), registry);
+        request,
+        incident().setAssignees(assignees(assignee(ALICE, BOT))),
+        registry,
+        ANY_UNKNOWN_TYPE,
+        UnknownReferenceMerger.NO_REMOVABLE_ENTITY_TYPE);
 
     assertFalse(request.hasAssignees());
   }
@@ -173,7 +225,9 @@ public class UnknownReferenceMergerTest {
     UnknownReferenceMerger.merge(
         request,
         incident().setAssignees(assignees(assignee(ALICE, BOT), assignee(BOT, null))),
-        registry);
+        registry,
+        ANY_UNKNOWN_TYPE,
+        UnknownReferenceMerger.NO_REMOVABLE_ENTITY_TYPE);
 
     assertEquals(request.getAssignees(), assignees(assignee(BOT, null)));
   }
@@ -183,7 +237,12 @@ public class UnknownReferenceMergerTest {
     final Ownership request = ownership(ALICE, OTHER_BOT);
 
     final UnknownReferenceMerger.MergeResult result =
-        UnknownReferenceMerger.merge(request, ownership(ALICE, BOT), registry);
+        UnknownReferenceMerger.merge(
+            request,
+            ownership(ALICE, BOT),
+            registry,
+            ANY_UNKNOWN_TYPE,
+            UnknownReferenceMerger.NO_REMOVABLE_ENTITY_TYPE);
 
     assertEquals(result.added(), Set.of(OTHER_BOT.toString()));
     assertEquals(owners(request), List.of(ALICE, OTHER_BOT));
@@ -194,7 +253,12 @@ public class UnknownReferenceMergerTest {
     final Ownership request = ownership(BOT, ALICE);
 
     final UnknownReferenceMerger.MergeResult result =
-        UnknownReferenceMerger.merge(request, ownership(ALICE, BOT), registry);
+        UnknownReferenceMerger.merge(
+            request,
+            ownership(ALICE, BOT),
+            registry,
+            ANY_UNKNOWN_TYPE,
+            UnknownReferenceMerger.NO_REMOVABLE_ENTITY_TYPE);
 
     assertTrue(result.added().isEmpty());
     assertEquals(owners(request), List.of(BOT, ALICE));
@@ -213,7 +277,12 @@ public class UnknownReferenceMergerTest {
     request.getOwners().add(new Owner().setOwner(CAROL).setType(OwnershipType.DATAOWNER));
 
     final UnknownReferenceMerger.MergeResult result =
-        UnknownReferenceMerger.merge(request, stored, registry);
+        UnknownReferenceMerger.merge(
+            request,
+            stored,
+            registry,
+            ANY_UNKNOWN_TYPE,
+            UnknownReferenceMerger.NO_REMOVABLE_ENTITY_TYPE);
 
     assertEquals(owners(request), List.of(ALICE, BOT, CAROL));
     assertEquals(result.preserved(), 0);
@@ -229,7 +298,12 @@ public class UnknownReferenceMergerTest {
     edited.getAttribution().setTime(1L);
     request.getOwners().add(edited);
 
-    UnknownReferenceMerger.merge(request, stored, registry);
+    UnknownReferenceMerger.merge(
+        request,
+        stored,
+        registry,
+        ANY_UNKNOWN_TYPE,
+        UnknownReferenceMerger.NO_REMOVABLE_ENTITY_TYPE);
 
     assertEquals(owners(request), List.of(ALICE, BOT, BOT));
   }
@@ -276,9 +350,86 @@ public class UnknownReferenceMergerTest {
   @Test
   public void testWithoutAStoredAspectEveryUnknownReferenceIsAnAddition() {
     final UnknownReferenceMerger.MergeResult result =
-        UnknownReferenceMerger.merge(ownership(ALICE, BOT), null, registry);
+        UnknownReferenceMerger.merge(
+            ownership(ALICE, BOT),
+            null,
+            registry,
+            ANY_UNKNOWN_TYPE,
+            UnknownReferenceMerger.NO_REMOVABLE_ENTITY_TYPE);
 
     assertEquals(result.added(), Set.of(BOT.toString()));
+  }
+
+  @Test
+  public void testAStoredReferenceOfARemovableTypeTheRequestDroppedIsNotPutBack() {
+    // Built from the aspect as stored, then edited: only the retired owner is gone.
+    final Ownership request = ownership(ALICE, BOT);
+
+    final UnknownReferenceMerger.MergeResult result =
+        UnknownReferenceMerger.merge(
+            request, ownership(ALICE, RETIRED, BOT), registry, ANY_UNKNOWN_TYPE, RETIRED_TYPE);
+
+    assertEquals(result.preserved(), 0);
+    assertEquals(result.added(), Set.of());
+    assertEquals(owners(request), List.of(ALICE, BOT));
+  }
+
+  @Test
+  public void testOtherUnknownReferencesTheRequestDroppedAreStillPutBack() {
+    final Ownership request = ownership(ALICE);
+
+    final UnknownReferenceMerger.MergeResult result =
+        UnknownReferenceMerger.merge(
+            request, ownership(ALICE, RETIRED, BOT), registry, ANY_UNKNOWN_TYPE, RETIRED_TYPE);
+
+    assertEquals(result.preserved(), 1);
+    assertEquals(owners(request), List.of(ALICE, BOT));
+  }
+
+  @Test
+  public void testAddingAReferenceOfARemovableTypeIsStillAnAddition() {
+    final UnknownReferenceMerger.MergeResult result =
+        UnknownReferenceMerger.merge(
+            ownership(ALICE, RETIRED), ownership(ALICE), registry, ANY_UNKNOWN_TYPE, RETIRED_TYPE);
+
+    assertEquals(result.added(), Set.of(RETIRED.toString()));
+  }
+
+  @Test
+  public void testAHiddenElementHeldWithoutItsRemovableReferenceIsNotPutBackTwice() {
+    // Readers never see an assignee only a newer version knows. The request was built from the
+    // aspect as stored, and the edit removed only that assignee's retired impersonator.
+    final IncidentInfo request =
+        incident().setAssignees(assignees(assignee(ALICE, null), assignee(BOT, null)));
+
+    final UnknownReferenceMerger.MergeResult result =
+        UnknownReferenceMerger.merge(
+            request,
+            incident().setAssignees(assignees(assignee(ALICE, null), assignee(BOT, RETIRED))),
+            registry,
+            ANY_UNKNOWN_TYPE,
+            RETIRED_TYPE);
+
+    assertEquals(result.preserved(), 0);
+    assertEquals(request.getAssignees(), assignees(assignee(ALICE, null), assignee(BOT, null)));
+  }
+
+  @Test
+  public void testAHiddenElementTheRequestDroppedWholeIsPutBackAsStored() {
+    // The assignee also references a type only a newer version knows, which must not be lost, so
+    // dropping the whole element doesn't remove its retired reference either.
+    final IncidentInfo request = incident().setAssignees(assignees(assignee(ALICE, null)));
+
+    final UnknownReferenceMerger.MergeResult result =
+        UnknownReferenceMerger.merge(
+            request,
+            incident().setAssignees(assignees(assignee(ALICE, null), assignee(BOT, RETIRED))),
+            registry,
+            ANY_UNKNOWN_TYPE,
+            RETIRED_TYPE);
+
+    assertEquals(result.preserved(), 1);
+    assertEquals(request.getAssignees(), assignees(assignee(ALICE, null), assignee(BOT, RETIRED)));
   }
 
   @Test
@@ -292,7 +443,8 @@ public class UnknownReferenceMergerTest {
             () -> {
               throw new AssertionError("stored aspect read with tolerance off");
             },
-            registry);
+            registry,
+            false);
 
     assertEquals(result, UnknownReferenceMerger.MergeResult.NONE);
     assertEquals(owners(request), List.of(ALICE, OTHER_BOT));
@@ -310,7 +462,8 @@ public class UnknownReferenceMergerTest {
               reads.incrementAndGet();
               return ownership(ALICE, BOT);
             },
-            registry);
+            registry,
+            false);
 
     assertEquals(reads.get(), 1);
     assertEquals(result.preserved(), 1);

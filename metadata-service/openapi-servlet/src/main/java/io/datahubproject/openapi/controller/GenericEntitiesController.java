@@ -35,6 +35,9 @@ import com.linkedin.metadata.entity.HardDeleteService;
 import com.linkedin.metadata.entity.IngestResult;
 import com.linkedin.metadata.entity.UpdateAspectResult;
 import com.linkedin.metadata.entity.ebean.batch.AspectsBatchImpl;
+import com.linkedin.metadata.entity.validation.RetiredNameException;
+import com.linkedin.metadata.entity.validation.ValidationApiUtils;
+import com.linkedin.metadata.entity.validation.ValidationException;
 import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
@@ -62,6 +65,7 @@ import io.datahubproject.metadata.context.OperationContext;
 import io.datahubproject.metadata.context.RequestContext;
 import io.datahubproject.metadata.context.usage.UsageOperation;
 import io.datahubproject.openapi.exception.InvalidUrnException;
+import io.datahubproject.openapi.exception.RetiredNameNotFoundException;
 import io.datahubproject.openapi.exception.UnauthorizedException;
 import io.datahubproject.openapi.models.GenericAspect;
 import io.datahubproject.openapi.models.GenericEntity;
@@ -398,6 +402,7 @@ public abstract class GenericEntitiesController<
       throws URISyntaxException {
 
     Urn urn = validatedUrn(entityUrn);
+    notFoundIfRetired(entityName, urn, null);
     Authentication authentication = AuthenticationContext.getAuthentication();
     OperationContext opContext =
         OperationContext.asSession(
@@ -440,6 +445,7 @@ public abstract class GenericEntitiesController<
       throws InvalidUrnException {
 
     Urn urn = validatedUrn(entityUrn);
+    notFoundIfRetired(entityName, urn, null);
     Authentication authentication = AuthenticationContext.getAuthentication();
     OperationContext opContext =
         OperationContext.asSession(
@@ -478,6 +484,7 @@ public abstract class GenericEntitiesController<
       throws URISyntaxException {
 
     Urn urn = validatedUrn(entityUrn);
+    notFoundIfRetired(entityName, urn, aspectName);
     Authentication authentication = AuthenticationContext.getAuthentication();
     OperationContext opContext =
         OperationContext.asSession(
@@ -541,6 +548,7 @@ public abstract class GenericEntitiesController<
       throws InvalidUrnException {
 
     Urn urn = validatedUrn(entityUrn);
+    notFoundIfRetired(entityName, urn, aspectName);
     Authentication authentication = AuthenticationContext.getAuthentication();
     OperationContext opContext =
         OperationContext.asSession(
@@ -578,6 +586,11 @@ public abstract class GenericEntitiesController<
       throws InvalidUrnException {
 
     Urn urn = validatedUrn(entityUrn);
+    rejectRetiredDelete(entityName, urn, null);
+    // Clear deletes every registered aspect below, whatever the request names.
+    if (!clear && aspects != null) {
+      aspects.forEach(aspectName -> rejectRetiredDelete(entityName, urn, aspectName));
+    }
     Authentication authentication = AuthenticationContext.getAuthentication();
     OperationContext opContext =
         OperationContext.asSession(
@@ -644,6 +657,7 @@ public abstract class GenericEntitiesController<
       @RequestBody @Nonnull String jsonEntityList)
       throws InvalidUrnException, JsonProcessingException {
 
+    rejectIfRetired(entityName, null, null);
     Authentication authentication = AuthenticationContext.getAuthentication();
     long usageQuantity = RequestContext.resolveIngestUsageQuantity(jsonEntityList, objectMapper);
     OperationContext opContext =
@@ -685,6 +699,7 @@ public abstract class GenericEntitiesController<
       throws InvalidUrnException {
 
     Urn urn = validatedUrn(entityUrn);
+    rejectRetiredDelete(entityName, urn, aspectName);
     Authentication authentication = AuthenticationContext.getAuthentication();
     OperationContext opContext =
         OperationContext.asSession(
@@ -703,7 +718,7 @@ public abstract class GenericEntitiesController<
     }
 
     final AspectSpec aspectSpec;
-    if (handling().toleratesUnknownEntityAspect()) {
+    if (handling().toleratesUnknown(entityRegistry, urn.getEntityType(), aspectName)) {
       // An unknown aspect (e.g. one written by a newer version before a rollback) fails loudly:
       // silently returning 200 would leave the row in place while telling the caller it is gone.
       aspectSpec =
@@ -767,6 +782,7 @@ public abstract class GenericEntitiesController<
       throws URISyntaxException, JsonProcessingException {
 
     Urn urn = validatedUrn(entityUrn);
+    rejectIfRetired(entityName, urn, aspectName);
     EntitySpec entitySpec = entityRegistry.getEntitySpec(entityName);
     Authentication authentication = AuthenticationContext.getAuthentication();
     OperationContext opContext =
@@ -782,7 +798,7 @@ public abstract class GenericEntitiesController<
             true);
 
     AspectSpec aspectSpec =
-        handling().toleratesUnknownEntityAspect()
+        handling().toleratesUnknown(entityRegistry, urn.getEntityType(), aspectName)
             ? RequestInputUtil.requireAspectSpec(entitySpec, aspectName)
             : RequestInputUtil.lookupAspectSpec(entitySpec, aspectName).get();
     ChangeMCP upsert =
@@ -846,6 +862,7 @@ public abstract class GenericEntitiesController<
       throws InvalidUrnException {
 
     Urn urn = validatedUrn(entityUrn);
+    rejectIfRetired(entityName, urn, aspectName);
     EntitySpec entitySpec = entityRegistry.getEntitySpec(entityName);
     Authentication authentication = AuthenticationContext.getAuthentication();
     Actor actor = authentication.getActor();
@@ -860,7 +877,7 @@ public abstract class GenericEntitiesController<
             true);
 
     AspectSpec aspectSpec =
-        handling().toleratesUnknownEntityAspect()
+        handling().toleratesUnknown(entityRegistry, urn.getEntityType(), aspectName)
             ? RequestInputUtil.requireAspectSpec(entitySpec, aspectName)
             : RequestInputUtil.lookupAspectSpec(entitySpec, aspectName).get();
 
@@ -938,6 +955,58 @@ public abstract class GenericEntitiesController<
                         toRecordTemplate(lookupAspectSpec(urn, a.getName()).get(), a),
                         withSystemMetadata ? a.getSystemMetadata() : null)))
         .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue));
+  }
+
+  /**
+   * The retired name a request names, if any: the path's entity type, or the urn's, or an aspect
+   * retired from either, or a retired entity type the urn's key holds. Checked before
+   * authorization, which can't evaluate a type the registry no longer holds.
+   */
+  @Nonnull
+  protected Optional<RetiredNameException> findRetired(
+      @Nonnull final String entityName,
+      @Nullable final Urn urn,
+      @Nullable final String aspectName) {
+    return ValidationApiUtils.findRetired(entityRegistry, entityName, aspectName)
+        .or(
+            () ->
+                urn == null
+                    ? Optional.empty()
+                    : ValidationApiUtils.findRetiredForUrn(entityRegistry, urn, aspectName));
+  }
+
+  /** A read of a retired entity type or aspect is answered 404, saying it was retired. */
+  protected void notFoundIfRetired(
+      @Nonnull final String entityName, @Nonnull final Urn urn, @Nullable final String aspectName) {
+    final Optional<RetiredNameException> retired = findRetired(entityName, urn, aspectName);
+    if (retired.isPresent()) {
+      throw new RetiredNameNotFoundException(retired.get().getMessage());
+    }
+  }
+
+  /** A write of a retired entity type or aspect is rejected with a 400, saying it was retired. */
+  protected void rejectIfRetired(
+      @Nonnull final String entityName,
+      @Nullable final Urn urn,
+      @Nullable final String aspectName) {
+    final Optional<RetiredNameException> retired = findRetired(entityName, urn, aspectName);
+    if (retired.isPresent()) {
+      throw retired.get();
+    }
+  }
+
+  /**
+   * A delete of a retired entity type or aspect is rejected with a 400: the system-update cleanup
+   * deletes that data, and the message names the setting that deletes it sooner. It comes before
+   * authorization, which can't evaluate a type the registry no longer holds; it touches nothing and
+   * reveals nothing beyond the registry's own retired names.
+   */
+  protected void rejectRetiredDelete(
+      @Nonnull final String entityName, @Nonnull final Urn urn, @Nullable final String aspectName) {
+    final Optional<RetiredNameException> retired = findRetired(entityName, urn, aspectName);
+    if (retired.isPresent()) {
+      throw new ValidationException(retired.get().getDeleteMessage());
+    }
   }
 
   protected Optional<AspectSpec> lookupAspectSpec(Urn urn, String aspectName) {

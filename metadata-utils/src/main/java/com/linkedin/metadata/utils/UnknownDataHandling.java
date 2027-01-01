@@ -20,9 +20,10 @@ import javax.annotation.Nullable;
  *
  * <p>One implementation is chosen per process ({@link UnknownDataHandlings}). Shared behavior (what
  * to admit, strip or merge) goes through the methods below; call sites whose tolerant path differs
- * in a way no method covers branch on {@link #toleratesUnknownEntityAspect()}, {@link
- * #toleratesUnknownEnum()} or {@link #toleratesUnknownData()}. The two kinds are tolerated
- * separately ({@code featureFlags.unknownEntityAspectToleranceEnabled} and {@code
+ * in a way no method covers branch on {@link #toleratesUnknown} when they have the entity type or
+ * aspect in hand, else on {@link #toleratesUnknownEntityAspect()}, {@link #toleratesUnknownEnum()}
+ * or {@link #toleratesUnknownData()}. The two kinds are tolerated separately ({@code
+ * featureFlags.unknownEntityAspectToleranceEnabled} and {@code
  * featureFlags.unknownEnumToleranceEnabled}, both defaulting to env {@code
  * UNKNOWN_DATA_TOLERANCE_ENABLED}, which turns on both for a rollback): {@link TolerantHandling}
  * skips and strips what its flags tolerate; {@link StrictHandling}, with both off, keeps the
@@ -108,12 +109,16 @@ public interface UnknownDataHandling {
    * @param stored supplies the stored aspect as written, before any read dropped references, or
    *     null if none. Reading it parses the stored row, so it is called only when unknown entity
    *     types, aspects and references are tolerated.
+   * @param removesRetiredReferences true for a write built from the aspect as stored (the cleanup
+   *     that deletes the data of retired names): the stored references to retired entity types it
+   *     dropped aren't put back. Other references are kept and additions reported as usual.
    */
   @Nonnull
   UnknownReferenceMerger.MergeResult mergeStoredReferences(
       @Nonnull RecordTemplate request,
       @Nonnull Supplier<RecordTemplate> stored,
-      @Nonnull EntityRegistry registry);
+      @Nonnull EntityRegistry registry,
+      boolean removesRetiredReferences);
 
   /**
    * Keeps, in a written aspect, the stored fields this version's schema doesn't define (see {@link
@@ -144,11 +149,25 @@ public interface UnknownDataHandling {
       @Nonnull EntityRegistry registry);
 
   /**
-   * For one-off branches that don't fit a method above: true when entity types, aspects and
-   * references the registry doesn't know are tolerated ({@code
-   * featureFlags.unknownEntityAspectToleranceEnabled}).
+   * For one-off branches that don't fit a method above and have no entity type or aspect in hand:
+   * true when entity types, aspects and references the registry doesn't know are tolerated ({@code
+   * featureFlags.unknownEntityAspectToleranceEnabled}). With a name in hand, use {@link
+   * #toleratesUnknown}, so a retired name takes the tolerant path too.
    */
   boolean toleratesUnknownEntityAspect();
+
+  /**
+   * For one-off branches that don't fit a method above and have the entity type, and maybe the
+   * aspect, of the data in hand: true when that data takes the tolerant path. It does when {@link
+   * #toleratesUnknownEntityAspect()} is true, and, whatever the flags say, when the registry
+   * retired the entity type or that aspect from it ({@link
+   * com.linkedin.metadata.models.registry.RetiredNames}): the cleanup step deletes a retired name's
+   * data, and until it has, readers skip that data as they skip data the registry doesn't know. A
+   * name that isn't retired gets exactly {@link #toleratesUnknownEntityAspect()}; a null entity
+   * type is never retired.
+   */
+  boolean toleratesUnknown(
+      @Nonnull EntityRegistry registry, @Nullable String entityType, @Nullable String aspectName);
 
   /**
    * For one-off branches that don't fit a method above: true when enum symbols and union members a
