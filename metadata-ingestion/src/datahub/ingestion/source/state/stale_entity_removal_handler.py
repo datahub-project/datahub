@@ -96,7 +96,6 @@ def auto_stale_entity_removal(
     stage per workspace never keeps another workspace's entities.
     """
     keep_previous: List[StaleRemovalKeepPrevious] = []
-    kept_any = False
 
     for wu in stream:
         if isinstance(wu, StaleRemovalKeepPrevious):
@@ -104,7 +103,6 @@ def auto_stale_entity_removal(
             continue
         if isinstance(wu, StaleRemovalForceKeep):
             stale_entity_removal_handler.force_keep(wu)
-            kept_any = kept_any or bool(wu.urns)
             continue
         if not isinstance(wu, MetadataWorkUnit):
             raise TypeError(f"Unknown stale-removal control: {type(wu).__name__}")
@@ -124,9 +122,13 @@ def auto_stale_entity_removal(
         yield wu
 
     # Clean up stale entities.
-    yield from stale_entity_removal_handler.gen_removed_entity_workunits(
-        keep_previous=keep_previous, kept_any=kept_any
-    )
+    if keep_previous:
+        yield from stale_entity_removal_handler.gen_removed_entity_workunits(
+            keep_previous=keep_previous
+        )
+    else:
+        # A handler outside this repo may override the method without the argument.
+        yield from stale_entity_removal_handler.gen_removed_entity_workunits()
 
 
 class StaleEntityRemovalHandler(
@@ -333,7 +335,6 @@ class StaleEntityRemovalHandler(
     def gen_removed_entity_workunits(
         self,
         keep_previous: Sequence[StaleRemovalKeepPrevious] = (),
-        kept_any: bool = False,
     ) -> Iterable[MetadataWorkUnit]:
         if not self.is_checkpointing_enabled() or self._ignore_old_state():
             return
@@ -342,6 +343,14 @@ class StaleEntityRemovalHandler(
             self.job_id, self.state_type_class
         )
         if not last_checkpoint:
+            if keep_previous:
+                self.report.info(
+                    title="No last run to keep entities from",
+                    message="Anything the source skipped as unchanged is not tracked, "
+                    "so it is not removed once it is gone. Run a full ingestion if "
+                    "this is not the first run.",
+                    context=f"job_id={self.job_id}",
+                )
             return
         cur_checkpoint = self.state_provider.get_current_checkpoint(self.job_id)
         assert cur_checkpoint is not None
@@ -351,12 +360,12 @@ class StaleEntityRemovalHandler(
 
         assert self.stateful_ingestion_config
 
+        kept = 0
         # A failed run copies the whole previous state below, so keeps add nothing.
         if keep_previous and not self.report.failures:
             kept = self._keep_previous(
                 keep_previous, last_checkpoint_state, cur_checkpoint_state
             )
-            kept_any = kept_any or kept > 0
 
         # Compute per-entity-type summary before any early-exit checks
         # so the summary is always available in the report.
@@ -375,11 +384,12 @@ class StaleEntityRemovalHandler(
             )
             copy_previous_state_and_exit = True
 
-        # A run that kept entities looked at the source and found them unchanged.
+        # A run that kept last run's entities looked at the source and found them
+        # unchanged. A StaleRemovalForceKeep only says that something exists.
         if (
             not copy_previous_state_and_exit
             and self.report.events_produced == 0
-            and not kept_any
+            and not kept
         ):
             self.report.failure(
                 title="Skipping stateful ingestion / stale entity removal",

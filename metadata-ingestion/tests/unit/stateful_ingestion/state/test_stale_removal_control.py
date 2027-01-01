@@ -1,4 +1,5 @@
 import functools
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Set, Union
 
@@ -8,6 +9,7 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.control_workunit import (
     ControlWorkUnit,
+    StaleRemovalControl,
     StaleRemovalForceKeep,
     StaleRemovalKeepPrevious,
     apply_processors,
@@ -49,6 +51,20 @@ class _Config(StatefulIngestionConfigBase):
     stateful_ingestion: Optional[StatefulStaleMetadataRemovalConfig] = None
 
 
+@dataclass(kw_only=True)
+class _UnknownStaleRemovalControl(StaleRemovalControl):
+    """A kind added to the family that the stage was not taught."""
+
+
+class _OldHandler(StaleEntityRemovalHandler):
+    """Overrides the method with the signature it had before keeps existed."""
+
+    def gen_removed_entity_workunits(  # type: ignore[override]
+        self,
+    ) -> Iterable[MetadataWorkUnit]:
+        yield from super().gen_removed_entity_workunits()
+
+
 class _Source(StatefulIngestionSourceBase):
     """Yields whatever the test set for this run."""
 
@@ -56,6 +72,8 @@ class _Source(StatefulIngestionSourceBase):
     items: Callable[[], Iterable[Item]] = staticmethod(lambda: [])
     profiled: List[str] = []
     wire_by_hand = False
+    without_stage = False
+    handler_class = StaleEntityRemovalHandler
 
     def __init__(self, config: _Config, ctx: PipelineContext) -> None:
         super().__init__(config, ctx)
@@ -79,12 +97,14 @@ class _Source(StatefulIngestionSourceBase):
         return self.report
 
     def get_excluded_workunit_processors(self) -> List:
-        return [AutoStaleEntityRemovalProcessor] if self.wire_by_hand else []
+        if self.wire_by_hand or self.without_stage:
+            return [AutoStaleEntityRemovalProcessor]
+        return []
 
     def get_workunit_processors(self) -> List[Optional[MetadataWorkUnitProcessor]]:
         processors = super().get_workunit_processors()
         if self.wire_by_hand:
-            handler = StaleEntityRemovalHandler(
+            handler = self.handler_class(
                 state_provider=self.state_provider,
                 report=self.report,
                 config=self.config,
@@ -171,15 +191,26 @@ def test_keep_previous_keeps_what_it_selects_and_deletes_the_rest(
 def test_keep_previous_reads_what_the_source_learned_after_yielding_it(
     runner: _Runner,
 ) -> None:
-    runner.run(_emit("a"), _emit("b"))
+    # Processors read ahead, so a short stream would have ended either way.
+    emitted = [f"t{i}" for i in range(50)]
+    runner.run(*[_emit(n) for n in emitted], _emit("b"))
     unchanged: Set[str] = set()
 
     def items() -> Iterable[Item]:
         yield StaleRemovalKeepPrevious(where=unchanged.__contains__)
-        yield _emit("a")
+        for name in emitted:
+            yield _emit(name)
         unchanged.add(_urn("b"))
 
     assert runner.run(stream=items) == []
+
+
+def test_keep_previous_without_a_last_run_is_reported(runner: _Runner) -> None:
+    runner.run(StaleRemovalKeepPrevious(where=lambda urn: True), _emit("a"))
+    assert [i.title for i in runner.report.infos] == [
+        "No last run to keep entities from"
+    ]
+    assert not runner.report.warnings
 
 
 def test_force_keep_tracks_a_urn_the_last_run_did_not_have(runner: _Runner) -> None:
@@ -214,12 +245,14 @@ def test_a_run_that_only_keeps_still_removes_what_is_gone(runner: _Runner) -> No
             [StaleRemovalKeepPrevious(where=lambda urn: False)], id="selects-nothing"
         ),
         pytest.param([StaleRemovalForceKeep(urns=[])], id="names-nothing"),
+        # Says that `a` exists, not that the source was read.
+        pytest.param([StaleRemovalForceKeep(urns=[_urn("a")])], id="only-names"),
     ],
 )
-def test_a_run_that_neither_emits_nor_keeps_removes_nothing(
+def test_a_run_that_did_not_read_the_source_removes_nothing(
     runner: _Runner, items: List[Item]
 ) -> None:
-    runner.run(_emit("a"))
+    runner.run(_emit("a"), _emit("b"))
     assert runner.run(*items) == []
     assert runner.report.failures
 
@@ -259,6 +292,42 @@ def test_a_control_no_stage_receives_fails_the_run(
     assert runner.run(item, ControlWorkUnit(), wire_by_hand=wire_by_hand) == []
     [failure] = runner.report.failures
     assert list(failure.context) == ["ControlWorkUnit"]
+
+
+@pytest.mark.parametrize("stateful", [True, False])
+def test_a_keep_is_reported_lost_only_if_stale_removal_is_on(
+    runner: _Runner, monkeypatch: pytest.MonkeyPatch, stateful: bool
+) -> None:
+    monkeypatch.setattr(_Source, "without_stage", True)
+    runner.run(_emit("a"), StaleRemovalForceKeep(urns=[_urn("b")]), stateful=stateful)
+    assert [list(f.context) for f in runner.report.failures] == (
+        [["StaleRemovalForceKeep"]] if stateful else []
+    )
+
+
+def test_an_unknown_kind_of_keep_fails_the_run(runner: _Runner) -> None:
+    runner.run(_emit("a"), _emit("b"))
+    assert runner.run(_emit("a"), _UnknownStaleRemovalControl()) == []
+    assert runner.report.failures
+
+
+def test_a_handler_written_before_keeps_still_works(
+    runner: _Runner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_Source, "handler_class", _OldHandler)
+    runner.run(_emit("a"), _emit("gone"), wire_by_hand=True)
+    assert runner.run(_emit("a"), wire_by_hand=True) == [_urn("gone")]
+    assert not runner.report.failures
+
+
+@pytest.mark.parametrize("urns", [_urn("a"), ["a"]])
+def test_force_keep_rejects_what_is_not_a_list_of_urns(
+    urns: Union[str, List[str]],
+) -> None:
+    # A string is a sequence of strings too. Its characters would be saved as
+    # URNs, and every later run would fail to read that state.
+    with pytest.raises(ValueError):
+        StaleRemovalForceKeep(urns=urns)
 
 
 def test_profiling_does_not_remove_stale_entities_again(runner: _Runner) -> None:
