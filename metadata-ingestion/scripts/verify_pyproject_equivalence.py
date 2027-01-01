@@ -3,7 +3,7 @@
 Verify that pyproject.toml is equivalent to setup.py.
 
 Loads both files, resolves self-referencing extras in pyproject.toml,
-and compares every dependency set, entry point, and metadata field.
+and compares every dependency set, entry point, package data entry, and metadata field.
 
 Usage:
     python scripts/verify_pyproject_equivalence.py
@@ -120,6 +120,33 @@ def check_entry_points(entry_points: Dict, pyproject: Dict) -> tuple:
     return total, mismatches
 
 
+def check_package_data(package_data: Dict, pyproject: Dict) -> bool:
+    """The wheel is built from pyproject.toml, so a data file declared only in setup.py
+    is left out of it and fails at runtime with FileNotFoundError."""
+    setup_entries = {
+        (pkg, pattern) for pkg, patterns in package_data.items() for pattern in patterns
+    }
+    pyproject_package_data = (
+        pyproject.get("tool", {}).get("setuptools", {}).get("package-data", {})
+    )
+    pyproject_entries = {
+        (pkg, pattern)
+        for pkg, patterns in pyproject_package_data.items()
+        for pattern in patterns
+    }
+    if setup_entries == pyproject_entries:
+        print(f"  package-data... OK ({len(setup_entries)} entries)")
+        return True
+    print("  package-data... MISMATCH")
+    if setup_entries - pyproject_entries:
+        print(f"    In setup.py only: {sorted(setup_entries - pyproject_entries)}")
+    if pyproject_entries - setup_entries:
+        print(
+            f"    In pyproject.toml only: {sorted(pyproject_entries - setup_entries)}"
+        )
+    return False
+
+
 def main():
     ns = load_setup_py_variables()
     pyproject = load_pyproject()
@@ -195,6 +222,12 @@ def main():
     ep_total, ep_mismatches = check_entry_points(entry_points, pyproject)
     total += ep_total
     mismatches += ep_mismatches
+
+    # --- Package data ---
+    print("\n=== Package data ===")
+    total += 1
+    if not check_package_data(ns["_setup_args"].get("package_data", {}), pyproject):
+        mismatches += 1
 
     # --- Project metadata ---
     print("\n=== Project metadata ===")

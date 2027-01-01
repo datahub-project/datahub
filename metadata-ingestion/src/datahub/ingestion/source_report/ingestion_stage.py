@@ -20,6 +20,7 @@ EXTERNAL_TABLE_DDL_LINEAGE = "External table DDL Lineage"
 VIEW_PARSING = "View Parsing"
 QUERIES_EXTRACTION = "Queries Extraction"
 PROFILING = "Profiling"
+PLATFORM_INSTANCE_CLAIMS = "Platform Instance Claims"
 
 
 class IngestionHighStage(Enum):

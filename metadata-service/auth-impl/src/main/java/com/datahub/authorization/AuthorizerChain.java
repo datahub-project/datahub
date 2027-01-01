@@ -237,6 +237,14 @@ public class AuthorizerChain
     return (DataHubAuthorizer) defaultAuthorizer;
   }
 
+  /**
+   * Whether the default {@link DataHubAuthorizer} takes part in authorization. It is held even when
+   * disabled in config, but only runs when it is in the chain.
+   */
+  public boolean isDefaultAuthorizerEnabled() {
+    return authorizers.contains(defaultAuthorizer);
+  }
+
   @Override
   public Set<DataHubPolicyInfo> getActorPolicies(@Nonnull Urn actorUrn) {
     return authorizers.stream()

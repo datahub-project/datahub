@@ -141,6 +141,10 @@ GRANT SELECT_CATALOG_ROLE TO datahub_user;
 GRANT SELECT ON V_$DATABASE TO datahub_user;
 ```
 
+**Platform Instance Claim**
+
+The connector records which platform instance this server belongs to, so other sources resolve the same instance ([automatic platform instance resolution](../../../../docs/platform-instances.md#automatic-platform-instance-resolution)). Turn it off with `claim_platform_instance_connections: false`. The `V_$DATABASE` grant above also lets the claim record the server's own identifier; without it the claim is still made, and the run report says it has no server identifier.
+
 #### Multitenant (CDB/PDB) Environments
 
 In Oracle multitenant architectures (including Exadata), user data lives inside Pluggable Databases (PDBs). The Container Database root (CDB$ROOT) only contains system schemas (SYS, SYSTEM, XDB).

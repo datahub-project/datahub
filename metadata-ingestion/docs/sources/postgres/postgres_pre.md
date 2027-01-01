@@ -120,7 +120,17 @@ pg_stat_statements.track = all
 
 After changing these settings, restart PostgreSQL.
 
-#### 4. Database Access in Multi-Database Mode
+#### 4. Platform Instance Claim (Optional)
+
+The connector records which platform instance this server belongs to, so other sources resolve the same instance ([automatic platform instance resolution](../../../../docs/platform-instances.md#automatic-platform-instance-resolution)). Turn it off with `claim_platform_instance_connections: false`. To record the server's own identifier with the claim, grant `pg_monitor`:
+
+```sql
+GRANT pg_monitor TO datahub_user;
+```
+
+Without it the claim is still made, and the run report says it has no server identifier.
+
+#### 5. Database Access in Multi-Database Mode
 
 When the recipe sets neither `database` nor `sqlalchemy_uri`, the connector lists every database in `pg_database` and connects to each one that `database_pattern` allows. The DataHub user needs `CONNECT` on each of those databases:
 

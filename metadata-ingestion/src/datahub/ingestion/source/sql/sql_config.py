@@ -31,6 +31,9 @@ from datahub.configuration.validate_field_removal import pydantic_removed_field
 from datahub.ingestion.api.incremental_lineage_helper import (
     IncrementalLineageConfigMixin,
 )
+from datahub.ingestion.connection_registry.config import (
+    PlatformInstanceRegistryProducerConfigMixin,
+)
 from datahub.ingestion.glossary.classification_mixin import (
     ClassificationSourceConfigMixin,
 )
@@ -417,5 +420,9 @@ class SQLAlchemyConnectionConfig(ConfigModel):
         )
 
 
-class BasicSQLAlchemyConfig(SQLAlchemyConnectionConfig, SQLCommonConfig):
+class BasicSQLAlchemyConfig(
+    SQLAlchemyConnectionConfig,
+    SQLCommonConfig,
+    PlatformInstanceRegistryProducerConfigMixin,
+):
     pass

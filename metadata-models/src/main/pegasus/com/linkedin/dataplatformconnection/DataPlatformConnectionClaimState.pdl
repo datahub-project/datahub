@@ -1,0 +1,24 @@
+namespace com.linkedin.dataplatformconnection
+
+/**
+ * Where a claimed connection is in its life cycle.
+ */
+enum DataPlatformConnectionClaimState {
+  /**
+   * At least one pipeline presents this connection.
+   */
+  ACTIVE
+
+  /**
+   * No pipeline presents it any more. A retired alias still resolves, and an active claim
+   * for another instance may take it over.
+   */
+  RETIRED
+  /**
+   * No pipeline holds an instance on it: only recipes without a platform instance reach it, a
+   * manual claim no recipe held was removed, or an alias was removed. It resolves like no claim, and
+   * any recipe or alias may take it over. Pipelines that still reach the connection stay listed, so
+   * whoever takes it over meets their disagreement.
+   */
+  WITHDRAWN
+}

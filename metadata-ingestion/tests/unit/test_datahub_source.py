@@ -334,6 +334,16 @@ def test_datahub_source_urn_pattern_warning_when_customized():
     assert warning_found, "Expected urn_pattern_override warning not found"
 
 
+def test_platform_instance_claims_are_not_copied_by_default() -> None:
+    # The target server refuses claims written directly; its own recipes report them.
+    pattern = DataHubSourceConfig.model_validate(
+        {"database_connection": {"scheme": "mysql+pymysql", "host_port": "db:3306"}}
+    ).urn_pattern
+
+    assert not pattern.allowed("urn:li:dataPlatformConnection:" + "0" * 64)
+    assert pattern.allowed("urn:li:dataPlatformInstance:(urn:li:dataPlatform:mysql,a)")
+
+
 def test_datahub_source_no_warning_with_default_urn_pattern():
     """Test that no warning is emitted when using default urn_pattern."""
     config_dict = {

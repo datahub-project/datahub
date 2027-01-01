@@ -22,6 +22,7 @@ from datahub.ingestion.api.decorators import (
 from datahub.ingestion.api.source import Source, SourceReport
 from datahub.ingestion.api.source_helpers import auto_workunit
 from datahub.ingestion.api.workunit import MetadataWorkUnit
+from datahub.ingestion.connection_registry.config import NoConnectionClaimsConfigMixin
 from datahub.ingestion.source.sql.clickhouse import (
     ClickHouseConfig,
     clickhouse_datetime_format,
@@ -62,7 +63,9 @@ SELECT query_id
  ORDER BY event_time DESC"""
 
 
-class ClickHouseUsageConfig(ClickHouseConfig, BaseUsageConfig, EnvConfigMixin):
+class ClickHouseUsageConfig(
+    NoConnectionClaimsConfigMixin, ClickHouseConfig, BaseUsageConfig, EnvConfigMixin
+):
     email_domain: str = Field(
         description="Email domain appended to ClickHouse usernames to build the "
         "user URNs surfaced in usage statistics."

@@ -1,0 +1,350 @@
+import json
+from pathlib import Path
+from typing import List, Optional, Tuple
+from unittest.mock import MagicMock
+
+from datahub.ingestion.connection_registry.namespace import (
+    NORMALIZER_VERSION,
+    make_connection_key,
+)
+from datahub.ingestion.connection_registry.resolver import (
+    PlatformInstanceRegistryReport,
+    PlatformInstanceResolver,
+)
+from datahub.ingestion.graph.client import (
+    PlatformInstanceSnapshotConflicted,
+    PlatformInstanceSnapshotEntry,
+)
+
+
+def _entry(
+    platform: str,
+    connection: str,
+    instance: Optional[str],
+    env: Optional[str] = "PROD",
+) -> PlatformInstanceSnapshotEntry:
+    key = make_connection_key(connection, platform=platform)
+    assert key is not None
+    return {"platform": platform, "key": key.id, "instance": instance, "env": env}
+
+
+def _resolver(
+    entries: List[PlatformInstanceSnapshotEntry],
+    registry_overrides_config: bool = False,
+) -> PlatformInstanceResolver:
+    return PlatformInstanceResolver.from_snapshot(
+        {"normalizerVersion": 1, "entries": entries},
+        registry_overrides_config=registry_overrides_config,
+    )
+
+
+def test_tableau_host_resolves_to_snowflake_connector_claim() -> None:
+    # The Snowflake connector claimed the account it connects to by account id; Tableau
+    # only sees the URL host.
+    resolver = _resolver([_entry("snowflake", "ACME_PROD", "prod_a")])
+
+    res = resolver.resolve("snowflake", "acme-prod.snowflakecomputing.com", label="c")
+
+    assert res.resolved and res.instance == "prod_a"
+    assert resolver.report.resolved_from_registry == 1
+
+
+def test_reports_name_a_connection_by_its_label_alone() -> None:
+    resolver = _resolver([_entry("postgres", "db.example.com", "pg_a")])
+
+    found = resolver.resolve("postgres", "db.example.com", label="server a")
+    resolver.resolve(
+        "postgres", "db.example.com", configured_instance="x", label="server a"
+    )
+    resolver.resolve("postgres", "other.example.com", label="server b")
+
+    assert found.resolved and found.instance == "pg_a"
+    reported = repr((resolver.report.drift, resolver.report.unresolved_connections))
+    assert "example.com" not in reported
+    assert list(resolver.report.unresolved_connections) == ["server b"]
+    assert [m.split(":", 1)[0] for m in resolver.report.drift] == ["server a"]
+
+
+def test_claim_without_instance_is_a_hit() -> None:
+    resolver = _resolver([_entry("snowflake", "acme-prod", None)])
+
+    res = resolver.resolve("snowflake", "acme-prod.snowflakecomputing.com", label="c")
+
+    assert res.resolved and res.instance is None
+
+
+def test_configured_instance_wins_and_disagreement_is_drift() -> None:
+    resolver = _resolver([_entry("snowflake", "acme-prod", "prod_a")])
+
+    res = resolver.resolve(
+        "snowflake", "acme-prod", configured_instance="legacy", label="c"
+    )
+
+    assert res.instance == "legacy"
+    assert len(resolver.report.drift) == 1
+    assert resolver.report.resolved_from_registry == 0
+
+
+def test_registry_overrides_config_when_opted_in() -> None:
+    resolver = _resolver(
+        [_entry("snowflake", "acme-prod", "prod_a")], registry_overrides_config=True
+    )
+
+    assert resolver.resolve(
+        "snowflake", "acme-prod", configured_instance="legacy", label="c"
+    ).instance == ("prod_a")
+
+
+def test_miss_is_reported_and_unresolved() -> None:
+    resolver = _resolver([])
+
+    res = resolver.resolve("postgres", "pg-replica.internal:5432", label="c")
+
+    assert not res.resolved
+    assert resolver.report.unresolved == 1
+    assert list(resolver.report.unresolved_connections) == ["c"]
+
+
+def test_a_conflicted_claim_is_reported_with_who_uses_which_instance() -> None:
+    key = make_connection_key("pg.internal:5432", platform="postgres")
+    assert key is not None
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {
+            "normalizerVersion": NORMALIZER_VERSION,
+            "entries": [],
+            "conflicted": [
+                {
+                    "platform": "postgres",
+                    "key": key.id,
+                    "dispute": "analytics uses pg_c; reporting uses no instance",
+                }
+            ],
+        }
+    )
+
+    res = resolver.resolve("postgres", "pg.internal:5432", label="orders view")
+
+    assert not res.resolved
+    # Told apart from a plain miss, and named, so the lineage owner can find the cause.
+    assert resolver.report.unresolved == 0
+    assert resolver.report.conflicted == 1
+    (reported,) = list(resolver.report.conflicted_connections)
+    assert reported == "orders view: analytics uses pg_c; reporting uses no instance"
+
+
+def test_a_disputed_claim_that_still_resolves_says_so() -> None:
+    key = make_connection_key("pg.internal:5432", platform="postgres")
+    assert key is not None
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {
+            "normalizerVersion": NORMALIZER_VERSION,
+            "entries": [
+                {
+                    "platform": "postgres",
+                    "key": key.id,
+                    "instance": "billing_prod",
+                    "state": "ACTIVE",
+                    "dispute": "finance uses finance_prod",
+                }
+            ],
+        }
+    )
+
+    res = resolver.resolve("postgres", "pg.internal:5432", label="orders view")
+
+    assert res.resolved and res.instance == "billing_prod"
+    assert res.disputed is not None
+    # Lineage keeps resolving, but its owner can see the other recipe's tables may not.
+    assert resolver.report.resolved_disputed == 1
+    (reported,) = list(resolver.report.disputed_connections)
+    assert reported == "orders view: finance uses finance_prod"
+
+
+def test_a_disputed_claim_that_overrides_config_still_says_so() -> None:
+    key = make_connection_key("pg.internal:5432", platform="postgres")
+    assert key is not None
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {
+            "normalizerVersion": NORMALIZER_VERSION,
+            "entries": [
+                {
+                    "platform": "postgres",
+                    "key": key.id,
+                    "instance": "billing_prod",
+                    "state": "ACTIVE",
+                    "dispute": "finance uses finance_prod",
+                }
+            ],
+        },
+        registry_overrides_config=True,
+    )
+
+    res = resolver.resolve(
+        "postgres", "pg.internal:5432", "old_name", label="orders view"
+    )
+
+    assert res.instance == "billing_prod"
+    assert resolver.report.resolved_disputed == 1
+
+
+def test_a_platform_that_has_no_keys_is_not_a_miss() -> None:
+    # No BigQuery address names a server, so nothing ever claims one.
+    resolver = _resolver([])
+
+    assert not resolver.resolve("bigquery", "my-project", label="c").resolved
+    assert resolver.report.unresolved == 0
+    assert not resolver.report.unresolved_connections
+
+
+def test_env_from_claim_only_replaces_a_default_env() -> None:
+    resolver = _resolver([_entry("snowflake", "acme-prod", "prod_a", env="DEV")])
+    res = resolver.resolve("snowflake", "acme-prod", label="c")
+
+    assert res.env_or("PROD", env_is_default=True) == "DEV"
+    assert res.env_or("PROD", env_is_default=False) == "PROD"
+
+
+def test_from_graph_fails_open() -> None:
+    graph = MagicMock()
+    graph.get_platform_instance_snapshot.side_effect = RuntimeError("boom")
+    report = PlatformInstanceRegistryReport()
+
+    resolver = PlatformInstanceResolver.from_graph(graph, report=report)
+
+    assert not resolver.resolve("snowflake", "acme-prod", label="c").resolved
+    assert report.snapshot_error == "boom"
+
+
+def test_from_graph_handles_server_without_registry() -> None:
+    graph = MagicMock()
+    graph.get_platform_instance_snapshot.return_value = None
+
+    resolver = PlatformInstanceResolver.from_graph(graph)
+
+    assert not resolver.report.snapshot_loaded
+    assert not resolver.resolve("snowflake", "acme-prod", label="c").resolved
+
+
+def test_normalizer_version_mismatch_is_reported() -> None:
+    report = PlatformInstanceRegistryReport()
+
+    PlatformInstanceResolver.from_snapshot(
+        {"normalizerVersion": NORMALIZER_VERSION + 1, "entries": []}, report
+    )
+
+    assert report.normalizer_version_mismatch is not None
+
+
+def test_snapshot_with_hidden_claims_is_reported() -> None:
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {"normalizerVersion": NORMALIZER_VERSION, "entries": [], "complete": False}
+    )
+
+    assert not resolver.report.snapshot_complete
+
+
+def test_drift_on_one_server_is_reported_once_whatever_the_label() -> None:
+    resolver = _resolver([_entry("postgres", "db.example.com", "pg_a")])
+
+    for label in ("table lineage", "initial sql"):
+        resolver.resolve(
+            "postgres", "db.example.com", configured_instance="x", label=label
+        )
+
+    assert [m.split(":", 1)[0] for m in resolver.report.drift] == ["table lineage"]
+
+
+def test_claims_keyed_by_another_normalizer_are_counted() -> None:
+    entry = _entry("postgres", "db.example.com", "pg_a")
+    resolver = PlatformInstanceResolver.from_snapshot(
+        {
+            "normalizerVersion": NORMALIZER_VERSION,
+            "entries": [
+                {**entry, "normalizerVersion": NORMALIZER_VERSION},
+                {**entry, "key": "other", "normalizerVersion": NORMALIZER_VERSION + 1},
+            ],
+        }
+    )
+
+    assert resolver.report.claims_from_other_normalizer == 1
+
+
+def _counts(report: PlatformInstanceRegistryReport) -> Tuple[int, int, int, int]:
+    return (
+        len(report.drift),
+        report.conflicted,
+        report.resolved_disputed,
+        report.resolved_from_registry,
+    )
+
+
+def _outcome(
+    before: Tuple[int, int, int, int], after: Tuple[int, int, int, int]
+) -> str:
+    """What the resolver reported, in the vectors' terms."""
+    changed = [a > b for a, b in zip(after, before, strict=True)]
+    for name, grew in zip(
+        ["drift", "conflicted", "registryDisputed", "registry"], changed, strict=True
+    ):
+        if grew:
+            return name
+    return "miss"
+
+
+def test_resolution_ladder_matches_the_shared_vectors() -> None:
+    # The Java resolver (Spark, the OpenLineage endpoint) reads the same cases, so both
+    # build the same URN for a dataset. Claims are keyed under the platform postgres.
+    vectors = json.loads(
+        (Path(__file__).parent / "namespace_test_vectors.json").read_text()
+    )
+    for case in vectors["resolutionLadder"]:
+        key = make_connection_key("pg.internal:5432", platform="postgres")
+        assert key is not None
+        claim = case["claim"]
+        entries: List[PlatformInstanceSnapshotEntry] = []
+        conflicted: List[PlatformInstanceSnapshotConflicted] = []
+        if claim is not None:
+            entry: PlatformInstanceSnapshotEntry = {
+                "platform": "postgres",
+                "key": key.id,
+                "instance": claim["instance"],
+                "env": claim["env"],
+            }
+            if claim["disputed"]:
+                entry["dispute"] = "other uses pg_other"
+            entries.append(entry)
+        if case["conflicted"]:
+            conflicted.append(
+                {
+                    "platform": "postgres",
+                    "key": key.id,
+                    "dispute": "one uses pg_a; other uses pg_other",
+                }
+            )
+        resolver = PlatformInstanceResolver.from_snapshot(
+            {
+                "normalizerVersion": NORMALIZER_VERSION,
+                "entries": entries,
+                "conflicted": conflicted,
+            }
+        )
+        before = _counts(resolver.report)
+
+        res = resolver.resolve(
+            case["platform"],
+            case["namespace"],
+            case["configuredInstance"],
+            label="dataset",
+        )
+
+        expect = case["expect"]
+        instance = res.instance if res.resolved else case["configuredInstance"]
+        env = res.env_or(case["env"], env_is_default=not case["envExplicit"])
+        outcome = _outcome(before, _counts(resolver.report))
+        if outcome == "miss" and case["configuredInstance"] is not None:
+            outcome = "configured"
+        assert (instance, env, outcome) == (
+            expect["instance"],
+            expect["env"],
+            expect["outcome"],
+        ), case["name"]

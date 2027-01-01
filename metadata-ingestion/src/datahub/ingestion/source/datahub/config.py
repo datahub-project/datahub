@@ -21,6 +21,8 @@ DEFAULT_URN_DENY_PATTERNS = [
     "urn:li:dataHubSecret:.*",
     "urn:li:globalSettings:.*",
     "urn:li:dataHubExecutionRequest:.*",
+    # Platform instance claims: the server refuses a claim written directly.
+    "urn:li:dataPlatformConnection:.*",
 ]
 
 DEFAULT_EXCLUDE_ASPECTS = {

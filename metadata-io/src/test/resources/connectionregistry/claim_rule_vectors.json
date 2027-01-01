@@ -1,0 +1,648 @@
+{
+  "_comment": "How GMS decides a claim: when it counts as established, and when recipes that disagree keep it from resolving. Only the server applies these rules; what clients also compute stays in metadata-ingestion's namespace_test_vectors.json.",
+  "establishedRule": [
+    {
+      "name": "no recipe disagrees",
+      "previous": null,
+      "proposed": {
+        "instance": "a",
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          }
+        ]
+      },
+      "established": true
+    },
+    {
+      "name": "a second recipe on the claim's instance agrees",
+      "previous": null,
+      "proposed": {
+        "instance": "a",
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          },
+          {
+            "pipeline": "other_0",
+            "instance": "a",
+            "fingerprints": []
+          }
+        ]
+      },
+      "established": true
+    },
+    {
+      "name": "a new claim with a disagreeing recipe",
+      "previous": null,
+      "proposed": {
+        "instance": "a",
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          },
+          {
+            "pipeline": "other_0",
+            "instance": "b",
+            "fingerprints": []
+          }
+        ]
+      },
+      "established": false
+    },
+    {
+      "name": "no instance disagrees too",
+      "previous": null,
+      "proposed": {
+        "instance": "a",
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          },
+          {
+            "pipeline": "other_0",
+            "instance": null,
+            "fingerprints": []
+          }
+        ]
+      },
+      "established": false
+    },
+    {
+      "name": "an established claim keeps resolving when a newcomer disagrees",
+      "previous": {
+        "instance": "a",
+        "state": "ACTIVE",
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          }
+        ],
+        "established": true
+      },
+      "proposed": {
+        "instance": "a",
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          },
+          {
+            "pipeline": "other_0",
+            "instance": "b",
+            "fingerprints": []
+          }
+        ]
+      },
+      "established": true
+    },
+    {
+      "name": "a claim that never resolved stays off",
+      "previous": {
+        "instance": "a",
+        "state": "ACTIVE",
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          }
+        ],
+        "established": false
+      },
+      "proposed": {
+        "instance": "a",
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          },
+          {
+            "pipeline": "other_0",
+            "instance": "b",
+            "fingerprints": []
+          }
+        ]
+      },
+      "established": false
+    },
+    {
+      "name": "a holder carries an established claim to a new instance",
+      "previous": {
+        "instance": "a",
+        "state": "ACTIVE",
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          }
+        ],
+        "established": true
+      },
+      "proposed": {
+        "instance": "c",
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "c",
+            "fingerprints": []
+          },
+          {
+            "pipeline": "other_0",
+            "instance": "b",
+            "fingerprints": []
+          }
+        ]
+      },
+      "established": true
+    },
+    {
+      "name": "a recipe that disagreed takes the claim over and starts unestablished",
+      "previous": {
+        "instance": "a",
+        "state": "ACTIVE",
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          }
+        ],
+        "established": true
+      },
+      "proposed": {
+        "instance": "b",
+        "participants": [
+          {
+            "pipeline": "p2",
+            "instance": "b",
+            "fingerprints": []
+          },
+          {
+            "pipeline": "other_0",
+            "instance": "a",
+            "fingerprints": []
+          }
+        ]
+      },
+      "established": false
+    },
+    {
+      "name": "claiming from a withdrawn claim starts over",
+      "previous": {
+        "instance": null,
+        "state": "WITHDRAWN",
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": null,
+            "fingerprints": []
+          }
+        ],
+        "established": true
+      },
+      "proposed": {
+        "instance": "a",
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          },
+          {
+            "pipeline": "other_0",
+            "instance": "b",
+            "fingerprints": []
+          }
+        ]
+      },
+      "established": false
+    },
+    {
+      "name": "a recipe on another server does not change whether it resolved before",
+      "previous": {
+        "instance": "a",
+        "state": "ACTIVE",
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          }
+        ],
+        "established": true
+      },
+      "proposed": {
+        "instance": "a",
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": [
+              "x"
+            ]
+          },
+          {
+            "pipeline": "other_0",
+            "instance": "b",
+            "fingerprints": [
+              "y"
+            ]
+          }
+        ]
+      },
+      "established": true
+    },
+    {
+      "name": "a recipe on the same server under another name does not",
+      "previous": {
+        "instance": "a",
+        "state": "ACTIVE",
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          }
+        ],
+        "established": true
+      },
+      "proposed": {
+        "instance": "a",
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": [
+              "x"
+            ]
+          },
+          {
+            "pipeline": "other_0",
+            "instance": "b",
+            "fingerprints": [
+              "x"
+            ]
+          }
+        ]
+      },
+      "established": true
+    },
+    {
+      "name": "a conflict with no known server is not another server",
+      "previous": {
+        "instance": "a",
+        "state": "ACTIVE",
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          }
+        ],
+        "established": true
+      },
+      "proposed": {
+        "instance": "a",
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": [
+              "x"
+            ]
+          },
+          {
+            "pipeline": "other_0",
+            "instance": "b",
+            "fingerprints": []
+          }
+        ]
+      },
+      "established": true
+    },
+    {
+      "name": "a disagreeing recipe's server is not the claim's",
+      "previous": {
+        "instance": "a",
+        "state": "ACTIVE",
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          }
+        ],
+        "established": true
+      },
+      "proposed": {
+        "instance": "a",
+        "participants": [
+          {
+            "pipeline": "p1",
+            "instance": "a",
+            "fingerprints": []
+          },
+          {
+            "pipeline": "p2",
+            "instance": "b",
+            "fingerprints": [
+              "x"
+            ]
+          },
+          {
+            "pipeline": "p3",
+            "instance": "c",
+            "fingerprints": [
+              "y"
+            ]
+          }
+        ]
+      },
+      "established": true
+    }
+  ],
+  "conflictRule": [
+    {
+      "name": "no other participant",
+      "origin": "CONNECTOR",
+      "state": "ACTIVE",
+      "instance": "a",
+      "established": false,
+      "disputed": false,
+      "conflicted": false,
+      "others": [],
+      "resolution": "RESOLVES"
+    },
+    {
+      "name": "another holder agrees",
+      "origin": "CONNECTOR",
+      "state": "ACTIVE",
+      "instance": "a",
+      "established": false,
+      "disputed": false,
+      "conflicted": false,
+      "others": [
+        "a"
+      ],
+      "resolution": "RESOLVES"
+    },
+    {
+      "name": "never resolved, another instance",
+      "origin": "CONNECTOR",
+      "state": "ACTIVE",
+      "instance": "a",
+      "established": false,
+      "disputed": true,
+      "conflicted": true,
+      "others": [
+        "b"
+      ],
+      "resolution": "CONFLICTED"
+    },
+    {
+      "name": "never resolved, a recipe without an instance",
+      "origin": "CONNECTOR",
+      "state": "ACTIVE",
+      "instance": "a",
+      "established": false,
+      "disputed": true,
+      "conflicted": true,
+      "others": [
+        null
+      ],
+      "resolution": "CONFLICTED"
+    },
+    {
+      "name": "claim without an instance, a recipe with one",
+      "origin": "CONNECTOR",
+      "state": "ACTIVE",
+      "instance": null,
+      "established": false,
+      "disputed": true,
+      "conflicted": true,
+      "others": [
+        "a"
+      ],
+      "resolution": "CONFLICTED"
+    },
+    {
+      "name": "established and active keeps resolving",
+      "origin": "CONNECTOR",
+      "state": "ACTIVE",
+      "instance": "a",
+      "established": true,
+      "disputed": true,
+      "conflicted": false,
+      "others": [
+        "b"
+      ],
+      "resolution": "RESOLVES_DISPUTED"
+    },
+    {
+      "name": "established but retired is off",
+      "origin": "CONNECTOR",
+      "state": "RETIRED",
+      "instance": "a",
+      "established": true,
+      "disputed": true,
+      "conflicted": true,
+      "others": [
+        "b"
+      ],
+      "resolution": "CONFLICTED"
+    },
+    {
+      "name": "retired, never resolved",
+      "origin": "CONNECTOR",
+      "state": "RETIRED",
+      "instance": "a",
+      "established": false,
+      "disputed": true,
+      "conflicted": true,
+      "others": [
+        "b"
+      ],
+      "resolution": "CONFLICTED"
+    },
+    {
+      "name": "manual is never disputed",
+      "origin": "MANUAL",
+      "state": "ACTIVE",
+      "instance": "a",
+      "established": false,
+      "disputed": false,
+      "conflicted": false,
+      "others": [
+        "b"
+      ],
+      "resolution": "RESOLVES"
+    },
+    {
+      "name": "one agrees, one does not",
+      "origin": "CONNECTOR",
+      "state": "ACTIVE",
+      "instance": "a",
+      "established": false,
+      "disputed": true,
+      "conflicted": true,
+      "others": [
+        "a",
+        "b"
+      ],
+      "resolution": "CONFLICTED"
+    },
+    {
+      "name": "withdrawn",
+      "origin": "CONNECTOR",
+      "state": "WITHDRAWN",
+      "instance": null,
+      "established": true,
+      "others": [],
+      "disputed": false,
+      "conflicted": false,
+      "resolution": "WITHDRAWN"
+    },
+    {
+      "name": "retired without an instance, as an earlier build withdrew",
+      "origin": "CONNECTOR",
+      "state": "RETIRED",
+      "instance": null,
+      "established": true,
+      "others": [],
+      "disputed": false,
+      "conflicted": false,
+      "resolution": "WITHDRAWN"
+    },
+    {
+      "name": "withdrawn while a recipe claims an instance",
+      "origin": "CONNECTOR",
+      "state": "WITHDRAWN",
+      "instance": null,
+      "established": true,
+      "others": [
+        "a"
+      ],
+      "disputed": true,
+      "conflicted": true,
+      "resolution": "CONFLICTED"
+    },
+    {
+      "name": "established, the other recipe reads another server",
+      "origin": "CONNECTOR",
+      "state": "ACTIVE",
+      "instance": "a",
+      "established": true,
+      "others": [
+        "b"
+      ],
+      "holderServer": "x",
+      "otherServers": [
+        "y"
+      ],
+      "disputed": true,
+      "conflicted": true,
+      "resolution": "CONFLICTED"
+    },
+    {
+      "name": "established, the other recipe reads the same server",
+      "origin": "CONNECTOR",
+      "state": "ACTIVE",
+      "instance": "a",
+      "established": true,
+      "others": [
+        "b"
+      ],
+      "holderServer": "x",
+      "otherServers": [
+        "x"
+      ],
+      "disputed": true,
+      "conflicted": false,
+      "resolution": "RESOLVES_DISPUTED"
+    },
+    {
+      "name": "established, the other recipe's server is unknown",
+      "origin": "CONNECTOR",
+      "state": "ACTIVE",
+      "instance": "a",
+      "established": true,
+      "others": [
+        "b"
+      ],
+      "holderServer": "x",
+      "otherServers": [
+        null
+      ],
+      "disputed": true,
+      "conflicted": false,
+      "resolution": "RESOLVES_DISPUTED"
+    },
+    {
+      "name": "established, the holder's server is unknown",
+      "origin": "CONNECTOR",
+      "state": "ACTIVE",
+      "instance": "a",
+      "established": true,
+      "others": [
+        "b"
+      ],
+      "holderServer": null,
+      "otherServers": [
+        "y"
+      ],
+      "disputed": true,
+      "conflicted": false,
+      "resolution": "RESOLVES_DISPUTED"
+    },
+    {
+      "name": "established, one of two other recipes reads another server",
+      "origin": "CONNECTOR",
+      "state": "ACTIVE",
+      "instance": "a",
+      "established": true,
+      "others": [
+        "b",
+        "c"
+      ],
+      "holderServer": "x",
+      "otherServers": [
+        "x",
+        "y"
+      ],
+      "disputed": true,
+      "conflicted": true,
+      "resolution": "CONFLICTED"
+    },
+    {
+      "name": "manual, another server",
+      "origin": "MANUAL",
+      "state": "ACTIVE",
+      "instance": "a",
+      "established": true,
+      "others": [
+        "b"
+      ],
+      "holderServer": "x",
+      "otherServers": [
+        "y"
+      ],
+      "disputed": false,
+      "conflicted": false,
+      "resolution": "RESOLVES"
+    }
+  ]
+}
