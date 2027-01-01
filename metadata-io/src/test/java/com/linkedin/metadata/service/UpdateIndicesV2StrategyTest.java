@@ -1050,6 +1050,69 @@ public class UpdateIndicesV2StrategyTest {
   }
 
   @Test
+  public void testProcessBatch_UnindexableTimeseriesEventDoesNotDropRestOfBatch() throws Exception {
+    AspectSpec tsSpec = mock(AspectSpec.class);
+    when(tsSpec.getName()).thenReturn("assertionRunEvent");
+    when(tsSpec.isTimeseries()).thenReturn(true);
+    when(tsSpec.getTimeseriesFieldSpecs()).thenReturn(Collections.emptyList());
+    when(tsSpec.getTimeseriesFieldCollectionSpecs()).thenReturn(Collections.emptyList());
+    AspectSpec ownershipSpec = mock(AspectSpec.class);
+    when(ownershipSpec.getName()).thenReturn("ownership");
+    when(ownershipSpec.isTimeseries()).thenReturn(false);
+
+    // The transformer rejects a partitionSpec that sets both partition and timePartition.
+    DataMap bothPartitions = new DataMap();
+    bothPartitions.put("partition", "FULL_TABLE_SNAPSHOT");
+    bothPartitions.put("timePartition", new DataMap());
+    DataMap unindexableData = new DataMap();
+    unindexableData.put("timestampMillis", 1L);
+    unindexableData.put("partitionSpec", bothPartitions);
+    DataMap validData = new DataMap();
+    validData.put("timestampMillis", 2L);
+    RecordTemplate unindexable = mock(RecordTemplate.class);
+    RecordTemplate valid = mock(RecordTemplate.class);
+    RecordTemplate ownership = mock(RecordTemplate.class);
+    when(unindexable.data()).thenReturn(unindexableData);
+    when(valid.data()).thenReturn(validData);
+
+    Urn otherUrn = UrnUtils.getUrn("urn:li:dataset:(urn:li:dataPlatform:hdfs,OtherDataset,PROD)");
+    MCLItem first =
+        makeEvent("assertionRunEvent", tsSpec, unindexable, null, "run-1", ChangeType.UPSERT);
+    MCLItem second =
+        makeEvent("assertionRunEvent", tsSpec, valid, null, "run-1", ChangeType.UPSERT);
+    MCLItem other =
+        makeEvent("ownership", ownershipSpec, ownership, null, "run-1", ChangeType.UPSERT);
+    when(other.getUrn()).thenReturn(otherUrn);
+
+    when(searchDocumentTransformer.transformAspect(
+            any(OperationContext.class),
+            any(Urn.class),
+            any(RecordTemplate.class),
+            any(AspectSpec.class),
+            eq(false),
+            any(AuditStamp.class)))
+        .thenReturn(Optional.empty());
+
+    Map<Urn, List<MCLItem>> grouped = new LinkedHashMap<>();
+    grouped.put(testUrn, List.of(first, second));
+    grouped.put(otherUrn, List.of(other));
+    strategy.processBatch(operationContext, grouped, false);
+
+    // The valid event of the same urn still reaches the timeseries index...
+    verify(timeseriesAspectService, times(1))
+        .upsertDocument(any(OperationContext.class), anyString(), anyString(), anyString(), any());
+    // ...and the next urn of the batch is still processed.
+    verify(searchDocumentTransformer)
+        .transformAspect(
+            any(OperationContext.class),
+            eq(otherUrn),
+            eq(ownership),
+            eq(ownershipSpec),
+            eq(false),
+            any(AuditStamp.class));
+  }
+
+  @Test
   public void testProcessBatch_CoalesceAppendsRunIdsFromPredecessors() throws Exception {
     AspectSpec ownershipSpec = mock(AspectSpec.class);
     when(ownershipSpec.getName()).thenReturn("ownership");
