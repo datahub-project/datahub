@@ -1,10 +1,12 @@
 from typing import Any, Dict
 
 import pytest
+from pydantic import ValidationError
 
 from datahub.ingestion.source.grafana.models import (
     Dashboard,
     Folder,
+    FolderListing,
     Panel,
 )
 
@@ -369,6 +371,24 @@ def test_dashboard_missing_created_by():
 def test_folder_without_title_is_named_after_uid_or_id(folder_data, expected_title):
     # Only a folder with no id is skipped; one without a title is still ingested.
     assert Folder.model_validate(folder_data).title == expected_title
+
+
+def test_folder_is_frozen():
+    folder = Folder.model_validate(
+        {"id": 1, "uid": "f1", "title": "Frozen", "folderId": 0}
+    )
+    assert folder.id == "1"
+    assert folder.folder_id == "0"
+    with pytest.raises(ValidationError):
+        folder.id = "2"  # type: ignore[misc]
+
+
+def test_folder_listing_has_errors():
+    dup = Folder.model_validate({"id": "1", "title": "Dup"})
+    assert FolderListing().has_errors is False
+    assert FolderListing(unparseable=1).has_errors is True
+    assert FolderListing(had_errors=True).has_errors is True
+    assert FolderListing(duplicate_across_pages=[dup]).has_errors is True
 
 
 @pytest.mark.parametrize(

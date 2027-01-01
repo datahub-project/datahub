@@ -19,8 +19,8 @@ from datahub.ingestion.source.grafana.constants import (
     DASHBOARD_SEARCH_ERROR_MESSAGE,
     DASHBOARD_SEARCH_ERROR_TITLE,
     DASHBOARD_SEARCH_UNEXPECTED_RESPONSE_MESSAGE,
-    FOLDER_DUPLICATE_ACROSS_PAGES_MESSAGE,
-    FOLDER_DUPLICATE_ACROSS_PAGES_TITLE,
+    FOLDER_DUPLICATE_IN_PAGE_MESSAGE,
+    FOLDER_DUPLICATE_IN_PAGE_TITLE,
     FOLDER_FETCH_ERROR_MESSAGE,
     FOLDER_FETCH_ERROR_TITLE,
     FOLDER_PARSE_ERROR_MESSAGE,
@@ -143,15 +143,15 @@ class GrafanaAPIClient:
                         folder.id,
                         folder.title,
                     )
+                    self.report.info(
+                        title=FOLDER_DUPLICATE_IN_PAGE_TITLE,
+                        message=FOLDER_DUPLICATE_IN_PAGE_MESSAGE,
+                        context=f"{folder.title} (id {folder.id})",
+                    )
                     continue
                 page_ids.add(folder.id)
                 if folder.id in seen_ids_prior_pages:
-                    listing.had_errors = True
-                    self.report.failure(
-                        title=FOLDER_DUPLICATE_ACROSS_PAGES_TITLE,
-                        message=FOLDER_DUPLICATE_ACROSS_PAGES_MESSAGE,
-                        context=f"{folder.title} (id {folder.id})",
-                    )
+                    listing.duplicate_across_pages.append(folder)
                     continue
                 listing.folders.append(folder)
             seen_ids_prior_pages.update(page_ids)

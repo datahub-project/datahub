@@ -145,40 +145,49 @@ def _find_cycle_member(
 
 def _is_unlisted_parent_filtered(
     folder: Folder,
-    resolved: ResolvedFolderParent,
-    by_id: Dict[str, Folder],
+    root_outcome: Optional[FolderParentOutcome],
     folder_pattern: AllowDenyPattern,
 ) -> bool:
     if not folder.folder_title:
         return False
-    parent_unlisted = resolved.status == ParentResolutionStatus.UNRESOLVED or (
-        resolved.status == ParentResolutionStatus.RESOLVED
-        and resolved.parent_id not in by_id
-    )
-    return parent_unlisted and not folder_pattern.allowed(folder.folder_title)
+    return root_outcome in {
+        FolderParentOutcome.PARENT_MISSING,
+        FolderParentOutcome.PARENT_UID_MISMATCH,
+    } and not folder_pattern.allowed(folder.folder_title)
 
 
 def _collect_filtered_ids(
     folders: Sequence[Folder],
-    by_id: Dict[str, Folder],
-    resolved_parents: Dict[str, ResolvedFolderParent],
+    root_outcomes: Dict[str, Optional[FolderParentOutcome]],
     children_by_parent: Dict[str, List[Folder]],
     folder_pattern: AllowDenyPattern,
 ) -> Set[str]:
     """Return IDs of folders failing folder_pattern (including unlisted direct
     parents via folderTitle) and all of their descendants."""
+    filter_children_by_parent: Dict[str, List[Folder]] = {
+        parent_id: list(children) for parent_id, children in children_by_parent.items()
+    }
+    for folder in folders:
+        if (
+            root_outcomes[folder.id] == FolderParentOutcome.PARENT_UID_MISMATCH
+            and folder.folder_id is not None
+        ):
+            # The legacy folderId names a listed folder even though folderUid
+            # didn't match; cascade exclusion from that parent without nesting under it.
+            filter_children_by_parent.setdefault(folder.folder_id, []).append(folder)
+
     filtered_ids: Set[str] = {
         folder.id
         for folder in folders
         if not folder_pattern.allowed(folder.title)
         or _is_unlisted_parent_filtered(
-            folder, resolved_parents[folder.id], by_id, folder_pattern
+            folder, root_outcomes[folder.id], folder_pattern
         )
     }
     queue: List[str] = list(filtered_ids)
     while queue:
         current_id = queue.pop()
-        for child in children_by_parent.get(current_id, []):
+        for child in filter_children_by_parent.get(current_id, []):
             if child.id not in filtered_ids:
                 filtered_ids.add(child.id)
                 queue.append(child.id)
@@ -221,20 +230,20 @@ def order_folders(
     resolved_parents: Dict[str, ResolvedFolderParent] = {
         folder.id: resolve_folder_parent(folder, uid_to_id) for folder in folders
     }
+    root_outcomes: Dict[str, Optional[FolderParentOutcome]] = {
+        folder.id: _initial_root_outcome(folder, resolved_parents[folder.id], by_id)
+        for folder in folders
+    }
 
     children_by_parent: Dict[str, List[Folder]] = {}
     for folder in folders:
-        resolved = resolved_parents[folder.id]
-        if (
-            resolved.status == ParentResolutionStatus.RESOLVED
-            and resolved.parent_id is not None
-            and resolved.parent_id != folder.id
-            and resolved.parent_id in by_id
-        ):
-            children_by_parent.setdefault(resolved.parent_id, []).append(folder)
+        if root_outcomes[folder.id] is None:
+            parent_id = resolved_parents[folder.id].parent_id
+            assert parent_id is not None
+            children_by_parent.setdefault(parent_id, []).append(folder)
 
     filtered_ids = _collect_filtered_ids(
-        folders, by_id, resolved_parents, children_by_parent, folder_pattern
+        folders, root_outcomes, children_by_parent, folder_pattern
     )
     ordered: List[OrderedFolder] = []
     emitted_ids: Set[str] = set()
@@ -260,7 +269,7 @@ def order_folders(
     for folder in folders:
         if folder.id in filtered_ids:
             continue
-        root_outcome = _initial_root_outcome(folder, resolved_parents[folder.id], by_id)
+        root_outcome = root_outcomes[folder.id]
         if root_outcome is not None:
             emit_subtree(folder, root_outcome)
 

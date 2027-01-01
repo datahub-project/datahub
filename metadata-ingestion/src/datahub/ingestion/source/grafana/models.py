@@ -346,6 +346,8 @@ class DashboardSearchHit(_GrafanaBaseModel):
 class Folder(_GrafanaBaseModel):
     """Represents a Grafana folder."""
 
+    model_config = ConfigDict(frozen=True)
+
     id: str
     title: str
     uid: Optional[str] = None
@@ -394,9 +396,16 @@ class DashboardListing:
 
 @dataclass
 class FolderListing:
-    """The folders /api/search returned, how many could not be parsed, and whether
-    any listing errors (fetch, non-list, repeated page, or cross-page duplicate) occurred."""
+    """The folders /api/search returned, along with parse, page-level, and
+    cross-page duplicate errors (unified by has_errors)."""
 
     folders: List[Folder] = field(default_factory=list)
     unparseable: int = 0
     had_errors: bool = False
+    duplicate_across_pages: List[Folder] = field(default_factory=list)
+
+    @property
+    def has_errors(self) -> bool:
+        return (
+            self.unparseable > 0 or self.had_errors or bool(self.duplicate_across_pages)
+        )

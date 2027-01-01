@@ -5,11 +5,7 @@ import requests
 from typing_extensions import assert_never
 
 from datahub.cli import config_utils
-from datahub.configuration.env_vars import (
-    DEFAULT_SINK_KAFKA,
-    DEFAULT_SINK_REST,
-    get_ingestion_default_sink,
-)
+from datahub.configuration.env_vars import DEFAULT_SINK_REST
 from datahub.configuration.gms_url import fixup_gms_url
 from datahub.emitter.mce_builder import (
     make_chart_urn,
@@ -39,6 +35,9 @@ from datahub.ingestion.source.grafana.constants import (
     DASHBOARD_WITHOUT_FOLDER_ID_TITLE,
     DASHBOARDS_SKIPPED_MESSAGE,
     DASHBOARDS_SKIPPED_TITLE,
+    FOLDER_DUPLICATE_ACROSS_PAGES_MESSAGE,
+    FOLDER_DUPLICATE_ACROSS_PAGES_TITLE,
+    FOLDER_DUPLICATE_ACROSS_PAGES_WARNING_MESSAGE,
     FOLDER_PARENT_CONTEXT_TEMPLATE,
     FOLDER_PARENT_CYCLE_MESSAGE,
     FOLDER_PARENT_CYCLE_TITLE,
@@ -55,6 +54,7 @@ from datahub.ingestion.source.grafana.constants import (
     FOLDER_STALE_PARENT_CLEAR_ERROR_TITLE,
     FOLDERS_UNPARSEABLE_MESSAGE,
     FOLDERS_UNPARSEABLE_TITLE,
+    GMS_SERVER_FROM_ENV_SENTINEL,
     GRAFANA_BASIC_EXTRACTION,
     GRAFANA_DASHBOARD_EXTRACTION,
     GRAFANA_FOLDER_EXTRACTION,
@@ -286,7 +286,21 @@ class GrafanaSource(StatefulIngestionSourceBase):
                     message=FOLDERS_UNPARSEABLE_MESSAGE,
                     context=f"{listing.unparseable} folder(s)",
                 )
-            has_folder_listing_errors = listing.unparseable > 0 or listing.had_errors
+            for duplicate in listing.duplicate_across_pages:
+                context = f"{duplicate.title} (id {duplicate.id})"
+                if self._removes_stale_metadata():
+                    self.report.failure(
+                        title=FOLDER_DUPLICATE_ACROSS_PAGES_TITLE,
+                        message=FOLDER_DUPLICATE_ACROSS_PAGES_MESSAGE,
+                        context=context,
+                    )
+                else:
+                    self.report.warning(
+                        title=FOLDER_DUPLICATE_ACROSS_PAGES_TITLE,
+                        message=FOLDER_DUPLICATE_ACROSS_PAGES_WARNING_MESSAGE,
+                        context=context,
+                    )
+            has_folder_listing_errors = listing.has_errors
             hierarchy = order_folders(listing.folders, self.config.folder_pattern)
             self._folder_placements = hierarchy.placements()
             root_folder_urns: List[str] = []
@@ -300,7 +314,7 @@ class GrafanaSource(StatefulIngestionSourceBase):
                 yield from self._process_folder(
                     item.folder, parent_folder_id=item.parent_folder_id
                 )
-                if item.parent_folder_id is None:
+                if item.outcome == FolderParentOutcome.ROOT:
                     root_folder_urns.append(self._folder_key(item.folder.id).as_urn())
             self._clear_stale_parent_containers(
                 root_folder_urns,
@@ -366,36 +380,35 @@ class GrafanaSource(StatefulIngestionSourceBase):
             exc=exc,
         )
 
-    def _graph_matches_rest_sink(self, graph: DataHubGraph) -> bool:
-        """Return True only when the pipeline sink is datahub-rest targeting graph's server."""
+    def _graph_matches_sink(self, graph: DataHubGraph) -> bool:
+        """Return True when ctx.graph targets the same DataHub the pipeline sink writes to.
+
+        Mirrors Pipeline.__init__'s sink/graph selection in pipeline.py:
+        - When datahub_api is unset, pipeline.py derives ctx.graph from sink.to_graph(),
+          which only returns a graph for datahub-rest and datahub-kafka (via its REST
+          fallback pointing at the same DataHub), so graph and sink match automatically.
+        - When datahub_api is set explicitly, allow cleanup only when the recipe also
+          configures an explicit datahub-rest sink pointing at the same resolved server.
+        """
         pipeline_config = self.ctx.pipeline_config
         if pipeline_config is None:
             return False
+        if pipeline_config.datahub_api is None:
+            return True
 
-        graph_server = fixup_gms_url(graph._gms_server)
         sink = pipeline_config.sink
-        if sink is None:
-            if get_ingestion_default_sink() == DEFAULT_SINK_KAFKA:
-                return False
-            if pipeline_config.datahub_api is None:
-                return True
-            env_url = config_utils.get_url_from_env()
-            if not env_url:
-                return False
-            return fixup_gms_url(env_url) == graph_server
-
-        if sink.type != DEFAULT_SINK_REST:
+        if sink is None or sink.type != DEFAULT_SINK_REST:
             return False
         sink_config = sink.model_dump().get("config") or {}
         sink_server = sink_config.get("server")
         if not isinstance(sink_server, str) or not sink_server:
             return False
-        if sink_server == "__from_env__":
+        if sink_server == GMS_SERVER_FROM_ENV_SENTINEL:
             env_url = config_utils.get_url_from_env()
             if not env_url:
                 return False
             sink_server = env_url
-        return fixup_gms_url(sink_server) == graph_server
+        return fixup_gms_url(sink_server) == fixup_gms_url(graph._gms_server)
 
     def _clear_stale_parent_containers(
         self,
@@ -403,14 +416,15 @@ class GrafanaSource(StatefulIngestionSourceBase):
         *,
         has_folder_listing_errors: bool,
     ) -> None:
-        """Delete stale GMS container aspects from folders emitted at the root level in this run.
+        """Delete stale GMS container aspects from top-level (ROOT) folders in this run.
 
         gen_containers omits the container aspect when parent_container_key is None,
         so a folder that previously had a parent container in GMS would keep pointing
         at it. Because MCP ingestion does not support non-key aspect deletes, clear
         them through GMS's OpenAPI v3 deleteAspect endpoint when stateful stale removal
-        is enabled, the folder listing was complete, and the pipeline uses a matching
-        datahub-rest sink.
+        is enabled, the folder listing was complete, and ctx.graph matches the sink.
+        Note: this runs during the folder extraction stage, before the run's final
+        outcome is known and outside pipeline transformers.
         """
         if (
             not root_folder_urns
@@ -429,7 +443,7 @@ class GrafanaSource(StatefulIngestionSourceBase):
             return
 
         graph = self.ctx.graph
-        if graph is None or not self._graph_matches_rest_sink(graph):
+        if graph is None or not self._graph_matches_sink(graph):
             self.report.info(
                 title=FOLDER_STALE_PARENT_CLEANUP_UNAVAILABLE_TITLE,
                 message=FOLDER_STALE_PARENT_CLEANUP_UNAVAILABLE_MESSAGE,
@@ -450,7 +464,11 @@ class GrafanaSource(StatefulIngestionSourceBase):
                     urns=chunk,
                     aspects=[container_aspect],
                 )
-            except (requests.exceptions.RequestException, ValueError, KeyError) as e:
+            except Exception as e:
+                # Best-effort optional cleanup: get_entities delegates to
+                # _deserialize_entities (graph/openapi.py), which can re-raise
+                # AvroTypeException, AttributeError, or other deserialization errors
+                # that must not fail the run before dashboards are read.
                 self._warn_stale_parent_clear(
                     f"batch check for {len(chunk)} root folder(s)", e
                 )
@@ -472,6 +490,9 @@ class GrafanaSource(StatefulIngestionSourceBase):
                     response.raise_for_status()
                 except requests.exceptions.RequestException as e:
                     self._warn_stale_parent_clear(urn, e)
+                else:
+                    self.report.report_stale_parent_container_cleared()
+                    logger.info("Cleared stale parent container aspect for %s", urn)
 
     def _process_folder(
         self, folder: Folder, parent_folder_id: Optional[str] = None

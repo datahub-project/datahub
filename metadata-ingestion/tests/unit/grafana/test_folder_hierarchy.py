@@ -413,6 +413,38 @@ def test_order_folders_excludes_subtree_when_unlisted_parent_title_is_filtered()
     }
 
 
+def test_order_folders_excludes_subtree_when_unlisted_folder_id_parent_title_is_filtered():
+    # Legacy hit with only folderId (no folderUid) whose parent is unlisted,
+    # carrying a denied folderTitle.
+    child = Folder.model_validate(
+        {
+            "id": "2",
+            "uid": "c2",
+            "title": "Legacy Sub",
+            "folderId": "99",
+            "folderTitle": "Team A",
+        }
+    )
+    grandchild = Folder.model_validate(
+        {"id": "3", "uid": "g3", "title": "Deep", "folderUid": "c2"}
+    )
+    allowed = Folder.model_validate({"id": "4", "uid": "a4", "title": "Team B"})
+
+    hierarchy = order_folders(
+        [grandchild, child, allowed], AllowDenyPattern(deny=["^Team A$"])
+    )
+
+    assert [
+        (item.folder.id, item.outcome, item.parent_folder_id)
+        for item in hierarchy.ordered_folders
+    ] == [("4", FolderParentOutcome.ROOT, None)]
+    assert hierarchy.placements() == {
+        "2": FolderPlacement.FILTERED,
+        "3": FolderPlacement.FILTERED,
+        "4": FolderPlacement.PLACED,
+    }
+
+
 def test_order_folders_distinguishes_uid_mismatch_from_missing_parent():
     other = Folder.model_validate({"id": "1", "uid": "other", "title": "Other"})
     uid_mismatch = Folder.model_validate(
@@ -446,3 +478,42 @@ def test_order_folders_distinguishes_uid_mismatch_from_missing_parent():
         ("2", FolderParentOutcome.PARENT_UID_MISMATCH, None),
         ("3", FolderParentOutcome.PARENT_MISSING, None),
     ]
+
+
+def test_order_folders_cascades_exclusion_to_uid_mismatch_child_and_descendants():
+    # Listed parent 1 is denied; child 2 has an unresolved folderUid but points
+    # at parent 1 via folderId (with an allowed/omitted folderTitle). Exclusion
+    # must cascade from listed parent 1 through child 2 to grandchild 3.
+    denied_parent = Folder.model_validate(
+        {"id": "1", "uid": "real-uid", "title": "Denied Parent"}
+    )
+    uid_mismatch = Folder.model_validate(
+        {
+            "id": "2",
+            "uid": "c2",
+            "title": "Mismatch Child",
+            "folderUid": "stale-uid",
+            "folderId": "1",
+            "folderTitle": "Allowed Alias",
+        }
+    )
+    grandchild = Folder.model_validate(
+        {"id": "3", "uid": "g3", "title": "Grandchild", "folderUid": "c2"}
+    )
+    other = Folder.model_validate({"id": "4", "uid": "o4", "title": "Kept"})
+
+    hierarchy = order_folders(
+        [grandchild, uid_mismatch, denied_parent, other],
+        AllowDenyPattern(deny=["^Denied Parent$"]),
+    )
+
+    assert [
+        (item.folder.id, item.outcome, item.parent_folder_id)
+        for item in hierarchy.ordered_folders
+    ] == [("4", FolderParentOutcome.ROOT, None)]
+    assert hierarchy.placements() == {
+        "1": FolderPlacement.FILTERED,
+        "2": FolderPlacement.FILTERED,
+        "3": FolderPlacement.FILTERED,
+        "4": FolderPlacement.PLACED,
+    }

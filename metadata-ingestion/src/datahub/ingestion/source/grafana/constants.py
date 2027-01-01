@@ -13,6 +13,7 @@ GRAFANA_GENERAL_FOLDER_UID = "general"
 GRAFANA_FOLDER_SEARCH_PAGE_SIZE = 5000
 STALE_CONTAINER_BATCH_SIZE = 100
 STALE_CONTAINER_DELETE_PATH_TEMPLATE = "/openapi/v3/entity/{entity_type}/{urn}/{aspect}"
+GMS_SERVER_FROM_ENV_SENTINEL = "__from_env__"
 
 # Grafana-specific ingestion stages
 GRAFANA_BASIC_EXTRACTION = "Grafana Basic Dashboard Extraction"
@@ -71,13 +72,21 @@ REPEATED_PAGE_MESSAGE = (
     "later pages may be missing; the API may be ignoring the page parameter. "
     "This run removes no stale metadata, so nothing missing is soft-deleted."
 )
+FOLDER_DUPLICATE_IN_PAGE_TITLE = "Duplicate folder in page"
+FOLDER_DUPLICATE_IN_PAGE_MESSAGE = (
+    "Grafana returned the same folder id more than once on a single page of "
+    "/api/search?type=dash-folder; only the first entry was kept."
+)
 FOLDER_DUPLICATE_ACROSS_PAGES_TITLE = "Duplicate folder across pages"
-FOLDER_DUPLICATE_ACROSS_PAGES_MESSAGE = (
+FOLDER_DUPLICATE_ACROSS_PAGES_WARNING_MESSAGE = (
     "Grafana returned the same folder id on multiple pages of "
     "/api/search?type=dash-folder. Because /api/search sorts by title without a "
     "tie-breaker, folders sharing a title across a page boundary can repeat while "
-    "another folder is skipped. This run removes no stale metadata, so nothing "
-    "missing is soft-deleted."
+    "another folder is skipped."
+)
+FOLDER_DUPLICATE_ACROSS_PAGES_MESSAGE = (
+    f"{FOLDER_DUPLICATE_ACROSS_PAGES_WARNING_MESSAGE} "
+    "This run removes no stale metadata, so nothing missing is soft-deleted."
 )
 _FOLDER_LISTING_ERROR_TITLES_TEXT = (
     f"{FOLDER_FETCH_ERROR_TITLE}, {FOLDER_PARSE_ERROR_TITLE}, "
@@ -172,9 +181,9 @@ FOLDER_STALE_PARENT_CLEANUP_UNAVAILABLE_TITLE = (
 )
 FOLDER_STALE_PARENT_CLEANUP_UNAVAILABLE_MESSAGE = (
     "Root folders were not checked for stale parent container links because this "
-    "pipeline does not use a datahub-rest sink pointing at the same GMS server as "
-    "the DataHub graph connection. If a previously nested folder was moved to root, "
-    "its prior container aspect may remain until cleared."
+    "pipeline has no DataHub graph connection matching the configured sink. If a "
+    "previously nested folder was moved to root, its prior container aspect may "
+    "remain until cleared."
 )
 PANEL_SKIPPED_TITLE = "Panel Skipped"
 PANEL_SKIPPED_MESSAGE = (

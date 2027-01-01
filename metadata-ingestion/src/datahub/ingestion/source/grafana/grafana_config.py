@@ -65,7 +65,10 @@ class GrafanaSourceConfig(
         le=GRAFANA_FOLDER_SEARCH_PAGE_SIZE,
         description="Number of folders to fetch per API call from /api/search?type=dash-folder "
         "(default 5000, Grafana's /api/search limit, to avoid page-boundary drift on duplicate "
-        "subfolder titles). Lower this if a reverse proxy enforces smaller response-size or timeout limits.",
+        "subfolder titles). Lower this if a reverse proxy enforces smaller response-size or timeout limits. "
+        "When total folders exceed folder_page_size, folders created or deleted between page requests can "
+        "still drift across page boundaries without repeating an id; any affected hierarchy is corrected on "
+        "the next clean run.",
     )
 
     # Extraction mode configuration

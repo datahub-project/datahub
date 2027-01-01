@@ -24,15 +24,17 @@ the one you are on and the one you are moving to, not just the target.
 **Now:**
 
 - Folders are listed from `/api/search?type=dash-folder`, so nested subfolders are ingested as nested `Folder` containers with parent-child `container` and `browsePathsV2` relationships. Container URNs for existing top-level folders and dashboards do not change.
+- `page_size` no longer applies to folders; folder pagination uses `folder_page_size` (default `5000`).
 - `folder_pattern` matches each folder's own title at every nesting depth, and excluding any folder excludes its entire descendant subtree. Dashboards inside excluded folders are still ingested without a folder container and counted in `dashboards_in_filtered_folders`.
-- Subfolders whose parent folder is not visible to the Grafana service account (for example under "Shared with me") are emitted at the root level with a warning.
-- When `stateful_ingestion.remove_stale_metadata` is enabled and the pipeline uses a `datahub-rest` sink targeting the same GMS server as the DataHub graph connection, root folders are checked on clean folder listings and stale parent `container` aspects are deleted via GMS's OpenAPI v3 `deleteAspect` endpoint.
+- Subfolders whose parent folder is not visible to the Grafana service account (for example under "Shared with me") are emitted at the root level with a warning, unless the hidden parent's `folderTitle` is excluded by `folder_pattern`, in which case the subfolder and its descendants are filtered out.
+- When `stateful_ingestion.remove_stale_metadata` is enabled and the pipeline's DataHub graph connection matches the sink (`datahub-rest`, or default `datahub-kafka` with REST fallback), top-level (`ROOT`) folders are checked on clean folder listings and stale parent `container` aspects are deleted via GMS's OpenAPI v3 `deleteAspect` endpoint.
 
 **What to do:**
 
-- If your recipe uses `folder_pattern.allow` written only for top-level folder titles, update the regex to also match any nested subfolder titles you want ingested; otherwise those subfolders are filtered out and their dashboards are counted in `dashboards_in_filtered_folders`.
+- If your recipe uses `folder_pattern.allow` written only for top-level folder titles (or only for child titles under "Shared with me"), update the regex to match both parent and nested subfolder titles you want ingested; otherwise unmatched folders and their subtrees are filtered out and their dashboards are counted in `dashboards_in_filtered_folders`.
+- If you lowered `page_size` to work around a proxy response-size or timeout limit, set `folder_page_size` as well.
 - Ensure the Grafana service account has at least View permission on parent folders if you want the full nested hierarchy without missing-parent warnings.
-- If you rely on automatic cleanup of stale parent links when nested folders move to top level, ensure your DataHub ingestion token has permission to delete aspects on container entities and your pipeline uses a matching `datahub-rest` sink; otherwise stale `container` aspects remain until cleared and each run logs an info or warning entry.
+- If you rely on automatic cleanup of stale parent links when nested folders move to top level, ensure your DataHub ingestion token has permission to delete aspects on container entities and your pipeline uses a matching DataHub sink (`datahub-rest`, or default `datahub-kafka` with REST fallback); otherwise stale `container` aspects remain until cleared and each run logs an info or warning entry.
 
 ### Docker images: the JVM serial filter rejects relocated library copies ([#22699](https://github.com/datahub-project/datahub/pull/22699))
 

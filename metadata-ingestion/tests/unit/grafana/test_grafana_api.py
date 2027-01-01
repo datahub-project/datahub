@@ -9,7 +9,7 @@ from datahub.ingestion.source.grafana.constants import (
     DASHBOARD_FETCH_ERROR_TITLE,
     DASHBOARD_PARSE_ERROR_TITLE,
     DASHBOARD_SEARCH_ERROR_TITLE,
-    FOLDER_DUPLICATE_ACROSS_PAGES_TITLE,
+    FOLDER_DUPLICATE_IN_PAGE_TITLE,
     FOLDER_FETCH_ERROR_TITLE,
     FOLDER_PARSE_ERROR_TITLE,
     GRAFANA_FOLDER_SEARCH_PAGE_SIZE,
@@ -147,17 +147,18 @@ def test_get_folders_deduplicates_within_page_and_preserves_parent_fields(
     assert listing.folders[0].title == "Parent"
     assert listing.unparseable == 1
     assert listing.had_errors is False
+    assert listing.has_errors is True
     assert api_client.report.folders_unparseable == 1
     assert log_titles(api_client.report.warnings) == {FOLDER_PARSE_ERROR_TITLE}
+    assert log_titles(api_client.report.infos) == {FOLDER_DUPLICATE_IN_PAGE_TITLE}
+    assert any("id 1" in c for c in log_contexts(api_client.report.infos))
     assert not api_client.report.failures
 
 
-def test_get_folders_fails_on_duplicate_folder_id_across_pages(
-    api_client, mock_session
-):
+def test_get_folders_records_duplicate_folder_id_across_pages(api_client, mock_session):
     # Title-sorted paging with duplicate subfolder titles can repeat a folder
-    # across a page boundary while skipping another. Reporting a failure stops
-    # stale-entity removal from soft-deleting any skipped folder.
+    # across a page boundary while skipping another. The API client records the
+    # duplicates on FolderListing so the source decides failure vs warning.
     api_client.folder_page_size = 2
     mock_session.get.side_effect = [
         _json_response(
@@ -178,12 +179,11 @@ def test_get_folders_fails_on_duplicate_folder_id_across_pages(
     listing = api_client.get_folders()
 
     assert [f.id for f in listing.folders] == ["1", "2", "3"]
-    assert listing.had_errors is True
-    assert log_titles(api_client.report.failures) == {
-        FOLDER_DUPLICATE_ACROSS_PAGES_TITLE
-    }
-    contexts = log_contexts(api_client.report.failures)
-    assert any("Production" in c and "id 2" in c for c in contexts)
+    assert [(f.id, f.title) for f in listing.duplicate_across_pages] == [
+        ("2", "Production")
+    ]
+    assert listing.has_errors is True
+    assert not api_client.report.failures
 
 
 def test_get_folders_error(api_client, mock_session):
@@ -586,6 +586,8 @@ def test_get_folders_keeps_earlier_pages_when_later_page_fails(
     listing = api_client.get_folders()
 
     assert [f.id for f in listing.folders] == ["1"]
+    assert listing.had_errors is True
+    assert listing.has_errors is True
     assert log_titles(api_client.report.failures) == {FOLDER_FETCH_ERROR_TITLE}
     assert any(c.startswith("page 2") for c in log_contexts(api_client.report.failures))
 

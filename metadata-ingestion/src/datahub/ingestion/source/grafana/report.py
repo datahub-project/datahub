@@ -43,6 +43,7 @@ class GrafanaSourceReport(StaleEntityRemovalSourceReport):
 
     # Folders skipped because Grafana returned them in an unexpected shape
     folders_unparseable: int = 0
+    stale_parent_containers_cleared: int = 0
 
     def report_dashboard_scanned(self) -> None:
         self.dashboards_scanned += 1
@@ -77,6 +78,9 @@ class GrafanaSourceReport(StaleEntityRemovalSourceReport):
 
     def report_folder_unparseable(self) -> None:
         self.folders_unparseable += 1
+
+    def report_stale_parent_container_cleared(self) -> None:
+        self.stale_parent_containers_cleared += 1
 
     # Lineage reporting methods
     def report_lineage_extracted(self) -> None:

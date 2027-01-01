@@ -1,3 +1,4 @@
+import logging
 from typing import Dict, Iterator, List, Optional, Set, Tuple, Union
 from unittest.mock import MagicMock, create_autospec, patch
 
@@ -19,6 +20,9 @@ from datahub.ingestion.source.grafana.constants import (
     DASHBOARD_SEARCH_ERROR_TITLE,
     DASHBOARD_WITHOUT_FOLDER_ID_TITLE,
     DASHBOARDS_SKIPPED_TITLE,
+    FOLDER_DUPLICATE_ACROSS_PAGES_MESSAGE,
+    FOLDER_DUPLICATE_ACROSS_PAGES_TITLE,
+    FOLDER_DUPLICATE_ACROSS_PAGES_WARNING_MESSAGE,
     FOLDER_PARENT_CYCLE_TITLE,
     FOLDER_PARENT_NOT_INGESTED_MESSAGE,
     FOLDER_PARENT_NOT_INGESTED_TITLE,
@@ -1095,6 +1099,7 @@ def _rest_sink_context(
     *,
     run_id: str = "test",
     sink_server: str = "http://gms.test",
+    datahub_api: Optional[Dict[str, object]] = None,
     dry_run: bool = False,
     preview_mode: bool = False,
 ) -> PipelineContext:
@@ -1105,12 +1110,13 @@ def _rest_sink_context(
         dry_run=dry_run,
         preview_mode=preview_mode,
         pipeline_config=_pipeline_config(
-            sink={"type": "datahub-rest", "config": {"server": sink_server}}
+            sink={"type": "datahub-rest", "config": {"server": sink_server}},
+            datahub_api=datahub_api,
         ),
     )
 
 
-def test_two_run_nested_folder_moved_to_root_clears_only_moved_folder(mock_api):
+def test_two_run_nested_folder_moved_to_root_clears_only_moved_folder(mock_api, caplog):
     store = _FakeGmsStore()
     config = _stateful_config()
 
@@ -1133,6 +1139,7 @@ def test_two_run_nested_folder_moved_to_root_clears_only_moved_folder(mock_api):
     assert store.containers[_folder_urn("2")].container == _folder_urn("1")
     assert store.containers[_folder_urn("4")].container == _folder_urn("1")
     assert store.deleted_urls == []
+    assert source1.report.stale_parent_containers_cleared == 0
 
     # Run 2: child 2 moves to root, fresh root 3 appears, while child 4 stays nested under parent 1.
     child_2_at_root = Folder.model_validate(
@@ -1143,7 +1150,8 @@ def test_two_run_nested_folder_moved_to_root_clears_only_moved_folder(mock_api):
         folders=[parent, child_2_at_root, fresh_root, child_4_nested]
     )
     source2 = GrafanaSource(config, _rest_sink_context(store, run_id="run-2"))
-    run2_wus = list(source2.get_workunits())
+    with caplog.at_level(logging.INFO):
+        run2_wus = list(source2.get_workunits())
 
     # Only root folders (1, 2, 3) are checked; nested child 4 is excluded from batchGet and delete.
     assert store.get_entities_calls[-1] == (
@@ -1156,21 +1164,93 @@ def test_two_run_nested_folder_moved_to_root_clears_only_moved_folder(mock_api):
     ]
     assert _folder_urn("2") not in store.containers
     assert store.containers[_folder_urn("4")].container == _folder_urn("1")
+    assert source2.report.stale_parent_containers_cleared == 1
+    assert any(
+        _folder_urn("2") in rec.message and "Cleared stale parent" in rec.message
+        for rec in caplog.records
+    )
     instance_urn = make_dataplatform_instance_urn("grafana", PLATFORM_INSTANCE)
     assert _browse_path_ids(run2_wus, _folder_urn("2")) == [instance_urn]
     assert not source2.report.warnings
     assert not source2.report.failures
 
 
+def test_two_run_hidden_parent_mismatch_and_cycle_do_not_clear_container_links(
+    mock_api,
+):
+    store = _FakeGmsStore()
+    config = _stateful_config()
+
+    # Run 1: folders 2, 3, and 4 are all nested under parent 1.
+    parent = Folder.model_validate({"id": "1", "uid": "p1", "title": "Parent"})
+    child_2 = Folder.model_validate(
+        {"id": "2", "uid": "c2", "title": "Child 2", "folderUid": "p1", "folderId": "1"}
+    )
+    child_3 = Folder.model_validate(
+        {"id": "3", "uid": "c3", "title": "Child 3", "folderUid": "p1", "folderId": "1"}
+    )
+    child_4 = Folder.model_validate(
+        {"id": "4", "uid": "c4", "title": "Child 4", "folderUid": "p1", "folderId": "1"}
+    )
+    mock_api.get_folders.return_value = FolderListing(
+        folders=[parent, child_2, child_3, child_4]
+    )
+    mock_api.get_dashboards.return_value = DashboardListing()
+    source1 = GrafanaSource(config, _rest_sink_context(store, run_id="run-1"))
+    store.record_workunits(list(source1.get_workunits()))
+
+    # Run 2 (clean listing):
+    # - child 2's parent 1 is hidden (PARENT_MISSING)
+    # - child 3 has an unresolved folderUid matching listed folder 5 (PARENT_UID_MISMATCH)
+    # - child 4 references itself (CYCLE_BROKEN)
+    # - folder 5 is a genuine top-level ROOT folder
+    # Only ROOT folder 5 may be checked; none of 2, 3, or 4 may have their container link deleted.
+    other_root = Folder.model_validate({"id": "5", "uid": "r5", "title": "Other Root"})
+    child_3_mismatch = Folder.model_validate(
+        {
+            "id": "3",
+            "uid": "c3",
+            "title": "Child 3",
+            "folderUid": "stale-uid",
+            "folderId": "5",
+        }
+    )
+    child_4_cycle = Folder.model_validate(
+        {"id": "4", "uid": "c4", "title": "Child 4", "folderUid": "c4"}
+    )
+    mock_api.get_folders.return_value = FolderListing(
+        folders=[child_2, child_3_mismatch, child_4_cycle, other_root]
+    )
+    source2 = GrafanaSource(config, _rest_sink_context(store, run_id="run-2"))
+    list(source2.get_workunits_internal())
+
+    assert store.get_entities_calls[-1] == (
+        "container",
+        [_folder_urn("5")],
+        ["container"],
+    )
+    assert store.deleted_urls == []
+    assert store.containers[_folder_urn("2")].container == _folder_urn("1")
+    assert store.containers[_folder_urn("3")].container == _folder_urn("1")
+    assert store.containers[_folder_urn("4")].container == _folder_urn("1")
+    assert source2.report.stale_parent_containers_cleared == 0
+
+
 @pytest.mark.parametrize(
-    "had_errors, unparseable",
+    "had_errors, unparseable, duplicate_across_pages",
     [
-        pytest.param(True, 0, id="listing-had-errors"),
-        pytest.param(False, 1, id="unparseable-folder"),
+        pytest.param(True, 0, [], id="listing-had-errors"),
+        pytest.param(False, 1, [], id="unparseable-folder"),
+        pytest.param(
+            False,
+            0,
+            [Folder.model_validate({"id": "9", "uid": "d9", "title": "Dup"})],
+            id="duplicate-across-pages",
+        ),
     ],
 )
 def test_two_run_listing_errors_skip_stale_parent_cleanup(
-    mock_api, had_errors, unparseable
+    mock_api, had_errors, unparseable, duplicate_across_pages
 ):
     store = _FakeGmsStore()
     config = _stateful_config()
@@ -1185,10 +1265,14 @@ def test_two_run_listing_errors_skip_stale_parent_cleanup(
     source1 = GrafanaSource(config, _rest_sink_context(store, run_id="run-1"))
     store.record_workunits(list(source1.get_workunits()))
 
-    # Run 2: parent 1 is lost due to a folder listing error -> child 2 lands at root,
-    # but cleanup must skip deleting its real container link in GMS.
+    # Run 2: child 2 appears at ROOT while a folder listing error occurred;
+    # cleanup must skip deleting its container link in GMS and warn.
+    child_at_root = Folder.model_validate({"id": "2", "uid": "c2", "title": "Child"})
     mock_api.get_folders.return_value = FolderListing(
-        folders=[child_nested], had_errors=had_errors, unparseable=unparseable
+        folders=[child_at_root],
+        had_errors=had_errors,
+        unparseable=unparseable,
+        duplicate_across_pages=duplicate_across_pages,
     )
     source2 = GrafanaSource(config, _rest_sink_context(store, run_id="run-2"))
     list(source2.get_workunits_internal())
@@ -1198,6 +1282,61 @@ def test_two_run_listing_errors_skip_stale_parent_cleanup(
     assert FOLDER_STALE_PARENT_CLEANUP_SKIPPED_TITLE in log_titles(
         source2.report.warnings
     )
+
+
+@pytest.mark.parametrize(
+    "stateful_ingestion, expect_failure",
+    [
+        pytest.param(None, False, id="stateful-not-configured"),
+        pytest.param(
+            StatefulStaleMetadataRemovalConfig(
+                enabled=True, remove_stale_metadata=False
+            ),
+            False,
+            id="stale-removal-off",
+        ),
+        pytest.param(
+            StatefulStaleMetadataRemovalConfig(enabled=True),
+            True,
+            id="stale-removal-on",
+        ),
+    ],
+)
+def test_duplicate_folder_across_pages_fails_only_when_removing_stale_metadata(
+    mock_api, mock_config, mock_context, stateful_ingestion, expect_failure
+):
+    source = GrafanaSource(mock_config, mock_context)
+    source.config.stateful_ingestion = stateful_ingestion
+    dup = Folder.model_validate({"id": "2", "uid": "u2", "title": "Production"})
+    mock_api.get_folders.return_value = FolderListing(
+        folders=[dup], duplicate_across_pages=[dup]
+    )
+    mock_api.get_dashboards.return_value = DashboardListing()
+
+    list(source.get_workunits_internal())
+
+    if expect_failure:
+        [entry] = [
+            f
+            for f in source.report.failures
+            if f.title == FOLDER_DUPLICATE_ACROSS_PAGES_TITLE
+        ]
+        assert entry.message == FOLDER_DUPLICATE_ACROSS_PAGES_MESSAGE
+        assert not any(
+            w.title == FOLDER_DUPLICATE_ACROSS_PAGES_TITLE
+            for w in source.report.warnings
+        )
+    else:
+        [entry] = [
+            w
+            for w in source.report.warnings
+            if w.title == FOLDER_DUPLICATE_ACROSS_PAGES_TITLE
+        ]
+        assert entry.message == FOLDER_DUPLICATE_ACROSS_PAGES_WARNING_MESSAGE
+        assert not any(
+            f.title == FOLDER_DUPLICATE_ACROSS_PAGES_TITLE
+            for f in source.report.failures
+        )
 
 
 @pytest.mark.parametrize(
@@ -1232,38 +1371,62 @@ def test_stale_parent_cleanup_skipped_by_mode_and_stateful_config(
 
 
 @pytest.mark.parametrize(
-    "use_graph, sink_config",
+    "use_graph, sink_config, datahub_api",
     [
         pytest.param(
             True,
             {"type": "file", "config": {"filename": "out.json"}},
+            {"server": "http://gms.test"},
             id="file-sink-with-datahub-api",
         ),
         pytest.param(
             True,
             {"type": "console", "config": {"server": "http://gms.test"}},
+            {"server": "http://gms.test"},
             id="non-rest-sink-with-matching-server",
         ),
         pytest.param(
             True,
             {"type": "datahub-rest", "config": {"server": "http://other-gms.test"}},
+            {"server": "http://gms.test"},
             id="mismatched-rest-sink-server",
         ),
         pytest.param(
             True,
+            {"type": "datahub-rest", "config": {}},
+            {"server": "http://gms.test"},
+            id="rest-sink-without-server",
+        ),
+        pytest.param(
+            True,
+            {"type": "datahub-rest", "config": {"server": "__from_env__"}},
+            {"server": "http://gms.test"},
+            id="rest-sink-from-env-unset",
+        ),
+        pytest.param(
+            True,
+            None,
+            {"server": "http://gms.test"},
+            id="default-sink-with-explicit-datahub-api",
+        ),
+        pytest.param(
+            True,
             {"type": "datahub-kafka", "config": {}},
+            {"server": "http://gms.test"},
             id="kafka-sink-with-datahub-api",
         ),
         pytest.param(
             False,
             {"type": "datahub-kafka", "config": {}},
+            None,
             id="kafka-sink-without-graph",
         ),
     ],
 )
 def test_stale_parent_cleanup_reports_info_and_skips_for_non_matching_sink(
-    mock_api, use_graph, sink_config
+    mock_api, monkeypatch, use_graph, sink_config, datahub_api
 ):
+    monkeypatch.delenv("DATAHUB_GMS_URL", raising=False)
     store = _FakeGmsStore(resolved_server="http://gms.test")
     store.containers[_folder_urn("2")] = ContainerClass(container=_folder_urn("1"))
     mock_api.get_folders.return_value = FolderListing(
@@ -1275,7 +1438,7 @@ def test_stale_parent_cleanup_reports_info_and_skips_for_non_matching_sink(
         run_id="test",
         pipeline_name="grafana-test",
         graph=store.graph if use_graph else None,
-        pipeline_config=_pipeline_config(sink=sink_config),
+        pipeline_config=_pipeline_config(sink=sink_config, datahub_api=datahub_api),
     )
     if use_graph:
         source = GrafanaSource(_stateful_config(), ctx)
@@ -1296,7 +1459,7 @@ def test_stale_parent_cleanup_reports_info_and_skips_for_non_matching_sink(
     "default_sink_env, include_pipeline_config, expect_deleted",
     [
         pytest.param(None, True, True, id="default-rest-sink"),
-        pytest.param("datahub-kafka", True, False, id="default-kafka-sink"),
+        pytest.param("datahub-kafka", True, True, id="default-kafka-sink-with-graph"),
         pytest.param(None, False, False, id="missing-pipeline-config"),
     ],
 )
@@ -1337,6 +1500,31 @@ def test_stale_parent_cleanup_default_sink_and_missing_pipeline_config(
         }
 
 
+def test_stale_parent_cleanup_matches_rest_sink_with_trailing_slash_and_datahub_api(
+    mock_api,
+):
+    store = _FakeGmsStore(resolved_server="http://gms.test")
+    store.containers[_folder_urn("2")] = ContainerClass(container=_folder_urn("1"))
+    mock_api.get_folders.return_value = FolderListing(
+        folders=[Folder.model_validate({"id": "2", "uid": "c2", "title": "Child"})]
+    )
+    mock_api.get_dashboards.return_value = DashboardListing()
+
+    ctx = _rest_sink_context(
+        store,
+        sink_server="http://gms.test/",
+        datahub_api={"server": "http://gms.test"},
+    )
+    source = GrafanaSource(_stateful_config(), ctx)
+    list(source.get_workunits_internal())
+
+    assert store.deleted_urls == [
+        f"http://gms.test/openapi/v3/entity/container/{_folder_urn('2')}/container"
+    ]
+    assert _folder_urn("2") not in store.containers
+    assert not source.report.infos
+
+
 def test_stale_parent_cleanup_uses_resolved_gms_server_for_from_env_sentinel(
     mock_api, monkeypatch
 ):
@@ -1351,7 +1539,11 @@ def test_stale_parent_cleanup_uses_resolved_gms_server_for_from_env_sentinel(
     )
     mock_api.get_dashboards.return_value = DashboardListing()
 
-    ctx = _rest_sink_context(store, sink_server="__from_env__")
+    ctx = _rest_sink_context(
+        store,
+        sink_server="__from_env__",
+        datahub_api={"server": "__from_env__"},
+    )
     source = GrafanaSource(_stateful_config(), ctx)
     list(source.get_workunits_internal())
 
@@ -1384,6 +1576,44 @@ def test_stale_parent_cleanup_chunks_batch_get_requests(mock_api, monkeypatch):
     ]
 
 
+def test_stale_parent_cleanup_continues_after_batch_check_failure(
+    mock_api, monkeypatch
+):
+    monkeypatch.setattr(
+        "datahub.ingestion.source.grafana.grafana_source.STALE_CONTAINER_BATCH_SIZE", 1
+    )
+    store = _FakeGmsStore()
+    store.containers[_folder_urn("1")] = ContainerClass(container=_folder_urn("99"))
+    store.containers[_folder_urn("2")] = ContainerClass(container=_folder_urn("99"))
+
+    def flaky_get_entities(
+        entity_name: str,
+        urns: List[str],
+        aspects: Optional[List[str]] = None,
+    ) -> Dict[str, Dict[str, Tuple[ContainerClass, None]]]:
+        if urns == [_folder_urn("1")]:
+            raise requests.exceptions.ConnectionError("transient batch failure")
+        return store._get_entities(entity_name, urns, aspects)
+
+    store.graph.get_entities.side_effect = flaky_get_entities
+    mock_api.get_folders.return_value = FolderListing(
+        folders=[
+            Folder.model_validate({"id": "1", "uid": "r1", "title": "Root 1"}),
+            Folder.model_validate({"id": "2", "uid": "r2", "title": "Root 2"}),
+        ]
+    )
+    mock_api.get_dashboards.return_value = DashboardListing()
+
+    source = GrafanaSource(_stateful_config(), _rest_sink_context(store))
+    list(source.get_workunits_internal())
+
+    assert _folder_urn("1") in store.containers
+    assert _folder_urn("2") not in store.containers
+    assert source.report.stale_parent_containers_cleared == 1
+    assert log_titles(source.report.warnings) == {FOLDER_STALE_PARENT_CLEAR_ERROR_TITLE}
+    assert not source.report.failures
+
+
 def test_stale_parent_cleanup_continues_after_single_delete_failure(mock_api):
     store = _FakeGmsStore()
     store.containers[_folder_urn("1")] = ContainerClass(container=_folder_urn("99"))
@@ -1391,7 +1621,11 @@ def test_stale_parent_cleanup_continues_after_single_delete_failure(mock_api):
 
     def flaky_delete(url: str, headers: Optional[Dict[str, str]] = None) -> MagicMock:
         if _folder_urn("1") in url:
-            raise requests.exceptions.HTTPError("403 Forbidden")
+            response = MagicMock()
+            response.raise_for_status.side_effect = requests.exceptions.HTTPError(
+                "403 Forbidden"
+            )
+            return response
         return store._handle_delete(url, headers=headers)
 
     store.graph.session.delete.side_effect = flaky_delete
@@ -1408,6 +1642,7 @@ def test_stale_parent_cleanup_continues_after_single_delete_failure(mock_api):
 
     assert _folder_urn("1") in store.containers
     assert _folder_urn("2") not in store.containers
+    assert source.report.stale_parent_containers_cleared == 1
     assert log_titles(source.report.warnings) == {FOLDER_STALE_PARENT_CLEAR_ERROR_TITLE}
     assert not source.report.failures
 
@@ -1431,9 +1666,19 @@ def test_stale_parent_cleanup_continues_after_single_delete_failure(mock_api):
             id="batch-get-unexpected-shape",
         ),
         pytest.param(
-            "delete",
+            "batch_get",
+            AttributeError("'NoneType' object has no attribute 'get'"),
+            id="batch-get-deserialization-error",
+        ),
+        pytest.param(
+            "delete_request",
+            requests.exceptions.ConnectionError("DELETE network error"),
+            id="delete-network-error",
+        ),
+        pytest.param(
+            "delete_status",
             requests.exceptions.HTTPError("403 Forbidden"),
-            id="delete-http-error",
+            id="delete-http-error-status",
         ),
     ],
 )
@@ -1444,16 +1689,27 @@ def test_stale_parent_cleanup_warns_without_failing_on_gms_error(
     store.containers[_folder_urn("2")] = ContainerClass(container=_folder_urn("1"))
     if fail_stage == "batch_get":
         store.graph.get_entities.side_effect = exc
-    else:
+    elif fail_stage == "delete_request":
         store.graph.session.delete.side_effect = exc
+    else:
+        error_response = MagicMock()
+        error_response.raise_for_status.side_effect = exc
+        store.graph.session.delete.side_effect = lambda url, headers=None: (
+            error_response
+        )
 
     mock_api.get_folders.return_value = FolderListing(
         folders=[Folder.model_validate({"id": "2", "uid": "c2", "title": "Child"})]
     )
-    mock_api.get_dashboards.return_value = DashboardListing()
+    mock_api.get_dashboards.return_value = DashboardListing(
+        dashboards=[_make_dashboard(folder_id="2")]
+    )
     source = GrafanaSource(_stateful_config(), _rest_sink_context(store))
     workunits = list(source.get_workunits_internal())
 
     assert _folder_urn("2") in _emitted_container_urns(workunits)
+    assert _dashboard_container_urn("2") in _emitted_container_urns(workunits)
+    assert _folder_urn("2") in store.containers
+    assert source.report.stale_parent_containers_cleared == 0
     assert log_titles(source.report.warnings) == {FOLDER_STALE_PARENT_CLEAR_ERROR_TITLE}
     assert not source.report.failures
