@@ -192,8 +192,8 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
     # Lineage-only updates not written: DataHub stores nothing to add them to, or
     # there is no connection to read it with.
     lineage_only_writes_skipped: int = 0
-    # Each call kind, project and region that waited out a 429, named as the
-    # report's contexts name them; at most one wait each.
+    # Each call kind, project and region that waited out a 429, once or, with
+    # skip_unchanged_runs, repeatedly, named as the report's contexts name them.
     quota_retry_waits: List[str] = field(default_factory=list)
     # Retries after a temporary error, named the same way.
     temporary_error_retries: TopKDict[str, int] = field(default_factory=int_top_k_dict)

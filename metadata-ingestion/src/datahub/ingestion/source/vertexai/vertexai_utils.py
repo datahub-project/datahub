@@ -2,7 +2,7 @@ import functools
 import logging
 import time
 from contextlib import AbstractContextManager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from typing import (
     Any,
@@ -52,6 +52,7 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     IN_FLIGHT_STATES,
     PROGRESS_LOG_INTERVAL,
     QUOTA_RETRY_WAIT_SECS,
+    QUOTA_WAITS_WITHOUT_ANSWER,
     VERTEX_CALL_TIMEOUT_SECS,
     ResourceCategoryType,
 )
@@ -87,8 +88,8 @@ class QuotaKey(NamedTuple):
     region: str
 
 
-# The keys granted their one 429 wait in the run, whether or not the retry
-# worked, so a quota that stays exhausted costs one minute, not one per call.
+# The keys that waited out a 429 in the run. With `skip_unchanged_runs` off, each
+# waits once, so a quota that stays exhausted costs one minute, not one per call.
 QuotaRetryBudget = GuardedSet[QuotaKey]
 
 
@@ -102,9 +103,20 @@ class VertexCaller:
     budget: QuotaRetryBudget
     quota_key: Callable[[str], QuotaKey]
     on_retry: Callable[[QuotaKey, int], None]
+    # Whether a call waits for the quota again and again, and not only once.
+    waits_again: Callable[[], bool] = lambda: False
+    # The waits of each key since its last answer.
+    waits: Dict[QuotaKey, int] = field(default_factory=dict)
+
+    def may_wait(self, key: QuotaKey) -> bool:
+        first = self.budget.check_and_add(key)
+        if not self.waits_again():
+            return first
+        self.waits[key] = self.waits.get(key, 0) + 1
+        return self.waits[key] <= QUOTA_WAITS_WITHOUT_ANSWER
 
 
-# 429 errors are left out: a 429 gets the single quota-minute retry in
+# 429 errors are left out: a 429 gets the quota-minute retry in
 # call_vertex, not the exponential backoff. GatewayTimeout covers
 # DeadlineExceeded, its subclass. Unknown is gRPC's form of an HTTP 500. The last
 # three are a dropped connection and a failed token refresh, which
@@ -152,6 +164,7 @@ def call_vertex(
             return fn(**call_kwargs)
 
     errors = 0
+    dry = False
 
     def count(_: Exception) -> None:
         nonlocal errors
@@ -162,18 +175,21 @@ def call_vertex(
     # the end, waits for a slot, then runs 60 s; a quota wait starts a new 120 s.
     run = DEFAULT_VERTEX_RETRY(attempt, on_error=count)
     try:
-        try:
-            return run()
-        except TooManyRequests:
-            if not caller.budget.check_and_add(key):
-                raise
-        _sleep(QUOTA_RETRY_WAIT_SECS)
-        return run()
+        while True:
+            try:
+                return run()
+            except TooManyRequests:
+                if not caller.may_wait(key):
+                    dry = True
+                    raise
+                _sleep(QUOTA_RETRY_WAIT_SECS)
     except RetryError:
         # on_error also fires for the error that ended the retries.
         errors -= 1
         raise
     finally:
+        if not dry:
+            caller.waits.pop(key, None)
         if errors > 0:
             caller.on_retry(key, errors)
 

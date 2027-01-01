@@ -79,7 +79,8 @@ def dec(day: int, hour: int = 0, minute: int = 0) -> datetime:
     return datetime(2026, 12, day, hour, minute, tzinfo=timezone.utc)
 
 
-CREATED = dec(22, 2)
+# More than three days before the first ingestion, so the version holds no time.
+CREATED = dec(18, 2)
 
 
 def version_urn(version_id: str = "1") -> str:
@@ -201,7 +202,7 @@ class World:
     models: Models = field(default_factory=Models)
     config: Dict[str, Any] = field(default_factory=dict)
     # Where the first ingestion continues from; None for a new install.
-    saved: Optional[datetime] = dec(21, 3)
+    saved: Optional[datetime] = dec(17, 3)
     graph: StoredAspectsGraph = field(default_factory=StoredAspectsGraph)
     deleted: Set[str] = field(default_factory=set)
     get_errors: Dict[str, GoogleAPICallError] = field(default_factory=dict)
@@ -300,8 +301,8 @@ def report(result: Result) -> VertexAISourceReport:
 
 
 # S made the version's shown link on day 22; T, still running then, turns out to fit as well.
-S = Maker("run-s", dec(22, 1), dec(22, 3), dec(22, 3, 30))
-T = Maker("run-t", dec(22, 0, 30), dec(22, 10), dec(22, 11))
+S = Maker("run-s", dec(18, 1), dec(18, 3), dec(18, 3, 30))
+T = Maker("run-t", dec(18, 0, 30), dec(22, 10), dec(22, 11))
 QUIET_T = replace(T, quiet=True)
 DAYS = [dec(22, 6), dec(23, 6), dec(24, 6), dec(25, 6)]
 STEP_S, STEP_T = task_run_urn("run-s"), task_run_urn("run-t")
@@ -313,7 +314,7 @@ STEP_S, STEP_T = task_run_urn("run-s"), task_run_urn("run-t")
 def test_guess_for_version_before_window_not_used(tmp_path: Path) -> None:
     # The window starts at 02:50 on day 21. T is read, a run that is gone made it.
     maker = replace(T, started=dec(21, 1))
-    world = World(tmp_path, [maker], Models({"1": dec(21, 2)}))
+    world = World(tmp_path, [maker], Models({"1": dec(21, 2)}), saved=dec(21, 3))
     result = world.day(dec(23, 6))
     assert "run-t" in result.vertex.read
     assert world.links() == ([], [])
@@ -364,7 +365,7 @@ def test_guess_in_the_window_counts_when_the_shown_steps_run_was_not_read(
 ) -> None:
     # Every run that could have made the version is in the window, so a full read picks
     # the same step.
-    world = World(tmp_path, [T], saved=dec(21, 3))
+    world = World(tmp_path, [T])
     world.graph.entity_graph[version_urn()] = {
         MLModelPropertiesClass.ASPECT_NAME: MLModelPropertiesClass(
             trainingJobs=[task_run_urn("run-old")]
@@ -406,10 +407,10 @@ def test_step_of_an_automl_version_keeps_its_output_when_read_again(
 
 # --- The bench rows: some days end like the same days with the switch off -------------
 
-X = Maker("run-x", dec(22, 1), dec(22, 3), dec(22, 3, 30))
-X2 = Maker("run-x2", dec(22, 1, 30), dec(22, 9), dec(22, 9, 30))
-Y = Maker("run-y", dec(22, 0, 30), dec(22, 9), dec(22, 9, 30))
-Z = Maker("run-z", dec(22, 0, 45), dec(22, 10), dec(22, 10, 30))
+X = Maker("run-x", dec(18, 1), dec(18, 3), dec(18, 3, 30))
+X2 = Maker("run-x2", dec(18, 1, 30), dec(22, 9), dec(22, 9, 30))
+Y = Maker("run-y", dec(18, 0, 30), dec(22, 9), dec(22, 9, 30))
+Z = Maker("run-z", dec(18, 0, 45), dec(22, 10), dec(22, 10, 30))
 FR_S = Maker("fr-s", dec(14, 2), dec(14, 4), dec(14, 4, 30))
 FR_T = Maker("fr-t", dec(13, 1), dec(22, 10), dec(23, 12))
 REV_X = Maker("rev-x", dec(18, 1), dec(18, 3), dec(18, 3, 30))
@@ -451,7 +452,7 @@ def run_days(path: Path, row: Row, switch: bool) -> Tuple[World, List[Result]]:
         path,
         row.makers,
         Models({"1": row.created}),
-        saved=None if row.upgrade else dec(21, 3),
+        saved=None if row.upgrade else dec(17, 3),
         config={"skip_unchanged_runs": switch, "initial_lookback_days": row.lookback},
     )
     results = []
@@ -623,7 +624,7 @@ def test_shown_step_deleted_ends_the_check_when_the_other_run_is_refused(
 def test_third_fitting_step_joins_an_entry_that_could_not_be_read(
     tmp_path: Path,
 ) -> None:
-    third = Maker("run-u", dec(22, 0, 15), dec(23, 10), dec(23, 11))
+    third = Maker("run-u", dec(18, 0, 15), dec(23, 10), dec(23, 11))
     world = World(tmp_path, [S, T, third])
     world.day(DAYS[0])
     world.day(DAYS[1])

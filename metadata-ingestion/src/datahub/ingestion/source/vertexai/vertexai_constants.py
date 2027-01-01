@@ -11,6 +11,8 @@ PROGRESS_LOG_INTERVAL = 100
 VERTEX_CALL_TIMEOUT_SECS: float = 60.0
 # One full quota minute: Vertex AI quotas are per minute, so a shorter wait meets the same 429.
 QUOTA_RETRY_WAIT_SECS: float = 60.0
+# With `skip_unchanged_runs`: after so many waits in a row without an answer, a read stops.
+QUOTA_WAITS_WITHOUT_ANSWER = 10
 
 # Kubeflow Pipelines timestamp suffix pattern (appended to display_name for each run)
 # Example: "my-pipeline-20241107083959" -> extract "my-pipeline"
@@ -87,6 +89,8 @@ WINDOW_OVERLAP = timedelta(minutes=10)
 DEFAULT_LOOKBACK_DAYS = 14
 # How far before its own start a window goes back for records that DataHub refused.
 READ_AGAIN_LIMIT = timedelta(days=14)
+# How long after its upload a model version can hold the saved time.
+OPEN_VERSION_LIMIT = timedelta(days=3)
 # Runs in these states can still change, so later ingestions read them by name.
 IN_FLIGHT_STATES: Tuple[str, ...] = (
     "PIPELINE_STATE_PENDING",
@@ -215,6 +219,7 @@ UNSCOPED_REMOVED = "A read in the discovered project named in the context was re
 QUOTA_WAITS_TITLE = "Vertex AI quota waits"
 QUOTA_WAITS_RATE_LIMIT_OFF = "Some Vertex AI requests hit the quota and waited one minute before one retry, at most once per call kind, project and region in a run; a later 429 there is not waited out, and that read is lost. Each one is listed in `quota_retry_waits`, and the call kinds are in the context. A retry that failed again is reported on its own. To avoid the wait, turn on `rate_limit`."
 QUOTA_WAITS_RATE_LIMIT_ON = "Some Vertex AI requests hit the quota even with `rate_limit` on, and waited one minute before one retry, at most once per call kind, project and region in a run; a later 429 there is not waited out, and that read is lost. Each one is listed in `quota_retry_waits`, and the call kinds are in the context. A retry that failed again is reported on its own. To avoid the wait, lower `requests_per_min` to leave room under the quota, which other workloads in the same project and region also use."
+QUOTA_WAITS_REPEATED = "Some Vertex AI requests hit the quota and waited for the next minute, with `skip_unchanged_runs` on again and again until Vertex AI answered. A read that got no answer for 10 minutes in a row is lost, and is reported on its own. Each call kind, project and region that waited is listed in `quota_retry_waits`, and the call kinds are in the context. To avoid the waits, turn on `rate_limit`, or lower `requests_per_min` if it is on."
 TEMPORARY_RETRIES_TITLE = "Vertex AI retries after temporary errors"
 TEMPORARY_RETRIES_MESSAGE = "Some Vertex AI requests met a server error, a timeout, a dropped connection or a failed token refresh and were tried again. They are counted by call kind, project and region, `temporary_error_retries` shows the largest counts, and the call kinds are in the context."
 INCREMENTAL_LINEAGE_IGNORED_TITLE = "Incremental lineage has no effect"

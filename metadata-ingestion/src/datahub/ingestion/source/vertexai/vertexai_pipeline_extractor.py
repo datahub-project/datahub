@@ -49,6 +49,7 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     LINEAGE_MAX_LINKS_PER_PATCH,
     MODEL_OUTPUT_NO_VERSION,
     MODEL_OUTPUT_NO_VERSION_TITLE,
+    OPEN_VERSION_LIMIT,
     ORDER_BY_CREATE_TIME_DESC,
     PIPELINE_BILLING_LABEL,
     TASK_RUN_FAILED_JOB_RECORDS,
@@ -208,6 +209,8 @@ class PipelineWindow:
     hold_min_millis: Optional[int] = None
     # Run resource name to billing id, for the runs that have not ended.
     in_flight: Dict[str, str] = field(default_factory=dict)
+    # When they were created; 0 for one that could not be read.
+    running_since: List[int] = field(default_factory=list)
     # Billing ids of the runs behind `hold_min_millis`.
     held_billing_ids: Set[str] = field(default_factory=set)
     # What the runs that are not in `full_list` show of their pipelines.
@@ -226,6 +229,23 @@ class PipelineWindow:
         if changed:
             self.hold_min_millis = min(changed, self.hold_min_millis or changed)
             self.held_billing_ids.add(run.billing_id)
+
+    def hold_open_version(self, created_millis: int) -> None:
+        """A run that was active at the upload of a version and still runs can turn out
+        to be its maker. The next ingestion then reads every run that changed since, and
+        compares them all."""
+        oldest = self.requested_millis - int(OPEN_VERSION_LIMIT.total_seconds() * 1000)
+        if created_millis < oldest or not any(
+            since <= created_millis for since in self.running_since
+        ):
+            return
+        if self.reads_all and self.start_millis:
+            # It read every run, so what it saves can start earlier.
+            self.start_millis = min(self.start_millis, created_millis)
+        if created_millis >= (self.start_millis or 0):
+            self.hold_min_millis = min(
+                created_millis, self.hold_min_millis or created_millis
+            )
 
     def hold_runs_of(self, billing_ids: AbstractSet[str]) -> None:
         """Those in flight are read again by name."""
@@ -746,6 +766,7 @@ class VertexAIPipelineExtractor:
                 yield from self._gen_run_read_by_name(window, run, pending)
             elif name in window.unreadable:
                 window.in_flight[name] = billing_id
+                window.running_since.append(0)
 
     def _gen_rechecked_runs(
         self, window: PipelineWindow, read: Set[str], pending: _PendingTaskLineage
@@ -813,6 +834,7 @@ class VertexAIPipelineExtractor:
         run = ReadRun.of(pipeline)
         if in_flight(pipeline):
             window.in_flight[pipeline.resource_name] = run.billing_id
+            window.running_since.append(_first_set_millis(pipeline.create_time) or 0)
         if details.keep_previous:
             window.hold(run)
             self._keep_pipeline(pipeline)

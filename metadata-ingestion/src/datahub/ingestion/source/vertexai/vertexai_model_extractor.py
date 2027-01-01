@@ -1064,6 +1064,8 @@ class VertexAIModelExtractor:
             if _pipeline_run_kind(urn) == ResourceKinds.PIPELINE_TASK_RUN
         )
         window = self._window
+        if window and version.create_millis and version.billing_id is None:
+            window.hold_open_version(version.create_millis)
         # Where the job is the maker, the version never shows the step it ran in.
         if window is None or window.reads_all or training_job_urn is not None:
             pick = tracker.pick_producer(version)

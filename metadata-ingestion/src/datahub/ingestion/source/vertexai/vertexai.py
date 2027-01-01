@@ -67,6 +67,7 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     PLATFORM,
     QUOTA_WAITS_RATE_LIMIT_OFF,
     QUOTA_WAITS_RATE_LIMIT_ON,
+    QUOTA_WAITS_REPEATED,
     QUOTA_WAITS_TITLE,
     REGION_DISCOVERY_FAILED,
     REGION_UNCHECKED,
@@ -293,6 +294,7 @@ class VertexAISource(StatefulIngestionSourceBase):
             budget=self._quota_budget,
             quota_key=lambda kind: self._current_scope().quota_key(kind),
             on_retry=self._count_temporary_error_retries,
+            waits_again=lambda: self.state_handler.skips_unchanged(),
         )
 
         self._initialize_builders_and_extractors()
@@ -735,7 +737,9 @@ class VertexAISource(StatefulIngestionSourceBase):
         self.report.quota_retry_waits = [_quota_context(key) for key in waited]
         self.report.info(
             title=QUOTA_WAITS_TITLE,
-            message=QUOTA_WAITS_RATE_LIMIT_ON
+            message=QUOTA_WAITS_REPEATED
+            if self.state_handler.skips_unchanged()
+            else QUOTA_WAITS_RATE_LIMIT_ON
             if self.config.rate_limit
             else QUOTA_WAITS_RATE_LIMIT_OFF,
             context=f"call kinds: {', '.join(sorted({key.kind for key in waited}))}",

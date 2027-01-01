@@ -1,3 +1,4 @@
+from collections import Counter
 from datetime import timedelta
 from pathlib import Path
 from typing import Any, Dict, List, Set, Type
@@ -8,14 +9,19 @@ from google.api_core.exceptions import (
     GoogleAPICallError,
     PermissionDenied,
     ServiceUnavailable,
+    TooManyRequests,
 )
+from google.cloud.aiplatform_v1.types import PipelineJob as PipelineJobProto
 from google.rpc.error_details_pb2 import ErrorInfo
 
 from datahub.ingestion.source.vertexai.vertexai import VertexAISource
 from datahub.ingestion.source.vertexai.vertexai_constants import (
     BACKING_JOBS_SKIPPED_TITLE,
+    QUOTA_WAITS_REPEATED,
+    QUOTA_WAITS_TITLE,
     RUN_NOT_READ_AGAIN_TITLE,
 )
+from datahub.ingestion.source.vertexai.vertexai_report import VertexAISourceReport
 from datahub.ingestion.source.vertexai.vertexai_training_extractor import (
     VertexAITrainingExtractor,
 )
@@ -465,3 +471,95 @@ def test_changed_setting_is_named_when_one_region_skips_older_runs(
     world.ingest(DAY[22], skip_unset=True, regions=regions, **lost)
     result = world.ingest(DAY[23], regions=regions, **OTHER_LIMIT)
     assert changed(result) == ["max_models"]
+
+
+class QuotaVertex(Vertex):
+    """Answers so many reads of single runs in each quota minute."""
+
+    per_minute: int
+    minutes: int
+    waits: List[float]
+
+    def get_pipeline_job(self, name: str, **options: Any) -> PipelineJobProto:
+        minute = len(self.waits)
+        used = self.__dict__.setdefault("used", Counter())
+        if minute >= self.minutes or used[minute] >= self.per_minute:
+            raise TooManyRequests("quota")
+        used[minute] += 1
+        return super().get_pipeline_job(name, **options)
+
+
+def quota_world(path: Path) -> ReportedWorld:
+    runs = [
+        pipeline_run(f"old-{n}", dec(n), pipeline=f"pipe-{n}") for n in range(1, 13)
+    ]
+    return ReportedWorld(path, [], runs=runs, saved=None)
+
+
+def with_quota(
+    world: ReportedWorld, day: int, waits: List[float], *, minutes: int = 1_000
+) -> Vertex:
+    """A quota of three runs a minute, which comes back for so many minutes."""
+    plain = world.vertex(DAY[day])
+    waits.clear()
+    vertex = QuotaVertex(world.jobs, runs=plain.runs.values(), now=DAY[day])
+    vertex.per_minute, vertex.minutes, vertex.waits = 3, minutes, waits
+    return vertex
+
+
+def old_runs_written(result: Result) -> Set[str]:
+    return {f"old-{n}" for n in range(1, 13) if writes(result, f"old-{n}")}
+
+
+def test_full_read_that_the_quota_cut_is_finished_with_the_switch_on(
+    tmp_path: Path, waits: List[float]
+) -> None:
+    world = quota_world(tmp_path)
+    cut = world.ingest(DAY[22], vertex=with_quota(world, 22, waits), **SWITCH_OFF)
+    # With the switch off a quota is waited out once.
+    assert waits == [60.0]
+    assert len(old_runs_written(cut)) < 12
+    assert cut.saved_millis is None
+    result = world.ingest(DAY[23], vertex=with_quota(world, 23, waits))
+    assert len(old_runs_written(result)) == 12
+    assert result.saved_millis is not None
+    assert missing(world, 23) == set()
+    # The report says so, in the words for a wait that is repeated.
+    assert len(waits) > 1
+    source = result.pipeline.source.get_report()
+    assert isinstance(source, VertexAISourceReport)
+    assert source.quota_retry_waits == [
+        f"project={PROJECT}, region={REGION}, resource=pipeline_lookup"
+    ]
+    (entry,) = [info for info in source.infos if info.title == QUOTA_WAITS_TITLE]
+    assert entry.message == QUOTA_WAITS_REPEATED
+
+
+def test_quota_is_waited_out_once_when_the_switch_has_no_effect(
+    tmp_path: Path, waits: List[float]
+) -> None:
+    # Without stateful ingestion every run is read, whatever the recipe says.
+    world = quota_world(tmp_path)
+    world.config = {"stateful_ingestion": {"enabled": False}}
+    vertex = with_quota(world, 22, waits)
+    world.day(DAY[22], vertex=vertex, lists_jobs=True, skip_unchanged_runs=True)
+    assert waits == [60.0]
+
+
+def test_quota_that_never_comes_back_stops_the_read_after_ten_minutes(
+    tmp_path: Path, waits: List[float]
+) -> None:
+    world = quota_world(tmp_path)
+    world.ingest(DAY[22], **SWITCH_OFF)
+    saved = world.ingest(DAY[23]).saved_millis
+    world.runs = [
+        *world.runs,
+        *(pipeline_run(f"new-{n}", dec(23, 8 + n)) for n in range(5)),
+    ]
+    result = world.ingest(DAY[24], vertex=with_quota(world, 24, waits, minutes=1))
+    assert waits == [60.0] * 10
+    assert result.saved_millis == saved
+    # The newest runs are read first.
+    assert [writes(result, f"new-{n}") for n in range(5)] == [False] * 3 + [True] * 2
+    everything_again = world.ingest(DAY[25])
+    assert all(writes(everything_again, f"new-{n}") for n in range(5))
