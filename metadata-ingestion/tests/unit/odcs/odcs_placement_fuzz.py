@@ -126,7 +126,7 @@ def _render(run: Dict[str, Any], reverse: bool, clean: bool) -> Dict[str, str]:
         # Reversing the names reverses the read order (files are read sorted).
         file_name = f"f{len(names) - 1 - i}.yaml" if reverse else f"{name}.yaml"
         if not clean and run.get("unreadable") == name:
-            rendered[file_name] = "id: [unclosed\n"
+            rendered[file_name] = "kind: DataContract\nid: [unclosed\n"
         else:
             rendered[file_name] = _contract(
                 spec["cid"],

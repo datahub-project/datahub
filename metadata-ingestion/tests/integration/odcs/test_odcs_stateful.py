@@ -444,7 +444,7 @@ def test_terms_are_kept_when_a_run_skips_a_file(
             active.replace("status: active", "status: retired"), encoding="utf-8"
         )
         (contract_dir / "broken.odcs.yaml").write_text(
-            "id: [unclosed", encoding="utf-8"
+            "kind: DataContract\nid: [unclosed", encoding="utf-8"
         )
         run_and_get_pipeline(
             _pipeline_config(contract_dir, tmp_path / "run2.json", config)
@@ -796,7 +796,9 @@ def test_a_cleared_description_is_reported_once_when_a_run_skips_a_file(
         ):
             (contract_dir / "c.odcs.yaml").write_text(body, encoding="utf-8")
             if skip_a_file:
-                unreadable.write_text("key: [unclosed\n", encoding="utf-8")
+                unreadable.write_text(
+                    "kind: DataContract\nid: [unclosed\n", encoding="utf-8"
+                )
             elif unreadable.exists():
                 unreadable.unlink()
             pipeline = run_and_get_pipeline(

@@ -135,13 +135,16 @@ The rest of this mapping:
 
 - If a contract file can't be read, parsed or validated, stale removal removes nothing in that
   run, so one bad commit doesn't soft-delete what the contract wrote. A warning names the file.
-  Cleanup resumes once the file is fixed, removed or left out of `path`.
-- Another tool's YAML file doesn't pause cleanup. A file counts as a data contract if its `kind`
-  is `DataContract`, or if it has a `schema` and no `kind`. An empty file, or one that isn't
-  valid YAML, counts too, since it can't be told apart from a broken contract: if the directory
-  holds templates, point `path` at the contracts only, for example with a glob.
-- With `bind_to_physical_dataset`, cleanup also pauses for anything else the run couldn't read
-  (see above).
+  Cleanup resumes once the file is fixed, removed or left out of `path`. Without
+  `strict_validation`, a contract that only breaks the ODCS JSON Schema is still ingested, so it
+  doesn't pause cleanup.
+- Another tool's YAML file in a scanned directory or glob doesn't pause cleanup. A file counts as
+  a data contract if it contains `kind: DataContract` or an ODCS `apiVersion` such as `v3.1.0`, or
+  a `schema` list and no `kind`. An empty file or a Git LFS pointer counts too, since nothing shows
+  what it was. A file named in `path` always counts.
+- A URL that returns 404 or 410 is treated like a path that doesn't exist, which pauses cleanup
+  only with `bind_to_physical_dataset`. With that option, cleanup also pauses for anything else
+  the run couldn't read (see above).
 
 #### Data contracts
 

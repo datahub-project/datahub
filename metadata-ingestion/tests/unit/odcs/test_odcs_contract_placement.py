@@ -5,6 +5,7 @@
 # pipeline against a fake DataHub that keeps contracts and checkpoints between
 # runs, and checks which contracts are live on the table afterwards.
 
+import io
 import json
 import pathlib
 from dataclasses import dataclass, field
@@ -12,6 +13,7 @@ from typing import Any, Callable, Dict, List, Optional, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 import time_machine
 
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -385,7 +387,12 @@ SCENARIOS = {
     "contract-id-renamed-while-a-file-is-skipped": (
         [
             Run({"c.yaml": _contract("c1")}),
-            Run({"c.yaml": _contract("c2"), "broken.yaml": "id: [unclosed\n"}),
+            Run(
+                {
+                    "c.yaml": _contract("c2"),
+                    "broken.yaml": "kind: DataContract\nid: [unclosed\n",
+                }
+            ),
         ],
         [Outcome(live=[OURS]), Outcome(live=[OURS], skipped=1)],
     ),
@@ -995,12 +1002,15 @@ def test_no_table_loses_its_contract(tmp_path: pathlib.Path, name: str) -> None:
 
 
 _PAUSED = "Stale removal paused: part of the ODCS run couldn't be read"
+_LFS_POINTER = (
+    "version https://git-lfs.github.com/spec/v1\noid sha256:4d7a21\nsize 12345\n"
+)
 
 
 @pytest.mark.parametrize(
     "broken, config",
     [
-        ("id: [unclosed\n", {}),
+        (_contract("c2", ["b"]) + "tags: [unclosed\n", {}),
         ("", {}),
         ("apiVersion: v3.1.0\nkind: DataContract\nschema: 5\n", {}),
         (
@@ -1009,7 +1019,15 @@ _PAUSED = "Stale removal paused: part of the ODCS run couldn't be read"
         ),
         ("apiVersion: v9.9.9\nkind: DataContract\nid: c2\n", {}),
         ("apiVersion: 3\nkind: DataContract\nid: c2\n", {}),
-        ("id: c2\nschema: 5\n", {}),
+        ("id: c2\nstatus: 5\nschema:\n  - {}\n", {}),
+        (
+            "apiVersion: v3.1.0\nkind: DataContrct\nid: c2\n",
+            {"strict_validation": True},
+        ),
+        ("apiVersion: v3.1.0\nid: c2\n", {"strict_validation": True}),
+        (_LFS_POINTER, {}),
+        ("- " + _contract("c2", ["b"]).replace("\n", "\n  "), {}),
+        ("<<<<<<< HEAD\n" + _contract("c2", ["b"]), {}),
     ],
     ids=[
         "unparseable",
@@ -1019,6 +1037,11 @@ _PAUSED = "Stale removal paused: part of the ODCS run couldn't be read"
         "unsupported-version",
         "raises",
         "no-kind",
+        "kind-typo",
+        "no-kind-or-schema",
+        "git-lfs-pointer",
+        "became-a-list",
+        "merge-conflict",
     ],
 )
 def test_unbound_run_keeps_what_an_unreadable_contract_wrote(
@@ -1065,8 +1088,9 @@ def test_unbound_run_keeps_what_an_unreadable_contract_wrote(
     assert _PAUSED not in gone_run.warnings
 
 
+@pytest.mark.parametrize("bind", [True, False], ids=["bound", "unbound"])
 def test_yaml_that_is_no_contract_does_not_pause_stale_removal(
-    tmp_path: pathlib.Path,
+    tmp_path: pathlib.Path, bind: bool
 ) -> None:
     """Directories are scanned for every .yaml, so a file that is never going to
     be a contract would otherwise stop cleanup in every run."""
@@ -1078,8 +1102,16 @@ def test_yaml_that_is_no_contract_does_not_pause_stale_removal(
         "numeric.yaml": "apiVersion: 2\nname: web\n",
         "list.yaml": "- a\n- b\n",
         "scalar.yaml": "hello\n",
+        "comments.yaml": "# nothing here\n",
+        "avro.yaml": "schema:\n  type: record\n",
+        "multi.yaml": "apiVersion: v1\nkind: Service\n---\nkind: Deployment\n",
+        "helm.yaml": "kind: Deployment\nname: {{ .Values.name }}\n",
+        "tags.yaml": "Resources:\n  Bucket: !Ref Name\n",
+        "big.yaml": "k: " + "x" * 2000 + "\n",
     }
-    kept = {"a.yaml": _contract("c1", ["a"]), **others}
+    kept = {"a.yaml": _contract("c1", ["a@a"]), **others}
+    # Small enough to skip big.yaml, whose size alone must not count either.
+    config = {"max_input_file_bytes": 1500}
     with (
         patch(
             "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
@@ -1094,11 +1126,78 @@ def test_yaml_that_is_no_contract_does_not_pause_stale_removal(
             tmp_path,
             datahub,
             0,
-            Run({**kept, "b.yaml": _contract("c2", ["b"])}, bind=False),
+            Run({**kept, "b.yaml": _contract("c2", ["b@b"])}, bind=bind, config=config),
         )
-        second = _run(tmp_path, datahub, 1, Run(kept, bind=False))
+        second = _run(tmp_path, datahub, 1, Run(kept, bind=bind, config=config))
     assert second.soft_deleted == [_c("c2/b")]
     assert _PAUSED not in second.warnings
+
+
+def test_a_file_named_in_path_counts_as_a_contract_whatever_it_holds(
+    tmp_path: pathlib.Path,
+) -> None:
+    datahub = FakeDataHub()
+    files = {"a.yaml": _contract("c1", ["a"]), "b.yaml": _contract("c2", ["b"])}
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        for i, body in enumerate([files["b.yaml"], "- a\n"]):
+            paths = [str(tmp_path / f"contracts{i}" / name) for name in files]
+            outcome = _run(
+                tmp_path,
+                datahub,
+                i,
+                Run({**files, "b.yaml": body}, bind=False, config={"path": paths}),
+            )
+    assert outcome.soft_deleted == []
+    assert _PAUSED in outcome.warnings
+
+
+@pytest.mark.parametrize("status, paused", [(404, False), (410, False), (503, True)])
+def test_a_url_that_is_gone_does_not_pause_stale_removal(
+    tmp_path: pathlib.Path, status: int, paused: bool
+) -> None:
+    """Like a path that doesn't exist. A server that fails says nothing."""
+    datahub = FakeDataHub()
+    url = "https://contracts.example.com/b.yaml"
+
+    def response(code: int) -> requests.Response:
+        resp = requests.Response()
+        resp.status_code = code
+        resp.raw = io.BytesIO(_contract("c2", ["b"]).encode())
+        return resp
+
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        for i, code in enumerate([200, status]):
+            config = {"path": [str(tmp_path / f"contracts{i}"), url]}
+            with patch(
+                "datahub.ingestion.source.common.object_store_files.requests.get",
+                return_value=response(code),
+            ):
+                outcome = _run(
+                    tmp_path,
+                    datahub,
+                    i,
+                    Run({"a.yaml": _contract("c1", ["a"])}, bind=False, config=config),
+                )
+    assert (_PAUSED in outcome.warnings) is paused
+    assert outcome.soft_deleted == ([] if paused else [_c("c2/b")])
 
 
 def test_shared_urn_held_first_and_not_written_says_so(tmp_path: pathlib.Path) -> None:
@@ -1293,7 +1392,7 @@ def test_retired_contract_deletes_nothing_while_part_of_the_run_is_unread(
             Run(
                 {
                     "c.yaml": _contract(status="retired"),
-                    "bad.yaml": "key: [unclosed\n",
+                    "bad.yaml": "kind: DataContract\nid: [unclosed\n",
                 },
                 bind=bind,
             ),
