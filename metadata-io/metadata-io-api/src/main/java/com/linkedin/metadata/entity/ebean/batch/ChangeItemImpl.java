@@ -120,6 +120,7 @@ public class ChangeItemImpl implements ChangeMCP {
   @Nonnull private final AspectSpec aspectSpec;
 
   @Setter @Nullable private SystemAspect previousSystemAspect;
+  @Setter @Nullable private ChangeMCP previousInBatch;
   @Setter private long nextAspectVersion;
   @Setter private boolean semanticNoOp;
   @Setter private int semanticNoOpStrategyMask;
@@ -165,6 +166,28 @@ public class ChangeItemImpl implements ChangeMCP {
                 mcp.getHeaders().entrySet().stream()
                     .collect(Collectors.toMap(Map.Entry::getKey, Map.Entry::getValue)))
         .orElse(headers);
+  }
+
+  /** A copy whose aspect and system metadata hooks can change without changing this item's. */
+  @SneakyThrows(CloneNotSupportedException.class)
+  ChangeItemImpl copy() {
+    return new ChangeItemImpl(
+        changeType,
+        urn,
+        aspectName,
+        recordTemplate.copy(),
+        systemMetadata.copy(),
+        auditStamp,
+        metadataChangeProposal,
+        entitySpec,
+        aspectSpec,
+        previousSystemAspect,
+        previousInBatch,
+        nextAspectVersion,
+        semanticNoOp,
+        semanticNoOpStrategyMask,
+        semanticNoOpProposedVersion,
+        headers);
   }
 
   public static class ChangeItemImplBuilder {
@@ -251,6 +274,7 @@ public class ChangeItemImpl implements ChangeMCP {
           this.entitySpec,
           this.aspectSpec,
           this.previousSystemAspect,
+          this.previousInBatch,
           this.nextAspectVersion,
           this.semanticNoOp,
           this.semanticNoOpStrategyMask,
