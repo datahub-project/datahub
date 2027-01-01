@@ -60,11 +60,23 @@ class StaleRemovalForceKeep(StaleRemovalControl):
     """Keep exactly these URNs, as if the run had emitted them.
 
     For entities the source knows exist but did not emit. Unlike
-    `StaleRemovalKeepPrevious`, URNs the last run did not have are recorded too.
+    `StaleRemovalKeepPrevious`, URNs the last run did not have are recorded too,
+    and it does not show that the source was read: a run with no metadata and
+    nothing but these fails, so that an empty listing can't delete the rest.
     """
 
     urns: Sequence[str]
     reason: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        # Once saved, a malformed URN makes every later run fail on its state. A
+        # lone string type-checks, as a sequence of its characters.
+        if isinstance(self.urns, str):
+            raise ValueError("urns must be a list of URNs, not a single string")
+        self.urns = tuple(self.urns)
+        for urn in self.urns:
+            if not urn.startswith("urn:li:"):
+                raise ValueError(f"Not a URN: {urn!r}")
 
 
 SourceWorkUnit = Union[MetadataWorkUnit, ControlWorkUnit]

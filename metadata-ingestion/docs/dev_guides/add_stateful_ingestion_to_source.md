@@ -121,7 +121,10 @@ changed, yield a control work unit in the same stream as the metadata:
 | `StaleRemovalForceKeep(urns)`     | the exact URNs, even ones the last run did not have | those URNs                                              |
 
 ```python
-from datahub.ingestion.api.control_workunit import StaleRemovalKeepPrevious
+from datahub.ingestion.api.control_workunit import (
+    StaleRemovalForceKeep,
+    StaleRemovalKeepPrevious,
+)
 from datahub.ingestion.api.source_protocols import SourceWorkUnitIterable
 
 def get_workunits_internal(self) -> SourceWorkUnitIterable:
@@ -135,20 +138,35 @@ def get_workunits_internal(self) -> SourceWorkUnitIterable:
             yield from self.emit_project(project)
         else:
             self.unchanged_projects.add(project.id)
+            # A container URN is a hash, so `where` can't tell its project.
+            yield StaleRemovalForceKeep(urns=[self.container_urn(project)])
 
 def _is_unchanged(self, urn: str) -> bool:
+    # None for a URN that doesn't name its project. Don't raise: that fails the run.
     return project_of(urn) in self.unchanged_projects
 ```
 
 - Kept entities count as present for `fail_safe_threshold`, and the report counts them in
   `stale_removal_kept_entities` and `stale_removal_force_kept`.
 - If `where` raises, the run fails and nothing is soft-deleted.
+- `where` also gets URNs that don't say what they belong to, such as containers. Name those with
+  `StaleRemovalForceKeep`, or still emit them, or they are soft-deleted.
+- Use `StaleRemovalKeepPrevious` for unchanged parts, even if you know their URNs. A run that emits
+  nothing and only yields `StaleRemovalForceKeep` fails, because that doesn't show that the source
+  was read.
+- A keep needs a last run to select from. Without one, for example after a state reset, do a full
+  run, or the parts you skip are never cleaned up.
+- Yield keeps from `get_workunits_internal()`, not while profiling: stale removal has already run by
+  then, so the entities are soft-deleted before the run reports the lost keep.
 - `where` runs after the loop that created it. To make one keep per item, bind the item with
   `functools.partial`, not a lambda.
 - You don't need to check whether stateful ingestion is on: without it, keeps are dropped.
 - If you run another source inside yours through its `get_workunits_internal()`, pass everything it
   yields on. Its control work units have no URN, so check for `MetadataWorkUnit` before you call
-  `get_urn()`.
+  `get_urn()`. Don't wrap it through `get_workunits()`: with its own stale removal off, that drops
+  its keeps.
+- An inner source reports failures in its own report, which your stale removal doesn't read. Copy
+  them into yours before your stream ends, or a failed listing inside it deletes entities.
 
 ## Adding Redundant Run Elimination to a Source
 
