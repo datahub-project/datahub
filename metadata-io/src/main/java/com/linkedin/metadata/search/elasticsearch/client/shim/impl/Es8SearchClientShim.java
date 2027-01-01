@@ -1130,6 +1130,7 @@ public class Es8SearchClientShim extends AbstractBulkProcessorShim<BulkIngester<
         .query(convertQuery(deleteByQueryRequest.getSearchRequest().source().query()))
         .index(Arrays.asList(deleteByQueryRequest.indices()))
         .timeout(new Time.Builder().time(deleteByQueryRequest.getTimeout().getStringRep()).build())
+        .conflicts(deleteByQueryRequest.isAbortOnVersionConflict() ? null : Conflicts.Proceed)
         .refresh(deleteByQueryRequest.isRefresh())
         .scrollSize((long) deleteByQueryRequest.getBatchSize())
         .waitForCompletion(synchronous)

@@ -1981,7 +1981,7 @@ jobs:
     needs: [setup, playwright_test]
     if: ${{ !cancelled() && needs.playwright_test.result != 'skipped' }}
     uses: ./.github/workflows/reusable-playwright-report.yml
-    secrets: inherit
+    # reusable-playwright-report.yml reads no repository secrets, so none are passed.
 
   publish_images:
     name: Update quickstart tag after tests pass on master
