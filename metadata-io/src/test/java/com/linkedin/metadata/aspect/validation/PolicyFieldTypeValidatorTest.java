@@ -14,6 +14,7 @@ import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.SystemAspect;
 import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
+import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.utils.StrictHandling;
 import com.linkedin.metadata.utils.TolerantHandling;
@@ -35,6 +36,7 @@ import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
 import org.testng.annotations.AfterMethod;
 import org.testng.annotations.BeforeMethod;
+import org.testng.annotations.DataProvider;
 import org.testng.annotations.Test;
 
 public class PolicyFieldTypeValidatorTest {
@@ -308,7 +310,8 @@ public class PolicyFieldTypeValidatorTest {
   @Test
   public void testDeprecatedFieldTypesStillValid() {
     DataHubPolicyInfo policyInfo =
-        createPolicyInfoWithFilter("RESOURCE_URN", "urn:li:dataset:test");
+        createPolicyInfoWithFilter(
+            "RESOURCE_URN", "urn:li:dataset:(urn:li:dataPlatform:hive,db.tbl,PROD)");
 
     assertEquals(
         validator
@@ -505,6 +508,229 @@ public class PolicyFieldTypeValidatorTest {
     assertEquals(preCommitCount(item.toBuilder().metadataChangeProposal(null).build()), 0);
   }
 
+  @DataProvider
+  public Object[][] validUrnValues() {
+    return new Object[][] {
+      {"URN", "urn:li:dataset:(urn:li:dataPlatform:hive,db.tbl,PROD)"},
+      {"URN", "urn:li:tag:PII"},
+      {"RESOURCE_URN", "urn:li:chart:(looker,1)"},
+      {"DOMAIN", "urn:li:domain:engineering"},
+      {"CONTAINER", "urn:li:container:abc"},
+      {"TAG", "urn:li:tag:Business Critical"},
+      {"GLOSSARY", "urn:li:glossaryTerm:pii"},
+      {"GLOSSARY", "urn:li:glossaryNode:privacy"},
+      {"OWNER", "urn:li:corpuser:jdoe"},
+      {"OWNER", "urn:li:corpGroup:eng"},
+      {"GROUP_MEMBERSHIP", "urn:li:corpGroup:eng"},
+      {
+        "DATA_PLATFORM_INSTANCE",
+        "urn:li:dataPlatformInstance:(urn:li:dataPlatform:hive,production)"
+      },
+      // Existing entities can have legacy characters in their URN.
+      {"TAG", "urn:li:tag:a,b"},
+      // Not a URN field.
+      {"TYPE", "dataset"},
+    };
+  }
+
+  @Test(dataProvider = "validUrnValues")
+  public void testValidUrnValueAccepted(String field, String value) {
+    assertEquals(proposedErrors(createPolicyInfoWithFilter(field, value)), List.of());
+  }
+
+  @DataProvider
+  public Object[][] invalidUrnValues() {
+    return new Object[][] {
+      {"DOMAIN", "some_non_urn_string"},
+      {"DOMAIN", ""},
+      {"DOMAIN", "urn:li:tag:PII"},
+      {"GROUP_MEMBERSHIP", "urn:li:corpuser:jdoe"},
+      {"URN", "urn:li:notAnEntityType:x"},
+      {"URN", "urn:li:dataset:foo"},
+      {"RESOURCE_URN", "some_non_urn_string"},
+    };
+  }
+
+  @Test(dataProvider = "invalidUrnValues")
+  public void testInvalidUrnValueRejected(String field, String value) {
+    List<String> errors = proposedErrors(createPolicyInfoWithFilter(field, value));
+    assertEquals(errors.size(), 1);
+    assertTrue(errors.get(0).contains("policy field " + field), errors.get(0));
+    assertTrue(errors.get(0).contains("/resources/filter/criteria/*/values"), errors.get(0));
+  }
+
+  @Test
+  public void testInvalidUrnValueInPrivilegeConstraintsRejected() {
+    List<String> errors = proposedErrors(privilegeConstraints("DOMAIN", "some_non_urn_string"));
+    assertEquals(errors.size(), 1);
+    assertTrue(errors.get(0).contains("/resources/privilegeConstraints/criteria"), errors.get(0));
+  }
+
+  @Test
+  public void testUrnValueCheckedByCondition() {
+    assertEquals(proposedErrors(policy("TAG", "pii", PolicyMatchCondition.NOT_EQUALS)).size(), 1);
+    assertEquals(
+        proposedErrors(policy("TAG", "urn:li:tag:pii_", PolicyMatchCondition.STARTS_WITH)),
+        List.of());
+    assertEquals(
+        proposedErrors(policy("URN", "urn:li:data", PolicyMatchCondition.STARTS_WITH)), List.of());
+  }
+
+  /** A policy saved before the check must stay editable, whatever the unknown-data handling. */
+  @Test
+  public void testStoredInvalidUrnValueAccepted() {
+    storePolicy(createPolicyInfoWithFilter("DOMAIN", "bad"));
+    DataHubPolicyInfo edited = createPolicyInfoWithFilter("DOMAIN", "bad").setState("INACTIVE");
+    assertEquals(proposedErrors(edited), List.of());
+    UnknownDataHandlingsForTests.use(StrictHandling.INSTANCE);
+    assertEquals(proposedErrors(edited), List.of());
+
+    criterion(edited).setValues(new StringArray("bad", "also_bad"));
+    List<String> errors = proposedErrors(edited);
+    assertEquals(errors.size(), 1);
+    assertTrue(errors.get(0).contains("also_bad"), errors.get(0));
+  }
+
+  @Test
+  public void testStoredInvalidUrnValueDoesNotAllowItElsewhere() {
+    storePolicy(createPolicyInfoWithFilter("DOMAIN", "bad"));
+    assertEquals(proposedErrors(createPolicyInfoWithFilter("TAG", "bad")).size(), 1);
+    assertEquals(proposedErrors(privilegeConstraints("DOMAIN", "bad")).size(), 1);
+
+    storePolicy(policy("TAG", "pii_", PolicyMatchCondition.STARTS_WITH));
+    assertEquals(proposedErrors(createPolicyInfoWithFilter("TAG", "pii_")).size(), 1);
+  }
+
+  /** The policy editor rewrites both deprecated forms to a URN criterion on save. */
+  @Test
+  public void testStoredInvalidUrnValueAcceptedAfterEditorRewrite() {
+    DataHubPolicyInfo rewritten = createPolicyInfoWithFilter("URN", "bad");
+
+    storePolicy(createPolicyInfoWithFilter("RESOURCE_URN", "bad"));
+    assertEquals(proposedErrors(rewritten), List.of());
+
+    storePolicy(
+        createBasicPolicyInfo()
+            .setResources(new DataHubResourceFilter().setResources(new StringArray("bad"))));
+    assertEquals(proposedErrors(rewritten), List.of());
+    assertEquals(proposedErrors(privilegeConstraints("URN", "bad")).size(), 1);
+  }
+
+  @Test
+  public void testValidPolicyDoesNotReadStoredPolicy() {
+    proposedErrors(createPolicyInfoWithFilter("DOMAIN", "urn:li:domain:engineering"));
+    verify(mockAspectRetriever, never()).getLatestSystemAspect(any(), any(Urn.class), any());
+  }
+
+  @Test
+  public void testPatchFilterUrnValueValidated() {
+    String ops =
+        "[{\"op\":\"add\",\"path\":\"/resources/filter\",\"value\":"
+            + "{\"criteria\":[{\"field\":\"DOMAIN\",\"values\":[\"bad\"],"
+            + "\"condition\":\"EQUALS\"}]}}]";
+    assertEquals(
+        validator
+            .validateProposed(
+                OperationFingerprint.EMPTY,
+                Set.of(TestPatchMCP.of(TEST_POLICY_URN, DATAHUB_POLICY_INFO_ASPECT_NAME, ops)),
+                mockRetrieverContext,
+                null)
+            .count(),
+        1);
+  }
+
+  /** Covers index-addressed ops and condition changes, which only show in the patched policy. */
+  @Test
+  public void testAppliedPatchUrnValues() {
+    DataHubPolicyInfo valid = createPolicyInfoWithFilter("DOMAIN", "urn:li:domain:engineering");
+    DataHubPolicyInfo invalid = createPolicyInfoWithFilter("DOMAIN", "bad");
+    assertEquals(preCommitCount(appliedPatch(valid, invalid)), 1);
+    assertEquals(
+        preCommitCount(
+            appliedPatch(policy("DOMAIN", "bad", PolicyMatchCondition.STARTS_WITH), invalid)),
+        1);
+    assertEquals(
+        preCommitCount(
+            appliedPatch(
+                invalid, createPolicyInfoWithFilter("DOMAIN", "bad").setDescription("updated"))),
+        0);
+    assertEquals(
+        preCommitCount(appliedPatch(valid, invalid).toBuilder().previousSystemAspect(null).build()),
+        1);
+  }
+
+  @Test
+  public void testCaseVariantStoredFieldStillChecksNewUrnValues() {
+    DataHubPolicyInfo stored = createPolicyInfoWithFilter("domain", "marketing");
+    storePolicy(stored);
+
+    assertEquals(proposedErrors(stored), List.of());
+
+    DataHubPolicyInfo edited = createPolicyInfoWithFilter("domain", "sales");
+    List<String> errors = proposedErrors(edited);
+    assertEquals(errors.size(), 1);
+    assertTrue(errors.get(0).contains("sales"));
+  }
+
+  @Test
+  public void testUrnValuesNotCheckedWhenDisabled() {
+    validator.setValidateFilterUrns(false);
+    DataHubPolicyInfo invalid = createPolicyInfoWithFilter("DOMAIN", "bad");
+    assertEquals(proposedErrors(invalid), List.of());
+    assertEquals(preCommitCount(appliedPatch(createBasicPolicyInfo(), invalid)), 0);
+    assertEquals(proposedErrors(createPolicyInfoWithFilter("INVALID_FIELD", "x")).size(), 1);
+  }
+
+  private List<String> proposedErrors(DataHubPolicyInfo policyInfo) {
+    return validator
+        .validateProposed(
+            OperationFingerprint.EMPTY,
+            Set.of(
+                TestMCP.builder()
+                    .changeType(ChangeType.UPSERT)
+                    .urn(TEST_POLICY_URN)
+                    .entitySpec(entityRegistry.getEntitySpec(TEST_POLICY_URN.getEntityType()))
+                    .aspectSpec(
+                        entityRegistry
+                            .getEntitySpec(TEST_POLICY_URN.getEntityType())
+                            .getAspectSpec(DATAHUB_POLICY_INFO_ASPECT_NAME))
+                    .recordTemplate(policyInfo)
+                    .build()),
+            mockRetrieverContext,
+            null)
+        .map(AspectValidationException::getMessage)
+        .toList();
+  }
+
+  private void storePolicy(DataHubPolicyInfo policyInfo) {
+    SystemAspect stored = mock(SystemAspect.class);
+    when(stored.getRecordTemplate()).thenReturn(policyInfo);
+    when(mockAspectRetriever.getLatestSystemAspect(
+            any(), eq(TEST_POLICY_URN), eq(DATAHUB_POLICY_INFO_ASPECT_NAME)))
+        .thenReturn(stored);
+  }
+
+  private DataHubPolicyInfo policy(String field, String value, PolicyMatchCondition condition) {
+    DataHubPolicyInfo policyInfo = createPolicyInfoWithFilter(field, value);
+    criterion(policyInfo).setCondition(condition);
+    return policyInfo;
+  }
+
+  private DataHubPolicyInfo privilegeConstraints(String field, String value) {
+    DataHubPolicyInfo policyInfo = createPolicyInfoWithPrivilegeConstraints(field);
+    policyInfo
+        .getResources()
+        .getPrivilegeConstraints()
+        .getCriteria()
+        .get(0)
+        .setValues(new StringArray(value));
+    return policyInfo;
+  }
+
+  private static PolicyMatchCriterion criterion(DataHubPolicyInfo policyInfo) {
+    return policyInfo.getResources().getFilter().getCriteria().get(0);
+  }
+
   private long preCommitCount(TestMCP item) {
     return validator
         .validatePreCommit(
@@ -578,7 +804,7 @@ public class PolicyFieldTypeValidatorTest {
 
     PolicyMatchCriterion criterion2 = new PolicyMatchCriterion();
     criterion2.setField(fieldType2);
-    criterion2.setValues(new StringArray("value2"));
+    criterion2.setValues(new StringArray("urn:li:domain:engineering"));
     criterion2.setCondition(PolicyMatchCondition.EQUALS);
 
     PolicyMatchFilter filter = new PolicyMatchFilter();

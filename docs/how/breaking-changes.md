@@ -15,6 +15,20 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Policies: filter values that are not valid URNs are now rejected ([#22696](https://github.com/datahub-project/datahub/pull/22696))
+
+**Affected:** anyone who creates or edits policies through the API, ingestion or scripts with values that are not complete URNs, such as `marketing` instead of `urn:li:domain:marketing`.
+
+**Before:** DataHub saved the policy, but the invalid value could never match an asset, so the policy silently did not work as intended.
+
+**Now:** saving fails with an error that names the policy field and the value. This covers `resources.filter` and `resources.privilegeConstraints`, for resource, domain, container, tag, glossary, owner, group membership and data platform instance values. The URN must also be the right kind, for example a domain filter needs a domain URN.
+
+- `STARTS_WITH` prefixes are not checked.
+- DataHub does not check that the entity exists.
+- Policies that already contain invalid values can still be edited. Only new invalid values are rejected.
+
+**What to do:** use complete URNs in scripts that write policies. To turn the check off while you fix them, set `MCP_VALIDATION_POLICY_FILTER_URN=false` on GMS and, if you run it separately, the MCE consumer.
+
 ### Ingestion: execution requests without an ingestion source now require Manage Metadata Ingestion ([#22692](https://github.com/datahub-project/datahub/pull/22692))
 
 **Affected:** API clients that submit `RUN_INGEST`, `TEST_CONNECTION`, or `PROBE_SOURCE` `dataHubExecutionRequestInput` aspects without a `source.ingestionSource` URN, users who run the `createTestConnectionRequest` GraphQL mutation using `EDIT_ENTITY` + `DELETE_ENTITY` on ingestion sources without the `Manage Metadata Ingestion` (`MANAGE_INGESTION`) platform privilege, and API clients that PATCH `dataHubExecutionRequestInput` or `dataHubIngestionSourceInfo`. Standard UI ingestion runs, scheduled runs, and CLI reporting are unchanged.

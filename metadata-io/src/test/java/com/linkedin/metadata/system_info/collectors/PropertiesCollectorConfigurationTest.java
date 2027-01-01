@@ -1154,6 +1154,7 @@ public class PropertiesCollectorConfigurationTest extends AbstractTestNGSpringCo
           "metadataChangeProposal.throttle.versioned.threshold",
           "metadataChangeProposal.validation.extensions.enabled",
           "metadataChangeProposal.validation.ignoreUnknown",
+          "metadataChangeProposal.validation.policyFilterUrn.enabled",
           "metadataChangeProposal.validation.privilegeConstraints.enabled",
           "metadataChangeProposal.validation.aspectAuthorization.assertion.enabled",
           "metadataChangeProposal.validation.aspectAuthorization.assertion.maxFutureSkewSeconds",

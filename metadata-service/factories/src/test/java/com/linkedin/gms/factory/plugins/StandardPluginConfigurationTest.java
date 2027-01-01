@@ -487,4 +487,33 @@ public class StandardPluginConfigurationTest extends AbstractTestNGSpringContext
             ctx ->
                 assertFalse(ctx.containsBean("dataPlatformInstanceWriteAuthorizationValidator")));
   }
+
+  @Test
+  public void testPolicyFilterUrnValidationOnByDefault() {
+    assertTrue(
+        context
+            .getBean("policyFieldTypeValidator", PolicyFieldTypeValidator.class)
+            .isValidateFilterUrns());
+  }
+
+  /** The switch turns off only the URN check; the validator still checks field types. */
+  @Test
+  public void testPolicyFilterUrnValidationToggleOff() {
+    new ApplicationContextRunner()
+        .withUserConfiguration(SpringStandardPluginConfiguration.class, PluginTestBeans.class)
+        .withBean(StructuredPropertyMappingLookup.class, () -> structuredPropertyMappingLookup)
+        .withBean(MeterRegistry.class, () -> meterRegistry)
+        .withBean(ObjectMapper.class, () -> objectMapper)
+        .withPropertyValues(
+            "metadataChangeProposal.validation.ignoreUnknown=true",
+            "metadataChangeProposal.validation.extensions.enabled=false",
+            "metadataChangeProposal.validation.policyFilterUrn.enabled=false")
+        .run(
+            ctx -> {
+              PolicyFieldTypeValidator validator =
+                  ctx.getBean("policyFieldTypeValidator", PolicyFieldTypeValidator.class);
+              assertTrue(validator.getConfig().isEnabled());
+              assertFalse(validator.isValidateFilterUrns());
+            });
+  }
 }

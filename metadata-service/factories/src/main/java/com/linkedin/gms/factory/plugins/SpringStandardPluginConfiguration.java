@@ -1857,8 +1857,11 @@ public class SpringStandardPluginConfiguration {
   }
 
   @Bean
-  public AspectPayloadValidator policyFieldTypeValidator() {
+  public AspectPayloadValidator policyFieldTypeValidator(
+      @Value("${metadataChangeProposal.validation.policyFilterUrn.enabled:true}")
+          final boolean validateFilterUrns) {
     return new PolicyFieldTypeValidator()
+        .setValidateFilterUrns(validateFilterUrns)
         .setConfig(
             AspectPluginConfig.builder()
                 .className(PolicyFieldTypeValidator.class.getName())
