@@ -23,6 +23,10 @@ from pydantic import ValidationError
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.control_workunit import (
+    SourceWorkUnit,
+    StaleRemovalForceKeep,
+)
 from datahub.ingestion.api.decorators import (
     SourceCapability,
     SupportStatus,
@@ -296,15 +300,23 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
             self._previous_state_urns = set(last.state.urns) if last else set()
         return self._previous_state_urns
 
-    def _keep_previous_entity(self, urn: str) -> None:
+    def _keep_previous_entities(
+        self, urns: Iterable[str], reason: str
+    ) -> Iterable[StaleRemovalForceKeep]:
         # Soft-deleting a never-emitted URN would create an empty entity.
-        if urn in self._get_previous_state_urns():
-            self.stale_entity_removal_handler.add_entity_to_state("", urn)
+        kept = sorted(self._get_previous_state_urns().intersection(urns))
+        if kept:
+            yield StaleRemovalForceKeep(urns=kept, reason=reason)
 
-    def _keep_previous_entities_of_type(self, entity_type: str) -> None:
-        for urn in self._get_previous_state_urns():
-            if guess_entity_type(urn) == entity_type:
-                self.stale_entity_removal_handler.add_entity_to_state("", urn)
+    def _keep_previous_containers(self, reason: str) -> Iterable[StaleRemovalForceKeep]:
+        yield from self._keep_previous_entities(
+            [
+                urn
+                for urn in self._get_previous_state_urns()
+                if guess_entity_type(urn) == CONTAINER_ENTITY_TYPE
+            ],
+            reason,
+        )
 
     def _skip_previously_tracked_datasets(self) -> None:
         # Datasets belong to other connectors, but older state may list them.
@@ -318,7 +330,7 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
 
     def get_workunits_internal(
         self,
-    ) -> Iterable[Union[MetadataWorkUnit, Entity]]:
+    ) -> Iterable[Union[SourceWorkUnit, Entity]]:
         try:
             self.client.login()
         except InformaticaLoginError as e:
@@ -358,7 +370,9 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
             context=f"taskflows_scanned={total}, taskflows_with_steps={with_steps}, missing={missing}",
         )
 
-    def _extract_containers(self) -> Iterable[Entity]:
+    def _extract_containers(
+        self,
+    ) -> Iterable[Union[Entity, StaleRemovalForceKeep]]:
         # Projects emit before Folders so folder parent_container edges
         # can check ``_emitted_project_names`` and skip orphans.
         yield from self._emit_projects()
@@ -388,7 +402,7 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
             )
             yield self._make_project_container(project)
 
-    def _emit_folders(self) -> Iterable[Entity]:
+    def _emit_folders(self) -> Iterable[Union[Entity, StaleRemovalForceKeep]]:
         folders = self._safe_list(
             lambda: self._iter_with_tags("Folder"),
             title="Failed to list IDMC folders",
@@ -442,7 +456,9 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
             ) as e:
                 # The folder's container URN may be what failed to build, so
                 # keep every container from the previous run instead.
-                self._keep_previous_entities_of_type(CONTAINER_ENTITY_TYPE)
+                yield from self._keep_previous_containers(
+                    f"folder {folder.id} could not be processed"
+                )
                 self.report.warning(
                     title="Failed to process IDMC folder",
                     message="This folder will be skipped. Containers from the previous run are kept.",
@@ -626,7 +642,9 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
             return self._folder_key(project_name, parts[1])
         return self._project_key(project_name)
 
-    def _extract_taskflows(self) -> Iterable[Entity]:
+    def _extract_taskflows(
+        self,
+    ) -> Iterable[Union[Entity, StaleRemovalForceKeep]]:
         # Two-pass: collect filtered Taskflows, batch-prefetch their step
         # definitions in one v3 Export job, then emit using the warmed cache.
         accepted: List[IdmcObject] = []
@@ -680,7 +698,7 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
                 ValueError,
                 KeyError,
             ) as e:
-                self._keep_previous_taskflow(tf)
+                yield from self._keep_previous_taskflow(tf)
                 self.report.warning(
                     title="Failed to process IDMC taskflow",
                     message="This taskflow will be skipped. Its entities from the previous run are kept.",
@@ -692,7 +710,9 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
     def _taskflow_flow_id(tf: IdmcObject) -> str:
         return _safe_flow_id(tf.name, fallback=tf.id or tf.name)
 
-    def _keep_previous_taskflow(self, tf: IdmcObject) -> None:
+    def _keep_previous_taskflow(
+        self, tf: IdmcObject
+    ) -> Iterable[StaleRemovalForceKeep]:
         flow_id = self._taskflow_flow_id(tf)
         if not flow_id:
             # No URN could have been emitted for it in an earlier run either.
@@ -703,8 +723,10 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
             env=self.config.env,
             platform_instance=self.config.platform_instance,
         )
-        self._keep_previous_entity(str(flow_urn))
-        self._keep_previous_entity(str(DataJobUrn(flow_urn, ORCHESTRATE_JOB_ID)))
+        yield from self._keep_previous_entities(
+            [str(flow_urn), str(DataJobUrn(flow_urn, ORCHESTRATE_JOB_ID))],
+            reason=f"taskflow {tf.id} could not be processed",
+        )
 
     def _make_taskflow(self, tf: IdmcObject) -> DataFlow:
         display = tf.name or tf.id
@@ -786,7 +808,9 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
             if v
         }
 
-    def _emit_taskflow_steps(self, tf: IdmcObject, flow: DataFlow) -> Iterable[Entity]:
+    def _emit_taskflow_steps(
+        self, tf: IdmcObject, flow: DataFlow
+    ) -> Iterable[Union[Entity, StaleRemovalForceKeep]]:
         """Emit a chained-MT orchestration graph for a Taskflow.
 
         The resulting Taskflow lineage reads as
@@ -809,7 +833,10 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
         ):
             # Export failed, so the steps are unknown rather than empty. With
             # no id there is no export to retry, so the job is dropped instead.
-            self._keep_previous_entity(str(DataJobUrn(flow.urn, ORCHESTRATE_JOB_ID)))
+            yield from self._keep_previous_entities(
+                [str(DataJobUrn(flow.urn, ORCHESTRATE_JOB_ID))],
+                reason=f"the steps of taskflow {tf.id} could not be read",
+            )
             return
         if definition is None or not definition.steps:
             return
