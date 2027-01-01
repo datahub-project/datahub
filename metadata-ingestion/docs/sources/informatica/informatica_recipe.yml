@@ -66,6 +66,10 @@ source:
     # even if this field is not specified.
     extract_tags: true
 
+    # Emits completed Mapping Task runs from the IDMC activity log.
+    # include_execution_history: true
+    # execution_history_days: 7
+
     # -------------------------------------------------------------------------
     # Connection → platform overrides
     # -------------------------------------------------------------------------

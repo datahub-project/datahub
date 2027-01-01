@@ -121,6 +121,8 @@ DEFAULT_EXPORT_POLL_INTERVAL_SECS = 5
 DEFAULT_LOGIN_TIMEOUT_SECS = 30
 DEFAULT_SESSION_VALIDATION_TIMEOUT_SECS = 10
 DEFAULT_REQUEST_TIMEOUT_SECS = 60
+# Documented maximum rowLimit for /api/v2/activity/activityLog.
+ACTIVITY_LOG_PAGE_SIZE = 1000
 
 
 class InformaticaSourceConfig(
@@ -246,6 +248,24 @@ class InformaticaSourceConfig(
             "Emit IDMC object tags as DataHub GlobalTags on Projects, Folders, "
             "Taskflows, and Mapping Tasks. Set to False to skip tag extraction."
         ),
+    )
+
+    include_execution_history: bool = Field(
+        default=False,
+        description=(
+            "Emit completed Mapping Task runs from the IDMC activity log as "
+            "DataProcessInstances on each Mapping Task's DataJob."
+        ),
+    )
+
+    execution_history_days: int = Field(
+        default=7,
+        description=(
+            "Days of completed runs to emit. Only used when "
+            "include_execution_history is True."
+        ),
+        ge=1,
+        le=90,
     )
 
     connection_type_overrides: Dict[str, str] = Field(

@@ -24,6 +24,26 @@ These datasets belong to other connectors, so this source never soft-deletes the
 - If the source cannot read the datasets' status from DataHub, it skips their stubs and reports a `Could not check external dataset status` warning.
 - Without a DataHub graph (for example with a file sink), every referenced dataset gets the stub.
 
+#### Mapping Task Run History
+
+With `include_execution_history: true`, each completed Mapping Task run in the IDMC activity log (`/api/v2/activity/activityLog`) from the last `execution_history_days` days (default 7) becomes a run on the Mapping Task's `transform` DataJob. Each run records its start and end time, its result and these properties: `runId`, `logId`, `state`, the source and target row counts, `startedBy`, `runContextType`, `scheduleName` and `errorMessage` (cut at 1,000 characters).
+
+| IDMC state            | DataHub result                |
+| --------------------- | ----------------------------- |
+| Success               | Success                       |
+| Completed with errors | Success, with state `WARNING` |
+| Failed                | Failure                       |
+
+Runs are matched to Mapping Tasks on the task id from `/api/v2/mttask/name/<name>`. Runs that cannot be matched are counted in the report and not emitted:
+
+- `execution_runs_skipped_other_type`: not a Mapping Task run, for example a Mapping Designer test run or a Synchronization task.
+- `execution_runs_skipped_task_not_ingested`: the Mapping Task was not ingested by this recipe.
+- `execution_runs_skipped_ambiguous_tasks`: two Mapping Tasks in the org share the name, so the lookup by name gives them the same task id and the run cannot be attached to one of them. This applies even if a filter excludes one of them. Rename them to get their run history.
+- `execution_runs_invalid`: the row has no task, run id, start or end time, or an unknown state.
+- `execution_runs_outside_window`: the run started before the window.
+
+The activity log has no date filter and does not document its sort order, so every run is read on each ingestion, 1,000 per request, and the time taken grows with the size of the log. Runs of Taskflows are not in the activity log and are not ingested. Runs are never removed by stale metadata removal.
+
 #### Stale Metadata Removal
 
 With `stateful_ingestion.remove_stale_metadata` enabled, objects that a run did not see are soft-deleted. The source only removes objects it knows are gone:
@@ -36,7 +56,7 @@ With `stateful_ingestion.remove_stale_metadata` enabled, objects that a run did 
 ### Limitations
 
 - **No column-level lineage** — the v3 export gives us transformation-level source/target tables but not column mappings.
-- **No execution history** — the connector does not ingest Activity Monitor runs as DataProcessInstances.
+- **Run history covers Mapping Tasks only** — Taskflow runs and jobs still running are not ingested. See [Mapping Task Run History](#mapping-task-run-history).
 - **Taskflow step DAG requires `Asset - export`** — Taskflow step ordering lives in a `taskflowModel` XML document fetched via the v3 Export API. For a Taskflow the user can't export, the Taskflow is still emitted as a DataFlow, but no step chain or `orchestrate` DataJob is emitted; the `orchestrate` DataJob from the previous run is kept instead. The report includes `taskflows_with_steps` so you can confirm coverage.
 - **Single-user auth only** — service-principal / federated SSO login is not supported; use a native IDMC user.
 - **v2 API endpoints are not paginated** — `/api/v2/mapping` and `/api/v2/connection` return all records in a single response; the IDMC v2 API does not honour `limit`, `skip`, or `maxRecordsCount` parameters (verified against a live instance). For orgs with very large numbers of mappings (>10k) or connections (>1k), the single call may exceed `request_timeout_secs` or produce a very large response. Mitigations: raise `request_timeout_secs`, or use `tag_filter_names` to scope ingestion to a tagged subset of objects.

@@ -24,10 +24,12 @@ from datahub.ingestion.run.pipeline import Pipeline
 from datahub.ingestion.source.informatica.models import (
     ExportJobState,
     ExportJobStatus,
+    IdmcActivityLogEntry,
     IdmcConnection,
     IdmcMapping,
     IdmcMappingTask,
     IdmcObject,
+    InformaticaSourceReport,
     LineageTable,
     MappingLineageInfo,
     TaskflowDefinition,
@@ -139,6 +141,7 @@ _MAPPING_TASKS: List[IdmcMappingTask] = [
     IdmcMappingTask(
         v2_id="mttask-1",
         name="nightly_copy_orders",
+        task_id="0100000Z000000000001",
         path="/Explore/Sales/MappingTasks/nightly_copy_orders",
         description="Scheduled runner for copy_orders_to_dw",
         mapping_id="v2-map-1",
@@ -150,6 +153,7 @@ _MAPPING_TASKS: List[IdmcMappingTask] = [
     IdmcMappingTask(
         v2_id="mttask-2",
         name="nightly_enrich_customers",
+        task_id="0100000Z000000000002",
         path="/Explore/Sales/MappingTasks/nightly_enrich_customers",
         description="Scheduled runner for enrich_customers",
         mapping_id="v2-map-2",
@@ -248,6 +252,48 @@ _LINEAGE_INFOS: List[MappingLineageInfo] = [
 ]
 
 
+_ACTIVITY_LOG: List[IdmcActivityLogEntry] = [
+    IdmcActivityLogEntry.from_api_response(row)
+    for row in [
+        {
+            "id": "000001C1000000000001",
+            "type": "MTT",
+            "objectId": "0100000Z000000000001",
+            "objectName": "nightly_copy_orders",
+            "runId": 41,
+            "startTimeUtc": "2026-04-17T02:00:00.000Z",
+            "endTimeUtc": "2026-04-17T02:04:00.000Z",
+            "state": 1,
+            "successSourceRows": 1200,
+            "successTargetRows": 1200,
+            "entries": [{"runContextType": "SCHEDULER", "startedBy": "svc"}],
+        },
+        {
+            "id": "000001C1000000000002",
+            "type": "MTT",
+            "objectId": "0100000Z000000000002",
+            "objectName": "nightly_enrich_customers",
+            "runId": 7,
+            "startTimeUtc": "2026-04-17T02:05:00.000Z",
+            "endTimeUtc": "2026-04-17T02:06:00.000Z",
+            "state": 3,
+            "entries": [{"errorMsg": "Target table has no keys specified."}],
+        },
+        {
+            # Older than execution_history_days.
+            "id": "000001C1000000000003",
+            "type": "MTT",
+            "objectId": "0100000Z000000000001",
+            "objectName": "nightly_copy_orders",
+            "runId": 1,
+            "startTimeUtc": "2026-01-01T02:00:00.000Z",
+            "endTimeUtc": "2026-01-01T02:04:00.000Z",
+            "state": 1,
+        },
+    ]
+]
+
+
 def _fake_list_objects(
     object_type: str, tag: Optional[str] = None
 ) -> Iterator[IdmcObject]:
@@ -301,6 +347,9 @@ class _StubClient:
 
     def download_and_parse_export(self, job_id, submitted_ids):
         return iter(_LINEAGE_INFOS)
+
+    def iter_activity_log(self):
+        return iter(_ACTIVITY_LOG)
 
 
 def _run_pipeline(
@@ -432,3 +481,39 @@ def test_failed_export_emits_entities_without_lineage(tmp_path):
     assert any(
         w.title and "export" in w.title.lower() for w in source_report.warnings
     ), f"expected an export-related warning, got: {source_report.warnings}"
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+@pytest.mark.integration
+def test_execution_history_emits_mapping_task_runs(tmp_path):
+    output_path = tmp_path / "informatica_runs.json"
+    pipeline = _run_pipeline(
+        _StubClient, output_path, extra_config={"include_execution_history": True}
+    )
+
+    records = json.loads(output_path.read_text())
+    run_aspects: Dict[str, Dict[str, dict]] = {}
+    for record in records:
+        if record.get("entityType") == "dataProcessInstance":
+            run_aspects.setdefault(record["entityUrn"], {}).setdefault(
+                record["aspectName"], record["aspect"]["json"]
+            )
+
+    by_name = {
+        aspects["dataProcessInstanceProperties"]["name"]: aspects
+        for aspects in run_aspects.values()
+    }
+    assert set(by_name) == {
+        "idmc_test.0100000Z000000000001-41",
+        "idmc_test.0100000Z000000000002-7",
+    }
+    copy_run = by_name["idmc_test.0100000Z000000000001-41"]
+    assert copy_run["dataProcessInstanceRelationships"]["parentTemplate"] == (
+        "urn:li:dataJob:(urn:li:dataFlow:(informatica,idmc_test.mttask-1,PROD),transform)"
+    )
+    assert copy_run["dataProcessInstanceProperties"]["type"] == "BATCH_SCHEDULED"
+    enrich_run = by_name["idmc_test.0100000Z000000000002-7"]
+    assert enrich_run["dataProcessInstanceProperties"]["type"] == "BATCH_AD_HOC"
+    report = pipeline.source.get_report()
+    assert isinstance(report, InformaticaSourceReport)
+    assert report.execution_runs_outside_window == 1

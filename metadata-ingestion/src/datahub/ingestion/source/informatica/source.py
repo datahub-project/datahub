@@ -1,7 +1,9 @@
 import logging
 import re
+from collections import defaultdict
 from concurrent.futures import Future, ThreadPoolExecutor, as_completed
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from functools import partial
 from typing import (
     Callable,
@@ -20,6 +22,11 @@ from typing import (
 import requests
 from pydantic import ValidationError
 
+from datahub.api.entities.dataprocess.dataprocess_instance import (
+    DataProcessInstance,
+    InstanceRunResult,
+)
+from datahub.emitter.mce_builder import make_ts_millis
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import ContainerKey
 from datahub.ingestion.api.common import PipelineContext
@@ -45,8 +52,10 @@ from datahub.ingestion.source.informatica.config import (
     InformaticaSourceConfig,
 )
 from datahub.ingestion.source.informatica.models import (
+    ActivityRunState,
     ExportJobState,
     ExternalDatasetStatus,
+    IdmcActivityLogEntry,
     IdmcConnection,
     IdmcMapping,
     IdmcMappingTask,
@@ -57,6 +66,7 @@ from datahub.ingestion.source.informatica.models import (
     InformaticaSourceReport,
     LineageTable,
     MappingLineageInfo,
+    MappingTaskV2Id,
     TaskflowStep,
     V2Id,
     V3Guid,
@@ -76,6 +86,7 @@ from datahub.metadata.schema_classes import (
     BrowsePathEntryClass,
     BrowsePathsV2Class,
     DataJobInputOutputClass,
+    DataProcessTypeClass,
     DatasetLineageTypeClass,
     OwnershipTypeClass,
     StatusClass,
@@ -106,6 +117,16 @@ CONTAINER_ENTITY_TYPE = "container"
 DATASET_ENTITY_TYPE = "dataset"
 # URNs per batchGet call when checking external datasets' Status.
 STATUS_LOOKUP_BATCH_SIZE = 100
+# Mapping Task runs; ``MTT_TEST`` runs from the Mapping Designer are not tasks.
+MAPPING_TASK_RUN_TYPE = "MTT"
+SCHEDULED_RUN_CONTEXT = "SCHEDULER"
+MAX_RUN_ERROR_LENGTH = 1000
+RUN_STATE_RESULTS: Dict[ActivityRunState, InstanceRunResult] = {
+    ActivityRunState.SUCCESS: InstanceRunResult.SUCCESS,
+    # "Completed with errors": the run finished but rejected some rows.
+    ActivityRunState.WARNING: InstanceRunResult.SUCCESS,
+    ActivityRunState.FAILED: InstanceRunResult.FAILURE,
+}
 
 _UNSAFE_FLOW_ID_CHARS = re.compile(r"[^\w-]+")
 
@@ -203,6 +224,12 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
         # v3 GUID → MT DataJob URNs that run that mapping (fan-out).
         self._mapping_v3_to_mt_job_urns: Dict[V3Guid, List[str]] = {}
         self._mt_v2_id_to_job_urn: Dict[V2Id, str] = {}
+        # Activity-log task id → MT DataJob URN.
+        self._mt_task_id_to_job_urn: Dict[MappingTaskV2Id, str] = {}
+        # Every listed MT's task id, counted before filtering. The id comes
+        # from a by-name lookup, so same-named MTs share one; counting after
+        # filtering would attach a filtered-out task's runs to its namesake.
+        self._mt_task_id_counts: Dict[MappingTaskV2Id, int] = defaultdict(int)
         # MT DataJob URN → its step-order predecessors in any Taskflow.
         # Ordered + deduplicated so the same predecessor isn't added twice.
         self._mt_predecessors: Dict[str, List[str]] = {}
@@ -337,6 +364,8 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
         self._summarize_taskflow_steps()
         if self.config.extract_lineage:
             yield from self._extract_lineage()
+        if self.config.include_execution_history:
+            yield from self._extract_execution_history()
 
     def _summarize_taskflow_steps(self) -> None:
         """Surface step-DAG coverage as a report warning when incomplete
@@ -944,6 +973,8 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
         )
         try:
             for mt in mapping_tasks:
+                if mt.task_id:
+                    self._mt_task_id_counts[mt.task_id] += 1
                 if self._excluded_by_folder_filter(mt.path):
                     self.report.report_filtered(
                         "folder-excluded",
@@ -1055,7 +1086,172 @@ class InformaticaSource(StatefulIngestionSourceBase, TestableSource):
                 self._mapping_ids.append(mapping_v3_guid)
         if mt.v2_id:
             self._mt_v2_id_to_job_urn[mt.v2_id] = job_urn
+        if mt.task_id:
+            self._mt_task_id_to_job_urn[mt.task_id] = job_urn
+        elif self.config.include_execution_history:
+            self.report.mapping_tasks_without_task_id.append(
+                f"{mt.path}/{mt.name}" if mt.path else mt.name
+            )
         return job
+
+    def _extract_execution_history(self) -> Iterable[MetadataWorkUnit]:
+        cutoff = datetime.now(timezone.utc) - timedelta(
+            days=self.config.execution_history_days
+        )
+        try:
+            for entry in self.client.iter_activity_log():
+                self.report.activity_log_entries_read += 1
+                job_urn = self._resolve_run_job_urn(entry, cutoff)
+                if job_urn is None:
+                    continue
+                try:
+                    yield from self._emit_mapping_task_run(entry=entry, job_urn=job_urn)
+                except (ValueError, TypeError) as e:
+                    self.report.warning(
+                        title="Failed to emit IDMC Mapping Task run",
+                        message="This run is missing from the run history.",
+                        context=f"task={entry.task_id} log={entry.log_id}",
+                        exc=e,
+                    )
+        except (
+            InformaticaApiError,
+            InformaticaLoginError,
+            requests.RequestException,
+        ) as e:
+            self.report.warning(
+                title="Failed to read the IDMC activity log",
+                message="Mapping Task run history is incomplete for this run.",
+                context=(
+                    "/api/v2/activity/activityLog after "
+                    f"{self.report.activity_log_entries_read} rows"
+                ),
+                exc=e,
+            )
+        self._report_execution_history_gaps()
+
+    def _resolve_run_job_urn(
+        self, entry: IdmcActivityLogEntry, cutoff: datetime
+    ) -> Optional[str]:
+        """The MT DataJob a run belongs to, or None after counting why not."""
+        if entry.task_type and entry.task_type != MAPPING_TASK_RUN_TYPE:
+            self.report.execution_runs_skipped_other_type += 1
+            return None
+        if not entry.is_complete() or entry.start_time is None or entry.task_id is None:
+            # Only completed jobs are listed; without an end time and a known
+            # state the run would show as running forever.
+            self.report.execution_runs_invalid.append(
+                f"{entry.task_name} ({entry.task_id}) log={entry.log_id} "
+                f"state={entry.raw_state!r} start={entry.raw_start_time!r} "
+                f"end={entry.raw_end_time!r}"
+            )
+            return None
+        if entry.start_time < cutoff:
+            self.report.execution_runs_outside_window += 1
+            return None
+        if self._mt_task_id_counts.get(entry.task_id, 0) > 1:
+            self.report.execution_runs_skipped_ambiguous_tasks.add(
+                f"{entry.task_name} ({entry.task_id})"
+            )
+            return None
+        job_urn = self._mt_task_id_to_job_urn.get(entry.task_id)
+        if job_urn is None:
+            self.report.execution_runs_skipped_task_not_ingested += 1
+        return job_urn
+
+    def _report_execution_history_gaps(self) -> None:
+        if self.report.execution_runs_skipped_ambiguous_tasks:
+            self.report.warning(
+                title="Run history skipped for same-named IDMC Mapping Tasks",
+                message=(
+                    "Runs are matched to Mapping Tasks by task id, which IDMC "
+                    "returns by name, so runs of Mapping Tasks that share a name "
+                    "cannot be told apart. Rename them to get their run history."
+                ),
+                context=", ".join(
+                    sorted(self.report.execution_runs_skipped_ambiguous_tasks)
+                ),
+            )
+        if self.report.execution_runs_invalid:
+            self.report.warning(
+                title="IDMC activity log rows could not be read",
+                message=(
+                    "These runs have no task, run id, start or end time, or an "
+                    "unknown state, and were not emitted."
+                ),
+                context="; ".join(self.report.execution_runs_invalid),
+            )
+        if self.report.mapping_tasks_without_task_id:
+            self.report.warning(
+                title="IDMC Mapping Tasks without a task id",
+                message=(
+                    "The /api/v2/mttask lookup returned no id for these Mapping "
+                    "Tasks, so their runs cannot be matched."
+                ),
+                context=", ".join(self.report.mapping_tasks_without_task_id),
+            )
+
+    def _emit_mapping_task_run(
+        self, entry: IdmcActivityLogEntry, job_urn: str
+    ) -> Iterable[MetadataWorkUnit]:
+        if entry.start_time is None or entry.end_time is None:
+            raise ValueError("run has no start or end time")
+        result = RUN_STATE_RESULTS[entry.state]
+        start_ms = make_ts_millis(entry.start_time)
+        end_ms = make_ts_millis(entry.end_time)
+        # The URN hashes only id, orchestrator and env; task and run ids are
+        # unique per org, so the platform instance keeps two orgs apart.
+        run_key = f"{entry.task_id}-{entry.run_id}"
+        dpi = DataProcessInstance(
+            id=(
+                f"{self.config.platform_instance}.{run_key}"
+                if self.config.platform_instance
+                else run_key
+            ),
+            orchestrator=PLATFORM,
+            cluster=self.config.env,
+            type=(
+                DataProcessTypeClass.BATCH_SCHEDULED
+                if entry.run_context_type == SCHEDULED_RUN_CONTEXT
+                else DataProcessTypeClass.BATCH_AD_HOC
+            ),
+            template_urn=DataJobUrn.from_string(job_urn),
+            properties=self._run_custom_props(entry),
+            data_platform_instance=self.config.platform_instance,
+        )
+        for mcp in dpi.generate_mcp(
+            created_ts_millis=start_ms, materialize_iolets=False
+        ):
+            yield mcp.as_workunit()
+        for mcp in dpi.start_event_mcp(start_ms):
+            yield mcp.as_workunit()
+        for mcp in dpi.end_event_mcp(
+            end_timestamp_millis=end_ms,
+            result=result,
+            result_type=entry.state.name,
+            start_timestamp_millis=start_ms,
+        ):
+            yield mcp.as_workunit()
+        self.report.execution_runs_emitted += 1
+
+    @staticmethod
+    def _run_custom_props(entry: IdmcActivityLogEntry) -> Dict[str, str]:
+        error = entry.error_message
+        if error and len(error) > MAX_RUN_ERROR_LENGTH:
+            error = error[:MAX_RUN_ERROR_LENGTH] + "... [truncated]"
+        props: Dict[str, object] = {
+            "runId": entry.run_id,
+            "logId": entry.log_id,
+            "state": entry.state.name,
+            "successSourceRows": entry.success_source_rows,
+            "failedSourceRows": entry.failed_source_rows,
+            "successTargetRows": entry.success_target_rows,
+            "failedTargetRows": entry.failed_target_rows,
+            "startedBy": entry.started_by,
+            "runContextType": entry.run_context_type,
+            "scheduleName": entry.schedule_name,
+            "errorMessage": error,
+        }
+        return {k: str(v) for k, v in props.items() if v is not None}
 
     def _extract_lineage(self) -> Iterable[Union[MetadataWorkUnit, Entity]]:
         self._load_connections()
