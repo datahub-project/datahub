@@ -6,6 +6,7 @@ on:
     branches:
       - master
       - releases/**
+      - hotfixes/**
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -24,6 +25,7 @@ jobs:
       workflow-validation: ${{ steps.filter.outputs.workflow-validation == 'true' || steps.filter.outputs.lint-job == 'true' }}
       code-check-sources: ${{ steps.filter.outputs.code-check-sources == 'true' || steps.filter.outputs.lint-job == 'true' }}
       pdl: ${{ steps.filter.outputs.pdl == 'true' || steps.filter.outputs.lint-job == 'true' }}
+      registry-removals: ${{ steps.filter.outputs.registry-removals == 'true' || steps.filter.outputs.lint-job == 'true' }}
       datahub-web-react: ${{ steps.filter.outputs.datahub-web-react == 'true' || steps.filter.outputs.lint-job == 'true' }}
       metadata-ingestion: ${{ steps.filter.outputs.metadata-ingestion == 'true' || steps.filter.outputs.lint-job == 'true' }}
       datahub-actions: ${{ steps.filter.outputs.datahub-actions == 'true' || steps.filter.outputs.lint-job == 'true' }}
@@ -320,6 +322,28 @@ jobs:
         env:
           BASE_REF: ${{ github.base_ref }}
         run: python .github/scripts/bump_schema_versions.py --check --base-branch "$BASE_REF"
+
+  check-registry-removals:
+    name: check-registry-removals
+    runs-on: ${{ needs.setup.outputs.default-gh-runner }}
+    needs: setup
+    if: needs.setup.outputs.registry-removals == 'true'
+    steps:
+      # Full history so the check can compute the merge-base against the PR's
+      # base branch and read the base's entity-registry.yml at it.
+      - uses: acryldata/sane-checkout-action@186e92cc5948a9c3e1cc7a96eaff9f776f3fc8e3 # v7
+        with:
+          fetch-depth: 0
+      - uses: ./.github/actions/setup-toolchain
+        with:
+          python: false
+      # Every entity type or aspect removed from the registry needs a tombstone, and a
+      # tombstone is never removed. generateGitPropertiesGlobal is skipped because the check
+      # doesn't read git.properties, and its per-commit values make Gradle redo work.
+      - name: Verify registry removals have tombstones
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: ./gradlew :entity-registry:checkRegistryRemovals -PregistryBaseRef="origin/$BASE_REF" -x generateGitPropertiesGlobal
 
   smoke-test-lint:
     name: Lint on smoke tests

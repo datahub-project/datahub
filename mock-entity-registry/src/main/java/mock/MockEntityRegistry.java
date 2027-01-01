@@ -5,6 +5,7 @@ import com.linkedin.metadata.models.AspectSpec;
 import com.linkedin.metadata.models.EntitySpec;
 import com.linkedin.metadata.models.EventSpec;
 import com.linkedin.metadata.models.registry.EntityRegistry;
+import com.linkedin.metadata.models.registry.RetiredNames;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
@@ -46,5 +47,11 @@ public class MockEntityRegistry implements EntityRegistry {
   @Override
   public Map<String, AspectSpec> getAspectSpecs() {
     return new HashMap<>();
+  }
+
+  @Nonnull
+  @Override
+  public RetiredNames getRetiredNames() {
+    return RetiredNames.EMPTY;
   }
 }

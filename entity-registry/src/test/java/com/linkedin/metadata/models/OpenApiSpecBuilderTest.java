@@ -12,6 +12,7 @@ import com.linkedin.metadata.models.registry.ConfigEntityRegistry;
 import com.linkedin.metadata.models.registry.EntityRegistry;
 import com.linkedin.metadata.models.registry.MergedEntityRegistry;
 import com.linkedin.metadata.models.registry.PluginEntityRegistryLoader;
+import com.linkedin.metadata.models.registry.RetiredNameConflictListener;
 import com.linkedin.metadata.models.registry.TestConstants;
 import io.swagger.v3.core.util.Json;
 import io.swagger.v3.core.util.Yaml;
@@ -98,7 +99,8 @@ public class OpenApiSpecBuilderTest {
         new ConfigEntityRegistry(
             TestEntityProfile.class.getClassLoader().getResourceAsStream("entity-registry.yml"));
     MergedEntityRegistry er = new MergedEntityRegistry(configEntityRegistry);
-    new PluginEntityRegistryLoader(TestConstants.BASE_DIRECTORY, 1, true, null)
+    new PluginEntityRegistryLoader(
+            TestConstants.BASE_DIRECTORY, 1, true, null, RetiredNameConflictListener.NONE)
         .withBaseRegistry(er)
         .start(true);
 

@@ -62,6 +62,7 @@ public class ConfigEntityRegistry implements EntityRegistry {
   private final List<EntitySpec> entitySpecs;
   private final String identifier;
   private final Map<String, AspectSpec> _aspectNameToSpec;
+  private final RetiredNames retiredNames;
   private final List<DeclaredUrnFieldReference> urnFieldReferences;
 
   private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper(new YAMLFactory());
@@ -263,6 +264,7 @@ public class ConfigEntityRegistry implements EntityRegistry {
     entitySpecs = new ArrayList<>(entityNameToSpec.values());
     SearchableAnnotationValidator.validateSharedLabels(entitySpecs);
     _aspectNameToSpec = populateAspectMap(entitySpecs);
+    retiredNames = RetiredNames.of(entities.getRetired(), TombstoneOrigin.CORE);
   }
 
   @Override
@@ -346,5 +348,11 @@ public class ConfigEntityRegistry implements EntityRegistry {
 
     // TODO: add support for config based aspect templates
     return new AspectTemplateEngine();
+  }
+
+  @Nonnull
+  @Override
+  public RetiredNames getRetiredNames() {
+    return retiredNames;
   }
 }

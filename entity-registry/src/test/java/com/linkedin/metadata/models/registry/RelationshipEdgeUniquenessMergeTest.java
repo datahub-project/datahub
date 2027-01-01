@@ -43,10 +43,12 @@ public class RelationshipEdgeUniquenessMergeTest {
     EntitySpec patchEntity =
         new ConfigEntitySpec("dataset", "datasetKey", ImmutableList.of(patchAspect), "primary");
 
-    MergedEntityRegistry merged = new MergedEntityRegistry(registryOf(baseEntity));
+    MergedEntityRegistry merged =
+        new MergedEntityRegistry(registryOf(baseEntity, RetiredNames.EMPTY));
     RelationshipEdgeUniquenessException thrown =
         expectThrows(
-            RelationshipEdgeUniquenessException.class, () -> merged.apply(registryOf(patchEntity)));
+            RelationshipEdgeUniquenessException.class,
+            () -> merged.apply(registryOf(patchEntity, RetiredNames.EMPTY)));
     assertTrue(thrown.getMessage().contains("OwnedBy"));
     // Registry must remain unchanged (only key + base aspect present)
     assertEquals(merged.getEntitySpec("dataset").getAspectSpecMap().keySet().size(), 2);
@@ -67,8 +69,9 @@ public class RelationshipEdgeUniquenessMergeTest {
     EntitySpec patchEntity =
         new ConfigEntitySpec("dataset", "datasetKey", ImmutableList.of(patchAspect), "primary");
 
-    MergedEntityRegistry merged = new MergedEntityRegistry(registryOf(baseEntity));
-    merged.apply(registryOf(patchEntity));
+    MergedEntityRegistry merged =
+        new MergedEntityRegistry(registryOf(baseEntity, RetiredNames.EMPTY));
+    merged.apply(registryOf(patchEntity, RetiredNames.EMPTY));
     assertTrue(merged.getEntitySpec("dataset").hasAspect("aspectA"));
     assertTrue(merged.getEntitySpec("dataset").hasAspect("aspectB"));
   }
@@ -83,7 +86,8 @@ public class RelationshipEdgeUniquenessMergeTest {
                 "corpgroup --OwnedBy--> corpuser claimed by aspects 'a' and 'b'"));
 
     PluginEntityRegistryLoader pluginEntityRegistryLoader =
-        new PluginEntityRegistryLoader(TestConstants.BASE_DIRECTORY, 60, true, null)
+        new PluginEntityRegistryLoader(
+                TestConstants.BASE_DIRECTORY, 60, true, null, RetiredNameConflictListener.NONE)
             .withBaseRegistry(mergedEntityRegistry);
 
     try {
@@ -97,7 +101,7 @@ public class RelationshipEdgeUniquenessMergeTest {
     UrnFieldReferenceMergeTest.assertAllLoadsFailed(pluginEntityRegistryLoader);
   }
 
-  private static AspectSpec keyAspect() {
+  static AspectSpec keyAspect() {
     return new AspectSpec(
         new AspectAnnotation("datasetKey", false, false, null, 1L, false),
         Collections.emptyList(),
@@ -111,7 +115,7 @@ public class RelationshipEdgeUniquenessMergeTest {
         null);
   }
 
-  private static AspectSpec aspectWithRelationship(
+  static AspectSpec aspectWithRelationship(
       String aspectName, String relationshipName, List<String> destTypes) {
     RelationshipFieldSpec field =
         new RelationshipFieldSpec(
@@ -142,7 +146,7 @@ public class RelationshipEdgeUniquenessMergeTest {
         null);
   }
 
-  private static EntityRegistry registryOf(EntitySpec entitySpec) {
+  static EntityRegistry registryOf(EntitySpec entitySpec, RetiredNames retiredNames) {
     Map<String, EntitySpec> entitySpecs = new HashMap<>();
     entitySpecs.put(entitySpec.getName().toLowerCase(), entitySpec);
     return new EntityRegistry() {
@@ -180,6 +184,12 @@ public class RelationshipEdgeUniquenessMergeTest {
       @Override
       public AspectTemplateEngine getAspectTemplateEngine() {
         return new AspectTemplateEngine();
+      }
+
+      @Nonnull
+      @Override
+      public RetiredNames getRetiredNames() {
+        return retiredNames;
       }
     };
   }

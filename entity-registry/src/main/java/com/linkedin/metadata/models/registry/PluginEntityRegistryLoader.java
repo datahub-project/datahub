@@ -25,6 +25,7 @@ import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.BiFunction;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
+import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
 import lombok.extern.slf4j.Slf4j;
 import org.apache.maven.artifact.versioning.ComparableVersion;
@@ -45,6 +46,8 @@ public class PluginEntityRegistryLoader {
   private final BiFunction<PluginConfiguration, List<ClassLoader>, PluginFactory>
       pluginFactoryProvider;
 
+  @Nonnull private final RetiredNameConflictListener retiredNameConflictListener;
+
   private boolean started = false;
   private final Lock lock = new ReentrantLock();
   private final Condition initialized = lock.newCondition();
@@ -57,7 +60,8 @@ public class PluginEntityRegistryLoader {
       int loadDelaySeconds,
       boolean ignoreFailureWhenLoadingRegistry,
       @Nullable
-          BiFunction<PluginConfiguration, List<ClassLoader>, PluginFactory> pluginFactoryProvider) {
+          BiFunction<PluginConfiguration, List<ClassLoader>, PluginFactory> pluginFactoryProvider,
+      @Nonnull final RetiredNameConflictListener retiredNameConflictListener) {
     File directory = new File(pluginDirectory);
     if (!directory.exists() || !directory.isDirectory()) {
       log.warn(
@@ -72,6 +76,7 @@ public class PluginEntityRegistryLoader {
     this.loadDelaySeconds = loadDelaySeconds;
     this.ignoreFailureWhenLoadingRegistry = ignoreFailureWhenLoadingRegistry;
     this.pluginFactoryProvider = pluginFactoryProvider;
+    this.retiredNameConflictListener = retiredNameConflictListener;
   }
 
   public Map<String, Map<ComparableVersion, Pair<EntityRegistry, EntityRegistryLoadResult>>>
@@ -151,8 +156,9 @@ public class PluginEntityRegistryLoader {
                     x.getName(rootDepth).toString(),
                     x.getName(rootDepth + 1).toString(),
                     x.toString());
-              } catch (RelationshipEdgeUniquenessException e) {
-                // Always fail hard: conflicting edge ownership must not be soft-ignored.
+              } catch (FatalEntityRegistryException e) {
+                // Always fail hard: conflicting edge ownership, or a plugin that conflicts with
+                // the tombstones, must not be soft-ignored.
                 initFailure.compareAndSet(null, e);
               } catch (Exception | EntityRegistryException e) {
                 if (!ignoreFailureWhenLoadingRegistry) {
@@ -182,11 +188,14 @@ public class PluginEntityRegistryLoader {
         lock.unlock();
       }
 
-      // propagate failure to the caller — uniqueness conflicts always fail hard
+      // propagate failure to the caller — fatal registry failures always fail hard
       Throwable failure = initFailure.get();
       if (failure != null
-          && (failure instanceof RelationshipEdgeUniquenessException
+          && (failure instanceof FatalEntityRegistryException
               || !ignoreFailureWhenLoadingRegistry)) {
+        // The scan thread isn't a daemon: left running, it would keep the JVM alive after the
+        // failed start.
+        executorService.shutdownNow();
         throw new RuntimeException("Failed to initialize plugin registry.", failure);
       }
     }
@@ -223,9 +232,18 @@ public class PluginEntityRegistryLoader {
         EntityRegistryLoadResult.builder().registryLocation(patchDirectory);
     EntityRegistry entityRegistry = null;
     try {
+      // Before the plugin's schemas load: a plugin that lists a retired aspect would otherwise
+      // fail on the aspect's missing schema, which ignoreFailureWhenLoadingRegistry swallows.
+      final Pair<Path, Path> fileAndClassPath =
+          PatchEntityRegistry.getFileAndClassPath(patchDirectory);
+      parentRegistry.checkRetiredNames(
+          RegistryNames.ofPluginFile(
+              registryName,
+              registryVersion,
+              PatchEntityRegistry.readEntities(fileAndClassPath.getFirst())));
       entityRegistry =
           new PatchEntityRegistry(
-              patchDirectory, registryName, registryVersion, pluginFactoryProvider);
+              fileAndClassPath, registryName, registryVersion, pluginFactoryProvider);
       parentRegistry.apply(entityRegistry);
       loadResultBuilder.loadResult(LoadStatus.SUCCESS);
 
@@ -233,6 +251,28 @@ public class PluginEntityRegistryLoader {
       loadResultBuilder.plugins(entityRegistry.getPluginFactory().getPluginLoadResult());
 
       log.info("Loaded registry {} successfully", entityRegistry);
+    } catch (RetiredNameConflictException e) {
+      // The checks run before the registry changes, so refusing the version leaves it as it was.
+      // Recording the failure lets the retry limit stop rescans from refusing it forever.
+      log.error(
+          "{}: Refused registry {}:{}. {}", this, registryName, registryVersion, e.getMessage());
+      markFailed(loadResultBuilder, e);
+      addLoadResult(registryName, registryVersion, loadResultBuilder.build(), entityRegistry);
+      try {
+        retiredNameConflictListener.onConflict(registryName, registryVersion, e);
+      } catch (RuntimeException listenerFailure) {
+        // A listener exception escaping here would replace the conflict, and the scan loop
+        // soft-ignores anything that isn't fatal.
+        log.warn(
+            "{}: Retired-name conflict listener failed for registry {}:{}",
+            this,
+            registryName,
+            registryVersion,
+            listenerFailure);
+        e.addSuppressed(listenerFailure);
+      }
+      // Always rethrow — soft-ignore must not swallow a tombstone conflict
+      throw e;
     } catch (RelationshipEdgeUniquenessException e) {
       log.error(
           "{}: Failed to load registry {} due to a relationship edge uniqueness conflict: {}",
@@ -240,20 +280,14 @@ public class PluginEntityRegistryLoader {
           registryName,
           e.getMessage(),
           e);
-      StringWriter sw = new StringWriter();
-      PrintWriter pw = new PrintWriter(sw);
-      e.printStackTrace(pw);
-      loadResultBuilder.loadResult(LoadStatus.FAILURE).failureReason(sw.toString()).failureCount(1);
+      markFailed(loadResultBuilder, e);
       // Record before rethrowing so a hot-loaded plugin counts toward the retry cap and shows as
       // failed. Always rethrow — soft-ignore must not swallow edge ownership conflicts.
       addLoadResult(registryName, registryVersion, loadResultBuilder.build(), entityRegistry);
       throw e;
     } catch (Exception | EntityRegistryException e) {
       log.error("{}: Failed to load registry {} with {}", this, registryName, e.getMessage(), e);
-      StringWriter sw = new StringWriter();
-      PrintWriter pw = new PrintWriter(sw);
-      e.printStackTrace(pw);
-      loadResultBuilder.loadResult(LoadStatus.FAILURE).failureReason(sw.toString()).failureCount(1);
+      markFailed(loadResultBuilder, e);
       if (!ignoreFailureWhenLoadingRegistry) {
         addLoadResult(registryName, registryVersion, loadResultBuilder.build(), entityRegistry);
         throw e;
@@ -261,6 +295,15 @@ public class PluginEntityRegistryLoader {
     }
 
     addLoadResult(registryName, registryVersion, loadResultBuilder.build(), entityRegistry);
+  }
+
+  /** Records a failed load, with the stack trace as the reason, counting toward the retry cap. */
+  private static void markFailed(
+      @Nonnull final EntityRegistryLoadResult.EntityRegistryLoadResultBuilder loadResultBuilder,
+      @Nonnull final Throwable e) {
+    final StringWriter sw = new StringWriter();
+    e.printStackTrace(new PrintWriter(sw));
+    loadResultBuilder.loadResult(LoadStatus.FAILURE).failureReason(sw.toString()).failureCount(1);
   }
 
   private boolean registryExists(String registryName, ComparableVersion registryVersion) {

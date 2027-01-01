@@ -47,4 +47,10 @@ public class EmptyEntityRegistry implements EntityRegistry {
   public AspectTemplateEngine getAspectTemplateEngine() {
     return new AspectTemplateEngine();
   }
+
+  @Nonnull
+  @Override
+  public RetiredNames getRetiredNames() {
+    return RetiredNames.EMPTY;
+  }
 }
