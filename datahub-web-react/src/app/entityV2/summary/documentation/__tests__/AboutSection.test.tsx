@@ -87,4 +87,45 @@ describe('AboutSection', () => {
 
         await waitFor(() => expect(screen.getByTestId('description-editor')).toHaveTextContent(DESCRIPTION));
     });
+
+    describe('fallback description', () => {
+        const FALLBACK = { text: 'Line one\nLine two', sourceLabel: 'From the OKF source' };
+        const viewTree = () => (
+            <MemoryRouter initialEntries={[`/glossaryTerm/${URN}/Summary`]}>
+                <CustomThemeProvider>
+                    <AboutSection hideLinksButton fallbackDescription={FALLBACK} />
+                </CustomThemeProvider>
+            </MemoryRouter>
+        );
+
+        it('shows the fallback with its source label while there is no description', () => {
+            setEntityData({});
+            render(viewTree());
+
+            const fallback = screen.getByTestId('fallback-description');
+            expect(fallback).toHaveTextContent('Line one');
+            expect(fallback).toHaveTextContent('From the OKF source');
+            expect(screen.queryByTestId('description-viewer')).not.toBeInTheDocument();
+        });
+
+        it('ignores a fallback that is only whitespace', () => {
+            setEntityData({});
+            render(
+                <MemoryRouter initialEntries={[`/glossaryTerm/${URN}/Summary`]}>
+                    <CustomThemeProvider>
+                        <AboutSection hideLinksButton fallbackDescription={{ ...FALLBACK, text: '  \n' }} />
+                    </CustomThemeProvider>
+                </MemoryRouter>,
+            );
+            expect(screen.queryByTestId('fallback-description')).not.toBeInTheDocument();
+        });
+
+        it('shows the DataHub description instead when one exists', () => {
+            setEntityData({ editableProperties: { description: DESCRIPTION } });
+            render(viewTree());
+
+            expect(screen.queryByTestId('fallback-description')).not.toBeInTheDocument();
+            expect(screen.getByTestId('description-viewer')).toHaveTextContent(DESCRIPTION);
+        });
+    });
 });
