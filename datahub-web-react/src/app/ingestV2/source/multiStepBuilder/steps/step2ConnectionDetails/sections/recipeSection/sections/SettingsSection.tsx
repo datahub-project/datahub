@@ -45,9 +45,10 @@ const EMPTY_SETTINGS_FIELDS: RecipeField[] = [];
 interface Props {
     settingsFields?: RecipeField[];
     updateFormValue: (field, value) => void;
+    updateFormValues: (values: Record<string, unknown>) => void;
 }
 
-export function SettingsSection({ settingsFields, updateFormValue }: Props) {
+export function SettingsSection({ settingsFields, updateFormValue, updateFormValues }: Props) {
     const { t } = useTranslation('ingestion.sourceBuilder');
     const fields = settingsFields ?? EMPTY_SETTINGS_FIELDS;
     const visibleFields = useMemo(() => fields.filter((field) => !field.hidden), [fields]);
@@ -65,7 +66,11 @@ export function SettingsSection({ settingsFields, updateFormValue }: Props) {
             <FieldsContainer $isStacked={isStacked}>
                 {visibleFields.map((field) => (
                     <FieldWrapper key={field.name} $isStacked={isStacked}>
-                        <FormField field={field} updateFormValue={updateFormValue} />
+                        <FormField
+                            field={field}
+                            updateFormValue={updateFormValue}
+                            updateFormValues={updateFormValues}
+                        />
                     </FieldWrapper>
                 ))}
             </FieldsContainer>

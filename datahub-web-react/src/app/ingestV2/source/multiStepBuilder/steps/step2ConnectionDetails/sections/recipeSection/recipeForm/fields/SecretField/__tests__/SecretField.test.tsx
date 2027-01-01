@@ -46,7 +46,7 @@ function renderSecretField(manageSecrets: boolean) {
         <MockedProvider>
             <CustomThemeProvider>
                 <Form>
-                    <SecretField field={field} updateFormValue={() => undefined} />
+                    <SecretField field={field} updateFormValue={() => undefined} updateFormValues={() => undefined} />
                 </Form>
             </CustomThemeProvider>
         </MockedProvider>,
