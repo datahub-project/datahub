@@ -38,7 +38,8 @@ class DriveFile(BaseModel):
     last_modifying_user: Optional[DriveUser] = Field(
         default=None, alias="lastModifyingUser"
     )
-    # Only fetched by GoogleDriveClient.get_file; listings leave both unset.
+    # `trashed` is only fetched by GoogleDriveClient.get_file, and `parents` also by
+    # its folder-only listings. The ingestion walk leaves both unset.
     parents: List[str] = Field(default_factory=list)
     trashed: bool = False
 

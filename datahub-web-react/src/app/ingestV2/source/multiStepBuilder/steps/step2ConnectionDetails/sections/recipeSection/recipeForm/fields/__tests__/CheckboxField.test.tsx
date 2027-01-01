@@ -21,7 +21,7 @@ function renderCheckboxField(field: RecipeField) {
     return render(
         <CustomThemeProvider>
             <Form>
-                <CheckboxField field={field} updateFormValue={() => undefined} />
+                <CheckboxField field={field} updateFormValue={() => undefined} updateFormValues={() => undefined} />
             </Form>
         </CustomThemeProvider>,
     );

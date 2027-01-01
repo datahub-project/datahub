@@ -1,7 +1,7 @@
 import json
 import logging
 from collections import deque
-from typing import Deque, Iterator, List, Optional, Set, Union
+from typing import Deque, Iterator, List, Optional, Sequence, Set, Union
 
 import google.auth
 from google.oauth2 import service_account
@@ -36,6 +36,8 @@ from datahub.ingestion.source.google_drive.constants import (
     FILE_FIELDS,
     FILE_WITH_PARENTS_FIELDS,
     FOLDER_PATH_SEPARATOR,
+    FOLDERS_LIST_FIELDS,
+    FOLDERS_ORDER_BY,
     HTTP_NOT_FOUND,
     LIST_FIELDS,
     LIST_PAGE_SIZE,
@@ -43,7 +45,11 @@ from datahub.ingestion.source.google_drive.constants import (
     MIME_DOCUMENT,
     MIME_FOLDER,
     ORDER_BY,
+    PARENT_CLAUSE_TEMPLATE,
     SHARED_DRIVE_URL_TEMPLATE,
+    SUBFOLDERS_PARENTS_PER_QUERY,
+    SUBFOLDERS_QUERY_TEMPLATE,
+    TOP_LEVEL_FOLDERS_QUERY,
 )
 from datahub.ingestion.source.google_drive.google_drive_config import (
     GoogleDriveSourceConfig,
@@ -215,6 +221,61 @@ class GoogleDriveClient:
             )
             for raw in response.get("drives", []):
                 yield SharedDrive.model_validate(raw)
+            page_token = response.get("nextPageToken")
+            if not page_token:
+                return
+
+    def iter_top_level_folders(self) -> Iterator[DriveFile]:
+        """Folders shared with the account directly, and those at the top of its
+        My Drive. Not their subfolders, nor shared drives themselves."""
+        yield from self._iter_folders(TOP_LEVEL_FOLDERS_QUERY)
+
+    def iter_subfolders(self, folder_ids: Sequence[str]) -> Iterator[DriveFile]:
+        """Folders directly inside any of these folders or shared drives. Their
+        `parents` say which."""
+        for folder_id in folder_ids:
+            # As in list_children: IDs go into the Drive query language.
+            if not DRIVE_ID_RE.match(folder_id):
+                raise ValueError(
+                    f"Refusing to query unexpected folder id '{folder_id}'"
+                )
+        for start in range(0, len(folder_ids), SUBFOLDERS_PARENTS_PER_QUERY):
+            batch = folder_ids[start : start + SUBFOLDERS_PARENTS_PER_QUERY]
+            parents = " or ".join(
+                PARENT_CLAUSE_TEMPLATE.format(folder_id=folder_id)
+                for folder_id in batch
+            )
+            yield from self._iter_folders(
+                SUBFOLDERS_QUERY_TEMPLATE.format(parents=parents)
+            )
+
+    def _iter_folders(self, query: str) -> Iterator[DriveFile]:
+        page_token: Optional[str] = None
+        while True:
+            self.report.report_api_call(API_FILES_LIST)
+            response = (
+                self._service.files()
+                .list(
+                    q=query,
+                    fields=FOLDERS_LIST_FIELDS,
+                    pageSize=LIST_PAGE_SIZE,
+                    pageToken=page_token,
+                    orderBy=FOLDERS_ORDER_BY,
+                    supportsAllDrives=True,
+                    includeItemsFromAllDrives=True,
+                )
+                .execute(num_retries=API_MAX_RETRIES)
+            )
+            for raw in response.get("files", []):
+                try:
+                    yield DriveFile.model_validate(raw)
+                except ValidationError as e:
+                    self.report.warning(
+                        title="Unparseable Drive folder",
+                        message="A Drive folder could not be parsed and is not listed.",
+                        context=f"file_id={raw.get('id')}",
+                        exc=e,
+                    )
             page_token = response.get("nextPageToken")
             if not page_token:
                 return

@@ -197,7 +197,7 @@ public class RequiredAspectLoaderTest {
    * AspectUtils} would only catch removal of the fold-in, not a wrong or outdated aspect name.
    *
    * <p>Structural dependencies (mapper nulls or throws) for the first six; authorization dependency
-   * (canViewDocument redacts) for Document.
+   * (canViewDocument redacts) for Document, and (probe results are hidden) for ExecutionRequest.
    */
   private static final Map<String, Set<String>> EXPECTED_HYDRATION_REQUIRED_ASPECTS =
       Map.of(
@@ -207,13 +207,14 @@ public class RequiredAspectLoaderTest {
           "Incident", Set.of("incidentInfo"),
           "DataContract", Set.of("dataContractProperties"),
           "DataHubConnection", Set.of("dataHubConnectionDetails", "dataPlatformInstance"),
-          "Document", Set.of("documentInfo", "subTypes"));
+          "Document", Set.of("documentInfo", "subTypes"),
+          "ExecutionRequest", Set.of("dataHubExecutionRequestInput"));
 
   /**
    * A urn-only selection must still fetch every hydration-required aspect. This protects the
    * loaders whose mappers null/throw (Test, Incident, DataContract, DataHubConnection, File,
-   * PageTemplate) and the one whose authorization depends on aspects (Document), without each
-   * needing a bespoke behavioral test.
+   * PageTemplate) and those whose authorization depends on aspects, without each needing a bespoke
+   * behavioral test.
    */
   @Test
   public void testHydrationRequiredAspectsFoldedIntoOptimizedSet() {

@@ -4,6 +4,7 @@ import React from 'react';
 import styled from 'styled-components/macro';
 
 import { ErrorWrapper } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/components/ErrorWrapper';
+import { BrowseItemsButton } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/fields/BrowseItems/BrowseItemsButton';
 import { RecipeFormItem } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/fields/RecipeFormItem';
 import { AddItemButton } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/fields/shared/AddItemButton';
 import { HelperText } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/fields/shared/HelperText';
@@ -26,7 +27,15 @@ const ListItemWrapper = styled.div`
     width: 100%;
 `;
 
-export function ListField({ field }: CommonFieldProps) {
+const ButtonsWrapper = styled.div`
+    display: flex;
+    justify-content: center;
+    gap: ${spacing.sm};
+`;
+
+export function ListField({ field, updateFormValues }: CommonFieldProps) {
+    const form = Form.useFormInstance();
+
     return (
         <Form.List name={field.name} rules={field.rules || undefined}>
             {(fields, { add, remove }, { errors }) => (
@@ -42,7 +51,17 @@ export function ListField({ field }: CommonFieldProps) {
                         </ListItemWrapper>
                     ))}
 
-                    <AddItemButton onClick={() => add()} text={field.buttonLabel} />
+                    <ButtonsWrapper>
+                        <AddItemButton onClick={() => add()} text={field.buttonLabel} />
+                        {field.browse && (
+                            <BrowseItemsButton
+                                fieldName={field.name}
+                                browse={field.browse}
+                                getFormValues={() => form.getFieldsValue(true)}
+                                updateFormValues={updateFormValues}
+                            />
+                        )}
+                    </ButtonsWrapper>
 
                     {errors.length > 0 && <ErrorWrapper errors={errors} />}
                     {field.helper && <HelperText text={field.helper} />}

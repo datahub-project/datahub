@@ -43,11 +43,13 @@ from datahub.ingestion.agent.probe_methods import (
     _iter_specs,
     _provider_class,
     config_class_for,
+    list_probe_methods,
     probe_method,
     source_class_for,
 )
 from datahub.ingestion.agent.verdicts import Verdict, VerdictContext
 from datahub.ingestion.api.source import SourceCapability
+from datahub.ingestion.source.documents.kit.browse import BrowsableRoots
 from datahub.ingestion.source.source_registry import source_registry
 from datahub.ingestion.source.sql.sql_config import SQL_FAMILY_HOOKS
 
@@ -232,6 +234,35 @@ def test_every_advertised_provider_satisfies_the_provider_protocol():
         elif not _iter_specs(provider_cls):
             broken[source_type] = f"{provider_cls.__name__} declares no probe methods"
     assert broken == {}, broken
+
+
+def test_every_stand_in_names_a_field_of_the_config():
+    """A stand-in for a renamed or misspelled field would be an unknown key, so
+    the command would fail on exactly the recipe it is meant to accept."""
+    unknown: Dict[str, List[str]] = {}
+    for source_type, config_cls in _loaded_source_configs():
+        fields = getattr(config_cls, "model_fields", {})
+        for spec in list_probe_methods(source_type):
+            stray = sorted(set(spec.stand_in_config) - set(fields))
+            if stray:
+                unknown[f"{source_type}.{spec.command}"] = stray
+    assert unknown == {}
+
+
+def test_every_browse_roots_command_follows_the_shared_contract():
+    """A recipe form calls it by name, with one limit, for any document source."""
+    found = []
+    for source_type, _config_cls in _loaded_source_configs():
+        for spec in list_probe_methods(source_type):
+            if spec.command != "browse_roots":
+                continue
+            found.append(source_type)
+            provider_cls = _provider_class(source_type)
+            assert provider_cls is not None
+            assert issubclass(provider_cls, BrowsableRoots)
+            assert [p.name for p in spec.params] == ["limit"], source_type
+            assert spec.row_limit_param == "limit", source_type
+    assert "google-drive" in found
 
 
 def test_the_protocol_rejects_a_provider_that_cannot_be_built_or_closed():

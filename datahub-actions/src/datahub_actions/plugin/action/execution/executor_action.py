@@ -187,6 +187,11 @@ class ExecutorAction(Action):
                     type="datahub.executor.execution.sub_process_test_connection_task.SubProcessTestConnectionTask",
                     configs={},
                 ),
+                TaskConfig(
+                    name="PROBE_SOURCE",
+                    type="datahub.executor.execution.sub_process_probe_task.SubProcessProbeTask",
+                    configs={},
+                ),
             ]
 
         if not ctx.graph:

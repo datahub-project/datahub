@@ -10,6 +10,7 @@ import { SourceConfig } from '@app/ingestV2/source/builder/types';
 import { MAX_FORM_WIDTH } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/constants';
 import { FormHeader } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/components/FormHeader';
 import { TestConnectionSection } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/components/TestConnection/TestConnectionSection';
+import { ProbeContext } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/fields/BrowseItems/ProbeContext';
 import { FormField } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/fields/FormField';
 import {
     resolveDynamicOptions,
@@ -158,12 +159,28 @@ function RecipeForm({
         [runFormValidation, updateRecipe],
     );
 
-    const updateFormValue = useCallback(
-        (fieldName, fieldValue) => {
-            updateFormValues({ [fieldName]: fieldValue }, { [fieldName]: fieldValue });
-            form.setFieldsValue({ [fieldName]: fieldValue });
+    const setFormValues = useCallback(
+        (values: Record<string, unknown>) => {
+            // Set the values first: `updateFormValues` validates what the form holds.
+            form.setFieldsValue(values);
+            updateFormValues(values, values);
         },
         [updateFormValues, form],
+    );
+
+    const updateFormValue = useCallback(
+        (fieldName, fieldValue) => setFormValues({ [fieldName]: fieldValue }),
+        [setFormValues],
+    );
+
+    const probeContext = useMemo(
+        () => ({
+            recipe: displayRecipe,
+            version,
+            executorId: state.config?.executorId,
+            ingestionSourceUrn: state.ingestionSource?.urn,
+        }),
+        [displayRecipe, version, state.config?.executorId, state.ingestionSource?.urn],
     );
 
     return (
@@ -171,11 +188,18 @@ function RecipeForm({
             <SectionsContainer>
                 <FormHeader />
 
-                <FieldsContainer>
-                    {fields.map((field) => (
-                        <FormField key={field.name} field={field} updateFormValue={updateFormValue} />
-                    ))}
-                </FieldsContainer>
+                <ProbeContext.Provider value={probeContext}>
+                    <FieldsContainer>
+                        {fields.map((field) => (
+                            <FormField
+                                key={field.name}
+                                field={field}
+                                updateFormValue={updateFormValue}
+                                updateFormValues={setFormValues}
+                            />
+                        ))}
+                    </FieldsContainer>
+                </ProbeContext.Provider>
 
                 <TestConnectionSection
                     type={type}
@@ -187,7 +211,11 @@ function RecipeForm({
 
                 <FiltersSection fields={filterFields} updateRecipe={updateRecipe} recipe={displayRecipe} />
 
-                <SettingsSection settingsFields={advancedFields} updateFormValue={updateFormValue} />
+                <SettingsSection
+                    settingsFields={advancedFields}
+                    updateFormValue={updateFormValue}
+                    updateFormValues={setFormValues}
+                />
             </SectionsContainer>
         </Form>
     );

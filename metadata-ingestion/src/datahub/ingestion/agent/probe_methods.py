@@ -114,6 +114,9 @@ class ProbeMethodSpec:
     # The DataHub subtype of the returned names, so `probe filter` needs no
     # guessed kind. None when the caller decides what comes back (`sql`).
     kind: Optional[str] = None
+    # Values for config fields the command never reads, used where the recipe
+    # leaves one empty, so it can run on a recipe that is not finished yet.
+    stand_in_config: Mapping[str, object] = field(default_factory=dict)
 
     def to_dict(self) -> Dict[str, object]:
         return {
@@ -135,6 +138,7 @@ class ProbeMethodSpec:
         row_limit_param: Optional[str] = None,
         parent_params: Tuple[str, ...] = (),
         shapes_own_result: bool = False,
+        stand_in_config: Optional[Mapping[str, object]] = None,
     ) -> "ProbeMethodSpec":
         params = _probe_params(fn)
         doc = _required_doc(fn)
@@ -158,6 +162,7 @@ class ProbeMethodSpec:
             row_limit_param=row_limit_param,
             shapes_own_result=shapes_own_result,
             parent_params=tuple(parent_params),
+            stand_in_config=dict(stand_in_config or {}),
         )
 
 
@@ -244,6 +249,7 @@ def probe_method(
     row_limit_param: Optional[str] = None,
     parent_params: Tuple[str, ...] = (),
     shapes_own_result: bool = False,
+    stand_in_config: Optional[Mapping[str, object]] = None,
 ) -> Callable[[Callable], Callable]:
     """Mark a provider method as an agent/CLI probe command.
 
@@ -268,6 +274,7 @@ def probe_method(
                 row_limit_param=row_limit_param,
                 parent_params=parent_params,
                 shapes_own_result=shapes_own_result,
+                stand_in_config=stand_in_config,
             ),
         )
         return fn
@@ -1132,6 +1139,19 @@ def _spec_for(provider_cls: type, source_type: str, command: str) -> ProbeMethod
     return specs[command]
 
 
+def _with_stand_ins(
+    spec: ProbeMethodSpec, config_dict: Dict[str, object]
+) -> Dict[str, object]:
+    """The recipe's config with the command's stand-ins where a field is missing
+    or empty. A value the recipe does give is kept, and still validated."""
+    missing = {
+        name: value
+        for name, value in spec.stand_in_config.items()
+        if config_dict.get(name) in (None, "", [])
+    }
+    return {**config_dict, **missing} if missing else config_dict
+
+
 def _prepare_call(
     source_type: str,
     config_dict: Dict[str, object],
@@ -1148,7 +1168,9 @@ def _prepare_call(
     # source being reachable.
     _refuse_withheld_passthrough(spec, source_type)
     config_cls = require_config_class(source_type)
-    config = validate_source_config(config_cls, source_type, config_dict)
+    config = validate_source_config(
+        config_cls, source_type, _with_stand_ins(spec, config_dict)
+    )
     builder = getattr(provider_cls, "for_config", None)
     if not callable(builder):
         raise ProbeArgumentError(
