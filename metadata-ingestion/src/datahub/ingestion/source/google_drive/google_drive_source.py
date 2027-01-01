@@ -2,8 +2,7 @@ import hashlib
 import json
 import logging
 from datetime import datetime
-from functools import partial
-from typing import Dict, Iterable, List, Optional, Type, Union
+from typing import Dict, Iterable, List, Optional, Set, Union
 
 from googleapiclient.discovery import Resource
 
@@ -14,6 +13,10 @@ from datahub.emitter.mce_builder import (
 )
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.control_workunit import (
+    SourceWorkUnit,
+    StaleRemovalForceKeep,
+)
 from datahub.ingestion.api.decorators import (
     SupportStatus,
     capability,
@@ -23,13 +26,11 @@ from datahub.ingestion.api.decorators import (
 )
 from datahub.ingestion.api.source import (
     CapabilityReport,
-    MetadataWorkUnitProcessor,
     SourceCapability,
     TestableSource,
     TestConnectionReport,
 )
 from datahub.ingestion.api.workunit import MetadataWorkUnit
-from datahub.ingestion.api.workunit_processor import WorkunitProcessor
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.graph.embeddings import ServerEmbeddingRunError
 from datahub.ingestion.source.common.subtypes import DocumentSubTypes
@@ -103,11 +104,6 @@ from datahub.ingestion.source.google_drive.models import (
     StoredDocument,
     UnchangedCheck,
 )
-from datahub.ingestion.source.state.entity_removal_state import GenericCheckpointState
-from datahub.ingestion.source.state.stale_entity_removal_handler import (
-    StaleEntityRemovalHandler,
-    auto_stale_entity_removal,
-)
 from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionSourceBase,
 )
@@ -119,9 +115,6 @@ from datahub.ingestion.source.unstructured.chunking_source import (
     DocumentChunkingSource,
     SkipMarkerReadError,
     compute_source_text_sha256,
-)
-from datahub.ingestion.workunit_processors.auto_stale_entity_removal import (
-    AutoStaleEntityRemovalProcessor,
 )
 from datahub.metadata.schema_classes import (
     DataPlatformInstanceClass,
@@ -235,15 +228,6 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
             standalone=False,
             graph=ctx.graph,
         )
-        self.stale_entity_removal_handler = StaleEntityRemovalHandler(
-            state_provider=self.state_provider,
-            report=self.report,
-            config=self.config,
-            state_type_class=GenericCheckpointState,
-            pipeline_name=ctx.pipeline_name,
-            run_id=ctx.run_id,
-            platform=self.platform,
-        )
         self._ingest_fingerprint = self._compute_ingest_fingerprint()
         instance = config.platform_instance
         # Owners this connector writes carry this source, so later runs can update or
@@ -256,24 +240,13 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
         # An item found unchanged, kept so that a run which writes nothing can still
         # emit one workunit (see _emit_presence_if_idle).
         self._unchanged_urn: Optional[str] = None
+        # Items in Drive that this run does not emit, kept from stale removal.
+        self._kept_urns: Set[str] = set()
 
     @classmethod
     def create(cls, config_dict: dict, ctx: PipelineContext) -> "GoogleDriveSource":
         config = GoogleDriveSourceConfig.model_validate(config_dict)
         return cls(config, ctx)
-
-    def get_excluded_workunit_processors(
-        self,
-    ) -> List[Union[str, Type[WorkunitProcessor]]]:
-        # The manual handler below lets unchanged documents that are skipped without
-        # emitting be registered as still present, so they are not soft-deleted.
-        return [AutoStaleEntityRemovalProcessor]
-
-    def get_workunit_processors(self) -> List[Optional[MetadataWorkUnitProcessor]]:
-        return [
-            *super().get_workunit_processors(),
-            partial(auto_stale_entity_removal, self.stale_entity_removal_handler),
-        ]
 
     def _compute_ingest_fingerprint(self) -> str:
         """Hash of everything besides the Drive file itself that shapes the output.
@@ -304,7 +277,7 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
         )
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:16]
 
-    def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
+    def get_workunits_internal(self) -> Iterable[SourceWorkUnit]:
         with self.report.new_stage(STAGE_DISCOVERY):
             self._log_authenticated_user()
             roots = self._resolve_roots()
@@ -314,9 +287,7 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
             # An unparseable Doc may still exist in DataHub; keep it rather than
             # letting stale removal soft-delete it.
             for file_id in tree.unparseable_document_ids:
-                self.stale_entity_removal_handler.add_entity_to_state(
-                    DOCUMENT_ENTITY_TYPE, make_document_urn(file_id)
-                )
+                self._kept_urns.add(make_document_urn(file_id))
             logger.info(
                 "Discovered %d folders and %d Google Docs under %d root(s)",
                 len(tree.folders),
@@ -364,6 +335,14 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
                 self._merge_chunking_logs()
             yield from self._emit_presence_if_idle()
 
+        if self._kept_urns:
+            # Not StaleRemovalKeepPrevious: unchanged is judged against DataHub, so
+            # an item may be missing from the last run's state and must be added.
+            yield StaleRemovalForceKeep(
+                urns=sorted(self._kept_urns),
+                reason="in Drive, but unchanged or not readable",
+            )
+
     def _emit_presence_if_idle(self) -> Iterable[MetadataWorkUnit]:
         """Emit one no-op status write when every item was skipped as unchanged.
 
@@ -379,7 +358,7 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
             ).as_workunit()
 
     def _record_unchanged(self, urn: str) -> None:
-        self.stale_entity_removal_handler.add_entity_to_state(DOCUMENT_ENTITY_TYPE, urn)
+        self._kept_urns.add(urn)
         if self._unchanged_urn is None:
             self._unchanged_urn = urn
 
@@ -391,9 +370,7 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
         except Exception as e:
             self.report.folders_failed += 1
             # Keep the folder in state: its documents still point to it as parent.
-            self.stale_entity_removal_handler.add_entity_to_state(
-                DOCUMENT_ENTITY_TYPE, make_document_urn(folder.id)
-            )
+            self._kept_urns.add(make_document_urn(folder.id))
             self.report.warning(
                 title="Failed to ingest Drive folder",
                 message="A folder document could not be built; documents beneath "
@@ -423,9 +400,7 @@ class GoogleDriveSource(StatefulIngestionSourceBase, TestableSource):
             self.report.failed_documents.append(f"{ref.file.id} ({ref.file.name})")
             # The failure may be transient; keep what DataHub already has rather than
             # letting stale removal soft-delete the document.
-            self.stale_entity_removal_handler.add_entity_to_state(
-                DOCUMENT_ENTITY_TYPE, make_document_urn(ref.file.id)
-            )
+            self._kept_urns.add(make_document_urn(ref.file.id))
             self.report.warning(
                 title="Failed to ingest Google Doc",
                 message="A Google Doc could not be ingested; the copy already in "
