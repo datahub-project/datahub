@@ -14,6 +14,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeoutException;
+import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.MockitoAnnotations;
@@ -259,6 +260,92 @@ public class ESBulkProcessorTest {
     assertFalse(result.isPresent());
     verify(mockMetricUtils, times(1))
         .exceptionIncrement(eq(ESBulkProcessor.class), eq("delete_by_query"), eq(exception));
+  }
+
+  @Test
+  public void testDeleteByQueryAsksToProceedOnVersionConflicts() throws IOException {
+    ESBulkProcessor processor = ESBulkProcessor.builder(mockSearchClient, mockMetricUtils).build();
+    when(mockSearchClient.deleteByQuery(
+            any(OperationContext.class),
+            any(DeleteByQueryRequest.class),
+            eq(RequestOptions.DEFAULT)))
+        .thenReturn(mockBulkByScrollResponse);
+
+    processor.deleteByQuery(
+        opContext, QueryBuilders.termQuery("status", "deleted"), false, "test-index");
+
+    ArgumentCaptor<DeleteByQueryRequest> request =
+        ArgumentCaptor.forClass(DeleteByQueryRequest.class);
+    verify(mockSearchClient)
+        .deleteByQuery(any(OperationContext.class), request.capture(), eq(RequestOptions.DEFAULT));
+    assertFalse(request.getValue().isAbortOnVersionConflict());
+  }
+
+  @Test
+  public void testDeleteByQueryReturnsResponseWhenDocumentsWereAlreadyDeleted() throws IOException {
+    ESBulkProcessor processor = ESBulkProcessor.builder(mockSearchClient, mockMetricUtils).build();
+    when(mockBulkByScrollResponse.getDeleted()).thenReturn(0L);
+    // Every matched document is already gone: the engine fails the request only if asked to abort.
+    when(mockSearchClient.deleteByQuery(
+            any(OperationContext.class),
+            any(DeleteByQueryRequest.class),
+            eq(RequestOptions.DEFAULT)))
+        .thenAnswer(
+            call -> {
+              DeleteByQueryRequest request = call.getArgument(1);
+              if (request.isAbortOnVersionConflict()) {
+                throw new IOException("version_conflict_engine_exception");
+              }
+              return mockBulkByScrollResponse;
+            });
+
+    Optional<BulkByScrollResponse> result =
+        processor.deleteByQuery(
+            opContext, QueryBuilders.termQuery("status", "deleted"), false, "test-index");
+
+    assertTrue(result.isPresent());
+    assertEquals(result.get().getDeleted(), 0L);
+    verify(mockMetricUtils, never()).exceptionIncrement(any(), any(), any());
+  }
+
+  @Test
+  public void testDeleteByQueryCountsVersionConflicts() throws IOException {
+    ESBulkProcessor processor = ESBulkProcessor.builder(mockSearchClient, mockMetricUtils).build();
+    when(mockBulkByScrollResponse.getVersionConflicts()).thenReturn(3L);
+    when(mockSearchClient.deleteByQuery(
+            any(OperationContext.class),
+            any(DeleteByQueryRequest.class),
+            eq(RequestOptions.DEFAULT)))
+        .thenReturn(mockBulkByScrollResponse);
+
+    Optional<BulkByScrollResponse> result =
+        processor.deleteByQuery(
+            opContext, QueryBuilders.termQuery("status", "deleted"), false, "test-index");
+
+    assertTrue(result.isPresent());
+    assertEquals(result.get(), mockBulkByScrollResponse);
+    verify(mockMetricUtils, times(1))
+        .increment(eq(processor.getClass()), eq("delete_by_query_version_conflicts"), eq(3d));
+  }
+
+  @Test
+  public void testDeleteByQueryWithoutVersionConflictsDoesNotCountThem() throws IOException {
+    ESBulkProcessor processor = ESBulkProcessor.builder(mockSearchClient, mockMetricUtils).build();
+    when(mockBulkByScrollResponse.getVersionConflicts()).thenReturn(0L);
+    when(mockSearchClient.deleteByQuery(
+            any(OperationContext.class),
+            any(DeleteByQueryRequest.class),
+            eq(RequestOptions.DEFAULT)))
+        .thenReturn(mockBulkByScrollResponse);
+
+    Optional<BulkByScrollResponse> result =
+        processor.deleteByQuery(
+            opContext, QueryBuilders.termQuery("status", "deleted"), false, "test-index");
+
+    assertTrue(result.isPresent());
+    assertEquals(result.get(), mockBulkByScrollResponse);
+    verify(mockMetricUtils, never())
+        .increment(any(), eq("delete_by_query_version_conflicts"), anyDouble());
   }
 
   @Test
