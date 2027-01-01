@@ -2,6 +2,7 @@ package com.linkedin.metadata.sqlsetup.postgres.migration;
 
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertTrue;
+import static org.testng.Assert.expectThrows;
 
 import com.linkedin.metadata.PostgresTestUtils;
 import com.linkedin.metadata.sqlsetup.postgres.PostgresSqlSetupSession;
@@ -128,6 +129,41 @@ public class PostgresSqlMigrationRunnerIT {
       assertTrue(rank(connection, isolated, "R__removed_first") < 0);
       assertTrue(rank(connection, isolated, "R__removed_later") < 0);
       assertEquals(rank(connection, isolated, "R__repeatable"), 3);
+    }
+  }
+
+  @Test
+  public void migrateRejectsTheSchemaOfANewerRelease() throws Exception {
+    PostgresTestUtils.IntegrationNamespace isolated =
+        PostgresTestUtils.newIntegrationNamespace("sql_mig_newer");
+    SqlMigrationModule module =
+        SqlMigrationModule.builder()
+            .migrationNamespace("testfixture_newer")
+            .targetSchema(isolated.getSchema())
+            .classpathLocation("sqlsetup/testfixture/migrations")
+            .ledgerTableName(isolated.getTablePrefix() + "_schema_migration")
+            .tokenReplacement("__PREFIX__", isolated.getTablePrefix())
+            .build();
+
+    try (Connection connection = postgres.createConnection("");
+        Statement statement = connection.createStatement()) {
+      PostgresSqlMigrationRunner.migrate(connection, module);
+      statement.execute(
+          "UPDATE " + ledger(isolated) + " SET version_rank = 4 WHERE version = 'R__repeatable'");
+      statement.execute(
+          "INSERT INTO "
+              + ledger(isolated)
+              + " (version_rank, version, description, type, script_name, checksum,"
+              + " execution_time_ms, success) VALUES (3, 'V900', 'd', 'VERSIONED', 's', 'c', 1,"
+              + " true)");
+
+      SqlMigrationException e =
+          expectThrows(
+              SqlMigrationException.class,
+              () -> PostgresSqlMigrationRunner.migrate(connection, module));
+
+      assertTrue(e.getMessage().contains("[V900]"), e.getMessage());
+      assertEquals(rank(connection, isolated, "R__repeatable"), 4, "nothing is changed");
     }
   }
 

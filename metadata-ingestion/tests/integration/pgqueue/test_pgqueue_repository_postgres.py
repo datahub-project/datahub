@@ -41,7 +41,7 @@ TOPIC = "TestTopic_v1"
 def _is_up() -> bool:
     # The image starts PostgreSQL once to initialize it, and then again
     logs = subprocess.run(
-        ["docker", "logs", "testpgqueue"], capture_output=True, text=True
+        ["docker", "logs", "test-pgqueue"], capture_output=True, text=True, timeout=10
     )
     return (logs.stdout + logs.stderr).count("ready to accept connections") >= 2
 
@@ -51,8 +51,10 @@ def dsn(docker_compose_runner: Any) -> Iterator[str]:
     with docker_compose_runner(
         Path(__file__).parent / "docker-compose.yml", "pgqueue"
     ) as docker_services:
-        wait_for_port(docker_services, "testpgqueue", 5432, timeout=120, checker=_is_up)
-        port = docker_services.port_for("testpgqueue", 5432)
+        wait_for_port(
+            docker_services, "test-pgqueue", 5432, timeout=120, checker=_is_up
+        )
+        port = docker_services.port_for("test-pgqueue", 5432)
         yield f"host=localhost port={port} user=datahub password=datahub dbname=datahub"
 
 
@@ -224,6 +226,7 @@ def test_commit_does_not_undo_a_concurrent_reset(conn: PGConnection, dsn: str) -
     _consume(conn, repo, "group", 9)
     topic = repo.fetch_topic_row(conn, TOPIC)
     assert topic is not None
+    backend_pid = conn.info.backend_pid
     other = psycopg2.connect(dsn)
     try:
         with other.cursor() as cur:
@@ -236,7 +239,9 @@ def test_commit_does_not_undo_a_concurrent_reset(conn: PGConnection, dsn: str) -
                     # Otherwise pg_stat_activity stays as it was first read in this transaction
                     cur.execute("SELECT pg_stat_clear_snapshot()")
                     cur.execute(
-                        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock'"
+                        "SELECT count(*) FROM pg_stat_activity"
+                        " WHERE wait_event_type = 'Lock' AND pid = %s",
+                        (backend_pid,),
                     )
                     if cur.fetchall() != [(0,)]:
                         break

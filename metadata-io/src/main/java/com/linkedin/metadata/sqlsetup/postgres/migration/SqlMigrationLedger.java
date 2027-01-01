@@ -6,6 +6,7 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import javax.annotation.Nonnull;
@@ -69,6 +70,27 @@ final class SqlMigrationLedger {
                 rs.getString("checksum"),
                 SqlMigrationType.valueOf(rs.getString("type"))));
       }
+    }
+  }
+
+  /** VERSIONED scripts that were applied, in order. */
+  @Nonnull
+  static List<String> appliedVersions(
+      @Nonnull Connection connection, @Nonnull String schema, @Nonnull String ledgerTableName)
+      throws SQLException {
+    try (Statement st = connection.createStatement();
+        ResultSet rs =
+            st.executeQuery(
+                "SELECT version FROM "
+                    + PostgresSqlUtils.quotePgIdentifier(schema)
+                    + "."
+                    + PostgresSqlUtils.quotePgIdentifier(ledgerTableName)
+                    + " WHERE type = 'VERSIONED' AND success ORDER BY version_rank")) {
+      List<String> versions = new ArrayList<>();
+      while (rs.next()) {
+        versions.add(rs.getString(1));
+      }
+      return versions;
     }
   }
 

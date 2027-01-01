@@ -120,12 +120,16 @@ public class PgQueuePollHealthIndicatorTest {
     PgQueueMaintenanceMonitor.getInstance().check(store);
     Health.Builder failing = new Health.Builder();
     build(bootstrap, true).doHealthCheck(failing);
+    Health.Builder withoutPollWorkers = new Health.Builder();
+    build(null, true).doHealthCheck(withoutPollWorkers);
     PgQueueMaintenanceMonitor.getInstance().check(store);
     Health.Builder recovered = new Health.Builder();
     build(bootstrap, true).doHealthCheck(recovered);
 
     assertEquals(failing.build().getStatus(), Status.UP);
     assertEquals(failing.build().getDetails().get("partitionMaintenanceFailure"), failure);
+    assertEquals(
+        withoutPollWorkers.build().getDetails().get("partitionMaintenanceFailure"), failure);
     assertFalse(recovered.build().getDetails().containsKey("partitionMaintenanceFailure"));
   }
 }

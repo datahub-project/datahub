@@ -345,11 +345,11 @@ If a partition exhausts the `bigint` range, behavior is undefined: allocation ma
 
 Three orthogonal retention policies run during maintenance:
 
-| Policy            | Config                                                 | Behavior                                                                                          |
-| ----------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------- |
-| **Age**           | `retentionMaxAgeSeconds` (default 604800 = 7 days)     | Deletes rows where `enqueued_at < now() - retention` regardless of consumer progress              |
-| **Row count**     | `maxRowsPerTopic` (default 0 = unlimited)              | Trims oldest rows down to the cap, but keeps the newest row of each partition                     |
-| **Payload bytes** | `maxTotalPayloadBytesPerTopic` (default 0 = unlimited) | Trims oldest rows until the payload is within the cap, but keeps the newest row of each partition |
+| Policy            | Config                                                 | Behavior                                                                                                                        |
+| ----------------- | ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------- |
+| **Age**           | `retentionMaxAgeSeconds` (default 604800 = 7 days)     | Deletes rows where `enqueued_at < now() - retention` regardless of consumer progress                                            |
+| **Row count**     | `maxRowsPerTopic` (default 0 = unlimited)              | Trims oldest rows down to the cap, but keeps the newest row of each partition, even if that exceeds the cap                     |
+| **Payload bytes** | `maxTotalPayloadBytesPerTopic` (default 0 = unlimited) | Trims oldest rows until the payload is within the cap, but keeps the newest row of each partition, even if that exceeds the cap |
 
 Standard retention runs unconditionally — it does **not** wait for consumers to read messages. If a consumer falls behind, messages may be deleted before consumption.
 
@@ -362,9 +362,9 @@ DATAHUB_PGQUEUE_MAINTENANCE_BATCH_DELETE_LIMIT=5000
 
 ### Partition Maintenance
 
-The message table has one partition per interval (1 day by default). After the row deletes above, each retention run:
+The message table has one partition per interval (1 day by default). Besides the row deletes above, each retention run:
 
-1. Deletes leases whose message is gone. No foreign key links leases to messages, because PostgreSQL refuses to drop a partition that a foreign key depends on. Leases of a dropped partition are deleted by the next run.
+1. Deletes leases of messages that an earlier run deleted. No foreign key links leases to messages, because PostgreSQL refuses to drop a partition that a foreign key depends on.
 2. Moves rows out of the default partition, where messages land when no partition exists for their date. `pg_partman` cannot create a partition for a date that still has rows there.
 3. Creates upcoming partitions and drops expired ones (`run_maintenance`). A partition expires after the longest topic retention plus two partition intervals. All topics share the partitions, so none expire while any topic has no age limit (`retentionMaxAgeSeconds: 0`, or Kafka `retention.ms: -1`). Messages of the other topics are then still deleted row by row. None of the default topics is unlimited. Because this is checked right before each drop, the setup turns off `automatic_maintenance` of `pg_partman` for the message table.
 4. Moves the offsets of consumer groups past messages that were deleted before the group read them, so that their lag goes down and they do not block aggressive retention.
@@ -375,13 +375,13 @@ Steps 2 and 3 briefly lock the queue. If they fail, the row deletes are kept, th
 - The log of every process with poll workers, as an error at most once per minute, and the details of its pgQueue health indicator (`partitionMaintenanceFailure`). The status stays UP, because a restart does not help.
 - The log of Python clients that run retention, and the PostgreSQL log.
 
-A skipped run is harmless, so skips are only logged from the third one in a row (as SQLSTATE `55P03`). If failures or skips continue, new messages end up in the default partition once the partitions that were created ahead run out.
+A skipped run is harmless. PostgreSQL logs a warning for each; services and Python clients only report skips from the third one in a row (as SQLSTATE `55P03`). If failures or skips continue, new messages end up in the default partition once the partitions that were created ahead run out.
 
 #### Upgrading an existing installation
 
 Earlier versions could not drop expired partitions: retention failed with `cannot drop table … because other objects depend on it`, deleted nothing and created no new partitions, so messages ended up in the default partition. The pgQueue setup step of the upgrade repairs this:
 
-- It sets how long partitions are kept, stores the sequences that are in use, removes the foreign key and moves rows out of the default partition. This happens in one transaction that locks the queue, so **producers and consumers wait until it is done**. The time depends on the size of the queue: the transaction reads all messages once and moves those in the default partition. In a test with 1 million messages, 420,000 of them in the default partition, producers waited 22 seconds: 20 for moving the rows, and less than one for reading all messages. Before it starts, the step logs how many rows it has to move and whether `pg_partman` can do it. To check yourself: `SELECT count(*) FROM queue.metadata_queue_message_default`.
+- It sets how long partitions are kept, stores the sequences that are in use, removes the foreign key and moves rows out of the default partition. This happens in one transaction that locks the queue, so **producers and consumers wait until it is done**. The time depends on the size of the queue: the transaction reads all messages once and moves those in the default partition. In a test with 1 million messages, 420,000 of them in the default partition, producers waited 22 seconds: 20 for moving the rows, and less than one for reading all messages. Before it starts, the step logs how many rows it has to move and whether `pg_partman` can do it. To check yourself (with your schema and table prefix): `SELECT count(*) FROM queue.metadata_queue_message_default`.
 - Run the setup step before you deploy new services. Those that start earlier still work: they read sequences from the messages until the step has run.
 - Consumer groups that were `STUCK_AHEAD` before the upgrade stay so, and the step logs a warning for each. Pause producers and [reset their offsets](#offset-ahead-of-log-stuck_ahead) before you resume writes. This does not replay messages that are already published.
 - It turns off `pg_partman`'s `automatic_maintenance` for the message table. If the `pg_cron` job is disabled, schedule the retention function yourself (see [pg_cron Maintenance](#pg_cron-maintenance)).
@@ -393,10 +393,11 @@ Earlier versions could not drop expired partitions: retention failed with `canno
 
 #### Restoring messages into an existing queue
 
-A complete restore (schema and data) with `pg_restore` is not affected, because it creates triggers after it has loaded the data. If you load only the data into a queue that is already set up, raise the stored sequences **before** you load the messages. Otherwise the trigger on the message table updates them for every row, which gets slower with each row of the transaction.
+A complete restore (schema and data) with `pg_restore` is not affected, because it creates triggers after it has loaded the data. If you load only the data into a queue that is already set up, raise the stored sequences **before** you load the messages. Otherwise the trigger on the message table updates them for every row, which gets slower with each row of the transaction. The statements below use the default schema `queue` and prefix `metadata_queue`; replace them if you configured others.
 
 1. Pause producers, consumers and the retention job.
-2. Collect the sequences to keep in a helper table: the rows of `*_message_sequence` in the backup (backups of earlier versions have none), and the highest sequence of the messages you are about to load. `topic_id` must match the topics of this database.
+2. Check that the topic partitions you load contain no messages (`SELECT DISTINCT topic_id, partition_id FROM queue.metadata_queue_message`). Restored messages keep their sequence, which a message in the queue may already have. Consumer groups only read restored messages above their offset.
+3. Collect the sequences to keep in a helper table: the rows of `*_message_sequence` in the backup (backups of earlier versions have none), and the highest sequence of the messages you are about to load. `topic_id` must match the topics of this database.
 
    ```sql
    CREATE TABLE queue.restored_sequence (topic_id bigint, partition_id int, last_seq bigint);
@@ -405,7 +406,7 @@ A complete restore (schema and data) with `pg_restore` is not affected, because 
    -- SELECT topic_id, partition_id, MAX(enqueue_seq) FROM <messages of the backup> GROUP BY topic_id, partition_id;
    ```
 
-3. Merge them into the stored sequences. This never lowers a sequence that is already in use.
+4. Merge them into the stored sequences. This never lowers a sequence that is already in use.
 
    ```sql
    INSERT INTO queue.metadata_queue_message_sequence AS s (topic_id, partition_id, last_seq)
@@ -414,10 +415,10 @@ A complete restore (schema and data) with `pg_restore` is not affected, because 
    DROP TABLE queue.restored_sequence;
    ```
 
-4. Load the messages. Keep the trigger enabled, as a safeguard. Do not load `*_message_sequence` again: it is already merged.
-5. Resume the retention job, consumers and producers.
+5. Load the messages. Keep the trigger enabled, as a safeguard. Do not load `*_message_sequence` again: it is already merged.
+6. Resume the retention job, consumers and producers.
 
-In a test, loading 300,000 messages in one transaction took 8 seconds this way. Without step 3 it was still running after 7 minutes.
+In a test, loading 300,000 messages in one transaction took 8 seconds this way. Without step 4 it was still running after 7 minutes.
 
 ### Aggressive Retention
 
@@ -441,7 +442,7 @@ postgres:
 
 1. **Consumer registration** — Each poll cycle calls `registerConsumer(groupId, topicId)`, which upserts a row in `*_consumer_registration` and updates `last_heartbeat_at`.
 2. **Retention check** — For each message, does every registered consumer group on that topic have `offset_value >= enqueue_seq` for the message's `(topic_id, partition_id)`? Purge is skipped if any registered group is [STUCK_AHEAD](#offset-ahead-of-log-stuck_ahead) (`offset_value` is past the highest sequence used for that topic/partition).
-3. **Purge** — If all groups have caught up and no group is STUCK_AHEAD on that partition, the message is deleted immediately (even if `enqueued_at` is well within the normal retention window).
+3. **Purge** — If all groups have caught up and no group is STUCK_AHEAD on that partition, the next retention run deletes the message (even if `enqueued_at` is well within the normal retention window). The newest message of each partition is always kept.
 
 #### Why Aggressive Retention?
 

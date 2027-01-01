@@ -244,6 +244,11 @@ public class PgQueueRetentionIT {
         "ALTER FUNCTION partition_data_time(text, int, interval, numeric, text, boolean, text,"
             + " text[], boolean, boolean) RENAME TO partition_data_time_missing");
 
+    // Not the one of pg_partman
+    execute(
+        "CREATE FUNCTION queue.partition_data_time(p_override_system_value boolean)"
+            + " RETURNS int LANGUAGE sql AS 'SELECT 1'");
+
     try (Connection connection = database.dataSource().getConnection()) {
       assertEquals(
           PgQueueSqlSetupSupport.describeDefaultPartition(connection, "queue", "metadata_queue")
@@ -322,7 +327,7 @@ public class PgQueueRetentionIT {
     expirePartitionsAfterThreeDays();
 
     store.applyRetention();
-    // Leases of the partition dropped by the first run
+    // Leases of the messages deleted by the first run
     store.applyRetention();
 
     assertEquals(count(MESSAGE), 3L);
@@ -335,6 +340,31 @@ public class PgQueueRetentionIT {
             Duration.ofMinutes(5)),
         3,
         "leases of messages in flight are kept");
+  }
+
+  /** A consumer may already have read a message that a running retention deletes. */
+  @Test
+  public void consumerCanLeaseAMessageWhileRetentionDeletesIt() throws Exception {
+    insertMessages(-4, 1, 3);
+    assertEquals(receive(3).size(), 3);
+    expirePartitionsAfterThreeDays();
+
+    try (Connection consumer = database.dataSource().getConnection();
+        Statement statement = consumer.createStatement()) {
+      statement.execute("SELECT 1 FROM " + MESSAGE);
+      Future<?> retention = executor.submit(() -> store.applyRetention());
+      awaitBlockedSession();
+
+      assertEquals(
+          statement.executeUpdate("UPDATE " + LEASE + " SET lock_owner = 'other'"),
+          3,
+          "the consumer waited for retention, which waits for the consumer");
+
+      consumer.commit();
+      retention.get(30, TimeUnit.SECONDS);
+    }
+    store.applyRetention();
+    assertEquals(count(LEASE), count(MESSAGE));
   }
 
   /** Adds and drops a partition on every run, which takes the strongest locks, under load. */
@@ -404,12 +434,7 @@ public class PgQueueRetentionIT {
                     execute("SELECT queue.metadata_queue_apply_retention()");
                     return null;
                   }));
-          try (Statement statement = connection.createStatement()) {
-            statement.execute(
-                "DO $$ BEGIN WHILE NOT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted AND relation"
-                    + " = 'queue.metadata_queue_message'::regclass) LOOP PERFORM pg_sleep(0.05);"
-                    + " END LOOP; END $$");
-          }
+          awaitBlockedSessionUnchecked();
         });
     scheduled.get(0).get(1, TimeUnit.MINUTES);
 
@@ -531,11 +556,7 @@ public class PgQueueRetentionIT {
     migrate(
         connection -> {
           reads.add(executor.submit(() -> store.partitionMaxEnqueueSeqs(topicId, 1)));
-          try {
-            awaitBlockedSession();
-          } catch (Exception e) {
-            throw new IllegalStateException(e);
-          }
+          awaitBlockedSessionUnchecked();
         });
 
     assertEquals(reads.get(0).get(30, TimeUnit.SECONDS), Map.of(0, 25L));
@@ -788,9 +809,10 @@ public class PgQueueRetentionIT {
                 return null;
               }));
     }
-    while (count(MESSAGE) < 50) {
+    for (int i = 0; i < 3000 && count(MESSAGE) < 50; i++) {
       Thread.sleep(10);
     }
+    assertTrue(count(MESSAGE) >= 50, "the producers are running");
 
     migrate();
 
@@ -1039,6 +1061,15 @@ public class PgQueueRetentionIT {
     }
   }
 
+  /** For migration hooks, which can only throw SQLException. */
+  private void awaitBlockedSessionUnchecked() {
+    try {
+      awaitBlockedSession();
+    } catch (Exception e) {
+      throw new IllegalStateException(e);
+    }
+  }
+
   private void awaitBlockedSession() throws Exception {
     awaitBlockedSessions(1);
   }
@@ -1079,7 +1110,7 @@ public class PgQueueRetentionIT {
             + MESSAGE
             + " (id, enqueued_at) ON DELETE CASCADE");
     String ledger = "queue.metadata_queue_schema_migration";
-    execute("DELETE FROM " + ledger + " WHERE version IN ('V002', 'V003')");
+    execute("DELETE FROM " + ledger + " WHERE type = 'VERSIONED' AND version <> 'V001'");
     execute("DROP TRIGGER metadata_queue_assign_enqueue_seq ON " + MESSAGE);
     execute(
         "DROP TABLE queue.metadata_queue_message_sequence, queue.metadata_queue_maintenance_status");
@@ -1089,6 +1120,20 @@ public class PgQueueRetentionIT {
                 + " AND proname <> 'metadata_queue_apply_retention'")) {
       execute("DROP FUNCTION " + function);
     }
+    assertEquals(
+        queryStrings(
+            "SELECT replace(relname, 'metadata_queue_', '') FROM pg_class WHERE relnamespace ="
+                + " 'queue'::regnamespace AND relkind IN ('r', 'p') AND NOT relispartition"
+                + " ORDER BY 1"),
+        List.of(
+            "consumer_offset",
+            "consumer_registration",
+            "content_type",
+            "message",
+            "message_group_lease",
+            "schema_migration",
+            "topic"),
+        "the tables of V001; also undo here what a later migration adds");
     for (String script :
         List.of("2 WHERE version LIKE 'R%main%'", "3 WHERE version LIKE 'R%part%'")) {
       execute("UPDATE " + ledger + " SET checksum = 'old', version_rank = " + script);

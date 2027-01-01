@@ -99,10 +99,7 @@ public final class PgQueueSqlSetupSupport {
   public static List<String> describeDefaultPartition(
       @Nonnull Connection connection, @Nonnull String schema, @Nonnull String tablePrefix)
       throws SQLException {
-    String qualified =
-        PostgresSqlUtils.quotePgIdentifier(schema)
-            + "."
-            + PostgresSqlUtils.quotePgIdentifier(tablePrefix + "_message_default");
+    String qualified = qualifiedTable(schema, tablePrefix + "_message_default");
     try (Statement st = connection.createStatement()) {
       try (ResultSet rs =
           st.executeQuery(
@@ -138,9 +135,10 @@ public final class PgQueueSqlSetupSupport {
               + " Producers and consumers wait until this is done.");
       try (ResultSet rs =
           st.executeQuery(
-              "SELECT extversion FROM pg_extension WHERE extname = 'pg_partman' AND NOT EXISTS ("
-                  + "SELECT 1 FROM pg_proc WHERE proname = 'partition_data_time'"
-                  + " AND 'p_override_system_value' = ANY (proargnames))")) {
+              "SELECT e.extversion FROM pg_extension e WHERE e.extname = 'pg_partman' AND NOT EXISTS ("
+                  + "SELECT 1 FROM pg_proc p WHERE p.pronamespace = e.extnamespace"
+                  + " AND p.proname = 'partition_data_time'"
+                  + " AND 'p_override_system_value' = ANY (p.proargnames))")) {
         if (rs.next()) {
           lines.add(
               "pgQueue: pg_partman "
@@ -162,11 +160,7 @@ public final class PgQueueSqlSetupSupport {
   public static List<String> describeOffsetsAheadOfLog(
       @Nonnull Connection connection, @Nonnull String schema, @Nonnull String tablePrefix)
       throws SQLException {
-    String prefix =
-        PostgresSqlUtils.quotePgIdentifier(schema)
-            + "."
-            + PostgresSqlUtils.quotePgIdentifier(tablePrefix).replaceAll("\"$", "");
-    String message = prefix + "_message\"";
+    String message = qualifiedTable(schema, tablePrefix + "_message");
     List<String> lines = new ArrayList<>();
     try (Statement st = connection.createStatement()) {
       try (ResultSet rs =
@@ -179,10 +173,10 @@ public final class PgQueueSqlSetupSupport {
       try (ResultSet rs =
           st.executeQuery(
               "SELECT o.consumer_group, t.topic_name, o.partition_id, o.offset_value, m.newest FROM "
-                  + prefix
-                  + "_consumer_offset\" o JOIN "
-                  + prefix
-                  + "_topic\" t ON t.id = o.topic_id JOIN (SELECT topic_id, partition_id,"
+                  + qualifiedTable(schema, tablePrefix + "_consumer_offset")
+                  + " o JOIN "
+                  + qualifiedTable(schema, tablePrefix + "_topic")
+                  + " t ON t.id = o.topic_id JOIN (SELECT topic_id, partition_id,"
                   + " MAX(enqueue_seq) AS newest FROM "
                   + message
                   + " GROUP BY topic_id, partition_id) m ON m.topic_id = o.topic_id"
@@ -199,6 +193,12 @@ public final class PgQueueSqlSetupSupport {
       }
     }
     return lines;
+  }
+
+  private static String qualifiedTable(String schema, String table) {
+    return PostgresSqlUtils.quotePgIdentifier(schema)
+        + "."
+        + PostgresSqlUtils.quotePgIdentifier(table);
   }
 
   @Nonnull

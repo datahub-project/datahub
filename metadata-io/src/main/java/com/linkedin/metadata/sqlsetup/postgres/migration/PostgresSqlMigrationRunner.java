@@ -9,6 +9,7 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Optional;
@@ -48,6 +49,7 @@ public final class PostgresSqlMigrationRunner {
       List<SqlMigrationScript> scripts =
           SqlMigrationScriptLoader.discover(module.getClassLoader(), module.getClasspathLocation());
 
+      rejectNewerSchema(connection, module, scripts);
       SqlMigrationLedger.renumberRepeatable(
           connection, module.getTargetSchema(), module.getLedgerTableName(), scripts);
       for (SqlMigrationScript script : scripts) {
@@ -77,6 +79,25 @@ public final class PostgresSqlMigrationRunner {
       } catch (SQLException e) {
         log.warn("Failed to restore autoCommit", e);
       }
+    }
+  }
+
+  /** REPEATABLE scripts of an older release may not work with the schema of a newer one. */
+  private static void rejectNewerSchema(
+      Connection connection, SqlMigrationModule module, List<SqlMigrationScript> scripts)
+      throws SQLException, SqlMigrationException {
+    List<String> unknown =
+        new ArrayList<>(
+            SqlMigrationLedger.appliedVersions(
+                connection, module.getTargetSchema(), module.getLedgerTableName()));
+    scripts.forEach(script -> unknown.remove(script.getVersion()));
+    if (!unknown.isEmpty()) {
+      throw new SqlMigrationException(
+          "The schema of "
+              + module.getMigrationNamespace()
+              + " was migrated by a newer release: "
+              + unknown
+              + " is not known to this one");
     }
   }
 

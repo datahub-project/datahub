@@ -41,8 +41,8 @@ def warn_if_ahead(skew: PartitionOffsetSkew) -> None:
         return
     _last_warn_at[key] = now
     logger.warning(
-        "pgQueue consumer offset ahead of message log (STUCK_AHEAD); consumer will not receive "
-        "messages until an operator resets the offset (see docs/pgqueue-design.md). "
+        "pgQueue consumer offset ahead of message log (STUCK_AHEAD); consumer skips new "
+        "messages up to that offset unless an operator resets it (see docs/pgqueue-design.md). "
         "consumerGroup=%s topicId=%s topicName=%s partitionId=%s committedOffset=%s "
         "maxSeq=%s aheadBy=%s",
         skew.consumer_group,

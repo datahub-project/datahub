@@ -32,8 +32,8 @@ public final class PgQueueOffsetSkewWarnings {
     }
     lastWarnAtMs.put(key, now);
     LOG.warn(
-        "pgQueue consumer offset ahead of message log (STUCK_AHEAD); consumer will not receive"
-            + " messages until an operator resets the offset (see docs/pgqueue-design.md)."
+        "pgQueue consumer offset ahead of message log (STUCK_AHEAD); consumer skips new"
+            + " messages up to that offset unless an operator resets it (see docs/pgqueue-design.md)."
             + " consumerGroup={} topicId={} topicName={} partitionId={} committedOffset={}"
             + " maxSeq={} aheadBy={}",
         skew.getConsumerGroup(),

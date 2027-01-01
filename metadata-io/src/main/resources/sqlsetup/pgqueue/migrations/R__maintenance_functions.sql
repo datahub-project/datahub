@@ -132,23 +132,43 @@ DECLARE
     batch int := __BATCH_DELETE_LIMIT__;
     maintenance_start timestamptz;
 BEGIN
-    -- Every delete below keeps the newest message of each topic partition (m_anchor). Its sequence is computed once per
-    -- batch: a lookup per message gets slower with every batch, because it has to skip the rows deleted so far.
+    -- Leases of messages that an earlier run deleted; no foreign key cascades to them. A lease is only inserted after its
+    -- message is committed, so a statement that sees the lease also sees the message if it still exists. Not those of
+    -- messages deleted below: a consumer can still see these messages until this commits. It would wait for the lease
+    -- while it has read the message table, and partition maintenance waits for that table: a deadlock.
+    DELETE FROM __PGQUEUE_PREFIX___message_group_lease l
+    WHERE NOT EXISTS (
+        SELECT 1
+        FROM __PGQUEUE_PREFIX___message m
+        WHERE m.id = l.message_id
+            AND m.enqueued_at = l.message_enqueued_at
+    );
+
+    -- Every delete below keeps the newest message of each topic partition (m_anchor). It is looked up once
+    -- per batch and topic partition: a lookup per message gets slower with every batch, because it has to skip the rows
+    -- deleted so far, and an aggregate over all messages is slow even if there is nothing to delete.
     i := 0;
     LOOP
         i := i + 1;
         EXIT WHEN i > maxiter;
 
+        WITH m_anchor AS MATERIALIZED (
+            SELECT a.topic_id, a.partition_id, newest.enqueue_seq
+            FROM __PGQUEUE_PREFIX___message_sequence a
+            CROSS JOIN LATERAL (
+                SELECT b.enqueue_seq
+                FROM __PGQUEUE_PREFIX___message b
+                WHERE b.topic_id = a.topic_id AND b.partition_id = a.partition_id
+                ORDER BY b.enqueue_seq DESC
+                LIMIT 1
+            ) newest
+        )
         DELETE FROM __PGQUEUE_PREFIX___message m
         WHERE m.id IN (
             SELECT ms.id
             FROM __PGQUEUE_PREFIX___message ms
             INNER JOIN __PGQUEUE_PREFIX___topic t ON t.id = ms.topic_id
-            INNER JOIN (
-                SELECT a.topic_id, a.partition_id, MAX(a.enqueue_seq) AS enqueue_seq
-                FROM __PGQUEUE_PREFIX___message a
-                GROUP BY a.topic_id, a.partition_id
-            ) m_anchor ON m_anchor.topic_id = ms.topic_id AND m_anchor.partition_id = ms.partition_id
+            INNER JOIN m_anchor ON m_anchor.topic_id = ms.topic_id AND m_anchor.partition_id = ms.partition_id
             WHERE t.retention_max_age_seconds > 0
                 AND ms.enqueued_at < now() - (t.retention_max_age_seconds * interval '1 second')
                 AND ms.enqueue_seq < m_anchor.enqueue_seq
@@ -166,7 +186,19 @@ BEGIN
     LOOP
         i := i + 1;
         EXIT WHEN i > maxiter;
+        EXIT WHEN NOT EXISTS (SELECT 1 FROM __PGQUEUE_PREFIX___topic t WHERE t.max_rows_per_topic > 0);
 
+        WITH m_anchor AS MATERIALIZED (
+            SELECT a.topic_id, a.partition_id, newest.enqueue_seq
+            FROM __PGQUEUE_PREFIX___message_sequence a
+            CROSS JOIN LATERAL (
+                SELECT b.enqueue_seq
+                FROM __PGQUEUE_PREFIX___message b
+                WHERE b.topic_id = a.topic_id AND b.partition_id = a.partition_id
+                ORDER BY b.enqueue_seq DESC
+                LIMIT 1
+            ) newest
+        )
         DELETE FROM __PGQUEUE_PREFIX___message m
         WHERE m.id IN (
             SELECT oldest.id
@@ -179,11 +211,7 @@ BEGIN
                     SELECT ms.id, ms.topic_id, ms.enqueued_at, ms.enqueue_seq, cnt.c - t.max_rows_per_topic AS excess
                     FROM __PGQUEUE_PREFIX___message ms
                     INNER JOIN __PGQUEUE_PREFIX___topic t ON t.id = ms.topic_id
-                    INNER JOIN (
-                        SELECT a.topic_id, a.partition_id, MAX(a.enqueue_seq) AS enqueue_seq
-                        FROM __PGQUEUE_PREFIX___message a
-                        GROUP BY a.topic_id, a.partition_id
-                    ) m_anchor ON m_anchor.topic_id = ms.topic_id AND m_anchor.partition_id = ms.partition_id
+                    INNER JOIN m_anchor ON m_anchor.topic_id = ms.topic_id AND m_anchor.partition_id = ms.partition_id
                     INNER JOIN (
                         SELECT m2.topic_id, COUNT(*) AS c
                         FROM __PGQUEUE_PREFIX___message m2
@@ -212,7 +240,19 @@ BEGIN
     LOOP
         i := i + 1;
         EXIT WHEN i > maxiter;
+        EXIT WHEN NOT EXISTS (SELECT 1 FROM __PGQUEUE_PREFIX___topic t WHERE t.max_total_payload_bytes > 0);
 
+        WITH m_anchor AS MATERIALIZED (
+            SELECT a.topic_id, a.partition_id, newest.enqueue_seq
+            FROM __PGQUEUE_PREFIX___message_sequence a
+            CROSS JOIN LATERAL (
+                SELECT b.enqueue_seq
+                FROM __PGQUEUE_PREFIX___message b
+                WHERE b.topic_id = a.topic_id AND b.partition_id = a.partition_id
+                ORDER BY b.enqueue_seq DESC
+                LIMIT 1
+            ) newest
+        )
         DELETE FROM __PGQUEUE_PREFIX___message m
         WHERE m.id IN (
             SELECT oldest.id
@@ -226,11 +266,7 @@ BEGIN
                         tot.s - t.max_total_payload_bytes AS excess
                     FROM __PGQUEUE_PREFIX___message ms
                     INNER JOIN __PGQUEUE_PREFIX___topic t ON t.id = ms.topic_id
-                    INNER JOIN (
-                        SELECT a.topic_id, a.partition_id, MAX(a.enqueue_seq) AS enqueue_seq
-                        FROM __PGQUEUE_PREFIX___message a
-                        GROUP BY a.topic_id, a.partition_id
-                    ) m_anchor ON m_anchor.topic_id = ms.topic_id AND m_anchor.partition_id = ms.partition_id
+                    INNER JOIN m_anchor ON m_anchor.topic_id = ms.topic_id AND m_anchor.partition_id = ms.partition_id
                     INNER JOIN (
                         SELECT m2.topic_id, COALESCE(SUM(m2.payload_bytes), 0) AS s
                         FROM __PGQUEUE_PREFIX___message m2
@@ -260,16 +296,23 @@ BEGIN
         i := i + 1;
         EXIT WHEN i > maxiter;
 
+        WITH m_anchor AS MATERIALIZED (
+            SELECT a.topic_id, a.partition_id, newest.enqueue_seq
+            FROM __PGQUEUE_PREFIX___message_sequence a
+            CROSS JOIN LATERAL (
+                SELECT b.enqueue_seq
+                FROM __PGQUEUE_PREFIX___message b
+                WHERE b.topic_id = a.topic_id AND b.partition_id = a.partition_id
+                ORDER BY b.enqueue_seq DESC
+                LIMIT 1
+            ) newest
+        )
         DELETE FROM __PGQUEUE_PREFIX___message m
         WHERE m.id IN (
             SELECT ms.id
             FROM __PGQUEUE_PREFIX___message ms
             INNER JOIN __PGQUEUE_PREFIX___topic t ON t.id = ms.topic_id
-            INNER JOIN (
-                SELECT a.topic_id, a.partition_id, MAX(a.enqueue_seq) AS enqueue_seq
-                FROM __PGQUEUE_PREFIX___message a
-                GROUP BY a.topic_id, a.partition_id
-            ) m_anchor ON m_anchor.topic_id = ms.topic_id AND m_anchor.partition_id = ms.partition_id
+            INNER JOIN m_anchor ON m_anchor.topic_id = ms.topic_id AND m_anchor.partition_id = ms.partition_id
             LEFT JOIN __PGQUEUE_PREFIX___message_sequence used
                 ON used.topic_id = ms.topic_id AND used.partition_id = ms.partition_id
             WHERE t.aggressive_retention = true
@@ -307,18 +350,6 @@ BEGIN
         GET DIAGNOSTICS deleted = ROW_COUNT;
         EXIT WHEN deleted = 0;
     END LOOP;
-
-    -- Leases of messages that are gone; no foreign key cascades to them. A lease is only inserted after its message is
-    -- committed, so a statement that sees the lease also sees the message if it still exists. Not in batches: these
-    -- would scan the messages once each, and all commit together anyway. Runs before partition maintenance, whose locks
-    -- block the queue until commit, so leases of partitions dropped below are deleted by the next run.
-    DELETE FROM __PGQUEUE_PREFIX___message_group_lease l
-    WHERE NOT EXISTS (
-        SELECT 1
-        FROM __PGQUEUE_PREFIX___message m
-        WHERE m.id = l.message_id
-            AND m.enqueued_at = l.message_enqueued_at
-    );
 
     -- Keep the deletes above even when partition maintenance fails.
     BEGIN

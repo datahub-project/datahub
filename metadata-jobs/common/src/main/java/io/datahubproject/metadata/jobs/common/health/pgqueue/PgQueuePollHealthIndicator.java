@@ -39,6 +39,10 @@ public class PgQueuePollHealthIndicator extends AbstractHealthIndicator {
     Status status = Status.UP;
     Map<String, Object> details = new LinkedHashMap<>();
     details.put("transport", "pgqueue");
+    // Only a detail: a restart does not repair partition maintenance
+    PgQueueMaintenanceMonitor.getInstance()
+        .lastFailure()
+        .ifPresent(failure -> details.put("partitionMaintenanceFailure", failure));
     PgQueuePollWorkersBootstrap bootstrap = pollWorkersBootstrap.getIfAvailable();
     if (bootstrap == null) {
       details.put("pollWorkerThreads", 0);
@@ -50,10 +54,6 @@ public class PgQueuePollHealthIndicator extends AbstractHealthIndicator {
     boolean alive = bootstrap.allPollWorkerThreadsAlive();
     details.put("pollWorkerThreads", count);
     details.put("allThreadsAlive", alive);
-    // Only a detail: a restart does not repair partition maintenance
-    PgQueueMaintenanceMonitor.getInstance()
-        .lastFailure()
-        .ifPresent(failure -> details.put("partitionMaintenanceFailure", failure));
     if (configurationProvider.getKafka().getConsumer().isHealthCheckEnabled()
         && count > 0
         && !alive) {

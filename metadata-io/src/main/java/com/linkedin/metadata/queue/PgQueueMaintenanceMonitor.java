@@ -2,6 +2,7 @@ package com.linkedin.metadata.queue;
 
 import java.util.Optional;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.function.LongSupplier;
 import javax.annotation.Nonnull;
 import lombok.extern.slf4j.Slf4j;
 
@@ -14,9 +15,12 @@ import lombok.extern.slf4j.Slf4j;
 public final class PgQueueMaintenanceMonitor {
 
   private static final long CHECK_INTERVAL_MS = 60_000L;
-  private static final PgQueueMaintenanceMonitor INSTANCE = new PgQueueMaintenanceMonitor();
+  private static final PgQueueMaintenanceMonitor INSTANCE =
+      new PgQueueMaintenanceMonitor(System::currentTimeMillis);
 
+  private final LongSupplier clock;
   private final AtomicLong nextCheckAtMs = new AtomicLong();
+  private final AtomicLong nextLogAtMs = new AtomicLong();
   private volatile Optional<PartitionMaintenanceFailure> lastFailure = Optional.empty();
 
   public static PgQueueMaintenanceMonitor getInstance() {
@@ -24,12 +28,15 @@ public final class PgQueueMaintenanceMonitor {
   }
 
   public void checkIfDue(@Nonnull MetadataQueueStore store) {
-    long now = System.currentTimeMillis();
-    long due = nextCheckAtMs.get();
-    if (now < due || !nextCheckAtMs.compareAndSet(due, now + CHECK_INTERVAL_MS)) {
-      return;
+    if (isDue(nextCheckAtMs)) {
+      check(store);
     }
-    check(store);
+  }
+
+  private boolean isDue(AtomicLong nextAtMs) {
+    long now = clock.getAsLong();
+    long due = nextAtMs.get();
+    return now >= due && nextAtMs.compareAndSet(due, now + CHECK_INTERVAL_MS);
   }
 
   public void check(@Nonnull MetadataQueueStore store) {
@@ -37,6 +44,9 @@ public final class PgQueueMaintenanceMonitor {
       lastFailure = store.partitionMaintenanceFailure();
     } catch (RuntimeException e) {
       log.warn("Could not read the pgQueue partition maintenance status", e);
+      return;
+    }
+    if (lastFailure.isEmpty() || !isDue(nextLogAtMs)) {
       return;
     }
     lastFailure.ifPresent(
@@ -58,5 +68,7 @@ public final class PgQueueMaintenanceMonitor {
     return lastFailure;
   }
 
-  private PgQueueMaintenanceMonitor() {}
+  PgQueueMaintenanceMonitor(LongSupplier clock) {
+    this.clock = clock;
+  }
 }

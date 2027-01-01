@@ -83,13 +83,13 @@ public final class PgQueuePollWorker implements Runnable {
     PgQueueEmptyPollBackoff emptyPollBackoff = registration.emptyPollBackoff();
     while (!stopped && !Thread.currentThread().isInterrupted()) {
       try {
+        PgQueueMaintenanceMonitor.getInstance().checkIfDue(store);
         boolean anyTopicCataloged =
             registration.topicNames().stream().anyMatch(t -> store.fetchTopic(t).isPresent());
         if (!anyTopicCataloged) {
           Thread.sleep(registration.missingTopicSleepMillis());
           continue;
         }
-        PgQueueMaintenanceMonitor.getInstance().checkIfDue(store);
 
         Duration visibility = visibilityTimeout();
         PgQueuePollContext ctx =
@@ -171,13 +171,13 @@ public final class PgQueuePollWorker implements Runnable {
 
     while (!stopped && !Thread.currentThread().isInterrupted()) {
       try {
+        PgQueueMaintenanceMonitor.getInstance().checkIfDue(store);
         boolean anyTopicCataloged =
             registration.topicNames().stream().anyMatch(t -> store.fetchTopic(t).isPresent());
         if (!anyTopicCataloged) {
           Thread.sleep(registration.missingTopicSleepMillis());
           continue;
         }
-        PgQueueMaintenanceMonitor.getInstance().checkIfDue(store);
 
         Duration visibility = visibilityTimeout();
         PgQueuePollContext ctx =

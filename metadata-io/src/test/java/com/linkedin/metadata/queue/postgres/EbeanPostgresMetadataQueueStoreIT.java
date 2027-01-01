@@ -177,6 +177,9 @@ public class EbeanPostgresMetadataQueueStoreIT {
               + " lock_owner text not null,"
               + " locked_until timestamptz not null,"
               + " unique (message_id, message_enqueued_at, consumer_group),"
+              + " constraint "
+              + q.tablePrefix()
+              + "_message_group_lease_msg_fk"
               + " foreign key (message_id, message_enqueued_at) references "
               + q.qualifiedMessage()
               + "(id, enqueued_at) on delete cascade"
