@@ -191,5 +191,51 @@
             "immutable": false
         }
     }
+},
+{
+    "entityType": "structuredProperty",
+    "entityUrn": "urn:li:structuredProperty:io.acryl.org.manager",
+    "changeType": "UPSERT",
+    "aspectName": "propertyDefinition",
+    "aspect": {
+        "json": {
+            "qualifiedName": "io.acryl.org.manager",
+            "displayName": "Manager",
+            "valueType": "urn:li:dataType:datahub.urn",
+            "typeQualifier": {
+                "allowedTypes": [
+                    "urn:li:entityType:datahub.corpuser"
+                ]
+            },
+            "cardinality": "SINGLE",
+            "entityTypes": [
+                "urn:li:entityType:datahub.corpuser"
+            ],
+            "description": "The manager this person reports to. Each value is also written as a graph edge.",
+            "immutable": false
+        }
+    }
+},
+{
+    "entityType": "structuredProperty",
+    "entityUrn": "urn:li:structuredProperty:io.acryl.org.manager",
+    "changeType": "UPSERT",
+    "aspectName": "structuredPropertySettings",
+    "aspect": {
+        "json": {
+            "isHidden": false,
+            "showInSearchFilters": false,
+            "showInAssetSummary": true,
+            "hideInAssetSummaryWhenEmpty": false,
+            "showAsAssetBadge": false,
+            "showInColumnsTable": false,
+            "isRelationship": true,
+            "relationshipType": "urn:li:relationshipType:reportsTo",
+            "lastModified": {
+                "time": 1797542270555,
+                "actor": "urn:li:corpuser:datahub"
+            }
+        }
+    }
 }
 ]

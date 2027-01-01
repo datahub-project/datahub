@@ -8,7 +8,7 @@ import yaml
 from pydantic import Field, StrictStr, field_validator, model_validator
 from ruamel.yaml import YAML
 
-from datahub.configuration.common import ConfigModel
+from datahub.configuration.common import ConfigModel, OperationalError
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.metadata.schema_classes import (
@@ -17,8 +17,14 @@ from datahub.metadata.schema_classes import (
     StructuredPropertyDefinitionClass,
     StructuredPropertySettingsClass,
 )
-from datahub.metadata.urns import DataTypeUrn, StructuredPropertyUrn, Urn
+from datahub.metadata.urns import (
+    DataTypeUrn,
+    RelationshipTypeUrn,
+    StructuredPropertyUrn,
+    Urn,
+)
 from datahub.utilities.urns._urn_base import URN_TYPES
+from datahub.utilities.urns.error import InvalidUrnError
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
@@ -76,8 +82,63 @@ class StructuredPropertySettings(ConfigModel):
     is_hidden: bool = False
     show_as_asset_badge: bool = False
     show_in_asset_summary: bool = False
+    hide_in_asset_summary_when_empty: bool = False
     show_in_columns_table: bool = False
     show_in_search_filters: bool = False
+    # Relationship settings. The server doesn't allow them to change once the property
+    # has settings, so every upsert of a relationship property's settings must repeat them.
+    is_relationship: Optional[bool] = None
+    relationship_type: Optional[str] = Field(
+        None,
+        description="The relationshipType this property realizes, as an id or a "
+        "urn:li:relationshipType:* urn. Required when is_relationship is true.",
+    )
+
+    @field_validator("relationship_type", mode="after")
+    @classmethod
+    def _make_relationship_type_urn(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return None
+        # Takes an id or a urn.
+        try:
+            return RelationshipTypeUrn(v).urn()
+        except InvalidUrnError as e:
+            raise ValueError(
+                f"relationship_type must be an id or a urn:li:relationshipType:* urn: {e}"
+            ) from e
+
+    @model_validator(mode="after")
+    def _check_relationship_settings(self) -> "StructuredPropertySettings":
+        if self.is_relationship and self.relationship_type is None:
+            raise ValueError(
+                "is_relationship: true requires relationship_type to be set"
+            )
+        if self.relationship_type is not None and not self.is_relationship:
+            raise ValueError(
+                "relationship_type can only be set together with is_relationship: true"
+            )
+        return self
+
+
+# The server's RelationshipSettingsValidator rejects changes to these fields once a
+# property has settings. Its message suggests creating a new property; from YAML the
+# usual cause is a file that leaves the fields out, so point at that instead.
+_IMMUTABLE_RELATIONSHIP_ERRORS = (
+    "structuredPropertySettings.isRelationship cannot be changed",
+    "structuredPropertySettings.relationshipType cannot be changed",
+)
+
+
+def _raise_with_relationship_hint(error: OperationalError, urn: Optional[str]) -> None:
+    detail = f"{error.message} {error.info.get('message', '')}"
+    if any(marker in detail for marker in _IMMUTABLE_RELATIONSHIP_ERRORS):
+        raise OperationalError(
+            f"{error.message}\n{urn} is a relationship property, and its relationship "
+            "settings can't change. Set structured_property_settings.is_relationship and "
+            "relationship_type in the YAML to the property's current values (see "
+            f"`datahub properties get --urn {urn}`), or create a new property.",
+            error.info,
+        ) from error
 
 
 class StructuredProperties(ConfigModel):
@@ -208,8 +269,11 @@ class StructuredProperties(ConfigModel):
                     isHidden=settings.is_hidden,
                     showAsAssetBadge=settings.show_as_asset_badge,
                     showInAssetSummary=settings.show_in_asset_summary,
+                    hideInAssetSummaryWhenEmpty=settings.hide_in_asset_summary_when_empty,
                     showInColumnsTable=settings.show_in_columns_table,
                     showInSearchFilters=settings.show_in_search_filters,
+                    isRelationship=bool(settings.is_relationship),
+                    relationshipType=settings.relationship_type,
                     lastModified=AuditStampClass(
                         time=int(time.time() * 1000.0), actor="urn:li:corpuser:datahub"
                     ),
@@ -224,7 +288,11 @@ class StructuredProperties(ConfigModel):
         structuredproperties = StructuredProperties.from_yaml(file)
         for structuredproperty in structuredproperties:
             for mcp in structuredproperty.generate_mcps():
-                graph.emit_mcp(mcp)
+                try:
+                    graph.emit_mcp(mcp)
+                except OperationalError as e:
+                    _raise_with_relationship_hint(e, structuredproperty.urn)
+                    raise
 
             logger.info(f"Created structured property {structuredproperty.urn}")
 
@@ -236,6 +304,20 @@ class StructuredProperties(ConfigModel):
         if structured_property is None:
             raise Exception(
                 "StructuredPropertyDefinition aspect is None. Unable to create structured property."
+            )
+        settings: Optional[StructuredPropertySettingsClass] = graph.get_aspect(
+            urn, StructuredPropertySettingsClass
+        )
+        # Relationship fields are left unset for other properties, keeping their YAML free
+        # of them.
+        export_relationship = bool(
+            settings and settings.isRelationship and settings.relationshipType
+        )
+        if settings and settings.isRelationship and not settings.relationshipType:
+            logger.warning(
+                f"{urn} is a relationship property without a relationshipType; "
+                "leaving its relationship settings out of the YAML. Add them before "
+                "upserting its settings, or the server rejects the change."
             )
         return StructuredProperties(
             urn=urn,
@@ -260,6 +342,22 @@ class StructuredProperties(ConfigModel):
             type_qualifier=(
                 {"allowed_types": structured_property.typeQualifier.get("allowedTypes")}
                 if structured_property.typeQualifier
+                else None
+            ),
+            structured_property_settings=(
+                StructuredPropertySettings(
+                    is_hidden=settings.isHidden,
+                    show_as_asset_badge=settings.showAsAssetBadge,
+                    show_in_asset_summary=settings.showInAssetSummary,
+                    hide_in_asset_summary_when_empty=settings.hideInAssetSummaryWhenEmpty,
+                    show_in_columns_table=settings.showInColumnsTable,
+                    show_in_search_filters=settings.showInSearchFilters,
+                    is_relationship=True if export_relationship else None,
+                    relationship_type=(
+                        settings.relationshipType if export_relationship else None
+                    ),
+                )
+                if settings is not None
                 else None
             ),
         )

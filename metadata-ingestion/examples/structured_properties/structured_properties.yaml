@@ -67,3 +67,21 @@
   display_name: Namespace
   entity_types:
     - dataset
+- id: io.acryl.org.manager
+  type: urn
+  cardinality: SINGLE
+  display_name: Manager
+  description: 'The manager this person reports to. Each value is also written as a graph edge.'
+  entity_types:
+    - corpuser
+  type_qualifier:
+    allowed_types:
+      - corpuser
+  structured_property_settings:
+    show_in_asset_summary: true
+    # A relationship property: its values are materialized as graph edges of this relationship type.
+    # The relationshipType entity (urn:li:relationshipType:reportsTo) must exist before you upsert this.
+    # Neither field can change once the property has settings: every later upsert of this property's
+    # settings must repeat the same values, or the server rejects it.
+    is_relationship: true
+    relationship_type: reportsTo # or urn:li:relationshipType:reportsTo
