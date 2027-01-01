@@ -28,6 +28,9 @@ ENV_SUFFIX_TARGET_SCHEMA = "schema"
 ENV_SUFFIX_TARGET_TABLE = "table"
 ENV_SUFFIX_TARGET_CATALOG = "catalog"
 
+# SQLMesh virtual_environment_mode in which prod has no views.
+VIRTUAL_ENVIRONMENT_MODE_DEV_ONLY = "dev_only"
+
 # SQLMesh model-kind names referenced directly in emission logic. The full set
 # of kind → subtype mappings lives in MODEL_KIND_TO_SUBTYPE (sqlmesh_config).
 MODEL_KIND_EXTERNAL = "EXTERNAL"

@@ -1,4 +1,5 @@
 import logging
+import re
 from typing import Any, Dict, List, Optional
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -94,7 +95,7 @@ class _EffectiveProjectConfig(BaseModel):
     # One of "schema" (default), "table", or "catalog".
     env_suffix_target: str = ENV_SUFFIX_TARGET_SCHEMA
     # Maps env name regex → catalog override (mutually exclusive with catalog suffix mode).
-    env_catalog_mapping: Dict[str, str] = Field(default_factory=dict)
+    env_catalog_mapping: Dict[re.Pattern, str] = Field(default_factory=dict)
 
 
 class _CapabilityProbes(BaseModel):
