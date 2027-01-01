@@ -32,6 +32,7 @@ from datahub.configuration.env_vars import (
 from datahub.ingestion.api.closeable import Closeable
 from datahub.ingestion.api.common import PipelineContext, RecordEnvelope, WorkUnit
 from datahub.ingestion.api.control_workunit import (
+    ControlFamilies,
     ControlWorkUnit,
     SourceWorkUnit,
     StaleRemovalControl,
@@ -734,12 +735,31 @@ class Source(Closeable, metaclass=ABCMeta):
 
         return [p.process for p in processors]
 
-    @staticmethod
     def _apply_workunit_processors(
+        self,
         workunit_processors: Sequence[Optional[MetadataWorkUnitProcessor]],
         stream: Iterable[SourceWorkUnit],
     ) -> Iterable[SourceWorkUnit]:
-        return apply_processors(workunit_processors, stream)
+        handled = tuple(
+            family
+            for processor in workunit_processors
+            if processor is not None
+            for family in consumed_families(processor)
+        )
+        return apply_processors(
+            workunit_processors, self._reject_unhandled_controls(stream, handled)
+        )
+
+    def _reject_unhandled_controls(
+        self, stream: Iterable[SourceWorkUnit], handled: ControlFamilies
+    ) -> Iterable[SourceWorkUnit]:
+        """Before any stage runs, so stale removal, which decides once the stream
+        ends, always sees the failure."""
+        for wu in stream:
+            if isinstance(wu, ControlWorkUnit) and not isinstance(wu, handled):
+                self._report_unhandled_control(wu)
+            else:
+                yield wu
 
     def _drop_control_workunits(
         self, stream: Iterable[SourceWorkUnit]
@@ -748,14 +768,19 @@ class Source(Closeable, metaclass=ABCMeta):
         for wu in stream:
             if not isinstance(wu, ControlWorkUnit):
                 yield wu
-            elif not isinstance(wu, StaleRemovalControl) or self._removes_stale():
-                # A failure, so stale removal doesn't delete what a lost keep named.
-                self.get_report().failure(
-                    title="Control work unit not handled",
-                    message="The source yielded a control work unit that no stage "
-                    "of this run receives.",
-                    context=type(wu).__name__,
-                )
+            else:
+                self._report_unhandled_control(wu)
+
+    def _report_unhandled_control(self, wu: ControlWorkUnit) -> None:
+        if isinstance(wu, StaleRemovalControl) and not self._removes_stale():
+            return
+        # A failure, so stale removal doesn't delete what a lost keep named.
+        self.get_report().failure(
+            title="Control work unit not handled",
+            message="The source yielded a control work unit that no stage "
+            "of this run receives.",
+            context=type(wu).__name__,
+        )
 
     def _removes_stale(self) -> bool:
         state_provider = getattr(self, "state_provider", None)

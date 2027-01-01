@@ -115,9 +115,9 @@ Stale removal soft-deletes every entity the last run had and this run did not em
 knows that some of those still exist, for example because an incremental run skipped what had not
 changed, yield a control work unit in the same stream as the metadata:
 
-| Yield                             | When you know                                      | What is kept                                            |
-| --------------------------------- | -------------------------------------------------- | ------------------------------------------------------- |
-| `StaleRemovalKeepPrevious(where)` | which parts you skipped, but not the URNs in them  | the last run's URNs for which `where(urn)` returns true |
+| Yield                             | When you know                                       | What is kept                                            |
+| --------------------------------- | --------------------------------------------------- | ------------------------------------------------------- |
+| `StaleRemovalKeepPrevious(where)` | which parts you skipped, but not the URNs in them   | the last run's URNs for which `where(urn)` returns true |
 | `StaleRemovalForceKeep(urns)`     | the exact URNs, even ones the last run did not have | those URNs                                              |
 
 ```python
