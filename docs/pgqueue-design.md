@@ -391,6 +391,34 @@ Earlier versions could not drop expired partitions: retention failed with `canno
 - Moving the rows needs `pg_partman` 5.3 or later. With an older version the upgrade still succeeds, but logs `pgQueue: could not move rows out of the default partition`, and no partitions are created until `pg_partman` is upgraded (`ALTER EXTENSION pg_partman UPDATE`). The next retention run then moves the rows.
 - Producers and consumers of earlier versions, including Python clients (`acryl-datahub`), keep working during and after the upgrade. A cursor of an external event consumer that was already ahead of the queue before the upgrade stays ahead; reset it.
 
+#### Restoring messages into an existing queue
+
+A complete restore (schema and data) with `pg_restore` is not affected, because it creates triggers after it has loaded the data. If you load only the data into a queue that is already set up, raise the stored sequences **before** you load the messages. Otherwise the trigger on the message table updates them for every row, which gets slower with each row of the transaction.
+
+1. Pause producers, consumers and the retention job.
+2. Collect the sequences to keep in a helper table: the rows of `*_message_sequence` in the backup (backups of earlier versions have none), and the highest sequence of the messages you are about to load. `topic_id` must match the topics of this database.
+
+   ```sql
+   CREATE TABLE queue.restored_sequence (topic_id bigint, partition_id int, last_seq bigint);
+   -- Load *_message_sequence of the backup into this table, then add, from the messages of the backup:
+   -- INSERT INTO queue.restored_sequence
+   -- SELECT topic_id, partition_id, MAX(enqueue_seq) FROM <messages of the backup> GROUP BY topic_id, partition_id;
+   ```
+
+3. Merge them into the stored sequences. This never lowers a sequence that is already in use.
+
+   ```sql
+   INSERT INTO queue.metadata_queue_message_sequence AS s (topic_id, partition_id, last_seq)
+   SELECT topic_id, partition_id, MAX(last_seq) FROM queue.restored_sequence GROUP BY topic_id, partition_id
+   ON CONFLICT (topic_id, partition_id) DO UPDATE SET last_seq = GREATEST(s.last_seq, EXCLUDED.last_seq);
+   DROP TABLE queue.restored_sequence;
+   ```
+
+4. Load the messages. Keep the trigger enabled, as a safeguard. Do not load `*_message_sequence` again: it is already merged.
+5. Resume the retention job, consumers and producers.
+
+In a test, loading 300,000 messages in one transaction took 8 seconds this way. Without step 3 it was still running after 7 minutes.
+
 ### Aggressive Retention
 
 Aggressive retention is an **additional** policy that purges messages **early** — as soon as all registered consumers have committed past them — rather than waiting for time-based expiry:

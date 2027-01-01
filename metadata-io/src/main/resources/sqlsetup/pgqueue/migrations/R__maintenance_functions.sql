@@ -161,6 +161,7 @@ BEGIN
 
     -- Size caps: delete the oldest messages of a topic, and stop at its cap. A batch holds the oldest messages of all
     -- topics over their cap, so its rows of one topic are the oldest ones of that topic.
+    -- The order is unique (id): concurrent runs must pick the same messages, or together they delete too many.
     i := 0;
     LOOP
         i := i + 1;
@@ -191,7 +192,7 @@ BEGIN
                     WHERE t.max_rows_per_topic > 0
                         AND cnt.c > t.max_rows_per_topic
                         AND ms.enqueue_seq < m_anchor.enqueue_seq
-                    ORDER BY ms.enqueued_at ASC, ms.enqueue_seq ASC
+                    ORDER BY ms.enqueued_at ASC, ms.enqueue_seq ASC, ms.id ASC
                     LIMIT batch
                 ) candidate
                 WINDOW w AS (
@@ -238,7 +239,7 @@ BEGIN
                     WHERE t.max_total_payload_bytes > 0
                         AND tot.s > t.max_total_payload_bytes
                         AND ms.enqueue_seq < m_anchor.enqueue_seq
-                    ORDER BY ms.enqueued_at ASC, ms.enqueue_seq ASC
+                    ORDER BY ms.enqueued_at ASC, ms.enqueue_seq ASC, ms.id ASC
                     LIMIT batch
                 ) candidate
                 WINDOW w AS (

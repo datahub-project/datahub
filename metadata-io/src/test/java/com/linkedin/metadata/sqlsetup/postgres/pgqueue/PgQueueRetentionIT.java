@@ -891,6 +891,54 @@ public class PgQueueRetentionIT {
     }
   }
 
+  /**
+   * Sequences repeat across queue partitions, and messages of one transaction share a timestamp.
+   */
+  @Test(dataProvider = "capColumns")
+  public void concurrentRunsDoNotTrimBelowTheCap(String column) throws Exception {
+    // In descending order, so that a scan of the table and one by partition see the ties reversed
+    execute(
+        "INSERT INTO "
+            + MESSAGE
+            + " (topic_id, partition_id, routing_key, enqueue_seq, payload, enqueued_at) SELECT "
+            + topicId
+            + ", p, 'k', n, 'x', current_date - 1 FROM generate_series(63, 0, -1) p,"
+            + " generate_series(1, 2) n");
+    execute("UPDATE queue.metadata_queue_topic SET " + column + " = 127");
+
+    List<Future<?>> runs = new ArrayList<>();
+    try (Connection other = database.dataSource().getConnection();
+        Statement statement = other.createStatement()) {
+      statement.execute("SELECT 1 FROM " + MESSAGE + " FOR UPDATE");
+      for (String plan :
+          List.of(
+              "enable_nestloop = off; SET LOCAL enable_mergejoin",
+              "enable_hashjoin = off; SET LOCAL enable_mergejoin = off; SET LOCAL enable_seqscan")) {
+        runs.add(
+            executor.submit(
+                () -> {
+                  execute(
+                      "SET LOCAL "
+                          + plan
+                          + " = off; SELECT queue.metadata_queue_apply_retention()");
+                  return null;
+                }));
+      }
+      awaitBlockedSessions(2);
+      other.rollback();
+    }
+    for (Future<?> run : runs) {
+      run.get(30, TimeUnit.SECONDS);
+    }
+
+    assertEquals(count(MESSAGE), 127L);
+  }
+
+  @DataProvider
+  public Object[][] capColumns() {
+    return new Object[][] {{"max_rows_per_topic"}, {"max_total_payload_bytes"}};
+  }
+
   @Test
   public void payloadCapCountsBytes() throws Exception {
     insertMessages(-1, 1, 20);
@@ -992,14 +1040,18 @@ public class PgQueueRetentionIT {
   }
 
   private void awaitBlockedSession() throws Exception {
+    awaitBlockedSessions(1);
+  }
+
+  private void awaitBlockedSessions(int sessions) throws Exception {
     for (int i = 0; i < 100; i++) {
       if (count("pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'")
-          > 0) {
+          >= sessions) {
         return;
       }
       Thread.sleep(100);
     }
-    throw new AssertionError("no session is waiting for a lock");
+    throw new AssertionError("not enough sessions are waiting for a lock");
   }
 
   /** Partitions are kept for the longest topic retention and two more intervals. */
