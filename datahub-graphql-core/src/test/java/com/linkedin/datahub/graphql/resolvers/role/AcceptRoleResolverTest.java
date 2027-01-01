@@ -91,6 +91,26 @@ public class AcceptRoleResolverTest {
   }
 
   @Test
+  public void testRejectedInviteTokenIsNotInTheError() throws Exception {
+    QueryContext mockContext = getMockAllowContext();
+    when(_dataFetchingEnvironment.getContext()).thenReturn(mockContext);
+    when(mockContext.getAuthentication()).thenReturn(_authentication);
+    String rawToken = "raw-invite-token-value";
+    when(_inviteTokenService.getVerifiedInviteToken(any(), eq(rawToken))).thenReturn(null);
+
+    AcceptRoleInput input = new AcceptRoleInput();
+    input.setInviteToken(rawToken);
+    when(_dataFetchingEnvironment.getArgument(eq("input"))).thenReturn(input);
+
+    // The error message is logged and returned to the client, so it must not carry the token.
+    Throwable error =
+        expectThrows(Throwable.class, () -> _resolver.get(_dataFetchingEnvironment).join());
+    for (Throwable t = error; t != null; t = t.getCause()) {
+      assertFalse(String.valueOf(t.getMessage()).contains(rawToken));
+    }
+  }
+
+  @Test
   public void testExpiredInviteTokenRejected() throws Exception {
     final EntityClient entityClient = mock(EntityClient.class);
     final SecretService secretService = mock(SecretService.class);
