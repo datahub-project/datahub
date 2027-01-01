@@ -8083,7 +8083,7 @@ def test_a_source_that_runs_this_one_keeps_what_an_unreadable_contract_wrote(
     tmp_path: pathlib.Path,
 ) -> None:
     """Without its own checkpoint this source can't name the last run's urns, so
-    it has to ask for all of them."""
+    it asks for every kind it writes, and leaves the outer source's others alone."""
     _write(tmp_path / "good.odcs.yaml", _VALID_CONTRACT_BODY)
     _write(tmp_path / "bad.odcs.yaml", "kind: DataContract\nid: [unclosed\n")
     src = _make_source(
@@ -8101,7 +8101,42 @@ def test_a_source_that_runs_this_one_keeps_what_an_unreadable_contract_wrote(
         if isinstance(wu, StaleRemovalKeepPrevious)
     ]
 
-    assert any(keep.where("urn:li:dataContract:from-bad-file/t") for keep in keeps)
+    [keep] = keeps
+    assert keep.where("urn:li:dataContract:from-bad-file/t")
+    assert keep.where("urn:li:assertion:from-bad-file")
+    assert keep.where("urn:li:dataset:(urn:li:dataPlatform:odcs,from-bad-file.t,PROD)")
+    assert not keep.where(_PHYSICAL_URN)
+    assert not keep.where("urn:li:glossaryTerm:from-outer-source")
+
+
+@pytest.mark.parametrize(
+    ("urn_mode", "bind"), [("id", True), ("id", False), ("entity", False)]
+)
+def test_everything_it_tracks_is_kept_when_a_contract_is_unreadable(
+    tmp_path: pathlib.Path, urn_mode: str, bind: bool
+) -> None:
+    """A kind of entity written as primary but missing from the keep would be
+    soft-deleted whenever a contract can't be read."""
+    examples = pathlib.Path(__file__).parents[2] / "integration" / "odcs"
+    src = _make_source(
+        tmp_path,
+        graph=_graph_with_contracts(False),
+        path=str(examples / "*.odcs.yaml"),
+        data_contract_urn=urn_mode,
+        bind_to_physical_dataset=bind,
+        verify_physical_urns_exist=False,
+        stateful_ingestion={"enabled": False},
+    )
+
+    workunits, _ = _run_with_keeps(src)
+    tracked = {wu.get_urn() for wu in workunits if wu.is_primary_source}
+
+    assert {guess_entity_type(urn) for urn in tracked} == {
+        "dataset",
+        "assertion",
+        "dataContract",
+    }
+    assert [u for u in tracked if not odcs_source._may_be_written_by_odcs(u)] == []
 
 
 def test_a_source_that_runs_this_one_is_told_no_contract_could_be_read(

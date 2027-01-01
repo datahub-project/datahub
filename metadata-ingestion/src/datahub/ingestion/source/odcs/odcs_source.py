@@ -609,6 +609,14 @@ class _PhysicalColumns:
 _LOGICAL_DATASET_URN_PREFIX = f"urn:li:dataset:(urn:li:dataPlatform:{ODCS_PLATFORM},"
 
 
+def _may_be_written_by_odcs(urn: str) -> bool:
+    """Whether this is a kind of entity ODCS tracks for stale removal. Assertion
+    and data contract urns don't say who wrote them, so all of them count."""
+    return urn.startswith(
+        (_LOGICAL_DATASET_URN_PREFIX, "urn:li:assertion:", "urn:li:dataContract:")
+    )
+
+
 def _term_target_dataset(entity_urn: str) -> Optional[str]:
     """The dataset a glossary term target is on: itself, or a column's table."""
     if entity_urn.startswith("urn:li:dataset:"):
@@ -5488,8 +5496,11 @@ class ODCSSource(StatefulIngestionSourceBase):
             )
         pause_except = self._pause_except
         if pause_except is not None:
+            # Inside another source, the last run also holds what that one wrote.
             yield StaleRemovalKeepPrevious(
-                where=lambda urn: urn not in pause_except,
+                where=lambda urn: (
+                    urn not in pause_except and _may_be_written_by_odcs(urn)
+                ),
                 reason="part of the ODCS run couldn't be read",
             )
 
