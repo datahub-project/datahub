@@ -1001,15 +1001,14 @@
                     "type": {
                         "type": {
                             "com.linkedin.schema.MapType": {
-                                "keyType": "string",
+                                "keyType": "int",
                                 "valueType": "string"
                             }
                         }
                     },
                     "nativeDataType": "map<int,string>",
                     "recursive": false,
-                    "isPartOfKey": false,
-                    "jsonProps": "{\"key_type\": {\"type\": \"int\", \"native_data_type\": \"int\", \"_nullable\": true}, \"key_native_data_type\": \"int\"}"
+                    "isPartOfKey": false
                 }
             ]
         }

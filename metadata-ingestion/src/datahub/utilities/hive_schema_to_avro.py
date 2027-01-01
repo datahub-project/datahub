@@ -80,7 +80,7 @@ class HiveColumnToAvroConverter:
 
             kt = HiveColumnToAvroConverter._parse_datatype_string(parts[0])
             vt = HiveColumnToAvroConverter._parse_datatype_string(parts[1])
-            # keys are assumed to be strings in avro map
+            # Avro map keys are strings, so carry the real key type in props
             return {
                 "type": "map",
                 "values": vt,

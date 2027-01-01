@@ -81,6 +81,21 @@ def test_get_avro_schema_for_sqlalchemy_map_column():
         keyType="string", valueType="boolean"
     )
     assert schema_fields[0].nativeDataType == "MapType(String(), BOOLEAN())"
+    assert schema_fields[0].jsonProps is None
+
+
+def test_get_avro_schema_for_sqlalchemy_map_column_with_int_key():
+    inspector_magic_mock = MagicMock()
+    inspector_magic_mock.dialect = DefaultDialect()
+
+    schema_fields = get_schema_fields_for_sqlalchemy_column(
+        column_name="test",
+        column_type=MapType(types.Integer(), types.String()),
+        inspector=inspector_magic_mock,
+    )
+    assert len(schema_fields) == 1
+    assert schema_fields[0].type.type == MapTypeClass(keyType="int", valueType="string")
+    assert schema_fields[0].jsonProps is None
 
 
 def test_get_avro_schema_for_sqlalchemy_struct_column() -> None:

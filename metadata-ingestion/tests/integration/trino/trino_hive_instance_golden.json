@@ -975,15 +975,14 @@
                     "type": {
                         "type": {
                             "com.linkedin.schema.MapType": {
-                                "keyType": "string",
+                                "keyType": "int",
                                 "valueType": "string"
                             }
                         }
                     },
                     "nativeDataType": "MAP(INTEGER(), VARCHAR())",
                     "recursive": false,
-                    "isPartOfKey": false,
-                    "jsonProps": "{\"key_type\": {\"type\": \"int\", \"native_data_type\": \"INTEGER()\", \"_nullable\": true}, \"key_native_data_type\": \"INTEGER()\"}"
+                    "isPartOfKey": false
                 }
             ]
         }

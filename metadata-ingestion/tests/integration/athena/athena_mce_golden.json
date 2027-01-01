@@ -352,8 +352,7 @@
                     "nativeDataType": "MapType(String(), STRUCT(year=INTEGER(), company=String(), role=String()))",
                     "recursive": false,
                     "isPartOfKey": false,
-                    "isPartitioningKey": false,
-                    "jsonProps": "{\"key_type\": {\"type\": \"string\", \"native_data_type\": \"VARCHAR\", \"_nullable\": true}, \"key_native_data_type\": \"VARCHAR\"}"
+                    "isPartitioningKey": false
                 },
                 {
                     "fieldPath": "[version=2.0].[type=struct].[type=map].[type=struct].job_history.[type=int].year",
@@ -406,8 +405,7 @@
                     "nativeDataType": "MapType(String(), BIGINT())",
                     "recursive": false,
                     "isPartOfKey": false,
-                    "isPartitioningKey": false,
-                    "jsonProps": "{\"key_type\": {\"type\": \"string\", \"native_data_type\": \"VARCHAR\", \"_nullable\": true}, \"key_native_data_type\": \"VARCHAR\"}"
+                    "isPartitioningKey": false
                 },
                 {
                     "fieldPath": "[version=2.0].[type=struct].[type=array].[type=string].skills",
@@ -614,8 +612,7 @@
                     "nativeDataType": "MapType(String(), STRUCT(year=INTEGER(), company=String(), role=String()))",
                     "recursive": false,
                     "isPartOfKey": false,
-                    "isPartitioningKey": false,
-                    "jsonProps": "{\"key_type\": {\"type\": \"string\", \"native_data_type\": \"VARCHAR\", \"_nullable\": true}, \"key_native_data_type\": \"VARCHAR\"}"
+                    "isPartitioningKey": false
                 },
                 {
                     "fieldPath": "[version=2.0].[type=struct].[type=map].[type=struct].job_history.[type=int].year",
@@ -668,8 +665,7 @@
                     "nativeDataType": "MapType(String(), BIGINT())",
                     "recursive": false,
                     "isPartOfKey": false,
-                    "isPartitioningKey": false,
-                    "jsonProps": "{\"key_type\": {\"type\": \"string\", \"native_data_type\": \"VARCHAR\", \"_nullable\": true}, \"key_native_data_type\": \"VARCHAR\"}"
+                    "isPartitioningKey": false
                 },
                 {
                     "fieldPath": "[version=2.0].[type=struct].[type=array].[type=string].skills",
@@ -894,8 +890,7 @@
                     "nativeDataType": "MapType(String(), STRUCT(year=INTEGER(), company=String(), role=String()))",
                     "recursive": false,
                     "isPartOfKey": false,
-                    "isPartitioningKey": false,
-                    "jsonProps": "{\"key_type\": {\"type\": \"string\", \"native_data_type\": \"VARCHAR\", \"_nullable\": true}, \"key_native_data_type\": \"VARCHAR\"}"
+                    "isPartitioningKey": false
                 },
                 {
                     "fieldPath": "[version=2.0].[type=struct].[type=map].[type=struct].job_history.[type=int].year",
@@ -948,8 +943,7 @@
                     "nativeDataType": "MapType(String(), BIGINT())",
                     "recursive": false,
                     "isPartOfKey": false,
-                    "isPartitioningKey": false,
-                    "jsonProps": "{\"key_type\": {\"type\": \"string\", \"native_data_type\": \"VARCHAR\", \"_nullable\": true}, \"key_native_data_type\": \"VARCHAR\"}"
+                    "isPartitioningKey": false
                 },
                 {
                     "fieldPath": "[version=2.0].[type=struct].[type=array].[type=string].skills",
