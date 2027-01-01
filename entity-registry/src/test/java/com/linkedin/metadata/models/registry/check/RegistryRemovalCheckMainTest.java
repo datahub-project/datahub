@@ -30,8 +30,10 @@ public class RegistryRemovalCheckMainTest {
       entities:
         - name: dataset
           keyAspect: datasetKey
+          aspects: []
         - name: constraint
           keyAspect: constraintKey
+          aspects: []
       """;
 
   private Path repo;
@@ -67,7 +69,9 @@ public class RegistryRemovalCheckMainTest {
     git("checkout", "--quiet", "-b", "feature");
     git("checkout", "--quiet", "main");
     // Added on the base branch after the feature branched: the feature doesn't remove it.
-    writeRegistry(WITH_CONSTRAINT + "  - name: addedOnMain\n    keyAspect: addedOnMainKey\n");
+    writeRegistry(
+        WITH_CONSTRAINT
+            + "  - name: addedOnMain\n    keyAspect: addedOnMainKey\n    aspects: []\n");
     commit("add an entity type on main");
     git("checkout", "--quiet", "feature");
     writeRegistry(WITH_CONSTRAINT.replace("constraint", "renamed"));
@@ -90,7 +94,8 @@ public class RegistryRemovalCheckMainTest {
     git("branch", "releases/v2.5.0");
     git("checkout", "--quiet", "-b", "feature");
     writeRegistry(
-        WITH_CONSTRAINT.replace("  - name: constraint\n    keyAspect: constraintKey\n", "")
+        WITH_CONSTRAINT.replace(
+                "  - name: constraint\n    keyAspect: constraintKey\n    aspects: []\n", "")
             + "retired:\n  entities:\n    - constraint\n");
 
     assertEquals(run("main").exitCode(), 0);

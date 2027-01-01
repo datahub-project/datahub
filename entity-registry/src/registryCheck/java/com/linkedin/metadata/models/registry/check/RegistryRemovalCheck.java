@@ -49,6 +49,7 @@ final class RegistryRemovalCheck {
     TOMBSTONE_REMOVED,
     TOMBSTONE_ADDED_ON_RELEASE_BRANCH,
     PROTECTED_NAME_RETIRED,
+    RETIRED_NAME_REUSED,
     TEMPLATE_NAMES_RETIRED,
     ASPECT_MAPPING_NAMES_RETIRED,
     UNREADABLE_FILE
@@ -101,7 +102,8 @@ final class RegistryRemovalCheck {
   private static final Pattern ASPECT_MAPPING =
       Pattern.compile("@aspectMapping\\s*\\(\\s*aspects\\s*:\\s*\\[([^]]*)]");
 
-  private static final Pattern QUOTED_NAME = Pattern.compile("\"([^\"\\\\]*)\"");
+  /** A quoted name, not a quote escaped inside a string such as a description. */
+  private static final Pattern QUOTED_NAME = Pattern.compile("(?<!\\\\)\"([^\"\\\\]*)\"");
 
   private RegistryRemovalCheck() {}
 
@@ -129,6 +131,7 @@ final class RegistryRemovalCheck {
       checkAddedTombstones(base.retired(), pr.retired(), failures);
     }
     checkProtectedNames(base, pr, failures);
+    checkRetiredNamesReused(pr, failures);
     for (final SourceFile template : bootstrapTemplates) {
       checkTemplate(template, pr.retired(), failures);
     }
@@ -210,6 +213,50 @@ final class RegistryRemovalCheck {
                 String.format(
                     "aspect '%s' was removed from entity type '%s' without a tombstone. %s",
                     aspect, entityType, fix)));
+      }
+    }
+  }
+
+  /**
+   * A name the change's registry both registers and retires: a new entity type or aspect that
+   * reuses a tombstone's name. GMS refuses to start with such a registry. A name an earlier check
+   * already reported, such as a re-cased aspect or a protected key aspect, isn't reported again.
+   */
+  private static void checkRetiredNamesReused(
+      @Nonnull final RegistryFile pr, @Nonnull final Set<Failure> failures) {
+    final RetiredNames retired = pr.retired();
+    final Set<String> reported =
+        failures.stream()
+            .map(failure -> RetiredNames.key(failure.name()))
+            .collect(Collectors.toSet());
+    for (final EntityEntry entity : pr.entities().values()) {
+      if (reported.contains(RetiredNames.key(entity.name()))) {
+        continue;
+      }
+      if (retired.isRetired(entity.name())) {
+        failures.add(
+            registryFailure(
+                Kind.RETIRED_NAME_REUSED,
+                entity.name(),
+                String.format(
+                    "entity type '%s' is registered, but a tombstone retires it, and a retired"
+                        + " name can't be reused. Fix: give the entity type another name.",
+                    entity.name())));
+        continue;
+      }
+      for (final String aspect : entity.aspects()) {
+        if (!reported.contains(RetiredNames.key(aspect))
+            && retired.isRetired(entity.name(), aspect)) {
+          failures.add(
+              registryFailure(
+                  Kind.RETIRED_NAME_REUSED,
+                  aspect,
+                  String.format(
+                      "aspect '%s' is attached to entity type '%s', but a tombstone retires it,"
+                          + " and a retired name can't be reused. Fix: give the aspect another"
+                          + " name.",
+                      aspect, entity.name())));
+        }
       }
     }
   }
