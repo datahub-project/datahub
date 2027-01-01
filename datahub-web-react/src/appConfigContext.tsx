@@ -24,6 +24,7 @@ export const DEFAULT_APP_CONFIG = {
     },
     managedIngestionConfig: {
         enabled: false,
+        sourceCliVersionEnabled: true,
     },
     lineageConfig: {
         supportsImpactAnalysis: false,

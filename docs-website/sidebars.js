@@ -66,6 +66,11 @@ module.exports = {
               type: "doc",
               id: "docs/metadata-ingestion-security",
             },
+            {
+              label: "CLI Version Matrix",
+              type: "doc",
+              id: "docs/ingestion-cli-version-matrix",
+            },
           ],
         },
         {

@@ -673,6 +673,12 @@ type ManagedIngestionConfig {
   Whether ingestion screen is enabled in the UI
   """
   enabled: Boolean!
+
+  """
+  Whether an ingestion source can set its own CLI version. False when the server ignores that
+  setting and takes every CLI version from the CLI version matrix.
+  """
+  sourceCliVersionEnabled: Boolean!
 }
 
 """

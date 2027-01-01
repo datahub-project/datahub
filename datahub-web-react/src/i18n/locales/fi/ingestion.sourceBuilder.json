@@ -210,6 +210,8 @@
     "multiStep.connection.subtitle": "Anna tunnistetiedot ja määritä, mitä metatietoja kerätään kohteesta {{displayName}}.",
     "multiStep.connection.subtitleDocs": "Katso lisätietoja <docsLink>{{linkDisplayName}}-oppaasta</docsLink>.",
     "multiStep.connection.thisSource": "tämä lähde",
+    "multiStep.connection.useBundledVenv.help": "Suorittaa suorittajan imageen valmiiksi asennetusta venvistä CLI:n asentamisen sijaan. Toimii vain imageen sisältyville liittimille; muut epäonnistuvat virheellä \"Bundled startup venv not found\".",
+    "multiStep.connection.useBundledVenv.label": "Käytä valmiiksi koottua venviä",
     "multiStep.createPage.selectSourceStepLabel": "Valitse tietolähde",
     "multiStep.createPage.successMessage": "Sisäänlukulähde luotu onnistuneesti!",
     "multiStep.education.cli": "Haluatko pitää tunnistetiedot paikallisina? Aloita <anchor>DataHubin sisäänluvun CLI:llä</anchor>",

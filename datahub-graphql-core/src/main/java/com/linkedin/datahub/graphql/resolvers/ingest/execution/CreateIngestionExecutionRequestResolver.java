@@ -142,7 +142,9 @@ public class CreateIngestionExecutionRequestResolver
                       ingestionSourceInfo.getConfig().getVersion(),
                       ingestionSourceInfo.getType(),
                       _versionMatrixService,
-                      _ingestionConfiguration.getDefaultCliVersion());
+                      _ingestionConfiguration.getDefaultCliVersion(),
+                      IngestionCliVersionResolutionHelper.honorsSourceVersion(
+                          _ingestionConfiguration, ingestionSourceInfo));
               arguments.put(VERSION_ARG_NAME, resolution.getVersion());
               execInput.setCliVersionAudit(resolution.getStamp());
               IngestionCliVersionResolutionLogger.log(

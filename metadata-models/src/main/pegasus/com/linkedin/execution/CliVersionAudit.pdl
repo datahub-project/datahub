@@ -17,7 +17,9 @@ namespace com.linkedin.execution
  * short-circuits the install step. Treat this aspect as GMS-side intent, not proof-of-install.
  *
  * The resolution chain is, in priority order:
- *   1. Per-source `config.version` explicit override (SOURCE_CONFIG_OVERRIDE)
+ *   1. Per-source `config.version` explicit override (SOURCE_CONFIG_OVERRIDE). Skipped when
+ *      `ingestion.cliVersionMatrix.ignoreSourceVersion` is on, except for `bundled`, system
+ *      sources, and while no matrix has loaded; a skipped version is kept in ignoredSourceVersion.
  *   2. Cohort whose `deployments` list contains this deployment's id (MATRIX_COHORT)
  *   3. Connector's `_default` from the matrix (MATRIX_CONNECTOR_DEFAULT)
  *   4. `defaultCliVersion` from application.yaml (APPLICATION_DEFAULT)
@@ -42,4 +44,11 @@ record CliVersionAudit {
    * Equals `GitVersion.getVersion()` on the pod that wrote this aspect.
    */
   serverVersion: optional string
+
+  /**
+   * The version set on the ingestion source that resolution skipped because
+   * `ingestion.cliVersionMatrix.ignoreSourceVersion` is on. Unset when the source had no version
+   * or its version was used.
+   */
+  ignoredSourceVersion: optional string
 }

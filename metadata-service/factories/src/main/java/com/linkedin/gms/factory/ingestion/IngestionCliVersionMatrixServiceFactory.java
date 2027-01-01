@@ -182,6 +182,17 @@ public class IngestionCliVersionMatrixServiceFactory {
       @Qualifier("ingestionCliVersionMatrixSource")
           final IngestionCliVersionMatrixSource matrixSource) {
     IngestionConfiguration ingestionConfig = configProvider.getIngestion();
+    CliVersionMatrixConfiguration matrixConfig = ingestionConfig.getCliVersionMatrix();
+    if (matrixConfig != null
+        && matrixConfig.isIgnoreSourceVersion()
+        && matrixSource instanceof NoOpIngestionCliVersionMatrixSource) {
+      // Without a matrix the flag would send every pinned source to defaultCliVersion, so the
+      // helper keeps honoring source versions until a matrix loads. Say so once, loudly.
+      log.warn(
+          "ingestion.cliVersionMatrix.ignoreSourceVersion is on but no version matrix can be read "
+              + "(ingestion.cliVersionMatrix.uri is unset or unusable). CLI versions set on "
+              + "ingestion sources are still used until a matrix loads.");
+    }
     String serverVersion = (String) gitVersion.toConfig().get("version");
     return new IngestionCliVersionMatrixService(
         matrixSource, serverVersion, ingestionConfig.getDeploymentId());

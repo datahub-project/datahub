@@ -20,6 +20,7 @@ query appConfig {
         }
         managedIngestionConfig {
             enabled
+            sourceCliVersionEnabled
         }
         visualConfig {
             logoUrl

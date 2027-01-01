@@ -71,6 +71,19 @@ public final class IngestionCliVersionResolutionLogger {
         identifierKey,
         identifierValue);
 
+    if (resolution.getIgnoredSourceVersion() != null) {
+      log.info(
+          "Ignored CLI version '{}' set on {} {}={} (connector={}) because "
+              + "ingestion.cliVersionMatrix.ignoreSourceVersion is on; using {} from {}",
+          resolution.getIgnoredSourceVersion(),
+          trigger,
+          identifierKey,
+          identifierValue,
+          connector,
+          resolution.getVersion(),
+          resolution.getStamp().getSource());
+    }
+
     if (resolution.getVersion() == null || resolution.getVersion().isEmpty()) {
       log.warn(
           "Resolved CLI version is empty for {} {}={} (connector={}); the executor will fall back "

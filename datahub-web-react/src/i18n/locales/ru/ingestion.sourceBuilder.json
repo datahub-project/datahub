@@ -210,6 +210,8 @@
     "multiStep.connection.subtitle": "Укажите учётные данные и определите, какие метаданные собирать из {{displayName}}.",
     "multiStep.connection.subtitleDocs": "Подробнее в <docsLink>руководстве по {{linkDisplayName}}</docsLink>.",
     "multiStep.connection.thisSource": "этот источник",
+    "multiStep.connection.useBundledVenv.help": "Запуск из venv, заранее собранного в образе исполнителя, без установки CLI. Работает только для коннекторов, включённых в образ; остальные завершаются ошибкой \"Bundled startup venv not found\".",
+    "multiStep.connection.useBundledVenv.label": "Использовать встроенный venv",
     "multiStep.createPage.selectSourceStepLabel": "Выберите источник данных",
     "multiStep.createPage.successMessage": "Источник данных успешно создан!",
     "multiStep.education.cli": "Хотите хранить учётные данные локально? Начните с <anchor>CLI загрузки DataHub</anchor>",

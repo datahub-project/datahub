@@ -5,12 +5,14 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next';
 import styled from 'styled-components';
 
+import { useBundledVenvToggle } from '@app/ingest/source/builder/useBundledVenvToggle';
 import { AntdFormCompatibleCheckbox } from '@app/ingestV2/source/multiStepBuilder/components/AntdCompatibleCheckbox';
 import { ExpandCollapseButton } from '@app/ingestV2/source/multiStepBuilder/components/ExpandCollapseButton';
 import { SectionName } from '@app/ingestV2/source/multiStepBuilder/components/SectionName';
 import { MAX_FORM_WIDTH } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/constants';
 import { CustomLabelFormItem } from '@app/ingestV2/source/multiStepBuilder/steps/step2ConnectionDetails/sections/recipeSection/recipeForm/components/CustomFormItem';
 import { MultiStepSourceBuilderState } from '@app/ingestV2/source/multiStepBuilder/types';
+import { useAppConfig } from '@app/useAppConfig';
 
 const Container = styled.div`
     display: flex;
@@ -46,6 +48,15 @@ const EXTRA_PIP_PLACEHOLDER = '["sqlparse==0.4.3"]';
 
 export function AdvancedSection({ state, updateState }: Props) {
     const { t } = useTranslation('ingestion.sourceBuilder');
+    const { config } = useAppConfig();
+    // The server can take every CLI version from its version matrix, in which case a version set
+    // here would be ignored. Only `bundled` is still honored, so it gets a checkbox instead.
+    const isCliVersionEditable = config.managedIngestionConfig.sourceCliVersionEnabled !== false;
+    const setVersion = useCallback(
+        (version: string) => updateState({ ...state, config: { ...state.config, version } }),
+        [updateState, state],
+    );
+    const { isBundled, setBundled } = useBundledVenvToggle(state.config?.version, setVersion);
     const [isExpanded, setIsExpanded] = useState<boolean>(false);
     const sectionRef = useRef<HTMLDivElement | null>(null);
 
@@ -77,7 +88,8 @@ export function AdvancedSection({ state, updateState }: Props) {
                 config: {
                     ...state.config,
                     executorId: values.executor_id,
-                    version: values.cli_version,
+                    // Without the input there is no cli_version value: keep the stored version.
+                    version: isCliVersionEditable ? values.cli_version : state.config?.version,
                     debugMode: values.debug_mode,
                     extraArgs: [
                         { key: ExtraEnvKey, value: values.extra_args },
@@ -87,7 +99,7 @@ export function AdvancedSection({ state, updateState }: Props) {
                 },
             });
         },
-        [updateState, state],
+        [updateState, state, isCliVersionEditable],
     );
 
     useEffect(() => {
@@ -118,13 +130,25 @@ export function AdvancedSection({ state, updateState }: Props) {
                         <Input placeholder={EXECUTOR_ID_PLACEHOLDER} value={state.config?.executorId || ''} />
                     </CustomLabelFormItem>
 
-                    <CustomLabelFormItem
-                        label={t('multiStep.connection.cliVersion.label')}
-                        help={t('multiStep.connection.cliVersion.help')}
-                        name="cli_version"
-                    >
-                        <Input data-testid="cli-version-input" placeholder={CLI_VERSION_PLACEHOLDER} />
-                    </CustomLabelFormItem>
+                    {isCliVersionEditable ? (
+                        <CustomLabelFormItem
+                            label={t('multiStep.connection.cliVersion.label')}
+                            help={t('multiStep.connection.cliVersion.help')}
+                            name="cli_version"
+                        >
+                            <Input data-testid="cli-version-input" placeholder={CLI_VERSION_PLACEHOLDER} />
+                        </CustomLabelFormItem>
+                    ) : (
+                        <CustomLabelFormItem label={t('multiStep.connection.useBundledVenv.label')}>
+                            <AntdFormCompatibleCheckbox
+                                id="use-bundled-venv"
+                                dataTestId="use-bundled-venv-checkbox"
+                                checked={isBundled}
+                                onChange={setBundled}
+                                helper={t('multiStep.connection.useBundledVenv.help')}
+                            />
+                        </CustomLabelFormItem>
+                    )}
 
                     <CustomLabelFormItem label={t('multiStep.connection.debugMode.label')} name="debug_mode">
                         <AntdFormCompatibleCheckbox

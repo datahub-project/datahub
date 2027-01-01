@@ -210,6 +210,8 @@
     "multiStep.connection.subtitle": "Gib Zugangsdaten an und lege fest, welche Metadaten aus {{displayName}} erfasst werden sollen.",
     "multiStep.connection.subtitleDocs": "Weitere Informationen findest du im <docsLink>{{linkDisplayName}}-Leitfaden</docsLink>.",
     "multiStep.connection.thisSource": "diese Source",
+    "multiStep.connection.useBundledVenv.help": "Führt die Ingestion mit der im Executor-Image vorinstallierten venv aus, statt eine CLI zu installieren. Funktioniert nur für Konnektoren, die im Image enthalten sind; andere schlagen mit \"Bundled startup venv not found\" fehl.",
+    "multiStep.connection.useBundledVenv.label": "Gebündelte venv verwenden",
     "multiStep.createPage.selectSourceStepLabel": "Datenquelle auswählen",
     "multiStep.createPage.successMessage": "Ingestion-Source erfolgreich erstellt!",
     "multiStep.education.cli": "Möchtest du Zugangsdaten lieber lokal halten? Leg los mit <anchor>DataHubs Ingestion-CLI</anchor>",

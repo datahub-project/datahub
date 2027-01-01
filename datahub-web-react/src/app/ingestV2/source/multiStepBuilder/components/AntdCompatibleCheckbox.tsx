@@ -20,9 +20,10 @@ interface Props {
     onChange?: (newValue: boolean) => void;
     helper?: string | React.ReactNode;
     disabled?: boolean;
+    dataTestId?: string;
 }
 
-export function AntdFormCompatibleCheckbox({ id, checked, onChange, helper, disabled }: Props) {
+export function AntdFormCompatibleCheckbox({ id, checked, onChange, helper, disabled, dataTestId }: Props) {
     return (
         <CheckboxWithHelper>
             <Checkbox
@@ -32,6 +33,7 @@ export function AntdFormCompatibleCheckbox({ id, checked, onChange, helper, disa
                 justifyContent="flex-start"
                 isDisabled={disabled}
                 size="sm"
+                dataTestId={dataTestId}
             />
             {helper && (
                 <Text size="sm" color="textSecondary">

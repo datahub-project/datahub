@@ -173,7 +173,7 @@ If the connection test fails, review your configuration and ensure that:
 
 For users who need additional control, DataHub provides advanced configuration options in the collapsible **Advanced Settings** section at the bottom of the page:
 
-- **CLI Version:** Specify a particular version of the DataHub CLI for ingestion execution
+- **CLI Version:** Specify a particular version of the DataHub CLI for ingestion execution. When your administrator lets the [CLI version matrix](ingestion-cli-version-matrix.md) choose every version, this field is replaced by a **Use bundled venv** checkbox
 - **Environment Variables:** Set custom environment variables for the ingestion process
 - **Extra pip packages:** Install additional Python packages at run time (not available on [locked executor images](docker/ingestion-executor-security.md))
 - **Executor ID:** Configure remote execution if needed

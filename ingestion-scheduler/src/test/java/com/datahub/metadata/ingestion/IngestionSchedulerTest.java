@@ -12,18 +12,25 @@ import com.linkedin.entity.EntityResponse;
 import com.linkedin.entity.EnvelopedAspect;
 import com.linkedin.entity.EnvelopedAspectMap;
 import com.linkedin.entity.client.EntityClient;
+import com.linkedin.execution.ExecutionRequestInput;
 import com.linkedin.ingestion.DataHubIngestionSourceConfig;
 import com.linkedin.ingestion.DataHubIngestionSourceInfo;
 import com.linkedin.ingestion.DataHubIngestionSourceSchedule;
 import com.linkedin.metadata.Constants;
+import com.linkedin.metadata.config.CliVersionMatrixConfiguration;
 import com.linkedin.metadata.config.IngestionConfiguration;
+import com.linkedin.metadata.ingestion.IngestionCliVersionMatrix;
 import com.linkedin.metadata.ingestion.IngestionCliVersionMatrixService;
+import com.linkedin.metadata.ingestion.IngestionCliVersionMatrixSource;
 import com.linkedin.metadata.query.ListResult;
+import com.linkedin.metadata.utils.GenericRecordUtils;
+import com.linkedin.mxe.MetadataChangeProposal;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.Collections;
 import java.util.concurrent.Future;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 import org.testng.Assert;
 import org.testng.annotations.BeforeMethod;
@@ -314,5 +321,63 @@ public class IngestionSchedulerTest {
 
     // And that the future is cancelled
     Assert.assertTrue(future.isCancelled());
+  }
+
+  @Test
+  public void testScheduledRunIgnoresPinnedVersionWhenTheMatrixOwnsTheCliVersion()
+      throws Exception {
+    final Urn urn = Urn.createFromString("urn:li:dataHubIngestionSource:pinned");
+    final DataHubIngestionSourceInfo info = new DataHubIngestionSourceInfo();
+    info.setType("mysql");
+    info.setName("Pinned source");
+    info.setConfig(
+        new DataHubIngestionSourceConfig()
+            .setRecipe("{\"source\":{\"type\":\"mysql\",\"config\":{}}}")
+            .setVersion("0.10.5"));
+
+    final CliVersionMatrixConfiguration matrixConfiguration = new CliVersionMatrixConfiguration();
+    matrixConfiguration.setIgnoreSourceVersion(true);
+    final IngestionConfiguration ingestionConfiguration = new IngestionConfiguration();
+    ingestionConfiguration.setDefaultCliVersion("default");
+    ingestionConfiguration.setCliVersionMatrix(matrixConfiguration);
+    // A matrix that has loaded but is empty: source versions are only ignored once one has loaded.
+    final IngestionCliVersionMatrixService loadedEmptyMatrix =
+        new IngestionCliVersionMatrixService(
+            new IngestionCliVersionMatrixSource() {
+              @Override
+              public IngestionCliVersionMatrix getMatrix() {
+                return IngestionCliVersionMatrix.EMPTY;
+              }
+
+              @Override
+              public long getLastFetchedAtMillis() {
+                return 1L;
+              }
+            },
+            "test",
+            null);
+
+    final EntityClient client = Mockito.mock(EntityClient.class);
+    new IngestionScheduler.ExecutionRequestRunnable(
+            Mockito.mock(OperationContext.class),
+            client,
+            ingestionConfiguration,
+            loadedEmptyMatrix,
+            urn,
+            info,
+            () -> {},
+            (u, i) -> {})
+        .run();
+
+    final ArgumentCaptor<MetadataChangeProposal> captor =
+        ArgumentCaptor.forClass(MetadataChangeProposal.class);
+    Mockito.verify(client).ingestProposal(any(), captor.capture(), Mockito.eq(true));
+    final ExecutionRequestInput input =
+        GenericRecordUtils.deserializeAspect(
+            captor.getValue().getAspect().getValue(),
+            captor.getValue().getAspect().getContentType(),
+            ExecutionRequestInput.class);
+    assertEquals(input.getArgs().get("version"), "default");
+    assertEquals(input.getCliVersionAudit().getIgnoredSourceVersion(), "0.10.5");
   }
 }

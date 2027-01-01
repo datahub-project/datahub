@@ -2,9 +2,17 @@ package com.linkedin.metadata.ingestion;
 
 import static org.mockito.ArgumentMatchers.any;
 import static org.testng.Assert.assertEquals;
+import static org.testng.Assert.assertFalse;
 import static org.testng.Assert.assertNotNull;
+import static org.testng.Assert.assertNull;
+import static org.testng.Assert.assertTrue;
 
 import com.linkedin.execution.CliVersionSource;
+import com.linkedin.ingestion.DataHubIngestionSourceInfo;
+import com.linkedin.ingestion.DataHubIngestionSourceSource;
+import com.linkedin.ingestion.DataHubIngestionSourceSourceType;
+import com.linkedin.metadata.config.CliVersionMatrixConfiguration;
+import com.linkedin.metadata.config.IngestionConfiguration;
 import java.util.Optional;
 import org.mockito.Mockito;
 import org.testng.annotations.Test;
@@ -28,10 +36,24 @@ public class IngestionCliVersionResolutionHelperTest {
   private static final String DEFAULT_CLI = "0.14.0";
   private static final String SERVER_VERSION = "1.3.1.4";
 
-  /** A matrix service mock that reports {@link #SERVER_VERSION} and resolves nothing by default. */
+  /**
+   * A matrix service mock that reports {@link #SERVER_VERSION}, has loaded a matrix, and resolves
+   * nothing by default.
+   */
   private static IngestionCliVersionMatrixService matrixService() {
     IngestionCliVersionMatrixService svc = Mockito.mock(IngestionCliVersionMatrixService.class);
     Mockito.when(svc.getServerVersion()).thenReturn(SERVER_VERSION);
+    Mockito.when(svc.hasLoadedMatrix()).thenReturn(true);
+    return svc;
+  }
+
+  private static IngestionCliVersionMatrixService matrixServiceWithCohort(String version) {
+    IngestionCliVersionMatrixService svc = matrixService();
+    Mockito.when(svc.resolveVersionWithSource("snowflake"))
+        .thenReturn(
+            Optional.of(
+                new IngestionCliVersionMatrixService.MatrixResolution(
+                    version, IngestionCliVersionMatrixService.MatrixSourceLevel.COHORT)));
     return svc;
   }
 
@@ -146,5 +168,105 @@ public class IngestionCliVersionResolutionHelperTest {
     assertEquals(result.getVersion(), "");
     assertNotNull(result.getStamp());
     assertEquals(result.getStamp().getSource(), CliVersionSource.APPLICATION_DEFAULT);
+  }
+
+  @Test
+  public void testIgnoredSourceVersionFallsThroughToMatrix() {
+    IngestionCliVersionResolutionHelper.Result result =
+        IngestionCliVersionResolutionHelper.resolve(
+            "0.13.5", "snowflake", matrixServiceWithCohort("1.8.0"), DEFAULT_CLI, false);
+
+    assertEquals(result.getVersion(), "1.8.0");
+    assertEquals(result.getStamp().getSource(), CliVersionSource.MATRIX_COHORT);
+    assertEquals(result.getIgnoredSourceVersion(), "0.13.5");
+    assertEquals(result.getStamp().getIgnoredSourceVersion(), "0.13.5");
+  }
+
+  @Test
+  public void testBundledIsKeptWhenSourceVersionsAreIgnored() {
+    IngestionCliVersionResolutionHelper.Result result =
+        IngestionCliVersionResolutionHelper.resolve(
+            "bundled", "snowflake", matrixServiceWithCohort("1.8.0"), DEFAULT_CLI, false);
+
+    assertEquals(result.getVersion(), "bundled");
+    assertEquals(result.getStamp().getSource(), CliVersionSource.SOURCE_CONFIG_OVERRIDE);
+    assertNull(result.getIgnoredSourceVersion());
+    assertFalse(result.getStamp().hasIgnoredSourceVersion());
+  }
+
+  @Test
+  public void testSourceVersionKeptUntilAMatrixLoads() {
+    IngestionCliVersionMatrixService notLoaded = matrixService();
+    Mockito.when(notLoaded.hasLoadedMatrix()).thenReturn(false);
+
+    IngestionCliVersionResolutionHelper.Result result =
+        IngestionCliVersionResolutionHelper.resolve(
+            "0.13.5", "snowflake", notLoaded, DEFAULT_CLI, false);
+
+    assertEquals(result.getVersion(), "0.13.5");
+    assertEquals(result.getStamp().getSource(), CliVersionSource.SOURCE_CONFIG_OVERRIDE);
+    assertNull(result.getIgnoredSourceVersion());
+  }
+
+  @Test
+  public void testIgnoredSourceVersionFallsThroughToApplicationDefault() {
+    IngestionCliVersionResolutionHelper.Result result =
+        IngestionCliVersionResolutionHelper.resolve(
+            "0.13.5", "snowflake", matrixService(), DEFAULT_CLI, false);
+
+    assertEquals(result.getVersion(), DEFAULT_CLI);
+    assertEquals(result.getStamp().getSource(), CliVersionSource.APPLICATION_DEFAULT);
+    assertEquals(result.getIgnoredSourceVersion(), "0.13.5");
+    assertEquals(result.getStamp().getIgnoredSourceVersion(), "0.13.5");
+  }
+
+  @Test
+  public void testNothingIgnoredWhenTheSourceHasNoVersion() {
+    IngestionCliVersionResolutionHelper.Result result =
+        IngestionCliVersionResolutionHelper.resolve(
+            "   ", "snowflake", matrixService(), DEFAULT_CLI, false);
+
+    assertEquals(result.getVersion(), DEFAULT_CLI);
+    assertNull(result.getIgnoredSourceVersion());
+  }
+
+  private static IngestionConfiguration ingestionConfiguration(boolean ignoreSourceVersion) {
+    CliVersionMatrixConfiguration matrix = new CliVersionMatrixConfiguration();
+    matrix.setIgnoreSourceVersion(ignoreSourceVersion);
+    IngestionConfiguration configuration = new IngestionConfiguration();
+    configuration.setCliVersionMatrix(matrix);
+    return configuration;
+  }
+
+  @Test
+  public void testSourceVersionHonoredUnlessConfiguredOtherwise() {
+    DataHubIngestionSourceInfo userSource = new DataHubIngestionSourceInfo();
+
+    assertTrue(IngestionCliVersionResolutionHelper.honorsSourceVersion(null, userSource));
+    assertTrue(
+        IngestionCliVersionResolutionHelper.honorsSourceVersion(
+            new IngestionConfiguration(), userSource));
+    assertTrue(
+        IngestionCliVersionResolutionHelper.honorsSourceVersion(
+            ingestionConfiguration(false), userSource));
+    assertFalse(
+        IngestionCliVersionResolutionHelper.honorsSourceVersion(
+            ingestionConfiguration(true), userSource));
+    assertFalse(
+        IngestionCliVersionResolutionHelper.honorsSourceVersion(
+            ingestionConfiguration(true), null));
+  }
+
+  @Test
+  public void testSystemSourcesKeepTheirVersion() {
+    DataHubIngestionSourceInfo systemSource =
+        new DataHubIngestionSourceInfo()
+            .setSource(
+                new DataHubIngestionSourceSource()
+                    .setType(DataHubIngestionSourceSourceType.SYSTEM));
+
+    assertTrue(
+        IngestionCliVersionResolutionHelper.honorsSourceVersion(
+            ingestionConfiguration(true), systemSource));
   }
 }

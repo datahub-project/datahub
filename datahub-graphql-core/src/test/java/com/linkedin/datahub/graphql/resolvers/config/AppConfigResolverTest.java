@@ -177,6 +177,7 @@ public class AppConfigResolverTest {
     assertTrue(result.getIdentityManagementConfig().getEnabled());
     assertNotNull(result.getManagedIngestionConfig());
     assertTrue(result.getManagedIngestionConfig().getEnabled());
+    assertTrue(result.getManagedIngestionConfig().getSourceCliVersionEnabled());
     assertNotNull(result.getTelemetryConfig());
     assertFalse(result.getTelemetryConfig().getEnableThirdPartyLogging());
     assertNotNull(result.getTestsConfig());
@@ -355,6 +356,17 @@ public class AppConfigResolverTest {
     assertNotNull(result.getVisualConfig().getApplication());
     assertFalse(result.getVisualConfig().getApplication().getShowApplicationInNavigation());
     assertFalse(result.getVisualConfig().getApplication().getShowSidebarSectionWhenEmpty());
+  }
+
+  @Test
+  public void testSourceCliVersionDisabledWhenTheMatrixOwnsTheCliVersion() throws Exception {
+    CliVersionMatrixConfiguration matrixConfiguration = new CliVersionMatrixConfiguration();
+    matrixConfiguration.setIgnoreSourceVersion(true);
+    when(mockIngestionConfiguration.getCliVersionMatrix()).thenReturn(matrixConfiguration);
+
+    AppConfig result = resolver.get(mockDataFetchingEnvironment).get();
+
+    assertFalse(result.getManagedIngestionConfig().getSourceCliVersionEnabled());
   }
 
   @Test

@@ -11,7 +11,7 @@ The executor uses those installs when the run targets the **bundled CLI version*
 
 ## Using a bundled venv
 
-A run uses a bundled venv only when the source's **CLI version** is set to **`bundled`** — the `version` execution argument (defaults to `latest`). In the DataHub UI, set it on the ingestion source under **Advanced → CLI Version**:
+A run uses a bundled venv only when the source's **CLI version** is set to **`bundled`** — the `version` execution argument (defaults to `latest`). In the DataHub UI, set it on the ingestion source under **Advanced → CLI Version**. When GMS runs with `INGESTION_VERSION_MATRIX_IGNORE_SOURCE_VERSION=true` (see [CLI version matrix](../ingestion-cli-version-matrix.md)), that field is replaced by a **Use bundled venv** checkbox, and `bundled` is still honored:
 
 - **`bundled`** → run from the pre-built **`/opt/datahub/venvs/{plugin}-bundled`** (read-only, **no** runtime install, no ephemeral-storage growth).
 - empty (default) or **`latest`** or a specific `acryl-datahub` version → build a [dynamic venv](#dynamic-venvs-and-the-uv-cache-non-bundled-runs) at runtime.
