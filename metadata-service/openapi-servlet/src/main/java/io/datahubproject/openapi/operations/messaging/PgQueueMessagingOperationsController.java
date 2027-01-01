@@ -63,8 +63,7 @@ public class PgQueueMessagingOperationsController {
       description =
           "Sets committed offsets to the current message log end per partition. "
               + "By default only updates partitions where the offset is ahead of the log "
-              + "(STUCK_AHEAD), or was and has not been reset since; these continue with the "
-              + "messages that were skipped. Requires manage_system_operations.")
+              + "(STUCK_AHEAD). Requires manage_system_operations.")
   public ResponseEntity<?> resetConsumerOffsets(
       HttpServletRequest httpServletRequest,
       @RequestBody(required = false) ConsumerOffsetResetRequest request) {

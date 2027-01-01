@@ -44,20 +44,9 @@ BEGIN
             AND a.grantee <> c.relowner
     LOOP
         EXECUTE format(
-            'GRANT SELECT ON __PGQUEUE_PREFIX___message_sequence, __PGQUEUE_PREFIX___maintenance_status, '
-                || '__PGQUEUE_PREFIX___offset_skew TO %s',
+            'GRANT SELECT ON __PGQUEUE_PREFIX___message_sequence, __PGQUEUE_PREFIX___maintenance_status TO %s',
             reader
         );
-    END LOOP;
-    -- Whoever may change offsets may reset them
-    FOR reader IN
-        SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END
-        FROM pg_class c, aclexplode(c.relacl) a
-        WHERE c.oid = '__PGQUEUE_PREFIX___consumer_offset'::regclass
-            AND a.privilege_type = 'UPDATE'
-            AND a.grantee <> c.relowner
-    LOOP
-        EXECUTE format('GRANT SELECT, DELETE ON __PGQUEUE_PREFIX___offset_skew TO %s', reader);
     END LOOP;
 END
 $grants$;

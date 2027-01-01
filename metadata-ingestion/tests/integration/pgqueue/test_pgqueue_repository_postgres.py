@@ -218,32 +218,6 @@ def test_failing_partition_maintenance_is_logged(
     assert "42883" in caplog.records[0].getMessage()
 
 
-def test_group_that_was_stuck_ahead_is_reported_until_reset(
-    conn: PGConnection, caplog: pytest.LogCaptureFixture
-) -> None:
-    repo = PgQueueRepository("queue", "metadata_queue")
-    _enqueue(conn, repo, 10)
-    topic = repo.fetch_topic_row(conn, TOPIC)
-    assert topic is not None
-    offsets = "queue.metadata_queue_consumer_offset"
-    _execute(
-        conn,
-        f"INSERT INTO {offsets} (consumer_group, topic_id, partition_id, offset_value)"
-        f" VALUES ('was-stuck', {topic[0]}, 0, 12)",
-    )
-    repo.apply_topic_retention(conn)
-    _enqueue(conn, repo, 3)
-
-    assert _consume(conn, repo, "was-stuck", 10) == [13]
-    assert "STUCK_AHEAD" in caplog.text
-    skews = repo.detect_offset_ahead_of_log(conn, "was-stuck", topic[0], 1)
-    assert [(s.ahead_by, s.resume_after) for s in skews] == [(0, 10)]
-
-    _execute(conn, f"UPDATE {offsets} SET offset_value = 10")
-    assert repo.detect_offset_ahead_of_log(conn, "was-stuck", topic[0], 1) == []
-    assert _consume(conn, repo, "was-stuck", 10) == [11, 12]
-
-
 def test_commit_does_not_undo_a_concurrent_reset(conn: PGConnection, dsn: str) -> None:
     repo = PgQueueRepository("queue", "metadata_queue")
     _enqueue(conn, repo, 10)

@@ -132,9 +132,6 @@ DECLARE
     batch int := __BATCH_DELETE_LIMIT__;
     maintenance_start timestamptz;
 BEGIN
-    -- Before the deletes, which skip partitions with such an offset
-    PERFORM __PGQUEUE_PREFIX___record_offset_skew();
-
     -- Every delete below keeps the newest message of each topic partition (m_anchor). Its sequence is computed once per
     -- batch: a lookup per message gets slower with every batch, because it has to skip the rows deleted so far.
     i := 0;
@@ -239,6 +236,8 @@ BEGIN
                 FROM __PGQUEUE_PREFIX___message a
                 GROUP BY a.topic_id, a.partition_id
             ) m_anchor ON m_anchor.topic_id = ms.topic_id AND m_anchor.partition_id = ms.partition_id
+            LEFT JOIN __PGQUEUE_PREFIX___message_sequence used
+                ON used.topic_id = ms.topic_id AND used.partition_id = ms.partition_id
             WHERE t.aggressive_retention = true
                 AND EXISTS (
                     SELECT 1 FROM __PGQUEUE_PREFIX___consumer_registration cr
@@ -247,11 +246,12 @@ BEGIN
                 AND NOT EXISTS (
                     SELECT 1
                     FROM __PGQUEUE_PREFIX___consumer_registration cr_ahead
-                    INNER JOIN __PGQUEUE_PREFIX___offset_skew skew
-                        ON skew.consumer_group = cr_ahead.consumer_group
-                        AND skew.topic_id = ms.topic_id
-                        AND skew.partition_id = ms.partition_id
+                    INNER JOIN __PGQUEUE_PREFIX___consumer_offset co_ahead
+                        ON co_ahead.consumer_group = cr_ahead.consumer_group
+                        AND co_ahead.topic_id = ms.topic_id
+                        AND co_ahead.partition_id = ms.partition_id
                     WHERE cr_ahead.topic_id = ms.topic_id
+                        AND co_ahead.offset_value > used.last_seq
                 )
                 AND NOT EXISTS (
                     SELECT 1
@@ -334,7 +334,6 @@ BEGIN
                 c.oid IN (SELECT relid FROM pg_partition_tree('__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___message'::regclass))
                 OR c.oid IN (
                     '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___message_sequence'::regclass,
-                    '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___offset_skew'::regclass,
                     '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___maintenance_status'::regclass
                 )
             )
@@ -346,8 +345,6 @@ BEGIN
             AND p.oid IN (
                 '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___lock_for_maintenance(int)'::regprocedure,
                 '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___assign_enqueue_seq()'::regprocedure,
-                '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___record_offset_skew()'::regprocedure,
-                '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___clear_offset_skew()'::regprocedure,
                 '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___record_maintenance_failure(text, text)'::regprocedure,
                 '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___drain_default_partition()'::regprocedure,
                 '__PGQUEUE_SCHEMA__.__PGQUEUE_PREFIX___sync_partition_retention()'::regprocedure,

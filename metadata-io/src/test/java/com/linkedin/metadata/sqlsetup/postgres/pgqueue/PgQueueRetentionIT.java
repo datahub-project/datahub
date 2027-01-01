@@ -9,11 +9,9 @@ import com.linkedin.metadata.EbeanTestUtils;
 import com.linkedin.metadata.PostgresTestUtils;
 import com.linkedin.metadata.config.postgres.PgQueueSetupOptions;
 import com.linkedin.metadata.config.postgres.PostgresSqlSetupProperties;
-import com.linkedin.metadata.queue.ConsumerOffsetResetReport;
 import com.linkedin.metadata.queue.ConsumerOffsetResetSpec;
 import com.linkedin.metadata.queue.MetadataQueueStore;
 import com.linkedin.metadata.queue.PartitionMaintenanceFailure;
-import com.linkedin.metadata.queue.PartitionOffsetSkew;
 import com.linkedin.metadata.queue.PgQueueMaintenanceMonitor;
 import com.linkedin.metadata.queue.PriorityBandConfig;
 import com.linkedin.metadata.queue.QueueMessageHandle;
@@ -364,9 +362,12 @@ public class PgQueueRetentionIT {
 
     int runs = 0;
     while (!consumer.isDone()) {
+      // pg_partman only adds partitions after the last one, and day 5 exists in the afternoon
       execute(
           "SELECT queue.metadata_queue_lock_for_maintenance(120); DROP TABLE IF EXISTS "
               + partition(4)
+              + ", "
+              + partition(5)
               + "; SELECT create_partition_time('"
               + MESSAGE
               + "', ARRAY[(current_date - 12)::timestamptz])");
@@ -502,57 +503,6 @@ public class PgQueueRetentionIT {
   }
 
   @Test
-  public void groupThatWasStuckAheadIsProtectedUntilItsOffsetIsReset() throws Exception {
-    setTopicRetention(Duration.ofDays(90));
-    makeLikeFirstRelease();
-    insertMessages(-1, 1, 100);
-    insertOffset(GROUP, 150);
-    migrate();
-    store.applyRetention();
-
-    // The log catches up with the offset, and the group reads on behind it
-    enqueue(50);
-    assertEquals(consume(), List.of());
-    store.applyRetention();
-    assertEquals(sequences(), sequence(1, 150));
-    enqueue(5);
-    assertEquals(consume(), sequence(151, 155));
-    store.applyRetention();
-    assertEquals(sequences(), sequence(1, 155));
-    PartitionOffsetSkew skew = store.detectOffsetAheadOfLog(GROUP, topicId, 1).get(0);
-    assertEquals(skew.getAheadBy(), 0L);
-    assertEquals(skew.getResumeAfter(), Long.valueOf(100));
-
-    ConsumerOffsetResetReport reset =
-        store.resetConsumerOffsets(ConsumerOffsetResetSpec.builder().build());
-
-    assertEquals(reset.getResets().get(0).getNewOffset(), 100L);
-    assertTrue(store.detectOffsetAheadOfLog(GROUP, topicId, 1).isEmpty());
-    assertEquals(consume(), sequence(101, 150), "the skipped messages, and no message twice");
-    store.applyRetention();
-    assertEquals(sequences(), List.of(155L));
-  }
-
-  /** Services of earlier versions and operators change offsets with plain SQL. */
-  @Test
-  public void onlyMovingTheOffsetBackEndsTheProtection() throws Exception {
-    insertMessages(-1, 1, 100);
-    insertOffset(GROUP, 150);
-    store.applyRetention();
-    String update = "UPDATE queue.metadata_queue_consumer_offset SET offset_value = ";
-
-    execute(update + "170");
-    execute(update + "160");
-    assertEquals(store.detectOffsetAheadOfLog(GROUP, topicId, 1).size(), 1);
-    enqueue(70);
-    store.applyRetention();
-    assertEquals(sequences(), sequence(1, 170));
-
-    execute(update + "100");
-    assertTrue(store.detectOffsetAheadOfLog(GROUP, topicId, 1).isEmpty());
-  }
-
-  @Test
   public void commitDoesNotUndoAResetThatRunsAtTheSameTime() throws Exception {
     enqueue(10);
     assertEquals(consume(), sequence(1, 10));
@@ -623,11 +573,7 @@ public class PgQueueRetentionIT {
           List.of("0/0"));
       assertFalse(partitionDays().contains(-20L));
       assertTrue(partitionDays().contains(4L));
-      execute(
-          "SET LOCAL ROLE "
-              + owner
-              + "; SELECT * FROM queue.metadata_queue_message_sequence,"
-              + " queue.metadata_queue_offset_skew");
+      execute("SET LOCAL ROLE " + owner + "; SELECT * FROM queue.metadata_queue_message_sequence");
     } finally {
       execute("DROP OWNED BY " + owner + ", " + admin + " CASCADE");
       execute("DROP ROLE " + owner + ", " + admin);
@@ -1048,10 +994,7 @@ public class PgQueueRetentionIT {
     execute("DELETE FROM " + ledger + " WHERE version IN ('V002', 'V003')");
     execute("DROP TRIGGER metadata_queue_assign_enqueue_seq ON " + MESSAGE);
     execute(
-        "DROP TABLE queue.metadata_queue_message_sequence, queue.metadata_queue_maintenance_status,"
-            + " queue.metadata_queue_offset_skew");
-    execute(
-        "DROP TRIGGER metadata_queue_clear_offset_skew ON queue.metadata_queue_consumer_offset");
+        "DROP TABLE queue.metadata_queue_message_sequence, queue.metadata_queue_maintenance_status");
     for (String function :
         queryStrings(
             "SELECT oid::regprocedure FROM pg_proc WHERE pronamespace = 'queue'::regnamespace"

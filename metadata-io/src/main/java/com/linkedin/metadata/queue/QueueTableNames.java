@@ -60,12 +60,6 @@ public final class QueueTableNames {
     return schema + "." + prefix + "_message_sequence";
   }
 
-  /** Consumer groups that were STUCK_AHEAD and whose offset was not reset since. */
-  @Nonnull
-  public String qualifiedOffsetSkew() {
-    return schema + "." + prefix + "_offset_skew";
-  }
-
   /** One row with the result of the last partition maintenance. */
   @Nonnull
   public String qualifiedMaintenanceStatus() {

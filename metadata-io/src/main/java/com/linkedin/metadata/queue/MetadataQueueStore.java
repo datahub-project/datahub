@@ -38,7 +38,7 @@ public interface MetadataQueueStore {
 
   /**
    * Partitions where {@code getCommittedOffset(consumerGroup, topicId, p) > maxSeq(topicId, p)}
-   * (STUCK_AHEAD), or where that was the case and the offset has not been reset since.
+   * (STUCK_AHEAD).
    */
   @Nonnull
   default List<PartitionOffsetSkew> detectOffsetAheadOfLog(
@@ -170,9 +170,7 @@ public interface MetadataQueueStore {
 
   /**
    * Resets committed consumer offsets to the current log end ({@code MAX(enqueue_seq)} per
-   * partition). By default only updates STUCK_AHEAD cells (see {@link #detectOffsetAheadOfLog}),
-   * and moves them back to the log end at the time this was recorded, so that the group also gets
-   * the messages it skipped since.
+   * partition). By default only updates STUCK_AHEAD cells ({@code offset_value &gt; maxSeq}).
    */
   @Nonnull
   default ConsumerOffsetResetReport resetConsumerOffsets(@Nonnull ConsumerOffsetResetSpec spec) {

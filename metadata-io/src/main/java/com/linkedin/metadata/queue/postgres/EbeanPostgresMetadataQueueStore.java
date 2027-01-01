@@ -315,12 +315,11 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
   public List<PartitionOffsetSkew> detectOffsetAheadOfLog(
       @Nonnull String consumerGroup, long topicId, int partitionCount) {
     Map<Integer, Long> maxSeqs = partitionMaxEnqueueSeqs(topicId, partitionCount);
-    Map<Integer, Long> recorded = recordedOffsetSkews(consumerGroup, topicId);
     List<PartitionOffsetSkew> skewed = new ArrayList<>();
     for (int p = 0; p < partitionCount; p++) {
       long maxSeq = maxSeqs.getOrDefault(p, 0L);
       long committed = getCommittedOffset(consumerGroup, topicId, p);
-      if (committed > maxSeq || recorded.containsKey(p)) {
+      if (committed > maxSeq) {
         skewed.add(
             PartitionOffsetSkew.builder()
                 .consumerGroup(consumerGroup)
@@ -328,41 +327,11 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
                 .partitionId(p)
                 .committedOffset(committed)
                 .maxSeq(maxSeq)
-                .aheadBy(Math.max(0L, committed - maxSeq))
-                .resumeAfter(recorded.get(p))
+                .aheadBy(committed - maxSeq)
                 .build());
       }
     }
     return skewed;
-  }
-
-  /** {@code resume_after} by partition, for offsets that were ahead of the log and not reset. */
-  private Map<Integer, Long> recordedOffsetSkews(String consumerGroup, long topicId) {
-    Map<Integer, Long> out = new HashMap<>();
-    try (Transaction tx = database.beginTransaction(TxScope.requiresNew())) {
-      Connection conn = tx.connection();
-      try {
-        if (!hasSequenceTables(conn)) {
-          return out;
-        }
-        try (PreparedStatement ps =
-            conn.prepareStatement(
-                "SELECT partition_id, resume_after FROM "
-                    + tableNames.qualifiedOffsetSkew()
-                    + " WHERE consumer_group = ? AND topic_id = ?")) {
-          ps.setString(1, consumerGroup);
-          ps.setLong(2, topicId);
-          try (ResultSet rs = ps.executeQuery()) {
-            while (rs.next()) {
-              out.put(rs.getInt(1), rs.getLong(2));
-            }
-          }
-        }
-        return out;
-      } catch (SQLException e) {
-        throw new IllegalStateException("recordedOffsetSkews failed", e);
-      }
-    }
   }
 
   @Override
@@ -970,29 +939,22 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
    * the table cannot drop partitions.
    */
   private String lastSequences(Connection conn) throws SQLException {
-    return hasSequenceTables(conn)
-        ? tableNames.qualifiedMessageSequence()
-        : "(SELECT topic_id, partition_id, MAX(enqueue_seq) AS last_seq FROM "
-            + tableNames.qualifiedMessage()
-            + " GROUP BY topic_id, partition_id) s";
-  }
-
-  /**
-   * Whether the setup step has created {@code *_message_sequence} and {@code *_offset_skew}. If
-   * not, it cannot do so before the transaction of {@code conn} ends, so the caller can rely on it.
-   */
-  private boolean hasSequenceTables(Connection conn) throws SQLException {
     if (!messageSequenceTableExists) {
       messageSequenceTableExists = tableExists(conn, tableNames.qualifiedMessageSequence());
     }
     if (!messageSequenceTableExists) {
-      // Waits for a setup step that is running, and makes one that starts now wait
+      // Waits for a setup step that is running, and makes one that starts now wait until the
+      // transaction of conn has ended
       try (Statement st = conn.createStatement()) {
         st.execute("LOCK TABLE " + tableNames.qualifiedMessage() + " IN ACCESS SHARE MODE");
       }
       messageSequenceTableExists = tableExists(conn, tableNames.qualifiedMessageSequence());
     }
-    return messageSequenceTableExists;
+    return messageSequenceTableExists
+        ? tableNames.qualifiedMessageSequence()
+        : "(SELECT topic_id, partition_id, MAX(enqueue_seq) AS last_seq FROM "
+            + tableNames.qualifiedMessage()
+            + " GROUP BY topic_id, partition_id) s";
   }
 
   private static boolean tableExists(Connection conn, String qualifiedName) throws SQLException {
@@ -1352,13 +1314,6 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
     try (Transaction tx = database.beginTransaction(TxScope.requiresNew())) {
       Connection conn = tx.connection();
       try {
-        boolean skewsAreRecorded = hasSequenceTables(conn);
-        // For a skew that was recorded, continue where the group stopped reading instead of at the
-        // log end. It does not get messages twice: those it has read since have acked leases.
-        String newOffset =
-            skewsAreRecorded
-                ? "CASE WHEN ? THEN LEAST(h.max_seq, k.resume_after) ELSE h.max_seq END"
-                : "h.max_seq";
         String sql =
             "WITH head AS ("
                 + "  SELECT topic_id, partition_id, last_seq AS max_seq"
@@ -1366,9 +1321,7 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
                 + lastSequences(conn)
                 + "), candidates AS ("
                 + "  SELECT co.id, co.consumer_group, t.topic_name, co.partition_id,"
-                + "         co.topic_id, co.offset_value AS previous_offset, h.max_seq,"
-                + newOffset
-                + " AS new_offset"
+                + "         co.offset_value AS previous_offset, h.max_seq AS new_offset"
                 + "  FROM "
                 + tableNames.qualifiedConsumerOffset()
                 + " co"
@@ -1376,25 +1329,11 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
                 + "  INNER JOIN "
                 + tableNames.qualifiedTopic()
                 + " t ON t.id = co.topic_id"
-                + (skewsAreRecorded
-                    ? " LEFT JOIN "
-                        + tableNames.qualifiedOffsetSkew()
-                        + " k ON k.consumer_group = co.consumer_group AND k.topic_id = co.topic_id"
-                        + " AND k.partition_id = co.partition_id"
-                    : "")
                 + "  WHERE (? IS NULL OR co.consumer_group = ?)"
                 + "    AND (? IS NULL OR t.topic_name = ?)"
                 + "    AND (? IS NULL OR co.partition_id = ?)"
-                + "    AND (NOT ? OR co.offset_value > h.max_seq"
-                + (skewsAreRecorded ? " OR k.topic_id IS NOT NULL" : "")
-                + ")"
+                + "    AND (NOT ? OR co.offset_value > h.max_seq)"
                 + ") "
-                + (skewsAreRecorded
-                    ? ", cleared AS (DELETE FROM "
-                        + tableNames.qualifiedOffsetSkew()
-                        + " k USING candidates c WHERE k.consumer_group = c.consumer_group"
-                        + " AND k.topic_id = c.topic_id AND k.partition_id = c.partition_id) "
-                    : "")
                 + "UPDATE "
                 + tableNames.qualifiedConsumerOffset()
                 + " co"
@@ -1402,13 +1341,10 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
                 + " FROM candidates c"
                 + " WHERE co.id = c.id"
                 + " RETURNING c.consumer_group, c.topic_name, c.partition_id,"
-                + "           c.previous_offset, co.offset_value AS new_offset, c.max_seq";
+                + "           c.previous_offset, co.offset_value AS new_offset, c.new_offset AS max_seq";
         List<ConsumerOffsetResetDetail> resets = new ArrayList<>();
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
           int idx = 1;
-          if (skewsAreRecorded) {
-            ps.setBoolean(idx++, spec.isOnlyStuckAhead());
-          }
           String consumerGroup = spec.getConsumerGroup();
           if (consumerGroup != null) {
             ps.setString(idx++, consumerGroup);
