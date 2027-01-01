@@ -184,6 +184,8 @@ class Run:
     missing_path: bool = False
     fail_safe_threshold: float = 100.0
     bind: bool = True
+    # Relative to the run's directory; the whole directory if not given.
+    globs: Optional[List[str]] = None
 
 
 @dataclass
@@ -204,7 +206,9 @@ def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> 
     contract_dir = tmp_path / f"contracts{index}"
     contract_dir.mkdir()
     for name, body in run.files.items():
-        (contract_dir / name).write_text(body, encoding="utf-8")
+        contract_file = contract_dir / name
+        contract_file.parent.mkdir(parents=True, exist_ok=True)
+        contract_file.write_text(body, encoding="utf-8")
     if run.before:
         run.before(datahub)
     output = tmp_path / f"run{index}.json"
@@ -216,7 +220,7 @@ def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> 
             "source": {
                 "type": "odcs",
                 "config": {
-                    "path": [str(contract_dir)]
+                    "path": [str(contract_dir / glob) for glob in run.globs or ["."]]
                     + ([str(contract_dir / "missing")] if run.missing_path else []),
                     "data_contract_urn": "id",
                     "bind_to_physical_dataset": run.bind,
@@ -1224,3 +1228,83 @@ def test_retired_contract_deletes_nothing_while_part_of_the_run_is_unread(
         "Retired ODCS contract's data contract kept: part of the run unread"
         in outcome.infos
     )
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_a_run_that_read_no_contract_fails_and_removes_nothing(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Keeping the whole last run must not make such a run look healthy."""
+    datahub = FakeDataHub()
+    files = {"a.yaml": _contract("c1", ["a@a"]), "b.yaml": _contract("c2", ["b@b"])}
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        broken = Run(dict.fromkeys(files, "kind: DataContract\nid: [unclosed\n"))
+        first = _run(tmp_path, datahub, 0, broken)
+        _run(tmp_path, datahub, 1, Run(files))
+        unread = _run(tmp_path, datahub, 2, broken)
+        one_left = _run(tmp_path, datahub, 3, Run({"a.yaml": files["a.yaml"]}))
+
+    assert first.failed
+    assert unread.failed
+    assert unread.soft_deleted == []
+    # Still tracked, so it goes once its file is really gone.
+    assert one_left.soft_deleted == [_c("c2/b")]
+
+
+@time_machine.travel(FROZEN_TIME, tick=False)
+def test_archived_contracts_do_not_stand_in_for_a_missing_folder(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Retired contracts are kept without writing anything. Only they are found
+    when the live folder isn't checked out, and that isn't a run that read it."""
+    datahub = FakeDataHub()
+    datahub.graph.execute_graphql.return_value = {
+        "listLifecycleStages": [
+            {"urn": "urn:li:lifecycleStageType:ARCHIVED", "entityTypes": None}
+        ]
+    }
+
+    def files(status: str) -> Dict[str, str]:
+        return {
+            f"retired/r{i}.yaml": _contract(f"old{i}", [f"old{i}@old{i}"], status)
+            for i in range(3)
+        }
+
+    live = {f"live/t{i}.yaml": _contract(f"t{i}", [f"t{i}@t{i}"]) for i in range(2)}
+    globs = ["retired/*.yaml", "live/*.yaml"]
+    runs = [{**files("active"), **live}, *[{**files("retired"), **live}] * 2]
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        for i, run_files in enumerate(runs):
+            _run(
+                tmp_path,
+                datahub,
+                i,
+                Run(run_files, globs=globs, fail_safe_threshold=75.0),
+            )
+        outcome = _run(
+            tmp_path,
+            datahub,
+            len(runs),
+            Run(files("retired"), globs=globs, fail_safe_threshold=75.0),
+        )
+
+    assert outcome.failed
+    assert outcome.soft_deleted == []

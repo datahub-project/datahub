@@ -15,6 +15,20 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### ODCS: what the source keeps is part of its work-unit stream ([#22713](https://github.com/datahub-project/datahub/pull/22713))
+
+**Affected:** custom code that runs the `odcs` source inside its own source, or that replaces its `stale_entity_removal_handler` to find out which entities to keep. Recipes that use `type: odcs` need no change, but see the last point under **Now**.
+
+**Before:** `odcs` called `stale_entity_removal_handler.add_entity_to_state(...)` for data contracts it left in place without writing them.
+
+**Now:** `odcs` yields `StaleRemovalForceKeep` and `StaleRemovalKeepPrevious` from `get_workunits_internal()`, next to the metadata. A replaced handler no longer hears about these contracts, so a source that relies on one could soft-delete them.
+
+When a contract can't be read, `odcs` keeps every `odcs` dataset, assertion, data contract, tag and glossary term from the last run. Inside another source, that includes those the other source wrote, except datasets on other platforms.
+
+A run with `bind_to_physical_dataset` on in which contracts were found but none could be read now always fails, including a first run and when `stateful_ingestion` is off. It used to end with warnings only in those cases.
+
+**What to do:** pass everything `get_workunits_internal()` yields on to your own source's stream, and remove the replaced handler. These objects have no URN or metadata, so check for `MetadataWorkUnit` before calling `get_urn()` or reading `metadata`. Also copy the failures in the `odcs` report into your own source's report before your stream ends: otherwise your stale removal doesn't see them and can soft-delete entities after a failed read.
+
 ### Ingestion: stale entity removal no longer runs on what only profiling emits ([#22712](https://github.com/datahub-project/datahub/pull/22712))
 
 **Affected:** recipes with stale entity removal (`stateful_ingestion.remove_stale_metadata`) and profiling on, in which a dataset is profiled but not ingested, for example SQL sources with `include_tables: false`.

@@ -9,7 +9,18 @@ import tempfile
 import traceback
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Dict, Generator, Iterable, List, Optional, Set, Tuple, Type, Union
+from typing import (
+    Callable,
+    Dict,
+    Generator,
+    Iterable,
+    List,
+    Optional,
+    Set,
+    Tuple,
+    Type,
+    Union,
+)
 from urllib.parse import quote, urlparse, urlsplit, urlunsplit
 
 import jsonschema
@@ -23,6 +34,11 @@ from datahub.emitter.mce_builder import make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_patch_builder import MetadataPatchProposal
 from datahub.ingestion.api.common import PipelineContext
+from datahub.ingestion.api.control_workunit import (
+    ControlWorkUnit,
+    StaleRemovalForceKeep,
+    StaleRemovalKeepPrevious,
+)
 from datahub.ingestion.api.decorators import (
     SupportStatus,
     capability,
@@ -604,6 +620,22 @@ class _PhysicalColumns:
 _LOGICAL_DATASET_URN_PREFIX = f"urn:li:dataset:(urn:li:dataPlatform:{ODCS_PLATFORM},"
 
 
+def _may_be_written_by_odcs(urn: str) -> bool:
+    """Whether this is a kind of entity tracked for stale removal because of ODCS,
+    including the tags the framework adds for it, and the glossary terms it adds
+    when another source runs this one. Only a dataset's urn says ODCS wrote it, so
+    all entities of the other kinds count."""
+    return urn.startswith(
+        (
+            _LOGICAL_DATASET_URN_PREFIX,
+            "urn:li:assertion:",
+            "urn:li:dataContract:",
+            "urn:li:tag:",
+            "urn:li:glossaryTerm:",
+        )
+    )
+
+
 def _term_target_dataset(entity_urn: str) -> Optional[str]:
     """The dataset a glossary term target is on: itself, or a column's table."""
     if entity_urn.startswith("urn:li:dataset:"):
@@ -870,6 +902,15 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._contract_entities: Dict[str, str] = {}
         # Contracts kept in the stale-removal state without being written.
         self._kept_contract_urns: Set[str] = set()
+        # Everything left in place by urn without being written: also archived
+        # contracts. Yielded as one keep.
+        self._force_kept_urns: Set[str] = set()
+        # What to keep of a last run this source can't see: see `_keep_if_written`.
+        self._keeps_if_written: List[Callable[[str], bool]] = []
+        self._urns_kept_if_written: Set[str] = set()
+        # Set when input is unread and the whole last run is kept: the urns this
+        # run soft-deleted itself, which are the only ones not kept.
+        self._pause_except: Optional[Set[str]] = None
         # Id-keyed contract urns of this run's schema entries, and those of
         # them with assertions that weren't written.
         self._entry_contract_urns: Set[str] = set()
@@ -3988,7 +4029,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             if archive:
                 # Tracked while its file says retired, so stale removal
                 # soft-deletes it, like the rest of the file, once the file goes.
-                self.stale_entity_removal_handler.add_entity_to_state("", urn)
+                self._force_kept_urns.add(urn)
                 if (
                     not removed
                     and stored[urn].lifecycleStage == LIFECYCLE_STAGE_ARCHIVED
@@ -4074,8 +4115,8 @@ class ODCSSource(StatefulIngestionSourceBase):
                 # run tracked: a shared contract may be hand-written.
                 previous = self._previous_run_contract_urns()
                 kept = [urn for urn in batch if urn in previous]
-                for urn in kept:
-                    self.stale_entity_removal_handler.add_entity_to_state("", urn)
+                self._force_kept_urns.update(kept)
+                self._urns_kept_if_written.update(batch)
                 self.report.warning(
                     title="Could not read the data contracts of retired ODCS contracts",
                     message="None of these was archived or soft-deleted; a later "
@@ -4424,12 +4465,20 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._unwritten_contract_urns.add(contract_urn)
         if linked or contract_urn in self._previous_run_contract_urns():
             self._keep_contract(contract_urn)
+        else:
+            self._urns_kept_if_written.add(contract_urn)
         for urn in replacing:
             self._keep_contract(urn)
 
+    def _keep_if_written(self, where: Callable[[str], bool]) -> None:
+        """Keeps what `where` selects of the last run, if only a source that runs
+        this one has it. Otherwise this source names the urns to keep itself."""
+        if not self._own_stale_removal_on():
+            self._keeps_if_written.append(where)
+
     def _keep_contract(self, urn: str) -> None:
         self._kept_contract_urns.add(urn)
-        self.stale_entity_removal_handler.add_entity_to_state("", urn)
+        self._force_kept_urns.add(urn)
 
     def _finish_held_contracts(self) -> Iterable[MetadataWorkUnit]:
         """Writes the held contracts whose tables this run freed, soft-deleting
@@ -4540,12 +4589,21 @@ class ODCSSource(StatefulIngestionSourceBase):
         yield from ()
 
     def _pause_stale_removal(self, unread: List[str], removed: Set[str]) -> None:
-        previous = self._previous_run_contract_urns() - removed
-        if not previous:
+        # Anything the last run wrote may come from what couldn't be read. Kept
+        # even if this source sees no last run: one that runs it may have one.
+        self._pause_except = set(removed)
+        keeps_entities = bool(self._previous_run_contract_urns() - removed)
+        if not (self.report.contracts_parsed or self.report.contracts_without_schema):
+            # Keeping the whole last run satisfies stale removal's own check for
+            # an empty run.
+            self.report.failure(
+                title="No ODCS contract could be read",
+                message="Every contract was skipped, so nothing was ingested and "
+                "nothing an earlier run wrote is soft-deleted.",
+                context=f"unread={', '.join(unread[:5])}",
+            )
+        if not keeps_entities:
             return
-        # Anything the previous run wrote may come from what couldn't be read.
-        for urn in previous:
-            self.stale_entity_removal_handler.add_entity_to_state("", urn)
         context = f"unread={', '.join(unread[:5])}"
         if len(unread) > 5:
             context += f" (+{len(unread) - 5} more)"
@@ -4746,6 +4804,13 @@ class ODCSSource(StatefulIngestionSourceBase):
         new_keys: Dict[str, List[str]] = {}
         for urn in sorted(self._unwritten_contract_urns - previous):
             new_keys.setdefault(_contract_urn_owner_prefix(urn), []).append(urn)
+        if new_keys:
+            prefixes = tuple(new_keys)
+            self._keep_if_written(
+                lambda urn: (
+                    urn.startswith(prefixes) and urn not in self._entry_contract_urns
+                )
+            )
         for prefix, urns in sorted(new_keys.items()):
             kept = {
                 urn
@@ -4855,10 +4920,13 @@ class ODCSSource(StatefulIngestionSourceBase):
         for urn in earlier:
             self._keep_contract(urn)
 
+    def _own_stale_removal_on(self) -> bool:
+        stateful = self.config.stateful_ingestion
+        return bool(stateful and stateful.enabled and stateful.remove_stale_metadata)
+
     def _previous_run_contract_urns(self) -> Set[str]:
         """Urns the previous run wrote, when stale removal is on; else none."""
-        stateful = self.config.stateful_ingestion
-        if not (stateful and stateful.enabled and stateful.remove_stale_metadata):
+        if not self._own_stale_removal_on():
             return set()
         if self._previous_run_urns is None:
             try:
@@ -5403,7 +5471,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         )
         return _EntityResolution(urn=by_id)
 
-    def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
+    def get_workunits_internal(
+        self,
+    ) -> Iterable[Union[MetadataWorkUnit, ControlWorkUnit]]:
         with contextlib.ExitStack() as stack:
             checkout_dir: Optional[pathlib.Path] = None
             if self.config.git_info is not None:
@@ -5452,6 +5522,29 @@ class ODCSSource(StatefulIngestionSourceBase):
         yield from self._finish_retired_contracts()
         yield from self._clear_odcs_deprecations()
         yield from self._remove_dropped_terms()
+        if self._force_kept_urns:
+            # In the stream, so a source that runs this one inside its own gets it too.
+            yield StaleRemovalForceKeep(
+                urns=sorted(self._force_kept_urns),
+                reason="ODCS entities left as an earlier run wrote them",
+            )
+        if self._urns_kept_if_written:
+            self._keep_if_written(self._urns_kept_if_written.__contains__)
+        if self._keeps_if_written:
+            keeps_if_written = self._keeps_if_written
+            yield StaleRemovalKeepPrevious(
+                where=lambda urn: any(where(urn) for where in keeps_if_written),
+                reason="ODCS data contracts that couldn't be looked up or written",
+            )
+        pause_except = self._pause_except
+        if pause_except is not None:
+            # Inside another source, the last run also holds what that one wrote.
+            yield StaleRemovalKeepPrevious(
+                where=lambda urn: (
+                    urn not in pause_except and _may_be_written_by_odcs(urn)
+                ),
+                reason="part of the ODCS run couldn't be read",
+            )
 
         # Surface the silent-by-default case: logical datasets were emitted but
         # nothing bound to a physical dataset. Assertions are unaffected (they
