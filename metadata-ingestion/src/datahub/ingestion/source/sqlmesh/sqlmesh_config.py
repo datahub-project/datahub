@@ -228,6 +228,7 @@ class SqlmeshSourceReport(StaleEntityRemovalSourceReport):
     # Config flags surfaced in report (matches Snowflake/BigQuery pattern)
     include_column_lineage: bool = False
     include_lineage: bool = False
+    include_profiling: bool = False
 
     # Capability probe results: which signals are available for this run.
     # Set once after Context load; consumed by emitters to choose fallback paths.
@@ -493,6 +494,15 @@ class SqlmeshSourceConfig(
         description=(
             "Emit dataset properties (description, custom properties) for each model. "
             "Disable to ingest schema and lineage only."
+        ),
+    )
+    include_profiling: bool = Field(
+        default=True,
+        description=(
+            "Emit row-count DatasetProfile aspects by running SELECT COUNT(*) "
+            "against each model's physical fingerprint table via the gateway "
+            "engine adapter. Disable to avoid warehouse query load or when "
+            "running metadata-only ingestion without live warehouse access."
         ),
     )
     detect_stale_fingerprints: bool = Field(
