@@ -152,6 +152,8 @@ Freshness Assertions also have an off switch: they can be started or stopped at 
    by default.
 2. (Recommended) **Data Platform Connection**: To evaluate a Freshness Assertion by querying the source data platform directly, you'll need an **Ingestion Source** configured for Snowflake, BigQuery, Redshift, or Databricks under the **Integrations** tab. If you rely on the ingestion-driven `DataHub Operation` change source, no warehouse connection is required — Operations can be reported for any ingested platform.
 
+   The queries run as the user that this Ingestion Source connects with. We recommend a user with read access only: see [Warehouse permissions](./assertions.md#warehouse-permissions).
+
 Once these are in place, you're ready to create your Freshness Assertions!
 
 You can also apply Freshness Assertions with Anomaly Detection at scale using [Monitoring Rules](/docs/managed-datahub/observe/data-health-dashboard.md#monitoring-rules) on the Data Health page.
