@@ -448,8 +448,19 @@ def test_client_does_not_fetch_token_in_init():
     assert client is not None
 
 
-def test_dataset_picks_up_custom_props_from_edmx(requests_mock):
-    edmx_xml = """<?xml version="1.0" encoding="UTF-8"?>
+@pytest.mark.parametrize(
+    ("edmx_label", "expected_description"),
+    [
+        ("Monthly Revenue", "Monthly Revenue"),
+        ("   ", "Revenue from CSN"),
+        ("", "Revenue from CSN"),
+        (" Revenue ", None),
+    ],
+)
+def test_dataset_picks_up_custom_props_from_edmx(
+    requests_mock: rm.Mocker, edmx_label: str, expected_description: Optional[str]
+) -> None:
+    edmx_xml = f"""<?xml version="1.0" encoding="UTF-8"?>
 <edmx:Edmx xmlns:edmx="http://docs.oasis-open.org/odata/ns/edmx"
             xmlns="http://docs.oasis-open.org/odata/ns/edm" Version="4.0">
   <edmx:DataServices>
@@ -458,7 +469,7 @@ def test_dataset_picks_up_custom_props_from_edmx(requests_mock):
         <Property Name="ID" Type="Edm.Int32"/>
       </EntityType>
       <Annotations Target="ns.REVENUE">
-        <Annotation Term="Common.Label" String="Monthly Revenue"/>
+        <Annotation Term="Common.Label" String="{edmx_label}"/>
         <Annotation Term="Analytics.dimensionType" EnumMember="Analytics.DimensionType/Time"/>
         <Annotation Term="Analytics.Measure"/>
       </Annotations>
@@ -498,6 +509,11 @@ def test_dataset_picks_up_custom_props_from_edmx(requests_mock):
         json=[],
     )
 
+    requests_mock.get(
+        "https://myco.eu10.hcs.cloud.sap/dwaas-core/api/v1/spaces/S1/views/REVENUE",
+        json={"definitions": {"REVENUE": {"@EndUserText.label": "Revenue from CSN"}}},
+    )
+
     source = SapDatasphereSource(ctx, cfg)
     workunits = list(source.get_workunits())
 
@@ -519,7 +535,10 @@ def test_dataset_picks_up_custom_props_from_edmx(requests_mock):
         if isinstance(aspect, (DatasetPropertiesClass, EditableDatasetPropertiesClass))
         and aspect.description
     ]
-    assert "Monthly Revenue" in descriptions
+    if expected_description is None:
+        assert not descriptions
+    else:
+        assert set(descriptions) == {expected_description}
 
 
 def test_client_fetches_refresh_token_lazily(requests_mock):
