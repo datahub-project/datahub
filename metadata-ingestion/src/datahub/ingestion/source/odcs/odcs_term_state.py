@@ -1,4 +1,4 @@
-from typing import List, Literal, Optional, Set
+from typing import Iterable, List, Literal, Optional, Set
 
 from pydantic import BaseModel, Field
 
@@ -47,6 +47,8 @@ class ODCSTermStateHandler(
         self._previous: Optional[List[TermTarget]] = None
         # Set when the previous run's targets could not be read.
         self.read_error: Optional[Exception] = None
+        # What this run recorded, when a caller keeps the state (`use_caller_state`).
+        self._caller_recorded: Optional[List[TermTarget]] = None
         self.state_provider.register_stateful_ingestion_usecase_handler(self)
 
     @property
@@ -70,15 +72,25 @@ class ODCSTermStateHandler(
             state=ODCSTermCheckpointState(),
         )
 
+    def use_caller_state(self, previous: Iterable[TermTarget]) -> None:
+        """Tracks targets for a caller that keeps them in its own checkpoint."""
+        # A caller adds lists together after an incomplete run, so some repeat.
+        self._previous = list(dict.fromkeys(previous))
+        self._caller_recorded = []
+
+    def tracks_targets(self) -> bool:
+        """Whether an earlier run's targets are remembered, here or by a caller."""
+        return self._caller_recorded is not None or self.is_checkpointing_enabled()
+
     def record(self, target: TermTarget) -> None:
         current = self._current()
-        if current is not None and target not in current.state.targets:
-            current.state.targets.append(target)
+        if current is not None and target not in current:
+            current.append(target)
 
     def previous_targets(self) -> List[TermTarget]:
         """The targets the previous run recorded. Empty when they can't be read
         (see `read_error`), so nothing is carried over or removed."""
-        if not self.is_checkpointing_enabled():
+        if not self.tracks_targets():
             return []
         if self._previous is None:
             try:
@@ -104,8 +116,8 @@ class ODCSTermStateHandler(
     def forget(self, target: TermTarget) -> None:
         """Drops a target this run recorded, so its state doesn't keep it."""
         current = self._current()
-        if current is not None and target in current.state.targets:
-            current.state.targets.remove(target)
+        if current is not None and target in current:
+            current.remove(target)
 
     def discard_current(self) -> None:
         """Commits no state this run: with the previous targets unknown, this
@@ -116,10 +128,16 @@ class ODCSTermStateHandler(
         return self._current() is not None
 
     def recorded_targets(self) -> Set[TermTarget]:
-        current = self._current()
-        return set(current.state.targets) if current is not None else set()
+        return set(self._current() or [])
 
-    def _current(self) -> Optional[Checkpoint[ODCSTermCheckpointState]]:
+    def caller_targets(self) -> List[TermTarget]:
+        """What this run recorded for a caller."""
+        return list(self._caller_recorded or [])
+
+    def _current(self) -> Optional[List[TermTarget]]:
+        if self._caller_recorded is not None:
+            return self._caller_recorded
         if not self.is_checkpointing_enabled():
             return None
-        return self.state_provider.get_current_checkpoint(self.job_id)
+        checkpoint = self.state_provider.get_current_checkpoint(self.job_id)
+        return checkpoint.state.targets if checkpoint is not None else None

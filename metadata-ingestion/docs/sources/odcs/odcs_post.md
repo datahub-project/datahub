@@ -515,7 +515,8 @@ only the terms that contract gave, so terms from people or other sources stay.
   removing the contract's terms from any column, table or contract it no longer writes to (a
   dropped column, a retired or deleted contract, a table no longer bound). Each removal is
   reported with the entity and attribution. Without stateful ingestion this cleanup doesn't
-  happen, and that's reported.
+  happen, and that's reported, unless
+  [your own pipeline keeps the state](#running-the-source-from-your-own-pipeline).
 - Nothing is removed when a file, path or contract couldn't be read, the run reported a
   failure, no contract was read, the run keeps no new state (`ignore_new_state`), or
   `remove_stale_metadata` is off. While a table's columns can't be read, or a property matches
@@ -631,6 +632,95 @@ changes.
 | Assertions on physical tables                          | Data products and domains, including ones ODCS created  |
 
 Glossary terms are removed separately, see [Glossary terms](#glossary-terms).
+
+#### Running the source from your own pipeline
+
+This is for code that runs `ODCSSource` as a library and keeps one checkpoint, with its own
+stale removal, for everything it publishes. A recipe doesn't need it: use `stateful_ingestion`.
+
+Turn the source's own `stateful_ingestion` off (a pipeline with a name and a DataHub connection
+has it on by default), give the source what your last run saved, and save what this one returns:
+
+```python
+from datahub.ingestion.source.odcs.odcs_caller_state import ODCSCallerState
+from datahub.ingestion.source.odcs.odcs_source import ODCSSource
+from datahub.utilities.urns.urn import guess_entity_type
+
+# On the first run: ODCSCallerState(urns=[], written_targets=[])
+saved = ODCSCallerState.model_validate_json(checkpoint)
+
+source = ODCSSource.create(
+    {"path": "contracts/", "stateful_ingestion": {"enabled": False}}, ctx
+)
+source.use_caller_state(saved)
+
+urns, only_patched = set(), set()
+try:
+    for workunit in source.get_workunits():
+        urn = workunit.get_urn()
+        if guess_entity_type(urn) in ("dataset", "assertion", "dataContract"):
+            (urns if workunit.is_primary_source else only_patched).add(urn)
+        ...  # emit it
+finally:
+    # After a run that raised too: nothing else records what it wrote.
+    run = source.caller_result()
+    urns.update(run.kept_urns)
+    # Nothing is removed yet, so add to what was saved.
+    checkpoint = ODCSCallerState(
+        urns=sorted(urns.union(saved.urns)),
+        written_targets=run.written_targets + saved.written_targets,
+    ).model_dump_json()
+    ...  # save it
+    if run.complete:
+        stale = set(saved.urns) - urns - only_patched
+        ...  # soft-delete these
+        checkpoint = ODCSCallerState(
+            urns=sorted(urns), written_targets=run.written_targets
+        ).model_dump_json()
+        ...  # save it
+```
+
+- **Save only what this source wrote or kept.** It soft-deletes data contracts in `urns` itself
+  when a contract replaces them, for example after a schema entry's `id` changed, so a data
+  contract from another source could be deleted. Leave out the other entity types it writes,
+  such as tags and structured properties: other sources use them too.
+- **Don't stale-remove what the run only patched.** A workunit that isn't primary adds a
+  contract's terms or description to a table that another source owns, or soft-deletes a data
+  contract that this source replaced or retired.
+- **Use `run.complete`, not the failure list.** It is true only once you have taken the last
+  workunit and nothing failed. The source works ahead of the workunits you have received, so
+  after a run that raised, or that you stopped, its lists alone can leave out something that is
+  still in DataHub.
+- **`run.kept_urns` can hold everything.** It lists what the source left in place without writing
+  it: a data contract whose table couldn't be checked, a retired one that is archived, or all of
+  `urns` when a file, a path or a table's contracts couldn't be read. Most of these are warnings,
+  so the run can still be complete.
+- **A run that reads no contract keeps everything,** since a wrong path looks the same as an
+  empty one. When the last contract really is gone, stale-remove the saved `urns` yourself. The
+  terms, descriptions and AI context it gave physical tables stay, as they do with
+  `stateful_ingestion`.
+- **Pass `None` only when you couldn't read your checkpoint.** The run reports a failure, so it
+  isn't complete. It keeps retired contracts, and doesn't replace one whose `id` changed. It
+  still removes the table terms, descriptions and AI context that a contract it reads no longer
+  gives. Afterwards read your checkpoint again and add to it. If you still can't, keep the
+  result until you can, since nothing else records what that run wrote.
+- **If your checkpoint is from before you saved the targets,** pass an empty list for them. What
+  earlier runs gave a column, table or contract that is no longer read then stays, as it does
+  without `stateful_ingestion`.
+- **Expect one extra read per table.** On every run, the source reads the AI context of each
+  table and logical dataset whose contract has no context, in case an earlier run wrote some
+  before you saved the targets.
+
+Another source can run this one inside its own. It then takes the workunits from this source's
+`get_workunits_internal()`, since the outer pipeline applies the workunit processors, and two
+things are different:
+
+- **`run.complete` only covers what you took from this source.** The outer pipeline can hold
+  workunits back, so treat the run as complete once that has also emitted its last workunit
+  without a failure.
+- **Drop the `glossaryTermKey` aspects the outer pipeline adds.** It adds one for every glossary
+  term a contract names, which creates terms that don't exist. This source drops them in its own
+  `get_workunits()`.
 
 ### Limitations
 

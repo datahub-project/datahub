@@ -17,7 +17,7 @@ import requests
 import yaml
 from pydantic import BaseModel, ValidationError
 
-from datahub.configuration.common import GraphError
+from datahub.configuration.common import ConfigurationError, GraphError
 from datahub.configuration.git import GitInfo
 from datahub.emitter.mce_builder import make_schema_field_urn
 from datahub.emitter.mcp import MetadataChangeProposalWrapper
@@ -46,6 +46,10 @@ from datahub.ingestion.source.common.object_store_files import (
     read_file_as_bytes,
 )
 from datahub.ingestion.source.gcs.gcs_utils import is_gcs_uri
+from datahub.ingestion.source.odcs.odcs_caller_state import (
+    ODCSCallerRunResult,
+    ODCSCallerState,
+)
 from datahub.ingestion.source.odcs.odcs_config import (
     LOWERCASE_BY_DEFAULT_PLATFORMS,
     ODCS_PLATFORM,
@@ -880,8 +884,15 @@ class ODCSSource(StatefulIngestionSourceBase):
         # Per-run caches of the physical-table contract lookups.
         self._linked_contracts_by_table: Dict[str, List[str]] = {}
         self._contract_is_live: Dict[str, bool] = {}
-        # The urns in the previous run's checkpoint, read when first needed.
+        # The urns in the previous run's checkpoint, read when first needed, or
+        # given by a caller that keeps the state (`use_caller_state`).
         self._previous_run_urns: Optional[Set[str]] = None
+        self._caller_keeps_state = False
+        self._caller_state_unknown = False
+        self._run_started = False
+        self._run_finished = False
+        # Every urn kept in the stale-removal state without being written.
+        self._stale_removal_keeps: Set[str] = set()
         # Every contract id read this run, to report contract-scoped
         # server_overrides that name none of them.
         self._contract_ids_read: Set[str] = set()
@@ -926,6 +937,68 @@ class ODCSSource(StatefulIngestionSourceBase):
     def create(cls, config_dict: dict, ctx: PipelineContext) -> "ODCSSource":
         config = ODCSSourceConfig.model_validate(config_dict)
         return cls(config=config, ctx=ctx)
+
+    def use_caller_state(self, previous: Optional[ODCSCallerState]) -> None:
+        """Lets a caller that keeps its own checkpoint, and does its own stale
+        removal, tell this source what the previous run did. Call it once, before
+        the run, with `stateful_ingestion: {"enabled": false}` in this source's
+        config, and read `caller_result()` after it.
+
+        `previous` is None when the caller couldn't read its checkpoint: the run
+        then reports a failure and isn't complete. It keeps retired contracts and
+        replaces none, but still removes the table terms, descriptions and AI
+        context that a contract it reads no longer gives."""
+        if self._caller_keeps_state or self._run_started:
+            raise RuntimeError(
+                "Call use_caller_state() once, before the run has started."
+            )
+        # Asked of the provider: a pipeline with a name and a DataHub connection
+        # turns it on when the config doesn't mention it.
+        if self.state_provider.is_stateful_ingestion_configured():
+            raise ConfigurationError(
+                "The odcs source's stateful_ingestion is on, so it keeps its own "
+                "state and can't use a caller's. Set stateful_ingestion.enabled to "
+                "false (it is on by default in a pipeline with a name and a DataHub "
+                "connection), or don't call use_caller_state()."
+            )
+        stateful = self.config.stateful_ingestion
+        ignored = [
+            name
+            for name, setting in (
+                type(stateful).model_fields if stateful else {}
+            ).items()
+            if name != "enabled" and getattr(stateful, name) != setting.default
+        ]
+        if ignored:
+            raise ConfigurationError(
+                f"The odcs source's stateful_ingestion sets {', '.join(ignored)}, "
+                "which does nothing when a caller keeps the state and does the stale "
+                "removal. Leave it out, or don't call use_caller_state()."
+            )
+        self._term_state.use_caller_state(previous.written_targets if previous else [])
+        self._previous_run_urns = set(previous.urns if previous else [])
+        self._caller_state_unknown = previous is None
+        self._caller_keeps_state = True
+
+    def caller_result(self) -> ODCSCallerRunResult:
+        """What a caller that called `use_caller_state()` saves after the run, or
+        after one that raised or that it stopped."""
+        if not self._caller_keeps_state:
+            raise RuntimeError(
+                "caller_result() needs a call to use_caller_state() before the run."
+            )
+        return ODCSCallerRunResult(
+            kept_urns=sorted(self._stale_removal_keeps),
+            written_targets=self._term_state.caller_targets(),
+            complete=self._run_finished and not self.report.failures,
+        )
+
+    def get_workunits(self) -> Iterable[MetadataWorkUnit]:
+        self._run_started = True
+        yield from super().get_workunits()
+        # Not at the end of get_workunits_internal(): the workunit processors
+        # hold some back, so a caller may not have taken them all by then.
+        self._run_finished = True
 
     def get_excluded_workunit_processors(self):
         # Stale removal is wired manually below so the handler instance is
@@ -1840,8 +1913,9 @@ class ODCSSource(StatefulIngestionSourceBase):
     def _clears_ai_context_without_state(self) -> bool:
         """Whether AI context a contract stops giving is looked up to clear it,
         since no run state says where an earlier run wrote it: without stateful
-        ingestion, or when its state couldn't be read. Only on a server this
-        run found stores AI context on datasets."""
+        ingestion, or when its state couldn't be read. Always for a caller, whose
+        checkpoint may be older than the targets in it. Only on a server this run
+        found stores AI context on datasets."""
         self._term_state.previous_targets()  # Sets read_error when it fails.
         if (
             self._term_state.is_checkpointing_enabled()
@@ -2919,7 +2993,8 @@ class ODCSSource(StatefulIngestionSourceBase):
         can't be read stays in the state, so a later run clears it. With
         `attributed_only`, when no run state says the contract wrote it, only
         AI context attributed to the contract is cleared, and AI context that
-        isn't goes unreported: most entities have none of the contract's."""
+        isn't goes unreported: most entities have none of the contract's. One
+        that can't be read isn't recorded then, as ODCS may never have written it."""
         context = f"entity={target.entity_urn} attribution={target.attribution}"
         writer = self._ai_context_writers.get(target.entity_urn)
         if writer is not None and writer != target.attribution:
@@ -2950,7 +3025,6 @@ class ODCSSource(StatefulIngestionSourceBase):
         try:
             existing = graph.get_aspect(target.entity_urn, AiContextClass)
         except Exception as e:
-            self._term_state.record(target)
             if attributed_only:
                 # Read on every table whose contract has no context, most of
                 # which never had any: one warning, counted, not one per table.
@@ -2958,17 +3032,18 @@ class ODCSSource(StatefulIngestionSourceBase):
                 self.report.ai_context_unread_to_clear += 1
                 self.report.warning(
                     title="Could not read AI context to check whether to clear it",
-                    message="Without run state, the AI context of a table whose "
-                    "contract has no context is read, and cleared if it is "
-                    "attributed to the contract. These tables' couldn't be read, "
-                    "so AI context the contract wrote there, if any, stays until "
-                    "a later run can read it. ai_context_unread_to_clear counts "
-                    "them.",
+                    message="When a contract has no context, and no run state says "
+                    "whether it once wrote its table's AI context, that is read, "
+                    "and cleared if it is attributed to the contract. These "
+                    "tables' couldn't be read, so AI context the contract wrote "
+                    "there, if any, stays until a later run can read it. "
+                    "ai_context_unread_to_clear counts them.",
                     context=context,
                     exc=e if first else None,
                     log=first,
                 )
                 return
+            self._term_state.record(target)
             self.report.warning(
                 title="Could not read AI context to clear it",
                 message="AI context an earlier ODCS run wrote there stays until a "
@@ -3218,7 +3293,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         # table it was on (a check that failed, a skipped file) records it again.
         for target in self._cleared_targets:
             self._term_state.forget(target)
-        if not self._term_state.is_checkpointing_enabled():
+        if not self._term_state.tracks_targets():
             if (
                 self.report.governance_terms_entities_patched
                 or self.report.physical_descriptions_written
@@ -3294,7 +3369,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         # retired contracts; a contract without schema entries isn't one.
         unread = self._unread_input_names()
         # Only a run that read no contract at all is suspect.
-        if not (self.report.contracts_parsed or self.report.contracts_without_schema):
+        if not self._read_any_contract():
             unread.append("no contract read")
         if unread:
             # What this run couldn't read may still give these terms and
@@ -3954,7 +4029,8 @@ class ODCSSource(StatefulIngestionSourceBase):
             elif unread:
                 # A file or contract this run couldn't read may still put this
                 # urn in force, so nothing is deleted until a complete run,
-                # by this or by stale removal (which an unbound run doesn't pause).
+                # by this or by stale removal (which an unbound run only pauses for
+                # a caller).
                 self._keep_contract(urn)
                 self.report.info(
                     title="Retired ODCS contract's data contract kept: part of the run unread",
@@ -3988,7 +4064,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             if archive:
                 # Tracked while its file says retired, so stale removal
                 # soft-deletes it, like the rest of the file, once the file goes.
-                self.stale_entity_removal_handler.add_entity_to_state("", urn)
+                self._keep_from_stale_removal(urn)
                 if (
                     not removed
                     and stored[urn].lifecycleStage == LIFECYCLE_STAGE_ARCHIVED
@@ -4075,7 +4151,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 previous = self._previous_run_contract_urns()
                 kept = [urn for urn in batch if urn in previous]
                 for urn in kept:
-                    self.stale_entity_removal_handler.add_entity_to_state("", urn)
+                    self._keep_from_stale_removal(urn)
                 self.report.warning(
                     title="Could not read the data contracts of retired ODCS contracts",
                     message="None of these was archived or soft-deleted; a later "
@@ -4429,6 +4505,10 @@ class ODCSSource(StatefulIngestionSourceBase):
 
     def _keep_contract(self, urn: str) -> None:
         self._kept_contract_urns.add(urn)
+        self._keep_from_stale_removal(urn)
+
+    def _keep_from_stale_removal(self, urn: str) -> None:
+        self._stale_removal_keeps.add(urn)
         self.stale_entity_removal_handler.add_entity_to_state("", urn)
 
     def _finish_held_contracts(self) -> Iterable[MetadataWorkUnit]:
@@ -4436,10 +4516,16 @@ class ODCSSource(StatefulIngestionSourceBase):
         the contracts they replace; the rest stay blocked, as they would have
         been when read. All are decided together, so holds that depend on each
         other (two contracts trading tables) don't hinge on read order."""
-        if not self.config.bind_to_physical_dataset:
-            # Nothing is held, and stale removal works as it always has.
-            return
         unread = self._unread_input_names()
+        if self._caller_keeps_state and not self._read_any_contract():
+            # The source's own stale removal has a fail-safe threshold for this.
+            unread.append("no contract read")
+        if not self.config.bind_to_physical_dataset:
+            # Nothing is held, and stale removal works as it always has. A caller
+            # doing its own only learns from kept_urns that part is unread.
+            if self._caller_keeps_state and unread:
+                self._pause_stale_removal(unread, set())
+            return
         writing, built, failed = self._build_held_contracts(bool(unread))
         held_back = self._held_back_by(failed) - failed
         removed: Set[str] = set()
@@ -4545,7 +4631,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             return
         # Anything the previous run wrote may come from what couldn't be read.
         for urn in previous:
-            self.stale_entity_removal_handler.add_entity_to_state("", urn)
+            self._keep_from_stale_removal(urn)
         context = f"unread={', '.join(unread[:5])}"
         if len(unread) > 5:
             context += f" (+{len(unread) - 5} more)"
@@ -4634,6 +4720,11 @@ class ODCSSource(StatefulIngestionSourceBase):
         if self.report.failures:
             unread.append("a failure reported in this run")
         return unread
+
+    def _read_any_contract(self) -> bool:
+        return bool(
+            self.report.contracts_parsed or self.report.contracts_without_schema
+        )
 
     def _unwritten_blockers(self, held: _HeldContract) -> Set[str]:
         """Blockers this run neither wrote, kept, nor holds."""
@@ -4856,7 +4947,10 @@ class ODCSSource(StatefulIngestionSourceBase):
             self._keep_contract(urn)
 
     def _previous_run_contract_urns(self) -> Set[str]:
-        """Urns the previous run wrote, when stale removal is on; else none."""
+        """Urns the previous run wrote, when stale removal is on, here or in a
+        caller that gave them; else none."""
+        if self._caller_keeps_state:
+            return self._previous_run_urns or set()
         stateful = self.config.stateful_ingestion
         if not (stateful and stateful.enabled and stateful.remove_stale_metadata):
             return set()
@@ -5404,6 +5498,26 @@ class ODCSSource(StatefulIngestionSourceBase):
         return _EntityResolution(urn=by_id)
 
     def get_workunits_internal(self) -> Iterable[MetadataWorkUnit]:
+        # Not started by get_workunits() when a source runs this one inside its own.
+        nested = not self._run_started
+        self._run_started = True
+        yield from self._run_workunits()
+        if nested:
+            self._run_finished = True
+
+    def _run_workunits(self) -> Iterable[MetadataWorkUnit]:
+        if self._caller_state_unknown:
+            # A failure, so the run counts as incomplete from the start.
+            self.report.failure(
+                title="The previous ODCS run's state is unknown",
+                message="The pipeline running this source couldn't say what the "
+                "previous run wrote, so nothing is cleaned up for a contract, table "
+                "or column this run doesn't write. Until a run that knows, retired "
+                "contracts' data contracts are kept, and that of a schema entry "
+                "whose id changed isn't replaced. Table terms, descriptions and AI "
+                "context that a contract read in this run no longer gives are still "
+                "removed.",
+            )
         with contextlib.ExitStack() as stack:
             checkout_dir: Optional[pathlib.Path] = None
             if self.config.git_info is not None:
