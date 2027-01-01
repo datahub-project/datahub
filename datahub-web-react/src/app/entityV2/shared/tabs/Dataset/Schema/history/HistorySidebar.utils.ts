@@ -2,7 +2,7 @@ import i18next from 'i18next';
 
 import timelineSupportedCategories from '@app/entityV2/shared/tabs/Dataset/Schema/history/timelineSupportedCategories.json';
 
-import { ChangeCategoryType, ChangeOperationType, EntityType } from '@types';
+import { ChangeCategoryType, ChangeOperationType, ChangeTransaction, EntityType } from '@types';
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Change event parameter keys — must match the backend change event generators.
@@ -155,6 +155,26 @@ export function findDescriptionChange<
             c?.category === ChangeCategoryType.Documentation &&
             (c.parameters ?? []).some((p) => p.key === PARAM_DESCRIPTION),
     );
+}
+
+/**
+ * Removes description changes that have no text before or after, and entries left without any change.
+ * Some entities, such as glossary terms, are created with an empty description, which is not a change to show.
+ */
+export function dropEmptyDescriptions<
+    E extends { transaction: ChangeTransaction; inheritedPreviousDescription?: string },
+>(entries: E[]): E[] {
+    return entries.flatMap((entry) => {
+        const { changes } = entry.transaction;
+        const shown = changes?.filter((change) => {
+            if (entry.inheritedPreviousDescription || !findDescriptionChange([change])) return true;
+            return !!change.parameters?.some(
+                (p) => (p.key === PARAM_DESCRIPTION || p.key === PARAM_PREVIOUS_DESCRIPTION) && !!p.value,
+            );
+        });
+        if (shown?.length === changes?.length) return [entry];
+        return shown?.length ? [{ ...entry, transaction: { ...entry.transaction, changes: shown } }] : [];
+    });
 }
 
 /**

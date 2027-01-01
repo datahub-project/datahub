@@ -74,9 +74,12 @@ function DocumentationDiff({ changeEvent, inheritedPreviousDescription }: Props)
     const prevText = stripCodeFences(getParameter(changeEvent.parameters, PARAM_PREVIOUS_DESCRIPTION));
 
     const op = changeEvent.operation;
-    const isModify = op === ChangeOperationType.Modify && prevText !== '';
-    const isAdd = op === ChangeOperationType.Add;
-    const isRemove = op === ChangeOperationType.Remove;
+    const isModifyOp = op === ChangeOperationType.Modify;
+    // Descriptions are often stored as an empty string instead of being unset (e.g. on glossary terms, where
+    // the field is required), so the backend reports the first description, or clearing one, as a MODIFY.
+    const isAdd = op === ChangeOperationType.Add || (isModifyOp && !prevText && !!newText);
+    const isRemove = op === ChangeOperationType.Remove || (isModifyOp && !!prevText && !newText);
+    const isModify = isModifyOp && !!prevText && !!newText;
 
     // For ADD and REMOVE without a previous value, fall back to old text-based display.
     const hasDiff = isModify || isAdd || isRemove;
@@ -85,7 +88,8 @@ function DocumentationDiff({ changeEvent, inheritedPreviousDescription }: Props)
     // ADD in all-versions mode: use the prior version's last known description so the diff
     // shows what changed between versions instead of an all-green "everything added" view.
     const inheritedPrev = inheritedPreviousDescription ? stripCodeFences(inheritedPreviousDescription) : '';
-    const oldValue = isAdd ? inheritedPrev : prevText || newText;
+    const addedOver = op === ChangeOperationType.Add ? inheritedPrev : '';
+    const oldValue = isAdd ? addedOver : prevText || newText;
     const newValue = isRemove ? '' : newText || prevText;
 
     let summaryKey: string;
