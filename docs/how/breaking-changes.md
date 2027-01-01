@@ -15,6 +15,13 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### Docker images: the JVM serial filter rejects relocated library copies ([#22699](https://github.com/datahub-project/datahub/pull/22699))
+
+- **Affected:** code that Java-deserializes (`ObjectInputStream`) a Jackson `JsonNode` (through `NodeSerialization`), a protobuf-java message (through `GeneratedMessageLite$SerializedForm`), or a class under one of the relocated-library prefixes listed below, in a JVM that has no serial filter of its own. DataHub itself does not Java-serialize any of these.
+- **Before:** the `jdk.serialFilter` that `docker/snippets/java_serial_filter.sh` writes into the GMS, MAE consumer, MCE consumer, upgrade and frontend images set size limits (`maxdepth`, `maxrefs`, `maxarray`), and its class rules rejected only shaded Guava copies and known gadget-chain packages.
+- **Now:** it also rejects `com.hazelcast.shaded.**`, `com.datastax.oss.driver.shaded.**`, `shaded.parquet.**`, `org.apache.parquet.format.**`, `org.apache.kafka.shaded.**`, `org.apache.hadoop.thirdparty.**`, `io.prometheus.metrics.shaded.**`, `org.apache.curator.shaded.**`, `com.ctc.wstx.shaded.**` and `software.amazon.awssdk.thirdparty.**`, plus the class `com.fasterxml.jackson.databind.node.NodeSerialization` and `com.google.protobuf.GeneratedMessageLite` with its nested classes (`GeneratedMessageLite$*`).
+- **What to do:** nothing for a standard deployment. To override the filter at run time, pass `-Djdk.serialFilter=<value>` as the snippet header describes.
+
 ### Ingestion: execution requests without an ingestion source now require Manage Metadata Ingestion ([#22692](https://github.com/datahub-project/datahub/pull/22692))
 
 **Affected:** API clients that submit `RUN_INGEST`, `TEST_CONNECTION`, or `PROBE_SOURCE` `dataHubExecutionRequestInput` aspects without a `source.ingestionSource` URN, users who run the `createTestConnectionRequest` GraphQL mutation using `EDIT_ENTITY` + `DELETE_ENTITY` on ingestion sources without the `Manage Metadata Ingestion` (`MANAGE_INGESTION`) platform privilege, and API clients that PATCH `dataHubExecutionRequestInput` or `dataHubIngestionSourceInfo`. Standard UI ingestion runs, scheduled runs, and CLI reporting are unchanged.
