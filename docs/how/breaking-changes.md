@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### ODCS: a contract that can't be read pauses stale removal ([#22714](https://github.com/datahub-project/datahub/pull/22714))
+
+**Affected:** `odcs` recipes with `stateful_ingestion.remove_stale_metadata` on and `bind_to_physical_dataset` off.
+
+**Before:** when a contract file couldn't be read, parsed or validated, the run soft-deleted the dataset, assertions and data contract the file had written.
+
+**Now:** nothing is soft-deleted in that run, and a warning names the file. This also holds back the cleanup of contracts you did remove, until the broken file is fixed.
+
+**What to do:** if stale entities stay, look for the warning "Stale removal paused", then fix the file it names, remove it, or leave it out of `path`. Other tools' YAML files in the same directory don't pause cleanup, unless they are empty, a Git LFS pointer or locked by git-crypt, or have a top-level `schema` list and no `kind`.
+
 ### Docker images: the JVM serial filter rejects relocated library copies ([#22699](https://github.com/datahub-project/datahub/pull/22699))
 
 - **Affected:** code that Java-deserializes (`ObjectInputStream`) a Jackson `JsonNode` (through `NodeSerialization`), a protobuf-java message (through `GeneratedMessageLite$SerializedForm`), or a class under one of the relocated-library prefixes listed below, in a JVM that has no serial filter of its own. DataHub itself does not Java-serialize any of these.

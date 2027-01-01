@@ -1,3 +1,4 @@
+import codecs
 import contextlib
 import glob
 import json
@@ -40,6 +41,7 @@ from datahub.ingestion.graph.openapi import RelationshipDirection
 from datahub.ingestion.source.aws.s3_util import is_s3_uri
 from datahub.ingestion.source.common.object_store_files import (
     FileSizeExceededError,
+    ObjectNotFoundError,
     expand_object_store_glob,
     has_glob_characters,
     is_http_uri,
@@ -516,6 +518,61 @@ _CHILD_MODEL_BY_KEY: Dict[type, Dict[str, type]] = {
 }
 
 
+_TOP_LEVEL_KIND = re.compile(
+    rb"""^["']?kind["']?[ \t]*:[ \t]*["']?([\w-]*)""", re.MULTILINE
+)
+_TOP_LEVEL_API_VERSION = re.compile(
+    rb"""^["']?apiVersion["']?[ \t]*:[ \t]*["']?([\w.-]*)""", re.MULTILINE
+)
+# ODCS is at v2.x.y and v3.x.y. Kubernetes and Helm use v1 or v1beta1, and the
+# Open Data Product Standard v0.x.y and v1.x.y.
+_ODCS_VERSION = re.compile(rb"v?[2-9]\.\d+\.\d+")
+# Also in a flow mapping or a list, or indented.
+_ODCS_KIND = re.compile(
+    rb"""(?:^|[{,])[ \t]*(?:-[ \t]+)?["']?kind["']?[ \t]*:[ \t]*["']?DataContract\b""",
+    re.IGNORECASE | re.MULTILINE,
+)
+# A block or an inline list, with comments before it.
+_SCHEMA_LIST = re.compile(
+    rb"""^["']?schema["']?[ \t]*:(?:\s|#[^\n]*\n)*(?:\[|-\s)""", re.MULTILINE
+)
+# The indentation of the first line that isn't blank, a comment or `---`.
+_FIRST_INDENT = re.compile(rb"(?:[ \t]*(?:#[^\n]*)?\n|---[^\n]*\n)*( +)[^\s#]")
+# A Git LFS pointer, and a file git-crypt has locked.
+_STAND_INS = (b"version https://git-lfs.", b"\0GITCRYPT\0")
+
+
+def _may_be_contract(content: bytes) -> bool:
+    """Whether a file's content could be a data contract, if a broken one.
+
+    Directories are scanned for every .yaml, so another tool's file must not
+    count as an unreadable contract: it would stop cleanup in every run. Decided
+    on the text, since a broken contract may not parse."""
+    if content.startswith(_STAND_INS):
+        return True
+    if content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        content = content.decode("utf-16", "ignore").encode()
+    elif content[:1] != b"\0" and content[1:2] == b"\0":
+        content = content.decode("utf-16-le", "ignore").encode()
+    elif content[:1] == b"\0" and content[1:2] != b"\0":
+        content = content.decode("utf-16-be", "ignore").encode()
+    text = content.removeprefix(codecs.BOM_UTF8)
+    text = text.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    if not text.strip() or text.startswith(_STAND_INS):
+        # Emptied, or something in its place: nothing says what it was.
+        return True
+    indent = _FIRST_INDENT.match(text)
+    if indent:
+        text = re.sub(rb"^" + indent[1], b"", text, flags=re.MULTILINE)
+    if any(_ODCS_VERSION.match(v) for v in _TOP_LEVEL_API_VERSION.findall(text)):
+        return True
+    kinds = _TOP_LEVEL_KIND.findall(text)
+    if kinds:
+        # It says what it is, so a contract it embeds doesn't count.
+        return any(kind.lower() == b"datacontract" for kind in kinds)
+    return bool(_ODCS_KIND.search(text) or _SCHEMA_LIST.search(text))
+
+
 def _drop_glossary_term_keys(
     stream: Iterable[MetadataWorkUnit],
 ) -> Iterable[MetadataWorkUnit]:
@@ -874,9 +931,18 @@ class ODCSSource(StatefulIngestionSourceBase):
         # them with assertions that weren't written.
         self._entry_contract_urns: Set[str] = set()
         self._unwritten_contract_urns: Set[str] = set()
-        self._contracts_without_bindings = 0
         # Paths this run couldn't list; a contract there may still be written.
         self._unread_inputs: List[str] = []
+        # Paths and contracts known to exist that this run couldn't read or
+        # validate, apart from report.files_skipped.
+        self._unusable_contracts: List[str] = []
+        # Files found by scanning that are something other than a data contract.
+        self._other_files: Set[str] = set()
+        # Remote files that weren't there. Like a path that doesn't exist, these
+        # don't show that a contract does.
+        self._missing_files: Set[str] = set()
+        # Files named one by one in `path`, so meant to be contracts.
+        self._named_files: Set[str] = set()
         # Per-run caches of the physical-table contract lookups.
         self._linked_contracts_by_table: Dict[str, List[str]] = {}
         self._contract_is_live: Dict[str, bool] = {}
@@ -1037,6 +1103,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             via_directory = self._symlinked_directory_between(candidate, root)
         except OSError as e:
             self._unread_inputs.append(str(candidate))
+            self._unusable_contracts.append(str(candidate))
             self.report.warning(
                 title="Could not read an ODCS path",
                 message="The path could not be checked, so it was skipped.",
@@ -1122,6 +1189,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 )
                 continue
             if p.is_file():
+                self._named_files.add(str(p))
                 if str(p) not in seen:
                     seen.add(str(p))
                     self._path_roots[str(p)] = p.parent
@@ -1160,6 +1228,7 @@ class ODCSSource(StatefulIngestionSourceBase):
 
     def _expand_remote_entry(self, raw: str) -> List[str]:
         if not has_glob_characters(raw):
+            self._named_files.add(_reportable_url(raw))
             return [raw]
         if is_http_uri(raw):
             self._unread_inputs.append(_reportable_url(raw))
@@ -1265,6 +1334,13 @@ class ODCSSource(StatefulIngestionSourceBase):
             )
             self.report.files_skipped.append(str(file_path))
             return None
+        try:
+            with open(file_path, "rb") as f:
+                if not _may_be_contract(f.read(self.config.max_input_file_bytes)):
+                    self._other_files.add(str(file_path))
+        except OSError:
+            # Reported when the whole file is read, below.
+            pass
         if file_size > self.config.max_input_file_bytes:
             self.report.warning(
                 title="ODCS file exceeds max_input_file_bytes",
@@ -1279,7 +1355,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         try:
             raw_text = file_path.read_text(encoding="utf-8")
             raw_dict = _load_contract_yaml(raw_text)
-        except (OSError, yaml.YAMLError) as e:
+        except (OSError, UnicodeDecodeError, yaml.YAMLError) as e:
             self.report.warning(
                 title="Failed to read ODCS file",
                 message="Could not parse YAML; skipping",
@@ -1327,7 +1403,11 @@ class ODCSSource(StatefulIngestionSourceBase):
                 message="Could not fetch file from the object store / URL; skipping",
                 read_error=e,
             )
+            if isinstance(e, ObjectNotFoundError) or _http_status(e) in (404, 410):
+                self._missing_files.add(_reportable_url(uri))
             return None
+        if not _may_be_contract(raw_bytes):
+            self._other_files.add(_reportable_url(uri))
         try:
             raw_text = raw_bytes.decode("utf-8")
             raw_dict = _load_contract_yaml(raw_text)
@@ -1965,6 +2045,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         if isinstance(raw_id, str):
             self._contract_ids_read.add(raw_id.strip())
         if not self._validate(raw_dict, source_uri):
+            self._unusable_contracts.append(_reportable_url(source_uri))
             self.report.contracts_skipped += 1
             return
 
@@ -1978,6 +2059,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 message="Could not coerce ODCS document into the expected model; skipping",
                 context=f"{_reportable_url(source_uri)}: {e}",
             )
+            self._unusable_contracts.append(_reportable_url(source_uri))
             self.report.contracts_skipped += 1
             return
 
@@ -2028,7 +2110,6 @@ class ODCSSource(StatefulIngestionSourceBase):
             # No schema[] entries — nothing to emit.
             self.report.contracts_skipped += 1
             self.report.contracts_without_schema += 1
-            self._contracts_without_bindings += 1
             return
 
         self.report.contracts_parsed += 1
@@ -3954,7 +4035,8 @@ class ODCSSource(StatefulIngestionSourceBase):
             elif unread:
                 # A file or contract this run couldn't read may still put this
                 # urn in force, so nothing is deleted until a complete run,
-                # by this or by stale removal (which an unbound run doesn't pause).
+                # by this or by stale removal (which an unbound run pauses only for a
+                # contract it couldn't read, not for a failed listing).
                 self._keep_contract(urn)
                 self.report.info(
                     title="Retired ODCS contract's data contract kept: part of the run unread",
@@ -4437,7 +4519,16 @@ class ODCSSource(StatefulIngestionSourceBase):
         been when read. All are decided together, so holds that depend on each
         other (two contracts trading tables) don't hinge on read order."""
         if not self.config.bind_to_physical_dataset:
-            # Nothing is held, and stale removal works as it always has.
+            # Nothing is held. A contract that exists but couldn't be read still
+            # pauses stale removal: which urns it wrote isn't recorded. A path
+            # that couldn't be listed doesn't, as nothing shows it still exists.
+            unusable = [
+                name
+                for name in self._unusable_contract_names()
+                if name not in self._missing_files
+            ]
+            if unusable:
+                self._pause_stale_removal(unusable, removed=set())
             return
         unread = self._unread_input_names()
         writing, built, failed = self._build_held_contracts(bool(unread))
@@ -4552,8 +4643,8 @@ class ODCSSource(StatefulIngestionSourceBase):
         self.report.warning(
             title="Stale removal paused: part of the ODCS run couldn't be read",
             message="Nothing an earlier run wrote is soft-deleted in this run, since "
-            "what couldn't be read may still write it. Fix or remove what couldn't "
-            "be read to resume stale removal.",
+            "what couldn't be read may still write it. To resume stale removal, fix "
+            "or remove what couldn't be read, or leave it out of `path`.",
             context=context,
         )
 
@@ -4623,14 +4714,21 @@ class ODCSSource(StatefulIngestionSourceBase):
                     frontier.append(urn)
         return stay
 
+    def _unusable_contract_names(self) -> List[str]:
+        """Files this run skipped that are, or may be, data contracts."""
+        others = self._other_files - self._named_files
+        return [
+            name
+            for name in [*self.report.files_skipped, *self._unusable_contracts]
+            if name not in others
+        ]
+
     def _unread_input_names(self) -> List[str]:
         """Files, contracts and paths this run couldn't read, or a reason the
         run is incomplete: any of them may still write a blocker."""
-        unread = [*self.report.files_skipped, *self._unread_inputs]
-        if self.report.contracts_skipped > self._contracts_without_bindings + len(
-            self.report.files_skipped
-        ):
-            unread.append("a contract that failed to load or validate")
+        unread = list(
+            dict.fromkeys([*self._unusable_contract_names(), *self._unread_inputs])
+        )
         if self.report.failures:
             unread.append("a failure reported in this run")
         return unread
