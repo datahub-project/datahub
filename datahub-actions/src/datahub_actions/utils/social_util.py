@@ -74,6 +74,11 @@ def get_message_from_entity_change_event(
     datahub_graph: Optional[DataHubGraph],
     channel: str,
 ) -> Optional[str]:
+    """The message to post for an event, or None if it should not be posted."""
+    # A change to the values that are shown is also sent as STRUCTURED_PROPERTY.
+    if event.category == "STRUCTURED_PROPERTY_BY_SOURCE":
+        return None
+
     datahub_base_url = datahub_base_url.rstrip("/")
     actor_name = get_entity_name_from_urn(event.auditStamp.actor, datahub_graph)
     operation = {

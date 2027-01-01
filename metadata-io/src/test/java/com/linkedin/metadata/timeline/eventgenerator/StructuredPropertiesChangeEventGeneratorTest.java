@@ -539,4 +539,28 @@ public class StructuredPropertiesChangeEventGeneratorTest extends AbstractTestNG
         actual.get(2).getParameters().get("propertyUrn").toString());
     assertEquals("[\"3\",\"4\"]", actual.get(2).getParameters().get("propertyValues"));
   }
+
+  @Test
+  public void testReorderedValuesAreNotAChange() throws Exception {
+    String property = "urn:li:structuredProperty:io.acryl.propertyA";
+
+    List<ChangeEvent> actual =
+        new StructuredPropertyChangeEventGenerator()
+            .getChangeEvents(
+                Urn.createFromString(
+                    "urn:li:dataset:(urn:li:dataPlatform:hdfs,SampleHdfsDataset,PROD)"),
+                "dataset",
+                "structuredProperties",
+                new Aspect<>(
+                    buildStructuredProperties(buildAssignment(property, "1", "2")),
+                    new SystemMetadata()),
+                new Aspect<>(
+                    buildStructuredProperties(buildAssignment(property, "2", "1")),
+                    new SystemMetadata()),
+                new AuditStamp()
+                    .setActor(Urn.createFromString("urn:li:corpuser:__datahub_system"))
+                    .setTime(1L));
+
+    assertEquals(0, actual.size());
+  }
 }

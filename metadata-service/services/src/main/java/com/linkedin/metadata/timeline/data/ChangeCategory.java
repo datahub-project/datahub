@@ -39,7 +39,10 @@ public enum ChangeCategory {
   // Version lifecycle events — version created, promoted, or versionTag changed within a
   // VersionSet. Emitted for any entity type that carries VersionProperties. Does NOT cover
   // lifecycle-stage transitions (DRAFT → PUBLISHED etc.), which live on a separate aspect.
-  VERSIONING;
+  VERSIONING,
+  // Changes to what one attribution source assigned to a structured property, whether or not its
+  // values are the ones shown. Only sent as entity change events, never part of the timeline.
+  STRUCTURED_PROPERTY_BY_SOURCE;
 
   public static final Map<List<String>, ChangeCategory> COMPOUND_CATEGORIES;
 

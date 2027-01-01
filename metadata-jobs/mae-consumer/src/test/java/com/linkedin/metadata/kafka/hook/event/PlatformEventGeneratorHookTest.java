@@ -2109,8 +2109,24 @@ public class PlatformEventGeneratorHookTest {
                 "sourceDetails",
                 "{}"),
             actorUrn);
+    PlatformEvent bySourceEvent =
+        createChangeEvent(
+            DATASET_ENTITY_NAME,
+            Urn.createFromString(TEST_DATASET_URN),
+            ChangeCategory.STRUCTURED_PROPERTY_BY_SOURCE,
+            ChangeOperation.ADD,
+            propertyUrn.toString(),
+            ImmutableMap.of(
+                "propertyUrn",
+                propertyUrn.toString(),
+                "propertyValues",
+                "[\"testValue\"]",
+                "sourceDetails",
+                "{}"),
+            actorUrn);
 
-    verifyProducePlatformEvent(mockProducer, platformEvent);
+    verifyProducePlatformEvent(mockProducer, platformEvent, false);
+    verifyProducePlatformEvent(mockProducer, bySourceEvent);
   }
 
   @Test
@@ -2153,8 +2169,24 @@ public class PlatformEventGeneratorHookTest {
                 "sourceDetails",
                 "{}"),
             actorUrn);
+    PlatformEvent bySourceEvent =
+        createChangeEvent(
+            DATASET_ENTITY_NAME,
+            Urn.createFromString(TEST_DATASET_URN),
+            ChangeCategory.STRUCTURED_PROPERTY_BY_SOURCE,
+            ChangeOperation.REMOVE,
+            propertyUrn.toString(),
+            ImmutableMap.of(
+                "propertyUrn",
+                propertyUrn.toString(),
+                "propertyValues",
+                "[\"testValue\"]",
+                "sourceDetails",
+                "{}"),
+            actorUrn);
 
-    verifyProducePlatformEvent(mockProducer, platformEvent);
+    verifyProducePlatformEvent(mockProducer, platformEvent, false);
+    verifyProducePlatformEvent(mockProducer, bySourceEvent);
   }
 
   @Test
@@ -2207,8 +2239,26 @@ public class PlatformEventGeneratorHookTest {
                 "sourceDetails",
                 "{}"),
             actorUrn);
+    PlatformEvent bySourceEvent =
+        createChangeEvent(
+            DATASET_ENTITY_NAME,
+            Urn.createFromString(TEST_DATASET_URN),
+            ChangeCategory.STRUCTURED_PROPERTY_BY_SOURCE,
+            ChangeOperation.MODIFY,
+            propertyUrn.toString(),
+            ImmutableMap.of(
+                "propertyUrn",
+                propertyUrn.toString(),
+                "propertyValues",
+                "[\"newValue\"]",
+                "sourceDetails",
+                "{}",
+                "removedPropertyValues",
+                "[\"oldValue\"]"),
+            actorUrn);
 
-    verifyProducePlatformEvent(mockProducer, platformEvent);
+    verifyProducePlatformEvent(mockProducer, platformEvent, false);
+    verifyProducePlatformEvent(mockProducer, bySourceEvent);
   }
 
   private PlatformEvent createChangeEvent(
@@ -2280,6 +2330,8 @@ public class PlatformEventGeneratorHookTest {
         EDITABLE_SCHEMA_METADATA_ASPECT_NAME, new EditableSchemaMetadataChangeEventGenerator());
     registry.register(
         STRUCTURED_PROPERTIES_ASPECT_NAME, new StructuredPropertyChangeEventGenerator());
+    registry.register(
+        STRUCTURED_PROPERTIES_ASPECT_NAME, new StructuredPropertyBySourceChangeEventGenerator());
 
     // Entity Lifecycle change event generators
     registry.register(DATASET_KEY_ASPECT_NAME, new EntityKeyChangeEventGenerator<>());

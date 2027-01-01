@@ -95,8 +95,8 @@ class TeamsNotificationAction(Action):
                     self.ctx.graph.graph if self.ctx.graph else None,
                     channel="teams",
                 )
-                message_card = self._new_card()
-                post_message(message_card, semantic_message)
+                if semantic_message:
+                    post_message(self._new_card(), semantic_message)
             else:
                 logger.debug("Skipping message because it didn't match our filter")
         except Exception as e:

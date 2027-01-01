@@ -17,6 +17,7 @@ import com.linkedin.structured.StructuredPropertyValueAssignment;
 import jakarta.json.JsonPatch;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -128,7 +129,8 @@ public class StructuredPropertyChangeEventGenerator
                 baseAssignment,
                 entityUrn,
                 auditStamp));
-      } else if (!baseAssignment.getValues().equals(targetAssignment.getValues())) {
+      } else if (!new HashSet<>(baseAssignment.getValues())
+          .equals(new HashSet<>(targetAssignment.getValues()))) {
         changeEvents.add(
             buildChangeEvent(
                 ChangeOperation.MODIFY,
