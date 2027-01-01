@@ -78,10 +78,14 @@ Configs". On top of that:
 
 ## Partial reads and stale-entity removal
 
-- (blocking) A capped, denied, timed-out or otherwise partial listing is `report.failure`,
-  not `warning`: only `report.failures` stops `StaleEntityRemovalHandler` from soft-deleting
-  everything it did not see (`source/state/stale_entity_removal_handler.py`). Example:
-  `source/bigquery_v2/bigquery_schema_gen.py`.
+- (blocking) A listing that fails (denied, timed out, 5xx) is retried if the error is transient,
+  then reported with `report.warning` naming the part that is missing. Stale removal still runs
+  and soft-deletes what was not seen, limited by `fail_safe_threshold`. Don't keep those entities
+  in the stale-removal state: a keep is only for what is known to exist.
+- (blocking) An item that was listed but can't be read or parsed is known to exist: keep what it
+  wrote in the last run, and `report.warning`.
+- (blocking) A listing cut short by the connector's own cap is `report.failure`: a retry doesn't
+  help, and every run would soft-delete what is past the cap.
 - Never drop data silently: every `except` on the ingestion path ends in a `report.*` call
   or a counter. No broad `except Exception: pass`.
 - Release per-run resources (connections, temp tables, warehouses) in `finally` or `close()`.

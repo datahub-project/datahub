@@ -34,10 +34,10 @@ full registration chain, then:
 
 ## Stale-entity removal
 
-If a stateful source hits a listing cap, permission error, timeout or partial
-read, reports it via `report.warning` (or a log) and carries on, then:
+If a stateful source only warns after hitting its own listing cap, or drops an item it listed
+but couldn't read instead of keeping it, then:
 
-- High data loss. Only `report.failures` suppresses soft-deletion.
+- High data loss. A listing that failed after retries is different: a warning is intended there.
 
 ## Tests that cannot fail
 
