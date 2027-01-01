@@ -184,6 +184,7 @@ class Run:
     missing_path: bool = False
     fail_safe_threshold: float = 100.0
     bind: bool = True
+    config: Dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -225,6 +226,7 @@ def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> 
                         "remove_stale_metadata": run.stale_removal,
                         "fail_safe_threshold": run.fail_safe_threshold,
                     },
+                    **run.config,
                 },
             },
             "sink": {"type": "file", "config": {"filename": str(output)}},
@@ -992,12 +994,35 @@ def test_no_table_loses_its_contract(tmp_path: pathlib.Path, name: str) -> None:
     assert _live_by_table(datahub) == expected
 
 
-def test_unbound_run_with_an_unreadable_file_removes_as_before(
-    tmp_path: pathlib.Path,
+_PAUSED = "Stale removal paused: part of the ODCS run couldn't be read"
+
+
+@pytest.mark.parametrize(
+    "broken, config",
+    [
+        ("id: [unclosed\n", {}),
+        ("", {}),
+        ("apiVersion: v3.1.0\nkind: DataContract\nschema: 5\n", {}),
+        (
+            "apiVersion: v3.1.0\nkind: DataContract\nversion: 1.0.0\n",
+            {"strict_validation": True},
+        ),
+        ("apiVersion: v9.9.9\nkind: DataContract\nid: c2\n", {}),
+    ],
+    ids=["unparseable", "empty", "invalid", "fails-strict", "unsupported-version"],
+)
+def test_unbound_run_keeps_what_an_unreadable_contract_wrote(
+    tmp_path: pathlib.Path, broken: str, config: Dict[str, Any]
 ) -> None:
-    # Without bind_to_physical_dataset, stale removal isn't paused: the
-    # unreadable file's contract goes, as it did before physical binding.
     datahub = FakeDataHub()
+    # strict_validation needs the server's host and port.
+    files = {
+        name: _contract(contract_id, [entry]).replace(
+            "    type: postgres\n",
+            "    type: postgres\n    host: db.example.internal\n    port: 5432\n",
+        )
+        for name, contract_id, entry in (("a.yaml", "c1", "a"), ("b.yaml", "c2", "b"))
+    }
     with (
         patch(
             "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
@@ -1008,18 +1033,58 @@ def test_unbound_run_with_an_unreadable_file_removes_as_before(
             return_value=datahub.graph,
         ),
     ):
-        files = {"a.yaml": _contract("c1", ["a"]), "b.yaml": _contract("c2", ["b"])}
-        _run(tmp_path, datahub, 0, Run(files, bind=False))
-        second = _run(
+        _run(tmp_path, datahub, 0, Run(files, bind=False, config=config))
+        broken_run = _run(
             tmp_path,
             datahub,
             1,
-            Run({**files, "b.yaml": "id: [unclosed\n"}, bind=False),
+            Run({**files, "b.yaml": broken}, bind=False, config=config),
         )
+        # Kept urns stay in the checkpoint, so deleting the file still cleans up.
+        gone_run = _run(
+            tmp_path,
+            datahub,
+            2,
+            Run({"a.yaml": files["a.yaml"]}, bind=False, config=config),
+        )
+    # Datasets and assertions too, which soft_deleted leaves out.
+    assert '"removed": true' not in (tmp_path / "run1.json").read_text()
+    assert broken_run.soft_deleted == []
+    assert _PAUSED in broken_run.warnings
+    assert gone_run.soft_deleted == [_c("c2/b")]
+    assert _PAUSED not in gone_run.warnings
+
+
+def test_yaml_that_is_no_contract_does_not_pause_stale_removal(
+    tmp_path: pathlib.Path,
+) -> None:
+    """Directories are scanned for every .yaml, so a file that is never going to
+    be a contract would otherwise stop cleanup in every run."""
+    datahub = FakeDataHub()
+    others = {
+        "compose.yaml": "services:\n  web:\n    image: nginx\n",
+        "deploy.yaml": "apiVersion: apps/v1\nkind: Deployment\nmetadata: {}\n",
+    }
+    kept = {"a.yaml": _contract("c1", ["a"]), **others}
+    with (
+        patch(
+            "datahub.ingestion.run.pipeline.DataHubGraph", return_value=datahub.graph
+        ),
+        patch(
+            "datahub.ingestion.source.state_provider."
+            "datahub_ingestion_checkpointing_provider.DataHubGraph",
+            return_value=datahub.graph,
+        ),
+    ):
+        _run(
+            tmp_path,
+            datahub,
+            0,
+            Run({**kept, "b.yaml": _contract("c2", ["b"])}, bind=False),
+        )
+        second = _run(tmp_path, datahub, 1, Run(kept, bind=False))
     assert second.soft_deleted == [_c("c2/b")]
-    assert "Stale removal paused: part of the ODCS run couldn't be read" not in (
-        second.warnings
-    )
+    assert _PAUSED not in second.warnings
 
 
 def test_shared_urn_held_first_and_not_written_says_so(tmp_path: pathlib.Path) -> None:

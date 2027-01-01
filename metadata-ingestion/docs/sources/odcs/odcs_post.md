@@ -131,6 +131,17 @@ The rest of this mapping:
   couldn't be read. A table whose contracts couldn't be looked up gets no new contract in
   that run. Without a DataHub connection the contract is written unchecked.
 
+#### Contracts that can't be read
+
+- If a contract file can't be read, parsed or validated, stale removal removes nothing in that
+  run, so one bad commit doesn't soft-delete what the contract wrote. A warning names the file.
+  Cleanup resumes once the file is fixed, removed or left out of `path`.
+- A file that parses but doesn't say it's a data contract (`kind: DataContract`) doesn't pause
+  cleanup. One that isn't valid YAML does, since it can't be told apart from a broken contract:
+  if the directory holds templates, point `path` at the contracts only, for example with a glob.
+- With `bind_to_physical_dataset`, cleanup also pauses for anything else the run couldn't read
+  (see above).
+
 #### Data contracts
 
 One native `dataContract` is emitted per `schema[]` entry (`emit_data_contract`, on by

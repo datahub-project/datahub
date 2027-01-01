@@ -877,6 +877,9 @@ class ODCSSource(StatefulIngestionSourceBase):
         self._contracts_without_bindings = 0
         # Paths this run couldn't list; a contract there may still be written.
         self._unread_inputs: List[str] = []
+        # Paths and contracts known to exist that this run couldn't read or
+        # validate, apart from report.files_skipped.
+        self._unusable_contracts: List[str] = []
         # Per-run caches of the physical-table contract lookups.
         self._linked_contracts_by_table: Dict[str, List[str]] = {}
         self._contract_is_live: Dict[str, bool] = {}
@@ -1037,6 +1040,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             via_directory = self._symlinked_directory_between(candidate, root)
         except OSError as e:
             self._unread_inputs.append(str(candidate))
+            self._unusable_contracts.append(str(candidate))
             self.report.warning(
                 title="Could not read an ODCS path",
                 message="The path could not be checked, so it was skipped.",
@@ -1204,6 +1208,17 @@ class ODCSSource(StatefulIngestionSourceBase):
     def _matches_extension_name(self, name: str) -> bool:
         lowered = name.lower()
         return any(lowered.endswith(ext.lower()) for ext in self.config.file_extensions)
+
+    def _note_invalid_contract(self, raw_dict: dict, source_uri: str) -> None:
+        """Directories are scanned for every .yaml, so only a file that says it
+        is a data contract counts: another tool's would stop cleanup in every run."""
+        kind = raw_dict.get("kind")
+        if kind is None:
+            is_contract = "apiVersion" in raw_dict
+        else:
+            is_contract = str(kind).strip().lower() == "datacontract"
+        if is_contract:
+            self._unusable_contracts.append(_reportable_url(source_uri))
 
     def _validate(self, raw_dict: dict, source_uri: str) -> bool:
         api_version = (raw_dict.get("apiVersion") or "").lstrip("v")
@@ -1965,6 +1980,7 @@ class ODCSSource(StatefulIngestionSourceBase):
         if isinstance(raw_id, str):
             self._contract_ids_read.add(raw_id.strip())
         if not self._validate(raw_dict, source_uri):
+            self._note_invalid_contract(raw_dict, source_uri)
             self.report.contracts_skipped += 1
             return
 
@@ -1978,6 +1994,7 @@ class ODCSSource(StatefulIngestionSourceBase):
                 message="Could not coerce ODCS document into the expected model; skipping",
                 context=f"{_reportable_url(source_uri)}: {e}",
             )
+            self._note_invalid_contract(raw_dict, source_uri)
             self.report.contracts_skipped += 1
             return
 
@@ -3954,7 +3971,8 @@ class ODCSSource(StatefulIngestionSourceBase):
             elif unread:
                 # A file or contract this run couldn't read may still put this
                 # urn in force, so nothing is deleted until a complete run,
-                # by this or by stale removal (which an unbound run doesn't pause).
+                # by this or by stale removal (which an unbound run pauses only for a
+                # contract it couldn't read, not for a failed listing).
                 self._keep_contract(urn)
                 self.report.info(
                     title="Retired ODCS contract's data contract kept: part of the run unread",
@@ -4437,7 +4455,12 @@ class ODCSSource(StatefulIngestionSourceBase):
         been when read. All are decided together, so holds that depend on each
         other (two contracts trading tables) don't hinge on read order."""
         if not self.config.bind_to_physical_dataset:
-            # Nothing is held, and stale removal works as it always has.
+            # Nothing is held. A contract that exists but couldn't be read still
+            # pauses stale removal: which urns it wrote isn't recorded. A path
+            # that couldn't be listed doesn't, as nothing shows it still exists.
+            unusable = [*self.report.files_skipped, *self._unusable_contracts]
+            if unusable:
+                self._pause_stale_removal(unusable, removed=set())
             return
         unread = self._unread_input_names()
         writing, built, failed = self._build_held_contracts(bool(unread))
@@ -4552,8 +4575,8 @@ class ODCSSource(StatefulIngestionSourceBase):
         self.report.warning(
             title="Stale removal paused: part of the ODCS run couldn't be read",
             message="Nothing an earlier run wrote is soft-deleted in this run, since "
-            "what couldn't be read may still write it. Fix or remove what couldn't "
-            "be read to resume stale removal.",
+            "what couldn't be read may still write it. To resume stale removal, fix "
+            "or remove what couldn't be read, or leave it out of `path`.",
             context=context,
         )
 
