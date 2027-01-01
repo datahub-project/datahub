@@ -148,6 +148,11 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
     backing_jobs_linked: int = 0
     backing_jobs_skipped_run_not_read: int = 0
     backing_jobs_skipped_task_not_found: int = 0
+    # Listed by an earlier ingestion too, and still without a task run to link to.
+    backing_jobs_relisted: int = 0
+    pipelines_checked_by_name: int = 0
+    pipeline_lists_after_missing_run: int = 0
+    training_jobs_skipped_by_cap: int = 0
     pipeline_lineage_patches_sent: int = 0
     pipeline_lineage_links_sent: int = 0
     model_links_producer_task_run: int = 0
@@ -228,6 +233,22 @@ class VertexAISourceReport(StaleEntityRemovalSourceReport):
     def report_backing_job_skipped_task_not_found(self) -> None:
         with _COUNTER_LOCK:
             self.backing_jobs_skipped_task_not_found += 1
+
+    def report_backing_job_relisted(self) -> None:
+        with _COUNTER_LOCK:
+            self.backing_jobs_relisted += 1
+
+    def report_pipeline_checked_by_name(self) -> None:
+        with _COUNTER_LOCK:
+            self.pipelines_checked_by_name += 1
+
+    def report_pipeline_list_after_missing_run(self) -> None:
+        with _COUNTER_LOCK:
+            self.pipeline_lists_after_missing_run += 1
+
+    def report_training_jobs_skipped_by_cap(self, count: int) -> None:
+        with _COUNTER_LOCK:
+            self.training_jobs_skipped_by_cap += count
 
     def report_pipeline_lineage_sent(self, patches: int, links: int) -> None:
         with _COUNTER_LOCK:

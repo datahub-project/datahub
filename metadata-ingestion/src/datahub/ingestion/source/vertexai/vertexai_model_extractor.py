@@ -40,6 +40,7 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     LINEAGE_ONLY_WRITE_SKIPPED,
     LINEAGE_ONLY_WRITE_SKIPPED_TITLE,
     MODEL_ASPECT_READ_BATCH,
+    MODEL_KEEP_CALLS,
     NON_DATAHUB_SINK_TYPES,
     ORDER_BY_UPDATE_TIME_DESC,
     PIPELINE_BILLING_LABEL,
@@ -53,7 +54,6 @@ from datahub.ingestion.source.vertexai.vertexai_constants import (
     ResourceCategory,
     ResourceKinds,
     ResourceReads,
-    ResourceTypes,
 )
 from datahub.ingestion.source.vertexai.vertexai_models import (
     EndpointDeploymentCustomProperties,
@@ -77,14 +77,11 @@ from datahub.ingestion.source.vertexai.vertexai_scope import (
     StoredLinksReadError,
     datahub_error_kind,
 )
-from datahub.ingestion.source.vertexai.vertexai_state import VertexAIStateHandler
 from datahub.ingestion.source.vertexai.vertexai_utils import (
     VertexCaller,
-    filter_by_update_time,
     gen_resource_subfolder_container,
     get_actor_from_labels,
     list_labelled_model_versions,
-    log_checkpoint_time,
     log_progress,
     merge_links,
     rate_limited_gapic_list,
@@ -108,8 +105,6 @@ from datahub.utilities.urns.urn import guess_entity_type
 
 logger = logging.getLogger(__name__)
 
-
-_MODEL_KEEP_CALLS = (DetailCalls.MODEL_LOOKUP, DetailCalls.ENDPOINT_LIST)
 
 _STORED_ASPECTS: Dict[str, List[str]] = {
     MlModelUrn.ENTITY_TYPE: [
@@ -206,7 +201,6 @@ class VertexAIModelExtractor:
         yield_common_aspects_fn: YieldCommonAspectsProtocol,
         model_usage_tracker: ModelUsageTracker,
         platform: str,
-        state_handler: VertexAIStateHandler,
         report: VertexAISourceReport,
         get_scope_fn: Callable[[], Scope],
         stopped_scopes: StoppedScopes,
@@ -224,7 +218,6 @@ class VertexAIModelExtractor:
         self._yield_common_aspects = yield_common_aspects_fn
         self.model_usage_tracker = model_usage_tracker
         self.platform = platform
-        self.state_handler = state_handler
         self._caller = caller
         self.report = report
         self._graph = graph
@@ -441,7 +434,7 @@ class VertexAIModelExtractor:
         as they were: without the versions, or the deployments each version
         lists, they cannot be written."""
         lost_for_good = False
-        if self._stopped.any_transient(self._get_scope(), _MODEL_KEEP_CALLS):
+        if self._stopped.any_transient(self._get_scope(), MODEL_KEEP_CALLS):
             self.report.report_item_kept_after_stop()
             versions = None
         else:
@@ -463,12 +456,6 @@ class VertexAIModelExtractor:
 
     def get_evaluation_workunits(self) -> Iterable[MetadataWorkUnit]:
         logger.info("Fetching Models for evaluation extraction from Vertex AI")
-
-        last_checkpoint_millis = self.state_handler.get_last_update_time(
-            ResourceTypes.MODEL_EVALUATION
-        )
-        if last_checkpoint_millis:
-            log_checkpoint_time(last_checkpoint_millis, "ModelEvaluation")
 
         registered_models = self._list_models()
         total_evaluations = 0
@@ -493,24 +480,10 @@ class VertexAIModelExtractor:
             evaluations = result.value
             evaluations.sort(key=attrgetter(CREATE_TIME_FIELD), reverse=True)
 
-            if last_checkpoint_millis:
-                evaluations = filter_by_update_time(
-                    evaluations,
-                    last_checkpoint_millis,
-                    time_field="create_time",
-                    resource_type="model evaluations",
-                )
-
             if self.config.max_evaluations_per_model is not None:
                 evaluations = evaluations[: self.config.max_evaluations_per_model]
 
             for evaluation in evaluations:
-                if hasattr(evaluation, CREATE_TIME_FIELD) and evaluation.create_time:
-                    self.state_handler.update_resource_timestamp(
-                        ResourceTypes.MODEL_EVALUATION,
-                        int(evaluation.create_time.timestamp() * 1000),
-                    )
-
                 total_evaluations += 1
                 log_progress(total_evaluations, None, "model evaluations")
                 logger.debug(

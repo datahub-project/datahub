@@ -4,10 +4,9 @@ import tempfile
 import threading
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from datetime import timedelta
 from functools import partial
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Generator, Iterator, List, Optional, Tuple
 from unittest.mock import MagicMock, PropertyMock, call, patch
 
 import pytest
@@ -136,7 +135,6 @@ from datahub.metadata.schema_classes import (
 from datahub.metadata.urns import DataFlowUrn, DataJobUrn
 from datahub.utilities.urns.urn import guess_entity_type
 from tests.integration.vertexai.mock_vertexai import (
-    MOCK_CREATE_TIME,
     OnePagePager,
     StoredAspectsGraph,
     datahub_http_error,
@@ -1751,7 +1749,8 @@ def test_lost_reads_keep_one_entry_per_read_and_region() -> None:
     assert "loss=temporary" in experiments
 
 
-def test_a_project_that_raises_still_lists_its_lost_reads() -> None:
+@pytest.mark.parametrize("closed_early", [False, True])
+def test_a_project_cut_short_still_lists_its_lost_reads(closed_early: bool) -> None:
     source = _training_source()
     source._carry = MagicMock()
 
@@ -1759,13 +1758,19 @@ def test_a_project_that_raises_still_lists_its_lost_reads() -> None:
         DetailReader(source.report, source._stopped, source._current_scope)(
             "endpoint_list", MagicMock(side_effect=NotFound("gone"))
         )
+        yield MagicMock()
         raise _service_disabled()
-        yield
 
     with patch.object(
         source, "_gen_workunits_for_project", side_effect=raise_after_a_loss
     ):
-        list(source.get_workunits_internal())
+        stream = source.get_workunits_internal()
+        assert isinstance(stream, Generator)
+        next(stream)
+        if closed_early:
+            stream.close()
+        else:
+            list(stream)
 
     lost = source.report.lost_reads["proj-one"]
     assert any("resource=endpoint_list" in c for c in lost)
@@ -2155,23 +2160,6 @@ def test_model_evaluation_of_kept_model_writes_no_model_version() -> None:
     urns = _written(workunits)
     assert any(urn.startswith("urn:li:mlModelDeployment:") for urn in urns)
     assert not any(urn.startswith("urn:li:mlModel:") for urn in urns)
-
-
-def test_model_incremental_run_skips_evaluations_older_than_the_checkpoint() -> None:
-    source = _model_source(include_models=False, include_evaluations=True)
-    old, new = gen_mock_model_evaluation(1), gen_mock_model_evaluation(2)
-    _mock(new).create_time = MOCK_CREATE_TIME + timedelta(days=1)
-    checkpoint = int((MOCK_CREATE_TIME + timedelta(hours=1)).timestamp() * 1000)
-
-    with patch.object(
-        source.model_extractor.state_handler,
-        "get_last_update_time",
-        return_value=checkpoint,
-    ):
-        workunits = _read_models(source, [gen_mock_model(1)], evaluations=[old, new])
-
-    (evaluation,) = [u for u in _written(workunits) if ".model_evaluation." in u]
-    assert evaluation.endswith("evaluations/2,PROD)")
 
 
 def test_model_evaluation_list_failure_keeps_evaluation_kind() -> None:
@@ -3334,6 +3322,7 @@ def test_pipeline_task_details_transient_keeps_flow_and_tasks() -> None:
     source = _pipeline_source()
     first, second = get_mock_pipeline_job(), get_mock_pipeline_job()
     _mock(second).name = "mock_pipeline_job_2"
+    _mock(second).resource_name = "projects/123/locations/us-central1/pipelineJobs/2"
     _fail_task_details(first, _throttled())
     _fail_task_details(second, _throttled())
 
@@ -3498,6 +3487,9 @@ def _read_failed_lookup(
     listed = [get_mock_pipeline_job() for _ in range(jobs)]
     for number, job in enumerate(listed):
         _mock(job).name = f"mock_pipeline_job_{number}"
+        _mock(
+            job
+        ).resource_name = f"projects/123/locations/us-central1/pipelineJobs/{number}"
         _fail_task_details(job, error)
     return source, _read_pipelines(source, listed)
 

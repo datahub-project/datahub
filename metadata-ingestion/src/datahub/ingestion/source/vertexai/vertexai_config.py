@@ -6,7 +6,7 @@ from typing import Any, Dict, List, Optional
 
 from pydantic import Field, field_validator, model_validator
 
-from datahub.configuration.common import AllowDenyPattern
+from datahub.configuration.common import AllowDenyPattern, HiddenFromDocs
 from datahub.configuration.source_common import (
     EnvConfigMixin,
     LowerCaseDatasetUrnConfigMixin,
@@ -28,6 +28,7 @@ from datahub.ingestion.source.state.stateful_ingestion_base import (
     StatefulIngestionConfigBase,
 )
 from datahub.ingestion.source.vertexai.vertexai_constants import (
+    DEFAULT_LOOKBACK_DAYS,
     IngestionLimits,
     MLMetadataDefaults,
     TrainingJobTypes,
@@ -138,8 +139,8 @@ class VertexAIConfig(
     max_training_jobs_per_type: Optional[int] = Field(
         default=IngestionLimits.DEFAULT_MAX_TRAINING_JOBS_PER_TYPE,
         le=IngestionLimits.ABSOLUTE_MAX_TRAINING_JOBS_PER_TYPE,
-        description=f"Maximum training jobs per type (CustomJob, AutoML, etc.). Jobs are read in the order Vertex AI "
-        f"returns them, because the connector requests no order, and the limit keeps the first ones of each type. "
+        description=f"Maximum training jobs per type (CustomJob, AutoML, etc.). Vertex AI does not sort its job lists, "
+        f"so the limit keeps an arbitrary subset of the jobs listed for each type. "
         f"Default: {IngestionLimits.DEFAULT_MAX_TRAINING_JOBS_PER_TYPE}, "
         f"Max: {IngestionLimits.ABSOLUTE_MAX_TRAINING_JOBS_PER_TYPE}. Set to None for unlimited (not recommended). "
         "Custom jobs that pipeline tasks ran count toward this limit, although with include_pipelines on they are written as job records, not Training Jobs.",
@@ -232,6 +233,16 @@ class VertexAIConfig(
     stateful_ingestion: Optional[StatefulStaleMetadataRemovalConfig] = Field(
         default=None,
         description="Stateful ingestion configuration for tracking and removing stale metadata.",
+    )
+    skip_unchanged_runs: HiddenFromDocs[bool] = Field(
+        default=False,
+        description="Not available yet, so it has no effect: every ingestion reads all pipeline runs and training jobs.",
+    )
+    initial_lookback_days: HiddenFromDocs[int] = Field(
+        default=DEFAULT_LOOKBACK_DAYS,
+        ge=1,
+        le=90,
+        description="Has no effect yet, because `skip_unchanged_runs` is not available.",
     )
 
     @field_validator("project_ids", mode="before")

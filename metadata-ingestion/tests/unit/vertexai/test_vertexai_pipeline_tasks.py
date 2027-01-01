@@ -1507,38 +1507,6 @@ def test_no_job_records_without_listing(case: str) -> None:
     assert not {"main_job_record", "failed_job_records"} & properties.keys()
 
 
-def test_held_jobs_do_not_advance_checkpoint() -> None:
-    source = bare_source()
-    jobs = [gen_custom_job_from_fixture(data) for data in listed_custom_jobs()]
-    # Only the flaky task (id ...05) of billing id ...01 is read: jobs 6 and 7 match.
-    parents = {"1000000000000000001": {"1000000000000000005": run(f"{CACHE1}_flaky")}}
-    handler = source.training_extractor.state_handler
-    with (
-        patch.object(handler, "get_last_update_time", return_value=1),
-        patch.object(handler, "update_resource_timestamp") as update,
-        serve_listings(
-            "datahub.ingestion.source.vertexai.vertexai_training_extractor",
-            side_effect=lambda cls, *_a, **_k: (
-                jobs if cls.__name__ == "CustomJob" else []
-            ),
-        ),
-    ):
-        list(source.training_extractor.get_workunits())
-        update.assert_not_called()
-        list(
-            source.training_extractor.gen_backing_job_records(
-                parents, run_not_read=[], task_not_found=[]
-            )
-        )
-    recorded = {call.args[1] for call in update.call_args_list}
-    written = {
-        int(job.update_time.timestamp() * 1000)
-        for job in jobs
-        if job.name in (FLAKY_MAIN, FLAKY_FAILED)
-    }
-    assert recorded == written
-
-
 def test_backing_job_parents_do_not_outlive_the_region() -> None:
     left: List[Dict[str, Dict[str, str]]] = []
 
@@ -1550,7 +1518,7 @@ def test_backing_job_parents_do_not_outlive_the_region() -> None:
 
 
 @pytest.mark.parametrize("path", ["transient_stop", "keep_previous_detail"])
-def test_kept_job_is_neither_linked_nor_checkpointed(path: str) -> None:
+def test_kept_job_is_not_linked(path: str) -> None:
     source = bare_source(use_ml_metadata_for_lineage=True)
     extractor = source.training_extractor
     jobs = [gen_custom_job_from_fixture(data) for data in listed_custom_jobs()]
@@ -1565,8 +1533,6 @@ def test_kept_job_is_neither_linked_nor_checkpointed(path: str) -> None:
         )
     )
     with (
-        patch.object(extractor.state_handler, "get_last_update_time", return_value=1),
-        patch.object(extractor.state_handler, "update_resource_timestamp") as update,
         serve_listings(
             "datahub.ingestion.source.vertexai.vertexai_training_extractor",
             side_effect=lambda cls, *_a, **_k: (
@@ -1578,11 +1544,14 @@ def test_kept_job_is_neither_linked_nor_checkpointed(path: str) -> None:
         list(extractor.get_workunits())
         assert not list(
             extractor.gen_backing_job_records(
-                parents, run_not_read=[], task_not_found=[]
+                parents,
+                read_again=set(),
+                pipelines_lost=False,
+                run_not_read=[],
+                task_not_found=[],
             )
         )
     assert source.report.backing_jobs_linked == 0
-    update.assert_not_called()
 
 
 def test_held_jobs_are_joined_only_in_their_own_region() -> None:
@@ -1604,38 +1573,17 @@ def test_held_jobs_are_joined_only_in_their_own_region() -> None:
             list(extractor.get_workunits())
             list(
                 extractor.gen_backing_job_records(
-                    parents, run_not_read=run_not_read, task_not_found=task_not_found
+                    parents,
+                    read_again=set(),
+                    pipelines_lost=False,
+                    run_not_read=run_not_read,
+                    task_not_found=task_not_found,
                 )
             )
             skipped.append(run_not_read + task_not_found)
     assert source.report.backing_jobs_linked == 2
     assert skipped[0]
     assert skipped[1] == []
-
-
-def test_join_records_no_checkpoint_time_without_an_earlier_one() -> None:
-    source = bare_source()
-    jobs = [gen_custom_job_from_fixture(data) for data in listed_custom_jobs()]
-    parents = {"1000000000000000001": {"1000000000000000005": run(f"{CACHE1}_flaky")}}
-    handler = source.training_extractor.state_handler
-    with (
-        patch.object(handler, "get_last_update_time", return_value=None),
-        patch.object(handler, "update_resource_timestamp") as update,
-        serve_listings(
-            "datahub.ingestion.source.vertexai.vertexai_training_extractor",
-            side_effect=lambda cls, *_a, **_k: (
-                jobs if cls.__name__ == "CustomJob" else []
-            ),
-        ),
-    ):
-        list(source.training_extractor.get_workunits())
-        list(
-            source.training_extractor.gen_backing_job_records(
-                parents, run_not_read=[], task_not_found=[]
-            )
-        )
-    assert source.report.backing_jobs_linked == 2
-    update.assert_not_called()
 
 
 @pytest.mark.parametrize(
@@ -1966,29 +1914,37 @@ def test_refused_pipeline_list_names_held_jobs_only_with_job_records(
     assert failure.message.endswith(PIPELINE_LIST_LOST_JOBS) is carried
 
 
-def test_pipeline_read_stopped_partway_links_jobs_of_runs_read() -> None:
+def fail_after_first_run(error: Exception) -> Any:
     original = VertexAIPipelineExtractor._get_pipeline_workunits
     calls: List[None] = []
 
-    def fail_after_first_run(
+    def write(
         extractor: VertexAIPipelineExtractor, *args: Any, **kwargs: Any
     ) -> Iterator[Any]:
         calls.append(None)
         if len(calls) > 1:
-            raise ValueError("error while writing a later run")
+            raise error
         yield from original(extractor, *args, **kwargs)
 
+    return patch.object(VertexAIPipelineExtractor, "_get_pipeline_workunits", write)
+
+
+def jobs_world_read_from_cache_first_run() -> List[Fixture]:
+    # The run that changed last is read first.
+    first = {**load_fixture("cache_first_run"), "updateTime": "2026-11-23T11:00:00Z"}
+    return [first, *JOBS_WORLD[1:]]
+
+
+def test_pipeline_read_stopped_partway_links_jobs_of_runs_read() -> None:
     with tempfile.TemporaryDirectory() as tmp_dir:
         sink_path = Path(tmp_dir) / "mcps.json"
         with (
-            patch.object(
-                VertexAIPipelineExtractor,
-                "_get_pipeline_workunits",
-                fail_after_first_run,
-            ),
+            fail_after_first_run(ValueError("error while writing a later run")),
             pytest.raises(PipelineExecutionError) as raised,
         ):
-            run_pipeline_fixtures(JOBS_WORLD, str(sink_path))
+            run_pipeline_fixtures(
+                jobs_world_read_from_cache_first_run(), str(sink_path)
+            )
         urns = {mcp["entityUrn"] for mcp in json.loads(sink_path.read_text())}
     # cache_first_run is read first; cache_hit_run, whose run names no job, fails.
     assert sorted(u for u in urns if u.startswith(job_record(""))) == sorted(
@@ -2071,24 +2027,14 @@ def test_job_whose_task_is_not_found_is_named_before_unread_runs() -> None:
 
 
 def test_job_whose_task_is_not_found_is_warned_when_pipeline_list_lost() -> None:
-    original = VertexAIPipelineExtractor._get_pipeline_workunits
-    calls: List[None] = []
-
-    def fail_after_first_run(
-        extractor: VertexAIPipelineExtractor, *args: Any, **kwargs: Any
-    ) -> Iterator[Any]:
-        calls.append(None)
-        if len(calls) > 1:
-            raise RetryError("retries exhausted", cause=ServiceUnavailable("busy"))
-        yield from original(extractor, *args, **kwargs)
-
     orphan = extra_job(
         "1000000000000000993", "1000000000000000001", "1000000000000000999"
     )
-    with patch.object(
-        VertexAIPipelineExtractor, "_get_pipeline_workunits", fail_after_first_run
-    ):
-        _, report = run_world_with_report(JOBS_WORLD, extra_custom_jobs=[orphan])
+    lost = RetryError("retries exhausted", cause=ServiceUnavailable("busy"))
+    with fail_after_first_run(lost):
+        _, report = run_world_with_report(
+            jobs_world_read_from_cache_first_run(), extra_custom_jobs=[orphan]
+        )
     assert report.backing_jobs_skipped_run_not_read == 3
     (warning,) = skipped_backing_job_warnings(report)
     (context,) = warning.context
@@ -2211,9 +2157,13 @@ def test_task_lineage_flushes_at_threshold() -> None:
 def test_repeated_links_do_not_count_toward_the_flush() -> None:
     one_run = lineage_patches(run_world(["loop_run"]))
     links_of_one_run = sum(len(ops) for patches in one_run.values() for ops in patches)
-    # Counted once, the links of three identical runs never reach the threshold.
+    run = load_fixture("loop_run")
+    same_links: List[Fixture] = [
+        {**run, "name": f"{run['name']}-{copy}"} for copy in range(3)
+    ]
+    # Counted once, the links of three runs alike never reach the threshold.
     with patch(f"{EXTRACTOR}.LINEAGE_FLUSH_PENDING_LINKS", links_of_one_run + 1):
-        patched = lineage_patches(run_world(["loop_run"] * 3))
+        patched = lineage_patches(run_world(same_links))
     assert patched
     assert all(len(task_patches) == 1 for task_patches in patched.values())
 
@@ -2276,15 +2226,15 @@ def read_region_pipelines(
 
 
 def test_task_lineage_flushed_when_region_read_fails() -> None:
-    (first,) = loop_run_copies(1)
-    error = RuntimeError("listing")
+    first, second = loop_run_copies(2)
+    error = RuntimeError("second run")
 
     def listing(*_args: Any, **_kwargs: Any) -> Iterator[Any]:
-        yield gen_pipeline_job_from_fixture(first)
-        raise error
+        yield from map(gen_pipeline_job_from_fixture, (first, second))
 
     source = bare_source()
-    links = read_region_pipelines(source, listing)
+    with fail_after_first_run(error):
+        links = read_region_pipelines(source, listing)
     assert links == union_of_single_runs([first])
     lost = source._ledger.lost_phase1_kinds("my-project", "us-central1")
     assert lost == {ResourceReads.PIPELINES: error}
