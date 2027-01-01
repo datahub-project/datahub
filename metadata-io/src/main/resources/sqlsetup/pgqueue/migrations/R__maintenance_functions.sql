@@ -83,6 +83,35 @@ BEGIN
 END;
 $fn$;
 
+-- When pg_partman last finished maintenance of the message table: run_maintenance can return without doing it. NULL if
+-- it never did, infinity if this pg_partman version does not tell.
+CREATE OR REPLACE FUNCTION __PGQUEUE_PREFIX___last_partman_run()
+RETURNS timestamptz
+LANGUAGE plpgsql
+SET search_path = __PGQUEUE_SCHEMA__, public
+AS $fn$
+DECLARE
+    partman_schema text;
+    config jsonb;
+BEGIN
+    SELECT n.nspname INTO partman_schema
+    FROM pg_extension e
+    JOIN pg_namespace n ON n.oid = e.extnamespace
+    WHERE e.extname = 'pg_partman';
+
+    EXECUTE format('SELECT to_jsonb(c) FROM %I.part_config c WHERE parent_table = $1', partman_schema)
+    INTO config USING '__PARTMAN_PARENT_QUALIFIED__';
+
+    IF config IS NULL THEN
+        RAISE EXCEPTION 'pgQueue: __PARTMAN_PARENT_QUALIFIED__ is not registered in pg_partman';
+    END IF;
+    IF NOT jsonb_exists(config, 'maintenance_last_run') THEN
+        RETURN 'infinity';
+    END IF;
+    RETURN config ->> 'maintenance_last_run';
+END;
+$fn$;
+
 CREATE OR REPLACE FUNCTION __PGQUEUE_PREFIX___apply_retention()
 RETURNS void
 LANGUAGE plpgsql
@@ -93,6 +122,7 @@ DECLARE
     maxiter int := 50;
     i int := 0;
     batch int := __BATCH_DELETE_LIMIT__;
+    maintenance_start timestamptz;
 BEGIN
     -- Every delete below keeps the newest message of each topic partition (m_anchor). Its sequence is computed once per
     -- batch: a lookup per message gets slower with every batch, because it has to skip the rows deleted so far.
@@ -253,9 +283,18 @@ BEGIN
         PERFORM __PGQUEUE_PREFIX___lock_for_maintenance(10);
         PERFORM __PGQUEUE_PREFIX___sync_partition_retention();
         PERFORM __PGQUEUE_PREFIX___drain_default_partition();
+        maintenance_start := clock_timestamp();
 __PGQUEUE_APPLY_RETENTION_PARTMAN_TAIL__
-        UPDATE __PGQUEUE_PREFIX___maintenance_status SET last_success_at = clock_timestamp(), consecutive_failures = 0;
-    EXCEPTION WHEN OTHERS THEN
+        IF COALESCE(__PGQUEUE_PREFIX___last_partman_run() < maintenance_start, true) THEN
+            RAISE EXCEPTION 'pg_partman returned without maintaining the message table';
+        END IF;
+        UPDATE __PGQUEUE_PREFIX___maintenance_status
+        SET last_success_at = clock_timestamp(), consecutive_failures = 0, consecutive_skips = 0;
+    EXCEPTION WHEN lock_not_available THEN
+        UPDATE __PGQUEUE_PREFIX___maintenance_status
+        SET last_skip_at = clock_timestamp(), last_skip_message = SQLERRM, consecutive_skips = consecutive_skips + 1;
+        RAISE WARNING 'pgQueue: partition maintenance skipped until the next retention run: %', SQLERRM;
+    WHEN OTHERS THEN
         PERFORM __PGQUEUE_PREFIX___record_maintenance_failure(SQLSTATE, SQLERRM);
         RAISE WARNING 'pgQueue: partition maintenance failed and will be retried by the next retention run: % (SQLSTATE %)',
             SQLERRM, SQLSTATE;

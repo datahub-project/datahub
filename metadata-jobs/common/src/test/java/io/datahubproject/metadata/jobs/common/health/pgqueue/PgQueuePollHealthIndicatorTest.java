@@ -113,7 +113,7 @@ public class PgQueuePollHealthIndicatorTest {
     when(bootstrap.pollWorkerThreadCount()).thenReturn(1);
     when(bootstrap.allPollWorkerThreadsAlive()).thenReturn(true);
     PartitionMaintenanceFailure failure =
-        new PartitionMaintenanceFailure(3, Instant.EPOCH, null, "55P03", "locked");
+        new PartitionMaintenanceFailure(3, 0, Instant.EPOCH, null, "55P03", "locked");
     MetadataQueueStore store = mock(MetadataQueueStore.class);
     when(store.partitionMaintenanceFailure()).thenReturn(Optional.of(failure), Optional.empty());
 

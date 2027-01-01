@@ -9,7 +9,11 @@ CREATE TABLE IF NOT EXISTS __PGQUEUE_PREFIX___maintenance_status (
     last_failure_at timestamptz,
     last_failure_sqlstate text,
     last_failure_message text,
-    consecutive_failures int NOT NULL DEFAULT 0
+    consecutive_failures int NOT NULL DEFAULT 0,
+    -- Runs that could not get their locks
+    last_skip_at timestamptz,
+    last_skip_message text,
+    consecutive_skips int NOT NULL DEFAULT 0
 );
 
 INSERT INTO __PGQUEUE_PREFIX___maintenance_status DEFAULT VALUES ON CONFLICT (id) DO NOTHING;
@@ -25,6 +29,26 @@ AS $fn$
         last_failure_message = failure_message,
         consecutive_failures = consecutive_failures + 1;
 $fn$;
+
+-- Roles that can read messages may be separate from the one that runs the setup, and need the new tables as well.
+DO $grants$
+DECLARE
+    reader text;
+BEGIN
+    FOR reader IN
+        SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE a.grantee::regrole::text END
+        FROM pg_class c, aclexplode(c.relacl) a
+        WHERE c.oid = '__PGQUEUE_PREFIX___message'::regclass
+            AND a.privilege_type = 'SELECT'
+            AND a.grantee <> c.relowner
+    LOOP
+        EXECUTE format(
+            'GRANT SELECT ON __PGQUEUE_PREFIX___message_sequence, __PGQUEUE_PREFIX___maintenance_status TO %s',
+            reader
+        );
+    END LOOP;
+END
+$grants$;
 
 -- Moves every row of the default partition into regular partitions; returns how many rows moved. pg_partman cannot
 -- create a partition for a range that still has rows in the default partition, so such rows stop maintenance.

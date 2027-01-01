@@ -42,11 +42,12 @@ public final class PgQueueMaintenanceMonitor {
     lastFailure.ifPresent(
         f ->
             log.error(
-                "pgQueue partition maintenance is failing: {} times in a row, last at {} with"
-                    + " SQLSTATE {}: {}. Last success: {}. Expired partitions are not dropped and"
+                "pgQueue partition maintenance is failing: {} failures and {} skipped runs in a"
+                    + " row, last at {} with SQLSTATE {}: {}. Last success: {}. Expired partitions are not dropped and"
                     + " new ones are not created (see docs/pgqueue-design.md).",
                 f.consecutiveFailures(),
-                f.lastFailureAt(),
+                f.consecutiveSkips(),
+                f.lastAttemptAt(),
                 f.sqlState(),
                 f.message(),
                 f.lastSuccessAt()));

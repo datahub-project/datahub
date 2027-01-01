@@ -153,6 +153,54 @@ public final class PgQueueSqlSetupSupport {
     }
   }
 
+  /**
+   * Describes consumer groups whose offset is beyond the messages that exist (STUCK_AHEAD). The
+   * setup keeps such offsets, and retention keeps consumed messages of these partitions, until an
+   * operator has reset them.
+   */
+  @Nonnull
+  public static List<String> describeOffsetsAheadOfLog(
+      @Nonnull Connection connection, @Nonnull String schema, @Nonnull String tablePrefix)
+      throws SQLException {
+    String prefix =
+        PostgresSqlUtils.quotePgIdentifier(schema)
+            + "."
+            + PostgresSqlUtils.quotePgIdentifier(tablePrefix).replaceAll("\"$", "");
+    String message = prefix + "_message\"";
+    List<String> lines = new ArrayList<>();
+    try (Statement st = connection.createStatement()) {
+      try (ResultSet rs =
+          st.executeQuery(
+              "SELECT 1 WHERE to_regclass('" + message.replace("'", "''") + "') IS NOT NULL")) {
+        if (!rs.next()) {
+          return lines;
+        }
+      }
+      try (ResultSet rs =
+          st.executeQuery(
+              "SELECT o.consumer_group, t.topic_name, o.partition_id, o.offset_value, m.newest FROM "
+                  + prefix
+                  + "_consumer_offset\" o JOIN "
+                  + prefix
+                  + "_topic\" t ON t.id = o.topic_id JOIN (SELECT topic_id, partition_id,"
+                  + " MAX(enqueue_seq) AS newest FROM "
+                  + message
+                  + " GROUP BY topic_id, partition_id) m ON m.topic_id = o.topic_id"
+                  + " AND m.partition_id = o.partition_id WHERE o.offset_value > m.newest"
+                  + " ORDER BY 1, 2, 3")) {
+        while (rs.next()) {
+          lines.add(
+              String.format(
+                  "pgQueue: consumer group %s is STUCK_AHEAD on topic %s partition %d: its offset is"
+                      + " %d, but the newest message is %d. It skips new messages until its offset is"
+                      + " reset (see docs/pgqueue-design.md).",
+                  rs.getString(1), rs.getString(2), rs.getInt(3), rs.getLong(4), rs.getLong(5)));
+        }
+      }
+    }
+    return lines;
+  }
+
   @Nonnull
   public static String sanitizePartmanIntervalLiteral(@Nonnull String partmanPartitionInterval) {
     return partmanPartitionInterval.replace("'", "''");

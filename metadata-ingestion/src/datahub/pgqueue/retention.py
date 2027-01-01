@@ -49,15 +49,19 @@ def log_maintenance_failure(
             return
         cur.execute(
             f"""
-            SELECT consecutive_failures, last_failure_sqlstate, last_failure_message, last_success_at
-            FROM {qualified_maintenance_status} WHERE consecutive_failures > 0
+            SELECT consecutive_failures, consecutive_skips,
+              CASE WHEN consecutive_failures > 0 THEN last_failure_sqlstate ELSE '55P03' END,
+              CASE WHEN consecutive_failures > 0 THEN last_failure_message ELSE last_skip_message END,
+              last_success_at
+            FROM {qualified_maintenance_status}
+            WHERE consecutive_failures > 0 OR consecutive_skips >= 3
             """
         )
         failure = cur.fetchone()
     if failure is not None:
         logger.error(
-            "pgQueue partition maintenance is failing: %s times in a row, last with SQLSTATE %s: "
-            "%s. Last success: %s. Expired partitions are not dropped and new ones are not "
+            "pgQueue partition maintenance is failing: %s failures and %s skipped runs in a row, "
+            "last with SQLSTATE %s: %s. Last success: %s. Expired partitions are not dropped and new ones are not "
             "created (see docs/pgqueue-design.md).",
             *failure,
         )

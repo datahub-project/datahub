@@ -38,8 +38,12 @@ BEGIN
   -- By default pg_partman only creates partitions ahead of the newest message, not ahead of today. After a quiet period
   -- longer than the premade partitions, new messages would land in the default partition and no partition would ever be
   -- created again. Runs after V003 has emptied the default partition.
+  --
+  -- automatic_maintenance = off: a pg_partman run for all tables (its background worker or a scheduled
+  -- run_maintenance()) would drop partitions without looking at the current topic retention first. The retention
+  -- function maintains this table.
   EXECUTE format(
-    'UPDATE %I.part_config SET infinite_time_partitions = true WHERE parent_table = $1',
+    'UPDATE %I.part_config SET infinite_time_partitions = true, automatic_maintenance = ''off'' WHERE parent_table = $1',
     partman_schema
   ) USING parent_qual;
 

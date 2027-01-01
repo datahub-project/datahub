@@ -9,6 +9,7 @@ import com.linkedin.metadata.EbeanTestUtils;
 import com.linkedin.metadata.PostgresTestUtils;
 import com.linkedin.metadata.config.postgres.PgQueueSetupOptions;
 import com.linkedin.metadata.config.postgres.PostgresSqlSetupProperties;
+import com.linkedin.metadata.queue.ConsumerOffsetResetSpec;
 import com.linkedin.metadata.queue.MetadataQueueStore;
 import com.linkedin.metadata.queue.PartitionMaintenanceFailure;
 import com.linkedin.metadata.queue.PgQueueMaintenanceMonitor;
@@ -458,15 +459,172 @@ public class PgQueueRetentionIT {
     migrate();
     assertEquals(store.partitionNextExclusiveSeqs(topicId, 1), Map.of(0, 11L));
 
+    // No messages are left, e.g. after an operator dropped a partition
     makeLikeFirstRelease();
-    execute(
-        "INSERT INTO queue.metadata_queue_consumer_offset"
-            + " (consumer_group, topic_id, partition_id, offset_value) VALUES ('other', "
-            + topicId
-            + ", 0, 25)");
+    execute("DELETE FROM " + MESSAGE);
+    insertOffset("other", 25);
     migrate();
     enqueue(1);
     assertEquals(store.partitionNextExclusiveSeqs(topicId, 1), Map.of(0, 27L));
+  }
+
+  @Test
+  public void upgradeKeepsProtectingMessagesOfAGroupThatIsStuckAhead() throws Exception {
+    setTopicRetention(Duration.ofDays(90));
+    makeLikeFirstRelease();
+    replacePartitions(-20, 0);
+    insertMessages(-20, 1, 100);
+    insertOffset(GROUP, 150);
+    try (Connection connection = database.dataSource().getConnection()) {
+      assertEquals(
+          PgQueueSqlSetupSupport.describeOffsetsAheadOfLog(connection, "queue", "metadata_queue")
+              .size(),
+          1);
+      connection.commit();
+    }
+
+    migrate();
+    store.applyRetention();
+
+    assertEquals(sequences(), sequence(1, 100));
+    assertEquals(store.detectOffsetAheadOfLog(GROUP, topicId, 1).get(0).getAheadBy(), 50L);
+    assertEquals(
+        store
+            .resetConsumerOffsets(ConsumerOffsetResetSpec.builder().onlyStuckAhead(true).build())
+            .getPartitionsUpdated(),
+        1);
+    enqueue(1);
+    assertEquals(consume(), sequence(101, 101));
+  }
+
+  @Test
+  public void maintenanceOfAllTablesDoesNotTouchTheQueue() throws Exception {
+    replacePartitions(-20, 0);
+    insertMessages(-20, 1, 1);
+    makeLikeFirstRelease();
+    migrate();
+    setTopicRetention(Duration.ZERO);
+
+    execute("SELECT run_maintenance()");
+
+    assertEquals(count(MESSAGE), 1L);
+    store.applyRetention();
+    assertEquals(count(MESSAGE), 1L);
+    assertTrue(store.partitionMaintenanceFailure().isEmpty());
+    assertTrue(partitionDays().contains(4L));
+  }
+
+  @Test
+  public void skippedMaintenanceIsNotRecordedAsSuccess() throws Exception {
+    String status = "queue.metadata_queue_maintenance_status";
+    execute(
+        "UPDATE "
+            + status
+            + " SET consecutive_failures = 3, last_failure_at = now(),"
+            + " last_failure_sqlstate = 'XX000', last_failure_message = 'm'");
+    try (Connection other = database.dataSource().getConnection();
+        Statement statement = other.createStatement()) {
+      statement.execute("SELECT pg_advisory_xact_lock(hashtext('pg_partman run_maintenance'))");
+      store.applyRetention();
+      other.rollback();
+    }
+    assertEquals(
+        count(
+            status
+                + " WHERE last_success_at IS NULL AND consecutive_skips = 1"
+                + " AND consecutive_failures = 3"),
+        1L);
+
+    // pg_partman also skips a table silently for reasons other than its lock
+    execute("UPDATE part_config SET undo_in_progress = true");
+    store.applyRetention();
+    assertEquals(store.partitionMaintenanceFailure().orElseThrow().consecutiveFailures(), 4);
+
+    execute("UPDATE part_config SET undo_in_progress = false");
+    store.applyRetention();
+    assertTrue(store.partitionMaintenanceFailure().isEmpty());
+  }
+
+  @Test
+  public void repeatedlySkippedMaintenanceIsReported() throws Exception {
+    execute(
+        "UPDATE queue.metadata_queue_maintenance_status SET consecutive_skips = 3,"
+            + " last_skip_at = now(), last_skip_message = 'locked'");
+
+    PartitionMaintenanceFailure failure = store.partitionMaintenanceFailure().orElseThrow();
+
+    assertEquals(failure.consecutiveSkips(), 3);
+    assertEquals(failure.sqlState(), "55P03");
+  }
+
+  /** Services can be deployed before the setup step has run. */
+  @Test
+  public void storeWorksBeforeAndAfterTheUpgrade() throws Exception {
+    makeLikeFirstRelease();
+
+    enqueue(3);
+    assertEquals(consume(), sequence(1, 3));
+    enqueue(1);
+    assertEquals(store.partitionNextExclusiveSeqs(topicId, 1), Map.of(0, 5L));
+    assertEquals(store.partitionMaxEnqueueSeqs(topicId, 1), Map.of(0, 4L));
+    assertTrue(store.detectOffsetAheadOfLog(GROUP, topicId, 1).isEmpty());
+    assertTrue(store.partitionMaintenanceFailure().isEmpty());
+    insertOffset("ahead", 9);
+    assertEquals(
+        store
+            .resetConsumerOffsets(ConsumerOffsetResetSpec.builder().onlyStuckAhead(true).build())
+            .getPartitionsUpdated(),
+        1);
+
+    migrate();
+
+    enqueue(1);
+    assertEquals(consume(), sequence(4, 5));
+    execute("DELETE FROM " + MESSAGE);
+    assertEquals(store.partitionNextExclusiveSeqs(topicId, 1), Map.of(0, 6L));
+  }
+
+  @Test
+  public void rolesWithPrivilegesOnMessagesOnlyCanStillProduceAndRead() throws Exception {
+    makeLikeFirstRelease();
+    String role = databaseName + "_producer";
+    execute("CREATE ROLE " + role);
+    try {
+      execute("GRANT USAGE ON SCHEMA queue TO " + role);
+      execute("GRANT SELECT, INSERT ON " + MESSAGE + " TO " + role);
+
+      migrate();
+
+      execute(
+          "SET LOCAL ROLE "
+              + role
+              + "; INSERT INTO "
+              + MESSAGE
+              + " (topic_id, partition_id, routing_key, enqueue_seq, payload) VALUES ("
+              + topicId
+              + ", 0, 'k', 1, 'x'); SELECT * FROM queue.metadata_queue_message_sequence,"
+              + " queue.metadata_queue_maintenance_status");
+      assertEquals(sequences(), List.of(1L));
+      assertEquals(
+          count(
+              "pg_proc WHERE proname = 'metadata_queue_assign_enqueue_seq'"
+                  + " AND has_function_privilege('"
+                  + role
+                  + "', oid, 'EXECUTE')"),
+          0L);
+    } finally {
+      execute("DROP OWNED BY " + role + "; DROP ROLE " + role);
+    }
+  }
+
+  @Test
+  public void restoredMessagesRaiseTheSequence() throws Exception {
+    insertMessages(-1, 1, 10);
+    execute("DELETE FROM " + MESSAGE);
+
+    enqueue(1);
+
+    assertEquals(sequences(), List.of(11L));
   }
 
   /** These producers use the same statement as the ones of the first release. */
@@ -650,7 +808,9 @@ public class PgQueueRetentionIT {
         List.of("2 WHERE version LIKE 'R%main%'", "3 WHERE version LIKE 'R%part%'")) {
       execute("UPDATE " + ledger + " SET checksum = 'old', version_rank = " + script);
     }
-    execute("UPDATE part_config SET infinite_time_partitions = false, retention = '9 days'");
+    execute(
+        "UPDATE part_config SET infinite_time_partitions = false,"
+            + " automatic_maintenance = 'on', retention = '9 days'");
     execute(
         "CREATE OR REPLACE FUNCTION queue.metadata_queue_apply_retention() RETURNS void"
             + " LANGUAGE plpgsql SET search_path = queue, public AS $$ BEGIN"
@@ -707,16 +867,18 @@ public class PgQueueRetentionIT {
             + ","
             + (firstSequence + count - 1)
             + ") n");
-    if (count("pg_tables WHERE tablename = 'metadata_queue_message_sequence'") > 0) {
-      // Messages with an explicit time count as moved or restored, not as new
-      execute(
-          "INSERT INTO queue.metadata_queue_message_sequence AS s VALUES ("
-              + topicId
-              + ", 0, "
-              + (firstSequence + count - 1)
-              + ") ON CONFLICT (topic_id, partition_id) DO UPDATE"
-              + " SET last_seq = GREATEST(s.last_seq, EXCLUDED.last_seq)");
-    }
+  }
+
+  private void insertOffset(String group, long offset) throws Exception {
+    execute(
+        "INSERT INTO queue.metadata_queue_consumer_offset"
+            + " (consumer_group, topic_id, partition_id, offset_value) VALUES ('"
+            + group
+            + "', "
+            + topicId
+            + ", 0, "
+            + offset
+            + ")");
   }
 
   private void enqueue(int count) {

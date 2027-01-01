@@ -18,6 +18,8 @@ import io.ebean.Database;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
 import lombok.RequiredArgsConstructor;
@@ -103,8 +105,20 @@ public class PgQueueSchemaStep implements UpgradeStep {
                           partmanExtensionSchema, schema, tablePrefix))
                   .build();
 
-          for (String line :
-              PgQueueSqlSetupSupport.describeDefaultPartition(connection, schema, tablePrefix)) {
+          List<String> findings = new ArrayList<>();
+          findings.addAll(
+              PgQueueSqlSetupSupport.describeDefaultPartition(connection, schema, tablePrefix));
+          findings.addAll(
+              PgQueueSqlSetupSupport.describeOffsetsAheadOfLog(connection, schema, tablePrefix));
+          if (!q.isMaintenanceCronEnabled()) {
+            findings.add(
+                String.format(
+                    "pgQueue: the pg_cron job is disabled. Something else must run"
+                        + " SELECT %s.%s_apply_retention() regularly: pg_partman's own maintenance"
+                        + " no longer covers the queue.",
+                    schema, tablePrefix));
+          }
+          for (String line : findings) {
             log.warn(line);
             context.report().addLine(line);
           }

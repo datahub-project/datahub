@@ -70,6 +70,9 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
   /** MIME catalog ids are immutable once registered. */
   private final ConcurrentHashMap<String, Short> contentTypeIdByMime = new ConcurrentHashMap<>();
 
+  /** Only ever changes to true: the table is never removed. */
+  private volatile boolean messageSequenceTableExists;
+
   /**
    * Topic catalog metadata for this process. Refreshed after {@link #insertTopicIfMissing}; {@code
    * partition_count} may grow but names are stable.
@@ -259,9 +262,7 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
       Connection conn = tx.connection();
       try {
         String sql =
-            "SELECT partition_id, last_seq + 1 FROM "
-                + tableNames.qualifiedMessageSequence()
-                + " WHERE topic_id = ?";
+            "SELECT partition_id, last_seq + 1 FROM " + lastSequences(conn) + " WHERE topic_id = ?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
           ps.setLong(1, topicId);
           try (ResultSet rs = ps.executeQuery()) {
@@ -290,9 +291,7 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
       Connection conn = tx.connection();
       try {
         String sql =
-            "SELECT partition_id, last_seq FROM "
-                + tableNames.qualifiedMessageSequence()
-                + " WHERE topic_id = ?";
+            "SELECT partition_id, last_seq FROM " + lastSequences(conn) + " WHERE topic_id = ?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
           ps.setLong(1, topicId);
           try (ResultSet rs = ps.executeQuery()) {
@@ -927,12 +926,37 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
     return acquired;
   }
 
+  /**
+   * Relation with the highest sequence used per topic partition. Services can start before the
+   * setup step has created its table; the messages tell it until then, because a database without
+   * the table cannot drop partitions.
+   */
+  private String lastSequences(Connection conn) throws SQLException {
+    if (!messageSequenceTableExists) {
+      messageSequenceTableExists = tableExists(conn, tableNames.qualifiedMessageSequence());
+    }
+    return messageSequenceTableExists
+        ? tableNames.qualifiedMessageSequence()
+        : "(SELECT topic_id, partition_id, MAX(enqueue_seq) AS last_seq FROM "
+            + tableNames.qualifiedMessage()
+            + " GROUP BY topic_id, partition_id) s";
+  }
+
+  private static boolean tableExists(Connection conn, String qualifiedName) throws SQLException {
+    try (PreparedStatement ps = conn.prepareStatement("SELECT to_regclass(?) IS NOT NULL")) {
+      ps.setString(1, qualifiedName);
+      try (ResultSet rs = ps.executeQuery()) {
+        return rs.next() && rs.getBoolean(1);
+      }
+    }
+  }
+
   private long loadMaxEnqueueSeq(Connection conn, long topicId, int partitionId)
       throws SQLException {
     try (PreparedStatement ps =
         conn.prepareStatement(
             "SELECT last_seq FROM "
-                + tableNames.qualifiedMessageSequence()
+                + lastSequences(conn)
                 + " WHERE topic_id = ? AND partition_id = ?")) {
       ps.setLong(1, topicId);
       ps.setInt(2, partitionId);
@@ -1279,7 +1303,7 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
             "WITH head AS ("
                 + "  SELECT topic_id, partition_id, last_seq AS max_seq"
                 + "  FROM "
-                + tableNames.qualifiedMessageSequence()
+                + lastSequences(conn)
                 + "), candidates AS ("
                 + "  SELECT co.id, co.consumer_group, t.topic_name, co.partition_id,"
                 + "         co.offset_value AS previous_offset, h.max_seq AS new_offset"
@@ -1380,24 +1404,33 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
   public Optional<PartitionMaintenanceFailure> partitionMaintenanceFailure() {
     try (Transaction tx = database.beginTransaction(TxScope.requiresNew())) {
       Connection conn = tx.connection();
-      try (PreparedStatement ps =
-              conn.prepareStatement(
-                  "SELECT consecutive_failures, last_failure_at, last_success_at,"
-                      + " last_failure_sqlstate, last_failure_message FROM "
-                      + tableNames.qualifiedMaintenanceStatus()
-                      + " WHERE consecutive_failures > 0");
-          ResultSet rs = ps.executeQuery()) {
-        if (!rs.next()) {
+      try {
+        if (!tableExists(conn, tableNames.qualifiedMaintenanceStatus())) {
           return Optional.empty();
         }
-        Timestamp lastSuccessAt = rs.getTimestamp(3);
-        return Optional.of(
-            new PartitionMaintenanceFailure(
-                rs.getInt(1),
-                rs.getTimestamp(2).toInstant(),
-                lastSuccessAt == null ? null : lastSuccessAt.toInstant(),
-                rs.getString(4),
-                rs.getString(5)));
+        // A few skipped runs are normal on a busy queue
+        String sql =
+            "SELECT consecutive_failures, consecutive_skips, GREATEST(last_failure_at, last_skip_at),"
+                + " last_success_at, CASE WHEN consecutive_failures > 0 THEN last_failure_sqlstate"
+                + " ELSE '55P03' END, CASE WHEN consecutive_failures > 0 THEN last_failure_message"
+                + " ELSE last_skip_message END FROM "
+                + tableNames.qualifiedMaintenanceStatus()
+                + " WHERE consecutive_failures > 0 OR consecutive_skips >= 3";
+        try (PreparedStatement ps = conn.prepareStatement(sql);
+            ResultSet rs = ps.executeQuery()) {
+          if (!rs.next()) {
+            return Optional.empty();
+          }
+          Timestamp lastSuccessAt = rs.getTimestamp(4);
+          return Optional.of(
+              new PartitionMaintenanceFailure(
+                  rs.getInt(1),
+                  rs.getInt(2),
+                  rs.getTimestamp(3).toInstant(),
+                  lastSuccessAt == null ? null : lastSuccessAt.toInstant(),
+                  rs.getString(5),
+                  rs.getString(6)));
+        }
       } catch (SQLException e) {
         throw new IllegalStateException("partitionMaintenanceFailure failed", e);
       }

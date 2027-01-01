@@ -196,9 +196,11 @@ Bands must cover the full 0-9 range without overlap; startup validation rejects 
 When enabled, a `pg_cron` job runs the retention function on a configurable schedule. That function also maintains the partitions (see [Partition Maintenance](#partition-maintenance)):
 
 ```bash
-DATAHUB_PGQUEUE_MAINTENANCE_CRON_ENABLED=false    # default (app-level maintenance)
+DATAHUB_PGQUEUE_MAINTENANCE_CRON_ENABLED=false    # default
 DATAHUB_PGQUEUE_MAINTENANCE_INTERVAL_SECONDS=3600 # 1 hour
 ```
+
+When it is disabled, run `SELECT queue.metadata_queue_apply_retention()` regularly with another scheduler. DataHub services do not run it, and the maintenance that `pg_partman` does for all its tables (background worker, or `run_maintenance()` without a table) does not cover the queue.
 
 ---
 
@@ -319,11 +321,11 @@ Each consumer group tracks progress separately per topic and partition. **STUCK_
 
 **How to notice it:** search MAE/MCE logs for `STUCK_AHEAD`, or call the messaging consumer lag API with `detailed=true` and look for a positive `aheadBy` on a partition. An empty partition with a committed offset is normal and is not reported: retention can drop every message of a quiet partition, and new messages continue after the offset.
 
-**What to do:** reset the consumer offset for the affected consumer group, topic, and partition (or run a full environment reset in dev). On **MCL** topics, check every MAE hook consumer group registered on the topic, not only `generic-mae-consumer-job-client`. MCP has a single MCE group.
+**What to do:** reset the consumer offset for the affected consumer group, topic, and partition (or run a full environment reset in dev). Until then, retention keeps the consumed messages of that partition under [aggressive retention](#aggressive-retention). Once new messages get past the stored offset, the group continues from there, without the messages in between. On **MCL** topics, check every MAE hook consumer group registered on the topic, not only `generic-mae-consumer-job-client`. MCP has a single MCE group.
 
 ### Sequence number overflow (known limitation)
 
-Per-partition message ordering and consumer progress both use PostgreSQL `bigint` sequence numbers (`enqueue_seq` on messages, `offset_value` on `consumer_offset`). `*_message_sequence` stores the highest sequence ever used per `(topic_id, partition_id)`. Messages cannot tell it, because retention deletes them, and committed offsets cannot either, because external event consumers keep their position themselves. Producers propose `MAX(enqueue_seq) + 1` over the messages that are left; a trigger on the message table raises that above the stored value and updates it in the same transaction. This also covers producers of earlier versions, and their transactions still get contiguous sequences when they run next to newer ones.
+Per-partition message ordering and consumer progress both use PostgreSQL `bigint` sequence numbers (`enqueue_seq` on messages, `offset_value` on `consumer_offset`). `*_message_sequence` stores the highest sequence ever used per `(topic_id, partition_id)`. Messages cannot tell it, because retention deletes them, and committed offsets cannot either, because external event consumers keep their position themselves. Producers propose `MAX(enqueue_seq) + 1` over the messages that are left; a trigger on the message table raises that above the stored value and updates it in the same transaction. This also covers producers of earlier versions, which still get contiguous sequences when they run next to newer ones, and producers whose role only has privileges on the message table. Restored messages keep their sequence and raise the stored value if necessary.
 
 **Known issue:** there is no coordinated wrap or reset when a counter approaches `2^63 - 1` (`9223372036854775807`). The `epoch` column on `consumer_offset` is reserved for future use but is always `0` today — dequeue and commit logic compare only `enqueue_seq` / `offset_value`, not `(epoch, seq)` tuples.
 
@@ -360,22 +362,25 @@ The message table has one partition per interval (1 day by default). After the r
 
 1. Deletes leases whose message is gone. No foreign key links leases to messages, because PostgreSQL refuses to drop a partition that a foreign key depends on. Leases of a dropped partition are deleted by the next run.
 2. Moves rows out of the default partition, where messages land when no partition exists for their date. `pg_partman` cannot create a partition for a date that still has rows there.
-3. Creates upcoming partitions and drops expired ones (`run_maintenance`). A partition expires after the longest topic retention plus two partition intervals. All topics share the partitions, so none expire while any topic has no age limit (`retentionMaxAgeSeconds: 0`, or Kafka `retention.ms: -1`). Messages of the other topics are then still deleted row by row. None of the default topics is unlimited.
+3. Creates upcoming partitions and drops expired ones (`run_maintenance`). A partition expires after the longest topic retention plus two partition intervals. All topics share the partitions, so none expire while any topic has no age limit (`retentionMaxAgeSeconds: 0`, or Kafka `retention.ms: -1`). Messages of the other topics are then still deleted row by row. None of the default topics is unlimited. Because this is checked right before each drop, the setup turns off `automatic_maintenance` of `pg_partman` for the message table.
 4. Moves the offsets of consumer groups past messages that were deleted before the group read them, so that their lag goes down and they do not block aggressive retention.
 
 Steps 2 and 3 briefly lock the queue. If they fail, the row deletes are kept, the function still succeeds (so the `pg_cron` job also shows success), and the next run tries again. Failures are visible in:
 
-- `*_maintenance_status`: the last success, the last failure with its SQLSTATE and message, and the number of failures in a row. This is the place to monitor: `SELECT * FROM queue.metadata_queue_maintenance_status`.
+- `*_maintenance_status`: the last success, the last failure with its SQLSTATE and message, and the number of failures in a row. Runs that were skipped because the queue was locked or `pg_partman` was busy are counted separately. This is the place to monitor: `SELECT * FROM queue.metadata_queue_maintenance_status`.
 - The log of every process with poll workers, as an error at most once per minute, and the details of its pgQueue health indicator (`partitionMaintenanceFailure`). The status stays UP, because a restart does not help.
 - The log of Python clients that run retention, and the PostgreSQL log.
 
-A single failure with SQLSTATE `55P03` is harmless: the queue was busy for several seconds. If failures continue, new messages end up in the default partition once the partitions that were created ahead run out.
+A skipped run is harmless, so skips are only logged from the third one in a row (as SQLSTATE `55P03`). If failures or skips continue, new messages end up in the default partition once the partitions that were created ahead run out.
 
 #### Upgrading an existing installation
 
 Earlier versions could not drop expired partitions: retention failed with `cannot drop table … because other objects depend on it`, deleted nothing and created no new partitions, so messages ended up in the default partition. The pgQueue setup step of the upgrade repairs this:
 
-- It sets how long partitions are kept, stores the sequences that are in use, removes the foreign key and moves rows out of the default partition. This happens in one transaction that locks the queue, so **producers and consumers wait until it is done**. As a guide, moving 420,000 rows took 20 seconds in a test. Before it starts, the step logs how many rows it has to move and whether `pg_partman` can do it. To check yourself: `SELECT count(*) FROM queue.metadata_queue_message_default`.
+- It sets how long partitions are kept, stores the sequences that are in use, removes the foreign key and moves rows out of the default partition. This happens in one transaction that locks the queue, so **producers and consumers wait until it is done**. The time depends on the size of the queue: the transaction reads all messages once and moves those in the default partition. In a test with 1 million messages, 420,000 of them in the default partition, producers waited 22 seconds: 20 for moving the rows, and less than one for reading all messages. Before it starts, the step logs how many rows it has to move and whether `pg_partman` can do it. To check yourself: `SELECT count(*) FROM queue.metadata_queue_message_default`.
+- Run the setup step before you deploy new services. Those that start earlier still work: they read sequences from the messages until the step has run.
+- Consumer groups that were `STUCK_AHEAD` before the upgrade stay so, and the step logs a warning for each. [Reset their offsets](#offset-ahead-of-log-stuck_ahead).
+- It turns off `pg_partman`'s `automatic_maintenance` for the message table. If the `pg_cron` job is disabled, schedule the retention function yourself (see [pg_cron Maintenance](#pg_cron-maintenance)).
 - To get the lock, it waits for up to about two minutes while other transactions use the queue. Then it fails with `another session kept the queue tables locked`, and nothing is changed. Look for long or idle transactions in `pg_stat_activity` and run the upgrade again.
 - The next retention run deletes the backlog of expired messages and partitions.
 - Moving the rows needs `pg_partman` 5.3 or later. With an older version the upgrade still succeeds, but logs `pgQueue: could not move rows out of the default partition`, and no partitions are created until `pg_partman` is upgraded (`ALTER EXTENSION pg_partman UPDATE`). The next retention run then moves the rows.
