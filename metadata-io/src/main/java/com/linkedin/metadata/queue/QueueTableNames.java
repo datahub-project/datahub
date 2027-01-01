@@ -54,6 +54,18 @@ public final class QueueTableNames {
     return schema + "." + prefix + "_message";
   }
 
+  /** Highest {@code enqueue_seq} ever used per topic partition; outlives the messages. */
+  @Nonnull
+  public String qualifiedMessageSequence() {
+    return schema + "." + prefix + "_message_sequence";
+  }
+
+  /** One row with the result of the last partition maintenance. */
+  @Nonnull
+  public String qualifiedMaintenanceStatus() {
+    return schema + "." + prefix + "_maintenance_status";
+  }
+
   @Nonnull
   public String qualifiedConsumerOffset() {
     return schema + "." + prefix + "_consumer_offset";

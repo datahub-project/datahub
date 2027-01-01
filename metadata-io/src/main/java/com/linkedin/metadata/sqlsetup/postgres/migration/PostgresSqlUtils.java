@@ -6,13 +6,16 @@ import java.nio.charset.StandardCharsets;
 import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.SQLWarning;
 import java.sql.Statement;
 import java.util.Map;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import javax.annotation.Nonnull;
+import lombok.extern.slf4j.Slf4j;
 
 /** Shared JDBC and classpath SQL helpers for Postgres SqlSetup migrations. */
+@Slf4j
 public final class PostgresSqlUtils {
 
   private static final Pattern UNREPLACED_TOKEN = Pattern.compile("__[A-Z0-9_]+__");
@@ -85,6 +88,21 @@ public final class PostgresSqlUtils {
           break;
         }
         hasResultSet = statement.getMoreResults();
+      }
+      logWarnings(statement);
+    }
+  }
+
+  /** Without this, {@code RAISE WARNING} in a migration only shows up in the PostgreSQL log. */
+  private static void logWarnings(@Nonnull Statement statement) throws SQLException {
+    for (SQLWarning warning = statement.getWarnings();
+        warning != null;
+        warning = warning.getNextWarning()) {
+      // Class 01 is a warning; notices such as "already exists, skipping" have 00000 or class 42
+      if (warning.getSQLState() != null && warning.getSQLState().startsWith("01")) {
+        log.warn("PostgreSQL: {}", warning.getMessage());
+      } else {
+        log.debug("PostgreSQL: {}", warning.getMessage());
       }
     }
   }

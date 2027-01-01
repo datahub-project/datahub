@@ -6,6 +6,8 @@ import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Optional;
 import javax.annotation.Nonnull;
 
@@ -67,6 +69,70 @@ final class SqlMigrationLedger {
                 rs.getString("version"),
                 rs.getString("checksum"),
                 SqlMigrationType.valueOf(rs.getString("type"))));
+      }
+    }
+  }
+
+  /** VERSIONED scripts that were applied, in order. */
+  @Nonnull
+  static List<String> appliedVersions(
+      @Nonnull Connection connection, @Nonnull String schema, @Nonnull String ledgerTableName)
+      throws SQLException {
+    try (Statement st = connection.createStatement();
+        ResultSet rs =
+            st.executeQuery(
+                "SELECT version FROM "
+                    + PostgresSqlUtils.quotePgIdentifier(schema)
+                    + "."
+                    + PostgresSqlUtils.quotePgIdentifier(ledgerTableName)
+                    + " WHERE type = 'VERSIONED' AND success ORDER BY version_rank")) {
+      List<String> versions = new ArrayList<>();
+      while (rs.next()) {
+        versions.add(rs.getString(1));
+      }
+      return versions;
+    }
+  }
+
+  /**
+   * Gives REPEATABLE rows the rank of their script again. They rank after all VERSIONED scripts, so
+   * a new version takes a rank that one of them already has in {@code version_rank}, the primary
+   * key. Rows of scripts that no longer exist keep a negative rank.
+   */
+  static void renumberRepeatable(
+      @Nonnull Connection connection,
+      @Nonnull String schema,
+      @Nonnull String ledgerTableName,
+      @Nonnull List<SqlMigrationScript> scripts)
+      throws SQLException {
+    String qualified =
+        PostgresSqlUtils.quotePgIdentifier(schema)
+            + "."
+            + PostgresSqlUtils.quotePgIdentifier(ledgerTableName);
+    // Out of the way first: the key is checked for every single row. Below all ranks in use,
+    // because
+    // rows of removed scripts are still there from earlier runs.
+    try (Statement st = connection.createStatement()) {
+      st.execute(
+          "UPDATE "
+              + qualified
+              + " SET version_rank = lowest.version_rank - "
+              + qualified
+              + ".version_rank FROM (SELECT LEAST(0, MIN(version_rank)) AS version_rank FROM "
+              + qualified
+              + ") lowest WHERE type = 'REPEATABLE' AND "
+              + qualified
+              + ".version_rank > 0");
+    }
+    try (PreparedStatement ps =
+        connection.prepareStatement(
+            "UPDATE " + qualified + " SET version_rank = ? WHERE version = ?")) {
+      for (SqlMigrationScript script : scripts) {
+        if (script.getType() == SqlMigrationType.REPEATABLE) {
+          ps.setInt(1, script.getVersionRank());
+          ps.setString(2, script.getVersion());
+          ps.executeUpdate();
+        }
       }
     }
   }

@@ -18,9 +18,10 @@ import io.ebean.Database;
 import java.sql.Connection;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Set;
 import java.util.function.Function;
-import javax.annotation.Nullable;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 
@@ -104,30 +105,29 @@ public class PgQueueSchemaStep implements UpgradeStep {
                           partmanExtensionSchema, schema, tablePrefix))
                   .build();
 
+          List<String> findings = new ArrayList<>();
+          findings.addAll(
+              PgQueueSqlSetupSupport.describeDefaultPartition(connection, schema, tablePrefix));
+          findings.addAll(
+              PgQueueSqlSetupSupport.describeOffsetsAheadOfLog(connection, schema, tablePrefix));
+          if (!q.isMaintenanceCronEnabled()) {
+            findings.add(
+                String.format(
+                    "pgQueue: the pg_cron job is disabled. Something else must run"
+                        + " SELECT %s.%s_apply_retention() regularly: pg_partman's own maintenance"
+                        + " no longer covers the queue.",
+                    schema, tablePrefix));
+          }
+          for (String line : findings) {
+            log.warn(line);
+            context.report().addLine(line);
+          }
+
           SqlMigrationResult migrationResult =
               PostgresSqlMigrationRunner.migrate(
                   connection, PgQueueSqlMigrationModules.from(q, tokens));
           for (String applied : migrationResult.getApplied()) {
             context.report().addLine("Applied migration: " + applied);
-          }
-
-          int maxTopicRetention =
-              PgQueueSqlSetupSupport.queryMaxTopicRetentionMaxAgeSeconds(
-                  connection, schema, tablePrefix);
-          @Nullable
-          String partmanRetentionIntervalText =
-              PostgresSqlSetupProperties.resolvePartmanPartitionRetentionIntervalText(
-                  q.getTopicDefaultRetentionMaxAgeSeconds(),
-                  maxTopicRetention,
-                  q.getPartmanPartitionInterval());
-
-          PgQueueSqlSetupSupport.upsertTopicCatalog(connection, q);
-
-          String retentionUpdateSql =
-              PgQueueSqlSetupSupport.partmanRetentionUpdateSql(
-                  partmanExtensionSchema, schema, partmanRetentionIntervalText, tablePrefix);
-          if (!retentionUpdateSql.isEmpty()) {
-            PostgresSqlUtils.executeSql(connection, retentionUpdateSql);
           }
 
           if (q.isMaintenanceCronEnabled()) {
@@ -149,7 +149,12 @@ public class PgQueueSchemaStep implements UpgradeStep {
         return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.SUCCEEDED);
       } catch (SqlMigrationException e) {
         log.error("PgQueueSchemaStep migration failed", e);
-        context.report().addLine(String.format("Error: %s", e.getMessage()));
+        context
+            .report()
+            .addLine(
+                e.getCause() == null
+                    ? String.format("Error: %s", e.getMessage())
+                    : String.format("Error: %s: %s", e.getMessage(), e.getCause().getMessage()));
         return new DefaultUpgradeStepResult(id(), DataHubUpgradeState.FAILED);
       } catch (Exception e) {
         log.error("PgQueueSchemaStep failed", e);

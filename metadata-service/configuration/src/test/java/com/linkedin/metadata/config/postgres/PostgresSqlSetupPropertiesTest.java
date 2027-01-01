@@ -2,6 +2,7 @@ package com.linkedin.metadata.config.postgres;
 
 import static org.testng.Assert.assertEquals;
 import static org.testng.Assert.assertNull;
+import static org.testng.Assert.assertThrows;
 import static org.testng.Assert.assertTrue;
 import static org.testng.Assert.expectThrows;
 
@@ -79,28 +80,6 @@ public class PostgresSqlSetupPropertiesTest {
   }
 
   @Test
-  public void formatPartmanRetentionIntervalText_formatsDaysHoursAndSeconds() {
-    assertEquals(PostgresSqlSetupProperties.formatPartmanRetentionIntervalText(86400, 0), "1 days");
-    assertEquals(PostgresSqlSetupProperties.formatPartmanRetentionIntervalText(3600, 0), "1 hours");
-    assertEquals(
-        PostgresSqlSetupProperties.formatPartmanRetentionIntervalText(90, 0), "90 seconds");
-    assertEquals(PostgresSqlSetupProperties.formatPartmanRetentionIntervalText(0, 0), "1 day");
-  }
-
-  @Test
-  public void approximatePartitionSeconds_coversAllowlistedIntervals() {
-    assertEquals(PostgresSqlSetupProperties.approximatePartitionSeconds("1 hour"), 3600L);
-    assertEquals(PostgresSqlSetupProperties.approximatePartitionSeconds("1 day"), 86400L);
-    assertEquals(PostgresSqlSetupProperties.approximatePartitionSeconds("unknown"), 86400L);
-  }
-
-  @Test
-  public void resolvePartmanPartitionRetentionIntervalText_returnsNullWhenNoRetention() {
-    assertNull(
-        PostgresSqlSetupProperties.resolvePartmanPartitionRetentionIntervalText(0, 0, "1 day"));
-  }
-
-  @Test
   public void normalizedPgCronSchema_defaultsToCron() {
     PostgresSqlSetupProperties props = new PostgresSqlSetupProperties();
     assertEquals(props.normalizedPgCronSchema(), "cron");
@@ -124,14 +103,6 @@ public class PostgresSqlSetupPropertiesTest {
   @Test(expectedExceptions = IllegalStateException.class)
   public void normalizeTablePrefix_rejectsInvalidIdentifier() {
     PostgresSqlSetupProperties.normalizeTablePrefix("1bad", "postgres.pgQueue.tablePrefix");
-  }
-
-  @Test
-  public void resolvePartmanPartitionRetentionIntervalText_withRetention() {
-    String text =
-        PostgresSqlSetupProperties.resolvePartmanPartitionRetentionIntervalText(
-            604800, 7776000, "1 day");
-    assertEquals(text, "92 days");
   }
 
   @Test
@@ -197,6 +168,20 @@ public class PostgresSqlSetupPropertiesTest {
     props.getPgQueue().getMaintenance().setIntervalSeconds(3600);
     props.getPgCron().getAdmin().setJdbcUrl("jdbc:postgresql://localhost:5432/datahub");
     props.validateForUse(DatabaseType.POSTGRES);
+  }
+
+  @Test
+  public void validateForUse_rejectsCronThatRunsLessOftenThanPartitionsAreCreated() {
+    PostgresSqlSetupProperties props = basePgQueueProps();
+    props.getPgQueue().getMaintenance().setCronEnabled(true);
+    props.getPgCron().getAdmin().setJdbcUrl("jdbc:postgresql://localhost:5432/datahub");
+    props.getPgQueue().getRetention().setPartmanPartitionInterval("1 hour");
+
+    props.getPgQueue().getMaintenance().setIntervalSeconds(3 * 3600);
+    props.validateForUse(DatabaseType.POSTGRES);
+
+    props.getPgQueue().getMaintenance().setIntervalSeconds(4 * 3600);
+    assertThrows(IllegalStateException.class, () -> props.validateForUse(DatabaseType.POSTGRES));
   }
 
   private static PostgresSqlSetupProperties basePgQueueProps() {

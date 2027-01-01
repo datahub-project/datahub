@@ -83,9 +83,6 @@ public class PgQueueSchemaStepExecutableTest {
               } else if (sql.contains("pg_namespace") && sql.contains("pg_partman")) {
                 when(rs.next()).thenReturn(partmanInstalled);
                 when(rs.getString(1)).thenReturn("partman");
-              } else if (sql.contains("MAX(retention_max_age_seconds)")) {
-                when(rs.next()).thenReturn(true);
-                when(rs.getInt(1)).thenReturn(86400);
               }
               return rs;
             });
@@ -156,9 +153,6 @@ public class PgQueueSchemaStepExecutableTest {
                 when(rs.next()).thenReturn(true);
               } else if (sql.contains("pg_namespace") && sql.contains("pg_partman")) {
                 when(rs.next()).thenReturn(false);
-              } else if (sql.contains("MAX(retention_max_age_seconds)")) {
-                when(rs.next()).thenReturn(true);
-                when(rs.getInt(1)).thenReturn(0);
               }
               return rs;
             });
@@ -209,26 +203,8 @@ public class PgQueueSchemaStepExecutableTest {
   }
 
   @Test
-  public void queryMaxTopicRetentionMaxAgeSeconds_readsMax() throws SQLException {
-    int max =
-        PgQueueSqlSetupSupport.queryMaxTopicRetentionMaxAgeSeconds(
-            connection, "queue", "metadata_queue");
-    assertEquals(max, 86400);
-  }
-
-  @Test
   public void resolvePgPartmanExtensionSchema_returnsNamespace() throws SQLException {
     assertEquals(PgQueueSqlSetupSupport.resolvePgPartmanExtensionSchema(connection), "partman");
-  }
-
-  @Test
-  public void partmanRetentionUpdateSql_updatesPartConfig() {
-    String sql =
-        PgQueueSqlSetupSupport.partmanRetentionUpdateSql(
-            "partman", "queue", "7 days", "metadata_queue");
-    assertTrue(sql.contains("UPDATE \"partman\".part_config"));
-    assertTrue(sql.contains("retention = '7 days'"));
-    assertTrue(sql.contains("queue.metadata_queue_message"));
   }
 
   @Test

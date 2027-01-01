@@ -15,6 +15,16 @@ the one you are on and the one you are moving to, not just the target.
 
 ## Next
 
+### pgQueue: the upgrade repairs partitions and briefly locks the queue ([#22702](https://github.com/datahub-project/datahub/pull/22702))
+
+- **Affected:** installations that use pgQueue (PostgreSQL instead of Kafka).
+- **Before:** about a week after installation, cleanup of old messages failed, so the queue tables kept growing.
+- **Now:** the upgrade repairs the queue tables and cleanup works again. Producers and consumers wait while it does so. This takes longer if cleanup has been failing for a while: with 420,000 affected messages, producers waited 22 seconds in a test.
+- **What to do:** use `pg_partman` 5.3 or later. With an older version the upgrade succeeds, but cleanup of an affected installation keeps failing until you update `pg_partman`. If you have not enabled the pgQueue `pg_cron` job (`DATAHUB_PGQUEUE_MAINTENANCE_CRON_ENABLED`), run `SELECT queue.metadata_queue_apply_retention()` regularly with another scheduler: automatic `pg_partman` maintenance no longer covers the queue. The setup step now fails if `DATAHUB_PGQUEUE_MAINTENANCE_INTERVAL_SECONDS` of that job is as long as the partitions that it creates ahead (4 days by default; 4 hours with hourly partitions) or longer. If the upgrade reports that another session kept the queue tables locked, end long transactions on the database and run it again. If you roll back the services, do not run the setup step of the older version: this is not supported on an upgraded queue and may fail. With the Helm chart, set `datahubSystemUpdate.sql.setup.enabled: false` for the rollback; elsewhere, set `DATAHUB_SQL_SETUP_ENABLED=false` for the system-update job. See [Upgrading an existing installation](../pgqueue-design.md#upgrading-an-existing-installation).
+- **Python code that uses `datahub.pgqueue` directly:**
+  - If you call `apply_topic_retention` with an older `acryl-datahub`, upgrade the package or commit right after the call. Older versions leave the transaction open, and on an upgraded queue all producers and consumers may wait until it ends.
+  - `datahub.pgqueue.contiguous_offset`, with its function `advance_watermark`, is removed. Ack messages with `DatahubPgQueueConsumer.ack` or `ack_records` instead; they also move the offset.
+
 ### Docker images: the JVM serial filter rejects relocated library copies ([#22699](https://github.com/datahub-project/datahub/pull/22699))
 
 - **Affected:** code that Java-deserializes (`ObjectInputStream`) a Jackson `JsonNode` (through `NodeSerialization`), a protobuf-java message (through `GeneratedMessageLite$SerializedForm`), or a class under one of the relocated-library prefixes listed below, in a JVM that has no serial filter of its own. DataHub itself does not Java-serialize any of these.

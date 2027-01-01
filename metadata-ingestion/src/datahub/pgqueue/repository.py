@@ -10,20 +10,24 @@ payload and Kafka-style headers (JSONB ``headers``). Keep JSON aligned with
 ``com.linkedin.metadata.queue.QueueHeadersJson``.
 
 1. ``enqueue_seq`` allocation (per ``topic_id`` + ``partition_id``) — Python uses a
-   transaction-scoped advisory lock + ``MAX(enqueue_seq)+1``.
+   transaction-scoped advisory lock + ``MAX(enqueue_seq)+1``. The database raises it past
+   sequences whose messages are gone.
 2. Consumer progress is tracked via ``consumer_offset`` (``epoch`` /
    ``offset_value`` semantics) plus per-group rows in ``message_group_lease``.
    Dequeue acquires work only through leases (not row locks on ``message``),
    head-of-line per priority within each WFQ band (no skipping a leased lower
-   ``enqueue_seq`` at the same priority). ``consumer_offset.offset_value`` is a
-   contiguous ``enqueue_seq`` watermark advanced only on gap-free acks.
+   ``enqueue_seq`` at the same priority). ``consumer_offset.offset_value``
+   moves past messages that are acked or deleted and stops before the first one that
+   still exists and is not acked.
 3. Visibility / ``lock_owner`` string format expected by peer clients (lease rows).
 4. Persisted ``routing_key`` on each message row (Kafka-style enqueue key; aligns with Java).
 5. Topic upsert: ``partition_count`` is set with ``GREATEST`` so it never drops below the prior
    catalog value or below ``MAX(partition_id)+1`` over existing message rows (matches Java
    ``EbeanPostgresMetadataQueueStore`` / SqlSetup). ``aggressive_retention`` is upserted like Java.
 6. Message retention runs via SqlSetup ``{prefix}_apply_retention`` (see ``datahub.pgqueue.retention``);
-   any client-side DELETE must use ``sequence_anchor_exclusion_sql`` so ``MAX(enqueue_seq)+1`` stays valid.
+   any client-side DELETE must use ``sequence_anchor_exclusion_sql`` to keep the newest row per partition,
+   like server-side retention does. Databases without ``{prefix}_message_sequence`` derive the next
+   ``enqueue_seq`` from that row.
 """
 
 from __future__ import annotations
@@ -48,10 +52,13 @@ from datahub.pgqueue.connection import (
     flush_pg_connection,
     restore_pg_connection_autocommit,
 )
-from datahub.pgqueue.contiguous_offset import advance_watermark
 from datahub.pgqueue.headers import headers_from_db, headers_to_json
 from datahub.pgqueue.lease_markers import ACKED_LOCK_OWNER, ACKED_LOCKED_UNTIL
-from datahub.pgqueue.offset_skew import PartitionOffsetSkew, warn_if_ahead
+from datahub.pgqueue.offset_skew import (
+    PartitionOffsetSkew,
+    offset_ahead_by,
+    warn_if_ahead,
+)
 from datahub.pgqueue.priority_bands import (
     DEFAULT_BANDS_JSON,
     PriorityBand,
@@ -59,6 +66,7 @@ from datahub.pgqueue.priority_bands import (
 )
 from datahub.pgqueue.retention import (
     apply_retention,
+    log_maintenance_failure,
     qualified_apply_retention_function,
 )
 from datahub.pgqueue.sql import qualified_table
@@ -161,8 +169,11 @@ class PgQueueRepository:
         self._consumer_registration = qualified_table(
             schema, table_prefix, "consumer_registration"
         )
+        self._maintenance_status = f'"{schema}".{table_prefix}_maintenance_status'
         self._apply_retention = qualified_apply_retention_function(schema, table_prefix)
         self._lease = qualified_table(schema, table_prefix, "message_group_lease")
+        self._sequence = qualified_table(schema, table_prefix, "message_sequence")
+        self._has_message_sequence = False
         # Per-process caches for immutable catalog rows (aligned with Java EbeanPostgresMetadataQueueStore).
         self._content_type_id_by_mime: Dict[str, int] = {}
         self._topic_row_by_name: Dict[str, TopicRow] = {}
@@ -362,6 +373,8 @@ class PgQueueRepository:
         hdr_json = headers_to_json(headers)
         with conn.cursor() as cur:
             cur.execute("SELECT pg_advisory_xact_lock(%s)", (lock_k,))
+            # Partition drops can remove the newest message, so the database raises a sequence that
+            # was used before (trigger on the message table) and RETURNING gives the final one.
             cur.execute(
                 f"""
                 WITH mx AS (
@@ -544,13 +557,38 @@ class PgQueueRepository:
                 return 0
             return int(row[0])
 
+    def _last_sequences(self, conn: PGConnection) -> str:
+        """Table with the highest ``enqueue_seq`` ever used per topic partition.
+
+        Before the setup step of this release has run there is only the message table. Call it in
+        a transaction.
+        """
+        if not self._has_message_sequence:
+            with conn.cursor() as cur:
+                cur.execute("SELECT to_regclass(%s) IS NOT NULL", (self._sequence,))
+                row = cur.fetchone()
+                self._has_message_sequence = row is not None and bool(row[0])
+                if not self._has_message_sequence:
+                    # Waits for a setup step that is running, and makes one that starts now wait
+                    # until this transaction ends
+                    cur.execute(f"LOCK TABLE {self._message} IN ACCESS SHARE MODE")
+                    cur.execute("SELECT to_regclass(%s) IS NOT NULL", (self._sequence,))
+                    row = cur.fetchone()
+                    self._has_message_sequence = row is not None and bool(row[0])
+        if self._has_message_sequence:
+            return self._sequence
+        return (
+            "(SELECT topic_id, partition_id, MAX(enqueue_seq) AS last_seq "
+            f"FROM {self._message} GROUP BY topic_id, partition_id) s"
+        )
+
     def _load_max_enqueue_seq(
         self, conn: PGConnection, topic_id: int, partition_id: int
     ) -> int:
         with conn.cursor() as cur:
             cur.execute(
                 f"""
-                SELECT COALESCE(MAX(enqueue_seq), 0) FROM {self._message}
+                SELECT last_seq FROM {self._last_sequences(conn)}
                 WHERE topic_id = %s AND partition_id = %s
                 """,
                 (topic_id, partition_id),
@@ -564,18 +602,25 @@ class PgQueueRepository:
         self, conn: PGConnection, topic_id: int, partition_count: int
     ) -> Dict[int, int]:
         out: Dict[int, int] = {p: 0 for p in range(partition_count)}
-        with conn.cursor() as cur:
-            cur.execute(
-                f"""
-                SELECT partition_id, COALESCE(MAX(enqueue_seq), 0)
-                FROM {self._message}
-                WHERE topic_id = %s
-                GROUP BY partition_id
-                """,
-                (topic_id,),
-            )
-            for row in cur.fetchall():
-                out[int(row[0])] = int(row[1])
+        old_autocommit = conn.autocommit
+        if old_autocommit:
+            conn.autocommit = False
+        try:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    SELECT partition_id, last_seq FROM {self._last_sequences(conn)}
+                    WHERE topic_id = %s
+                    """,
+                    (topic_id,),
+                )
+                for row in cur.fetchall():
+                    out[int(row[0])] = int(row[1])
+            if old_autocommit:
+                conn.commit()
+        finally:
+            if old_autocommit:
+                restore_pg_connection_autocommit(conn, old_autocommit)
         return out
 
     def get_committed_offset(
@@ -627,7 +672,8 @@ class PgQueueRepository:
         for p in range(partition_count):
             max_seq = max_seqs.get(p, 0)
             committed = committed_by_partition.get(p, 0)
-            if committed > max_seq:
+            ahead_by = offset_ahead_by(committed_offset=committed, max_seq=max_seq)
+            if ahead_by > 0:
                 skewed.append(
                     PartitionOffsetSkew(
                         consumer_group=consumer_group,
@@ -636,7 +682,7 @@ class PgQueueRepository:
                         partition_id=p,
                         committed_offset=committed,
                         max_seq=max_seq,
-                        ahead_by=committed - max_seq,
+                        ahead_by=ahead_by,
                     )
                 )
         return skewed
@@ -772,7 +818,8 @@ class PgQueueRepository:
             conn, consumer_group, topic_id, partition_id
         )
         max_seq = self._load_max_enqueue_seq(conn, topic_id, partition_id)
-        if committed_offset > max_seq:
+        ahead_by = offset_ahead_by(committed_offset=committed_offset, max_seq=max_seq)
+        if ahead_by > 0:
             warn_if_ahead(
                 PartitionOffsetSkew(
                     consumer_group=consumer_group,
@@ -780,7 +827,7 @@ class PgQueueRepository:
                     partition_id=partition_id,
                     committed_offset=committed_offset,
                     max_seq=max_seq,
-                    ahead_by=committed_offset - max_seq,
+                    ahead_by=ahead_by,
                 )
             )
         out: List[PgQueueReceivedMessage] = []
@@ -927,38 +974,64 @@ class PgQueueRepository:
         finally:
             restore_pg_connection_autocommit(conn, old_autocommit)
 
-    def _load_acked_enqueue_seqs(
+    def _advance_offset(
         self,
         conn: PGConnection,
         consumer_group: str,
         topic_id: int,
         partition_id: int,
-        min_exclusive_seq: int,
-    ) -> List[int]:
+    ) -> None:
+        """Move the offset up to the group's first message that is not acked.
+
+        If it acked all of them, move it to the newest message. Messages that are missing in
+        between were deleted by retention: sequences become visible in order. One statement, so
+        that this is decided on a single snapshot.
+        """
         with conn.cursor() as cur:
             cur.execute(
                 f"""
-                SELECT m.enqueue_seq
-                FROM {self._message} m
-                INNER JOIN {self._lease} l
-                  ON l.message_id = m.id
-                 AND l.message_enqueued_at = m.enqueued_at
-                 AND l.consumer_group = %s
-                WHERE m.topic_id = %s AND m.partition_id = %s
-                  AND m.enqueue_seq > %s
-                  AND l.lock_owner = %s
-                ORDER BY m.enqueue_seq
+                WITH p AS (
+                  SELECT %s::text AS consumer_group, %s::bigint AS topic_id, %s::int AS partition_id
+                ), cur AS (
+                  SELECT p.*, COALESCE((
+                    SELECT o.offset_value FROM {self._consumer_offset} o
+                    WHERE o.consumer_group = p.consumer_group
+                      AND o.topic_id = p.topic_id AND o.partition_id = p.partition_id
+                  ), 0) AS offset_value
+                  FROM p
+                ), nxt AS (
+                  SELECT cur.*, COALESCE((
+                    SELECT m.enqueue_seq - 1 FROM {self._message} m
+                    WHERE m.topic_id = cur.topic_id AND m.partition_id = cur.partition_id
+                      AND m.enqueue_seq > cur.offset_value
+                      AND NOT EXISTS (
+                        SELECT 1 FROM {self._lease} l
+                        WHERE l.message_id = m.id AND l.message_enqueued_at = m.enqueued_at
+                          AND l.consumer_group = cur.consumer_group AND l.lock_owner = %s
+                      )
+                    ORDER BY m.enqueue_seq LIMIT 1
+                  ), (
+                    SELECT MAX(m.enqueue_seq) FROM {self._message} m
+                    WHERE m.topic_id = cur.topic_id AND m.partition_id = cur.partition_id
+                  )) AS new_offset
+                  FROM cur
+                )
+                INSERT INTO {self._consumer_offset} AS co
+                  (consumer_group, topic_id, partition_id, offset_value, epoch)
+                SELECT consumer_group, topic_id, partition_id, new_offset, 0
+                FROM nxt WHERE new_offset > offset_value
+                ON CONFLICT (consumer_group, topic_id, partition_id)
+                DO UPDATE SET offset_value = GREATEST(co.offset_value, EXCLUDED.offset_value)
+                -- The subquery sees the offset that new_offset was computed from. If the offset
+                -- was reset since, keep the reset: the next commit continues from there.
+                WHERE co.offset_value >= COALESCE((
+                  SELECT o.offset_value FROM {self._consumer_offset} o
+                  WHERE o.consumer_group = co.consumer_group
+                    AND o.topic_id = co.topic_id AND o.partition_id = co.partition_id
+                ), 0)
                 """,
-                (
-                    consumer_group,
-                    topic_id,
-                    partition_id,
-                    min_exclusive_seq,
-                    ACKED_LOCK_OWNER,
-                ),
+                (consumer_group, topic_id, partition_id, ACKED_LOCK_OWNER),
             )
-            rows = cur.fetchall()
-        return [int(r[0]) for r in rows]
 
     def _mark_acked_for_group(
         self,
@@ -993,7 +1066,7 @@ class PgQueueRepository:
         consumer_group: str,
         handles: Sequence[PgQueueMessageHandle],
     ) -> int:
-        """Mark group leases acked and advance contiguous ``enqueue_seq`` watermarks."""
+        """Mark group leases acked and advance the committed offsets."""
         if not handles:
             return 0
         flush_pg_connection(conn)
@@ -1005,28 +1078,9 @@ class PgQueueRepository:
             partitions_by_topic: Dict[int, set[int]] = defaultdict(set)
             for h in handles:
                 partitions_by_topic[h.topic_id].add(h.partition_id)
-            with conn.cursor() as cur:
-                for tid, part_ids in partitions_by_topic.items():
-                    for part_id in part_ids:
-                        current = self._load_committed_offset(
-                            conn, consumer_group, tid, part_id
-                        )
-                        acked = self._load_acked_enqueue_seqs(
-                            conn, consumer_group, tid, part_id, current
-                        )
-                        new_offset = advance_watermark(current, acked)
-                        if new_offset <= current:
-                            continue
-                        cur.execute(
-                            f"""
-                            INSERT INTO {self._consumer_offset} AS co
-                              (consumer_group, topic_id, partition_id, offset_value, epoch)
-                            VALUES (%s, %s, %s, %s, 0)
-                            ON CONFLICT (consumer_group, topic_id, partition_id)
-                            DO UPDATE SET offset_value = EXCLUDED.offset_value
-                            """,
-                            (consumer_group, tid, part_id, new_offset),
-                        )
+            for tid, part_ids in partitions_by_topic.items():
+                for part_id in part_ids:
+                    self._advance_offset(conn, consumer_group, tid, part_id)
             conn.commit()
             return int(marked)
         except Exception:
@@ -1081,9 +1135,25 @@ class PgQueueRepository:
             restore_pg_connection_autocommit(conn, old_autocommit)
 
     def apply_topic_retention(self, conn: PGConnection) -> None:
-        """Run SqlSetup retention (preserves per-partition MAX(enqueue_seq) anchor rows)."""
+        """Run SqlSetup retention and partition maintenance, and commit it.
+
+        Maintenance locks the queue tables until the transaction ends, so it must not stay open.
+        """
         flush_pg_connection(conn)
-        apply_retention(conn, qualified_apply_retention=self._apply_retention)
+        old_autocommit = conn.autocommit
+        conn.autocommit = False
+        try:
+            apply_retention(conn, qualified_apply_retention=self._apply_retention)
+            conn.commit()
+            log_maintenance_failure(
+                conn, qualified_maintenance_status=self._maintenance_status
+            )
+            conn.commit()
+        except Exception:
+            conn.rollback()
+            raise
+        finally:
+            restore_pg_connection_autocommit(conn, old_autocommit)
 
     def register_consumer(
         self,

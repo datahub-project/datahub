@@ -1,0 +1,9 @@
+services:
+  test-pgqueue:
+    container_name: "test-pgqueue"
+    image: acryldata/datahub-postgres:17.5-extensions-v1
+    environment:
+      POSTGRES_USER: "datahub"
+      POSTGRES_PASSWORD: "datahub"
+    ports:
+      - "5432"

@@ -24,6 +24,11 @@ class PartitionOffsetSkew:
     topic_name: Optional[str] = None
 
 
+def offset_ahead_by(*, committed_offset: int, max_seq: int) -> int:
+    """How far a committed offset is past the log, or 0 when the consumer is not stuck."""
+    return max(0, committed_offset - max_seq)
+
+
 def warn_if_ahead(skew: PartitionOffsetSkew) -> None:
     key = f"{skew.consumer_group}:{skew.topic_id}:{skew.partition_id}"
     now = time.monotonic()
@@ -32,8 +37,8 @@ def warn_if_ahead(skew: PartitionOffsetSkew) -> None:
         return
     _last_warn_at[key] = now
     logger.warning(
-        "pgQueue consumer offset ahead of message log (STUCK_AHEAD); consumer will not receive "
-        "messages until an operator resets the offset (see docs/pgqueue-design.md). "
+        "pgQueue consumer offset ahead of message log (STUCK_AHEAD); consumer skips new "
+        "messages up to that offset unless an operator resets it (see docs/pgqueue-design.md). "
         "consumerGroup=%s topicId=%s topicName=%s partitionId=%s committedOffset=%s "
         "maxSeq=%s aheadBy=%s",
         skew.consumer_group,

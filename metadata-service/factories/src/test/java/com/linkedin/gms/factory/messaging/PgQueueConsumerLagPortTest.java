@@ -58,5 +58,6 @@ public class PgQueueConsumerLagPortTest {
     assertEquals(p0.getMetadata(), "STUCK_AHEAD");
     PartitionLagSnapshot p1 = topic.getPartitions().get("1");
     assertEquals(p1.getAheadBy(), null);
+    assertEquals(p1.getMetadata(), null);
   }
 }

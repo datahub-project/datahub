@@ -6,6 +6,7 @@ import com.linkedin.metadata.config.postgres.PostgresSqlSetupProperties;
 import com.linkedin.metadata.queue.MetadataQueueStore;
 import com.linkedin.metadata.queue.PartitionOffsetSkew;
 import com.linkedin.metadata.queue.PgQueueConsumerPartitionSharding;
+import com.linkedin.metadata.queue.PgQueueMaintenanceMonitor;
 import com.linkedin.metadata.queue.PgQueueOffsetSkewWarnings;
 import com.linkedin.metadata.queue.QueueReceivedMessage;
 import com.linkedin.metadata.queue.QueueTopicMetadata;
@@ -82,6 +83,7 @@ public final class PgQueuePollWorker implements Runnable {
     PgQueueEmptyPollBackoff emptyPollBackoff = registration.emptyPollBackoff();
     while (!stopped && !Thread.currentThread().isInterrupted()) {
       try {
+        PgQueueMaintenanceMonitor.getInstance().checkIfDue(store);
         boolean anyTopicCataloged =
             registration.topicNames().stream().anyMatch(t -> store.fetchTopic(t).isPresent());
         if (!anyTopicCataloged) {
@@ -169,6 +171,7 @@ public final class PgQueuePollWorker implements Runnable {
 
     while (!stopped && !Thread.currentThread().isInterrupted()) {
       try {
+        PgQueueMaintenanceMonitor.getInstance().checkIfDue(store);
         boolean anyTopicCataloged =
             registration.topicNames().stream().anyMatch(t -> store.fetchTopic(t).isPresent());
         if (!anyTopicCataloged) {

@@ -11,9 +11,10 @@ import com.linkedin.metadata.queue.ConsumerRegistrationRow;
 import com.linkedin.metadata.queue.EnqueueBatchItem;
 import com.linkedin.metadata.queue.MetadataQueueRouting;
 import com.linkedin.metadata.queue.MetadataQueueStore;
+import com.linkedin.metadata.queue.PartitionMaintenanceFailure;
 import com.linkedin.metadata.queue.PartitionOffsetSkew;
-import com.linkedin.metadata.queue.PgQueueContiguousOffset;
 import com.linkedin.metadata.queue.PgQueueLeaseMarkers;
+import com.linkedin.metadata.queue.PgQueueMaintenanceMonitor;
 import com.linkedin.metadata.queue.PgQueueOffsetSkewWarnings;
 import com.linkedin.metadata.queue.PgQueuePayloadCompression;
 import com.linkedin.metadata.queue.PriorityBand;
@@ -35,17 +36,20 @@ import java.sql.Connection;
 import java.sql.PreparedStatement;
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.sql.Statement;
 import java.sql.Timestamp;
 import java.sql.Types;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import javax.annotation.Nonnull;
 import javax.annotation.Nullable;
@@ -66,6 +70,9 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
 
   /** MIME catalog ids are immutable once registered. */
   private final ConcurrentHashMap<String, Short> contentTypeIdByMime = new ConcurrentHashMap<>();
+
+  /** Only ever changes to true: the table is never removed. */
+  private volatile boolean messageSequenceTableExists;
 
   /**
    * Topic catalog metadata for this process. Refreshed after {@link #insertTopicIfMissing}; {@code
@@ -256,9 +263,7 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
       Connection conn = tx.connection();
       try {
         String sql =
-            "SELECT partition_id, COALESCE(MAX(enqueue_seq), 0) + 1 AS n FROM "
-                + tableNames.qualifiedMessage()
-                + " WHERE topic_id = ? GROUP BY partition_id";
+            "SELECT partition_id, last_seq + 1 FROM " + lastSequences(conn) + " WHERE topic_id = ?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
           ps.setLong(1, topicId);
           try (ResultSet rs = ps.executeQuery()) {
@@ -287,9 +292,7 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
       Connection conn = tx.connection();
       try {
         String sql =
-            "SELECT partition_id, COALESCE(MAX(enqueue_seq), 0) AS n FROM "
-                + tableNames.qualifiedMessage()
-                + " WHERE topic_id = ? GROUP BY partition_id";
+            "SELECT partition_id, last_seq FROM " + lastSequences(conn) + " WHERE topic_id = ?";
         try (PreparedStatement ps = conn.prepareStatement(sql)) {
           ps.setLong(1, topicId);
           try (ResultSet rs = ps.executeQuery()) {
@@ -678,6 +681,9 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
       lockPs.executeQuery();
     }
 
+    // Partition drops can remove the newest message, so the database raises a sequence that was
+    // used
+    // before (trigger on the message table) and RETURNING gives the final one
     String sql =
         "WITH mx AS (SELECT COALESCE(MAX(enqueue_seq), 0) AS max_seq FROM "
             + tableNames.qualifiedMessage()
@@ -712,66 +718,60 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
     }
   }
 
+  /**
+   * Moves the group's offset up to its first message that is not acked, or to the newest message if
+   * it acked all of them. Messages that are missing in between were deleted by retention: sequences
+   * become visible in order. One statement, so that this is decided on a single snapshot.
+   */
   private void upsertConsumerOffsets(
       Connection conn, String consumerGroup, List<QueueMessageHandle> handles) throws SQLException {
-    Map<Long, Map<Integer, Boolean>> partitionsByTopic = new HashMap<>();
+    Map<Long, Set<Integer>> partitionsByTopic = new HashMap<>();
     for (QueueMessageHandle h : handles) {
-      partitionsByTopic
-          .computeIfAbsent(h.topicId(), k -> new HashMap<>())
-          .put(h.partitionId(), Boolean.TRUE);
+      partitionsByTopic.computeIfAbsent(h.topicId(), k -> new HashSet<>()).add(h.partitionId());
     }
+    String message = tableNames.qualifiedMessage();
+    String offset = tableNames.qualifiedConsumerOffset();
     String sql =
-        "INSERT INTO "
-            + tableNames.qualifiedConsumerOffset()
-            + " AS co (consumer_group, topic_id, partition_id, offset_value, epoch) "
-            + "VALUES (?,?,?,?,0) ON CONFLICT (consumer_group, topic_id, partition_id) "
-            + "DO UPDATE SET offset_value = EXCLUDED.offset_value";
+        "WITH p AS (SELECT CAST(? AS text) AS consumer_group, CAST(? AS bigint) AS topic_id,"
+            + " CAST(? AS int) AS partition_id), cur AS (SELECT p.*, COALESCE((SELECT o.offset_value"
+            + " FROM "
+            + offset
+            + " o WHERE o.consumer_group = p.consumer_group AND o.topic_id = p.topic_id"
+            + " AND o.partition_id = p.partition_id), 0) AS offset_value FROM p), nxt AS ("
+            + "SELECT cur.*, COALESCE((SELECT m.enqueue_seq - 1 FROM "
+            + message
+            + " m WHERE m.topic_id = cur.topic_id AND m.partition_id = cur.partition_id"
+            + " AND m.enqueue_seq > cur.offset_value AND NOT EXISTS (SELECT 1 FROM "
+            + tableNames.qualifiedMessageGroupLease()
+            + " l WHERE l.message_id = m.id AND l.message_enqueued_at = m.enqueued_at"
+            + " AND l.consumer_group = cur.consumer_group AND l.lock_owner = ?)"
+            + " ORDER BY m.enqueue_seq LIMIT 1), (SELECT MAX(m.enqueue_seq) FROM "
+            + message
+            + " m WHERE m.topic_id = cur.topic_id AND m.partition_id = cur.partition_id))"
+            + " AS new_offset FROM cur) INSERT INTO "
+            + offset
+            + " AS co (consumer_group, topic_id, partition_id, offset_value, epoch)"
+            + " SELECT consumer_group, topic_id, partition_id, new_offset, 0 FROM nxt"
+            + " WHERE new_offset > offset_value"
+            + " ON CONFLICT (consumer_group, topic_id, partition_id)"
+            + " DO UPDATE SET offset_value = GREATEST(co.offset_value, EXCLUDED.offset_value)"
+            // The subquery sees the offset that new_offset was computed from. If the offset was
+            // reset since, keep the reset: the next commit continues from there.
+            + " WHERE co.offset_value >= COALESCE((SELECT o.offset_value FROM "
+            + offset
+            + " o WHERE o.consumer_group = co.consumer_group AND o.topic_id = co.topic_id"
+            + " AND o.partition_id = co.partition_id), 0)";
     try (PreparedStatement ps = conn.prepareStatement(sql)) {
-      for (Map.Entry<Long, Map<Integer, Boolean>> te : partitionsByTopic.entrySet()) {
-        long topicId = te.getKey();
-        for (Integer partitionId : te.getValue().keySet()) {
-          long current = loadCommittedOffset(conn, consumerGroup, topicId, partitionId);
-          List<Long> ackedSeqs =
-              loadAckedEnqueueSeqs(conn, consumerGroup, topicId, partitionId, current);
-          long newOffset = PgQueueContiguousOffset.advanceWatermark(current, ackedSeqs);
-          if (newOffset <= current) {
-            continue;
-          }
+      for (Map.Entry<Long, Set<Integer>> entry : partitionsByTopic.entrySet()) {
+        for (Integer partitionId : entry.getValue()) {
           ps.setString(1, consumerGroup);
-          ps.setLong(2, topicId);
+          ps.setLong(2, entry.getKey());
           ps.setInt(3, partitionId);
-          ps.setLong(4, newOffset);
+          ps.setString(4, PgQueueLeaseMarkers.ACKED_LOCK_OWNER);
           ps.addBatch();
         }
       }
       ps.executeBatch();
-    }
-  }
-
-  private List<Long> loadAckedEnqueueSeqs(
-      Connection conn, String consumerGroup, long topicId, int partitionId, long minExclusiveSeq)
-      throws SQLException {
-    String sql =
-        "SELECT m.enqueue_seq FROM "
-            + tableNames.qualifiedMessage()
-            + " m INNER JOIN "
-            + tableNames.qualifiedMessageGroupLease()
-            + " l ON l.message_id = m.id AND l.message_enqueued_at = m.enqueued_at AND l.consumer_group = ? "
-            + "WHERE m.topic_id = ? AND m.partition_id = ? AND m.enqueue_seq > ? AND l.lock_owner = ? "
-            + "ORDER BY m.enqueue_seq";
-    try (PreparedStatement ps = conn.prepareStatement(sql)) {
-      ps.setString(1, consumerGroup);
-      ps.setLong(2, topicId);
-      ps.setInt(3, partitionId);
-      ps.setLong(4, minExclusiveSeq);
-      ps.setString(5, PgQueueLeaseMarkers.ACKED_LOCK_OWNER);
-      try (ResultSet rs = ps.executeQuery()) {
-        List<Long> seqs = new ArrayList<>();
-        while (rs.next()) {
-          seqs.add(rs.getLong(1));
-        }
-        return seqs;
-      }
     }
   }
 
@@ -933,12 +933,45 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
     return acquired;
   }
 
+  /**
+   * Relation with the highest sequence used per topic partition. Services can start before the
+   * setup step has created its table; the messages tell it until then, because a database without
+   * the table cannot drop partitions.
+   */
+  private String lastSequences(Connection conn) throws SQLException {
+    if (!messageSequenceTableExists) {
+      messageSequenceTableExists = tableExists(conn, tableNames.qualifiedMessageSequence());
+    }
+    if (!messageSequenceTableExists) {
+      // Waits for a setup step that is running, and makes one that starts now wait until the
+      // transaction of conn has ended
+      try (Statement st = conn.createStatement()) {
+        st.execute("LOCK TABLE " + tableNames.qualifiedMessage() + " IN ACCESS SHARE MODE");
+      }
+      messageSequenceTableExists = tableExists(conn, tableNames.qualifiedMessageSequence());
+    }
+    return messageSequenceTableExists
+        ? tableNames.qualifiedMessageSequence()
+        : "(SELECT topic_id, partition_id, MAX(enqueue_seq) AS last_seq FROM "
+            + tableNames.qualifiedMessage()
+            + " GROUP BY topic_id, partition_id) s";
+  }
+
+  private static boolean tableExists(Connection conn, String qualifiedName) throws SQLException {
+    try (PreparedStatement ps = conn.prepareStatement("SELECT to_regclass(?) IS NOT NULL")) {
+      ps.setString(1, qualifiedName);
+      try (ResultSet rs = ps.executeQuery()) {
+        return rs.next() && rs.getBoolean(1);
+      }
+    }
+  }
+
   private long loadMaxEnqueueSeq(Connection conn, long topicId, int partitionId)
       throws SQLException {
     try (PreparedStatement ps =
         conn.prepareStatement(
-            "SELECT COALESCE(MAX(enqueue_seq), 0) FROM "
-                + tableNames.qualifiedMessage()
+            "SELECT last_seq FROM "
+                + lastSequences(conn)
                 + " WHERE topic_id = ? AND partition_id = ?")) {
       ps.setLong(1, topicId);
       ps.setInt(2, partitionId);
@@ -1283,10 +1316,9 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
       try {
         String sql =
             "WITH head AS ("
-                + "  SELECT topic_id, partition_id, COALESCE(MAX(enqueue_seq), 0) AS max_seq"
+                + "  SELECT topic_id, partition_id, last_seq AS max_seq"
                 + "  FROM "
-                + tableNames.qualifiedMessage()
-                + "  GROUP BY topic_id, partition_id"
+                + lastSequences(conn)
                 + "), candidates AS ("
                 + "  SELECT co.id, co.consumer_group, t.topic_name, co.partition_id,"
                 + "         co.offset_value AS previous_offset, h.max_seq AS new_offset"
@@ -1377,6 +1409,52 @@ public class EbeanPostgresMetadataQueueStore implements MetadataQueueStore {
       } catch (SQLException e) {
         tx.rollback();
         throw new IllegalStateException("applyRetention failed", e);
+      }
+    }
+    PgQueueMaintenanceMonitor.getInstance().check(this);
+  }
+
+  @Override
+  @Nonnull
+  public Optional<PartitionMaintenanceFailure> partitionMaintenanceFailure() {
+    try (Transaction tx = database.beginTransaction(TxScope.requiresNew())) {
+      Connection conn = tx.connection();
+      try {
+        if (!tableExists(conn, tableNames.qualifiedMaintenanceStatus())) {
+          return Optional.empty();
+        }
+        // A few skipped runs are normal on a busy queue. Overdue: runs are not scheduled, or are
+        // cancelled before they can record anything.
+        String sql =
+            "SELECT consecutive_failures, consecutive_skips, CASE WHEN"
+                + " consecutive_failures > 0 THEN last_failure_at WHEN consecutive_skips >= 3 THEN"
+                + " last_skip_at ELSE COALESCE(last_success_at, created_at) END,"
+                + " last_success_at, CASE WHEN consecutive_failures > 0 THEN last_failure_sqlstate"
+                + " WHEN consecutive_skips >= 3 THEN '55P03' END,"
+                + " CASE WHEN consecutive_failures > 0 THEN last_failure_message"
+                + " WHEN consecutive_skips >= 3 THEN last_skip_message ELSE"
+                + " 'no successful retention run for more than ' || overdue_after ||"
+                + " '; check that one is scheduled and not cancelled' END FROM "
+                + tableNames.qualifiedMaintenanceStatus()
+                + " WHERE consecutive_failures > 0 OR consecutive_skips >= 3"
+                + " OR COALESCE(last_success_at, created_at) < now() - overdue_after";
+        try (PreparedStatement ps = conn.prepareStatement(sql);
+            ResultSet rs = ps.executeQuery()) {
+          if (!rs.next()) {
+            return Optional.empty();
+          }
+          Timestamp lastSuccessAt = rs.getTimestamp(4);
+          return Optional.of(
+              new PartitionMaintenanceFailure(
+                  rs.getInt(1),
+                  rs.getInt(2),
+                  rs.getTimestamp(3).toInstant(),
+                  lastSuccessAt == null ? null : lastSuccessAt.toInstant(),
+                  rs.getString(5),
+                  rs.getString(6)));
+        }
+      } catch (SQLException e) {
+        throw new IllegalStateException("partitionMaintenanceFailure failed", e);
       }
     }
   }

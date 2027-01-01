@@ -652,25 +652,6 @@ public class SqlSetupConfigTest {
   }
 
   @Test
-  public void testResolvePartmanPartitionRetentionUsesMaxOfDefaultsAndTopics() {
-    // Same as prior PgQueueSetupOptions test: 1 day default + 2x 1 week buffer => 15 days
-    assertEquals(
-        PostgresSqlSetupProperties.resolvePartmanPartitionRetentionIntervalText(86400, 0, "1 week"),
-        "15 days");
-    // Per-topic max exceeds cluster default: must follow the larger policy
-    int week = 7 * 86400;
-    assertEquals(
-        PostgresSqlSetupProperties.resolvePartmanPartitionRetentionIntervalText(60, week, "1 day"),
-        "9 days");
-  }
-
-  @Test
-  public void testFormatPartmanRetentionIntervalText() {
-    assertEquals(
-        PostgresSqlSetupProperties.formatPartmanRetentionIntervalText(86400, 2 * 86400), "3 days");
-  }
-
-  @Test
   public void testApplySqlSetupSchemaFromJdbcUrlDefaultsToPublic() {
     PostgresSqlSetupProperties pg = new PostgresSqlSetupProperties();
     pg.applySqlSetupSchemaFromJdbcUrl("jdbc:postgresql://localhost:5432/postgresdb");

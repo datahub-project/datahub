@@ -3,6 +3,7 @@ package io.datahubproject.metadata.jobs.common.health.pgqueue;
 import com.linkedin.gms.factory.config.ConfigurationProvider;
 import com.linkedin.metadata.config.messaging.PgQueueMessagingTransportCondition;
 import com.linkedin.metadata.pgqueue.PgQueuePollWorkersBootstrap;
+import com.linkedin.metadata.queue.PgQueueMaintenanceMonitor;
 import java.util.LinkedHashMap;
 import java.util.Map;
 import lombok.extern.slf4j.Slf4j;
@@ -38,6 +39,10 @@ public class PgQueuePollHealthIndicator extends AbstractHealthIndicator {
     Status status = Status.UP;
     Map<String, Object> details = new LinkedHashMap<>();
     details.put("transport", "pgqueue");
+    // Only a detail: a restart does not repair partition maintenance
+    PgQueueMaintenanceMonitor.getInstance()
+        .lastFailure()
+        .ifPresent(failure -> details.put("partitionMaintenanceFailure", failure));
     PgQueuePollWorkersBootstrap bootstrap = pollWorkersBootstrap.getIfAvailable();
     if (bootstrap == null) {
       details.put("pollWorkerThreads", 0);
