@@ -789,7 +789,32 @@ class S3Source(StatefulIngestionSourceBase):
         )
 
     def resolve_templated_folders(self, prefix: str) -> Iterable[str]:
-        return resolve_templated_folders(prefix, self.source_config.aws_config)
+        return resolve_templated_folders(
+            prefix,
+            self.source_config.aws_config,
+            on_listing_error=(
+                self._report_skipped_listing if self._can_skip_listings() else None
+            ),
+        )
+
+    def _can_skip_listings(self) -> bool:
+        # GCSSource runs this source with platform "gcs" and does not surface its
+        # report, so a skip there would hide the failure that has to stop
+        # stale-entity removal.
+        return self.source_config.platform == "s3"
+
+    def _report_skipped_listing(self, uri: str, exc: Exception) -> None:
+        # A failure, not a warning: what was skipped must not look deleted to
+        # stale-entity removal.
+        self.report.num_listings_skipped += 1
+        self.report.failure(
+            title="Skipped an unreadable path",
+            message="Could not fully list a bucket or folder matched by a wildcard, "
+            "so some or all metadata under it is missing. Ingestion carried on with "
+            "the rest of the path spec.",
+            context=uri,
+            exc=exc,
+        )
 
     def _process_folders(self, path_spec: PathSpec) -> Iterable[MetadataWorkUnit]:
         """Emit folder Containers for a folders-only path spec, to the depth defined by
@@ -1053,11 +1078,17 @@ class S3Source(StatefulIngestionSourceBase):
 
                 # Get all folders that could be tables under this resolved prefix
                 # These are the actual table names (e.g., "users", "events", "logs")
-                table_folders = list(
-                    list_folders_path(
-                        resolved_prefix, aws_config=self.source_config.aws_config
+                try:
+                    table_folders = list(
+                        list_folders_path(
+                            resolved_prefix, aws_config=self.source_config.aws_config
+                        )
                     )
-                )
+                except (BotoCoreError, ClientError) as e:
+                    if "*" not in prefix_before_table or not self._can_skip_listings():
+                        raise
+                    self._report_skipped_listing(resolved_prefix, e)
+                    continue
                 logger.debug(
                     f"Found table folders under {resolved_prefix}: {[folder.name for folder in table_folders]}"
                 )
@@ -1290,6 +1321,7 @@ class S3Source(StatefulIngestionSourceBase):
         context = f"account={account.account_id}, role={account.aws_role.RoleArn}"
         failed = False
         emitted = 0
+        skipped_before = self.report.num_listings_skipped
         try:
             with self._account_scope(account):
                 for path_spec in self.source_config.path_specs:
@@ -1328,7 +1360,7 @@ class S3Source(StatefulIngestionSourceBase):
                 exc=e,
             )
 
-        if failed:
+        if failed or self.report.num_listings_skipped > skipped_before:
             self.report.aws_accounts_failed.append(account.account_id)
             stateful = self.source_config.stateful_ingestion
             if stateful and stateful.enabled and stateful.remove_stale_metadata:

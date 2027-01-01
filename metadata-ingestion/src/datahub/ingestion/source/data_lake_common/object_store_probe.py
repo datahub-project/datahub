@@ -60,6 +60,10 @@ class _ListingBudgetSpent(Exception):
     """Raised from the resolution callback to stop the walk mid-recursion."""
 
 
+class _DeniedFolder(Exception):
+    """Raised once a matched folder's denial is recorded, to stop the walk."""
+
+
 _BUCKET_NAME = re.compile(r"^[a-z0-9][a-z0-9._-]{1,220}[a-z0-9]$")
 _AUTH_ERROR_CODES = frozenset(
     {
@@ -95,18 +99,26 @@ _REGION_ERROR_CODES = frozenset(
 
 T = TypeVar("T")
 
-# S3Source re-raises every listing error of a path_spec walk except a missing
-# bucket under {table} (_process_templated_path, _process_simple_path,
-# _process_folders), and the pipeline ends the run on it.
+# S3Source re-raises a listing error of a path_spec walk (_process_templated_path,
+# _process_simple_path, _process_folders), and the pipeline ends the run on it.
+# The exceptions are a missing bucket under {table} and, on native S3, a folder
+# matched by a wildcard (_INGESTION_SKIPS).
 _INGESTION_ABORTS = (
     "; ingestion fails the whole run on this listing, so later path_specs are "
     "not ingested either"
+)
+_INGESTION_SKIPS = (
+    "; the probe stopped here, but ingestion reports a failure and carries on "
+    "with the rest of the path_spec, so it may ingest more than is listed here"
 )
 
 
 class S3CompatibleMetadataProbe(ProbeProviderBase):
     display_scheme: ClassVar[str] = "s3://"
     bucket_name_pattern: ClassVar[Pattern[str]] = _BUCKET_NAME
+    # Whether ingestion carries on past a folder matched by a wildcard that it
+    # cannot list (S3Source._can_skip_listings).
+    ingestion_skips_denied_matches: ClassVar[bool] = False
 
     def __init__(
         self,
@@ -162,7 +174,7 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
         self,
         context: str,
         *,
-        aborts_ingestion: bool = False,
+        ingestion_effect: str = "",
         missing_bucket_skips: bool = False,
     ) -> Iterator[None]:
         """Split storage errors the way the probe contract asks: a missing bucket
@@ -170,8 +182,8 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
         failure (what was listed before it is kept), a rejected credential or
         an unreachable endpoint is a connection error.
 
-        `aborts_ingestion`: the listing is one of a path_spec walk, and the
-        failure says ingestion ends the run on it. `missing_bucket_skips`: a
+        `ingestion_effect`: appended to a recorded failure, to say what
+        ingestion does on the same denial. `missing_bucket_skips`: a
         missing bucket is only the warning _process_templated_path gives.
 
         Only an error code reaches a message: AWS error text names account ids,
@@ -205,8 +217,7 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
                     "aws_region"
                 )
                 self.failures.append(
-                    f"{context}: {why}, so this could not be listed"
-                    + (_INGESTION_ABORTS if aborts_ingestion else "")
+                    f"{context}: {why}, so this could not be listed" + ingestion_effect
                 )
                 return
             raise ProbeConnectionError(
@@ -229,7 +240,7 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
         limit: int,
         context: str,
         *,
-        aborts_ingestion: bool = False,
+        ingestion_effect: str = "",
     ) -> List[T]:
         self._refuse_if_unavailable()
         # A factory, not an iterable: the listing is created inside the error
@@ -244,7 +255,7 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
             out.append(item)
             return True
 
-        with self._storage_errors(context, aborts_ingestion=aborts_ingestion):
+        with self._storage_errors(context, ingestion_effect=ingestion_effect):
             # take closes the listing when it stops at the limit, so a
             # suspended wildcard-resolution generator ends deterministically.
             take(listing(), limit, keep=collect)
@@ -273,20 +284,38 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
             if spent > MAX_RESOLVED_PREFIXES:
                 raise _ListingBudgetSpent()
 
+        def stop_at_denied_match(path: str, exc: Exception) -> None:
+            with self._storage_errors(
+                f"resolving the wildcards under {self._display(path)}",
+                ingestion_effect=_INGESTION_SKIPS,
+                missing_bucket_skips=missing_bucket_skips,
+            ):
+                raise exc
+            raise _DeniedFolder()
+
         try:
-            # A denial at any depth fails ingestion's walk, so it is a failure
-            # here too; the folders resolved before it are kept.
+            # A denial at any depth is a failure and stops the probe, even where
+            # ingestion carries on; the folders resolved before it are kept.
             with self._storage_errors(
                 f"resolving the wildcards in {self._display(prefix)}",
-                aborts_ingestion=True,
+                ingestion_effect=_INGESTION_ABORTS,
                 missing_bucket_skips=missing_bucket_skips,
             ):
                 for resolved in resolve_templated_folders(
-                    prefix, self._aws_config, on_listing=charge
+                    prefix,
+                    self._aws_config,
+                    on_listing=charge,
+                    on_listing_error=(
+                        stop_at_denied_match
+                        if self.ingestion_skips_denied_matches
+                        else None
+                    ),
                 ):
                     if listed_after:
                         charge(resolved)
                     yield resolved
+        except _DeniedFolder:
+            return
         except _ListingBudgetSpent:
             self.warnings.append(
                 f"stopped after {MAX_RESOLVED_PREFIXES} listings while resolving "
@@ -352,7 +381,7 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
                 lambda: self._table_folders(spec),
                 limit,
                 "resolving tables",
-                aborts_ingestion=True,
+                ingestion_effect=_INGESTION_ABORTS,
             )
         dirname, startswith = listing_prefix(spec.include)
         found = self._take(
@@ -361,7 +390,7 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
             ),
             limit,
             f"listing {self._display(dirname)}",
-            aborts_ingestion=True,
+            ingestion_effect=_INGESTION_ABORTS,
         )
         return [
             {
@@ -376,13 +405,18 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
         # scan after it lists every object in the table and is not needed to
         # name the table.
         prefix = table_marker_prefix(spec.include)
+        ingestion_effect = (
+            _INGESTION_SKIPS
+            if "*" in prefix and self.ingestion_skips_denied_matches
+            else _INGESTION_ABORTS
+        )
         for resolved in self._bounded_prefixes(
             prefix, listed_after=True, missing_bucket_skips=True
         ):
             failures_before = len(self.failures)
             with self._storage_errors(
                 f"listing {self._display(resolved)}",
-                aborts_ingestion=True,
+                ingestion_effect=ingestion_effect,
                 missing_bucket_skips=True,
             ):
                 for folder in list_folders_path(resolved, aws_config=self._aws_config):
@@ -393,8 +427,7 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
                         ],
                     }
             if len(self.failures) > failures_before:
-                # Ingestion's walk re-raises the denial, so it lists no
-                # prefix after this one.
+                # Stop at the first denial, whether or not ingestion does.
                 return
 
     @probe_method(kind=DatasetContainerSubTypes.FOLDER, row_limit_param="limit")
@@ -415,6 +448,6 @@ class S3CompatibleMetadataProbe(ProbeProviderBase):
             ),
             limit,
             "resolving folders",
-            aborts_ingestion=True,
+            ingestion_effect=_INGESTION_ABORTS,
         )
         return [self._display(uri.rstrip("/")) for uri in found]

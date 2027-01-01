@@ -7,10 +7,12 @@ from unittest import mock
 
 import google.auth.exceptions
 import pytest
+from botocore.exceptions import ConnectionClosedError
 from pydantic import ValidationError
 
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.graph.client import DataHubGraph
+from datahub.ingestion.source.aws import s3_boto_utils
 from datahub.ingestion.source.common.subtypes import DatasetContainerSubTypes
 from datahub.ingestion.source.data_lake_common.data_lake_utils import PLATFORM_GCS
 from datahub.ingestion.source.gcs.gcs_source import (
@@ -838,3 +840,26 @@ def test_gcs_enable_schema_inference_forwarded_to_s3_config():
     }
     gcs_source = GCSSource.create(source, ctx)
     assert gcs_source.s3_source.source_config.enable_schema_inference is False
+
+
+def test_unreadable_bucket_stops_the_run() -> None:
+    # GCSSource does not surface its inner S3Source's report, so a skipped bucket
+    # would let stale-entity removal delete that bucket's metadata.
+    source = GCSSource.create(
+        {
+            "path_specs": [{"include": "gs://*/*/", "emit_folders_only": True}],
+            "credential": {"hmac_access_id": "id", "hmac_access_secret": "secret"},
+        },
+        PipelineContext(run_id="test-gcs"),
+    )
+
+    with (
+        mock.patch.object(s3_boto_utils, "list_buckets", return_value=["bucket-a"]),
+        mock.patch.object(
+            s3_boto_utils,
+            "list_folders",
+            side_effect=ConnectionClosedError(endpoint_url="https://example.com"),
+        ),
+        pytest.raises(ConnectionClosedError),
+    ):
+        list(source.get_workunits_internal())

@@ -16,6 +16,8 @@ from datahub.ingestion.source.data_lake_common.object_store_probe import (
 )
 from datahub.ingestion.source.data_lake_common.path_spec import PathSpec
 from datahub.ingestion.source.gcs.gcs_probe import GCSMetadataProbe
+from datahub.ingestion.source.gcs.gcs_source import GCSAuthType
+from datahub.ingestion.source.s3.config import DataLakeSourceConfig
 from datahub.ingestion.source.s3.s3_probe import S3MetadataProbe
 from tests.test_helpers.object_store_probe_helpers import (
     client_error,
@@ -306,6 +308,89 @@ def test_a_denied_table_prefix_stops_the_walk_as_ingestion_does(
         assert probe.datasets(limit=10) == []
     assert listed == ["s3://my-bucket/data/"]
     assert probe.failures and not probe.warnings
+
+
+def _s3_probe(include: str, emit_folders_only: bool = False) -> S3MetadataProbe:
+    return S3MetadataProbe.for_config(
+        DataLakeSourceConfig(
+            path_specs=[PathSpec(include=include, emit_folders_only=emit_folders_only)],
+            aws_config=_aws(),
+        )
+    )
+
+
+def _says_ingestion_ends(probe: S3CompatibleMetadataProbe) -> bool:
+    [failure] = probe.failures
+    return "fails the whole run" in failure
+
+
+@pytest.mark.parametrize(
+    "command, include",
+    [
+        ("datasets", "s3://my-bucket/*/*/{table}/*.csv"),
+        ("path_spec_folders", "s3://my-bucket/*/*/*/"),
+    ],
+    ids=["tables", "folders_only"],
+)
+@pytest.mark.parametrize(
+    "denied, ingestion_ends",
+    [("s3://my-bucket/data/", False), ("s3://my-bucket/", True)],
+    ids=["matched_folder", "first_listing"],
+)
+def test_s3_wildcard_denial_says_whether_ingestion_carries_on(
+    bucket: None, command: str, include: str, denied: str, ingestion_ends: bool
+) -> None:
+    probe = _s3_probe(include, emit_folders_only=command == "path_spec_folders")
+    with _deny_listing_under(denied):
+        getattr(probe, command)(limit=10)
+    assert _says_ingestion_ends(probe) is ingestion_ends
+
+
+@pytest.mark.parametrize(
+    "include, ingestion_ends",
+    [
+        ("s3://my-bucket/*/{table}/*.csv", False),
+        ("s3://my-bucket/data/{table}/*/*.csv", True),
+    ],
+    ids=["matched_folder", "named_folder"],
+)
+def test_s3_table_listing_denial_says_whether_ingestion_carries_on(
+    bucket: None, include: str, ingestion_ends: bool
+) -> None:
+    probe = _s3_probe(include)
+    with mock.patch.object(
+        object_store_probe,
+        "list_folders_path",
+        side_effect=client_error("AccessDenied", 403),
+    ):
+        assert probe.datasets(limit=10) == []
+    assert _says_ingestion_ends(probe) is ingestion_ends
+
+
+def test_s3_first_listing_failing_on_a_later_page_ends_ingestion(bucket: None) -> None:
+    # The folders of the first page are walked before the second page is denied.
+    probe = _s3_probe("s3://my-bucket/*/*/{table}/*.csv")
+    real = path_listing.list_folders_path
+
+    def listing(uri: str, *args: Any, **kwargs: Any) -> Any:
+        yield from real(uri, *args, **kwargs)
+        if uri == "s3://my-bucket/":
+            raise client_error("AccessDenied", 403)
+
+    with mock.patch.object(path_listing, "list_folders_path", side_effect=listing):
+        probe.datasets(limit=10)
+    assert _says_ingestion_ends(probe)
+
+
+def test_gcs_wildcard_denial_ends_ingestion(bucket: None) -> None:
+    probe = GCSMetadataProbe(
+        _aws(),
+        [PathSpec(include="s3://my-bucket/*/*/{table}/*.csv")],
+        auth_type=GCSAuthType.HMAC,
+    )
+    with _deny_listing_under("s3://my-bucket/data/"):
+        probe.datasets(limit=10)
+    assert _says_ingestion_ends(probe)
 
 
 def test_a_missing_bucket_under_a_table_spec_is_a_warning(bucket: None) -> None:

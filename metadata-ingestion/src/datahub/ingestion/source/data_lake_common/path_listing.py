@@ -10,10 +10,14 @@ import logging
 import re
 from typing import Callable, Iterable, List, Optional, Tuple
 
+from botocore.exceptions import BotoCoreError, ClientError
+
 from datahub.ingestion.source.aws.aws_common import AwsConnectionConfig
 from datahub.ingestion.source.aws.s3_boto_utils import list_folders_path
 
 logger: logging.Logger = logging.getLogger(__name__)
+
+ListingErrorHandler = Callable[[str, Exception], None]
 
 
 def get_prefix(relative_path: str) -> str:
@@ -69,11 +73,16 @@ def resolve_templated_folders(
     prefix: str,
     aws_config: Optional[AwsConnectionConfig],
     on_listing: Optional[Callable[[str], None]] = None,
+    on_listing_error: Optional[ListingErrorHandler] = None,
 ) -> Iterable[str]:
     """Expand the `*`s in prefix into the folders that exist. `on_listing`, if
     given, is called with each folder about to be listed, so a caller can bound
     the walk: a dead end yields nothing but still costs a listing. It may raise
-    to stop the walk."""
+    to stop the walk.
+
+    `on_listing_error`, if given, is called for a folder found by expanding a `*`
+    that cannot be listed, and the walk goes on with its siblings. A failure to
+    list the first level always raises: it has no siblings to go on with."""
     folder_split: List[str] = prefix.split("*", 1)
     # If the len of split is 1 it means we don't have * in the prefix
     if len(folder_split) == 1:
@@ -98,6 +107,14 @@ def resolve_templated_folders(
         if remaining_pattern.startswith("/"):
             remaining_pattern = remaining_pattern[1:]
 
-        yield from resolve_templated_folders(
-            f"{folder.path}/{remaining_pattern}", aws_config, on_listing
-        )
+        try:
+            yield from resolve_templated_folders(
+                f"{folder.path}/{remaining_pattern}",
+                aws_config,
+                on_listing,
+                on_listing_error,
+            )
+        except (BotoCoreError, ClientError) as e:
+            if on_listing_error is None:
+                raise
+            on_listing_error(folder.path, e)

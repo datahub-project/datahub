@@ -322,11 +322,15 @@ Credentials must come from the default AWS credential chain: environment variabl
 
 Every path spec runs in every account, so the bucket name in each `include` must be a wildcard or a placeholder such as `{table}`. With `emit_folders_only`, each account's role needs `s3:ListAllMyBuckets` and `s3:ListBucket`, but not `s3:GetObject`.
 
-If an account or one of its path specs fails, for example because the role cannot be assumed, the run reports a failure and carries on with the rest. One failure turns off stale-metadata removal for the whole run, so nothing is soft-deleted from any account, and the report sets `stale_removal_skipped_due_to_account_failures`. An account that fails on every run therefore stops stale metadata from being removed for all accounts: fix its role or bucket permissions, or remove it from `aws_accounts`. An account that works but matches nothing is reported as a warning, and no container is created for it.
+If an account or one of its path specs fails, for example because the role cannot be assumed, the run reports a failure and carries on with the rest. An account also counts as failed when one of its buckets or folders is skipped, see [Unreadable buckets and folders](#unreadable-buckets-and-folders). One failure turns off stale-metadata removal for the whole run, so nothing is soft-deleted from any account, and the report sets `stale_removal_skipped_due_to_account_failures`. An account that fails on every run therefore stops stale metadata from being removed for all accounts: fix its role or bucket permissions, or remove it from `aws_accounts`. An account that works but matches nothing is reported as a warning, and no container is created for it.
 
 Moving accounts that are already ingested by one recipe each into `aws_accounts` keeps their bucket, folder and dataset URNs, provided those recipes did not set `platform_instance`. Recipes that set `platform_instance` to the account produce different URNs, so switching creates new entities, and documentation, tags and terms added in DataHub do not carry over. Those recipes can keep running as they are.
 
 `datahub recipe probe` does not support `aws_accounts`. Probe one account at a time by setting its role in `aws_config.aws_role`.
+
+#### Unreadable buckets and folders
+
+When a path spec has a wildcard or placeholder before `{table}`, or uses `emit_folders_only`, a matched bucket or folder that cannot be listed is skipped. If the listing fails partway, what was listed before the failure may still be ingested. The rest of the path spec is still ingested. Each skip is reported as a failure and counted in `num_listings_skipped`, so the run ends as failed and stale-metadata removal does not run. A failure to list the buckets themselves, or a bucket the path spec names, still stops the path spec. So does a failure while reading the files of a table. To leave out a bucket your role can never read, narrow the `include`: an `exclude` is applied only after the bucket has been listed.
 
 #### S3-specific mapping details
 
@@ -382,10 +386,12 @@ datahub recipe probe run tags --recipe s3.yml --bucket my-bucket --key data/a.cs
   For an `emit_folders_only` path_spec, `datasets` lists nothing: list its folders with
   `path_spec_folders --path-spec N` and judge them with `probe filter --kind Folder`.
 - A listing denied while `datasets` or `path_spec_folders` walks a path_spec (resolving its
-  wildcards, or listing its table folders) is reported as a failure, at any depth: ingestion
-  stops the whole run on it, so later path_specs are not ingested either. The rows listed
-  before the denial are still returned. A missing bucket under a `{table}` path_spec is only a
-  warning, because ingestion warns "Missing bucket" and skips that path_spec.
+  wildcards, or listing its table folders) is reported as a failure, at any depth, and stops
+  the walk. The rows listed before the denial are still returned. The failure says what
+  ingestion does at the same point: it skips a bucket or folder matched by a wildcard and
+  carries on, so it can ingest more than the probe lists, but any other denied listing stops
+  the run. A missing bucket under a `{table}` path_spec is only a warning, because ingestion
+  warns "Missing bucket" and skips that path_spec.
 - With `use_s3_content_type: true`, file extensions are not checked, the same as in ingestion.
 - `buckets` needs `s3:ListAllMyBuckets`, and so does a path_spec whose bucket is a wildcard. A
   credential scoped to named buckets reports a failure, not an empty list.

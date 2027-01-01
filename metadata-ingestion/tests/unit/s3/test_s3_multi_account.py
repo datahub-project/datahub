@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from boto3.session import Session
-from botocore.exceptions import ClientError
+from botocore.exceptions import ClientError, ConnectionClosedError
 from pydantic import ValidationError
 
 from datahub.emitter.mce_builder import make_dataset_urn
@@ -11,7 +11,7 @@ from datahub.emitter.mcp import MetadataChangeProposalWrapper
 from datahub.emitter.mcp_builder import AwsAccountKey, BucketKey
 from datahub.ingestion.api.common import PipelineContext
 from datahub.ingestion.api.workunit import MetadataWorkUnit
-from datahub.ingestion.source.aws import aws_common
+from datahub.ingestion.source.aws import aws_common, s3_boto_utils
 from datahub.ingestion.source.aws.aws_common import (
     AwsAssumeRoleConfig,
     AwsConnectionConfig,
@@ -301,6 +301,47 @@ def test_failing_path_spec_does_not_skip_the_accounts_other_specs(s3: Session) -
     assert [f.title for f in source.report.failures] == [
         "Unexpected error while ingesting an AWS account"
     ]
+
+
+def test_unreadable_bucket_does_not_skip_the_accounts_other_buckets(
+    s3: Session,
+) -> None:
+    for bucket in ("bucket-a", "bucket-b", "bucket-c"):
+        _seed_account(s3, ROLE_A, bucket, [f"folder-of-{bucket}/file.csv"])
+    graph = MagicMock()
+    graph.get_latest_timeseries_value.return_value = None  # no previous checkpoint
+    source = S3Source.create(
+        _config(
+            aws_accounts=[{"aws_role": ROLE_A}], stateful_ingestion={"enabled": True}
+        ),
+        PipelineContext(
+            run_id="multi-account", pipeline_name="multi-account", graph=graph
+        ),
+    )
+    list_folders = s3_boto_utils.list_folders
+
+    def drop_connection(bucket_name: str, *args: Any) -> Iterable[str]:
+        if bucket_name == "bucket-b":
+            raise ConnectionClosedError(endpoint_url="https://bucket-b.example.com")
+        return list_folders(bucket_name, *args)
+
+    with patch.object(s3_boto_utils, "list_folders", drop_connection):
+        containers = _containers_by_name(_final_aspects(source.get_workunits()))
+
+    assert set(containers) == {
+        ACCOUNT_A,
+        "bucket-a",
+        "folder-of-bucket-a",
+        "bucket-b",
+        "bucket-c",
+        "folder-of-bucket-c",
+    }
+    assert source.report.num_listings_skipped == 1
+    # The account is only partly read, so it still counts as failed and nothing
+    # is soft-deleted.
+    assert [f.title for f in source.report.failures] == ["Skipped an unreadable path"]
+    assert source.report.aws_accounts_failed == [ACCOUNT_A]
+    assert source.report.stale_removal_skipped_due_to_account_failures
 
 
 def test_account_that_matches_nothing_is_warned_about(s3: Session) -> None:
