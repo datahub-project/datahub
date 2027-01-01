@@ -172,6 +172,10 @@ public class MergedEntityRegistry implements EntityRegistry {
     SearchableAnnotationValidator.validateSharedLabels(mergedEntitySpecs.values());
     final RetiredNames mergedRetiredNames =
         retiredNames.merge(patchEntityRegistry.getRetiredNames());
+    // Merged before any state changes: it can throw, and a rejected registry must leave nothing.
+    final PluginFactory mergedPluginFactory =
+        PluginFactory.merge(
+            this.pluginFactory, patchEntityRegistry.getPluginFactory(), this.pluginFactoryProvider);
 
     // Merge Aspect Specs
     // (Fixed issue where custom defined aspects are not included in the API specification.)
@@ -192,10 +196,7 @@ public class MergedEntityRegistry implements EntityRegistry {
       eventNameToSpec.putAll(patchEntityRegistry.getEventSpecs());
     }
 
-    // Merge Plugins
-    this.pluginFactory =
-        PluginFactory.merge(
-            this.pluginFactory, patchEntityRegistry.getPluginFactory(), this.pluginFactoryProvider);
+    this.pluginFactory = mergedPluginFactory;
 
     return this;
   }

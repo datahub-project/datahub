@@ -26,7 +26,8 @@ public class RegistryNamesTest {
     RegistryNames names =
         RegistryNames.ofPluginFile("plugin", new ComparableVersion("0.0.1"), file);
 
-    // A tombstone spelled OldAspect retires oldAspect, so the plugin still attaching it conflicts.
+    // Names are matched in any case, so a tombstone spelled OldAspect would conflict with this
+    // file.
     assertTrue(names.attaches("dataset", "oldAspect"));
     assertTrue(names.attaches("DataSet", "OldAspect"));
     assertTrue(names.attaches("dataset", "DATASETKEY"));

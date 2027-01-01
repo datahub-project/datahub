@@ -42,7 +42,8 @@ public class Retired {
   }
 
   /**
-   * An absent list is empty. An empty YAML entry ({@code - } alone) reads as null and is refused.
+   * An absent list is empty. An empty YAML entry ({@code - } alone) reads as null and is refused,
+   * and so is a blank name.
    */
   @Nonnull
   static <T> List<T> copyEntries(@Nullable final List<T> entries, @Nonnull final String key) {
@@ -51,6 +52,9 @@ public class Retired {
     }
     if (entries.stream().anyMatch(Objects::isNull)) {
       throw new IllegalArgumentException("A retired " + key + " list has an empty entry");
+    }
+    if (entries.stream().anyMatch(entry -> entry instanceof String name && name.isBlank())) {
+      throw new IllegalArgumentException("A retired " + key + " list has a blank entry");
     }
     return List.copyOf(entries);
   }
