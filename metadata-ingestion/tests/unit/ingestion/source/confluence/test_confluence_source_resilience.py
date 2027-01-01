@@ -722,9 +722,7 @@ def test_connection_probes_do_not_fetch_page_bodies() -> None:
     assert not any("body" in expand for expand in expands)
 
 
-def test_connection_space_page_count_failure_is_not_fatal() -> None:
-    """Counting pages in a configured space is informational; a listing error
-    there must not mark the space as inaccessible."""
+def test_connection_configured_space_page_listing_failure_is_reported() -> None:
     client = MagicMock()
     client.get_all_spaces.return_value = {"results": [{"key": "TEAM"}]}
     client.get_space.return_value = {"key": "TEAM"}
@@ -733,10 +731,13 @@ def test_connection_space_page_count_failure_is_not_fatal() -> None:
     report = run_test_connection(client, spaces={"allow": ["TEAM"]})
 
     assert report.capability_report is not None
-    assert report.capability_report["Space/Page Access"].capable is True
+    access = report.capability_report["Space/Page Access"]
+    assert access.capable is False
+    assert "pages in space TEAM" in (access.failure_reason or "")
+    assert "listing disabled" in (access.failure_reason or "")
 
 
-def test_connection_auto_discovery_page_sampling_failure_is_not_fatal() -> None:
+def test_connection_auto_discovery_page_listing_failure_is_reported() -> None:
     client = MagicMock()
     client.get_all_spaces.return_value = {"results": [{"key": "TEAM"}]}
     client.get_all_pages_from_space.side_effect = Exception("listing disabled")
@@ -744,7 +745,10 @@ def test_connection_auto_discovery_page_sampling_failure_is_not_fatal() -> None:
     report = run_test_connection(client)
 
     assert report.capability_report is not None
-    assert report.capability_report["Auto-Discovery"].capable is True
+    discovery = report.capability_report["Auto-Discovery"]
+    assert discovery.capable is False
+    assert "TEAM" in (discovery.failure_reason or "")
+    assert "listing disabled" in (discovery.failure_reason or "")
 
 
 def test_connection_auto_discovery_listing_failure_is_reported() -> None:

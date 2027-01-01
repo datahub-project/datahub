@@ -19,10 +19,7 @@ from datahub.ingestion.api.source import (
 from datahub.ingestion.api.workunit import MetadataWorkUnit
 from datahub.ingestion.graph.client import DataHubGraph
 from datahub.ingestion.graph.embeddings import ServerEmbeddingRunError
-from datahub.ingestion.source.confluence.client import (
-    ConfluenceClient,
-    create_atlassian_client,
-)
+from datahub.ingestion.source.confluence.client import create_confluence_client
 from datahub.ingestion.source.confluence.config import ConfluenceSourceConfig
 from datahub.ingestion.source.confluence.connection import (
     run_connection_test,
@@ -83,8 +80,8 @@ class ConfluenceSource(StatefulIngestionSourceBase, TestableSource):
         self.config = config
         self.report = ConfluenceSourceReport()
 
-        self.confluence_client = create_atlassian_client(config)
-        self.client = ConfluenceClient(self.confluence_client, self.report)
+        self.client = create_confluence_client(config, self.report)
+        self.confluence_client = self.client.api
         self.crawler = ConfluenceCrawler(self.client, config, self.report)
         self.documents = ConfluenceDocumentBuilder(config)
         datahub_users = (

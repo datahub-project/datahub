@@ -149,9 +149,11 @@ class PageBatch(BaseModel):
     # advances by this, so a batch of unreadable pages does not end the listing.
     fetched: int
     has_next: bool
+    next_cursor: Optional[str] = None
 
 
 class SpaceBatch(BaseModel):
     keys: List[str]
     fetched: int
     has_next: bool
+    next_cursor: Optional[str] = None

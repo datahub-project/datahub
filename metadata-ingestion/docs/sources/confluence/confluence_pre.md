@@ -43,7 +43,7 @@ Supports smart incremental updates via stateful ingestion:
 
 #### Related Documentation
 
-- [Confluence Cloud REST API](https://developer.atlassian.com/cloud/confluence/rest/v1/intro/)
+- [Confluence Cloud REST API v2](https://developer.atlassian.com/cloud/confluence/rest/v2/intro/)
 - [Confluence Data Center REST API](https://docs.atlassian.com/ConfluenceServer/rest/)
 - [Semantic Search Configuration](../../../how-to/semantic-search-configuration.md)
 - [DataHub Document Ingestion](https://datahubproject.io/docs/generated/ingestion/sources/)
@@ -54,7 +54,7 @@ Supports smart incremental updates via stateful ingestion:
 
 ##### For Confluence Cloud
 
-Create an API token:
+Create a classic (unscoped) API token for the site URL used in the starter recipe:
 
 1. Go to https://id.atlassian.com/manage-profile/security/api-tokens
 2. Click **"Create API token"**
@@ -66,6 +66,15 @@ You'll need:
 - **Base URL**: Your Confluence Cloud URL (e.g., `https://your-domain.atlassian.net/wiki`)
 - **Username**: Your Atlassian account email
 - **API Token**: The token you just created
+
+The Cloud REST v2 calls require the following permissions when using scoped
+credentials: `read:space:confluence`, `read:page:confluence`,
+`read:hierarchical-content:confluence` for recursive traversal,
+`read:folder:confluence` for folder ancestors,
+`read:whiteboard:confluence`, `read:database:confluence`, and
+`read:embed:confluence` for traversing whiteboards, databases, and embeds,
+and `read:user:confluence` for user mentions. Atlassian requires a separate
+[gateway URL for scoped API tokens](https://support.atlassian.com/atlassian-account/docs/manage-api-tokens-for-your-atlassian-account/).
 
 ##### For Confluence Data Center / Server
 
