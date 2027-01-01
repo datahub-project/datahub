@@ -8102,3 +8102,23 @@ def test_a_source_that_runs_this_one_keeps_what_an_unreadable_contract_wrote(
     ]
 
     assert any(keep.where("urn:li:dataContract:from-bad-file/t") for keep in keeps)
+
+
+def test_a_source_that_runs_this_one_is_told_no_contract_could_be_read(
+    tmp_path: pathlib.Path,
+) -> None:
+    """This source can't see that an earlier run's entities are being kept, so it
+    reports the failure whenever its own state is off."""
+    _write(tmp_path / "bad.odcs.yaml", "kind: DataContract\nid: [unclosed\n")
+    src = _make_source(
+        tmp_path,
+        graph=_graph_with_contracts(False),
+        data_contract_urn="id",
+        bind_to_physical_dataset=True,
+        verify_physical_urns_exist=False,
+        stateful_ingestion={"enabled": False},
+    )
+
+    _run_with_keeps(src)
+
+    assert [f.title for f in src.report.failures] == ["No ODCS contract could be read"]

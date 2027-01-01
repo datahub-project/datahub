@@ -17,11 +17,13 @@ the one you are on and the one you are moving to, not just the target.
 
 ### ODCS: what the source keeps is part of its work-unit stream ([#22713](https://github.com/datahub-project/datahub/pull/22713))
 
-**Affected:** custom code that runs the `odcs` source inside its own source, or that replaces its `stale_entity_removal_handler` to find out which entities to keep. Recipes that use `type: odcs` need no change.
+**Affected:** custom code that runs the `odcs` source inside its own source, or that replaces its `stale_entity_removal_handler` to find out which entities to keep. Recipes that use `type: odcs` need no change, but see the last point under **Now**.
 
 **Before:** `odcs` called `stale_entity_removal_handler.add_entity_to_state(...)` for data contracts it left in place without writing them.
 
 **Now:** `odcs` yields `StaleRemovalForceKeep` and `StaleRemovalKeepPrevious` from `get_workunits_internal()`, next to the metadata. A replaced handler no longer hears about these contracts, so a source that relies on one could soft-delete them.
+
+A run with `bind_to_physical_dataset` on in which no contract could be read now also fails, including when `stateful_ingestion` is off. It used to end with warnings only.
 
 **What to do:** pass everything `get_workunits_internal()` yields on to your own source's stream, and remove the replaced handler. These objects have no URN or metadata, so check for `MetadataWorkUnit` before calling `get_urn()` or reading `metadata`.
 

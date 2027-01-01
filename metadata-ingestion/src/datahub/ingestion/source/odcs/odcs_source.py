@@ -4553,17 +4553,22 @@ class ODCSSource(StatefulIngestionSourceBase):
         # Anything the last run wrote may come from what couldn't be read. Kept
         # even if this source sees no last run: one that runs it may have one.
         self._pause_except = set(removed)
-        if not self._previous_run_contract_urns() - removed:
-            return
-        if not (self.report.contracts_parsed or self.report.contracts_without_schema):
+        keeps_entities = bool(self._previous_run_contract_urns() - removed)
+        # With this source's own stale removal off, one that runs it may be
+        # keeping entities, which can't be seen here.
+        if (keeps_entities or not self._removes_stale()) and not (
+            self.report.contracts_parsed or self.report.contracts_without_schema
+        ):
             # Keeping the whole last run satisfies stale removal's own check for
             # an empty run.
             self.report.failure(
                 title="No ODCS contract could be read",
                 message="Every contract was skipped, so nothing was ingested and "
                 "nothing an earlier run wrote is soft-deleted.",
-                context=f"skipped={self.report.contracts_skipped}",
+                context=f"unread={', '.join(unread[:5])}",
             )
+        if not keeps_entities:
+            return
         context = f"unread={', '.join(unread[:5])}"
         if len(unread) > 5:
             context += f" (+{len(unread) - 5} more)"
@@ -4873,10 +4878,13 @@ class ODCSSource(StatefulIngestionSourceBase):
         for urn in earlier:
             self._keep_contract(urn)
 
+    def _removes_stale(self) -> bool:
+        stateful = self.config.stateful_ingestion
+        return bool(stateful and stateful.enabled and stateful.remove_stale_metadata)
+
     def _previous_run_contract_urns(self) -> Set[str]:
         """Urns the previous run wrote, when stale removal is on; else none."""
-        stateful = self.config.stateful_ingestion
-        if not (stateful and stateful.enabled and stateful.remove_stale_metadata):
+        if not self._removes_stale():
             return set()
         if self._previous_run_urns is None:
             try:
