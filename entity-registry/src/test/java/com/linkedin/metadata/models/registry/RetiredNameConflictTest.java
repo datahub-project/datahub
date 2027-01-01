@@ -85,6 +85,14 @@ public class RetiredNameConflictTest {
             name: datasetProperties
       """;
 
+  private static final String RETIRES_DATAHUB_VIEW =
+      """
+      entities: []
+      retired:
+        entities:
+          - dataHubView
+      """;
+
   private Path scratch;
   private Path pluginRoot;
 
@@ -250,15 +258,7 @@ public class RetiredNameConflictTest {
 
   @Test
   public void testPluginRetiresANameCoreRetires() throws Exception, EntityRegistryException {
-    plugin(
-        "acme-model",
-        "1.0.0",
-        """
-        entities: []
-        retired:
-          entities:
-            - dataHubView
-        """);
+    plugin("acme-model", "1.0.0", RETIRES_DATAHUB_VIEW);
 
     RetiredNameConflictException conflict = assertRefusedAtStartup(core());
 
@@ -335,7 +335,7 @@ public class RetiredNameConflictTest {
 
   @Test
   public void testRefusedAtStartupNotifiesTheListener() throws Exception, EntityRegistryException {
-    plugin("acme-model", "1.0.0", "entities: []\nretired:\n  entities:\n    - dataHubView\n");
+    plugin("acme-model", "1.0.0", RETIRES_DATAHUB_VIEW);
     List<String> refusals = new CopyOnWriteArrayList<>();
 
     expectThrows(
@@ -353,7 +353,7 @@ public class RetiredNameConflictTest {
   @Test
   public void testFailingListenerDoesNotHideTheConflict()
       throws Exception, EntityRegistryException {
-    plugin("acme-model", "1.0.0", "entities: []\nretired:\n  entities:\n    - dataHubView\n");
+    plugin("acme-model", "1.0.0", RETIRES_DATAHUB_VIEW);
     IllegalStateException listenerFailure = new IllegalStateException("metrics unavailable");
 
     RuntimeException thrown =
@@ -374,7 +374,7 @@ public class RetiredNameConflictTest {
 
   @Test
   public void testFailedStartStopsRescanning() throws Exception, EntityRegistryException {
-    plugin("acme-model", "1.0.0", "entities: []\nretired:\n  entities:\n    - dataHubView\n");
+    plugin("acme-model", "1.0.0", RETIRES_DATAHUB_VIEW);
     List<String> refusals = new CopyOnWriteArrayList<>();
 
     expectThrows(
