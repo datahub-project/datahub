@@ -222,10 +222,7 @@ export class DomainEntityPage extends BasePage {
     await ownerOption.waitFor({ state: 'visible', timeout: TIMEOUTS.MEDIUM });
     await ownerOption.click();
 
-    // The multi-select dropdown stays open after picking an option and can cover the modal footer;
-    // toggle the select to close it before confirming.
-    await this.addOwnersSelectBase.click();
-    await expect(this.addOwnersSelectDropdown).toBeHidden({ timeout: TIMEOUTS.SHORT });
+    await this.closeSelectDropdown(this.addOwnersSelectBase, this.addOwnersSelectDropdown);
 
     await this.addOwnerConfirmButton.waitFor({ state: 'visible', timeout: TIMEOUTS.SHORT });
     await this.addOwnerConfirmButton.click();
