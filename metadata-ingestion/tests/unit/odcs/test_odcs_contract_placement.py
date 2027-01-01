@@ -8,8 +8,9 @@
 import io
 import json
 import pathlib
+import textwrap
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, List, Optional, cast
+from typing import Any, Callable, Dict, List, Mapping, Optional, Union, cast
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -181,7 +182,7 @@ class FakeDataHub:
 
 @dataclass
 class Run:
-    files: Dict[str, str]
+    files: Mapping[str, Union[str, bytes]]
     before: Optional[Callable[[FakeDataHub], None]] = None
     stale_removal: bool = True
     missing_path: bool = False
@@ -208,7 +209,8 @@ def _run(tmp_path: pathlib.Path, datahub: FakeDataHub, index: int, run: Run) -> 
     contract_dir = tmp_path / f"contracts{index}"
     contract_dir.mkdir()
     for name, body in run.files.items():
-        (contract_dir / name).write_text(body, encoding="utf-8")
+        content = body.encode() if isinstance(body, str) else body
+        (contract_dir / name).write_bytes(content)
     if run.before:
         run.before(datahub)
     output = tmp_path / f"run{index}.json"
@@ -1031,6 +1033,16 @@ _LFS_POINTER = (
         ("id: c2\nschema: [{name: b}]\ntags: [unclosed\n", {}),
         ("- " + _contract("c2", ["b"]).replace("\n", "\n  "), {}),
         ("<<<<<<< HEAD\n" + _contract("c2", ["b"]), {}),
+        (_contract("c2", ["b"]).encode("utf-16"), {}),
+        (_contract("c2", ["b"]).encode("utf-16-le"), {}),
+        (b"\0GITCRYPT\0" + bytes(range(1, 200)), {}),
+        ((_contract("c2", ["b"]) + "tags: [unclosed\n").replace("\n", "\r"), {}),
+        (
+            f"description:\n  purpose: {'x' * 300_000}\n"
+            + _contract("c2", ["b"])
+            + "tags: [unclosed\n",
+            {},
+        ),
     ],
     ids=[
         "unparseable",
@@ -1047,10 +1059,15 @@ _LFS_POINTER = (
         "no-kind-inline-schema",
         "became-a-list",
         "merge-conflict",
+        "utf-16",
+        "utf-16-without-mark",
+        "git-crypt-locked",
+        "carriage-returns",
+        "kind-far-into-the-file",
     ],
 )
 def test_unbound_run_keeps_what_an_unreadable_contract_wrote(
-    tmp_path: pathlib.Path, broken: str, config: Dict[str, Any]
+    tmp_path: pathlib.Path, broken: Union[str, bytes], config: Dict[str, Any]
 ) -> None:
     datahub = FakeDataHub()
     # strict_validation needs the server's host and port.
@@ -1115,6 +1132,9 @@ def test_yaml_that_is_no_contract_does_not_pause_stale_removal(
         "helm.yaml": "kind: Deployment\nname: {{ .Values.name }}\n",
         "tags.yaml": "Resources:\n  Bucket: !Ref Name\n",
         "big.yaml": "k: " + "x" * 2000 + "\n",
+        "product.yaml": "apiVersion: v1.0.0\nkind: DataProduct\nid: p\n",
+        "configmap.yaml": "apiVersion: v1\nkind: ConfigMap\ndata:\n  c.yaml: |\n"
+        + textwrap.indent(_contract("c3", ["c"]), "    "),
     }
     kept = {"a.yaml": _contract("c1", ["a@a"]), **others}
     # Small enough to skip big.yaml, whose size alone must not count either.

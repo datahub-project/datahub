@@ -518,23 +518,26 @@ _CHILD_MODEL_BY_KEY: Dict[type, Dict[str, type]] = {
 }
 
 
-# A contract is recognised near its top; the rest of a large file isn't searched.
-_CONTRACT_CHECK_BYTES = 256 * 1024
+_TOP_LEVEL_KIND = re.compile(
+    rb"""^["']?kind["']?[ \t]*:[ \t]*["']?([\w-]*)""", re.MULTILINE
+)
+_TOP_LEVEL_API_VERSION = re.compile(
+    rb"""^["']?apiVersion["']?[ \t]*:[ \t]*["']?([\w.-]*)""", re.MULTILINE
+)
+# ODCS is at v2.x.y and v3.x.y. Kubernetes and Helm use v1 or v1beta1, and the
+# Open Data Product Standard v0.x.y and v1.x.y.
+_ODCS_VERSION = re.compile(rb"v?[2-9]\.\d+\.\d+")
+# Also in a flow mapping or a list, or indented.
 _ODCS_KIND = re.compile(
     rb"""(?:^|[{,])[ \t]*(?:-[ \t]+)?["']?kind["']?[ \t]*:[ \t]*["']?DataContract\b""",
     re.IGNORECASE | re.MULTILINE,
 )
-# ODCS versions have three parts (v3.1.0); Kubernetes and Helm use v1 or v1beta1.
-_ODCS_API_VERSION = re.compile(
-    rb"""(?:^|[{,])[ \t]*(?:-[ \t]+)?["']?apiVersion["']?[ \t]*:[ \t]*["']?v?\d+\.\d+\.\d+""",
-    re.MULTILINE,
-)
-_ANY_KIND = re.compile(rb"""^["']?kind["']?[ \t]*:""", re.MULTILINE)
 # A block or an inline list, with comments before it.
 _SCHEMA_LIST = re.compile(
     rb"""^["']?schema["']?[ \t]*:(?:\s|#[^\n]*\n)*(?:\[|-\s)""", re.MULTILINE
 )
-_GIT_LFS_POINTER = b"version https://git-lfs."
+# A Git LFS pointer, and a file git-crypt has locked.
+_STAND_INS = (b"version https://git-lfs.", b"\0GITCRYPT\0")
 
 
 def _may_be_contract(content: bytes) -> bool:
@@ -543,16 +546,23 @@ def _may_be_contract(content: bytes) -> bool:
     Directories are scanned for every .yaml, so another tool's file must not
     count as an unreadable contract: it would stop cleanup in every run. Decided
     on the text, since a broken contract may not parse."""
-    text = content[:_CONTRACT_CHECK_BYTES].removeprefix(codecs.BOM_UTF8)
-    text = text.replace(b"\r\n", b"\n")
-    if not text.strip() or text.startswith(_GIT_LFS_POINTER):
-        # Emptied, or replaced by a pointer to it: nothing says what it was.
+    if content.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        content = content.decode("utf-16", "ignore").encode()
+    elif content[:1] != b"\0" and content[1:2] == b"\0":
+        content = content.decode("utf-16-le", "ignore").encode()
+    text = content.removeprefix(codecs.BOM_UTF8)
+    text = text.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    if not text.strip() or text.startswith(_STAND_INS):
+        # Emptied, or something in its place: nothing says what it was.
         return True
-    return bool(
-        _ODCS_KIND.search(text)
-        or _ODCS_API_VERSION.search(text)
-        or (_SCHEMA_LIST.search(text) and not _ANY_KIND.search(text))
-    )
+    kinds = _TOP_LEVEL_KIND.findall(text)
+    versions = _TOP_LEVEL_API_VERSION.findall(text)
+    if kinds or versions:
+        # It says what it is, so a contract it embeds doesn't count.
+        return any(kind.lower() == b"datacontract" for kind in kinds) or any(
+            _ODCS_VERSION.match(version) for version in versions
+        )
+    return bool(_ODCS_KIND.search(text) or _SCHEMA_LIST.search(text))
 
 
 def _drop_glossary_term_keys(
@@ -1318,7 +1328,7 @@ class ODCSSource(StatefulIngestionSourceBase):
             return None
         try:
             with open(file_path, "rb") as f:
-                if not _may_be_contract(f.read(_CONTRACT_CHECK_BYTES)):
+                if not _may_be_contract(f.read(self.config.max_input_file_bytes)):
                     self._other_files.add(str(file_path))
         except OSError:
             # Reported when the whole file is read, below.
