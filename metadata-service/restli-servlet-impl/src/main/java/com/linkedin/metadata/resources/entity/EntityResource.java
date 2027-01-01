@@ -379,7 +379,7 @@ public class EntityResource extends CollectionResourceTaskTemplate<String, Entit
             systemOperationContext, RequestContext.builder().buildRestli(actorUrnStr, getContext(),
                     ACTION_INGEST, urn.getEntityType()).withUsageOperation(UsageOperation.METADATA_INGEST), authorizer, authentication, true);
 
-    if (!EntityAuthorizationUtils.isAPIAuthorizedUpsertUrns(opContext, List.of(urn))) {
+    if (!EntityAuthorizationUtils.isAPIAuthorizedUpsertEntities(opContext, List.of(entity.getValue()))) {
       throw new RestLiServiceException(
           HttpStatus.S_403_FORBIDDEN, "User " + actorUrnStr + " is unauthorized to edit entity " + urn);
     }
@@ -425,7 +425,8 @@ public class EntityResource extends CollectionResourceTaskTemplate<String, Entit
                 .withUsageQuantity(entities.length),
             authorizer, authentication, true);
 
-    if (!EntityAuthorizationUtils.isAPIAuthorizedUpsertUrns(opContext, urns)) {
+    if (!EntityAuthorizationUtils.isAPIAuthorizedUpsertEntities(
+        opContext, Arrays.stream(entities).map(Entity::getValue).collect(Collectors.toList()))) {
       throw new RestLiServiceException(
           HttpStatus.S_403_FORBIDDEN, "User " + actorUrnStr +  " is unauthorized to edit entities.");
     }

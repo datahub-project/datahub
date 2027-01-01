@@ -9,10 +9,8 @@ import com.datahub.authorization.EntityFieldType;
 import com.datahub.authorization.EntitySpec;
 import com.datahub.authorization.FieldResolver;
 import com.datahub.context.OperationFingerprint;
-import com.datahub.util.RecordUtils;
 import com.linkedin.common.DataPlatformInstance;
 import com.linkedin.common.urn.Urn;
-import com.linkedin.entity.Aspect;
 import com.linkedin.metadata.aspect.AspectRetriever;
 import com.linkedin.metadata.aspect.RetrieverContext;
 import com.linkedin.metadata.aspect.batch.BatchItem;
@@ -20,14 +18,13 @@ import com.linkedin.metadata.aspect.batch.ChangeMCP;
 import com.linkedin.metadata.aspect.plugins.config.AspectPluginConfig;
 import com.linkedin.metadata.aspect.plugins.validation.AspectValidationException;
 import com.linkedin.metadata.authorization.ApiOperation;
+import com.linkedin.metadata.authorization.DataPlatformInstanceWriteAuthorizationUtils;
 import com.linkedin.metadata.authorization.DomainWriteAuthorizationUtils;
 import com.linkedin.metadata.entity.ebean.batch.PatchItemImpl;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.EnumMap;
-import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -95,7 +92,9 @@ public class DataPlatformInstanceWriteAuthorizationValidator
     AspectRetriever aspectRetriever = retrieverContext.getAspectRetriever();
     Set<Urn> urns = instanceItems.stream().map(BatchItem::getUrn).collect(Collectors.toSet());
     // Updated in batch order so a later item is judged against an earlier one for the same URN.
-    Map<Urn, DataPlatformInstance> current = loadStored(operationContext, aspectRetriever, urns);
+    Map<Urn, DataPlatformInstance> current =
+        DataPlatformInstanceWriteAuthorizationUtils.loadStoredInstances(
+            operationContext, aspectRetriever, urns);
 
     // Read only once an item actually changes the instance; most ingestion re-writes the same one.
     Map<Urn, Boolean> entityExists = null;
@@ -274,30 +273,5 @@ public class DataPlatformInstanceWriteAuthorizationValidator
           e.toString());
       return null;
     }
-  }
-
-  /** One read per entity type: the aspect retriever scopes a lookup to the first URN's type. */
-  @Nonnull
-  private static Map<Urn, DataPlatformInstance> loadStored(
-      @Nonnull OperationFingerprint operationContext,
-      @Nonnull AspectRetriever aspectRetriever,
-      @Nonnull Set<Urn> urns) {
-    Map<Urn, DataPlatformInstance> result = new HashMap<>();
-    Map<String, Set<Urn>> byEntityType =
-        urns.stream()
-            .collect(
-                Collectors.groupingBy(Urn::getEntityType, Collectors.toCollection(HashSet::new)));
-    for (Set<Urn> typeUrns : byEntityType.values()) {
-      Map<Urn, Map<String, Aspect>> latest =
-          aspectRetriever.getLatestAspectObjects(
-              operationContext, typeUrns, Set.of(DATA_PLATFORM_INSTANCE_ASPECT_NAME));
-      for (Urn urn : typeUrns) {
-        Aspect aspect = latest.getOrDefault(urn, Map.of()).get(DATA_PLATFORM_INSTANCE_ASPECT_NAME);
-        if (aspect != null) {
-          result.put(urn, RecordUtils.toRecordTemplate(DataPlatformInstance.class, aspect.data()));
-        }
-      }
-    }
-    return result;
   }
 }

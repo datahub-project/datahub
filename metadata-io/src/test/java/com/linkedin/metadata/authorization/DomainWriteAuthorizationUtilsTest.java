@@ -568,6 +568,36 @@ public class DomainWriteAuthorizationUtilsTest {
   }
 
   @Test
+  public void testSeedProposedDomainResourceSpec_keepsOtherFieldOverrides() {
+    OperationContext opContext = TestOperationContexts.systemContextNoSearchAuthorization();
+    com.datahub.authorization.EntitySpec resourceSpec =
+        new com.datahub.authorization.EntitySpec(
+            DATASET_URN.getEntityType(), DATASET_URN.toString());
+    String instance = "urn:li:dataPlatformInstance:(urn:li:dataPlatform:mysql,inst)";
+    opContext
+        .getAuthorizationContext()
+        .putSessionResourceFieldOverride(
+            resourceSpec,
+            EntityFieldType.DATA_PLATFORM_INSTANCE,
+            FieldResolver.getResolverFromValues(Set.of(instance)));
+
+    DomainWriteAuthorizationUtils.seedProposedDomainResourceSpec(
+        opContext, resourceSpec, Set.of(DOMAIN_X.toString()));
+
+    Map<EntityFieldType, FieldResolver> overrides =
+        opContext.getAuthorizationContext().getSessionResourceFieldOverrides().get(resourceSpec);
+    assertEquals(
+        overrides.keySet(), Set.of(EntityFieldType.DOMAIN, EntityFieldType.DATA_PLATFORM_INSTANCE));
+    assertEquals(
+        overrides
+            .get(EntityFieldType.DATA_PLATFORM_INSTANCE)
+            .getFieldValuesFuture()
+            .join()
+            .getValues(),
+        Set.of(instance));
+  }
+
+  @Test
   public void testIsAuthorizedDomainsEdit_moveDeniedAfterEntityCheckInSameRequest() {
     OperationContext session = domainXScopedWriterSession();
     // The URN-level ingest check runs first in the same request and allows the edit.

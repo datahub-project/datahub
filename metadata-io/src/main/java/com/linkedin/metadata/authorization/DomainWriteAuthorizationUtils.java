@@ -611,7 +611,7 @@ public final class DomainWriteAuthorizationUtils {
    * matching uses them instead of the persisted (possibly empty) domains aspect. The authorizer
    * lays the override over the normally resolved spec, so the entity's other stored fields
    * (platform instance, container, tags, ...) still apply. Later calls for the same resource in the
-   * same request replace earlier ones.
+   * same request replace earlier domains; overrides for other fields are kept.
    */
   public static void seedProposedDomainResourceSpec(
       @Nonnull OperationContext opContext,
@@ -619,9 +619,9 @@ public final class DomainWriteAuthorizationUtils {
       @Nonnull Set<String> domainFieldValues) {
     opContext
         .getAuthorizationContext()
-        .getSessionResourceFieldOverrides()
-        .put(
+        .putSessionResourceFieldOverride(
             resourceSpec,
-            Map.of(EntityFieldType.DOMAIN, FieldResolver.getResolverFromValues(domainFieldValues)));
+            EntityFieldType.DOMAIN,
+            FieldResolver.getResolverFromValues(domainFieldValues));
   }
 }

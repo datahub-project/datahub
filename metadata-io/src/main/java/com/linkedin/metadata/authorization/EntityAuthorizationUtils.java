@@ -19,6 +19,9 @@ import static com.linkedin.metadata.authorization.ApiOperation.READ;
 import static com.linkedin.metadata.authorization.ApiOperation.UPDATE;
 
 import com.datahub.authorization.AuthUtil;
+import com.datahub.util.ModelUtils;
+import com.datahub.util.RecordUtils;
+import com.linkedin.common.DataPlatformInstance;
 import com.linkedin.common.urn.Urn;
 import com.linkedin.data.DataMap;
 import com.linkedin.entity.EntityResponse;
@@ -39,11 +42,13 @@ import com.linkedin.metadata.search.ScrollResult;
 import com.linkedin.metadata.search.SearchEntity;
 import com.linkedin.metadata.search.SearchResult;
 import com.linkedin.metadata.service.DocumentAuthorizationUtils;
+import com.linkedin.metadata.snapshot.Snapshot;
 import com.linkedin.metadata.utils.EntityKeyUtils;
 import com.linkedin.mxe.MetadataChangeProposal;
 import com.linkedin.util.Pair;
 import io.datahubproject.metadata.context.OperationContext;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -253,6 +258,8 @@ public final class EntityAuthorizationUtils {
     }
 
     DomainWriteAuthorizationUtils.seedProposedDomainsFromMcps(opContext, entityRegistry, mcps);
+    DataPlatformInstanceWriteAuthorizationUtils.seedProposedInstancesFromMcps(
+        opContext, entityRegistry, opContext.getAspectRetriever(), mcps);
 
     List<Pair<MetadataChangeProposal, Pair<ChangeType, Urn>>> resolvedProposals =
         mcps.stream()
@@ -297,6 +304,8 @@ public final class EntityAuthorizationUtils {
         items instanceof List ? (List<? extends BatchItem>) items : List.copyOf(items);
     DomainWriteAuthorizationUtils.seedProposedDomainsForApiAuth(
         opContext, opContext, opContext.getAspectRetriever(), orderedItems);
+    DataPlatformInstanceWriteAuthorizationUtils.seedProposedInstancesForApiAuth(
+        opContext, opContext.getAspectRetriever(), orderedItems);
 
     List<Pair<BatchItem, Pair<ChangeType, Urn>>> resolved =
         items.stream()
@@ -320,7 +329,8 @@ public final class EntityAuthorizationUtils {
    *
    * <p>Unlike the MCP paths this does not seed proposed domains: no snapshot aspect union includes
    * {@code Domains}, so a snapshot can never propose one. Nor does it include an assertion
-   * snapshot, so no assertion writes reach this path.
+   * snapshot, so no assertion writes reach this path. A proposed platform instance is seeded by
+   * {@link #isAPIAuthorizedUpsertEntities}.
    */
   public static boolean isAPIAuthorizedUpsertUrns(
       @Nonnull OperationContext opContext, @Nonnull Collection<Urn> urns) {
@@ -333,6 +343,40 @@ public final class EntityAuthorizationUtils {
             AssertionWrites.NONE)
         .stream()
         .allMatch(result -> result.getSecond() == HttpStatus.SC_OK);
+  }
+
+  /**
+   * Authorize whole-entity upserts from snapshots (legacy Rest.li snapshot ingest). Snapshots can
+   * carry a {@code dataPlatformInstance}, so an entity without a stored instance is matched against
+   * the proposed one, as on the MCP paths.
+   */
+  public static boolean isAPIAuthorizedUpsertEntities(
+      @Nonnull OperationContext opContext, @Nonnull Collection<Snapshot> snapshots) {
+    List<Urn> urns =
+        snapshots.stream().map(ModelUtils::getUrnFromSnapshotUnion).collect(Collectors.toList());
+    if (AuthUtil.isRestApiAuthorizationEnabled()) {
+      // Each snapshot is ingested in its own transaction. A URN that appears in several snapshots
+      // is not seeded: another snapshot for it could commit without the instance.
+      Set<Urn> repeated =
+          urns.stream()
+              .filter(urn -> Collections.frequency(urns, urn) > 1)
+              .collect(Collectors.toSet());
+      Map<Urn, DataPlatformInstance> proposed = new HashMap<>();
+      for (Snapshot snapshot : snapshots) {
+        if (repeated.contains(ModelUtils.getUrnFromSnapshotUnion(snapshot))) {
+          continue;
+        }
+        ModelUtils.getAspectsFromSnapshot(RecordUtils.getSelectedRecordTemplateFromUnion(snapshot))
+            .stream()
+            .filter(DataPlatformInstance.class::isInstance)
+            .map(DataPlatformInstance.class::cast)
+            .forEach(
+                instance -> proposed.put(ModelUtils.getUrnFromSnapshotUnion(snapshot), instance));
+      }
+      DataPlatformInstanceWriteAuthorizationUtils.seedProposedInstances(
+          opContext, opContext.getAspectRetriever(), proposed);
+    }
+    return isAPIAuthorizedUpsertUrns(opContext, urns);
   }
 
   private static <T> List<Pair<T, Integer>> authorizeResolvedChangeUrns(

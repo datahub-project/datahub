@@ -283,6 +283,23 @@ When you target a policy by container, the policy applies recursively to all ass
 When [view-based access control](#designing-policies-for-view-based-access-control) is enabled, container filters walk the container hierarchy sequentially for each authorization check. Avoid container-based policies on deep warehouse hierarchies (database → schema → table). See [Domains and containers](#domains-and-containers) for alternatives.
 :::
 
+##### Platform-Instance-Based Policy Targeting
+
+The API filter field `DATA_PLATFORM_INSTANCE` matches the platform instance an asset has stored in
+its `dataPlatformInstance` aspect, not its URN. That makes it useful for assets whose URN does not
+carry the instance, such as containers.
+
+An asset can exist without an instance, for example when another aspect created it first. While no
+instance is stored, a write that sets one is matched against the **proposed** instance, including
+every other aspect in the **same request**. So a writer scoped to instance X can create an asset, or
+repair one that has no instance, by sending `dataPlatformInstance` with instance X in the same
+request as its other aspects. A write sent on its own before the instance is stored matches nothing
+and is denied.
+
+Once an instance is stored, every write is matched against it. Changing it requires the privilege
+on both the current and the new instance. A writer scoped to instance X can therefore claim an asset
+that has no instance yet, but can never move one out of another instance.
+
 ##### Glossary-Based Policy Targeting
 
 Policies can be targeted to assets based on **Glossary Terms** or **Glossary Term Groups**. This allows you to apply permissions based on business vocabulary rather than technical properties.
