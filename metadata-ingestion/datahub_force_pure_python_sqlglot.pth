@@ -1,1 +1,1 @@
-import datahub._force_pure_python_sqlglot
+import os; os.getenv("DATAHUB_SQLGLOT_DISABLE_C") and __import__("_datahub_force_pure_python_sqlglot")

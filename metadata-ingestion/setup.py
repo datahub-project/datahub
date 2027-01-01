@@ -1,13 +1,12 @@
 # NOTE: This file is being migrated to pyproject.toml (PEP 621).
 # pyproject.toml is now the source of truth for uv lock / uv sync.
 # setup.py is kept during the transition for backward compatibility
-# (data_files with sysconfig.get_path() cannot be expressed in pyproject.toml).
+# (its data_files entry installs a startup .pth file into site-packages).
 #
 # After editing dependencies or entry points here, regenerate pyproject.toml:
 #   python scripts/generate_pyproject_deps.py
 #   python scripts/verify_pyproject_equivalence.py
 
-import sysconfig
 from typing import Dict, Set
 
 import setuptools
@@ -177,7 +176,7 @@ sqlglot_lib = {
     # C lib has caused memory leaks in the past. Rather than dropping [c] from
     # the release when that happens, keep it here and set DATAHUB_SQLGLOT_DISABLE_C
     # to force pure-Python sqlglot at runtime (see
-    # datahub/_force_pure_python_sqlglot.py).
+    # src/_datahub_force_pure_python_sqlglot.py).
     # 30.21.0 rewrote pushdown_projections to raise on unexpanded stars; see
     # datahub/sql_parsing/_legacy_pushdown_projections.py for the fallback.
     "sqlglot[c]==30.22.0",
@@ -1526,6 +1525,10 @@ setuptools.setup(
     python_requires=">=3.10",
     package_dir={"": "src"},
     packages=setuptools.find_namespace_packages(where="./src"),
+    # The startup .pth file below runs this module. It is not part of the datahub
+    # package because importing that also applies datahub/__init__.py's other
+    # process-wide patches.
+    py_modules=["_datahub_force_pure_python_sqlglot"],
     package_data={
         "datahub": ["py.typed", "constraints.txt"],
         "datahub.metadata": ["schema.avsc"],
@@ -1539,18 +1542,24 @@ setuptools.setup(
         "datahub.cli.resources": ["*.md"],
         "datahub.cli.datapack.resources": ["*.md", "*.json"],
     },
-    # Install .pth files that run at interpreter startup:
-    # - setproctitle patch avoids a SIGSEGV when a multi-threaded process forks
-    #   and something calls setproctitle (macOS).
-    # - force_pure_python_sqlglot honours DATAHUB_SQLGLOT_DISABLE_C by loading
-    #   sqlglot from .py instead of the mypyc .so extensions.
+    # Install a .pth file that runs at interpreter startup. It honours
+    # DATAHUB_SQLGLOT_DISABLE_C by loading sqlglot from .py instead of the mypyc
+    # .so extensions, even when sqlglot is imported before datahub.
+    #
+    # `site` only reads .pth files at the root of site-packages, but data_files
+    # paths are relative to a wheel's `<name>.data/data` directory, which installs
+    # to the environment prefix. Its sibling `<name>.data/purelib` installs to
+    # site-packages. Do not use sysconfig.get_path() here: it is evaluated when
+    # the wheel is built, so it bakes in the build environment's path.
+    #
+    # Every interpreter in the environment runs this file, so it never imports
+    # datahub, and does nothing unless the variable is set. setuptools skips
+    # data_files for editable installs; there the hook runs when datahub is first
+    # imported.
     data_files=[
         (
-            sysconfig.get_path("purelib"),
-            [
-                "datahub_setproctitle_patch.pth",
-                "datahub_force_pure_python_sqlglot.pth",
-            ],
+            "../purelib",
+            ["datahub_force_pure_python_sqlglot.pth"],
         ),
     ],
     entry_points=entry_points,
