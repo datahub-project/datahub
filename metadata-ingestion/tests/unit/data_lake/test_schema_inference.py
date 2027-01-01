@@ -114,6 +114,22 @@ def test_infer_schema_json_large_array_capped():
         assert_field_types_match(fields, expected_field_types)
 
 
+def test_infer_schema_json_array_with_decimal_numbers():
+    records = [
+        {"price": 1.5, "rate": 0.25},
+        {"price": 3, "rate": 0.5},
+    ]
+    with tempfile.TemporaryFile(mode="w+b") as file:
+        file.write(ujson.dumps(records).encode("utf-8"))
+        file.seek(0)
+
+        fields = json.JsonInferrer().infer_schema(file)
+
+        assert_field_paths_match(fields, ["price", "rate"])
+        assert_field_types_match(fields, [NumberTypeClass, NumberTypeClass])
+        assert [field.nativeDataType for field in fields] == ["float", "float"]
+
+
 def test_infer_schema_json_single_object():
     """Verify that a single JSON object (not array) is handled correctly."""
     with tempfile.TemporaryFile(mode="w+b") as file:

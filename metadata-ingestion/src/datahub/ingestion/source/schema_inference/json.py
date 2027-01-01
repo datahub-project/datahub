@@ -126,9 +126,12 @@ class JsonInferrer(SchemaInferenceBase):
             try:
                 # Stream-parse to avoid loading the entire file into memory.
                 # ijson.items(file, 'item') lazily yields elements of a top-level JSON array.
+                # use_float keeps numbers as native int/float (not Decimal), matching json.load.
                 file.seek(0)
                 datastore = list(
-                    itertools.islice(ijson.items(file, "item"), self.max_rows)
+                    itertools.islice(
+                        ijson.items(file, "item", use_float=True), self.max_rows
+                    )
                 )
                 if not datastore:
                     # Not a top-level array — likely a single JSON object.
