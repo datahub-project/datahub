@@ -541,6 +541,50 @@ def test_mce_input_multiple_aspects(transformer):
         assert r.record.entityUrn == SAMPLE_URN
 
 
+def test_mce_mixed_supported_and_unsupported_aspects(transformer):
+    """Unsupported aspects in an MCE snapshot pass through, not dropped."""
+    from datahub.metadata.schema_classes import (
+        DatasetPropertiesClass,
+        DatasetSnapshotClass,
+        StatusClass,
+    )
+
+    tags = GlobalTagsClass(tags=[TagAssociationClass(tag="urn:li:tag:tagA")])
+    ownership = OwnershipClass(
+        owners=[
+            OwnerClass(
+                owner="urn:li:corpuser:datahub",
+                type=OwnershipTypeClass.TECHNICAL_OWNER,
+            )
+        ]
+    )
+    status = StatusClass(removed=False)
+    properties = DatasetPropertiesClass(name="my-table")
+    mce = MetadataChangeEventClass(
+        proposedSnapshot=DatasetSnapshotClass(
+            urn=SAMPLE_URN,
+            aspects=[tags, status, ownership, properties],
+        )
+    )
+
+    envelope = RecordEnvelope(record=mce, metadata={})
+    results = list(transformer.transform([envelope]))
+
+    assert len(results) == 3
+    residual = results[0].record
+    assert isinstance(residual, MetadataChangeEventClass)
+    assert residual.proposedSnapshot is not None
+    assert residual.proposedSnapshot.aspects == [status, properties]
+    patches = [r.record for r in results[1:]]
+    for patch in patches:
+        assert isinstance(patch, MetadataChangeProposalClass)
+        assert patch.changeType == ChangeTypeClass.PATCH
+    assert {patch.aspectName for patch in patches} == {"globalTags", "ownership"}
+    # The input MCE is not mutated.
+    assert mce.proposedSnapshot is not None
+    assert mce.proposedSnapshot.aspects == [tags, status, ownership, properties]
+
+
 # Test edge cases
 def test_empty_aspect(transformer):
     """Test handling of empty aspect."""
