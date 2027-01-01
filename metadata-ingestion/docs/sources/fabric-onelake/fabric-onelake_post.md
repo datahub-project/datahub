@@ -363,6 +363,18 @@ Display names are resolved once per workspace and item. If the caller cannot rea
 
 `shortcuts.include_lineage` (off by default) also emits an upstream dataset when the shortcut target is another OneLake table (`Tables/<schema>/<table>` or `Tables/<table>`, or a table under a `Tables/<schema>` schema shortcut) even when this run does not ingest that origin table. The upstream URN comes from the target's workspace and item IDs, so the edge connects when the origin is ingested by a later run or by another recipe that uses the same `platform_instance`, `env` and `convert_urns_to_lowercase`. When the run ingests the origin and both tables have schema, each shortcut column is also linked to the origin column of the same name, so column lineage needs both workspaces in the same recipe. An origin that the run does not ingest (for example in a workspace excluded by `workspace_pattern`, one the identity cannot read, or one ingested by another recipe) gets table-level lineage only, and is listed under `shortcut_upstreams_not_ingested` in the report. The shortcut API does not return the target's item type, so a target in an item this connector does not ingest (a mirrored, SQL or KQL database) gets an upstream that only another source can fill in. Shortcuts to ADLS, S3, and other external locations keep the tag and origin properties and do not get a dataset upstream. The caller needs `OneLake.Read.All` or `OneLake.ReadWrite.All`.
 
+#### Notebooks
+
+Notebook ingestion is off by default. Set `include_notebooks: true` to ingest each workspace notebook as a dataset with subtype Notebook, the same representation the Databricks Unity Catalog source uses.
+
+`notebook_pattern` filters on the notebook path. The path is `/<folder>/.../<name>`, built from the workspace folder listing and the notebook display name. A notebook in the workspace root is `/<name>`. Example: `^/Shared/.*`.
+
+Each notebook that passes the pattern gets the `path` custom property. If the folder listing fails, the paths cannot be built, so that workspace's notebooks are not ingested in this run and the ones from the last run are kept from stale-entity removal.
+
+The connector also stores each notebook's source. Notebook code can contain credentials, and anyone who can see the dataset in DataHub can read it, so enable `include_notebooks` only when that is acceptable. For each notebook the connector calls `POST /workspaces/{workspaceId}/notebooks/{notebookId}/getDefinition?format=fabricGitSource`. The decoded source is stored in the `content` custom property, cut at 100,000 characters (cut notebooks are listed under `notebooks_content_truncated` in the report), and the language (`python`, `sql`, `scala`, or `r`) is stored in `language` when the content file suffix identifies it. If the definition request fails, the notebook is emitted without properties, so the properties from the last run stay. After a definition request times out, the rest of that workspace's notebooks skip the request. Both cases are listed under `notebooks_definition_skipped`.
+
+The caller needs `Workspace.Read.All` or `Workspace.ReadWrite.All`.
+
 #### Profiling
 
 When `profiling.enabled` is `true`, the connector profiles each ingested table through that item's SQL Analytics Endpoint. The connection is `mssql+pyodbc` with the Microsoft ODBC Driver for SQL Server, and the statistics are computed by the same SQLAlchemy profiler the `mssql-odbc` source uses. Profiles are attached to the Fabric dataset URN, not a separate SQL Server dataset.

@@ -10,6 +10,7 @@ import pytest
 
 from datahub.ingestion.source.fabric.common.urn_generator import (
     make_lakehouse_name,
+    make_notebook_name,
     make_onelake_urn,
     make_schema_name,
     make_table_name,
@@ -38,6 +39,15 @@ class TestURNGenerator:
                     "lakehouse_id": "lakehouse-456-guid",
                 },
                 "workspace-123-guid.lakehouse-456-guid",
+            ),
+            # Notebook name
+            (
+                make_notebook_name,
+                {
+                    "workspace_id": "workspace-123-guid",
+                    "notebook_id": "notebook-321-guid",
+                },
+                "workspace-123-guid.notebook-321-guid",
             ),
             # Warehouse name
             (
